@@ -1,0 +1,738 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Journal gate: controlled owned request/result legs plus lease-gated harness legs.
+
+Offline legs run on the build host without privileges: typed
+admission refusals through the built binary, exact one-to-one
+caller-labelled ordinal/direction/pages/result tuple agreement
+against the native ledger, gate transition/revert/reprobe rules,
+overflow and safe-leak bounds, late-attach exclusion, terminal
+censoring, unavailable-state and privacy negatives, and the
+per-CPU second-count parser shared with the guest collector.
+
+Live legs run ONLY on the two leased ordinary harnesses named by
+MEMVEIL_JOURNAL_LEASE (eligible, 6.11+) and
+MEMVEIL_JOURNAL_LEASE_SUBFLOOR (below-floor refusal). Without its
+lease a live leg prints a BLOCKED receipt and passes without
+attempting anything: guest legs never fail for a missing lease,
+never hang (every remote command carries timeouts), never
+provision, and never touch any other machine. Rows above the
+held leases are BLOCKED with per-row receipts, never silently
+skipped.
+
+This module never pytest-skips: missing required inputs fail,
+and BLOCKED states pass with printed receipts.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "confidential"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "cli"))
+
+from owned_region import compare_observations, parse_counts, parse_ledger  # noqa: E402
+from memveil_bin import resolve_memveil_bin  # noqa: E402
+import journal_guest  # noqa: E402
+
+REPO = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+FROZEN_CODE = "journal_profile_not_admitted"
+FLOOR_FIX = "needs kernel 6.11+"
+UNADMITTED_FIX = "profile is not admitted for this host"
+UNKNOWN_FIX = "floor unknown"
+LEASE_VAR = "MEMVEIL_JOURNAL_LEASE"
+SUBFLOOR_VAR = "MEMVEIL_JOURNAL_LEASE_SUBFLOOR"
+MODULE_VAR = "MEMVEIL_JOURNAL_ORACLE_MODULE"
+GUEST_ENV = "MEMVEIL_JOURNAL_GUEST"
+
+# Claimed journal rows: eligible minors from the 6.11 floor
+# through the 7.3 ceiling, plus the below-floor reference.
+JOURNAL_ROWS = ("6.11", "6.12", "6.18", "7.0", "7.1", "7.2", "7.3")
+SUBFLOOR_ROW = "6.8"
+
+# Gate request lifecycle: one machine per epoch, terminal
+# states never restart (a reprobe is a fresh machine).
+GATE_STATES = ("idle", "requested", "resulted", "reverted")
+_NEXT = {("idle", "request"): "requested",
+         ("requested", "result"): "resulted",
+         ("requested", "revert"): "reverted",
+         ("resulted", "revert"): "reverted"}
+
+
+def transition(state, event):
+    """One gate step; protocol violations raise KeyError."""
+    return _NEXT[(state, event)]
+
+
+def close_machine(state):
+    """Closing report: unreverted requests stay outstanding, loudly."""
+    if state in ("requested", "resulted"):
+        return "outstanding:" + state
+    if state in ("idle", "reverted"):
+        return "settled"
+    raise ValueError("unknown gate state")
+
+
+def validate_request(pages, epoch):
+    """Bounds for one controlled request; overflow refuses."""
+    if not isinstance(pages, int) or not 1 <= pages <= 256:
+        raise ValueError("pages outside 1..256")
+    if not isinstance(epoch, int) or not 1 <= epoch < 2**64:
+        raise ValueError("epoch outside 1..2^64-1")
+    return (pages, epoch)
+
+
+# Terminal censor patterns: pointers, key material markers,
+# process paths, and IPv4 literals never reach gate output.
+FORBIDDEN_PATTERNS = (r"0x[0-9a-fA-F]{4,}", r"(?i)\bkey\b[:= ]",
+                      r"/proc/[0-9]+/", r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+_CENSOR_RX = [re.compile(pattern) for pattern in FORBIDDEN_PATTERNS]
+
+
+def censor(text):
+    """Redact forbidden terminal tokens; clean text is unchanged."""
+    for found in _CENSOR_RX:
+        text = found.sub("[redacted]", text)
+    return text
+
+
+def count_events(records):
+    """Per-tuple occurrence counts over caller-labelled records."""
+    out = {}
+    for record in records:
+        key = (record["caller"], record["ordinal"], record["direction"],
+               record["pages"], record["result"])
+        out[key] = out.get(key, 0) + 1
+    return out
+
+
+def compare_counts(first, second):
+    """Count-oracle agreement: missing, foreign, and mismatches."""
+    only_first = set(first) - set(second)
+    only_second = set(second) - set(first)
+    mismatched = {key for key in set(first) & set(second)
+                  if first[key] != second[key]}
+    return {"missing": sorted(only_first),
+            "foreign": sorted(only_second),
+            "count_mismatch": sorted(mismatched)}
+
+
+def compare_tuples(native_text, epoch, pages, observations, caller):
+    """The gate comparison entry: exact native/observation agreement."""
+    native = parse_ledger(native_text, epoch, pages)
+    compare_observations(native, observations, caller)
+    return native
+
+
+class BlockedReceipt(Exception):
+    """A live leg has no lease: receipt text, never an attempt."""
+
+
+def parse_lease(var):
+    """Parse one user@host:port lease, or None with a receipt."""
+    raw = os.environ.get(var, "")
+    match = re.fullmatch(r"([A-Za-z0-9_.-]+)@([^@: \t]+):([0-9]+)", raw)
+    if not match:
+        print("vm-journal: %s: BLOCKED: no lease "
+              "(want %s=user@host:port); unattempted" % (var, var))
+        return None
+    user, host, port = match.groups()
+    if not 1 <= int(port) <= 65535:
+        print("vm-journal: %s: BLOCKED: malformed lease port; "
+              "unattempted" % var)
+        return None
+    return (user, host, port)
+
+
+def require_lease(var):
+    """Lease tuple, or a BlockedReceipt when the lease is absent."""
+    lease = parse_lease(var)
+    if lease is None:
+        raise BlockedReceipt(var)
+    return lease
+
+
+def run_ssh(lease, remote_argv, timeout=120):
+    """One bounded remote command; never provisions, never hangs."""
+    user, host, port = lease
+    return subprocess.run(
+        ["ssh", "-p", port, "-o", "BatchMode=yes",
+         "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
+         "-o", "ForwardX11=no", "%s@%s" % (user, host)]
+        + remote_argv,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=timeout)
+
+
+def ship_tree(lease, files, remote_dir, timeout=180):
+    """Copy exact tree bytes plus inputs; hash-verify every file."""
+    import tarfile
+    import hashlib
+
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle = os.path.join(tmp, "ship.tar.gz")
+        with tarfile.open(bundle, "w:gz") as archive:
+            for name, path in files:
+                archive.add(path, arcname=name)
+        with open(bundle, "rb") as stream:
+            proc = subprocess.run(
+                ["ssh", "-p", lease[2], "-o", "BatchMode=yes",
+                 "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
+                 "-o", "ForwardX11=no", "%s@%s" % (lease[0], lease[1]),
+                 "mkdir -p '%s' && tar xzf - -C '%s'"
+                 % (remote_dir, remote_dir)],
+                stdin=stream, capture_output=True, text=True,
+                timeout=timeout)
+        if proc.returncode:
+            raise ValueError("guest shipment failed: %s"
+                             % proc.stderr[-300:])
+    for name, path in files:
+        want = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        proc = run_ssh(lease, ["sha256sum", "%s/%s" % (remote_dir, name)],
+                       timeout=60)
+        if proc.returncode or proc.stdout.split()[0] != want:
+            raise ValueError("shipped file differs on guest: %s" % name)
+
+
+def binary_under_test():
+    """The release binary; missing inputs fail, never skip."""
+    try:
+        binary = resolve_memveil_bin()
+    except SystemExit:
+        raise AssertionError("binary selector refused MEMVEIL_BIN")
+    assert os.path.isfile(binary) and os.access(binary, os.X_OK), \
+        "binary under test is missing (run cargo build --release first)"
+    return binary
+
+
+def packaged_profile():
+    """The packaged journal-candidate profile, status pinned."""
+    path = os.path.join(REPO, "profiles", "journal-candidates",
+                        "linux-7.0.14-x86-journal-provisional.json")
+    with open(path, encoding="utf-8") as stream:
+        profile = json.load(stream)
+    assert profile["status"] == "unadmitted", \
+        "packaged profile is not unadmitted"
+    return profile
+
+
+def owned_caller(profile):
+    owned = sorted(key for key, value in profile["caller_labels"].items()
+                   if value == "owned")
+    assert owned, "packaged profile names no owned caller"
+    return owned[0]
+
+
+def kernel_triple(release):
+    """Leading major.minor.patch parse mirroring the floor table."""
+    parts, acc, have = [], 0, False
+    for char in release:
+        if char.isdigit():
+            acc = acc * 10 + int(char)
+            have = True
+        elif char == "." and len(parts) < 2 and have:
+            parts.append(acc)
+            acc, have = 0, False
+        else:
+            break
+    if not have:
+        return (False, 0, 0)
+    parts.append(acc)
+    while len(parts) < 3:
+        parts.append(0)
+    return (True, parts[0], parts[1])
+
+
+def floor_eligible(release):
+    ok, major, minor = kernel_triple(release)
+    return ok and (major > 6 or (major == 6 and minor >= 11))
+
+
+def verify_exports(exports, pages, tracer_version):
+    """Host verdict over guest exports; the host never trusts guests."""
+    assert exports["schema"] == "memveil-journal-gate-export/1"
+    assert exports["state_claim"] == "unavailable"
+    assert "shared_bytes" not in exports
+    assert exports["pages"] == str(pages)
+    transport = exports["transport"]
+    assert transport["schema"] == "memveil-owned-transport/1"
+    assert transport["status"] == "PASS"
+    assert transport["semantics"] == "ordinary_noop_transport_only"
+    assert transport["state_claim"] == "unavailable"
+    assert transport["pages"] == str(pages)
+    assert transport["bpftrace_version"] == tracer_version
+    assert transport["shared_hook_blind_spot"] is True
+    epochs = set()
+    cycles = transport["cycles"]
+    assert 6 <= len(cycles) <= 20 and len(cycles) % 2 == 0
+    for item in cycles:
+        epoch = item["epoch"]
+        assert epoch not in epochs
+        epochs.add(epoch)
+        assert item["counts"] == {key: "1" for key in
+                                  ("shared_entry", "private_entry",
+                                   "shared_exit", "private_exit")}
+    second = exports["per_cpu"]
+    assert second["epoch"] not in epochs
+    assert second["cleanup"] == "unloaded"
+    assert second["sums"] == {"@journal_req": "2", "@journal_res": "2"}
+    reparsed = journal_guest.parse_per_cpu(second["tracer_stdout"])
+    resummed = {name: str(sum(buckets.values()))
+                for name, buckets in reparsed.items()}
+    assert resummed == second["sums"], \
+        "host reparse disagrees with guest per-CPU sums"
+    assert second["native_rows"] == 2
+    return sorted(epochs) + [second["epoch"]]
+
+
+def test_offline_admission_refuses_before_output():
+    binary = binary_under_test()
+    with tempfile.TemporaryDirectory() as tmp:
+        for verb in ("record", "top", "qualify"):
+            target = os.path.join(tmp, verb)
+            proc = subprocess.run(
+                [binary, verb, "--output", target,
+                 "--capability", "conversion-journal"],
+                capture_output=True, text=True, cwd=REPO, timeout=120)
+            assert proc.returncode == 3, proc.stderr[-300:]
+            assert FROZEN_CODE in proc.stderr
+            assert not os.path.exists(target), \
+                "%s created output on refusal" % verb
+
+
+def test_offline_host_row_refusal_names_its_gate():
+    binary = binary_under_test()
+    release = os.uname().release
+    ok, _, _ = kernel_triple(release)
+    with tempfile.TemporaryDirectory() as tmp:
+        target = os.path.join(tmp, "row")
+        proc = subprocess.run(
+            [binary, "record", "--output", target,
+             "--capability", "conversion-journal"],
+            capture_output=True, text=True, cwd=REPO, timeout=120)
+    assert proc.returncode == 3
+    assert FROZEN_CODE in proc.stderr
+    if not ok:
+        assert UNKNOWN_FIX in proc.stderr
+    elif floor_eligible(release):
+        assert UNADMITTED_FIX in proc.stderr
+    else:
+        assert FLOOR_FIX in proc.stderr
+    print("vm-journal: host row %s refuses typed" % release)
+
+
+def test_offline_serial_owned_tuples_exact():
+    caller = owned_caller(packaged_profile())
+    pages, epoch = validate_request(16, 41)
+    native_text = (
+        "epoch=41 ordinal=1 direction=shared pages=16 result=0\n"
+        "epoch=41 ordinal=2 direction=private pages=16 result=0\n")
+    native = compare_tuples(native_text, epoch, pages, [
+        {"direction": "shared", "pages": "16", "result": 0,
+         "caller": caller},
+        {"direction": "private", "pages": "16", "result": 0,
+         "caller": caller},
+    ], caller)
+    assert native == [("shared", "16", 0), ("private", "16", 0)]
+
+
+def test_offline_tuple_mismatches_reject():
+    caller = owned_caller(packaged_profile())
+    good = ("epoch=41 ordinal=1 direction=shared pages=16 result=0\n"
+            "epoch=41 ordinal=2 direction=private pages=16 result=0\n")
+    rows = [{"direction": "shared", "pages": "16", "result": 0,
+             "caller": caller},
+            {"direction": "private", "pages": "16", "result": 0,
+             "caller": caller}]
+    with pytest.raises(ValueError):
+        compare_tuples("epoch=41 ordinal=1 direction=shared pages=16 "
+                       "result=0\n", 41, 16, rows[:1], caller)
+    with pytest.raises(ValueError):
+        compare_tuples(good, 41, 16, rows + [rows[0]], caller)
+    foreign = [dict(row) for row in rows]
+    foreign[0]["caller"] = "unlisted-caller"
+    with pytest.raises(ValueError):
+        compare_tuples(good, 41, 16, foreign, caller)
+    ambiguous = [dict(row) for row in rows]
+    ambiguous[1]["result"] = 1
+    with pytest.raises(ValueError):
+        compare_tuples(good, 41, 16, ambiguous, caller)
+
+
+def test_offline_transitions_revert_and_reprobe():
+    assert transition("idle", "request") == "requested"
+    assert transition("requested", "result") == "resulted"
+    assert transition("resulted", "revert") == "reverted"
+    assert transition("requested", "revert") == "reverted"
+    with pytest.raises(KeyError):
+        transition("resulted", "request")
+    with pytest.raises(KeyError):
+        transition("requested", "request")
+    with pytest.raises(KeyError):
+        transition("idle", "result")
+    with pytest.raises(KeyError):
+        transition("reverted", "revert")
+    reprobe = transition("idle", "request")
+    assert reprobe == "requested"
+
+
+def test_offline_concurrent_epochs_stay_independent():
+    first = transition("idle", "request")
+    second = transition("idle", "request")
+    first = transition(first, "result")
+    assert (first, second) == ("resulted", "requested")
+    assert transition(first, "revert") == "reverted"
+    assert transition(second, "revert") == "reverted"
+
+
+def test_offline_overflow_and_safe_leak():
+    for bad_pages in (0, 257, -1, "4", None):
+        with pytest.raises(ValueError):
+            validate_request(bad_pages, 1)
+    for bad_epoch in (0, 2**64, -1, "1"):
+        with pytest.raises(ValueError):
+            validate_request(4, bad_epoch)
+    assert close_machine("requested") == "outstanding:requested"
+    assert close_machine("resulted") == "outstanding:resulted"
+    assert close_machine("idle") == "settled"
+    assert close_machine("reverted") == "settled"
+    with pytest.raises(ValueError):
+        close_machine("result")
+
+
+def test_offline_late_attach_excludes_pre_window():
+    binary = binary_under_test()
+    fixture = os.path.join(REPO, "tests", "fixtures", "journal",
+                           "pre-attach")
+    proc = subprocess.run([binary, "report", "--format", "json", fixture],
+                          capture_output=True, text=True, cwd=REPO,
+                          timeout=120)
+    assert proc.returncode == 0, proc.stderr[-300:]
+    report = json.loads(proc.stdout)
+    assert report["journal"]["requests"] == "0"
+    assert report["journal"]["shared_bytes"] is None
+    assert report["journal"]["unreverted_ranges"] is None
+    assert report["quality"]["baseline"]["status"] == "unavailable"
+    assert report["quality"]["terminal"]["status"] == "unavailable"
+
+
+def test_offline_terminal_censoring():
+    dirty = ("pc=0xdeadbeef key=sekret /proc/1234/maps from 10.0.3.2 "
+             "epoch=41 pages=16")
+    assert censor(dirty) == ("pc=[redacted] [redacted]sekret "
+                             "[redacted]maps from [redacted] "
+                             "epoch=41 pages=16")
+    clean = "epoch=41 pages=16 result=0 caller=owned"
+    assert censor(clean) == clean
+
+
+def test_offline_unavailable_state_and_losses_explicit():
+    binary = binary_under_test()
+    fixture = os.path.join(REPO, "tests", "fixtures", "journal",
+                           "success")
+    proc = subprocess.run([binary, "report", "--format", "json", fixture],
+                          capture_output=True, text=True, cwd=REPO,
+                          timeout=120)
+    assert proc.returncode == 0, proc.stderr[-300:]
+    report = json.loads(proc.stdout)
+    assert report["journal"]["shared_bytes"] is None
+    assert report["journal"]["unreverted_ranges"] is None
+    assert report["journal"]["state_reason"] == "request_only_source"
+    for name, channel in report["quality"].items():
+        assert channel.get("status"), name
+        assert "reason" in channel, name
+        if channel.get("loss_count") == "0":
+            assert channel["status"] == "complete_for_scope", name
+            assert channel["reason"], name
+    pointer = re.compile(r"0x[0-9a-fA-F]{4,}")
+    assert not pointer.search(json.dumps(report))
+    for args in (["report", fixture],
+                 ["report", "--format", "markdown", fixture]):
+        proc = subprocess.run([binary] + args, capture_output=True,
+                              text=True, cwd=REPO, timeout=120)
+        assert proc.returncode == 0
+        assert not pointer.search(proc.stdout)
+
+
+def test_offline_second_oracle_agrees_and_never_substitutes():
+    caller = owned_caller(packaged_profile())
+    native_text = ("epoch=9 ordinal=1 direction=shared pages=4 result=0\n"
+                   "epoch=9 ordinal=2 direction=private pages=4 result=0\n")
+    native = parse_ledger(native_text, 9, 4)
+    tracer = ('{"type": "attached_probes", "data": {"probes": 4}}\n'
+              '{"type": "map", "data": {"@shared_entry": 1, '
+              '"@private_entry": 1, "@shared_exit": 1, '
+              '"@private_exit": 1}}\n')
+    counts = parse_counts(tracer)
+    assert counts == {key: "1" for key in
+                      ("shared_entry", "private_entry", "shared_exit",
+                       "private_exit")}
+    assert len(native) == 2
+    first = count_events([
+        {"caller": caller, "ordinal": 1, "direction": "shared",
+         "pages": 4, "result": 0},
+        {"caller": caller, "ordinal": 2, "direction": "private",
+         "pages": 4, "result": 0}])
+    second = count_events([
+        {"caller": caller, "ordinal": 1, "direction": "shared",
+         "pages": 4, "result": 0}])
+    verdict = compare_counts(first, second)
+    assert verdict["foreign"] == [] and verdict["count_mismatch"] == []
+    assert len(verdict["missing"]) == 1
+    with pytest.raises(ValueError):
+        parse_ledger(tracer, 9, 4)
+    with pytest.raises(ValueError):
+        parse_counts(native_text)
+
+
+def test_offline_guest_self_check_and_off_harness_refusal():
+    guest = os.path.join(REPO, "tests", "vm", "journal_guest.py")
+    proc = subprocess.run([sys.executable, guest, "--self-check"],
+                          capture_output=True, text=True, cwd=REPO,
+                          timeout=120)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    env = dict(os.environ)
+    env.pop(GUEST_ENV, None)
+    proc = subprocess.run(
+        [sys.executable, guest, "--collect", "--module", "absent.ko",
+         "--output", "absent", "--pages", "4", "--cycles", "3",
+         "--retain-seconds", "1"],
+        capture_output=True, text=True, cwd=REPO, timeout=60, env=env)
+    assert proc.returncode != 0
+    assert GUEST_ENV in proc.stderr
+
+
+def test_offline_lease_shapes_or_blocked():
+    saved = dict(os.environ)
+    try:
+        os.environ[LEASE_VAR] = "tester@harness.example:2222"
+        assert parse_lease(LEASE_VAR) == ("tester", "harness.example",
+                                          "2222")
+        for bad in ("", "nope", "user@host", "user@host:0",
+                    "user@host:99999", "user@host:22:extra",
+                    "user name@host:22", "user@:22"):
+            os.environ[LEASE_VAR] = bad
+            assert parse_lease(LEASE_VAR) is None, bad
+        del os.environ[LEASE_VAR]
+        assert parse_lease(LEASE_VAR) is None
+        with pytest.raises(BlockedReceipt):
+            require_lease(LEASE_VAR)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def _sample_exports():
+    counts = {key: "1" for key in
+              ("shared_entry", "private_entry", "shared_exit",
+               "private_exit")}
+    cycles = [{"epoch": str(100 + pos), "retained_seconds": "0",
+               "counts": dict(counts),
+               "receipt_sha256": "ab" * 32,
+               "receipt": "cycle-%d-0.json" % pos}
+              for pos in range(6)]
+    tracer_stdout = (
+        '{"type": "attached_probes", "data": {"probes": 4}}\n'
+        '{"type": "map", "data": {"@journal_req": {"0": 2}}}\n'
+        '{"type": "map", "data": {"@journal_res": {"1": 2}}}\n')
+    return {
+        "schema": "memveil-journal-gate-export/1",
+        "state_claim": "unavailable",
+        "pages": "4",
+        "transport": {
+            "schema": "memveil-owned-transport/1",
+            "status": "PASS",
+            "semantics": "ordinary_noop_transport_only",
+            "state_claim": "unavailable",
+            "pages": "4",
+            "bpftrace_version": "bpftrace v0.25.0",
+            "shared_hook_blind_spot": True,
+            "cycles": cycles,
+        },
+        "per_cpu": {
+            "epoch": "999",
+            "cleanup": "unloaded",
+            "sums": {"@journal_req": "2", "@journal_res": "2"},
+            "tracer_stdout": tracer_stdout,
+            "native_rows": 2,
+        },
+    }
+
+
+def test_offline_export_verdict_accepts_clean_rejects_dirty():
+    exports = _sample_exports()
+    epochs = verify_exports(exports, 4, "bpftrace v0.25.0")
+    assert len(epochs) == 7
+    dirty = _sample_exports()
+    dirty["per_cpu"]["cleanup"] = "quarantined_reboot_required"
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0")
+    dirty = _sample_exports()
+    dirty["state_claim"] = "shared"
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0")
+    dirty = _sample_exports()
+    dirty["per_cpu"]["sums"] = {"@journal_req": "3", "@journal_res": "2"}
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0")
+    dirty = _sample_exports()
+    dirty["transport"]["cycles"][0]["counts"]["shared_entry"] = "2"
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0")
+    dirty = _sample_exports()
+    del dirty["transport"]["cycles"][0]
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0")
+
+
+def _tracer_lock_version():
+    with open(os.path.join(REPO, "tests", "vm", "kernels.lock.json"),
+              encoding="utf-8") as stream:
+        return json.load(stream)["tools"]["bpftrace"]
+
+
+def _guest_files(binary, module=None):
+    files = [
+        ("journal_guest.py",
+         os.path.join(REPO, "tests", "vm", "journal_guest.py")),
+        ("owned_region.py",
+         os.path.join(REPO, "tests", "confidential", "owned_region.py")),
+        ("kernels.lock.json",
+         os.path.join(REPO, "tests", "vm", "kernels.lock.json")),
+        ("memveil_region_oracle.c",
+         os.path.join(REPO, "tests", "kernel",
+                       "memveil_region_oracle.c")),
+        ("memveil", binary),
+    ]
+    if module is not None:
+        files.append(("oracle.ko", module))
+    return files
+
+
+def test_live_positive_owned_cycles_on_eligible_harness():
+    try:
+        lease = require_lease(LEASE_VAR)
+    except BlockedReceipt:
+        print("vm-journal: live positive legs: BLOCKED: no eligible "
+              "harness lease; unattempted")
+        return
+    module = os.environ.get(MODULE_VAR)
+    assert module, \
+        "lease held but %s names no oracle module" % MODULE_VAR
+    assert os.path.isfile(module) and not os.path.islink(module), \
+        "oracle module input is not a regular file"
+    binary = binary_under_test()
+    pages = 4
+    remote = "/tmp/memveil-journal-gate"
+    proc = run_ssh(lease, ["uname", "-r"], timeout=60)
+    assert proc.returncode == 0, "guest release unreadable"
+    release = proc.stdout.strip()
+    assert floor_eligible(release), \
+        "eligible-harness lease names a below-floor kernel"
+    proc = run_ssh(lease, ["cat", "/proc/cpuinfo"], timeout=60)
+    assert proc.returncode == 0
+    assert not {"sev", "sev_snp", "tdx_guest"} & set(proc.stdout.split()), \
+        "eligible-harness lease names a confidential guest"
+    proc = run_ssh(lease, ["bpftrace", "--version"], timeout=60)
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == _tracer_lock_version(), \
+        "guest tracer drifts from the repository lock"
+    ship_tree(lease, _guest_files(binary, module), remote)
+    proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    assert "memveil_region_oracle" not in proc.stdout.split(), \
+        "guest already carries the oracle module"
+    proc = run_ssh(lease,
+                   ["sudo", "-n", "env",
+                    "%s=1" % GUEST_ENV, "python3",
+                    "%s/journal_guest.py" % remote, "--collect",
+                    "--module", "%s/oracle.ko" % remote,
+                    "--output", "%s/out" % remote,
+                    "--pages", str(pages), "--cycles", "3",
+                    "--retain-seconds", "1"],
+                   timeout=600)
+    assert proc.returncode == 0, \
+        "guest collection failed: %s" % censor(proc.stderr[-500:])
+    proc = run_ssh(lease, ["cat", "%s/out/journal-gate.json" % remote],
+                   timeout=60)
+    assert proc.returncode == 0 and len(proc.stdout) <= 1048576
+    exports = json.loads(proc.stdout)
+    epochs = verify_exports(exports, pages, _tracer_lock_version())
+    assert len(epochs) == 7
+    assert exports["kernel_release"] == release
+    print("vm-journal: live positive legs: PASS: 7 epochs agree; "
+          "state unavailable")
+    proc = run_ssh(lease, ["%s/memveil" % remote, "record",
+                           "--output", "%s/refused" % remote,
+                           "--capability", "conversion-journal"],
+                   timeout=120)
+    assert proc.returncode == 3, \
+        "harness journal path did not refuse: exit %d" % proc.returncode
+    assert FROZEN_CODE in proc.stderr
+    assert UNADMITTED_FIX in proc.stderr
+    proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    assert "memveil_region_oracle" not in proc.stdout.split(), \
+        "oracle module survived guest cleanup"
+    proc = run_ssh(lease, ["rm", "-rf", remote], timeout=60)
+    assert proc.returncode == 0
+
+
+def test_live_floor_refusal_on_subfloor_harness():
+    try:
+        lease = require_lease(SUBFLOOR_VAR)
+    except BlockedReceipt:
+        print("vm-journal: live floor-refusal legs: BLOCKED: no "
+              "below-floor harness lease; unattempted")
+        return
+    binary = binary_under_test()
+    remote = "/tmp/memveil-journal-gate"
+    proc = run_ssh(lease, ["uname", "-r"], timeout=60)
+    assert proc.returncode == 0, "guest release unreadable"
+    release = proc.stdout.strip()
+    assert not floor_eligible(release), \
+        "subfloor lease names an eligible kernel"
+    ship_tree(lease, _guest_files(binary), remote)
+    before = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    assert before.returncode == 0
+    proc = run_ssh(lease, ["%s/memveil" % remote, "record",
+                           "--output", "%s/refused" % remote,
+                           "--capability", "conversion-journal"],
+                   timeout=120)
+    assert proc.returncode == 3, \
+        "subfloor journal path did not refuse: exit %d" % proc.returncode
+    assert FROZEN_CODE in proc.stderr
+    assert FLOOR_FIX in proc.stderr
+    assert "attached" not in proc.stderr.lower()
+    assert "shared_bytes" not in proc.stderr
+    proc = run_ssh(lease, ["test", "!", "-e", "%s/refused" % remote],
+                   timeout=60)
+    assert proc.returncode == 0, "refusal created guest output"
+    after = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    assert after.stdout == before.stdout, "guest module set changed"
+    proc = run_ssh(lease, ["rm", "-rf", remote], timeout=60)
+    assert proc.returncode == 0
+    print("vm-journal: live floor-refusal legs: PASS: typed exit-3 "
+          "refusal; no attach; no shared-state claim")
+
+
+def test_matrix_rows_carry_lease_or_blocked_verdicts():
+    held = {var for var in (LEASE_VAR, SUBFLOOR_VAR)
+            if parse_lease(var) is not None}
+    table = {}
+    for row in JOURNAL_ROWS:
+        table[row] = "live" if row == "7.0" and LEASE_VAR in held \
+            else "BLOCKED"
+    table[SUBFLOOR_ROW] = "live" if SUBFLOOR_VAR in held else "BLOCKED"
+    assert set(table) == set(JOURNAL_ROWS) | {SUBFLOOR_ROW}
+    assert set(table.values()) <= {"live", "BLOCKED"}
+    for row in list(JOURNAL_ROWS) + [SUBFLOOR_ROW]:
+        print("vm-journal: row %s: %s" % (row, table[row]))
