@@ -327,6 +327,33 @@ def parse_json_bytes(data):
     return json.loads(data.decode("utf-8"), object_pairs_hook=unique)
 
 
+def packaged_candidate_id():
+    """The journal-candidate id the binary's default legs consume.
+
+    Parsed from the `JOURNAL_CANDIDATE_ID` constant the binary
+    honors (`src/platform/journal_profile.rs` in this
+    checkout — the admission legs below run WITHOUT
+    `--profile`, so they probe exactly this default
+    profile). This lane exercises THE packaged provisional
+    profile; an alternate id would split the validated
+    file from the probed default. A future lane may relax
+    this by threading `--profile` through the admission
+    legs — out of scope here.
+    """
+    path = os.path.join(REPO, "src", "platform",
+                        "journal_profile.rs")
+    with open(path, encoding="utf-8") as stream:
+        source = stream.read()
+    found = re.findall(
+        r"^pub const JOURNAL_CANDIDATE_ID: &str = \"([^\"]+)\";$",
+        source, re.MULTILINE)
+    if len(found) != 1 or ".." in found[0] or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]*", found[0]):
+        raise ValueError(
+            "packaged candidate id is not declared exactly once")
+    return found[0]
+
+
 def bind_profile_and_cases(doc, binary, files):
     profile_id = doc["profile_id"]
     if ".." in profile_id or not re.fullmatch(
@@ -345,6 +372,17 @@ def bind_profile_and_cases(doc, binary, files):
     if profile.get("profile_id") != profile_id:
         raise ValueError(
             "packaged profile id does not match manifest profile id")
+    # Ordinary-slice pin (an additional check after the F1
+    # containment + identity comparison above, which stay as
+    # defense in depth): the admission legs run the binary
+    # default, so the manifest must name THE packaged
+    # candidate id — anything else validated one file while
+    # probing another.
+    if profile_id != packaged_candidate_id():
+        raise ValueError(
+            "manifest profile id is not the packaged candidate id "
+            "(ordinary-slice pin: alternate ids need a --profile "
+            "lane)")
     if profile.get("contract") != "memveil-journal-profile/1":
         raise ValueError("packaged profile contract mismatch")
     if profile.get("evidence_class") != "source_reviewed_provisional":

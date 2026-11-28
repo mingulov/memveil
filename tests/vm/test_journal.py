@@ -112,10 +112,17 @@ def validate_request(pages, epoch):
     return (pages, epoch)
 
 
-# Terminal censor patterns: pointers, key material markers,
-# process paths, and IPv4 literals never reach gate output.
-FORBIDDEN_PATTERNS = (r"0x[0-9a-fA-F]{4,}", r"(?i)\bkey\b[:= ]",
-                      r"/proc/[0-9]+/", r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+# Terminal censor patterns: pointers, key material
+# (marker PLUS value), process paths (prefix plus
+# tail — a tail can carry another pid), and IPv4
+# literals never reach gate output. Every pattern
+# consumes its whole forbidden token: a marker that
+# matched while its value survived would print the
+# very material the censor exists to remove.
+FORBIDDEN_PATTERNS = (r"0x[0-9a-fA-F]{4,}",
+                      r"(?i)\bkey\b[:= ]\S*",
+                      r"/proc/[0-9]+/\S*",
+                      r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _CENSOR_RX = [re.compile(pattern) for pattern in FORBIDDEN_PATTERNS]
 
 
@@ -547,10 +554,21 @@ def orphan_claimed_listing_argv(remote_dir):
     decode) off the wire; matches stay hex/ASCII-safe.
     Exit 0 with the (possibly empty) NUL-separated
     candidates; a missing parent exits 3 (a failed
-    listing is a probe failure, never a verdict). A
-    parent vanishing between the existence check and
-    the find would list empty, but the exclusive mkdir
-    right after then fails loudly — the listing is a
+    listing is a probe failure, never a verdict). The
+    pipeline runs under `set -o pipefail` with the
+    grep's clean-no-match swallowed INSIDE the
+    pipeline (`{ grep ... || test $? -eq 1; }`), so a
+    nonzero pipeline status is always a find (or grep
+    error) failure and exits 3: grep-match prints
+    candidates (0), grep-no-match with find OK is
+    clean/empty (0), find failure surfaces nonzero via
+    pipefail (3). Bare pipefail alone would NOT
+    suffice: find exits 1 on an unreadable parent and
+    grep over the empty input exits 1 too, so the
+    failure would still mask as clean. A parent
+    vanishing between the existence check and the find
+    would list empty, but the exclusive mkdir right
+    after then fails loudly — the listing is a
     detector, the mkdir the guard. GNU findutils+grep
     only; no guest python3 at claim time.
     """
@@ -558,9 +576,10 @@ def orphan_claimed_listing_argv(remote_dir):
     pattern = "^%s%s%s$" % (_grep_word(os.path.basename(remote_dir)),
                             _grep_word(CLAIMED_DIR_INFIX),
                             CLAIMED_TOKEN_RE)
-    script = ("test -d %s || exit 3; "
+    script = ("test -d %s || exit 3; set -o pipefail; "
               "find %s -mindepth 1 -maxdepth 1 -printf '%%f\\0' "
-              "2>/dev/null | grep -z -E -e %s || test $? -eq 1"
+              "2>/dev/null | { grep -z -E -e %s || test $? -eq 1; } "
+              "|| exit 3"
               % (shlex.quote(parent), shlex.quote(parent),
                  shlex.quote(pattern)))
     return ["sh -c " + shlex.quote(script)]
@@ -1352,9 +1371,22 @@ def test_offline_late_attach_excludes_pre_window():
 def test_offline_terminal_censoring():
     dirty = ("pc=0xdeadbeef key=sekret /proc/1234/maps from 10.0.3.2 "
              "epoch=41 pages=16")
-    assert censor(dirty) == ("pc=[redacted] [redacted]sekret "
-                             "[redacted]maps from [redacted] "
+    assert censor(dirty) == ("pc=[redacted] [redacted] "
+                             "[redacted] from [redacted] "
                              "epoch=41 pages=16")
+    # Every key-material separator fully consumes its value:
+    # neither the marker nor the value may survive.
+    assert censor("key=TEST_VALUE") == "[redacted]"
+    assert censor("key:TEST_VALUE") == "[redacted]"
+    assert censor("key TEST_VALUE") == "[redacted]"
+    assert censor("KEY=TEST_VALUE") == "[redacted]"
+    assert "TEST_VALUE" not in censor("key=TEST_VALUE")
+    assert "sekret" not in censor(dirty)
+    assert "deadbeef" not in censor(dirty)
+    assert "1234" not in censor(dirty)
+    assert "10.0.3.2" not in censor(dirty)
+    # A proc tail carrying another pid redacts whole.
+    assert censor("/proc/1234/task/1235/stack") == "[redacted]"
     clean = "epoch=41 pages=16 result=0 caller=owned"
     assert censor(clean) == clean
 
@@ -2762,6 +2794,47 @@ def test_offline_orphan_scan_ignores_newline_decoy(monkeypatch):
     module.claim_remote_dir(None, gate)
     assert ["mkdir", gate] in seen, \
         "an empty parent must reach the exclusive mkdir"
+
+
+def test_offline_orphan_scan_failed_listing_is_a_probe_failure(
+        monkeypatch, tmp_path):
+    """A failed orphan listing is a probe failure, never clean.
+
+    An existing parent allowing lookup+creation but denying
+    enumeration (mode 300): `find` fails, so the listing
+    argv — the exact remote shape, executed locally —
+    exits nonzero and the claim raises a probe failure
+    (the listing check's AssertionError), never a
+    verdict: the exclusive mkdir is never reached even
+    though an orphan sits in the unreadable parent. The
+    parent mode restores in a `finally` so tmp cleanup
+    never strands on a failed leg.
+    """
+    from subprocess import run
+
+    module = sys.modules[__name__]
+    gate = tmp_path / "gate"
+    (tmp_path / ("gate-claimed-%s" % ("ab" * 16))).mkdir()
+    seen = []
+
+    def listing_run_ssh(lease, remote_argv, timeout=120):
+        seen.append(list(remote_argv))
+        assert len(remote_argv) == 1 and \
+            "grep -z" in remote_argv[0], remote_argv
+        return run(" ".join(remote_argv), shell=True,
+                   capture_output=True, text=True,
+                   timeout=timeout)
+
+    monkeypatch.setattr(module, "run_ssh", listing_run_ssh)
+    os.chmod(tmp_path, 0o300)
+    try:
+        with pytest.raises(AssertionError,
+                           match="orphan listing failed"):
+            module.claim_remote_dir(None, str(gate))
+    finally:
+        os.chmod(tmp_path, 0o700)
+    assert [argv for argv in seen if "mkdir" in argv[0]] == [], \
+        "a failed listing must never reach the exclusive mkdir"
 
 
 def test_offline_swapped_gate_dir_refuses_and_survives(

@@ -361,6 +361,42 @@ def test_selftest_profile_id_mismatch_refused(monkeypatch, wrapper,
 
 @pytest.mark.parametrize(
     "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_alternate_profile_id_pinned(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    # The ordinary slice exercises THE packaged provisional
+    # profile: an alternate id whose file validates (staged
+    # bundle copy, the review-alternate repro shape) still
+    # refuses at the packaged-candidate pin — the admission
+    # legs probe the binary default, not the manifest file.
+    # Synthetic mode (no candidate closure): the pin is
+    # independent of closure binding.
+    binary = _binary()
+    profile_id = _profile_id_for(frozen)
+    root = _stage_bundle(tmp_path, binary, profile_id,
+                         name="bundle-pin-%s" % label)
+    staged = json.loads((root / "profiles" / "journal-candidates"
+                         / (profile_id + ".json")).read_text(
+                             encoding="utf-8"))
+    staged["profile_id"] = "review-alternate"
+    (root / "profiles" / "journal-candidates"
+     / "review-alternate.json").write_text(
+         json.dumps(staged, sort_keys=True) + "\n", encoding="utf-8")
+    manifest = _manifest(
+        tmp_path, frozen, lambda doc: doc.update(
+            profile_id="review-alternate"))
+    monkeypatch.setenv("MEMVEIL_BIN",
+                       str(root / "bin" / "memveil"))
+    proc = _run_wrapper(monkeypatch, wrapper, arming, var, manifest)
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "ordinary-slice pin" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
 @pytest.mark.parametrize(
     "candidate_bytes",
     (b"[]",
