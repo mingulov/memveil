@@ -136,9 +136,12 @@ def per_cpu_program(pages):
 def parse_per_cpu(text):
     """Strict per-CPU second-count parse of `bpftrace -f json` output.
 
-    Accepts exactly the two journal maps keyed by decimal CPU id;
-    anything else (foreign maps, scalar shapes, bad keys, loss
-    markers) refuses. Returns {map: {cpu: count}}.
+    Accepts exactly the two journal maps keyed by canonical
+    decimal CPU id (ASCII digits, no leading zeros: "0" and
+    "00" are different spellings of one bucket and refuse);
+    anything else (foreign maps, scalar shapes, bad keys,
+    non-canonical or aliased buckets, loss markers) refuses.
+    Returns {map: {cpu: count}}.
     """
     if len(text) > 65536:
         raise ValueError("tracer output exceeded bound")
@@ -160,10 +163,15 @@ def parse_per_cpu(text):
                 raise ValueError("per-CPU buckets are not a keyed map")
             parsed = {}
             for cpu, value in buckets.items():
-                if (not isinstance(cpu, str) or not cpu.isdigit()
-                        or type(value) is not int or value < 0):
+                if (not isinstance(cpu, str) or not cpu.isascii()
+                        or not cpu.isdigit() or type(value) is not int
+                        or value < 0):
                     raise ValueError("invalid per-CPU bucket")
-                parsed[int(cpu)] = value
+                number = int(cpu)
+                if str(number) != cpu or number in parsed:
+                    raise ValueError(
+                        "non-canonical or aliased per-CPU bucket")
+                parsed[number] = value
             counts[name] = parsed
     if set(counts) != set(PER_CPU_MAPS):
         raise ValueError("incomplete per-CPU counts")
@@ -297,6 +305,10 @@ def self_check():
             '{"type": "map", "data": {"@foreign": {"0": 1}}}\n'
             '{"type": "map", "data": {"@journal_res": {"0": 1}}}\n',
             '{"type": "map", "data": {"@journal_req": {"cpu0": 1}}}\n'
+            '{"type": "map", "data": {"@journal_res": {"0": 1}}}\n',
+            '{"type": "map", "data": {"@journal_req": {"0": 1, "00": 1}}}\n'
+            '{"type": "map", "data": {"@journal_res": {"0": 1}}}\n',
+            '{"type": "map", "data": {"@journal_req": {"01": 1}}}\n'
             '{"type": "map", "data": {"@journal_res": {"0": 1}}}\n',
             '{"type": "map", "data": {"@journal_req": 2}}\n'
             '{"type": "map", "data": {"@journal_res": {"0": 1}}}\n'):

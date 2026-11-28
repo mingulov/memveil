@@ -193,7 +193,7 @@ def bind_candidate_or_synthetic(doc, binary):
         if doc["synthetic"] is not True:
             raise ValueError(
                 "non-synthetic manifest needs candidate inputs")
-        return "synthetic-dev"
+        return "synthetic-dev", None
     raw = Path(candidate)
     if raw.is_symlink() or not raw.is_file():
         raise ValueError("candidate manifest unreadable")
@@ -221,18 +221,70 @@ def bind_candidate_or_synthetic(doc, binary):
     if found != want:
         raise ValueError(
             "binary under test is outside the candidate closure")
-    return "candidate-bound"
+    return "candidate-bound", files
 
 
-def bind_profile_and_cases(doc):
+def packaged_profile_path(binary, profile_id):
+    """Bundle-first packaged profile path plus bundle-mode flag.
+
+    The profile consumed is the one beside the binary under
+    test when the binary lives in a bundle layout
+    (`dirname(binary)/../profiles/journal-candidates/<id>.json`
+    present and not the checkout file itself); otherwise the
+    checkout `REPO/profiles/...` exactly as before. The binary
+    path resolves through symlinks first, so a linked binary
+    binds the bundle holding the executed bytes.
+    """
+    bundle_path = (Path(os.path.realpath(binary)).parent.parent
+                   / "profiles" / "journal-candidates"
+                   / (profile_id + ".json"))
+    checkout_path = (Path(REPO) / "profiles" / "journal-candidates"
+                     / (profile_id + ".json"))
+    if os.path.lexists(bundle_path) and os.path.realpath(
+            bundle_path) != os.path.realpath(checkout_path):
+        return bundle_path, True
+    return checkout_path, False
+
+
+def bind_bundle_object(binary, bundle_mode, files):
+    """Bundle-mode BPF object binding; checkout runs bind nothing.
+
+    When candidate-bound against a true bundle copy, the
+    bundle's packaged journal BPF object must exist as a
+    regular file and its bytes must equal the candidate
+    closure's `bpf/conversion_journal.bpf.o` entry (a removed
+    object or a missing entry refuses). Checkout runs carry
+    no packaged BPF object — the tree's BPF inputs are
+    source, and the binary embeds its BPF at build time — so
+    there is nothing to bind there.
+    """
+    if files is None or not bundle_mode:
+        return
+    key = "bpf/conversion_journal.bpf.o"
+    want = files.get(key)
+    if not isinstance(want, str) or not HEX64.match(want):
+        raise ValueError(
+            "candidate closure does not bind the packaged BPF object")
+    path = (Path(os.path.realpath(binary)).parent.parent
+            / "bpf" / "conversion_journal.bpf.o")
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(
+            "packaged BPF object is missing or not a regular file")
+    found = hashlib.sha256(path.read_bytes()).hexdigest()
+    if found != want:
+        raise ValueError(
+            "packaged BPF object bytes differ from the candidate "
+            "closure")
+
+
+def bind_profile_and_cases(doc, binary, files):
     profile_id = doc["profile_id"]
     if ".." in profile_id or not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9_.-]*", profile_id):
         raise ValueError(
             "manifest profile id escapes the packaged profile dir")
-    profile_path = (
-        Path(REPO) / "profiles" / "journal-candidates"
-        / (profile_id + ".json"))
+    profile_path, bundle_mode = packaged_profile_path(binary,
+                                                      profile_id)
     profile = read_json(profile_path)
     if profile.get("profile_id") != profile_id:
         raise ValueError(
@@ -257,7 +309,19 @@ def bind_profile_and_cases(doc):
                    if value == "owned")
     if not owned:
         raise ValueError("packaged profile names no owned caller")
-    return profile, owned[0]
+    if files is not None:
+        key = "profiles/journal-candidates/%s.json" % profile_id
+        want = files.get(key)
+        if not isinstance(want, str) or not HEX64.match(want):
+            raise ValueError(
+                "candidate closure does not bind the packaged profile")
+        found = hashlib.sha256(profile_path.read_bytes()).hexdigest()
+        if found != want:
+            raise ValueError(
+                "packaged profile bytes differ from the candidate "
+                "closure")
+    bind_bundle_object(binary, bundle_mode, files)
+    return profile, owned[0], bundle_mode
 
 
 def run_binary(binary, args, timeout=120):
@@ -375,11 +439,18 @@ def main():
         validate_guest_manifest(doc)
         print("%s: leg manifest-shape: PASS" % LABEL)
         refuse_unverified_enabled_evidence(doc)
-        mode = bind_candidate_or_synthetic(doc, binary)
+        mode, files = bind_candidate_or_synthetic(doc, binary)
         print("%s: leg manifest-binding: PASS (%s)" % (LABEL, mode))
-        profile, caller = bind_profile_and_cases(doc)
-        print("%s: leg packaged-profile: PASS (%s unadmitted)"
-              % (LABEL, profile["profile_id"]))
+        profile, caller, bundle_mode = bind_profile_and_cases(
+            doc, binary, files)
+        if bundle_mode and files is not None:
+            binding = "; bundle-bound"
+        elif bundle_mode:
+            binding = "; bundle-unbound"
+        else:
+            binding = ""
+        print("%s: leg packaged-profile: PASS (%s unadmitted%s)"
+              % (LABEL, profile["profile_id"], binding))
         leg_admission_refusals(binary)
         leg_owned_tuples(caller)
         leg_no_enabled_claim(profile)

@@ -307,7 +307,8 @@ def test_selftest_profile_id_mismatch_refused(monkeypatch, wrapper,
         lambda path: {"profile_id": "another-profile-id"})
     with pytest.raises(ValueError, match="does not match"):
         module.bind_profile_and_cases(
-            {"profile_id": "linux-7.0.14-x86-journal-provisional"})
+            {"profile_id": "linux-7.0.14-x86-journal-provisional"},
+            _binary(), None)
 
 
 @pytest.mark.parametrize(
@@ -370,6 +371,11 @@ def test_selftest_clean_candidate_bound_accepted(
     with open(binary, "rb") as stream:
         closure = {"bin/memveil": hashlib.sha256(
             stream.read()).hexdigest()}
+    profile_id = _profile_id_for("guest-manifest.json")
+    with open(os.path.join(REPO, "profiles", "journal-candidates",
+                           profile_id + ".json"), "rb") as stream:
+        closure["profiles/journal-candidates/%s.json"
+                % profile_id] = hashlib.sha256(stream.read()).hexdigest()
     doc = dict(candidate_doc, files=dict(closure))
     candidate_bytes = json.dumps(
         doc, sort_keys=True).encode("utf-8")
@@ -433,3 +439,151 @@ def test_selftest_binary_outside_closure_refused(
     assert "outside the candidate closure" in proc.stdout
     assert "Traceback" not in proc.stdout
     assert "Traceback" not in proc.stderr
+
+
+def _profile_id_for(frozen):
+    with open(os.path.join(REPO, "tests", "fixtures", "journal",
+                           frozen),
+              encoding="utf-8") as stream:
+        return json.load(stream)["profile_id"]
+
+
+_BUNDLE_OBJECT_BYTES = b"synthetic bundle BPF-object fixture bytes"
+
+
+def _stage_bundle(tmp_path, binary, profile_id, name):
+    """Hermetic minimal bundle: copied binary + profile + object.
+
+    The BPF object carries synthetic fixture bytes: these legs
+    prove the WRAPPER's bundle-first resolution and closure
+    binding, not the object format (packaged bundles are build
+    artifacts, not test inputs).
+    """
+    root = tmp_path / name
+    (root / "bin").mkdir(parents=True)
+    shutil.copy(binary, root / "bin" / "memveil")
+    os.chmod(root / "bin" / "memveil", 0o755)
+    profile_dir = root / "profiles" / "journal-candidates"
+    profile_dir.mkdir(parents=True)
+    shutil.copy(os.path.join(REPO, "profiles", "journal-candidates",
+                             profile_id + ".json"),
+                profile_dir / (profile_id + ".json"))
+    object_dir = root / "bpf"
+    object_dir.mkdir(parents=True)
+    (object_dir / "conversion_journal.bpf.o").write_bytes(
+        _BUNDLE_OBJECT_BYTES)
+    return root
+
+
+def _bundle_case(tmp_path, monkeypatch, wrapper, arming, var,
+                 frozen, label, mutate=None, drop=(),
+                 remove_object=False):
+    """Run one wrapper against a staged bundle + bound candidate.
+
+    The candidate closure pins the PRISTINE bytes (checkout
+    profile, staged binary, fixture object); `mutate` appends
+    bytes to the staged bundle profile, `drop` removes
+    closure keys, and `remove_object` deletes the staged
+    bundle object.
+    """
+    binary = _binary()
+    profile_id = _profile_id_for(frozen)
+    root = _stage_bundle(tmp_path, binary, profile_id,
+                         name="bundle-%s" % label)
+    if mutate is not None:
+        target = (root / "profiles" / "journal-candidates"
+                  / (profile_id + ".json"))
+        target.write_bytes(target.read_bytes() + mutate)
+    if remove_object:
+        (root / "bpf" / "conversion_journal.bpf.o").unlink()
+    with open(binary, "rb") as stream:
+        binary_digest = hashlib.sha256(stream.read()).hexdigest()
+    with open(os.path.join(REPO, "profiles", "journal-candidates",
+                           profile_id + ".json"), "rb") as stream:
+        profile_digest = hashlib.sha256(stream.read()).hexdigest()
+    files = {
+        "bin/memveil": binary_digest,
+        "profiles/journal-candidates/%s.json"
+        % profile_id: profile_digest,
+        "bpf/conversion_journal.bpf.o": hashlib.sha256(
+            _BUNDLE_OBJECT_BYTES).hexdigest(),
+    }
+    for key in drop:
+        del files[key]
+    candidate_bytes = json.dumps(
+        {"source": {"commit": "1" * 40}, "files": files},
+        sort_keys=True).encode("utf-8")
+    manifest, candidate, _ = _signed_manifest(
+        tmp_path, frozen, candidate_bytes,
+        "candidate-bundle-%s.json" % label)
+    monkeypatch.setenv("MEMVEIL_BIN",
+                       str(root / "bin" / "memveil"))
+    return _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
+                                       var, manifest, candidate)
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_mutated_bundle_profile_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    # Appended-newline mutation: the bundle bytes no longer
+    # match the closure pin, so the wrapper refuses — checkout
+    # fallback would have passed, so refusal proves
+    # bundle-first resolution.
+    proc = _bundle_case(tmp_path, monkeypatch, wrapper, arming,
+                        var, frozen, label, mutate=b"\n")
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "differ from the candidate closure" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+@pytest.mark.parametrize("missing", ("profile", "object"))
+def test_selftest_bundle_missing_closure_entry_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label, missing):
+    profile_id = _profile_id_for(frozen)
+    if missing == "profile":
+        key = "profiles/journal-candidates/%s.json" % profile_id
+        noun = "the packaged profile"
+    else:
+        key = "bpf/conversion_journal.bpf.o"
+        noun = "the packaged BPF object"
+    proc = _bundle_case(tmp_path, monkeypatch, wrapper, arming,
+                        var, frozen, label, drop=(key,))
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "does not bind %s" % noun in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_removed_bundle_object_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    proc = _bundle_case(tmp_path, monkeypatch, wrapper, arming,
+                        var, frozen, label, remove_object=True)
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "packaged BPF object is missing" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_unmutated_bundle_copy_accepted(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    proc = _bundle_case(tmp_path, monkeypatch, wrapper, arming,
+                        var, frozen, label)
+    assert proc.returncode == 0, proc.stdout[-800:]
+    assert "candidate-bound" in proc.stdout
+    assert "bundle-bound" in proc.stdout
+    assert "%s: PASS" % label in proc.stdout
