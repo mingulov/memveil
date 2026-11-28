@@ -698,6 +698,42 @@ def test_offline_flat_tree_guest_root_resolves():
         Path(REPO).resolve() / "tests" / "vm" / "kernels.lock.json"
 
 
+def test_offline_owned_region_flat_shipped_files_resolve():
+    import importlib.util
+    import shutil
+
+    import owned_region as nested_owned
+
+    staged = (("owned_region.py",
+               os.path.join(REPO, "tests", "confidential",
+                            "owned_region.py")),
+              ("kernels.lock.json",
+               os.path.join(REPO, "tests", "vm", "kernels.lock.json")),
+              ("memveil_region_oracle.c",
+               os.path.join(REPO, "tests", "kernel",
+                            "memveil_region_oracle.c")))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, src in staged:
+            shutil.copy(src, os.path.join(tmp, name))
+        spec = importlib.util.spec_from_file_location(
+            "flat_owned_region", os.path.join(tmp, "owned_region.py"))
+        flat = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(flat)
+        stage = Path(tmp).resolve()
+        assert flat.shipped_file("vm", "kernels.lock.json") == \
+            stage / "kernels.lock.json"
+        assert flat.shipped_file("kernel", "memveil_region_oracle.c") == \
+            stage / "memveil_region_oracle.c"
+        lock = json.loads(flat.shipped_file(
+            "vm", "kernels.lock.json").read_text())
+        assert lock["tools"]["bpftrace"] == _tracer_lock_version()
+    assert nested_owned.shipped_file("vm", "kernels.lock.json") == \
+        Path(REPO).resolve() / "tests" / "vm" / "kernels.lock.json"
+    assert nested_owned.shipped_file("kernel", "memveil_region_oracle.c") == \
+        Path(REPO).resolve() / "tests" / "kernel" / \
+        "memveil_region_oracle.c"
+
+
 def test_offline_owned_guest_knob_sets_caller_env():
     saved = os.environ.get(journal_guest.OWNED_GUEST_ENV)
     os.environ.pop(journal_guest.OWNED_GUEST_ENV, None)
