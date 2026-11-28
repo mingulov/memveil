@@ -47,10 +47,13 @@ import journal_guest  # noqa: E402
 REPO = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FROZEN_CODE = "journal_profile_not_admitted"
-# Note: the binary's "needs kernel 6.11+" floor fix appears only when an
-# admitted profile is explicitly supplied; this gate consumes the packaged
-# profile, so its below-floor refusal is the discovery fix below.
+# Branch 2 (packaged profile present, below-floor host): the floor
+# gate refuses before the status gate runs.
+FLOOR_FIX = "needs kernel 6.11+"
+# Branch 3 (packaged profile present, eligible host, unadmitted).
 UNADMITTED_FIX = "profile is not admitted for this host"
+# Branch 1 (no profile file where discovery looks): pinned by the
+# missing-profiles-dir offline leg, never by a live leg.
 DISCOVERY_FIX = "candidate profile unavailable for this host"
 UNKNOWN_FIX = "floor unknown"
 LEASE_VAR = "MEMVEIL_JOURNAL_LEASE"
@@ -369,8 +372,28 @@ def test_offline_host_row_refusal_names_its_gate():
     elif floor_eligible(release):
         assert UNADMITTED_FIX in proc.stderr
     else:
-        assert DISCOVERY_FIX in proc.stderr
+        assert FLOOR_FIX in proc.stderr
     print("vm-journal: host row %s refuses typed" % release)
+
+
+def test_offline_missing_profiles_dir_refusal_names_discovery():
+    """Branch 1: no profile file where discovery looks refuses typed."""
+    binary = binary_under_test()
+    with tempfile.TemporaryDirectory() as tmp:
+        empty = os.path.join(tmp, "profiles")
+        os.mkdir(empty)
+        target = os.path.join(tmp, "row")
+        proc = subprocess.run(
+            [binary, "record", "--output", target,
+             "--capability", "conversion-journal",
+             "--profiles-dir", empty],
+            capture_output=True, text=True, cwd=REPO, timeout=120)
+        assert proc.returncode == 3
+        assert FROZEN_CODE in proc.stderr
+        assert DISCOVERY_FIX in proc.stderr
+        assert not os.path.exists(target), \
+            "discovery refusal created output"
+    print("vm-journal: missing profiles dir refuses typed (branch 1)")
 
 
 def test_offline_serial_owned_tuples_exact():
@@ -776,6 +799,12 @@ def _guest_files(binary, module=None):
         ("memveil_region_oracle.c",
          os.path.join(REPO, "tests", "kernel",
                        "memveil_region_oracle.c")),
+        ("profiles/manifest.txt",
+         os.path.join(REPO, "profiles", "manifest.txt")),
+        ("profiles/journal-candidates/"
+         "linux-7.0.14-x86-journal-provisional.json",
+         os.path.join(REPO, "profiles", "journal-candidates",
+                       "linux-7.0.14-x86-journal-provisional.json")),
         ("memveil", binary),
     ]
     if module is not None:
@@ -837,7 +866,8 @@ def test_live_positive_owned_cycles_on_eligible_harness():
           "state unavailable")
     proc = run_ssh(lease, ["%s/memveil" % remote, "record",
                            "--output", "%s/refused" % remote,
-                           "--capability", "conversion-journal"],
+                           "--capability", "conversion-journal",
+                           "--profiles-dir", "%s/profiles" % remote],
                    timeout=120)
     assert proc.returncode == 3, \
         "harness journal path did not refuse: exit %d" % proc.returncode
@@ -852,15 +882,14 @@ def test_live_positive_owned_cycles_on_eligible_harness():
 
 
 def test_live_floor_refusal_on_subfloor_harness():
-    """Typed refusal on the below-floor harness: the discovery gate.
+    """Typed refusal on the below-floor harness: the floor gate.
 
-    The packaged profile is unadmitted and this gate never
-    supplies an admitted profile explicitly, so profile discovery
-    finds no candidate on a below-floor host (candidates are
-    filtered by the 6.11 floor before admission runs) and `record`
-    refuses with the discovery fix line. The `needs kernel 6.11+`
-    floor fix appears only when an admitted profile is explicitly
-    supplied, which this gate never does with the packaged profile.
+    The gate ships the packaged profile bytes to the guest and
+    points `record` at them with `--profiles-dir`, so discovery
+    reads the shipped file; the floor gate then refuses below
+    the 6.11 floor before the status gate runs (branch 2), with
+    exit 3 + the frozen code + the floor fix line. No attach, no
+    output, no shared-state claim.
     """
     try:
         lease = require_lease(SUBFLOOR_VAR)
@@ -880,14 +909,14 @@ def test_live_floor_refusal_on_subfloor_harness():
     assert before.returncode == 0
     proc = run_ssh(lease, ["%s/memveil" % remote, "record",
                            "--output", "%s/refused" % remote,
-                           "--capability", "conversion-journal"],
+                           "--capability", "conversion-journal",
+                           "--profiles-dir", "%s/profiles" % remote],
                    timeout=120)
     assert proc.returncode == 3, \
         "subfloor journal path did not refuse: exit %d" % proc.returncode
     assert FROZEN_CODE in proc.stderr
-    # Discovery gate, not the explicit-profile floor gate: no
-    # candidate survives the floor filter, so admission never runs.
-    assert DISCOVERY_FIX in proc.stderr
+    # Branch 2: the floor gate refuses before the status gate runs.
+    assert FLOOR_FIX in proc.stderr
     assert "attached" not in proc.stderr.lower()
     assert "shared_bytes" not in proc.stderr
     proc = run_ssh(lease, ["test", "!", "-e", "%s/refused" % remote],
