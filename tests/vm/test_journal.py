@@ -174,6 +174,20 @@ def run_ssh(lease, remote_argv, timeout=120):
         timeout=timeout)
 
 
+def _resolve_ship_path(path):
+    """One shipment input dereferenced to a regular file.
+
+    Symlinks (e.g. a build-tree link to the release binary) resolve
+    to their target bytes so the archive carries bytes, never a
+    dangling link. Anything that is not a regular file refuses.
+    """
+    resolved = os.path.realpath(path)
+    if not os.path.isfile(resolved):
+        raise ValueError("shipment input is not a regular file: %s"
+                         % path)
+    return resolved
+
+
 def ship_tree(lease, files, remote_dir, timeout=180):
     """Copy exact tree bytes plus inputs; hash-verify every file."""
     import tarfile
@@ -183,7 +197,7 @@ def ship_tree(lease, files, remote_dir, timeout=180):
         bundle = os.path.join(tmp, "ship.tar.gz")
         with tarfile.open(bundle, "w:gz") as archive:
             for name, path in files:
-                archive.add(path, arcname=name)
+                archive.add(_resolve_ship_path(path), arcname=name)
         with open(bundle, "rb") as stream:
             proc = subprocess.run(
                 ["ssh", "-p", lease[2], "-o", "BatchMode=yes",
@@ -197,7 +211,8 @@ def ship_tree(lease, files, remote_dir, timeout=180):
             raise ValueError("guest shipment failed: %s"
                              % proc.stderr[-300:])
     for name, path in files:
-        want = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        want = hashlib.sha256(
+            Path(_resolve_ship_path(path)).read_bytes()).hexdigest()
         proc = run_ssh(lease, ["sha256sum", "%s/%s" % (remote_dir, name)],
                        timeout=60)
         if proc.returncode or proc.stdout.split()[0] != want:
@@ -593,6 +608,35 @@ def test_offline_export_verdict_accepts_clean_rejects_dirty():
     del dirty["transport"]["cycles"][0]
     with pytest.raises(AssertionError):
         verify_exports(dirty, 4, "bpftrace v0.25.0")
+
+
+def test_offline_symlinked_shipment_ships_bytes():
+    import tarfile
+    import hashlib
+
+    with tempfile.TemporaryDirectory() as tmp:
+        payload = os.path.join(tmp, "payload.bin")
+        data = b"symlink-shipment-regression\x00\x01\x02" * 64
+        Path(payload).write_bytes(data)
+        link = os.path.join(tmp, "memveil")
+        os.symlink(payload, link)
+        resolved = _resolve_ship_path(link)
+        assert os.path.isfile(resolved)
+        assert not os.path.islink(resolved)
+        bundle = os.path.join(tmp, "ship.tar.gz")
+        with tarfile.open(bundle, "w:gz") as archive:
+            archive.add(resolved, arcname="memveil")
+        with tarfile.open(bundle, "r:gz") as archive:
+            member = archive.getmember("memveil")
+            assert member.type == tarfile.REGTYPE
+            assert member.isreg()
+            shipped = archive.extractfile(member).read()
+        assert hashlib.sha256(shipped).hexdigest() == \
+            hashlib.sha256(data).hexdigest()
+        with pytest.raises(ValueError):
+            _resolve_ship_path(os.path.join(tmp, "missing"))
+        with pytest.raises(ValueError):
+            _resolve_ship_path(tmp)
 
 
 def _tracer_lock_version():
