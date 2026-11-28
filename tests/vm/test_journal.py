@@ -530,76 +530,75 @@ def gate_sentinel_argv(token, remote_dir):
     return ["sh -c " + shlex.quote(script)]
 
 
-def _grep_word(text):
-    """Escape a literal word for a grep -E pattern."""
-    return "".join("\\" + char if char in ".[]\\^$*+?{}()|" else char
-                  for char in text)
-
-
 def orphan_claimed_listing_argv(remote_dir):
     """Remote argv listing exact-shape orphan claimed-dirs.
 
-    ONE join-proof element (`sh -c` plus the shlex-quoted
-    script, the same shape as the claim-time sentinel
-    write): `find` the parent with NUL-delimited
-    basenames, `grep -z -E` for the exact rename shape
-    (`<base>-claimed-` + 32 hex, the shared constants).
-    NUL delimiting — never `ls` text lines — keeps a
-    parent entry with an embedded newline ONE record, so
-    a crafted fragment can never match the anchored
-    pattern as a false orphan. The grep is a prefilter
-    ONLY — the local matcher re-verifies every
-    NUL-separated entry — and it keeps arbitrary parent
-    bytes (non-UTF8 names a text-mode read could not
-    decode) off the wire; matches stay hex/ASCII-safe.
-    Exit 0 with the (possibly empty) NUL-separated
-    candidates; a missing parent exits 3 (a failed
-    listing is a probe failure, never a verdict). The
-    pipeline runs under `set -o pipefail` with the
-    grep's clean-no-match swallowed INSIDE the
-    pipeline (`{ grep ... || test $? -eq 1; }`), so a
-    nonzero pipeline status is always a find (or grep
-    error) failure and exits 3: grep-match prints
-    candidates (0), grep-no-match with find OK is
-    clean/empty (0), find failure surfaces nonzero via
-    pipefail (3). Bare pipefail alone would NOT
-    suffice: find exits 1 on an unreadable parent and
-    grep over the empty input exits 1 too, so the
-    failure would still mask as clean. A parent
-    vanishing between the existence check and the find
-    would list empty, but the exclusive mkdir right
-    after then fails loudly — the listing is a
-    detector, the mkdir the guard. GNU findutils+grep
-    only; no guest python3 at claim time.
+    ONE pipeline-free find invocation as plain argv — no
+    `sh -c`, no pipeline, no grep. A pipeline would need
+    pipefail/PIPESTATUS to observe find's exit code, and
+    NEITHER exists on the guest dash (the previous
+    `set -o pipefail` script died there with `set:
+    Illegal option -o pipefail`), while NUL bytes cannot
+    live in shell variables either. `find` the parent at
+    depth exactly one with `-regextype posix-extended
+    -regex <full-path pattern> -print0`, where the
+    pattern is the FULL literal path
+    `<parent>/<base>-claimed-` + 32 hex (Python
+    `re.escape`-quoted; the 32-hex class is the only
+    wildcard). GNU findutils `-regex` full-matches the
+    whole path, so a newline-containing name can never
+    match (no `\n` in the pattern); find exits nonzero
+    on errors (an unreadable or missing parent is a
+    probe failure, never clean). Every element is
+    space-free for the fixed gate paths, so ssh joining
+    is harmless — join-proof by construction (join +
+    re-split is the identity on space-free words, and
+    the remote shell stripping the `re.escape`
+    backslashes still leaves literal `-`, which needs
+    no escape in ERE outside brackets). Matches stay
+    hex/ASCII-safe, so non-UTF8 parent bytes never
+    reach the wire; the local matcher re-verifies every
+    NUL-separated entry as defense in depth. A parent
+    vanishing mid-listing lists empty or fails, but the
+    exclusive mkdir right after then fails loudly — the
+    listing is a detector, the mkdir the guard. GNU
+    findutils only; no guest python3 at claim time.
     """
     parent = os.path.dirname(remote_dir)
-    pattern = "^%s%s%s$" % (_grep_word(os.path.basename(remote_dir)),
-                            _grep_word(CLAIMED_DIR_INFIX),
-                            CLAIMED_TOKEN_RE)
-    script = ("test -d %s || exit 3; set -o pipefail; "
-              "find %s -mindepth 1 -maxdepth 1 -printf '%%f\\0' "
-              "2>/dev/null | { grep -z -E -e %s || test $? -eq 1; } "
-              "|| exit 3"
-              % (shlex.quote(parent), shlex.quote(parent),
-                 shlex.quote(pattern)))
-    return ["sh -c " + shlex.quote(script)]
+    pattern = "%s/%s%s%s" % (
+        re.escape(parent),
+        re.escape(os.path.basename(remote_dir)),
+        re.escape(CLAIMED_DIR_INFIX),
+        CLAIMED_TOKEN_RE)
+    return ["find", parent,
+            "-mindepth", "1", "-maxdepth", "1",
+            "-regextype", "posix-extended",
+            "-regex", pattern,
+            "-print0"]
 
 
 def _orphan_claimed_names(listing, basename):
     """Tight local re-match over a NUL-separated parent listing.
 
-    `<base>-claimed-` + 32 lowercase hex, the exact rename
-    shape shared with the removal builder: unrelated
-    parent entries never match, whatever the remote
-    prefilter passed through. Entries split on NUL (the
-    remote `find -printf` delimiter), never on newlines:
-    an entry with an embedded newline stays one entry
-    and fullmatch rejects it.
+    The remote `find -print0` emits matching FULL paths;
+    each NUL-separated entry is basename-stripped and
+    re-matched against the exact rename shape
+    (`<base>-claimed-` + 32 lowercase hex, shared with
+    the removal builder): unrelated parent entries never
+    match, whatever the remote `-regex` passed through.
+    Entries split on NUL (the remote `-print0`
+    delimiter), never on newlines: an entry with an
+    embedded newline stays one entry and fullmatch
+    rejects it.
     """
     shape = re.compile(re.escape(basename) + CLAIMED_DIR_INFIX
                        + CLAIMED_TOKEN_RE)
-    return sorted(entry for entry in listing.split("\x00")
-                  if shape.fullmatch(entry))
+    names = []
+    for entry in listing.split("\x00"):
+        name = os.path.basename(entry)
+        if shape.fullmatch(name):
+            names.append(name)
+    return sorted(names)
 
 
 def refuse_orphan_claimed_dirs(lease, remote_dir):
@@ -610,12 +609,12 @@ def refuse_orphan_claimed_dirs(lease, remote_dir):
     `<base>-claimed-<token>` dirs behind; the stale-dir
     probe only checks the ORIGINAL path, so without this
     listing the next claim would proceed and orphans
-    would accumulate silently. The remote prefilter
-    lists only exact-shape candidates and the local
-    matcher re-verifies every NUL-separated entry;
-    any surviving orphan
-    refuses the claim loudly (StaleDirRefusal, entries
-    named with the manual-removal command shape) — never
+    would accumulate silently. The remote find lists
+    only exact-shape full paths and the local matcher
+    re-verifies every NUL-separated entry; any
+    surviving orphan refuses the claim loudly
+    (StaleDirRefusal, entries named with the
+    manual-removal command shape) — never
     auto-deleted: unknown dirs are manual cleanup, same
     as the stale-dir rule. A failed listing is a probe
     failure, not a verdict.
@@ -2499,7 +2498,7 @@ def test_offline_failed_shipment_cleans_adopted_dir(
             for word in remote_argv)
         # Hermetic orphan listing: the claim step checks
         # and lists the fixed parent (/tmp) through the
-        # exact-shape grep — rewrite that parent into tmp
+        # exact-shape find — rewrite that parent into tmp
         # so the leg never depends on ambient host state.
         joined = joined.replace(" /tmp ", " %s " % tmp_path)
         return run(joined, shell=True, capture_output=True,
@@ -2543,7 +2542,9 @@ def test_offline_mkdir_race_refuses_without_cleanup(
             word.replace("/tmp/memveil-journal-gate", str(gate))
             for word in remote_argv)
         # Hermetic orphan listing (see above): the fixed
-        # parent rewrites into tmp.
+        # parent rewrites into tmp (the bare parent word
+        # and the full-path `-regex` both rewrite, so the
+        # find still matches the rewritten parent).
         joined = joined.replace(" /tmp ", " %s " % tmp_path)
         if remote_argv[0] == "mkdir":
             # The race: a foreign entry lands after the probe
@@ -2574,30 +2575,38 @@ def test_offline_orphan_matcher_pins_the_rename_shape():
     prefixes, non-hex/short/long/uppercase tokens, the
     dotted lookalike (the removal renames with dashes,
     never dots), the bare infix, odd names, and
-    embedded-newline decoys never do. Entries arrive
-    NUL-separated (the remote `find -printf` delimiter),
-    never newline-split: a decoy stays one entry and
-    fullmatch rejects it.
+    embedded-newline decoys never do. Entries arrive as
+    NUL-separated FULL paths (the remote `find -print0`
+    wire shape), never newline-split: each entry is
+    basename-stripped and fullmatched, so a decoy stays
+    one entry and fullmatch rejects it (basename-only
+    strings match identically — the strip is a
+    pass-through for them).
     """
     module = sys.modules[__name__]
     listing = "\x00".join([
         "gate-claimed-%s" % ("ab" * 16),
         "gate-claimed-%s" % ("00" * 16),
+        "/tmp/gate-claimed-%s" % ("12" * 16),
         "gate-claimed-xyz",
+        "/tmp/gate-claimed-xyz",
         "gate-claimed-%s" % ("ab" * 15),
         "gate-claimed-%s0" % ("ab" * 16),
         "gate-claimed-%s" % ("AB" * 16),
         "gate.claimed.%s" % ("ab" * 16),
+        "/tmp/gate.claimed.%s" % ("ab" * 16),
         "other-claimed-%s" % ("ab" * 16),
         "gate-claimed",
         "gate-claimedx%s" % ("ab" * 16),
         "syslog",
         "gate-claimed-ab\u00e9",
         "x\ngate-claimed-%s" % ("de" * 16),
+        "/tmp/x\ngate-claimed-%s" % ("de" * 16),
         "gate-claimed-%s\ntail" % ("cd" * 16),
     ])
     assert module._orphan_claimed_names(listing, "gate") == [
         "gate-claimed-%s" % ("00" * 16),
+        "gate-claimed-%s" % ("12" * 16),
         "gate-claimed-%s" % ("ab" * 16)]
     assert module._orphan_claimed_names("", "gate") == []
     assert module._orphan_claimed_names(listing, "other") == [
@@ -2637,9 +2646,9 @@ def test_offline_orphan_claimed_dirs_refuse_new_claim(
 
     def listing_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        assert len(remote_argv) == 1 and \
-            "grep -z" in remote_argv[0], remote_argv
-        return run(" ".join(remote_argv), shell=True,
+        assert remote_argv[:1] == ["find"] and \
+            "-regextype" in remote_argv, remote_argv
+        return run(list(remote_argv),
                    capture_output=True, text=True,
                    timeout=timeout)
 
@@ -2696,8 +2705,8 @@ def test_offline_claim_ignores_unrelated_parent_entries(
 
     def listing_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        if len(remote_argv) == 1 and "grep -z" in remote_argv[0]:
-            return run(" ".join(remote_argv), shell=True,
+        if remote_argv[:1] == ["find"]:
+            return run(list(remote_argv),
                        capture_output=True, text=True,
                        timeout=timeout)
         return types.SimpleNamespace(returncode=0, stdout="",
@@ -2712,7 +2721,7 @@ def test_offline_claim_ignores_unrelated_parent_entries(
     assert len(second) == 32
     assert first != second, "claim tokens must be unique per claim"
     assert [argv for argv in seen
-            if len(argv) == 1 and "grep -z" in argv[0]] != [], \
+            if argv[:1] == ["find"]] != [], \
         "claim must list the parent first"
     assert ["mkdir", str(gate)] in seen, \
         "clean parents must reach the exclusive mkdir"
@@ -2721,29 +2730,32 @@ def test_offline_claim_ignores_unrelated_parent_entries(
 def test_offline_orphan_scan_ignores_newline_decoy(monkeypatch):
     """The orphan scan splits on NUL: newline decoys never match.
 
-    Mocked transport returning crafted NUL-separated bytes
-    through the real claim entry: a newline-embedded decoy
-    (`x\\n<base>-claimed-<hex>`, passed through raw as if
-    the prefilter let it by) is ignored — the claim
-    proceeds to the exclusive mkdir — while a real orphan
-    in the same stream refuses naming ONLY it.
-    Near-misses and an empty parent proceed. The listing
-    argv keeps its single join-proof element shape.
+    Mocked transport returning crafted NUL-separated full
+    paths through the real claim entry: a
+    newline-embedded decoy (`<parent>/x\\n<base>-claimed-
+    <hex>`, passed through raw as if find let it by —
+    the local matcher is defense in depth) is ignored —
+    the claim proceeds to the exclusive mkdir — while a
+    real orphan in the same stream refuses naming ONLY
+    it. Near-misses and an empty parent proceed. The
+    listing argv is plain pipeline-free find argv (no
+    shell, no pipeline).
     """
     import types
 
     module = sys.modules[__name__]
     gate = "/tmp/memveil-nul-gate"
     base = "memveil-nul-gate"
-    real = "%s-claimed-%s" % (base, "ab" * 16)
-    decoy = "x\n%s-claimed-%s" % (base, "de" * 16)
-    near = "%s-claimed-xyz" % base
+    parent = os.path.dirname(gate)
+    real = "%s/%s-claimed-%s" % (parent, base, "ab" * 16)
+    decoy = "%s/x\n%s-claimed-%s" % (parent, base, "de" * 16)
+    near = "%s/%s-claimed-xyz" % (parent, base)
     listing = {"out": ""}
     seen = []
 
     def crafted_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        if len(remote_argv) == 1 and "grep -z" in remote_argv[0]:
+        if remote_argv[:1] == ["find"]:
             return types.SimpleNamespace(
                 returncode=0, stdout=listing["out"], stderr="")
         return types.SimpleNamespace(returncode=0, stdout="",
@@ -2753,14 +2765,16 @@ def test_offline_orphan_scan_ignores_newline_decoy(monkeypatch):
 
     def listing_argv():
         found = [argv for argv in seen
-                 if len(argv) == 1 and "grep -z" in argv[0]]
+                 if argv[:1] == ["find"]]
         assert len(found) == 1, \
             "the claim must list the parent exactly once"
-        assert found[0][0].startswith("sh -c "), \
-            "the listing keeps its join-proof element shape"
-        assert "-printf" in found[0][0] and \
-            "grep -z -E" in found[0][0], \
-            "the listing stays null-delimited"
+        assert "sh -c" not in " ".join(found[0]), \
+            "the listing uses no shell"
+        assert "-regextype" in found[0] and \
+            "-regex" in found[0] and "-print0" in found[0], \
+            "the listing stays a null-delimited exact-shape find"
+        assert all(" " not in word for word in found[0]), \
+            "every listing word is space-free, so ssh joining is harmless"
         return found[0]
 
     # Decoy + near-miss only: both ignored, mkdir reached.
@@ -2780,7 +2794,7 @@ def test_offline_orphan_scan_ignores_newline_decoy(monkeypatch):
                        match="orphaned claimed gate dirs") as excinfo:
         module.claim_remote_dir(None, gate)
     message = str(excinfo.value)
-    assert "%s/%s" % (os.path.dirname(gate), real) in message, \
+    assert real in message, \
         "the refusal must name the real orphan"
     assert "de" * 16 not in message, \
         "the newline decoy's fragment must never report"
@@ -2819,9 +2833,8 @@ def test_offline_orphan_scan_failed_listing_is_a_probe_failure(
 
     def listing_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        assert len(remote_argv) == 1 and \
-            "grep -z" in remote_argv[0], remote_argv
-        return run(" ".join(remote_argv), shell=True,
+        assert remote_argv[:1] == ["find"], remote_argv
+        return run(list(remote_argv),
                    capture_output=True, text=True,
                    timeout=timeout)
 
@@ -2833,6 +2846,37 @@ def test_offline_orphan_scan_failed_listing_is_a_probe_failure(
             module.claim_remote_dir(None, str(gate))
     finally:
         os.chmod(tmp_path, 0o700)
+    assert [argv for argv in seen if "mkdir" in argv[0]] == [], \
+        "a failed listing must never reach the exclusive mkdir"
+
+
+def test_offline_orphan_scan_missing_parent_is_a_probe_failure(
+        monkeypatch, tmp_path):
+    """A missing parent fails the orphan listing, never reads clean.
+
+    The exact find argv, executed locally against a
+    parent that does not exist: find exits nonzero with
+    no candidates, so the claim raises the listing probe
+    failure (AssertionError) and the exclusive mkdir is
+    never reached.
+    """
+    from subprocess import run
+
+    module = sys.modules[__name__]
+    gate = tmp_path / "missing-parent" / "gate"
+    seen = []
+
+    def listing_run_ssh(lease, remote_argv, timeout=120):
+        seen.append(list(remote_argv))
+        assert remote_argv[:1] == ["find"], remote_argv
+        return run(list(remote_argv),
+                   capture_output=True, text=True,
+                   timeout=timeout)
+
+    monkeypatch.setattr(module, "run_ssh", listing_run_ssh)
+    with pytest.raises(AssertionError,
+                       match="orphan listing failed"):
+        module.claim_remote_dir(None, str(gate))
     assert [argv for argv in seen if "mkdir" in argv[0]] == [], \
         "a failed listing must never reach the exclusive mkdir"
 
@@ -3621,8 +3665,7 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
                 # The single verified removal (no scripted
                 # reply): success removes the leg's own dir.
                 return subprocess.CompletedProcess([], 0, "", "")
-            if len(remote_argv) == 1 and \
-                    "grep -z" in remote_argv[0]:
+            if remote_argv[:1] == ["find"]:
                 # Orphan claimed-dir listing (no scripted
                 # reply): a clean parent lists nothing.
                 return subprocess.CompletedProcess([], 0, "", "")
@@ -3716,8 +3759,7 @@ def test_offline_mocked_entry_refuses_duplicate_export(monkeypatch):
     scripted = iter(replies)
 
     def routed_run_ssh(lease, remote_argv, timeout=120):
-        if len(remote_argv) == 1 and \
-                "grep -z" in remote_argv[0]:
+        if remote_argv[:1] == ["find"]:
             # Orphan claimed-dir listing: a clean parent.
             return subprocess.CompletedProcess([], 0, "", "")
         if len(remote_argv) == 1 and \
@@ -3787,8 +3829,7 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
                 # reply): success removes the leg's own dir.
                 return types.SimpleNamespace(returncode=0, stdout="",
                                              stderr="")
-            if len(remote_argv) == 1 and \
-                    "grep -z" in remote_argv[0]:
+            if remote_argv[:1] == ["find"]:
                 # Orphan claimed-dir listing (no scripted
                 # reply): a clean parent lists nothing.
                 return types.SimpleNamespace(returncode=0, stdout="",
