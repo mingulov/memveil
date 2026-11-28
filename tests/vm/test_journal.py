@@ -642,6 +642,38 @@ def test_offline_symlinked_shipment_ships_bytes():
             _resolve_ship_path(tmp)
 
 
+def test_offline_flat_tree_guest_root_resolves():
+    import importlib.util
+    import shutil
+
+    staged = (("journal_guest.py",
+               os.path.join(REPO, "tests", "vm", "journal_guest.py")),
+              ("owned_region.py",
+               os.path.join(REPO, "tests", "confidential",
+                            "owned_region.py")),
+              ("kernels.lock.json",
+               os.path.join(REPO, "tests", "vm", "kernels.lock.json")))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, src in staged:
+            shutil.copy(src, os.path.join(tmp, name))
+        spec = importlib.util.spec_from_file_location(
+            "flat_journal_guest", os.path.join(tmp, "journal_guest.py"))
+        flat = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(flat)
+        stage = Path(tmp).resolve()
+        assert flat.guest_root() == stage
+        assert flat.owned_region_dir() == stage
+        assert flat.shipped_lock_path() == stage / "kernels.lock.json"
+        lock = json.loads(flat.shipped_lock_path().read_text())
+        assert lock["tools"]["bpftrace"] == _tracer_lock_version()
+        owned = flat.load_owned_region()
+        assert callable(owned.parse_ledger)
+        assert callable(owned.transport)
+    assert journal_guest.guest_root() == Path(REPO).resolve()
+    assert journal_guest.shipped_lock_path() == \
+        Path(REPO).resolve() / "tests" / "vm" / "kernels.lock.json"
+
+
 def _tracer_lock_version():
     with open(os.path.join(REPO, "tests", "vm", "kernels.lock.json"),
               encoding="utf-8") as stream:

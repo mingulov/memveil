@@ -35,17 +35,60 @@ PER_CPU_MAPS = ("@journal_req", "@journal_res")
 
 
 def guest_root():
-    """Repository root above this file (host or shipped guest tree)."""
-    return Path(__file__).resolve().parent.parent.parent
+    """Repository root above this file (host or shipped guest tree).
+
+    The gate ships the guest files FLAT (journal_guest.py,
+    owned_region.py, kernels.lock.json side by side), so beside
+    the script the root is the script's own directory; in the
+    host repo tree (tests/vm/journal_guest.py) it is the third
+    parent as before.
+    """
+    here = Path(__file__).resolve().parent
+    if ((here / "kernels.lock.json").is_file()
+            and (here / "owned_region.py").is_file()):
+        return here
+    return here.parent.parent
+
+
+def owned_region_dir():
+    """Directory holding the shipped owned-oracle runner.
+
+    Flat guest tree: the root itself; host repo tree:
+    root/tests/confidential. Refuses when the runner is in
+    neither layout instead of running a partial collection.
+    """
+    root = guest_root()
+    if (root / "owned_region.py").is_file():
+        return root
+    nested = root / "tests" / "confidential"
+    if (nested / "owned_region.py").is_file():
+        return nested
+    raise ValueError("owned oracle runner is not shipped with this guest")
+
+
+def shipped_lock_path():
+    """Path of the shipped kernels lock in either layout.
+
+    Flat guest tree: beside the root; host repo tree:
+    root/tests/vm. Refuses when the lock is in neither layout.
+    """
+    root = guest_root()
+    flat = root / "kernels.lock.json"
+    if flat.is_file():
+        return flat
+    nested = root / "tests" / "vm" / "kernels.lock.json"
+    if nested.is_file():
+        return nested
+    raise ValueError("shipped kernels lock is missing")
 
 
 def load_owned_region():
-    """Import the owned-oracle runner from beside this script.
+    """Import the owned-oracle runner from the shipped tree.
 
     The guest tree ships the exact tree bytes; a missing import
     refuses instead of running a partial collection.
     """
-    sys.path.insert(0, str(guest_root() / "tests" / "confidential"))
+    sys.path.insert(0, str(owned_region_dir()))
     try:
         import owned_region
     except ImportError:
@@ -141,8 +184,7 @@ def collect(args):
     version = subprocess.run([tracer, "--version"], capture_output=True,
                              text=True, check=True,
                              timeout=60).stdout.strip()
-    lock = json.loads((guest_root() / "tests" / "vm"
-                       / "kernels.lock.json").read_text())
+    lock = json.loads(shipped_lock_path().read_text())
     if version != lock["tools"]["bpftrace"]:
         raise ValueError("tracer version differs from the shipped lock")
     owned_region = load_owned_region()
@@ -179,8 +221,7 @@ def run_per_cpu_pass(owned_region, module, output, pages, tracer):
 
     epoch = secrets.randbelow(2**64 - 1) + 1
     target = output / "percpu-cycle.json"
-    child = [sys.executable, str(guest_root() / "tests" / "confidential"
-                                 / "owned_region.py"),
+    child = [sys.executable, str(owned_region_dir() / "owned_region.py"),
              "--worker", "--module", str(module.resolve()),
              "--output", str(target.resolve()), "--epoch", str(epoch),
              "--pages", str(pages), "--retain-seconds", "0"]
