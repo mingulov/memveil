@@ -47,7 +47,9 @@ import journal_guest  # noqa: E402
 REPO = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FROZEN_CODE = "journal_profile_not_admitted"
-FLOOR_FIX = "needs kernel 6.11+"
+# Note: the binary's "needs kernel 6.11+" floor fix appears only when an
+# admitted profile is explicitly supplied; this gate consumes the packaged
+# profile, so its below-floor refusal is the discovery fix below.
 UNADMITTED_FIX = "profile is not admitted for this host"
 DISCOVERY_FIX = "candidate profile unavailable for this host"
 UNKNOWN_FIX = "floor unknown"
@@ -343,7 +345,7 @@ def test_offline_host_row_refusal_names_its_gate():
     elif floor_eligible(release):
         assert UNADMITTED_FIX in proc.stderr
     else:
-        assert FLOOR_FIX in proc.stderr
+        assert DISCOVERY_FIX in proc.stderr
     print("vm-journal: host row %s refuses typed" % release)
 
 
