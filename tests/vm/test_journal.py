@@ -34,6 +34,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -442,6 +443,22 @@ GATE_SENTINEL_NAME = ".gate-ownership"
 _gate_tokens = {}
 
 
+def gate_sentinel_argv(token, remote_dir):
+    """Remote argv writing the gate ownership sentinel.
+
+    ssh JOINS argv with spaces instead of preserving argument
+    boundaries, so a `["sh", "-c", script]` triple arrives as
+    `sh -c <script words...>` and `-c` consumes only the first
+    word (the live claim then fails with an unwritable
+    sentinel). This argv is therefore ONE element — `sh -c`
+    plus the shlex-quoted script — which joining leaves
+    intact for the remote shell to parse.
+    """
+    script = ("printf '%%s' '%s' > '%s/%s'"
+              % (token, remote_dir, GATE_SENTINEL_NAME))
+    return ["sh -c " + shlex.quote(script)]
+
+
 def claim_remote_dir(lease, remote_dir):
     """Exclusive creation as creation+ownership (no TOCTOU adoption).
 
@@ -465,9 +482,8 @@ def claim_remote_dir(lease, remote_dir):
             "failed: %s)" % (remote_dir,
                              proc.stderr[-200:].strip()))
     token = secrets.token_hex(16)
-    proc = run_ssh(lease, ["sh", "-c",
-                           "printf '%%s' '%s' > '%s/%s'"
-                           % (token, remote_dir, GATE_SENTINEL_NAME)],
+    proc = run_ssh(lease,
+                   gate_sentinel_argv(token, remote_dir),
                    timeout=60)
     if proc.returncode != 0:
         _best_effort_cleanup(lease, remote_dir, sudo=False,
@@ -2161,10 +2177,15 @@ def test_offline_failed_shipment_cleans_adopted_dir(
         if remote_argv[0] == "uname":
             return CompletedProcess(remote_argv, 0,
                                     "6.8.0-147-generic", "")
-        return run([word.replace("/tmp/memveil-journal-gate",
-                                 str(gate))
-                    for word in remote_argv],
-                   capture_output=True, text=True, timeout=timeout)
+        # ssh-style joining: ssh joins argv with spaces for the
+        # remote shell, so the local stand-in joins too and runs
+        # through the shell (the single-element quoted sentinel
+        # write executes; space-free argv is unaffected).
+        joined = " ".join(
+            word.replace("/tmp/memveil-journal-gate", str(gate))
+            for word in remote_argv)
+        return run(joined, shell=True, capture_output=True,
+                   text=True, timeout=timeout)
 
     def failing_ship(lease, files, remote_dir, timeout=180):
         (gate / "partial").touch()
@@ -2198,15 +2219,18 @@ def test_offline_mkdir_race_refuses_without_cleanup(
         if remote_argv[0] == "uname":
             return CompletedProcess(remote_argv, 0,
                                     "6.8.0-147-generic", "")
-        local = [word.replace("/tmp/memveil-journal-gate", str(gate))
-                 for word in remote_argv]
+        # ssh-style joining (what ssh does with the argv on the
+        # remote side): join with spaces, run through the shell.
+        joined = " ".join(
+            word.replace("/tmp/memveil-journal-gate", str(gate))
+            for word in remote_argv)
         if remote_argv[0] == "mkdir":
             # The race: a foreign entry lands after the probe
             # passed, so the exclusive claim fails EEXIST.
             gate.mkdir()
             (gate / "sentinel").write_text("foreign")
-        return run(local, capture_output=True, text=True,
-                   timeout=timeout)
+        return run(joined, shell=True, capture_output=True,
+                   text=True, timeout=timeout)
 
     def noting_ship(*args):
         shipped.append(True)
@@ -2234,11 +2258,14 @@ def test_offline_swapped_gate_dir_refuses_and_survives(
     from subprocess import run
 
     module = sys.modules[__name__]
+    # ssh-style joining: the local stand-in joins argv with
+    # spaces and runs it through the shell, exactly what ssh
+    # does with the argv on the remote side.
     monkeypatch.setattr(
         module, "run_ssh",
         lambda lease, remote_argv, timeout=120: run(
-            remote_argv, capture_output=True, text=True,
-            timeout=timeout))
+            " ".join(remote_argv), shell=True,
+            capture_output=True, text=True, timeout=timeout))
     gate = tmp_path / "gate"
     first = claim_remote_dir(None, str(gate))
     other = tmp_path / "other"
@@ -2263,6 +2290,38 @@ def test_offline_swapped_gate_dir_refuses_and_survives(
         confirm_remote_dir_adopted(None, str(stranger),
                                    stranger_adopted)
     assert stranger_adopted == []
+
+
+def test_offline_sentinel_command_survives_ssh_joining(
+        monkeypatch, tmp_path):
+    """The claim-time sentinel write survives ssh argv-joining.
+
+    ssh joins remote argv with single spaces for the remote
+    shell, so the stand-in joins the EXACT argv the real claim
+    helper sends and runs the joined string through the local
+    `sh`: the sentinel file must land carrying the exact token
+    bytes (regression leg for the live-claim `sh -c`
+    mis-execution, where joining split the script and `-c`
+    consumed only its first word).
+    """
+    from subprocess import run
+
+    module = sys.modules[__name__]
+    seen = []
+    gate = tmp_path / "gate"
+
+    def joining_run_ssh(lease, remote_argv, timeout=120):
+        seen.append(list(remote_argv))
+        return run(" ".join(remote_argv), shell=True,
+                   capture_output=True, text=True,
+                   timeout=timeout)
+
+    monkeypatch.setattr(module, "run_ssh", joining_run_ssh)
+    token = claim_remote_dir(None, str(gate))
+    assert [argv for argv in seen if len(argv) == 1] != [], \
+        "sentinel write must be one join-proof argv element"
+    assert (gate / GATE_SENTINEL_NAME).read_bytes() == \
+        token.encode("ascii")
 
 
 def test_offline_unparseable_release_refuses_before_floor_verdict():
@@ -2738,8 +2797,10 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
 
         def routed_run_ssh(lease, remote_argv, timeout=120):
             seen.append(list(remote_argv))
-            if remote_argv[0] == "sh":
-                # Claim-time sentinel write (no scripted reply).
+            if len(remote_argv) == 1 and \
+                    remote_argv[0].startswith("sh -c "):
+                # Claim-time sentinel write (no scripted reply):
+                # the only single-element argv the gate sends.
                 return subprocess.CompletedProcess([], 0, "", "")
             if remote_argv[0] == "cat" and remote_argv[1].endswith(
                     "/" + GATE_SENTINEL_NAME):
@@ -2816,8 +2877,10 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
 
         def routed_run_ssh(lease, remote_argv, timeout=120):
             seen.append(list(remote_argv))
-            if remote_argv[0] == "sh":
-                # Claim-time sentinel write (no scripted reply).
+            if len(remote_argv) == 1 and \
+                    remote_argv[0].startswith("sh -c "):
+                # Claim-time sentinel write (no scripted reply):
+                # the only single-element argv the gate sends.
                 return types.SimpleNamespace(returncode=0, stdout="",
                                              stderr="")
             if remote_argv[0] == "cat" and remote_argv[1].endswith(
