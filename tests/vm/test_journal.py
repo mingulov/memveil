@@ -534,36 +534,53 @@ def orphan_claimed_listing_argv(remote_dir):
 
     ONE join-proof element (`sh -c` plus the shlex-quoted
     script, the same shape as the claim-time sentinel
-    write): `ls` the parent, `grep -E` for the exact
-    rename shape (`<base>-claimed-` + 32 hex). The grep is
-    a prefilter ONLY — the local matcher re-verifies
-    every line — and it keeps arbitrary parent bytes
-    (non-UTF8 names a text-mode read could not decode)
-    off the wire. Exit 0 with the (possibly empty)
-    candidate lines; a failed listing exits 3.
+    write): `find` the parent with NUL-delimited
+    basenames, `grep -z -E` for the exact rename shape
+    (`<base>-claimed-` + 32 hex, the shared constants).
+    NUL delimiting — never `ls` text lines — keeps a
+    parent entry with an embedded newline ONE record, so
+    a crafted fragment can never match the anchored
+    pattern as a false orphan. The grep is a prefilter
+    ONLY — the local matcher re-verifies every
+    NUL-separated entry — and it keeps arbitrary parent
+    bytes (non-UTF8 names a text-mode read could not
+    decode) off the wire; matches stay hex/ASCII-safe.
+    Exit 0 with the (possibly empty) NUL-separated
+    candidates; a missing parent exits 3 (a failed
+    listing is a probe failure, never a verdict). A
+    parent vanishing between the existence check and
+    the find would list empty, but the exclusive mkdir
+    right after then fails loudly — the listing is a
+    detector, the mkdir the guard. GNU findutils+grep
+    only; no guest python3 at claim time.
     """
     parent = os.path.dirname(remote_dir)
     pattern = "^%s%s%s$" % (_grep_word(os.path.basename(remote_dir)),
                             _grep_word(CLAIMED_DIR_INFIX),
                             CLAIMED_TOKEN_RE)
-    script = ("out=$(ls -A -- %s 2>/dev/null) || exit 3; "
-              "printf '%%s\\n' \"$out\" | grep -E -e %s || test $? -eq 1"
-              % (shlex.quote(parent), shlex.quote(pattern)))
+    script = ("test -d %s || exit 3; "
+              "find %s -mindepth 1 -maxdepth 1 -printf '%%f\\0' "
+              "2>/dev/null | grep -z -E -e %s || test $? -eq 1"
+              % (shlex.quote(parent), shlex.quote(parent),
+                 shlex.quote(pattern)))
     return ["sh -c " + shlex.quote(script)]
 
 
 def _orphan_claimed_names(listing, basename):
-    """Tight local re-match over a parent listing (one entry per line).
+    """Tight local re-match over a NUL-separated parent listing.
 
     `<base>-claimed-` + 32 lowercase hex, the exact rename
     shape shared with the removal builder: unrelated
     parent entries never match, whatever the remote
-    prefilter passed through.
+    prefilter passed through. Entries split on NUL (the
+    remote `find -printf` delimiter), never on newlines:
+    an entry with an embedded newline stays one entry
+    and fullmatch rejects it.
     """
     shape = re.compile(re.escape(basename) + CLAIMED_DIR_INFIX
                        + CLAIMED_TOKEN_RE)
-    return sorted(line for line in listing.splitlines()
-                  if shape.fullmatch(line))
+    return sorted(entry for entry in listing.split("\x00")
+                  if shape.fullmatch(entry))
 
 
 def refuse_orphan_claimed_dirs(lease, remote_dir):
@@ -576,7 +593,8 @@ def refuse_orphan_claimed_dirs(lease, remote_dir):
     listing the next claim would proceed and orphans
     would accumulate silently. The remote prefilter
     lists only exact-shape candidates and the local
-    matcher re-verifies every line; any surviving orphan
+    matcher re-verifies every NUL-separated entry;
+    any surviving orphan
     refuses the claim loudly (StaleDirRefusal, entries
     named with the manual-removal command shape) — never
     auto-deleted: unknown dirs are manual cleanup, same
@@ -2447,12 +2465,11 @@ def test_offline_failed_shipment_cleans_adopted_dir(
         joined = " ".join(
             word.replace("/tmp/memveil-journal-gate", str(gate))
             for word in remote_argv)
-        # Hermetic orphan listing: the claim step lists the
-        # fixed parent (/tmp) through the exact-shape grep —
-        # rewrite that parent into tmp so the leg never
-        # depends on ambient host state.
-        joined = joined.replace("ls -A -- /tmp ",
-                                "ls -A -- %s " % tmp_path)
+        # Hermetic orphan listing: the claim step checks
+        # and lists the fixed parent (/tmp) through the
+        # exact-shape grep — rewrite that parent into tmp
+        # so the leg never depends on ambient host state.
+        joined = joined.replace(" /tmp ", " %s " % tmp_path)
         return run(joined, shell=True, capture_output=True,
                    text=True, timeout=timeout)
 
@@ -2495,8 +2512,7 @@ def test_offline_mkdir_race_refuses_without_cleanup(
             for word in remote_argv)
         # Hermetic orphan listing (see above): the fixed
         # parent rewrites into tmp.
-        joined = joined.replace("ls -A -- /tmp ",
-                                "ls -A -- %s " % tmp_path)
+        joined = joined.replace(" /tmp ", " %s " % tmp_path)
         if remote_argv[0] == "mkdir":
             # The race: a foreign entry lands after the probe
             # passed, so the exclusive claim fails EEXIST.
@@ -2525,10 +2541,14 @@ def test_offline_orphan_matcher_pins_the_rename_shape():
     `<base>-claimed-` + 32 lowercase hex matches; wrong
     prefixes, non-hex/short/long/uppercase tokens, the
     dotted lookalike (the removal renames with dashes,
-    never dots), the bare infix, and odd names never do.
+    never dots), the bare infix, odd names, and
+    embedded-newline decoys never do. Entries arrive
+    NUL-separated (the remote `find -printf` delimiter),
+    never newline-split: a decoy stays one entry and
+    fullmatch rejects it.
     """
     module = sys.modules[__name__]
-    listing = "\n".join([
+    listing = "\x00".join([
         "gate-claimed-%s" % ("ab" * 16),
         "gate-claimed-%s" % ("00" * 16),
         "gate-claimed-xyz",
@@ -2541,6 +2561,8 @@ def test_offline_orphan_matcher_pins_the_rename_shape():
         "gate-claimedx%s" % ("ab" * 16),
         "syslog",
         "gate-claimed-ab\u00e9",
+        "x\ngate-claimed-%s" % ("de" * 16),
+        "gate-claimed-%s\ntail" % ("cd" * 16),
     ])
     assert module._orphan_claimed_names(listing, "gate") == [
         "gate-claimed-%s" % ("00" * 16),
@@ -2561,7 +2583,10 @@ def test_offline_orphan_claimed_dirs_refuse_new_claim(
     the manual-removal command shape — never
     auto-deleted — and the exclusive mkdir is never
     reached. Near-miss siblings a loose match would trip
-    on sit beside the orphans and must not appear.
+    on sit beside the orphans and must not appear, and
+    neither may the fragment of an entry with an
+    embedded newline (the NUL-delimited scan keeps it
+    one entry).
     """
     from subprocess import run
 
@@ -2574,12 +2599,14 @@ def test_offline_orphan_claimed_dirs_refuse_new_claim(
         (tmp_path / orphan).mkdir()
     (tmp_path / ("gate.claimed.%s" % ("ab" * 16))).mkdir()
     (tmp_path / "gate-claimed-xyz").mkdir()
+    decoy = "x\ngate-claimed-%s" % ("de" * 16)
+    (tmp_path / decoy).mkdir()
     seen = []
 
     def listing_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
         assert len(remote_argv) == 1 and \
-            "grep -E" in remote_argv[0], remote_argv
+            "grep -z" in remote_argv[0], remote_argv
         return run(" ".join(remote_argv), shell=True,
                    capture_output=True, text=True,
                    timeout=timeout)
@@ -2596,12 +2623,16 @@ def test_offline_orphan_claimed_dirs_refuse_new_claim(
         "refusal must show the manual-removal command shape"
     assert "gate.claimed." not in message
     assert "gate-claimed-xyz" not in message
+    assert "de" * 16 not in message, \
+        "the newline decoy's fragment must never report as an orphan"
     assert "auto-deleted" in message
     assert [argv for argv in seen if "mkdir" in argv[0]] == [], \
         "refused claim must never reach the exclusive mkdir"
     for orphan in orphans:
         assert (tmp_path / orphan).is_dir(), \
             "refused orphans must be preserved, never deleted"
+    assert (tmp_path / decoy).is_dir(), \
+        "the newline decoy must survive the refusal"
 
 
 def test_offline_claim_ignores_unrelated_parent_entries(
@@ -2609,11 +2640,11 @@ def test_offline_claim_ignores_unrelated_parent_entries(
     """Unrelated parent entries never block the claim.
 
     Only the exact rename shape refuses: the dotted
-    lookalike, non-hex tokens, a foreign base, and the
-    bare infix sit in the parent as real entries (the
-    exact remote listing shape, executed locally) and
-    the claim still proceeds — as it does over an empty
-    parent.
+    lookalike, non-hex tokens, a foreign base, the
+    bare infix, and an embedded-newline decoy sit in
+    the parent as real entries (the exact remote
+    listing shape, executed locally) and the claim
+    still proceeds — as it does over an empty parent.
     """
     import types
     from subprocess import run
@@ -2625,6 +2656,7 @@ def test_offline_claim_ignores_unrelated_parent_entries(
         "gate-claimed-xyz",
         "other-claimed-%s" % ("ab" * 16),
         "gate-claimed",
+        "x\ngate-claimed-%s" % ("de" * 16),
     ]
     for entry in near_misses:
         (tmp_path / entry).mkdir()
@@ -2632,7 +2664,7 @@ def test_offline_claim_ignores_unrelated_parent_entries(
 
     def listing_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        if len(remote_argv) == 1 and "grep -E" in remote_argv[0]:
+        if len(remote_argv) == 1 and "grep -z" in remote_argv[0]:
             return run(" ".join(remote_argv), shell=True,
                        capture_output=True, text=True,
                        timeout=timeout)
@@ -2648,10 +2680,88 @@ def test_offline_claim_ignores_unrelated_parent_entries(
     assert len(second) == 32
     assert first != second, "claim tokens must be unique per claim"
     assert [argv for argv in seen
-            if len(argv) == 1 and "grep -E" in argv[0]] != [], \
+            if len(argv) == 1 and "grep -z" in argv[0]] != [], \
         "claim must list the parent first"
     assert ["mkdir", str(gate)] in seen, \
         "clean parents must reach the exclusive mkdir"
+
+
+def test_offline_orphan_scan_ignores_newline_decoy(monkeypatch):
+    """The orphan scan splits on NUL: newline decoys never match.
+
+    Mocked transport returning crafted NUL-separated bytes
+    through the real claim entry: a newline-embedded decoy
+    (`x\\n<base>-claimed-<hex>`, passed through raw as if
+    the prefilter let it by) is ignored — the claim
+    proceeds to the exclusive mkdir — while a real orphan
+    in the same stream refuses naming ONLY it.
+    Near-misses and an empty parent proceed. The listing
+    argv keeps its single join-proof element shape.
+    """
+    import types
+
+    module = sys.modules[__name__]
+    gate = "/tmp/memveil-nul-gate"
+    base = "memveil-nul-gate"
+    real = "%s-claimed-%s" % (base, "ab" * 16)
+    decoy = "x\n%s-claimed-%s" % (base, "de" * 16)
+    near = "%s-claimed-xyz" % base
+    listing = {"out": ""}
+    seen = []
+
+    def crafted_run_ssh(lease, remote_argv, timeout=120):
+        seen.append(list(remote_argv))
+        if len(remote_argv) == 1 and "grep -z" in remote_argv[0]:
+            return types.SimpleNamespace(
+                returncode=0, stdout=listing["out"], stderr="")
+        return types.SimpleNamespace(returncode=0, stdout="",
+                                     stderr="")
+
+    monkeypatch.setattr(module, "run_ssh", crafted_run_ssh)
+
+    def listing_argv():
+        found = [argv for argv in seen
+                 if len(argv) == 1 and "grep -z" in argv[0]]
+        assert len(found) == 1, \
+            "the claim must list the parent exactly once"
+        assert found[0][0].startswith("sh -c "), \
+            "the listing keeps its join-proof element shape"
+        assert "-printf" in found[0][0] and \
+            "grep -z -E" in found[0][0], \
+            "the listing stays null-delimited"
+        return found[0]
+
+    # Decoy + near-miss only: both ignored, mkdir reached.
+    listing["out"] = "%s\x00%s\x00" % (decoy, near)
+    seen.clear()
+    token = module.claim_remote_dir(None, gate)
+    assert len(token) == 32
+    listing_argv()
+    assert ["mkdir", gate] in seen, \
+        "a decoy-only parent must reach the exclusive mkdir"
+    # The prompt's repro shape: decoy + real orphan +
+    # near-miss in one stream — ONLY the real orphan
+    # reports.
+    listing["out"] = "%s\x00%s\x00%s\x00" % (decoy, real, near)
+    seen.clear()
+    with pytest.raises(StaleDirRefusal,
+                       match="orphaned claimed gate dirs") as excinfo:
+        module.claim_remote_dir(None, gate)
+    message = str(excinfo.value)
+    assert "%s/%s" % (os.path.dirname(gate), real) in message, \
+        "the refusal must name the real orphan"
+    assert "de" * 16 not in message, \
+        "the newline decoy's fragment must never report"
+    assert near not in message
+    listing_argv()
+    assert [argv for argv in seen if argv[:1] == ["mkdir"]] == [], \
+        "a refused claim must never reach the exclusive mkdir"
+    # Empty parent: clean, mkdir reached.
+    listing["out"] = ""
+    seen.clear()
+    module.claim_remote_dir(None, gate)
+    assert ["mkdir", gate] in seen, \
+        "an empty parent must reach the exclusive mkdir"
 
 
 def test_offline_swapped_gate_dir_refuses_and_survives(
@@ -3332,7 +3442,9 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
     receipt-printing legs and requires the BLOCKED markers in
     the captured output with exit 0: pytest captures passing
     tests' stdout, so without `-s` the gate reported its pass
-    count with zero BLOCKED lines. Node selection keeps this
+    count with zero BLOCKED lines. The same captured output
+    must carry NO live PASS receipt (a leaseless run can
+    never pass a live leg). Node selection keeps this
     probe non-recursive (it never selects itself); the leases
     are mocked (unset), never the output. A registration
     guard ties the hardcoded shape to the real `tools/test`
@@ -3356,6 +3468,9 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
                    "row 6.8: BLOCKED",
                    "3 passed"):
         assert marker in proc.stdout, marker
+    for absent in ("live positive legs: PASS",
+                   "live floor-refusal legs: PASS"):
+        assert absent not in proc.stdout, absent
     with open(os.path.join(REPO, "tools", "test"),
               encoding="utf-8") as stream:
         registration = stream.read()
@@ -3434,7 +3549,7 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
                 # reply): success removes the leg's own dir.
                 return subprocess.CompletedProcess([], 0, "", "")
             if len(remote_argv) == 1 and \
-                    "grep -E" in remote_argv[0]:
+                    "grep -z" in remote_argv[0]:
                 # Orphan claimed-dir listing (no scripted
                 # reply): a clean parent lists nothing.
                 return subprocess.CompletedProcess([], 0, "", "")
@@ -3456,21 +3571,37 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
                                adopted)
         return seen
 
-    with pytest.raises(AssertionError, match="stdout"):
-        run_clean_shape(
-            monkeypatch,
-            _mocked_positive_replies(
-                stdout="attached shared_bytes"))
-    assert "live positive legs: PASS" not in capsys.readouterr().out
-    with pytest.raises(AssertionError, match="listing failed"):
-        run_clean_shape(monkeypatch,
-                        _mocked_positive_replies(probe_code=255))
-    assert "live positive legs: PASS" not in capsys.readouterr().out
+    # Mocked-receipt rule: only a real (unmocked)
+    # execution may print a production live receipt line
+    # (`vm-journal: live ... PASS/BLOCKED`) to real
+    # stdout; mocked executions capture the leg body's
+    # stdout in a buffer and assert on the buffer. (An
+    # uncaptured mocked PASS would surface in `-s` gate
+    # runs as a live receipt no lease ever backed.)
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        with pytest.raises(AssertionError, match="stdout"):
+            run_clean_shape(
+                monkeypatch,
+                _mocked_positive_replies(
+                    stdout="attached shared_bytes"))
+    assert "live positive legs: PASS" not in buf.getvalue()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        with pytest.raises(AssertionError, match="listing failed"):
+            run_clean_shape(monkeypatch,
+                            _mocked_positive_replies(probe_code=255))
+    assert "live positive legs: PASS" not in buf.getvalue()
     adopted = []
-    seen = run_clean_shape(monkeypatch, _mocked_positive_replies(),
-                           adopted)
-    assert capsys.readouterr().out.count(
-        "live positive legs: PASS") == 1
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        seen = run_clean_shape(monkeypatch, _mocked_positive_replies(),
+                               adopted)
+    assert buf.getvalue().count("live positive legs: PASS") == 1
+    assert capsys.readouterr().out == "", \
+        "a mocked leg must print no production receipt to real stdout"
     # The leg removed its own dir exactly once: one cleanup
     # command, and adoption cleared so `finally` stays quiet.
     assert adopted == [], "leg's own removal must clear adoption"
@@ -3513,7 +3644,7 @@ def test_offline_mocked_entry_refuses_duplicate_export(monkeypatch):
 
     def routed_run_ssh(lease, remote_argv, timeout=120):
         if len(remote_argv) == 1 and \
-                "grep -E" in remote_argv[0]:
+                "grep -z" in remote_argv[0]:
             # Orphan claimed-dir listing: a clean parent.
             return subprocess.CompletedProcess([], 0, "", "")
         if len(remote_argv) == 1 and \
@@ -3527,9 +3658,19 @@ def test_offline_mocked_entry_refuses_duplicate_export(monkeypatch):
         return next(scripted)
 
     monkeypatch.setattr(module, "run_ssh", routed_run_ssh)
-    with pytest.raises(ValueError, match="duplicate JSON key"):
-        _positive_owned_cycles(("x", "unused", "1"),
-                               "/tmp/memveil-journal-gate")
+    # Mocked-receipt rule (see the residue leg): the leg
+    # body runs under a captured stdout, so a production
+    # receipt can never reach real stdout from a mocked
+    # path. The raise fires before any receipt, so the
+    # buffer stays receipt-free.
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        with pytest.raises(ValueError, match="duplicate JSON key"):
+            _positive_owned_cycles(("x", "unused", "1"),
+                                   "/tmp/memveil-journal-gate")
+    assert "live positive legs: PASS" not in buf.getvalue()
 
 
 def test_offline_subfloor_residue_covers_stdout(monkeypatch):
@@ -3574,7 +3715,7 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
                 return types.SimpleNamespace(returncode=0, stdout="",
                                              stderr="")
             if len(remote_argv) == 1 and \
-                    "grep -E" in remote_argv[0]:
+                    "grep -z" in remote_argv[0]:
                 # Orphan claimed-dir listing (no scripted
                 # reply): a clean parent lists nothing.
                 return types.SimpleNamespace(returncode=0, stdout="",
@@ -3599,10 +3740,23 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
                           "/tmp/memveil-journal-gate", adopted)
         return seen
 
-    with pytest.raises(AssertionError, match="stdout"):
-        run_shape(monkeypatch, "attached shared_bytes")
+    # Mocked-receipt rule (see the positive residue
+    # leg): mocked executions capture the leg body's
+    # stdout and assert receipts in the buffer — never
+    # real stdout.
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        with pytest.raises(AssertionError, match="stdout"):
+            run_shape(monkeypatch, "attached shared_bytes")
+    assert "live floor-refusal legs: PASS" not in buf.getvalue()
     adopted = []
-    seen = run_shape(monkeypatch, "", adopted)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        seen = run_shape(monkeypatch, "", adopted)
+    assert buf.getvalue().count(
+        "live floor-refusal legs: PASS") == 1
     # The leg removed its own dir exactly once: one cleanup
     # command, and adoption cleared so `finally` stays quiet.
     assert adopted == [], "leg's own removal must clear adoption"
