@@ -352,6 +352,16 @@ def guest_read_argv(path, sudo):
     return ["cat", path]
 
 
+# Claimed-dir infix: the verified removal renames `<remote>`
+# to `<remote>-claimed-<token>` before deleting it, and the
+# claim-time orphan listing matches that exact shape. Both
+# sides share this constant so the matcher cannot drift
+# from the rename it guards. Tokens are
+# `secrets.token_hex(16)` (32 lowercase hex).
+CLAIMED_DIR_INFIX = "-claimed-"
+CLAIMED_TOKEN_RE = r"[0-9a-f]{32}"
+
+
 def guest_verified_cleanup_argv(remote_dir, sudo, token):
     """Remote argv removing the gate dir ONLY on verified ownership.
 
@@ -379,7 +389,7 @@ def guest_verified_cleanup_argv(remote_dir, sudo, token):
     same join-proof shape as the claim-time sentinel write).
     """
     quoted_dir = shlex.quote(remote_dir)
-    claimed = "%s-claimed-%s" % (remote_dir, token)
+    claimed = "%s%s%s" % (remote_dir, CLAIMED_DIR_INFIX, token)
     quoted_claimed = shlex.quote(claimed)
     quoted_token = shlex.quote(token)
     quoted_sentinel = shlex.quote(
@@ -513,15 +523,94 @@ def gate_sentinel_argv(token, remote_dir):
     return ["sh -c " + shlex.quote(script)]
 
 
+def _grep_word(text):
+    """Escape a literal word for a grep -E pattern."""
+    return "".join("\\" + char if char in ".[]\\^$*+?{}()|" else char
+                  for char in text)
+
+
+def orphan_claimed_listing_argv(remote_dir):
+    """Remote argv listing exact-shape orphan claimed-dirs.
+
+    ONE join-proof element (`sh -c` plus the shlex-quoted
+    script, the same shape as the claim-time sentinel
+    write): `ls` the parent, `grep -E` for the exact
+    rename shape (`<base>-claimed-` + 32 hex). The grep is
+    a prefilter ONLY — the local matcher re-verifies
+    every line — and it keeps arbitrary parent bytes
+    (non-UTF8 names a text-mode read could not decode)
+    off the wire. Exit 0 with the (possibly empty)
+    candidate lines; a failed listing exits 3.
+    """
+    parent = os.path.dirname(remote_dir)
+    pattern = "^%s%s%s$" % (_grep_word(os.path.basename(remote_dir)),
+                            _grep_word(CLAIMED_DIR_INFIX),
+                            CLAIMED_TOKEN_RE)
+    script = ("out=$(ls -A -- %s 2>/dev/null) || exit 3; "
+              "printf '%%s\\n' \"$out\" | grep -E -e %s || test $? -eq 1"
+              % (shlex.quote(parent), shlex.quote(pattern)))
+    return ["sh -c " + shlex.quote(script)]
+
+
+def _orphan_claimed_names(listing, basename):
+    """Tight local re-match over a parent listing (one entry per line).
+
+    `<base>-claimed-` + 32 lowercase hex, the exact rename
+    shape shared with the removal builder: unrelated
+    parent entries never match, whatever the remote
+    prefilter passed through.
+    """
+    shape = re.compile(re.escape(basename) + CLAIMED_DIR_INFIX
+                       + CLAIMED_TOKEN_RE)
+    return sorted(line for line in listing.splitlines()
+                  if shape.fullmatch(line))
+
+
+def refuse_orphan_claimed_dirs(lease, remote_dir):
+    """Refuse the claim when orphaned claimed-dirs linger beside it.
+
+    Interruption between the verified removal's
+    rename-to-claimed step and its final remove leaves
+    `<base>-claimed-<token>` dirs behind; the stale-dir
+    probe only checks the ORIGINAL path, so without this
+    listing the next claim would proceed and orphans
+    would accumulate silently. The remote prefilter
+    lists only exact-shape candidates and the local
+    matcher re-verifies every line; any surviving orphan
+    refuses the claim loudly (StaleDirRefusal, entries
+    named with the manual-removal command shape) — never
+    auto-deleted: unknown dirs are manual cleanup, same
+    as the stale-dir rule. A failed listing is a probe
+    failure, not a verdict.
+    """
+    parent = os.path.dirname(remote_dir)
+    proc = run_ssh(lease, orphan_claimed_listing_argv(remote_dir),
+                   timeout=60)
+    assert proc.returncode == 0, \
+        "guest gate-dir orphan listing failed: %s" % proc.stderr[-200:]
+    orphans = _orphan_claimed_names(proc.stdout,
+                                    os.path.basename(remote_dir))
+    if orphans:
+        entries = ["%s/%s" % (parent, name) for name in orphans]
+        raise StaleDirRefusal(
+            "orphaned claimed gate dirs from an interrupted removal "
+            "on guest; refusing new claim beside them (manual cleanup "
+            "only: verify each entry is ours first, then e.g. `rm -rf "
+            "-- %s` on the guest; never adopted, never auto-deleted): "
+            "%s" % (entries[0], ", ".join(entries)))
+
+
 def claim_remote_dir(lease, remote_dir):
     """Exclusive creation as creation+ownership (no TOCTOU adoption).
 
-    ONE `mkdir` WITHOUT `-p`: success means this leg created
-    the dir (the caller marks adoption immediately, before any
-    extraction); ANY failure — an entry raced the probe,
-    permissions, a missing parent — is a typed stale-dir
-    refusal with the entry preserved, nothing adopted, and no
-    cleanup attempted. Right after the exclusive `mkdir`, a
+    Orphan claimed-dirs from an interrupted removal refuse
+    first (see above); then ONE `mkdir` WITHOUT `-p`:
+    success means this leg created the dir (the caller marks
+    adoption immediately, before any extraction); ANY
+    failure — an entry raced the probe, permissions, a
+    missing parent — is a typed stale-dir refusal with the
+    entry preserved, nothing adopted, and no cleanup
+    attempted. Right after the exclusive `mkdir`, a
     sentinel file carrying a fresh unique token lands inside
     the claimed dir; the token is recorded for the later
     ownership confirmations and returned. If the sentinel
@@ -531,6 +620,7 @@ def claim_remote_dir(lease, remote_dir):
     the next run rather than deleting an unprovable dir)
     and refuses (adopting nothing).
     """
+    refuse_orphan_claimed_dirs(lease, remote_dir)
     proc = run_ssh(lease, ["mkdir", remote_dir], timeout=60)
     if proc.returncode != 0:
         raise StaleDirRefusal(
@@ -2357,6 +2447,12 @@ def test_offline_failed_shipment_cleans_adopted_dir(
         joined = " ".join(
             word.replace("/tmp/memveil-journal-gate", str(gate))
             for word in remote_argv)
+        # Hermetic orphan listing: the claim step lists the
+        # fixed parent (/tmp) through the exact-shape grep —
+        # rewrite that parent into tmp so the leg never
+        # depends on ambient host state.
+        joined = joined.replace("ls -A -- /tmp ",
+                                "ls -A -- %s " % tmp_path)
         return run(joined, shell=True, capture_output=True,
                    text=True, timeout=timeout)
 
@@ -2397,6 +2493,10 @@ def test_offline_mkdir_race_refuses_without_cleanup(
         joined = " ".join(
             word.replace("/tmp/memveil-journal-gate", str(gate))
             for word in remote_argv)
+        # Hermetic orphan listing (see above): the fixed
+        # parent rewrites into tmp.
+        joined = joined.replace("ls -A -- /tmp ",
+                                "ls -A -- %s " % tmp_path)
         if remote_argv[0] == "mkdir":
             # The race: a foreign entry lands after the probe
             # passed, so the exclusive claim fails EEXIST.
@@ -2417,6 +2517,141 @@ def test_offline_mkdir_race_refuses_without_cleanup(
             if len(argv) == 1 and "rm -rf" in argv[0]] == [], \
         "refused claim must attempt no cleanup"
     assert (gate / "sentinel").read_text() == "foreign"
+
+
+def test_offline_orphan_matcher_pins_the_rename_shape():
+    """The orphan matcher accepts only the exact rename shape.
+
+    `<base>-claimed-` + 32 lowercase hex matches; wrong
+    prefixes, non-hex/short/long/uppercase tokens, the
+    dotted lookalike (the removal renames with dashes,
+    never dots), the bare infix, and odd names never do.
+    """
+    module = sys.modules[__name__]
+    listing = "\n".join([
+        "gate-claimed-%s" % ("ab" * 16),
+        "gate-claimed-%s" % ("00" * 16),
+        "gate-claimed-xyz",
+        "gate-claimed-%s" % ("ab" * 15),
+        "gate-claimed-%s0" % ("ab" * 16),
+        "gate-claimed-%s" % ("AB" * 16),
+        "gate.claimed.%s" % ("ab" * 16),
+        "other-claimed-%s" % ("ab" * 16),
+        "gate-claimed",
+        "gate-claimedx%s" % ("ab" * 16),
+        "syslog",
+        "gate-claimed-ab\u00e9",
+    ])
+    assert module._orphan_claimed_names(listing, "gate") == [
+        "gate-claimed-%s" % ("00" * 16),
+        "gate-claimed-%s" % ("ab" * 16)]
+    assert module._orphan_claimed_names("", "gate") == []
+    assert module._orphan_claimed_names(listing, "other") == [
+        "other-claimed-%s" % ("ab" * 16)]
+
+
+def test_offline_orphan_claimed_dirs_refuse_new_claim(
+        monkeypatch, tmp_path):
+    """Orphan claimed-dirs from an interrupted removal refuse the claim.
+
+    The stale-dir probe only checks the original path, so
+    the claim step lists the parent first (the exact
+    remote listing shape, executed locally): exact-shape
+    orphans refuse loudly with the entries named plus
+    the manual-removal command shape — never
+    auto-deleted — and the exclusive mkdir is never
+    reached. Near-miss siblings a loose match would trip
+    on sit beside the orphans and must not appear.
+    """
+    from subprocess import run
+
+    module = sys.modules[__name__]
+    gate = tmp_path / "gate"
+    parent = str(tmp_path)
+    orphans = sorted(["gate-claimed-%s" % ("ab" * 16),
+                      "gate-claimed-%s" % ("00" * 16)])
+    for orphan in orphans:
+        (tmp_path / orphan).mkdir()
+    (tmp_path / ("gate.claimed.%s" % ("ab" * 16))).mkdir()
+    (tmp_path / "gate-claimed-xyz").mkdir()
+    seen = []
+
+    def listing_run_ssh(lease, remote_argv, timeout=120):
+        seen.append(list(remote_argv))
+        assert len(remote_argv) == 1 and \
+            "grep -E" in remote_argv[0], remote_argv
+        return run(" ".join(remote_argv), shell=True,
+                   capture_output=True, text=True,
+                   timeout=timeout)
+
+    monkeypatch.setattr(module, "run_ssh", listing_run_ssh)
+    with pytest.raises(StaleDirRefusal,
+                       match="orphaned claimed gate dirs") as excinfo:
+        module.claim_remote_dir(None, str(gate))
+    message = str(excinfo.value)
+    for orphan in orphans:
+        assert "%s/%s" % (parent, orphan) in message, \
+            "refusal must name every orphan"
+    assert "rm -rf -- %s/%s" % (parent, orphans[0]) in message, \
+        "refusal must show the manual-removal command shape"
+    assert "gate.claimed." not in message
+    assert "gate-claimed-xyz" not in message
+    assert "auto-deleted" in message
+    assert [argv for argv in seen if "mkdir" in argv[0]] == [], \
+        "refused claim must never reach the exclusive mkdir"
+    for orphan in orphans:
+        assert (tmp_path / orphan).is_dir(), \
+            "refused orphans must be preserved, never deleted"
+
+
+def test_offline_claim_ignores_unrelated_parent_entries(
+        monkeypatch, tmp_path):
+    """Unrelated parent entries never block the claim.
+
+    Only the exact rename shape refuses: the dotted
+    lookalike, non-hex tokens, a foreign base, and the
+    bare infix sit in the parent as real entries (the
+    exact remote listing shape, executed locally) and
+    the claim still proceeds — as it does over an empty
+    parent.
+    """
+    import types
+    from subprocess import run
+
+    module = sys.modules[__name__]
+    gate = tmp_path / "gate"
+    near_misses = [
+        "gate.claimed.%s" % ("ab" * 16),
+        "gate-claimed-xyz",
+        "other-claimed-%s" % ("ab" * 16),
+        "gate-claimed",
+    ]
+    for entry in near_misses:
+        (tmp_path / entry).mkdir()
+    seen = []
+
+    def listing_run_ssh(lease, remote_argv, timeout=120):
+        seen.append(list(remote_argv))
+        if len(remote_argv) == 1 and "grep -E" in remote_argv[0]:
+            return run(" ".join(remote_argv), shell=True,
+                       capture_output=True, text=True,
+                       timeout=timeout)
+        return types.SimpleNamespace(returncode=0, stdout="",
+                                     stderr="")
+
+    monkeypatch.setattr(module, "run_ssh", listing_run_ssh)
+    first = module.claim_remote_dir(None, str(gate))
+    assert len(first) == 32, "claim must return the fresh token"
+    for entry in near_misses:
+        (tmp_path / entry).rmdir()
+    second = module.claim_remote_dir(None, str(gate))
+    assert len(second) == 32
+    assert first != second, "claim tokens must be unique per claim"
+    assert [argv for argv in seen
+            if len(argv) == 1 and "grep -E" in argv[0]] != [], \
+        "claim must list the parent first"
+    assert ["mkdir", str(gate)] in seen, \
+        "clean parents must reach the exclusive mkdir"
 
 
 def test_offline_swapped_gate_dir_refuses_and_survives(
@@ -3141,6 +3376,7 @@ def _mocked_positive_replies(stdout="", probe_code=0):
     adoption verification, module listing, collection, export
     read, refusal, refusal-absence probe, final module
     listing. The sentinel write (after the claim), the
+    orphan claimed-dir listing (clean parent), the
     sentinel re-read (after adoption verification), and the
     single verified removal are routed by argv, not scripted
     here: the re-read must return the token the claim
@@ -3196,6 +3432,11 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
                     "rm -rf" in remote_argv[0]:
                 # The single verified removal (no scripted
                 # reply): success removes the leg's own dir.
+                return subprocess.CompletedProcess([], 0, "", "")
+            if len(remote_argv) == 1 and \
+                    "grep -E" in remote_argv[0]:
+                # Orphan claimed-dir listing (no scripted
+                # reply): a clean parent lists nothing.
                 return subprocess.CompletedProcess([], 0, "", "")
             if len(remote_argv) == 1 and \
                     remote_argv[0].startswith("sh -c "):
@@ -3272,6 +3513,10 @@ def test_offline_mocked_entry_refuses_duplicate_export(monkeypatch):
 
     def routed_run_ssh(lease, remote_argv, timeout=120):
         if len(remote_argv) == 1 and \
+                "grep -E" in remote_argv[0]:
+            # Orphan claimed-dir listing: a clean parent.
+            return subprocess.CompletedProcess([], 0, "", "")
+        if len(remote_argv) == 1 and \
                 remote_argv[0].startswith("sh -c "):
             return subprocess.CompletedProcess([], 0, "", "")
         if remote_argv[0] == "cat" and remote_argv[1].endswith(
@@ -3326,6 +3571,12 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
                     "rm -rf" in remote_argv[0]:
                 # The single verified removal (no scripted
                 # reply): success removes the leg's own dir.
+                return types.SimpleNamespace(returncode=0, stdout="",
+                                             stderr="")
+            if len(remote_argv) == 1 and \
+                    "grep -E" in remote_argv[0]:
+                # Orphan claimed-dir listing (no scripted
+                # reply): a clean parent lists nothing.
                 return types.SimpleNamespace(returncode=0, stdout="",
                                              stderr="")
             if len(remote_argv) == 1 and \

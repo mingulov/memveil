@@ -347,9 +347,12 @@ def test_selftest_profile_id_mismatch_refused(monkeypatch, wrapper,
         name, os.path.join(CONFIDENTIAL, wrapper))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # Single-read seam: the profile parse consumes the
+    # shared bytes helper, while the frozen read keeps the
+    # shared evidence reader.
     monkeypatch.setattr(
-        module, "read_json",
-        lambda path: {"profile_id": "another-profile-id"})
+        module, "parse_json_bytes",
+        lambda data: {"profile_id": "another-profile-id"})
     with pytest.raises(ValueError, match="does not match"):
         module.bind_profile_and_cases(
             {"profile_id": "linux-7.0.14-x86-journal-provisional"},
@@ -917,6 +920,99 @@ def test_selftest_swapped_candidate_bytes_refused(
     assert bound["bin/memveil"] == binary_digest
     assert private_tmps() == before, \
         "private tmp files must be removed"
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_tampered_profile_between_reads_refused(
+        tmp_path, monkeypatch, capsys, wrapper, arming, var,
+        frozen, label):
+    # The reported profile parse/digest race: the staged
+    # bundle profile carries tampered bytes (an added owned
+    # label) at the wrapper's single read and is restored
+    # to the pristine bytes immediately after. The digest
+    # and the parse consume the same read, so both the
+    # direct binding call and the full wrapper entry point
+    # refuse — while the pristine bytes bind (positive
+    # control).
+    binary = _binary()
+    profile_id = _profile_id_for(frozen)
+    root = _stage_bundle(tmp_path, binary, profile_id,
+                         name="bundle-interleave-%s" % label)
+    staged = str(root / "bin" / "memveil")
+    target = (root / "profiles" / "journal-candidates"
+              / (profile_id + ".json"))
+    original = target.read_bytes()
+    doc = json.loads(original)
+    doc["caller_labels"]["a-review-marker"] = "owned"
+    alternate = json.dumps(doc).encode("utf-8")
+    assert alternate != original, \
+        "the tampered bytes must differ from the pristine bytes"
+    with open(binary, "rb") as stream:
+        binary_digest = hashlib.sha256(stream.read()).hexdigest()
+    files = {
+        "bin/memveil": binary_digest,
+        "profiles/journal-candidates/%s.json"
+        % profile_id: hashlib.sha256(original).hexdigest(),
+        "bpf/conversion_journal.bpf.o": hashlib.sha256(
+            _BUNDLE_OBJECT_BYTES).hexdigest(),
+        "bpf/swiotlb_attempt.bpf.o": "ab" * 32,
+        "bpf/swiotlb_lifecycle.bpf.o": "ab" * 32,
+        "bpf/swiotlb_copy.bpf.o": "ab" * 32,
+        "lib/memveil/libmemveil.so": "ab" * 32,
+    }
+    commit = "1" * 40
+    candidate_bytes = _loader_candidate_bytes(commit, files)
+    manifest, candidate, _ = _signed_manifest(
+        tmp_path, frozen, candidate_bytes,
+        "candidate-interleave-%s.json" % label)
+    candidate_load_manifest(candidate)
+    name = "interleave_%s" % label.replace("-", "_")
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(CONFIDENTIAL, wrapper))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    real_read = module._read_profile_bytes
+    want = os.path.realpath(target)
+    swapped = {"done": False}
+
+    def interleave(path):
+        data = real_read(path)
+        if os.path.realpath(path) == want:
+            target.write_bytes(original)
+            swapped["done"] = True
+        return data
+
+    monkeypatch.setattr(module, "_read_profile_bytes", interleave)
+    manifest_doc = json.loads(Path(manifest).read_bytes())
+    # Direct binding call under the interleaving: refuses.
+    target.write_bytes(alternate)
+    with pytest.raises(ValueError,
+                       match="differ from the candidate"):
+        module.bind_profile_and_cases(manifest_doc, staged, files)
+    assert swapped["done"], "the profile must have swapped back"
+    assert target.read_bytes() == original
+    # Full wrapper entry point under the same interleaving:
+    # exit 1 naming the closure.
+    target.write_bytes(alternate)
+    swapped["done"] = False
+    monkeypatch.setenv(arming, "1")
+    monkeypatch.setenv(var, manifest)
+    monkeypatch.setenv("MV_CANDIDATE_MANIFEST", candidate)
+    monkeypatch.setenv("MEMVEIL_BIN", staged)
+    monkeypatch.delenv("MV_BUNDLE_TARBALL", raising=False)
+    assert module.main() == 1
+    assert swapped["done"], "the profile must have swapped back"
+    out = capsys.readouterr().out
+    assert "FAIL %s" % label in out
+    assert "differ from the candidate closure" in out
+    # Positive control: the pristine bytes bind.
+    assert target.read_bytes() == original
+    profile, caller, bundle_mode = module.bind_profile_and_cases(
+        manifest_doc, staged, files)
+    assert bundle_mode is True
+    assert profile["profile_id"] == profile_id
+    assert caller != "a-review-marker"
 
 
 @pytest.mark.parametrize(

@@ -348,6 +348,39 @@ def bind_closure_object(binary, bundle_mode, files):
             "closure")
 
 
+def _read_profile_bytes(path):
+    """Single guarded read of the packaged profile bytes.
+
+    The same guards as the shared evidence reader (no
+    symlink, a regular file, the 64 KiB bound): the
+    returned bytes are the only profile bytes this run
+    digests or parses — no parse-then-re-read.
+    """
+    raw = Path(path)
+    if raw.is_symlink() or not raw.is_file() or \
+            raw.stat().st_size > 65536:
+        raise ValueError("evidence file missing or outside bounds")
+    return raw.read_bytes()
+
+
+def parse_json_bytes(data):
+    """Parse already-read bytes with duplicate-key refusal.
+
+    The duplicate-key hook mirrors the shared evidence
+    reader: a repeated key refuses loudly instead of
+    collapsing to the last value.
+    """
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate evidence key")
+            result[key] = value
+        return result
+
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+
+
 def bind_profile_and_cases(doc, binary, files):
     profile_id = doc["profile_id"]
     if ".." in profile_id or not re.fullmatch(
@@ -356,7 +389,13 @@ def bind_profile_and_cases(doc, binary, files):
             "manifest profile id escapes the packaged profile dir")
     profile_path, bundle_mode = packaged_profile_path(binary,
                                                       profile_id)
-    profile = read_json(profile_path)
+    # Single-read binding: these bytes are the ONLY profile
+    # bytes this run digests or parses — the closure digest
+    # below and this parse consume the same read, so a swap
+    # between them cannot verify original bytes while
+    # parsing tampered ones.
+    profile_bytes = _read_profile_bytes(profile_path)
+    profile = parse_json_bytes(profile_bytes)
     if profile.get("profile_id") != profile_id:
         raise ValueError(
             "packaged profile id does not match manifest profile id")
@@ -386,7 +425,7 @@ def bind_profile_and_cases(doc, binary, files):
         if not isinstance(want, str) or not HEX64.match(want):
             raise ValueError(
                 "candidate closure does not bind the packaged profile")
-        found = hashlib.sha256(profile_path.read_bytes()).hexdigest()
+        found = hashlib.sha256(profile_bytes).hexdigest()
         if found != want:
             raise ValueError(
                 "packaged profile bytes differ from the candidate "
