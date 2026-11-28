@@ -189,19 +189,36 @@ def refuse_unverified_enabled_evidence(doc):
                          "the frozen ordinary evidence")
 
 
-def _unique_candidate_object(pairs):
-    """Duplicate-rejecting candidate hook (every level).
+def _load_bound_candidate(data):
+    """Validate sha-bound bytes through the candidate loader.
 
-    A repeated key refuses loudly instead of collapsing to
-    the last value: a conflicting `bin/memveil` digest must
-    never bind.
+    The wrapper's manifest-bound bytes are copied to a
+    private file (`mkstemp`: `O_EXCL`, `0o600`, fixed system
+    temp dir) and the existing candidate loader parses THOSE
+    bytes: a swap of the shared manifest file after the
+    wrapper's read cannot change what is validated or bound.
+    No `expected_digest` is needed — the bytes are already
+    bound and the private file cannot be swapped. The
+    loader's returned document is the single parsed source
+    for every binding check; the tmp file is removed
+    afterwards, best-effort, without masking failures.
     """
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate candidate key: " + key)
-        result[key] = value
-    return result
+    fd, tmp = tempfile.mkstemp(prefix="mv-candidate-",
+                               dir=tempfile.gettempdir())
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        try:
+            return load_manifest(Path(tmp))
+        except ValueError as exc:
+            raise ValueError(
+                "candidate manifest rejected by the candidate "
+                "loader: %s" % exc)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def bind_candidate_or_synthetic(doc, binary):
@@ -219,18 +236,17 @@ def bind_candidate_or_synthetic(doc, binary):
         raise ValueError("candidate manifest exceeds bound")
     if hashlib.sha256(data).hexdigest() != doc["candidate_manifest_sha256"]:
         raise ValueError("manifest does not bind this candidate")
-    parsed = json.loads(data.decode("utf-8"),
-                        object_pairs_hook=_unique_candidate_object)
-    if not isinstance(parsed, dict):
-        raise ValueError("candidate manifest is not an object")
-    source = parsed.get("source", {})
-    if not isinstance(source, dict) or \
-            source.get("commit") != doc["source_commit"]:
+    # Single-read validation: the loader parses the private
+    # copy of these exact bytes, and its returned document is
+    # the single parsed source below — no parse-then-reload.
+    # The loader guarantees the sealed shape (dict, source
+    # commit, files closure), so only the manifest/binary
+    # bindings are checked here.
+    parsed = _load_bound_candidate(data)
+    if parsed["source"]["commit"] != doc["source_commit"]:
         raise ValueError("manifest does not bind candidate source")
     refuse_candidate_enabled_mode_claim(parsed)
-    files = parsed.get("files")
-    if not isinstance(files, dict):
-        raise ValueError("candidate closure is unparsable")
+    files = parsed["files"]
     want = files.get("bin/memveil")
     if not isinstance(want, str) or not HEX64.match(want):
         raise ValueError("candidate closure does not bind bin/memveil")
@@ -239,15 +255,6 @@ def bind_candidate_or_synthetic(doc, binary):
     if found != want:
         raise ValueError(
             "binary under test is outside the candidate closure")
-    # The existing candidate loader is the oracle for the full
-    # manifest shape (schema, source inventory, artifact set):
-    # whatever it rejects, the wrapper rejects.
-    try:
-        load_manifest(raw)
-    except ValueError as exc:
-        raise ValueError(
-            "candidate manifest rejected by the candidate "
-            "loader: %s" % exc)
     return "candidate-bound", files
 
 

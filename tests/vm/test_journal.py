@@ -352,16 +352,70 @@ def guest_read_argv(path, sudo):
     return ["cat", path]
 
 
-def guest_cleanup_argv(remote_dir, sudo):
-    """Remote argv to remove the gate remote dir.
+def guest_verified_cleanup_argv(remote_dir, sudo, token):
+    """Remote argv removing the gate dir ONLY on verified ownership.
 
-    Privileged legs clean through `sudo -n rm -rf` (the remote
-    dir holds root-owned collect outputs); unprivileged legs
-    use plain `rm -rf`.
+    ONE remote invocation — a single `sh -c` script — that (a)
+    reads `<remote>/.gate-ownership` and requires the expected
+    claim `token`, (b) renames the dir to a unique claimed name
+    (the claim token suffix makes the rename target fresh, and
+    a pre-existing claimed path refuses instead of merging),
+    (c) re-verifies the token inside the RENAMED dir, and only
+    then (d) removes the renamed path. Any step failing prints
+    a loud refusal and exits nonzero with NOTHING removed: the
+    rename makes post-rename swaps irrelevant (only the
+    renamed path is ever deleted) and the re-check closes the
+    check/rename gap to a single command with no network round
+    trip inside it.
+
+    Privileged legs (the remote dir holds root-owned collect
+    outputs) run the same single script through `sudo -n`;
+    unprivileged legs run it plain.
+
+    ssh JOINS argv with spaces instead of preserving argument
+    boundaries, so this argv is ONE element — `sh -c` (or
+    `sudo -n sh -c`) plus the shlex-quoted script — which
+    joining leaves intact for the remote shell to parse (the
+    same join-proof shape as the claim-time sentinel write).
     """
+    quoted_dir = shlex.quote(remote_dir)
+    claimed = "%s-claimed-%s" % (remote_dir, token)
+    quoted_claimed = shlex.quote(claimed)
+    quoted_token = shlex.quote(token)
+    quoted_sentinel = shlex.quote(
+        "%s/%s" % (remote_dir, GATE_SENTINEL_NAME))
+    quoted_claimed_sentinel = shlex.quote(
+        "%s/%s" % (claimed, GATE_SENTINEL_NAME))
+    script = (
+        "actual=$(cat %s 2>/dev/null) || "
+        "{ echo 'vm-journal: gate ownership sentinel unreadable; "
+        "refusing removal' >&2; exit 3; }\n"
+        "[ \"$actual\" = %s ] || "
+        "{ echo 'vm-journal: gate ownership token mismatch; "
+        "refusing removal' >&2; exit 3; }\n"
+        "if test -e %s -o -L %s; then "
+        "echo 'vm-journal: gate claimed path already exists; "
+        "refusing removal' >&2; exit 3; fi\n"
+        "mv %s %s || "
+        "{ echo 'vm-journal: gate ownership claim rename failed; "
+        "refusing removal' >&2; exit 3; }\n"
+        "actual=$(cat %s 2>/dev/null) || "
+        "{ echo 'vm-journal: gate ownership re-read failed; "
+        "refusing removal' >&2; exit 3; }\n"
+        "[ \"$actual\" = %s ] || "
+        "{ echo 'vm-journal: gate ownership token mismatch after "
+        "claim; refusing removal' >&2; exit 3; }\n"
+        "rm -rf %s || "
+        "{ echo 'vm-journal: gate removal failed; residue may "
+        "remain' >&2; exit 3; }\n"
+        % (quoted_sentinel, quoted_token,
+           quoted_claimed, quoted_claimed,
+           quoted_dir, quoted_claimed,
+           quoted_claimed_sentinel, quoted_token,
+           quoted_claimed))
     if sudo:
-        return ["sudo", "-n", "rm", "-rf", remote_dir]
-    return ["rm", "-rf", remote_dir]
+        return ["sudo -n sh -c " + shlex.quote(script)]
+    return ["sh -c " + shlex.quote(script)]
 
 
 @contextlib.contextmanager
@@ -523,11 +577,12 @@ def require_remote_dir_adopted(lease, remote_dir):
 def _read_gate_token(lease, remote_dir):
     """Re-read the gate ownership sentinel; None when unreadable.
 
-    The single sentinel-read path shared by confirmation and
-    every removal: the caller compares the returned bytes to
-    the claim token it holds. A nonzero `cat` (missing
-    sentinel, swapped dir) yields None — never an exception
-    — so every caller refuses removal the same way.
+    The sentinel-read path for ownership CONFIRMATION (the
+    caller compares the returned bytes to the claim token it
+    holds); removals instead verify inside their single
+    remote command. A nonzero `cat` (missing sentinel,
+    swapped dir) yields None — never an exception — so
+    every confirmation refuses the same way.
     """
     proc = run_ssh(lease, ["cat", "%s/%s" % (remote_dir,
                                              GATE_SENTINEL_NAME)],
@@ -586,56 +641,60 @@ def confirm_remote_dir_adopted(lease, remote_dir, adopted):
 def _best_effort_cleanup(lease, remote_dir, sudo, leg, token):
     """Finally-block guest cleanup: warnings only, never masks failures.
 
-    Ownership is re-verified IMMEDIATELY before removal: the
-    sentinel is re-read and must equal the claim `token` this
-    leg holds (a point-in-time confirmation is not a removal
-    guard). A missing/mismatched token — or no token at all
-    — refuses loudly and removes NOTHING, so a replacement
-    dir swapped in after confirmation survives.
+    Removal is a SINGLE verified remote command (verify the
+    claim `token`, rename to a claimed name, re-verify inside
+    the renamed dir, remove the renamed path): there is no
+    read-then-remove gap for a swap to land in, so a
+    replacement dir survives and only the verified own dir is
+    ever deleted. A refusal (or no token at all) warns loudly
+    and removes NOTHING.
     """
-    try:
-        current = _read_gate_token(lease, remote_dir)
-    except Exception as exc:
-        print("vm-journal: %s: WARNING: gate ownership re-read "
-              "raised %s; refusing removal; residue may remain"
-              % (leg, type(exc).__name__))
-        return
-    if token is None or current != token:
-        print("vm-journal: %s: WARNING: gate ownership token "
-              "mismatch (swapped under us?); refusing removal; "
-              "residue may remain" % leg)
+    if token is None:
+        print("vm-journal: %s: WARNING: no gate claim token; "
+              "refusing removal; residue may remain" % leg)
         return
     try:
-        proc = run_ssh(lease, guest_cleanup_argv(remote_dir, sudo),
-                       timeout=60)
+        proc = run_ssh(
+            lease,
+            guest_verified_cleanup_argv(remote_dir, sudo, token),
+            timeout=60)
     except Exception as exc:
         print("vm-journal: %s: WARNING: guest cleanup raised %s; "
               "residue may remain" % (leg, type(exc).__name__))
     else:
         if proc.returncode != 0:
-            print("vm-journal: %s: WARNING: guest cleanup exited %d; "
-                  "residue may remain" % (leg, proc.returncode))
+            print("vm-journal: %s: WARNING: guest cleanup refused "
+                  "removal (exit %d: %s); residue may remain"
+                  % (leg, proc.returncode,
+                     proc.stderr[-200:].strip()
+                     or "no remote detail"))
 
 
 def _remove_owned_dir(lease, remote_dir, sudo, token):
-    """Mid-leg removal of the leg's own dir; ownership re-verified.
+    """Mid-leg removal of the leg's own dir; ownership verified.
 
-    Re-reads the sentinel immediately before `rm -rf` and
-    requires the claim `token`: a swapped-in replacement
-    raises StaleDirRefusal and is NEVER deleted (adoption
-    stays set, so the entry point's `finally` re-verifies
-    and refuses too). A successful removal returns the
-    `rm` proc; the caller clears adoption so `finally`
-    cannot issue a second removal.
+    Removal is a SINGLE verified remote command (verify the
+    claim `token`, rename to a claimed name, re-verify inside
+    the renamed dir, remove the renamed path): a swapped-in
+    replacement raises StaleDirRefusal and is NEVER deleted
+    (adoption stays set, so the entry point's `finally`
+    re-verifies and refuses too). A successful removal
+    returns the cleanup proc; the caller clears adoption so
+    `finally` cannot issue a second removal.
     """
-    if _read_gate_token(lease, remote_dir) != token:
+    if token is None:
         raise StaleDirRefusal(
-            "guest gate dir ownership token mismatch (swapped "
-            "under us?); refusing to use or delete it: %s"
-            % remote_dir)
-    proc = run_ssh(lease, guest_cleanup_argv(remote_dir, sudo),
-                   timeout=60)
-    assert proc.returncode == 0
+            "guest gate dir has no claim token; refusing to use "
+            "or delete it: %s" % remote_dir)
+    proc = run_ssh(
+        lease, guest_verified_cleanup_argv(remote_dir, sudo, token),
+        timeout=60)
+    if proc.returncode != 0:
+        raise StaleDirRefusal(
+            "guest gate dir ownership verification failed "
+            "(exit %d: %s); refusing to use or delete it: %s"
+            % (proc.returncode, proc.stderr[-200:].strip()
+               or "no remote detail", remote_dir))
     return proc
 
 
@@ -2012,13 +2071,24 @@ def test_offline_owned_guest_knob_sets_caller_env():
 def test_offline_privileged_guest_argv_runs_through_sudo():
     export = "/tmp/memveil-journal-gate/out/journal-gate.json"
     remote = "/tmp/memveil-journal-gate"
+    token = "0f" * 16
     assert guest_read_argv(export, sudo=True) == \
         ["sudo", "-n", "cat", export]
-    assert guest_cleanup_argv(remote, sudo=True) == \
-        ["sudo", "-n", "rm", "-rf", remote]
     assert guest_read_argv(export, sudo=False) == ["cat", export]
-    assert guest_cleanup_argv(remote, sudo=False) == \
-        ["rm", "-rf", remote]
+    # The verified removal is ONE join-proof element in both
+    # modes: plain `sh -c <quoted script>`, privileged `sudo
+    # -n sh -c <quoted script>`, with the verify/rename/
+    # re-verify/remove steps inside the single script.
+    for sudo in (False, True):
+        argv = guest_verified_cleanup_argv(remote, sudo, token)
+        assert len(argv) == 1, "removal must be one argv element"
+        head = "sudo -n sh -c " if sudo else "sh -c "
+        assert argv[0].startswith(head), argv
+        script = argv[0][len(head):]
+        assert script.startswith("'"), "script must be quoted"
+        for step in ("gate-ownership", "claimed-", "rm -rf",
+                     "-claimed-%s" % token):
+            assert step in argv[0], step
 
 
 def test_offline_gate_serial_lock_refuses_second_holder(tmp_path):
@@ -2117,7 +2187,8 @@ def test_offline_stale_refusal_skips_cleanup(monkeypatch):
     assert seen[0] == ["uname", "-r"]
     assert seen[1] == ["test", "-e", "/tmp/memveil-journal-gate",
                        "-o", "-L", "/tmp/memveil-journal-gate"]
-    assert [argv for argv in seen if "rm" in argv] == [], \
+    assert [argv for argv in seen
+            if len(argv) == 1 and "rm -rf" in argv[0]] == [], \
         "stale-dir refusal must not delete the unadopted dir"
     seen.clear()
     monkeypatch.setenv(LEASE_VAR, "tester@harness.example:2222")
@@ -2127,7 +2198,8 @@ def test_offline_stale_refusal_skips_cleanup(monkeypatch):
                        "7.0.0-43-generic")
     with pytest.raises(AssertionError, match="already exists"):
         test_live_positive_owned_cycles_on_eligible_harness()
-    assert [argv for argv in seen if "rm" in argv] == [], \
+    assert [argv for argv in seen
+            if len(argv) == 1 and "rm -rf" in argv[0]] == [], \
         "stale-dir refusal must not delete the unadopted dir"
 
 
@@ -2228,7 +2300,8 @@ def test_offline_adoption_marks_cleanup_after_verify(monkeypatch):
     adopt_code["code"] = 1
     with pytest.raises(AssertionError, match="not an adopted real"):
         test_live_floor_refusal_on_subfloor_harness()
-    assert [argv for argv in seen if "rm" in argv] == [], \
+    assert [argv for argv in seen
+            if len(argv) == 1 and "rm -rf" in argv[0]] == [], \
         "refused adoption must not delete the unadopted dir"
 
     # Adopted, then a mid-leg failure: `finally` cleanup runs over
@@ -2237,7 +2310,10 @@ def test_offline_adoption_marks_cleanup_after_verify(monkeypatch):
     adopt_code["code"] = 0
     with pytest.raises(AssertionError, match="did not refuse"):
         test_live_floor_refusal_on_subfloor_harness()
-    assert ["rm", "-rf", "/tmp/memveil-journal-gate"] in seen, \
+    assert guest_verified_cleanup_argv(
+        "/tmp/memveil-journal-gate", sudo=False,
+        token=module._gate_tokens[
+            "/tmp/memveil-journal-gate"]) in seen, \
         "adopted dir must be cleaned on mid-leg failure"
 
 
@@ -2337,7 +2413,8 @@ def test_offline_mkdir_race_refuses_without_cleanup(
     with pytest.raises(StaleDirRefusal, match="already exists"):
         test_live_floor_refusal_on_subfloor_harness()
     assert shipped == [], "refused claim must never ship"
-    assert [argv for argv in seen if "rm" in argv] == [], \
+    assert [argv for argv in seen
+            if len(argv) == 1 and "rm -rf" in argv[0]] == [], \
         "refused claim must attempt no cleanup"
     assert (gate / "sentinel").read_text() == "foreign"
 
@@ -2391,69 +2468,158 @@ def test_offline_swapped_gate_dir_refuses_and_survives(
 
 def test_offline_cleanup_reverifies_token_before_removal(
         monkeypatch, tmp_path, capsys):
-    """Every removal re-reads the sentinel; swaps survive cleanup.
+    """The single verified removal deletes only the verified own dir.
 
-    A directory swapped in AFTER confirmation reaches a
-    re-verified removal, not an unchecked `rm -rf`: the
-    foreign marker survives both the best-effort and the
-    mid-leg removal paths. The leg's own dir is removed
-    exactly once (a second cleanup finds no token and
-    refuses), and a dir whose sentinel went missing refuses
-    removal too.
+    Removal is ONE remote command (verify the claim token,
+    rename to a claimed name, re-verify inside the renamed
+    dir, remove the renamed path), so a swap has no
+    read-then-remove gap to land in: a pre-existing
+    replacement refuses in both the best-effort and the
+    mid-leg removal paths, and a swap landing exactly when
+    the removal command is issued (the reported read/remove
+    race, mocked per the reported shape) survives too — for
+    BOTH the plain and sudo cleanup paths. The leg's own dir
+    is removed by exactly one remote invocation (a second
+    cleanup refuses), and a wrong token or a missing
+    sentinel refuses without removing anything.
     """
     from subprocess import run
 
     module = sys.modules[__name__]
-    removals = []
+    seen = []
+    swap_target = {"gate": None}
 
     def counting_run_ssh(lease, remote_argv, timeout=120):
         # ssh-style joining: the local stand-in joins argv
         # with spaces and runs it through the shell, exactly
-        # what ssh does with the argv on the remote side.
-        if "rm" in remote_argv:
-            removals.append(list(remote_argv))
-        return run(" ".join(remote_argv), shell=True,
+        # what ssh does with the argv on the remote side. The
+        # sudo shape runs unprivileged locally (the `sudo -n`
+        # prefix is stripped; the quoted script underneath
+        # must parse identically).
+        seen.append(list(remote_argv))
+        if len(remote_argv) == 1 and "rm -rf" in remote_argv[0]:
+            gate = swap_target["gate"]
+            if gate is not None:
+                swap_target["gate"] = None
+                gate.rename(gate.with_name(
+                    gate.name + "-displaced"))
+                gate.mkdir()
+                (gate / "foreign").touch()
+        joined = " ".join(remote_argv)
+        if joined.startswith("sudo -n "):
+            joined = joined[len("sudo -n "):]
+        return run(joined, shell=True,
                    capture_output=True, text=True,
                    timeout=timeout)
 
+    def issued_removals():
+        return [argv for argv in seen
+                if len(argv) == 1 and "rm -rf" in argv[0]]
+
     monkeypatch.setattr(module, "run_ssh", counting_run_ssh)
-    gate = tmp_path / "gate"
-    token = claim_remote_dir(None, str(gate))
-    adopted = [True]
-    confirm_remote_dir_adopted(None, str(gate), adopted)
-    gate.rename(tmp_path / "displaced")
-    gate.mkdir()
-    marker = gate / "foreign"
-    marker.touch()
-    _best_effort_cleanup(None, str(gate), sudo=False,
-                         leg="selftest", token=token)
-    assert marker.is_file(), "swapped dir must survive cleanup"
-    assert gate.is_dir()
-    with pytest.raises(StaleDirRefusal, match="token mismatch"):
-        _remove_owned_dir(None, str(gate), sudo=False, token=token)
-    assert marker.is_file(), "swapped dir must survive mid-leg removal"
-    assert "refusing removal" in capsys.readouterr().out
-    assert removals == [], "refused swap must attempt no removal"
 
-    own = tmp_path / "own"
-    own_token = claim_remote_dir(None, str(own))
-    _best_effort_cleanup(None, str(own), sudo=False,
-                         leg="selftest", token=own_token)
-    assert not own.exists(), "own dir must be removed"
-    assert len(removals) == 1, "own dir must be removed exactly once"
-    _best_effort_cleanup(None, str(own), sudo=False,
-                         leg="selftest", token=own_token)
-    assert len(removals) == 1, "second cleanup must not re-remove"
-    assert "refusing removal" in capsys.readouterr().out
+    for sudo in (False, True):
+        tag = "sudo" if sudo else "plain"
 
-    bare = tmp_path / "bare"
-    bare_token = claim_remote_dir(None, str(bare))
-    (bare / GATE_SENTINEL_NAME).unlink()
-    _best_effort_cleanup(None, str(bare), sudo=False,
-                         leg="selftest", token=bare_token)
-    assert bare.is_dir(), "missing-sentinel dir must survive"
-    assert len(removals) == 1, "missing sentinel must refuse removal"
-    assert "refusing removal" in capsys.readouterr().out
+        # A replacement swapped in after confirmation: both
+        # removal paths refuse and the foreign marker survives.
+        gate = tmp_path / ("gate-" + tag)
+        token = claim_remote_dir(None, str(gate))
+        adopted = [True]
+        confirm_remote_dir_adopted(None, str(gate), adopted)
+        gate.rename(tmp_path / ("displaced-" + tag))
+        gate.mkdir()
+        marker = gate / "foreign"
+        marker.touch()
+        before = len(issued_removals())
+        _best_effort_cleanup(None, str(gate), sudo=sudo,
+                             leg="selftest", token=token)
+        assert marker.is_file(), \
+            "swapped dir must survive cleanup (%s)" % tag
+        assert gate.is_dir()
+        with pytest.raises(StaleDirRefusal,
+                           match="refusing to use or delete it"):
+            _remove_owned_dir(None, str(gate), sudo=sudo,
+                              token=token)
+        assert marker.is_file(), \
+            "swapped dir must survive mid-leg removal (%s)" % tag
+        assert len(issued_removals()) == before + 2, \
+            "each refused cleanup issues its single command"
+        assert "refusing removal" in capsys.readouterr().out
+
+        # The reported read/remove race: the swap lands when
+        # the removal command is issued. The single command
+        # still refuses on the replacement's token.
+        for helper in (_best_effort_cleanup, _remove_owned_dir):
+            raced = tmp_path / ("raced-%s-%s"
+                                % (tag, helper.__name__))
+            raced_token = claim_remote_dir(None, str(raced))
+            swap_target["gate"] = raced
+            if helper is _best_effort_cleanup:
+                helper(None, str(raced), sudo, "selftest",
+                       raced_token)
+            else:
+                with pytest.raises(
+                        StaleDirRefusal,
+                        match="refusing to use or delete it"):
+                    helper(None, str(raced), sudo,
+                           raced_token)
+            assert (raced / "foreign").is_file(), \
+                "mid-cleanup swap must survive (%s %s)" % (
+                    tag, helper.__name__)
+            assert raced.is_dir()
+        assert "refusing removal" in capsys.readouterr().out
+
+        # The leg's own dir is removed by exactly one remote
+        # invocation; a second cleanup refuses.
+        own = tmp_path / ("own-" + tag)
+        own_token = claim_remote_dir(None, str(own))
+        base = len(seen)
+        _best_effort_cleanup(None, str(own), sudo=sudo,
+                             leg="selftest", token=own_token)
+        assert not own.exists(), "own dir must be removed"
+        assert len(seen) == base + 1, \
+            "own-dir removal must be a single remote command"
+        _best_effort_cleanup(None, str(own), sudo=sudo,
+                             leg="selftest", token=own_token)
+        assert "refusing removal" in capsys.readouterr().out
+        own_mid = tmp_path / ("own-mid-" + tag)
+        own_mid_token = claim_remote_dir(None, str(own_mid))
+        base = len(seen)
+        _remove_owned_dir(None, str(own_mid), sudo=sudo,
+                          token=own_mid_token)
+        assert not own_mid.exists()
+        assert len(seen) == base + 1, \
+            "mid-leg removal must be a single remote command"
+        with pytest.raises(StaleDirRefusal):
+            _remove_owned_dir(None, str(own_mid), sudo=sudo,
+                              token=own_mid_token)
+
+        # A wrong token refuses without removing anything.
+        drifted = tmp_path / ("drifted-" + tag)
+        drifted_token = claim_remote_dir(None, str(drifted))
+        wrong = "00" * 16 if drifted_token != "00" * 16 \
+            else "ff" * 16
+        _best_effort_cleanup(None, str(drifted), sudo=sudo,
+                             leg="selftest", token=wrong)
+        assert drifted.is_dir(), \
+            "token mismatch must refuse removal (%s)" % tag
+        with pytest.raises(StaleDirRefusal,
+                           match="token mismatch"):
+            _remove_owned_dir(None, str(drifted), sudo=sudo,
+                              token=wrong)
+        assert drifted.is_dir()
+        assert "refusing removal" in capsys.readouterr().out
+
+        # A missing sentinel refuses removal too.
+        bare = tmp_path / ("bare-" + tag)
+        bare_token = claim_remote_dir(None, str(bare))
+        (bare / GATE_SENTINEL_NAME).unlink()
+        _best_effort_cleanup(None, str(bare), sudo=sudo,
+                             leg="selftest", token=bare_token)
+        assert bare.is_dir(), \
+            "missing-sentinel dir must survive (%s)" % tag
+        assert "refusing removal" in capsys.readouterr().out
 
 
 def test_offline_sentinel_command_survives_ssh_joining(
@@ -2575,10 +2741,11 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     leg's own successful removal clears the flag so `finally`
     never removes twice. `claim` is an out-list receiving
     the claim token for the entry point's `finally`
-    cleanup, which re-verifies it immediately before any
-    removal. Every removal in this leg (the mid-leg success
-    removal and the entry point's `finally`) re-reads the
-    sentinel first: a post-confirmation swap survives.
+    cleanup. Every removal in this leg (the mid-leg success
+    removal and the entry point's `finally`) is a single
+    verified remote command (verify, rename to a claimed
+    name, re-verify, remove): a post-confirmation swap
+    survives.
     """
     module = os.environ.get(MODULE_VAR)
     assert module, \
@@ -2685,10 +2852,10 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
         "guest module listing failed: %s" % proc.stderr[-200:]
     assert "memveil_region_oracle" not in proc.stdout.split(), \
         "oracle module survived guest cleanup"
-    # The leg removes its own dir only after re-verifying
-    # the claim token: a post-confirmation swap raises
-    # instead of being deleted. Then clear adoption so the
-    # entry point's `finally` cannot issue a second `rm -rf`.
+    # The leg removes its own dir through the single verified
+    # command: a post-confirmation swap raises instead of
+    # being deleted. Then clear adoption so the entry point's
+    # `finally` cannot issue a second removal.
     _remove_owned_dir(lease, remote, sudo=True, token=token)
     if adopted is not None:
         del adopted[:]
@@ -2742,10 +2909,11 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     leg's own successful removal clears the flag so `finally`
     never removes twice. `claim` is an out-list receiving
     the claim token for the entry point's `finally`
-    cleanup, which re-verifies it immediately before any
-    removal. Every removal in this leg (the mid-leg success
-    removal and the entry point's `finally`) re-reads the
-    sentinel first: a post-confirmation swap survives.
+    cleanup. Every removal in this leg (the mid-leg success
+    removal and the entry point's `finally`) is a single
+    verified remote command (verify, rename to a claimed
+    name, re-verify, remove): a post-confirmation swap
+    survives.
     """
     binary = binary_under_test()
     proc = run_ssh(lease, ["uname", "-r"], timeout=60)
@@ -2784,10 +2952,10 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     assert after.returncode == 0, \
         "guest module listing failed: %s" % after.stderr[-200:]
     assert after.stdout == before.stdout, "guest module set changed"
-    # The leg removes its own dir only after re-verifying
-    # the claim token: a post-confirmation swap raises
-    # instead of being deleted. Then clear adoption so the
-    # entry point's `finally` cannot issue a second `rm -rf`.
+    # The leg removes its own dir through the single verified
+    # command: a post-confirmation swap raises instead of
+    # being deleted. Then clear adoption so the entry point's
+    # `finally` cannot issue a second removal.
     _remove_owned_dir(lease, remote, sudo=False, token=token)
     if adopted is not None:
         del adopted[:]
@@ -2920,6 +3088,50 @@ def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
                                SUBFLOOR_VAR)
 
 
+def test_offline_dispatcher_shape_shows_blocked_receipts(
+        monkeypatch, tmp_path):
+    """The registered gate surfaces BLOCKED receipts, not just a count.
+
+    Runs the dispatcher command shape (`tools/test vm-journal`
+    runs pytest with `-q -s`) leaseless over the three
+    receipt-printing legs and requires the BLOCKED markers in
+    the captured output with exit 0: pytest captures passing
+    tests' stdout, so without `-s` the gate reported its pass
+    count with zero BLOCKED lines. Node selection keeps this
+    probe non-recursive (it never selects itself); the leases
+    are mocked (unset), never the output. A registration
+    guard ties the hardcoded shape to the real `tools/test`
+    line so the two cannot drift apart.
+    """
+    gate = os.path.abspath(__file__)
+    nodes = ["%s::%s" % (gate, case) for case in (
+        "test_live_positive_owned_cycles_on_eligible_harness",
+        "test_live_floor_refusal_on_subfloor_harness",
+        "test_matrix_rows_carry_lease_or_blocked_verdicts")]
+    monkeypatch.delenv(LEASE_VAR, raising=False)
+    monkeypatch.delenv(SUBFLOOR_VAR, raising=False)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest"] + nodes + ["-q", "-s"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=300, cwd=str(tmp_path))
+    assert proc.returncode == 0, proc.stderr[-1000:]
+    for marker in ("live positive legs: BLOCKED",
+                   "live floor-refusal legs: BLOCKED",
+                   "row 7.0: BLOCKED",
+                   "row 6.8: BLOCKED",
+                   "3 passed"):
+        assert marker in proc.stdout, marker
+    with open(os.path.join(REPO, "tools", "test"),
+              encoding="utf-8") as stream:
+        registration = stream.read()
+    lines = [text for text in registration.splitlines()
+             if "tests/vm/test_journal.py" in text
+             and "pytest" in text]
+    assert len(lines) == 1, "one vm-journal pytest line expected"
+    assert " -s" in lines[0], \
+        "the vm-journal registration must stream receipts"
+
+
 def _mocked_positive_replies(stdout="", probe_code=0):
     """Reply script for a mocked eligible-leg run.
 
@@ -2928,13 +3140,13 @@ def _mocked_positive_replies(stdout="", probe_code=0):
     mkdir claim, shipment (mocked out: no remote command),
     adoption verification, module listing, collection, export
     read, refusal, refusal-absence probe, final module
-    listing, cleanup. The sentinel write (after the claim)
-    and the sentinel re-read (after adoption verification)
-    are routed by argv, not scripted here: the re-read must
-    return the token the claim recorded. The
-    transport-bytes fetch and the per-cycle/per-CPU receipt
-    fetches stay mocked out by the caller (fetch-level
-    behavior has its own legs).
+    listing. The sentinel write (after the claim), the
+    sentinel re-read (after adoption verification), and the
+    single verified removal are routed by argv, not scripted
+    here: the re-read must return the token the claim
+    recorded. The transport-bytes fetch and the
+    per-cycle/per-CPU receipt fetches stay mocked out by the
+    caller (fetch-level behavior has its own legs).
     """
     from subprocess import CompletedProcess
 
@@ -2957,7 +3169,6 @@ def _mocked_positive_replies(stdout="", probe_code=0):
         reply(),
         reply("module_a module_b", "module probe failed",
               probe_code),
-        reply(),
     ])
 
 
@@ -2982,9 +3193,13 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
         def routed_run_ssh(lease, remote_argv, timeout=120):
             seen.append(list(remote_argv))
             if len(remote_argv) == 1 and \
+                    "rm -rf" in remote_argv[0]:
+                # The single verified removal (no scripted
+                # reply): success removes the leg's own dir.
+                return subprocess.CompletedProcess([], 0, "", "")
+            if len(remote_argv) == 1 and \
                     remote_argv[0].startswith("sh -c "):
-                # Claim-time sentinel write (no scripted reply):
-                # the only single-element argv the gate sends.
+                # Claim-time sentinel write (no scripted reply).
                 return subprocess.CompletedProcess([], 0, "", "")
             if remote_argv[0] == "cat" and remote_argv[1].endswith(
                     "/" + GATE_SENTINEL_NAME):
@@ -3018,9 +3233,12 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
     # The leg removed its own dir exactly once: one cleanup
     # command, and adoption cleared so `finally` stays quiet.
     assert adopted == [], "leg's own removal must clear adoption"
-    assert [argv for argv in seen if "rm" in argv] == [
-        guest_cleanup_argv("/tmp/memveil-journal-gate",
-                           sudo=True)], \
+    assert [argv for argv in seen
+            if len(argv) == 1 and "rm -rf" in argv[0]] == [
+        guest_verified_cleanup_argv(
+            "/tmp/memveil-journal-gate", sudo=True,
+            token=module._gate_tokens[
+                "/tmp/memveil-journal-gate"])], \
         "successful leg must issue a single removal"
 
 
@@ -3099,17 +3317,20 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
             types.SimpleNamespace(returncode=0,
                                   stdout="module_a module_b",
                                   stderr=""),
-            types.SimpleNamespace(returncode=0, stdout="",
-                                  stderr=""),
         ])
         seen = []
 
         def routed_run_ssh(lease, remote_argv, timeout=120):
             seen.append(list(remote_argv))
             if len(remote_argv) == 1 and \
+                    "rm -rf" in remote_argv[0]:
+                # The single verified removal (no scripted
+                # reply): success removes the leg's own dir.
+                return types.SimpleNamespace(returncode=0, stdout="",
+                                             stderr="")
+            if len(remote_argv) == 1 and \
                     remote_argv[0].startswith("sh -c "):
-                # Claim-time sentinel write (no scripted reply):
-                # the only single-element argv the gate sends.
+                # Claim-time sentinel write (no scripted reply).
                 return types.SimpleNamespace(returncode=0, stdout="",
                                              stderr="")
             if remote_argv[0] == "cat" and remote_argv[1].endswith(
@@ -3134,6 +3355,10 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
     # The leg removed its own dir exactly once: one cleanup
     # command, and adoption cleared so `finally` stays quiet.
     assert adopted == [], "leg's own removal must clear adoption"
-    assert [argv for argv in seen if "rm" in argv] == [
-        ["rm", "-rf", "/tmp/memveil-journal-gate"]], \
+    assert [argv for argv in seen
+            if len(argv) == 1 and "rm -rf" in argv[0]] == [
+        guest_verified_cleanup_argv(
+            "/tmp/memveil-journal-gate", sudo=False,
+            token=module._gate_tokens[
+                "/tmp/memveil-journal-gate"])], \
         "successful leg must issue a single removal"

@@ -19,6 +19,8 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -357,14 +359,17 @@ def test_selftest_profile_id_mismatch_refused(monkeypatch, wrapper,
 @pytest.mark.parametrize(
     "wrapper,arming,var,frozen,label", WRAPPER_CASES)
 @pytest.mark.parametrize(
-    "candidate_bytes,reason",
-    ((b"[]", "not an object"),
-     (b'{"source": []}', "does not bind candidate source"),
-     (json.dumps({"source": {"commit": "0" * 40}}).encode("utf-8"),
-      "does not bind candidate source")))
+    "candidate_bytes",
+    (b"[]",
+     b'{"source": []}',
+     json.dumps({"source": {"commit": "0" * 40}}).encode(
+         "utf-8")))
 def test_selftest_malformed_candidate_refused_cleanly(
         tmp_path, monkeypatch, wrapper, arming, var, frozen, label,
-        candidate_bytes, reason):
+        candidate_bytes):
+    # Single-parse validation: malformed bytes refuse at the
+    # candidate loader (which parses the wrapper's bound
+    # bytes), loudly and without a traceback.
     _binary()
     manifest, candidate, _ = _signed_manifest(
         tmp_path, frozen, candidate_bytes,
@@ -373,7 +378,38 @@ def test_selftest_malformed_candidate_refused_cleanly(
                                        var, manifest, candidate)
     assert proc.returncode == 1, proc.stdout[-500:]
     assert "FAIL %s" % label in proc.stdout
-    assert reason in proc.stdout
+    assert "candidate loader" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_loader_valid_wrong_source_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    # Loader-valid bytes for a DIFFERENT source commit refuse
+    # at the wrapper's own source binding: the loader's
+    # returned document still feeds every binding check.
+    files = {
+        "bin/memveil": "cd" * 32,
+        "profiles/journal-candidates/decoy.json": "ab" * 32,
+        "bpf/conversion_journal.bpf.o": "ab" * 32,
+        "bpf/swiotlb_attempt.bpf.o": "ab" * 32,
+        "bpf/swiotlb_lifecycle.bpf.o": "ab" * 32,
+        "bpf/swiotlb_copy.bpf.o": "ab" * 32,
+        "lib/memveil/libmemveil.so": "ab" * 32,
+    }
+    candidate_bytes = _loader_candidate_bytes("2" * 40, files)
+    manifest, candidate, _ = _signed_manifest(
+        tmp_path, frozen, candidate_bytes,
+        "candidate-wrong-source-%s.json" % label)
+    candidate_load_manifest(candidate)
+    proc = _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
+                                       var, manifest, candidate)
+    assert proc.returncode == 1, proc.stdout[-500:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "does not bind candidate source" in proc.stdout
     assert "Traceback" not in proc.stdout
     assert "Traceback" not in proc.stderr
 
@@ -418,19 +454,44 @@ def test_selftest_loader_rejected_candidate_refused(
 def test_selftest_tampered_enabled_candidate_refused(
         tmp_path, monkeypatch, environment):
     _binary()
+    # The enabled-mode check itself still refuses
+    # verified/attested claims (direct unit leg). The sealed
+    # loader shape admits no environment section, so
+    # wrapper-level tampered bytes now refuse at the
+    # candidate loader first (proven below).
+    name = "tampered_enabled_real_guest"
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(CONFIDENTIAL, "test_real_guest.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with pytest.raises(ValueError, match="SNP enabled-mode"):
+        module.refuse_candidate_enabled_mode_claim(
+            {"source": {"commit": "1" * 40},
+             "environment": environment})
+    module.refuse_candidate_enabled_mode_claim(
+        {"source": {"commit": "1" * 40}})
+    module.refuse_candidate_enabled_mode_claim(
+        {"source": {"commit": "1" * 40},
+         "environment": {"mode": "unknown",
+                         "detection": "unverified",
+                         "attestation": "not_performed"}})
     candidate_bytes = json.dumps(
         {"source": {"commit": "1" * 40},
          "environment": environment}, sort_keys=True).encode("utf-8")
     manifest, candidate, _ = _signed_manifest(
         tmp_path, "guest-manifest.json", candidate_bytes,
         "candidate-tampered.json")
+    with pytest.raises(ValueError, match="not canonical"):
+        candidate_load_manifest(candidate)
     proc = _run_wrapper_with_candidate(
         monkeypatch, "test_real_guest.py",
         "MEMVEIL_CONFIDENTIAL_REAL",
         "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST", manifest, candidate)
     assert proc.returncode == 1, proc.stdout[-800:]
     assert "FAIL confidential-real" in proc.stdout
-    assert "SNP enabled-mode" in proc.stdout
+    assert "candidate loader" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
 
 
 @pytest.mark.parametrize("candidate_doc,reason,loader_ok", (
@@ -513,27 +574,33 @@ def test_selftest_tampered_enabled_evidence_hash_refused(
 def test_selftest_binary_outside_closure_refused(
         tmp_path, monkeypatch, wrapper, arming, var, frozen,
         label):
+    # Loader-valid bytes pinning a binary digest that is NOT
+    # the lane binary's: the wrapper's own closure check
+    # refuses (the loader accepts, so the refusal is the
+    # wrapper's binding, never setup drift).
     binary = _binary()
-    candidate_path = os.path.join(
-        REPO, "tests", "vm", "fixtures", "swap-proof",
-        "candidate.json")
-    with open(candidate_path, "rb") as stream:
-        candidate_bytes = stream.read()
-    candidate = json.loads(candidate_bytes.decode("utf-8"))
+    outside = "cd" * 32
     with open(binary, "rb") as stream:
         lane_digest = hashlib.sha256(stream.read()).hexdigest()
-    assert lane_digest != candidate["files"]["bin/memveil"], \
-        "swap-proof control needs a binary outside the closure"
-    manifest = _manifest(
-        tmp_path, frozen,
-        lambda doc: doc.update(
-            synthetic=False,
-            candidate_manifest_sha256=hashlib.sha256(
-                candidate_bytes).hexdigest(),
-            source_commit=candidate["source"]["commit"]))
+    assert lane_digest != outside, \
+        "outside-closure control needs a foreign binary digest"
+    files = {
+        "bin/memveil": outside,
+        "profiles/journal-candidates/decoy.json": "ab" * 32,
+        "bpf/conversion_journal.bpf.o": "ab" * 32,
+        "bpf/swiotlb_attempt.bpf.o": "ab" * 32,
+        "bpf/swiotlb_lifecycle.bpf.o": "ab" * 32,
+        "bpf/swiotlb_copy.bpf.o": "ab" * 32,
+        "lib/memveil/libmemveil.so": "ab" * 32,
+    }
+    candidate_bytes = _loader_candidate_bytes("1" * 40, files)
+    manifest, candidate, _ = _signed_manifest(
+        tmp_path, frozen, candidate_bytes,
+        "candidate-outside-%s.json" % label)
+    candidate_load_manifest(candidate)
     monkeypatch.setenv("MEMVEIL_BIN", binary)
     proc = _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
-                                       var, manifest, candidate_path)
+                                       var, manifest, candidate)
     assert proc.returncode == 1, proc.stdout[-800:]
     assert "FAIL %s" % label in proc.stdout
     assert "outside the candidate closure" in proc.stdout
@@ -749,6 +816,111 @@ def test_selftest_removed_bundle_profile_refuses_without_fallback(
 
 @pytest.mark.parametrize(
     "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_swapped_candidate_bytes_refused(
+        tmp_path, monkeypatch, capsys, wrapper, arming, var,
+        frozen, label):
+    # The reported wrapper/loader race: the shared manifest
+    # file carries binding-consistent but loader-INVALID
+    # bytes at the wrapper's read and is swapped to
+    # loader-valid bytes just before the loader opens its
+    # path. The loader parses the wrapper's private bound
+    # copy, so both the direct binding call and the full
+    # wrapper entry point refuse — while the loader-valid
+    # bytes bind when they are what the wrapper read
+    # (positive control).
+    binary = _binary()
+    with open(binary, "rb") as stream:
+        binary_digest = hashlib.sha256(stream.read()).hexdigest()
+    profile_id = _profile_id_for(frozen)
+    with open(os.path.join(REPO, "profiles", "journal-candidates",
+                           profile_id + ".json"), "rb") as stream:
+        profile_digest = hashlib.sha256(stream.read()).hexdigest()
+    files = {
+        "bin/memveil": binary_digest,
+        "profiles/journal-candidates/%s.json"
+        % profile_id: profile_digest,
+        "bpf/conversion_journal.bpf.o": hashlib.sha256(
+            _BUNDLE_OBJECT_BYTES).hexdigest(),
+        "bpf/swiotlb_attempt.bpf.o": "ab" * 32,
+        "bpf/swiotlb_lifecycle.bpf.o": "ab" * 32,
+        "bpf/swiotlb_copy.bpf.o": "ab" * 32,
+        "lib/memveil/libmemveil.so": "ab" * 32,
+    }
+    commit = "1" * 40
+    stale = candidate_canonical({"source": {"commit": commit},
+                                 "files": files})
+    fresh = _loader_candidate_bytes(commit, files)
+    stale_path = tmp_path / ("candidate-stale-%s.json" % label)
+    stale_path.write_bytes(stale)
+    with pytest.raises(ValueError, match="invalid fields"):
+        candidate_load_manifest(stale_path)
+    fresh_path = tmp_path / ("candidate-fresh-%s.json" % label)
+    fresh_path.write_bytes(fresh)
+    candidate_load_manifest(fresh_path)
+    manifest, candidate, _ = _signed_manifest(
+        tmp_path, frozen, stale,
+        "candidate-shared-%s.json" % label)
+    name = "swapped_%s" % label.replace("-", "_")
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(CONFIDENTIAL, wrapper))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    swapped = {"done": False}
+
+    def interleave(path, *args, **kwargs):
+        Path(candidate).write_bytes(fresh)
+        swapped["done"] = True
+        return candidate_load_manifest(path, *args, **kwargs)
+
+    monkeypatch.setattr(module, "load_manifest", interleave)
+    monkeypatch.setenv("MV_CANDIDATE_MANIFEST", candidate)
+    stale_doc = {"synthetic": False, "source_commit": commit,
+                 "candidate_manifest_sha256": hashlib.sha256(
+                     stale).hexdigest()}
+
+    def private_tmps():
+        return {entry for entry in os.listdir(
+            tempfile.gettempdir())
+            if entry.startswith("mv-candidate-")}
+
+    # Direct binding call under the interleaving: refuses,
+    # and the private tmp file is removed.
+    before = private_tmps()
+    with pytest.raises(ValueError, match="candidate loader"):
+        module.bind_candidate_or_synthetic(stale_doc, binary)
+    assert swapped["done"], "the shared file must have swapped"
+    assert Path(candidate).read_bytes() == fresh
+    assert private_tmps() == before, \
+        "private tmp files must be removed"
+    # Full wrapper entry point under the same interleaving:
+    # exit 1 naming the loader.
+    Path(candidate).write_bytes(stale)
+    swapped["done"] = False
+    monkeypatch.setenv(arming, "1")
+    monkeypatch.setenv(var, manifest)
+    monkeypatch.setenv("MEMVEIL_BIN", binary)
+    monkeypatch.delenv("MV_BUNDLE_TARBALL", raising=False)
+    assert module.main() == 1
+    assert swapped["done"], "the shared file must have swapped"
+    out = capsys.readouterr().out
+    assert "FAIL %s" % label in out
+    assert "candidate loader" in out
+    # Positive control: the loader-valid bytes bind when they
+    # are what the wrapper read.
+    Path(candidate).write_bytes(fresh)
+    fresh_doc = {"synthetic": False, "source_commit": commit,
+                 "candidate_manifest_sha256": hashlib.sha256(
+                     fresh).hexdigest()}
+    mode, bound = module.bind_candidate_or_synthetic(
+        fresh_doc, binary)
+    assert mode == "candidate-bound"
+    assert bound["bin/memveil"] == binary_digest
+    assert private_tmps() == before, \
+        "private tmp files must be removed"
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
 def test_selftest_unmutated_bundle_copy_accepted(
         tmp_path, monkeypatch, wrapper, arming, var, frozen,
         label):
@@ -770,7 +942,8 @@ def test_selftest_duplicate_candidate_keys_refused(
     # of collapsing to the last value: the conflicting
     # `bin/memveil` digest shape is the reported bypass, and
     # nested (`source.commit`) plus top-level (`files`)
-    # repeats refuse the same way.
+    # repeats refuse the same way. Single-parse validation
+    # routes through the loader, which names the repeated key.
     binary = _binary()
     profile_id = _profile_id_for(frozen)
     with open(binary, "rb") as stream:
@@ -807,6 +980,6 @@ def test_selftest_duplicate_candidate_keys_refused(
                                        var, manifest, candidate)
     assert proc.returncode == 1, proc.stdout[-800:]
     assert "FAIL %s" % label in proc.stdout
-    assert "duplicate candidate key" in proc.stdout
+    assert "duplicate JSON key" in proc.stdout
     assert "Traceback" not in proc.stdout
     assert "Traceback" not in proc.stderr

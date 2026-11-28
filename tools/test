@@ -1598,7 +1598,10 @@ suite_vm_journal() {
         echo "vm-journal: pytest not importable" >&2
         return 1
     fi
-    python3 -m pytest "$ROOT/tests/vm/test_journal.py" -q
+    # -s streams the per-leg BLOCKED/PASS receipts: pytest
+    # captures passing tests' stdout, which hid the two
+    # live-leg BLOCKED receipts and the matrix verdicts.
+    python3 -m pytest "$ROOT/tests/vm/test_journal.py" -q -s
 }
 
 
