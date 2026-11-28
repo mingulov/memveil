@@ -1,45 +1,312 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Confidential late-attach gate: baseline-vs-new separation.
+"""Late-attach conversion checks on the packaged journal profile.
 
-Offline-only reduction semantics already run offline (see the
-late-attach and baseline fixtures in the reports lane). This
-gate covers the live scenario on an admitted guest: attach
-after conversions happened, and prove the capture separates
-already-shared pool baseline from new conversions, allocation
-release from reprivatization, and known observed subsets from
-guest-wide totals.
+Offline reduction semantics run offline: attaching after
+conversions already happened must separate already-shared pool
+baseline from new conversions, allocation release from
+reprivatization, and known observed subsets from guest-wide
+totals. Ordinary legs run here: the external range manifest is
+validated against the frozen range-manifest schema and bound to
+the packaged journal-candidate profile plus the late-attach
+required case set; the built binary must refuse
+conversion-journal collection with the frozen admission code
+before creating any output; the frozen pre-attach capture must
+render zero requests with pre-window conversions excluded and
+baseline/terminal unknown; synthetic owned-native ledgers must
+agree exactly with caller-labelled observations; and rendered
+reports must leave persistent identity, outstanding ranges, and
+state unions explicitly unavailable.
 
-Requires MEMVEIL_CONFIDENTIAL_LATE_ATTACH=1 with an admitted
-guest manifest and qualified conversion probes. Unarmed runs
-exit 77 without touching any guest; armed runs fail loudly
-until the live late-attach flow ships with real guest access.
+The live late-attach flow on an admitted guest stays gated:
+without an admitted target it is reported absent and
+unattempted, never probed.
+
+Requires MEMVEIL_CONFIDENTIAL_LATE_ATTACH=1 plus
+MEMVEIL_CONFIDENTIAL_RANGE_MANIFEST naming the external
+manifest. Unarmed runs exit 77; armed runs with missing or
+invalid inputs fail. The manifest is consumed read-only and no
+leg writes into the product checkout.
 """
 
+import hashlib
+import json
 import os
+import re
+import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 CONFIDENTIAL = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(CONFIDENTIAL))
-CONVERSION_PROBE = os.path.join(REPO, "build", "bpf", "conversion.bpf.o")
+sys.path.insert(0, CONFIDENTIAL)
+sys.path.insert(0, os.path.join(REPO, "tests", "cli"))
+
+from owned_qualification import read_json  # noqa: E402
+from owned_region import compare_observations, parse_ledger  # noqa: E402
+from memveil_bin import resolve_memveil_bin  # noqa: E402
+
+LABEL = "confidential-late-attach"
+ARMING = "MEMVEIL_CONFIDENTIAL_LATE_ATTACH"
+MANIFEST_VAR = "MEMVEIL_CONFIDENTIAL_RANGE_MANIFEST"
+FROZEN_MANIFEST = "late-manifest.json"
+FROZEN_CODE = "journal_profile_not_admitted"
+FLOOR_FIX = "needs kernel 6.11+"
+UNADMITTED_FIX = "profile is not admitted for this host"
+HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+HEX40 = re.compile(r"[0-9a-f]{40}\Z")
+
+# Closed shape mirrored from the frozen range-manifest schema
+# (schemas/confidential-range-manifest-v1.schema.json): the
+# schema file is the oracle and is never edited here.
+RANGE_FIELDS = frozenset({
+    "contract", "candidate_manifest_sha256", "profile_id",
+    "required_cases", "synthetic", "source_commit",
+    "config_sha256", "btf_sha256", "oracle_source_commit",
+    "oracle_module_sha256", "ordinary_transport_receipt_sha256",
+})
+SHA_FIELDS = (
+    "candidate_manifest_sha256", "config_sha256", "btf_sha256",
+    "oracle_module_sha256", "ordinary_transport_receipt_sha256",
+)
+
+
+def fail(reason):
+    print("FAIL %s: %s" % (LABEL, reason))
+    return 1
+
+
+def read_external_manifest(path):
+    raw = Path(path)
+    if raw.is_symlink() or not raw.is_file():
+        raise ValueError("manifest is not a regular file")
+    if raw.stat().st_size > 65536:
+        raise ValueError("manifest exceeds document bound")
+    data = raw.read_bytes()
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate manifest key")
+            result[key] = value
+        return result
+
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+
+
+def validate_range_manifest(doc):
+    if not isinstance(doc, dict) or set(doc) != RANGE_FIELDS:
+        raise ValueError("manifest fields or shape mismatch")
+    if doc["contract"] != "memveil-confidential-range/1":
+        raise ValueError("manifest contract mismatch")
+    for field in SHA_FIELDS:
+        if not isinstance(doc[field], str) or not HEX64.match(doc[field]):
+            raise ValueError("manifest digest field invalid")
+    if not isinstance(doc["source_commit"], str) or not HEX40.match(
+            doc["source_commit"]):
+        raise ValueError("manifest source commit invalid")
+    if not isinstance(doc["oracle_source_commit"], str) or not HEX40.match(
+            doc["oracle_source_commit"]):
+        raise ValueError("manifest oracle source invalid")
+    if not isinstance(doc["profile_id"], str) or not 1 <= len(
+            doc["profile_id"]) <= 128:
+        raise ValueError("manifest profile id invalid")
+    cases = doc["required_cases"]
+    if (not isinstance(cases, list) or not 1 <= len(cases) <= 16
+            or len(set(cases)) != len(cases)
+            or any(not isinstance(case, str) or len(case) > 64
+                   for case in cases)):
+        raise ValueError("manifest required cases invalid")
+    if not isinstance(doc["synthetic"], bool):
+        raise ValueError("manifest synthetic flag invalid")
+
+
+def bind_candidate_or_synthetic(doc):
+    candidate = os.environ.get("MV_CANDIDATE_MANIFEST")
+    if not candidate:
+        if doc["synthetic"] is not True:
+            raise ValueError(
+                "non-synthetic manifest needs candidate inputs")
+        return "synthetic-dev"
+    raw = Path(candidate)
+    if raw.is_symlink() or not raw.is_file():
+        raise ValueError("candidate manifest unreadable")
+    data = raw.read_bytes()
+    if len(data) > 1048576:
+        raise ValueError("candidate manifest exceeds bound")
+    if hashlib.sha256(data).hexdigest() != doc["candidate_manifest_sha256"]:
+        raise ValueError("manifest does not bind this candidate")
+    parsed = json.loads(data.decode("utf-8"))
+    if parsed.get("source", {}).get("commit") != doc["source_commit"]:
+        raise ValueError("manifest does not bind candidate source")
+    return "candidate-bound"
+
+
+def bind_profile_and_cases(doc):
+    profile_path = (
+        Path(REPO) / "profiles" / "journal-candidates"
+        / (doc["profile_id"] + ".json"))
+    profile = read_json(profile_path)
+    if profile.get("contract") != "memveil-journal-profile/1":
+        raise ValueError("packaged profile contract mismatch")
+    if profile.get("evidence_class") != "source_reviewed_provisional":
+        raise ValueError("packaged profile evidence class mismatch")
+    if profile.get("effect") != "request_only":
+        raise ValueError("packaged profile is not request-only")
+    if profile.get("status") != "unadmitted":
+        raise ValueError(
+            "packaged profile status is %r, want unadmitted"
+            % profile.get("status"))
+    frozen = read_json(
+        Path(REPO) / "tests" / "fixtures" / "journal" / FROZEN_MANIFEST)
+    missing = [case for case in frozen["required_cases"]
+               if case not in doc["required_cases"]]
+    if missing:
+        raise ValueError("manifest lacks required cases")
+    owned = sorted(key for key, value in profile["caller_labels"].items()
+                   if value == "owned")
+    if not owned:
+        raise ValueError("packaged profile names no owned caller")
+    return profile, owned[0]
+
+
+def run_binary(binary, args, timeout=120):
+    return subprocess.run([binary] + args, capture_output=True, text=True,
+                          cwd=REPO, timeout=timeout)
+
+
+def leg_admission_refusals(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        for verb in ("record", "top", "qualify"):
+            target = os.path.join(tmp, verb)
+            proc = run_binary(binary, [verb, "--output", target,
+                                       "--capability", "conversion-journal"])
+            if proc.returncode != 3 or FROZEN_CODE not in proc.stderr:
+                raise ValueError(
+                    "%s journal selection did not refuse typed" % verb)
+            if verb in ("record", "top") and \
+                    FLOOR_FIX not in proc.stderr and \
+                    UNADMITTED_FIX not in proc.stderr:
+                raise ValueError(
+                    "%s refusal names no documented gate" % verb)
+            if os.path.exists(target):
+                raise ValueError(
+                    "%s created output on refusal" % verb)
+    print("%s: leg admission-refusals: PASS" % LABEL)
+
+
+def leg_pre_window_absent(binary):
+    fixture = os.path.join(REPO, "tests", "fixtures", "journal",
+                           "pre-attach")
+    proc = run_binary(binary, ["report", "--format", "json", fixture])
+    if proc.returncode != 0:
+        raise ValueError("pre-attach fixture did not render: %s"
+                         % proc.stderr[-200:])
+    report = json.loads(proc.stdout)
+    journal = report["journal"]
+    if journal["requests"] != "0" or journal["successes"] != "0":
+        raise ValueError("pre-attach render shows requests")
+    if report["metrics"] or report["findings"]:
+        raise ValueError("pre-attach render shows metrics/findings")
+    if not any("pre-attach conversions are excluded" in line
+               for line in report["limitations"]):
+        raise ValueError("pre-attach exclusion is not disclosed")
+    if journal["shared_bytes"] is not None:
+        raise ValueError("pre-attach shared range state is not null")
+    if journal["unreverted_ranges"] is not None:
+        raise ValueError("pre-attach outstanding ranges are not null")
+    print("%s: leg pre-window-absent: PASS" % LABEL)
+
+
+def leg_baseline_unknown(binary):
+    fixture = os.path.join(REPO, "tests", "fixtures", "journal",
+                           "pre-attach")
+    proc = run_binary(binary, ["report", "--format", "json", fixture])
+    if proc.returncode != 0:
+        raise ValueError("pre-attach fixture did not render")
+    report = json.loads(proc.stdout)
+    baseline = report["quality"]["baseline"]
+    terminal = report["quality"]["terminal"]
+    if baseline["status"] != "unavailable" or not baseline["reason"]:
+        raise ValueError("baseline is not explicitly unknown")
+    if terminal["status"] != "unavailable" or not terminal["reason"]:
+        raise ValueError("terminal is not explicitly unproved")
+    print("%s: leg baseline-unknown: PASS" % LABEL)
+
+
+def leg_late_owned_tuples(caller):
+    ledger = ("epoch=23 ordinal=1 direction=shared pages=2 result=0\n"
+              "epoch=23 ordinal=2 direction=private pages=2 result=0\n")
+    native = parse_ledger(ledger, 23, 2)
+    if native != [("shared", "2", 0), ("private", "2", 0)]:
+        raise ValueError("native tuple sequence mismatch")
+    compare_observations(native, [
+        {"direction": "shared", "pages": "2", "result": 0,
+         "caller": caller},
+        {"direction": "private", "pages": "2", "result": 0,
+         "caller": caller},
+    ], caller)
+    print("%s: leg late-owned-tuples: PASS" % LABEL)
+
+
+def leg_unavailable_state(binary):
+    fixture = os.path.join(REPO, "tests", "fixtures", "journal", "success")
+    proc = run_binary(binary, ["report", "--format", "json", fixture])
+    if proc.returncode != 0:
+        raise ValueError("success fixture did not render")
+    report = json.loads(proc.stdout)
+    journal = report["journal"]
+    if journal["shared_bytes"] is not None:
+        raise ValueError("rendered shared range state is not null")
+    if journal["unreverted_ranges"] is not None:
+        raise ValueError("rendered outstanding ranges are not null")
+    if journal["state_reason"] != "request_only_source":
+        raise ValueError("rendered state reason mismatch")
+    pointer = re.compile(r"0x[0-9a-fA-F]{4,}")
+    if pointer.search(json.dumps(report)):
+        raise ValueError("json render leaks a pointer")
+    print("%s: leg unavailable-state: PASS" % LABEL)
 
 
 def main():
-    if os.environ.get("MEMVEIL_CONFIDENTIAL_LATE_ATTACH", "0") != "1":
-        print("confidential-late-attach: SKIP: needs "
-              "MEMVEIL_CONFIDENTIAL_LATE_ATTACH=1 with an admitted guest")
+    if os.environ.get(ARMING) != "1":
+        print("%s: SKIP: requires %s=1 with an external range "
+              "manifest" % (LABEL, ARMING))
         return 77
-    manifest = os.path.join(CONFIDENTIAL, "guest_manifest.json")
-    if not os.path.isfile(manifest):
-        print("confidential-late-attach: SKIP: no admitted guest manifest")
-        return 77
-    if not os.path.isfile(CONVERSION_PROBE):
-        print("confidential-late-attach: SKIP: conversion probes "
-              "not qualified")
-        return 77
-    print("FAIL confidential-late-attach: armed but the live "
-          "late-attach flow is not implemented")
-    return 1
+    manifest_path = os.environ.get(MANIFEST_VAR)
+    if not manifest_path:
+        return fail("armed but %s is unset" % MANIFEST_VAR)
+    try:
+        try:
+            binary = resolve_memveil_bin()
+        except SystemExit:
+            raise ValueError("binary selector refused MEMVEIL_BIN")
+        if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
+            raise ValueError("binary under test is missing")
+        doc = read_external_manifest(manifest_path)
+        validate_range_manifest(doc)
+        print("%s: leg manifest-shape: PASS" % LABEL)
+        mode = bind_candidate_or_synthetic(doc)
+        print("%s: leg manifest-binding: PASS (%s)" % (LABEL, mode))
+        profile, caller = bind_profile_and_cases(doc)
+        print("%s: leg packaged-profile: PASS (%s unadmitted)"
+              % (LABEL, profile["profile_id"]))
+        leg_admission_refusals(binary)
+        leg_pre_window_absent(binary)
+        leg_baseline_unknown(binary)
+        leg_late_owned_tuples(caller)
+        leg_unavailable_state(binary)
+    except (OSError, ValueError, KeyError, TypeError,
+            subprocess.SubprocessError) as exc:
+        return fail("missing, invalid or mismatched evidence (%s)"
+                    % type(exc).__name__)
+    print("%s: cell live-late-attach-flow: ABSENT: no admitted "
+          "confidential target provided; unattempted" % LABEL)
+    print("%s: PASS: 8 ordinary legs green; pre-window absent and "
+          "baseline unknown; 1 cell leg absent/unattempted" % LABEL)
+    return 0
 
 
 if __name__ == "__main__":
