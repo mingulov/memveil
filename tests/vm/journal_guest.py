@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 GUEST_ENV = "MEMVEIL_JOURNAL_GUEST"
+OWNED_GUEST_ENV = "MEMVEIL_OWNED_REGION_GUEST"
 PER_CPU_MAPS = ("@journal_req", "@journal_res")
 
 
@@ -94,6 +95,21 @@ def load_owned_region():
     except ImportError:
         raise ValueError("owned oracle runner is not shipped with this guest")
     return owned_region
+
+
+def enter_owned_guest():
+    """Assert the owned-disposable-guest environment for the runner.
+
+    The owned-oracle runner's contract requires the CALLER to set
+    MEMVEIL_OWNED_REGION_GUEST=1 before invoking it (precedent:
+    tests/confidential/spikes/journal_spike.py sets it in-process;
+    tests/kernel/README.md sets it on the command line).
+    collect() calls this only after every gate check passes
+    (guest env knob, root, BTF, explicit oracle module, bounds,
+    ordinary CPU, locked tracer) — exactly the owned disposable
+    guest the knob asserts.
+    """
+    os.environ[OWNED_GUEST_ENV] = "1"
 
 
 def digest(path):
@@ -194,6 +210,7 @@ def collect(args):
     transport_args = argparse.Namespace(
         module=module, output=output, pages=args.pages,
         cycles=args.cycles, retain_seconds=args.retain_seconds)
+    enter_owned_guest()
     if owned_region.transport(transport_args) != 0:
         raise ValueError("owned transport cycles did not pass")
     transport = json.loads((output / "transport.json").read_text())

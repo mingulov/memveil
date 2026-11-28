@@ -177,6 +177,30 @@ def run_ssh(lease, remote_argv, timeout=120):
         timeout=timeout)
 
 
+def guest_read_argv(path, sudo):
+    """Remote argv to read one guest file.
+
+    Privileged legs (collect ran under sudo, so its exports and
+    __pycache__ are root-owned) read through `sudo -n cat`;
+    unprivileged legs use plain `cat`.
+    """
+    if sudo:
+        return ["sudo", "-n", "cat", path]
+    return ["cat", path]
+
+
+def guest_cleanup_argv(remote_dir, sudo):
+    """Remote argv to remove the gate remote dir.
+
+    Privileged legs clean through `sudo -n rm -rf` (the remote
+    dir holds root-owned collect outputs); unprivileged legs
+    use plain `rm -rf`.
+    """
+    if sudo:
+        return ["sudo", "-n", "rm", "-rf", remote_dir]
+    return ["rm", "-rf", remote_dir]
+
+
 def _resolve_ship_path(path):
     """One shipment input dereferenced to a regular file.
 
@@ -674,6 +698,31 @@ def test_offline_flat_tree_guest_root_resolves():
         Path(REPO).resolve() / "tests" / "vm" / "kernels.lock.json"
 
 
+def test_offline_owned_guest_knob_sets_caller_env():
+    saved = os.environ.get(journal_guest.OWNED_GUEST_ENV)
+    os.environ.pop(journal_guest.OWNED_GUEST_ENV, None)
+    try:
+        journal_guest.enter_owned_guest()
+        assert os.environ.get(journal_guest.OWNED_GUEST_ENV) == "1"
+    finally:
+        if saved is None:
+            os.environ.pop(journal_guest.OWNED_GUEST_ENV, None)
+        else:
+            os.environ[journal_guest.OWNED_GUEST_ENV] = saved
+
+
+def test_offline_privileged_guest_argv_runs_through_sudo():
+    export = "/tmp/memveil-journal-gate/out/journal-gate.json"
+    remote = "/tmp/memveil-journal-gate"
+    assert guest_read_argv(export, sudo=True) == \
+        ["sudo", "-n", "cat", export]
+    assert guest_cleanup_argv(remote, sudo=True) == \
+        ["sudo", "-n", "rm", "-rf", remote]
+    assert guest_read_argv(export, sudo=False) == ["cat", export]
+    assert guest_cleanup_argv(remote, sudo=False) == \
+        ["rm", "-rf", remote]
+
+
 def _tracer_lock_version():
     with open(os.path.join(REPO, "tests", "vm", "kernels.lock.json"),
               encoding="utf-8") as stream:
@@ -741,8 +790,8 @@ def test_live_positive_owned_cycles_on_eligible_harness():
                    timeout=600)
     assert proc.returncode == 0, \
         "guest collection failed: %s" % censor(proc.stderr[-500:])
-    proc = run_ssh(lease, ["cat", "%s/out/journal-gate.json" % remote],
-                   timeout=60)
+    proc = run_ssh(lease, guest_read_argv(
+        "%s/out/journal-gate.json" % remote, sudo=True), timeout=60)
     assert proc.returncode == 0 and len(proc.stdout) <= 1048576
     exports = json.loads(proc.stdout)
     epochs = verify_exports(exports, pages, _tracer_lock_version())
@@ -761,7 +810,8 @@ def test_live_positive_owned_cycles_on_eligible_harness():
     proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
     assert "memveil_region_oracle" not in proc.stdout.split(), \
         "oracle module survived guest cleanup"
-    proc = run_ssh(lease, ["rm", "-rf", remote], timeout=60)
+    proc = run_ssh(lease, guest_cleanup_argv(remote, sudo=True),
+                   timeout=60)
     assert proc.returncode == 0
 
 
