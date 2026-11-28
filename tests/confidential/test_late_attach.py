@@ -170,53 +170,90 @@ def bind_candidate_or_synthetic(doc, binary):
     return "candidate-bound", files
 
 
+def _inside_root(resolved, root):
+    """True when a resolved path stays inside its root (never escapes)."""
+    return resolved == root or resolved.startswith(root + os.sep)
+
+
 def packaged_profile_path(binary, profile_id):
-    """Bundle-first packaged profile path plus bundle-mode flag.
+    """Root-contained packaged profile path plus bundle-mode flag.
 
     The profile consumed is the one beside the binary under
     test when the binary lives in a bundle layout
     (`dirname(binary)/../profiles/journal-candidates/<id>.json`
-    present and not the checkout file itself); otherwise the
-    checkout `REPO/profiles/...` exactly as before. The binary
-    path resolves through symlinks first, so a linked binary
-    binds the bundle holding the executed bytes.
+    present); otherwise the checkout `REPO/profiles/...`. The
+    binary path resolves through symlinks first, so a linked
+    binary binds the bundle holding the executed bytes.
+
+    Either way the resolved path must stay inside the root the
+    lookup started in: a bundle lookup must resolve INSIDE the
+    binary's bundle dir (bundle mode), and the checkout lookup
+    must resolve to exactly the checkout file (checkout mode).
+    A symlink escaping its root — a bundle profile pointing at
+    the checkout bytes, or any resolution leaving both roots —
+    refuses loudly instead of silently reclassifying the run.
     """
-    bundle_path = (Path(os.path.realpath(binary)).parent.parent
-                   / "profiles" / "journal-candidates"
-                   / (profile_id + ".json"))
-    checkout_path = (Path(REPO) / "profiles" / "journal-candidates"
-                     / (profile_id + ".json"))
-    if os.path.lexists(bundle_path) and os.path.realpath(
-            bundle_path) != os.path.realpath(checkout_path):
-        return bundle_path, True
-    return checkout_path, False
+    bundle_root = os.path.realpath(
+        str(Path(os.path.realpath(binary)).parent.parent))
+    bundle_path = os.path.join(
+        bundle_root, "profiles", "journal-candidates",
+        profile_id + ".json")
+    checkout_path = os.path.join(
+        os.path.realpath(REPO), "profiles", "journal-candidates",
+        profile_id + ".json")
+    if os.path.lexists(bundle_path):
+        resolved = os.path.realpath(bundle_path)
+        if not _inside_root(resolved, bundle_root):
+            raise ValueError(
+                "packaged profile escapes its bundle root; refusing "
+                "to reclassify a bundle run as a checkout run")
+        return Path(resolved), True
+    resolved = os.path.realpath(checkout_path)
+    if resolved != checkout_path:
+        raise ValueError(
+            "packaged profile escapes the checkout; refusing to "
+            "consume bytes outside the packaged profile dir")
+    return Path(resolved), False
 
 
-def bind_bundle_object(binary, bundle_mode, files):
-    """Bundle-mode BPF object binding; checkout runs bind nothing.
+def bind_closure_object(binary, bundle_mode, files):
+    """Candidate-bound BPF object binding in BOTH modes; never skipped.
 
-    When candidate-bound against a true bundle copy, the
-    bundle's packaged journal BPF object must exist as a
-    regular file and its bytes must equal the candidate
-    closure's `bpf/conversion_journal.bpf.o` entry (a removed
-    object or a missing entry refuses). Checkout runs carry
-    no packaged BPF object — the tree's BPF inputs are
-    source, and the binary embeds its BPF at build time — so
-    there is nothing to bind there.
+    When candidate-bound, the run verifies the packaged journal
+    BPF object bytes against the candidate closure's
+    `bpf/conversion_journal.bpf.o` entry in every mode: the
+    bundle object for bundle runs, the checkout object for
+    checkout runs. The object path follows the same root rule
+    as the profile (bundle lookups stay inside the bundle dir,
+    the checkout lookup resolves to exactly the checkout
+    file); a removed object, an escaping symlink, or a missing
+    closure entry refuses. Checkout trees carry no packaged
+    object file, so checkout candidate-bound runs refuse here:
+    candidate binding is a whole-closure claim and no mode may
+    skip the object half of it.
     """
-    if files is None or not bundle_mode:
+    if files is None:
         return
     key = "bpf/conversion_journal.bpf.o"
     want = files.get(key)
     if not isinstance(want, str) or not HEX64.match(want):
         raise ValueError(
             "candidate closure does not bind the packaged BPF object")
-    path = (Path(os.path.realpath(binary)).parent.parent
-            / "bpf" / "conversion_journal.bpf.o")
-    if path.is_symlink() or not path.is_file():
+    if bundle_mode:
+        root = os.path.realpath(
+            str(Path(os.path.realpath(binary)).parent.parent))
+    else:
+        root = os.path.realpath(REPO)
+    path = os.path.join(root, "bpf", "conversion_journal.bpf.o")
+    resolved = os.path.realpath(path)
+    if not _inside_root(resolved, root):
+        raise ValueError(
+            "packaged BPF object escapes its root; refusing to bind "
+            "bytes outside the packaged object dir")
+    if os.path.islink(path) or not os.path.isfile(path):
         raise ValueError(
             "packaged BPF object is missing or not a regular file")
-    found = hashlib.sha256(path.read_bytes()).hexdigest()
+    found = hashlib.sha256(Path(resolved).read_bytes()).hexdigest()
     if found != want:
         raise ValueError(
             "packaged BPF object bytes differ from the candidate "
@@ -266,7 +303,7 @@ def bind_profile_and_cases(doc, binary, files):
             raise ValueError(
                 "packaged profile bytes differ from the candidate "
                 "closure")
-    bind_bundle_object(binary, bundle_mode, files)
+    bind_closure_object(binary, bundle_mode, files)
     return profile, owned[0], bundle_mode
 
 

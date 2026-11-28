@@ -140,14 +140,25 @@ def parse_per_cpu(text):
     decimal CPU id (ASCII digits, no leading zeros: "0" and
     "00" are different spellings of one bucket and refuse);
     anything else (foreign maps, scalar shapes, bad keys,
-    non-canonical or aliased buckets, loss markers) refuses.
-    Returns {map: {cpu: count}}.
+    non-canonical or aliased buckets, duplicate literal keys,
+    loss markers) refuses. Repeated keys refuse during the
+    JSON parse itself, before any bucket check could see a
+    collapsed map. Returns {map: {cpu: count}}.
     """
     if len(text) > 65536:
         raise ValueError("tracer output exceeded bound")
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key in tracer output")
+            result[key] = value
+        return result
+
     counts = {}
     for line in text.splitlines():
-        item = json.loads(line)
+        item = json.loads(line, object_pairs_hook=unique)
         if not isinstance(item, dict):
             raise ValueError("invalid tracer document")
         if item.get("type") == "attached_probes" and item.get(
@@ -307,6 +318,8 @@ def self_check():
             '{"type": "map", "data": {"@journal_req": {"cpu0": 1}}}\n'
             '{"type": "map", "data": {"@journal_res": {"0": 1}}}\n',
             '{"type": "map", "data": {"@journal_req": {"0": 1, "00": 1}}}\n'
+            '{"type": "map", "data": {"@journal_res": {"0": 1}}}\n',
+            '{"type": "map", "data": {"@journal_req": {"0": 99, "0": 2}}}\n'
             '{"type": "map", "data": {"@journal_res": {"0": 1}}}\n',
             '{"type": "map", "data": {"@journal_req": {"01": 1}}}\n'
             '{"type": "map", "data": {"@journal_res": {"0": 1}}}\n',

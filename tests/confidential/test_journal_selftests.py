@@ -365,8 +365,13 @@ def test_selftest_tampered_enabled_candidate_refused(
      "environment": {"mode": "unknown", "detection": "unverified",
                      "attestation": "not_performed"}},
 ))
-def test_selftest_clean_candidate_bound_accepted(
+def test_selftest_checkout_candidate_bound_refuses_missing_object(
         tmp_path, monkeypatch, candidate_doc):
+    # Checkout candidate-bound runs refuse at the object half of
+    # the closure even with a fully pinned closure: checkout
+    # trees carry no packaged object file, and no mode may skip
+    # the object binding. (The candidate-bound positive control
+    # is the unmutated bundle copy below.)
     binary = _binary()
     with open(binary, "rb") as stream:
         closure = {"bin/memveil": hashlib.sha256(
@@ -376,6 +381,7 @@ def test_selftest_clean_candidate_bound_accepted(
                            profile_id + ".json"), "rb") as stream:
         closure["profiles/journal-candidates/%s.json"
                 % profile_id] = hashlib.sha256(stream.read()).hexdigest()
+    closure["bpf/conversion_journal.bpf.o"] = "ab" * 32
     doc = dict(candidate_doc, files=dict(closure))
     candidate_bytes = json.dumps(
         doc, sort_keys=True).encode("utf-8")
@@ -386,9 +392,11 @@ def test_selftest_clean_candidate_bound_accepted(
         monkeypatch, "test_real_guest.py",
         "MEMVEIL_CONFIDENTIAL_REAL",
         "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST", manifest, candidate)
-    assert proc.returncode == 0, proc.stdout[-800:]
-    assert "candidate-bound" in proc.stdout
-    assert "confidential-real: PASS" in proc.stdout
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL confidential-real" in proc.stdout
+    assert "packaged BPF object is missing" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
 
 
 def test_selftest_tampered_enabled_evidence_hash_refused(
@@ -477,23 +485,34 @@ def _stage_bundle(tmp_path, binary, profile_id, name):
 
 def _bundle_case(tmp_path, monkeypatch, wrapper, arming, var,
                  frozen, label, mutate=None, drop=(),
-                 remove_object=False):
+                 remove_object=False, symlink_profile=False,
+                 remove_profile=False):
     """Run one wrapper against a staged bundle + bound candidate.
 
     The candidate closure pins the PRISTINE bytes (checkout
     profile, staged binary, fixture object); `mutate` appends
     bytes to the staged bundle profile, `drop` removes
-    closure keys, and `remove_object` deletes the staged
-    bundle object.
+    closure keys, `remove_object` deletes the staged bundle
+    object, `symlink_profile` replaces the staged bundle
+    profile with a symlink to the checkout profile bytes, and
+    `remove_profile` deletes the staged bundle profile.
     """
     binary = _binary()
     profile_id = _profile_id_for(frozen)
     root = _stage_bundle(tmp_path, binary, profile_id,
                          name="bundle-%s" % label)
+    profile_target = (root / "profiles" / "journal-candidates"
+                      / (profile_id + ".json"))
     if mutate is not None:
-        target = (root / "profiles" / "journal-candidates"
-                  / (profile_id + ".json"))
-        target.write_bytes(target.read_bytes() + mutate)
+        profile_target.write_bytes(
+            profile_target.read_bytes() + mutate)
+    if symlink_profile:
+        profile_target.unlink()
+        profile_target.symlink_to(os.path.join(
+            REPO, "profiles", "journal-candidates",
+            profile_id + ".json"))
+    if remove_profile:
+        profile_target.unlink()
     if remove_object:
         (root / "bpf" / "conversion_journal.bpf.o").unlink()
     with open(binary, "rb") as stream:
@@ -569,6 +588,44 @@ def test_selftest_removed_bundle_object_refused(
         label):
     proc = _bundle_case(tmp_path, monkeypatch, wrapper, arming,
                         var, frozen, label, remove_object=True)
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "packaged BPF object is missing" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+@pytest.mark.parametrize("remove_object", (False, True))
+def test_selftest_symlinked_bundle_profile_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label, remove_object):
+    # A bundle profile symlinked at the checkout bytes is an
+    # escape, not a checkout run: the wrapper refuses loudly
+    # whether or not the bundle object is still present (the
+    # removed-object shape is the reported bypass repro).
+    proc = _bundle_case(tmp_path, monkeypatch, wrapper, arming,
+                        var, frozen, label, symlink_profile=True,
+                        remove_object=remove_object)
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "escapes its bundle root" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_removed_bundle_profile_refuses_without_fallback(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    # A bundle with its profile deleted falls back to the
+    # checkout bytes, but the object half of the closure still
+    # binds: the missing checkout object refuses, so deleting
+    # bundle files cannot dodge the closure binding either.
+    proc = _bundle_case(tmp_path, monkeypatch, wrapper, arming,
+                        var, frozen, label, remove_profile=True)
     assert proc.returncode == 1, proc.stdout[-800:]
     assert "FAIL %s" % label in proc.stdout
     assert "packaged BPF object is missing" in proc.stdout

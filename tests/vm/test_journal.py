@@ -155,27 +155,58 @@ class BlockedReceipt(Exception):
     """A live leg has no lease: receipt text, never an attempt."""
 
 
-_LEASE_RX = re.compile(r"([A-Za-z0-9_.-]+)@([^@: \t]+):([0-9]+)")
+_LEASE_RX = re.compile(r"([A-Za-z0-9_.-]+)@([^@: \t\[\]]+):([0-9]+)")
+_LEASE_V6_RX = re.compile(
+    r"([A-Za-z0-9_.-]+)@\[([0-9A-Fa-f:.]+)\]:([0-9]+)")
+# Ports are ASCII digits (`[0-9]` matches ASCII only), bounded in
+# length BEFORE int() so a megabyte of digits refuses typed
+# instead of escaping as a ValueError; leading zeros parse by
+# value (`02224` == `2224`).
+_LEASE_PORT_MAXLEN = 6
+
+
+def _valid_lease_port(port):
+    """Bounded port check: length first, then 1..65535 by value."""
+    return len(port) <= _LEASE_PORT_MAXLEN and 1 <= int(port) <= 65535
 
 
 def _parse_lease_tuple(var):
-    """Quiet parse of one lease var: (user, host, port) or None."""
-    match = _LEASE_RX.fullmatch(os.environ.get(var, ""))
-    if not match:
-        return None
-    user, host, port = match.groups()
-    if not 1 <= int(port) <= 65535:
+    """Quiet parse of one lease var: (user, host, port) or None.
+
+    Accepts `user@host:port` and the bracketed IPv6 form
+    `user@[ipv6]:port` (the brackets are not part of the
+    host); anything else — including an overlong, non-numeric,
+    or out-of-range port — is not a lease (the typed BLOCKED
+    receipt is printed by parse_lease).
+    """
+    raw = os.environ.get(var, "")
+    match = _LEASE_RX.fullmatch(raw)
+    if match:
+        user, host, port = match.groups()
+    else:
+        match = _LEASE_V6_RX.fullmatch(raw)
+        if not match:
+            return None
+        user, host, port = match.groups()
+        if ":" not in host:
+            return None
+    if not _valid_lease_port(port):
         return None
     return (user, host, port)
 
 
 def parse_lease(var):
-    """Parse one user@host:port lease, or None with a receipt."""
+    """Parse one lease, or None with a typed BLOCKED receipt.
+
+    A present-but-unparseable value refuses loudly (malformed
+    port vs. missing lease), never with an escaping ValueError.
+    """
     lease = _parse_lease_tuple(var)
     if lease is not None:
         return lease
-    match = _LEASE_RX.fullmatch(os.environ.get(var, ""))
-    if match and not 1 <= int(match.group(3)) <= 65535:
+    raw = os.environ.get(var, "")
+    match = _LEASE_RX.fullmatch(raw) or _LEASE_V6_RX.fullmatch(raw)
+    if match and not _valid_lease_port(match.group(3)):
         print("vm-journal: %s: BLOCKED: malformed lease port; "
               "unattempted" % var)
     else:
@@ -288,14 +319,19 @@ def guest_cleanup_argv(remote_dir, sudo):
 
 
 @contextlib.contextmanager
-def gate_serial_lock(timeout=60):
+def gate_serial_lock(timeout=60, path=None):
     """Host-side inter-process serial guard for the harness legs.
 
     Held for the whole live leg so two gate runs never share one
     harness concurrently. Bounded wait, then a loud failure: the
-    leg fails instead of silently serializing forever.
+    leg fails instead of silently serializing forever. `path`
+    selects the lock file (default: the production fixed path);
+    the offline lock test uses its own tmp-dir path so the
+    lease-free suite never contends with a legitimate live run,
+    while live legs keep the production path.
     """
-    fd = os.open(GATE_LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+    lock_path = GATE_LOCK_PATH if path is None else path
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         deadline = time.monotonic() + timeout
         while True:
@@ -307,7 +343,7 @@ def gate_serial_lock(timeout=60):
                     raise AssertionError(
                         "journal gate is already running (lock %s "
                         "held); refusing concurrent harness use"
-                        % GATE_LOCK_PATH)
+                        % lock_path)
                 time.sleep(0.2)
         yield
     finally:
@@ -317,22 +353,48 @@ def gate_serial_lock(timeout=60):
             os.close(fd)
 
 
+class StaleDirRefusal(AssertionError):
+    """The remote gate dir is not ours: refuse, preserve, never clean."""
+
+
 def require_remote_dir_absent(lease, remote_dir):
-    """Up-front stale-dir refusal: never adopt, never delete unknown dirs.
+    """Up-front stale-dir fast path: never adopt, never delete unknown dirs.
 
     `test -e X -o -L X` exits 0 when the path is present —
     symlinks count as present, so a dangling symlink is a
     stale entry (refuse loudly, entry preserved) — and 1 when
     it is absent (proceed); any other status is an SSH/probe
-    failure, not a verdict.
+    failure, not a verdict. This probe is a fast path ONLY:
+    the authoritative guard is the exclusive mkdir in
+    claim_remote_dir, which closes the probe-to-create race.
     """
     proc = run_ssh(lease, ["test", "-e", remote_dir, "-o", "-L",
                            remote_dir], timeout=60)
-    assert proc.returncode != 0, \
-        "remote gate dir already exists on guest; refusing to adopt " \
-        "or delete an unknown dir: %s" % remote_dir
+    if proc.returncode == 0:
+        raise StaleDirRefusal(
+            "remote gate dir already exists on guest; refusing to "
+            "adopt or delete an unknown dir: %s" % remote_dir)
     assert proc.returncode == 1, \
         "guest gate-dir probe failed: %s" % proc.stderr[-200:]
+
+
+def claim_remote_dir(lease, remote_dir):
+    """Exclusive creation as creation+ownership (no TOCTOU adoption).
+
+    ONE `mkdir` WITHOUT `-p`: success means this leg created
+    the dir (the caller marks adoption immediately, before any
+    extraction); ANY failure — an entry raced the probe,
+    permissions, a missing parent — is a typed stale-dir
+    refusal with the entry preserved, nothing adopted, and no
+    cleanup attempted.
+    """
+    proc = run_ssh(lease, ["mkdir", remote_dir], timeout=60)
+    if proc.returncode != 0:
+        raise StaleDirRefusal(
+            "remote gate dir already exists on guest; refusing to "
+            "adopt or delete an unknown dir: %s (exclusive mkdir "
+            "failed: %s)" % (remote_dir,
+                             proc.stderr[-200:].strip()))
 
 
 def require_remote_dir_adopted(lease, remote_dir):
@@ -340,18 +402,35 @@ def require_remote_dir_adopted(lease, remote_dir):
 
     `test -d X -a ! -L X` exits 0 only for a real directory
     (a symlink — even one pointing at a directory — is not
-    adoptable); anything else refuses before the caller marks
-    adoption, so `finally` cleanup never deletes an entry the
-    leg did not create. Exit 1 is the refusal; any other
-    non-zero status is an SSH/probe failure, not a verdict.
+    adoptable). Exit 1 is the refusal; any other non-zero
+    status is an SSH/probe failure, not a verdict.
     """
     proc = run_ssh(lease, ["test", "-d", remote_dir, "-a", "!",
                            "-L", remote_dir], timeout=60)
-    assert proc.returncode != 1, \
-        "guest gate dir is not an adopted real directory; refusing " \
-        "to use or delete it: %s" % remote_dir
+    if proc.returncode == 1:
+        raise StaleDirRefusal(
+            "guest gate dir is not an adopted real directory; "
+            "refusing to use or delete it: %s" % remote_dir)
     assert proc.returncode == 0, \
         "guest gate-dir adoption probe failed: %s" % proc.stderr[-200:]
+
+
+def confirm_remote_dir_adopted(lease, remote_dir, adopted):
+    """Post-shipment recheck; a foreign entry un-adopts (never deleted).
+
+    The leg claimed the dir before extraction, so adoption is
+    already marked when this runs. If the entry is no longer a
+    real directory (swapped under us), clear adoption and
+    refuse: `finally` cleanup must never delete an entry this
+    leg no longer owns. Probe failures keep adoption (the dir
+    is still ours; only the recheck failed).
+    """
+    try:
+        require_remote_dir_adopted(lease, remote_dir)
+    except StaleDirRefusal:
+        if adopted is not None:
+            del adopted[:]
+        raise
 
 
 def _best_effort_cleanup(lease, remote_dir, sudo, leg):
@@ -383,7 +462,15 @@ def _resolve_ship_path(path):
 
 
 def ship_tree(lease, files, remote_dir, timeout=180):
-    """Copy exact tree bytes plus inputs; hash-verify every file."""
+    """Extract into the CLAIMED remote dir; hash-verify every file.
+
+    The caller creates the dir with claim_remote_dir
+    (exclusive mkdir) and marks adoption BEFORE calling, so
+    extraction + hash verification run inside the adopted dir
+    and any failure here is cleaned by the entry point's
+    `finally`. This step creates nothing: no `mkdir -p`, no
+    adoption of raced entries.
+    """
     import tarfile
     import hashlib
 
@@ -397,8 +484,7 @@ def ship_tree(lease, files, remote_dir, timeout=180):
                 ["ssh", "-p", lease[2], "-o", "BatchMode=yes",
                  "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
                  "-o", "ForwardX11=no", "%s@%s" % (lease[0], lease[1]),
-                 "mkdir -p '%s' && tar xzf - -C '%s'"
-                 % (remote_dir, remote_dir)],
+                 "tar xzf - -C '%s'" % remote_dir],
                 stdin=stream, capture_output=True, text=True,
                 timeout=timeout)
         if proc.returncode:
@@ -522,6 +608,26 @@ def _file_sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def _require_canonical_epoch(value):
+    """One canonical nonzero decimal u64 epoch (native contract).
+
+    ASCII digits only, no leading zeros or signs
+    (`str(int(s)) == s`), value 1..2^64-1. Anything else is a
+    loud host-verdict refusal. The length bound runs before
+    int() so a megabyte of digits refuses typed instead of
+    escaping as a ValueError.
+    """
+    if isinstance(value, str) and 1 <= len(value) <= 20 \
+            and value.isascii() and value.isdigit():
+        number = int(value)
+        if str(number) == value and 1 <= number < 2**64:
+            return value
+    shown = value if isinstance(value, str) and len(value) <= 32 \
+        else "<%s>" % type(value).__name__
+    raise AssertionError(
+        "epoch %r is not a canonical nonzero decimal u64" % (shown,))
+
+
 def verify_exports(exports, pages, tracer_version, expected_digests):
     """Host verdict over guest exports; the host never trusts guests.
 
@@ -564,7 +670,7 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     cycles = transport["cycles"]
     assert 6 <= len(cycles) <= 20 and len(cycles) % 2 == 0
     for item in cycles:
-        epoch = item["epoch"]
+        epoch = _require_canonical_epoch(item["epoch"])
         assert epoch not in epochs
         epochs.add(epoch)
         assert item["counts"] == {key: "1" for key in
@@ -574,6 +680,7 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
             HEX64.match(item["receipt_sha256"]), \
             "per-cycle receipt digest missing or malformed"
     second = exports["per_cpu"]
+    _require_canonical_epoch(second["epoch"])
     assert second["epoch"] not in epochs
     assert second.get("pages") == str(pages), \
         "per-CPU pass pages disagree with the controlled pages"
@@ -664,6 +771,8 @@ def verify_worker_receipt(receipt, cycle, pages, caller):
                             "retained_seconds", "status"}
     assert receipt["status"] == "PASS"
     assert receipt["cleanup"] == "unloaded"
+    _require_canonical_epoch(receipt["epoch"])
+    _require_canonical_epoch(cycle["epoch"])
     assert receipt["epoch"] == cycle["epoch"]
     assert receipt["pages"] == str(pages)
     assert receipt["retained_seconds"] == cycle["retained_seconds"]
@@ -937,17 +1046,42 @@ def test_offline_guest_self_check_and_off_harness_refusal():
     assert GUEST_ENV in proc.stderr
 
 
-def test_offline_lease_shapes_or_blocked():
+def test_offline_lease_shapes_or_blocked(capsys):
     saved = dict(os.environ)
     try:
         os.environ[LEASE_VAR] = "tester@harness.example:2222"
         assert parse_lease(LEASE_VAR) == ("tester", "harness.example",
                                           "2222")
+        capsys.readouterr()
+        # Bracketed IPv6 parses (brackets are not the host);
+        # leading-zero ports parse by value.
+        os.environ[LEASE_VAR] = "tester@[::1]:2222"
+        assert parse_lease(LEASE_VAR) == ("tester", "::1", "2222")
+        os.environ[LEASE_VAR] = "tester@[2001:db8::1]:02222"
+        assert parse_lease(LEASE_VAR) == ("tester", "2001:db8::1",
+                                          "02222")
+        os.environ[LEASE_VAR] = "tester@[::AB]:2222"
+        assert parse_lease(LEASE_VAR) == ("tester", "::AB", "2222")
+        capsys.readouterr()
         for bad in ("", "nope", "user@host", "user@host:0",
                     "user@host:99999", "user@host:22:extra",
-                    "user name@host:22", "user@:22"):
+                    "user name@host:22", "user@:22",
+                    "user@host:abc", "user@host:65536",
+                    "user@[::1]:0", "user@[::1]:99999",
+                    "user@[zzz]:2222", "user@[12345]:2222",
+                    "user@::1:2222"):
             os.environ[LEASE_VAR] = bad
             assert parse_lease(LEASE_VAR) is None, bad
+        capsys.readouterr()
+        # Overlong ports refuse typed (BLOCKED receipt), never
+        # with an escaping ValueError from unbounded int().
+        for bad in ("user@host:" + "0" * 5000 + "2224",
+                    "user@[::1]:" + "0" * 5000,
+                    "user@host:65536"):
+            os.environ[LEASE_VAR] = bad
+            assert parse_lease(LEASE_VAR) is None, bad
+            assert "malformed lease port" in \
+                capsys.readouterr().out, bad
         del os.environ[LEASE_VAR]
         assert parse_lease(LEASE_VAR) is None
         with pytest.raises(BlockedReceipt):
@@ -1111,6 +1245,27 @@ def test_offline_export_verdict_rejects_bad_percpu_binding():
         verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
 
 
+def test_offline_export_verdict_rejects_noncanonical_epochs():
+    expected = _sample_digests()
+    bad_epochs = ("not-an-epoch", "", "0", "00", "01", "+1", " 1",
+                  "1 ", "1.0", "0x1", "²", str(2**64), "9" * 21,
+                  "0" * 5000 + "1", 101, None)
+    for bad in bad_epochs:
+        dirty = _sample_exports()
+        dirty["transport"]["cycles"][0]["epoch"] = bad
+        with pytest.raises(AssertionError):
+            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        dirty = _sample_exports()
+        dirty["per_cpu"]["epoch"] = bad
+        with pytest.raises(AssertionError):
+            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    good = _sample_exports()
+    good["transport"]["cycles"][0]["epoch"] = str(2**64 - 1)
+    good["per_cpu"]["epoch"] = "1"
+    assert len(verify_exports(good, 4, "bpftrace v0.25.0",
+                              expected)) == 7
+
+
 def test_offline_per_cpu_parse_refuses_aliased_buckets():
     expected = _sample_digests()
     clean = _sample_exports()
@@ -1120,6 +1275,10 @@ def test_offline_per_cpu_parse_refuses_aliased_buckets():
             # "0" and "00" alias to one bucket: the later value
             # must not silently overwrite the earlier count.
             '{"type":"map","data":{"@journal_req":{"0":99,"00":2}}}\n'
+            '{"type":"map","data":{"@journal_res":{"0":2}}}\n',
+            # Repeated literal keys refuse during the JSON
+            # parse itself, before any bucket check runs.
+            '{"type":"map","data":{"@journal_req":{"0":99,"0":2}}}\n'
             '{"type":"map","data":{"@journal_res":{"0":2}}}\n',
             # Non-canonical decimal spellings refuse.
             '{"type":"map","data":{"@journal_req":{"01":2}}}\n'
@@ -1233,6 +1392,19 @@ def test_offline_worker_receipt_strict_rows_and_pinned_caller(
     with pytest.raises(AssertionError):
         verify_worker_receipt(_sample_worker_receipt(), cycle, 4,
                               caller)
+
+
+def test_offline_worker_receipt_rejects_noncanonical_epochs():
+    caller = owned_caller(packaged_profile())
+    for bad in ("not-an-epoch", "", "0", "00", "01", "+1",
+                str(2**64), "9" * 21, 101, None):
+        receipt = _sample_worker_receipt(epoch=bad)
+        cycle = {"epoch": bad, "retained_seconds": "0"}
+        with pytest.raises(AssertionError):
+            verify_worker_receipt(receipt, cycle, 4, caller)
+    receipt = _sample_worker_receipt(epoch=str(2**64 - 1))
+    cycle = {"epoch": str(2**64 - 1), "retained_seconds": "0"}
+    verify_worker_receipt(receipt, cycle, 4, caller)
 
 
 def test_offline_receipt_fetch_validates_name_and_digest(monkeypatch):
@@ -1530,12 +1702,16 @@ def test_offline_privileged_guest_argv_runs_through_sudo():
         ["rm", "-rf", remote]
 
 
-def test_offline_gate_serial_lock_refuses_second_holder():
-    with gate_serial_lock(timeout=5):
+def test_offline_gate_serial_lock_refuses_second_holder(tmp_path):
+    # Tmp-dir lock path: this lease-free leg runs independently
+    # of any live run holding the production lock, while
+    # contention on the SAME path still refuses loudly.
+    lock = str(tmp_path / "gate-test.lock")
+    with gate_serial_lock(timeout=5, path=lock):
         with pytest.raises(AssertionError, match="already running"):
-            with gate_serial_lock(timeout=1):
+            with gate_serial_lock(timeout=1, path=lock):
                 pass
-    with gate_serial_lock(timeout=5):
+    with gate_serial_lock(timeout=5, path=lock):
         pass
 
 
@@ -1737,6 +1913,99 @@ def test_offline_adoption_marks_cleanup_after_verify(monkeypatch):
         "adopted dir must be cleaned on mid-leg failure"
 
 
+def _mock_lease_free_entry(monkeypatch):
+    """Lease-free entry-point mocks: no lease, no lock, no binary."""
+    import contextlib
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "require_lease",
+                        lambda var: ("x", "unused", "1"))
+    monkeypatch.setattr(module, "refuse_duplicate_lease",
+                        lambda *args: None)
+    monkeypatch.setattr(module, "gate_serial_lock",
+                        lambda timeout=60: contextlib.nullcontext())
+    monkeypatch.setattr(module, "binary_under_test", lambda: "unused")
+
+
+def test_offline_failed_shipment_cleans_adopted_dir(
+        monkeypatch, tmp_path):
+    """A mid-shipment failure leaves no residue: adoption precedes it.
+
+    The exclusive mkdir claim runs locally (the remote path is
+    rewritten into tmp); the mocked shipment then drops a
+    `partial` file and fails hash verification. The entry
+    point's `finally` must remove the adopted dir wholesale.
+    """
+    from subprocess import CompletedProcess, run
+
+    module = sys.modules[__name__]
+    gate = tmp_path / "gate"
+    _mock_lease_free_entry(monkeypatch)
+
+    def local_run_ssh(lease, remote_argv, timeout=120):
+        if remote_argv[0] == "uname":
+            return CompletedProcess(remote_argv, 0,
+                                    "6.8.0-147-generic", "")
+        return run([word.replace("/tmp/memveil-journal-gate",
+                                 str(gate))
+                    for word in remote_argv],
+                   capture_output=True, text=True, timeout=timeout)
+
+    def failing_ship(lease, files, remote_dir, timeout=180):
+        (gate / "partial").touch()
+        raise ValueError("shipped file differs on guest: memveil")
+
+    monkeypatch.setattr(module, "run_ssh", local_run_ssh)
+    monkeypatch.setattr(module, "ship_tree", failing_ship)
+    with pytest.raises(ValueError, match="differs on guest"):
+        test_live_floor_refusal_on_subfloor_harness()
+    assert not gate.exists(), "failed shipment left residue"
+
+
+def test_offline_mkdir_race_refuses_without_cleanup(
+        monkeypatch, tmp_path):
+    """TOCTOU: an entry appearing between probe and mkdir refuses.
+
+    The raced entry (carrying a sentinel file) survives
+    intact: the leg adopts nothing, ships nothing, and attempts
+    no cleanup over the unknown entry.
+    """
+    from subprocess import CompletedProcess, run
+
+    module = sys.modules[__name__]
+    gate = tmp_path / "gate"
+    seen = []
+    shipped = []
+    _mock_lease_free_entry(monkeypatch)
+
+    def racing_run_ssh(lease, remote_argv, timeout=120):
+        seen.append(list(remote_argv))
+        if remote_argv[0] == "uname":
+            return CompletedProcess(remote_argv, 0,
+                                    "6.8.0-147-generic", "")
+        local = [word.replace("/tmp/memveil-journal-gate", str(gate))
+                 for word in remote_argv]
+        if remote_argv[0] == "mkdir":
+            # The race: a foreign entry lands after the probe
+            # passed, so the exclusive claim fails EEXIST.
+            gate.mkdir()
+            (gate / "sentinel").write_text("foreign")
+        return run(local, capture_output=True, text=True,
+                   timeout=timeout)
+
+    def noting_ship(*args):
+        shipped.append(True)
+
+    monkeypatch.setattr(module, "run_ssh", racing_run_ssh)
+    monkeypatch.setattr(module, "ship_tree", noting_ship)
+    with pytest.raises(StaleDirRefusal, match="already exists"):
+        test_live_floor_refusal_on_subfloor_harness()
+    assert shipped == [], "refused claim must never ship"
+    assert [argv for argv in seen if "rm" in argv] == [], \
+        "refused claim must attempt no cleanup"
+    assert (gate / "sentinel").read_text() == "foreign"
+
+
 def test_offline_unparseable_release_refuses_before_floor_verdict():
     for bad in ("", "garbage", "6..8", ".", "x.y.z", "².11.0",
                 "6.².0", "999999999999999.0.0", "6.999999999999999.0",
@@ -1813,11 +2082,11 @@ def _positive_owned_cycles(lease, remote, adopted=None):
     """Eligible-harness owned cycles; marks adoption for cleanup.
 
     `adopted` is an out-flag owned by the entry point: it is
-    set only after shipment lands in a verified real
-    directory (so any remote dir from there on is ours), and
-    the entry point skips `finally` cleanup when a refusal
-    fired before adoption — a refused unknown dir is never
-    deleted.
+    set immediately after the exclusive mkdir claim (so any
+    remote dir from there on is ours), and the entry point
+    skips `finally` cleanup when a refusal fired before
+    adoption — a refused unknown dir is never deleted. A
+    post-shipment recheck un-adopts a swapped entry.
     """
     module = os.environ.get(MODULE_VAR)
     assert module, \
@@ -1839,10 +2108,11 @@ def _positive_owned_cycles(lease, remote, adopted=None):
     assert proc.stdout.strip() == _tracer_lock_version(), \
         "guest tracer drifts from the repository lock"
     require_remote_dir_absent(lease, remote)
-    ship_tree(lease, _guest_files(binary, module), remote)
-    require_remote_dir_adopted(lease, remote)
+    claim_remote_dir(lease, remote)
     if adopted is not None:
         adopted.append(True)
+    ship_tree(lease, _guest_files(binary, module), remote)
+    confirm_remote_dir_adopted(lease, remote, adopted)
     proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
     assert proc.returncode == 0, \
         "guest module listing failed: %s" % proc.stderr[-200:]
@@ -1899,9 +2169,6 @@ def _positive_owned_cycles(lease, remote, adopted=None):
         pages, caller)
     assert len(percpu["rows"]) == second["native_rows"], \
         "per-CPU fetched rows disagree with the export claim"
-    print("vm-journal: live positive legs: PASS: 7 epochs agree "
-          "(test-attributed label; exact fetched native-row "
-          "sequences; digests bound); state unavailable")
     proc = run_ssh(lease, ["%s/memveil" % remote, "record",
                            "--output", "%s/refused" % remote,
                            "--capability", "conversion-journal",
@@ -1927,6 +2194,11 @@ def _positive_owned_cycles(lease, remote, adopted=None):
     proc = run_ssh(lease, guest_cleanup_argv(remote, sudo=True),
                    timeout=60)
     assert proc.returncode == 0
+    # PASS prints only after the whole leg succeeds (refusal +
+    # residue + cleanup included), never before late assertions.
+    print("vm-journal: live positive legs: PASS: 7 epochs agree "
+          "(test-attributed label; exact fetched native-row "
+          "sequences; digests bound); state unavailable")
 
 
 def test_live_floor_refusal_on_subfloor_harness():
@@ -1961,11 +2233,11 @@ def _subfloor_refusal(lease, remote, adopted=None):
     """Below-floor typed refusal; marks adoption for cleanup.
 
     `adopted` is an out-flag owned by the entry point: it is
-    set only after shipment lands in a verified real
-    directory (so any remote dir from there on is ours), and
-    the entry point skips `finally` cleanup when a refusal
-    fired before adoption — a refused unknown dir is never
-    deleted.
+    set immediately after the exclusive mkdir claim (so any
+    remote dir from there on is ours), and the entry point
+    skips `finally` cleanup when a refusal fired before
+    adoption — a refused unknown dir is never deleted. A
+    post-shipment recheck un-adopts a swapped entry.
     """
     binary = binary_under_test()
     proc = run_ssh(lease, ["uname", "-r"], timeout=60)
@@ -1973,10 +2245,11 @@ def _subfloor_refusal(lease, remote, adopted=None):
     release = proc.stdout.strip()
     check_guest_release(release, want_eligible=False)
     require_remote_dir_absent(lease, remote)
-    ship_tree(lease, _guest_files(binary), remote)
-    require_remote_dir_adopted(lease, remote)
+    claim_remote_dir(lease, remote)
     if adopted is not None:
         adopted.append(True)
+    ship_tree(lease, _guest_files(binary), remote)
+    confirm_remote_dir_adopted(lease, remote, adopted)
     before = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
     assert before.returncode == 0
     proc = run_ssh(lease, ["%s/memveil" % remote, "record",
@@ -2084,6 +2357,9 @@ def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
         ("mvtest@127.0.0.1:2224", "mvtest@localhost:2224"),
         ("mvtest@LOCALHOST:2224", "mvtest@localhost:2224"),
         ("mvtest@LocalHost:02224", "mvtest@127.0.0.1:2224"),
+        ("mvtest@127.0.0.1:2224", "mvtest@[::1]:2224"),
+        ("mvtest@[::1]:2224", "mvtest@localhost:2224"),
+        ("mvtest@[::1]:02224", "mvtest@127.0.0.1:2224"),
     )
     for first, second in duplicates:
         monkeypatch.setenv(LEASE_VAR, first)
@@ -2101,6 +2377,8 @@ def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
         ("mvtest@127.0.0.1:2224", "other@127.0.0.1:2224"),
         ("mvtest@127.0.0.1:2224", "MVTEST@127.0.0.1:2224"),
         ("mvtest@host-a.example:2224", "mvtest@host-b.example:2224"),
+        ("mvtest@[::1]:2224", "mvtest@[::1]:2223"),
+        ("mvtest@[2001:db8::1]:2224", "mvtest@[2001:db8::2]:2224"),
     )
     for first, second in distinct:
         monkeypatch.setenv(LEASE_VAR, first)
@@ -2117,13 +2395,13 @@ def _mocked_positive_replies(stdout="", probe_code=0):
     """Reply script for a mocked eligible-leg run.
 
     Mirrors the live leg's remote-command order: release,
-    cpuinfo, tracer, stale-dir probe (absent), shipment
-    (mocked out: no remote command), adoption verification,
-    module listing, collection, export read, refusal,
-    refusal-absence probe, final module listing, cleanup.
-    The transport-bytes fetch and the per-cycle/per-CPU
-    receipt fetches stay mocked out by the caller
-    (fetch-level behavior has its own legs).
+    cpuinfo, tracer, stale-dir probe (absent), exclusive
+    mkdir claim, shipment (mocked out: no remote command),
+    adoption verification, module listing, collection, export
+    read, refusal, refusal-absence probe, final module
+    listing, cleanup. The transport-bytes fetch and the
+    per-cycle/per-CPU receipt fetches stay mocked out by the
+    caller (fetch-level behavior has its own legs).
     """
     from subprocess import CompletedProcess
 
@@ -2138,6 +2416,7 @@ def _mocked_positive_replies(stdout="", probe_code=0):
         reply(_tracer_lock_version()),
         reply("", "", 1),
         reply(),
+        reply(),
         reply("module_a module_b"),
         reply(),
         reply(json.dumps(exports)),
@@ -2150,7 +2429,7 @@ def _mocked_positive_replies(stdout="", probe_code=0):
 
 
 def test_offline_refusal_residue_covers_stdout_and_probe_rc(
-        monkeypatch):
+        monkeypatch, capsys):
     module = sys.modules[__name__]
     monkeypatch.setattr(module, "ship_tree", lambda *a: None)
     monkeypatch.setattr(module, "verify_exports",
@@ -2175,10 +2454,14 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
             monkeypatch,
             _mocked_positive_replies(
                 stdout="attached shared_bytes"))
+    assert "live positive legs: PASS" not in capsys.readouterr().out
     with pytest.raises(AssertionError, match="listing failed"):
         run_clean_shape(monkeypatch,
                         _mocked_positive_replies(probe_code=255))
+    assert "live positive legs: PASS" not in capsys.readouterr().out
     run_clean_shape(monkeypatch, _mocked_positive_replies())
+    assert capsys.readouterr().out.count(
+        "live positive legs: PASS") == 1
 
 
 def test_offline_subfloor_residue_covers_stdout(monkeypatch):
@@ -2195,6 +2478,8 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
                                   stdout="6.8.0-147-generic",
                                   stderr=""),
             types.SimpleNamespace(returncode=1, stdout="",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0, stdout="",
                                   stderr=""),
             types.SimpleNamespace(returncode=0, stdout="",
                                   stderr=""),
