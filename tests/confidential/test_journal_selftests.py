@@ -366,9 +366,13 @@ def test_selftest_tampered_enabled_candidate_refused(
 ))
 def test_selftest_clean_candidate_bound_accepted(
         tmp_path, monkeypatch, candidate_doc):
-    _binary()
+    binary = _binary()
+    with open(binary, "rb") as stream:
+        closure = {"bin/memveil": hashlib.sha256(
+            stream.read()).hexdigest()}
+    doc = dict(candidate_doc, files=dict(closure))
     candidate_bytes = json.dumps(
-        candidate_doc, sort_keys=True).encode("utf-8")
+        doc, sort_keys=True).encode("utf-8")
     manifest, candidate, _ = _signed_manifest(
         tmp_path, "guest-manifest.json", candidate_bytes,
         "candidate-clean.json")
@@ -379,3 +383,53 @@ def test_selftest_clean_candidate_bound_accepted(
     assert proc.returncode == 0, proc.stdout[-800:]
     assert "candidate-bound" in proc.stdout
     assert "confidential-real: PASS" in proc.stdout
+
+
+def test_selftest_tampered_enabled_evidence_hash_refused(
+        tmp_path, monkeypatch):
+    _binary()
+    manifest = _manifest(
+        tmp_path, "guest-manifest.json",
+        lambda doc: doc.update(
+            enabled_snp_evidence_sha256="ef" * 32))
+    proc = _run_wrapper(monkeypatch, "test_real_guest.py",
+                        "MEMVEIL_CONFIDENTIAL_REAL",
+                        "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST", manifest)
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL confidential-real" in proc.stdout
+    assert "enabled-snp evidence" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_binary_outside_closure_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    binary = _binary()
+    candidate_path = os.path.join(
+        REPO, "tests", "vm", "fixtures", "swap-proof",
+        "candidate.json")
+    with open(candidate_path, "rb") as stream:
+        candidate_bytes = stream.read()
+    candidate = json.loads(candidate_bytes.decode("utf-8"))
+    with open(binary, "rb") as stream:
+        lane_digest = hashlib.sha256(stream.read()).hexdigest()
+    assert lane_digest != candidate["files"]["bin/memveil"], \
+        "swap-proof control needs a binary outside the closure"
+    manifest = _manifest(
+        tmp_path, frozen,
+        lambda doc: doc.update(
+            synthetic=False,
+            candidate_manifest_sha256=hashlib.sha256(
+                candidate_bytes).hexdigest(),
+            source_commit=candidate["source"]["commit"]))
+    monkeypatch.setenv("MEMVEIL_BIN", binary)
+    proc = _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
+                                       var, manifest, candidate_path)
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "outside the candidate closure" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr

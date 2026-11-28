@@ -65,8 +65,9 @@ SUBFLOOR_VAR = "MEMVEIL_JOURNAL_LEASE_SUBFLOOR"
 MODULE_VAR = "MEMVEIL_JOURNAL_ORACLE_MODULE"
 GUEST_ENV = "MEMVEIL_JOURNAL_GUEST"
 # Host-side serial guard: one gate run per harness at a time.
-GATE_LOCK_PATH = os.path.join(tempfile.gettempdir(),
-                              "memveil-journal-gate.lock")
+# Fixed path under /tmp (never TMPDIR): two processes with
+# different TMPDIR values must still serialize on one lock.
+GATE_LOCK_PATH = "/tmp/memveil-journal-gate.lock"
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 
 # Claimed journal rows: eligible minors from the 6.11 floor
@@ -152,20 +153,47 @@ class BlockedReceipt(Exception):
     """A live leg has no lease: receipt text, never an attempt."""
 
 
-def parse_lease(var):
-    """Parse one user@host:port lease, or None with a receipt."""
-    raw = os.environ.get(var, "")
-    match = re.fullmatch(r"([A-Za-z0-9_.-]+)@([^@: \t]+):([0-9]+)", raw)
+_LEASE_RX = re.compile(r"([A-Za-z0-9_.-]+)@([^@: \t]+):([0-9]+)")
+
+
+def _parse_lease_tuple(var):
+    """Quiet parse of one lease var: (user, host, port) or None."""
+    match = _LEASE_RX.fullmatch(os.environ.get(var, ""))
     if not match:
-        print("vm-journal: %s: BLOCKED: no lease "
-              "(want %s=user@host:port); unattempted" % (var, var))
         return None
     user, host, port = match.groups()
     if not 1 <= int(port) <= 65535:
-        print("vm-journal: %s: BLOCKED: malformed lease port; "
-              "unattempted" % var)
         return None
     return (user, host, port)
+
+
+def parse_lease(var):
+    """Parse one user@host:port lease, or None with a receipt."""
+    lease = _parse_lease_tuple(var)
+    if lease is not None:
+        return lease
+    match = _LEASE_RX.fullmatch(os.environ.get(var, ""))
+    if match and not 1 <= int(match.group(3)) <= 65535:
+        print("vm-journal: %s: BLOCKED: malformed lease port; "
+              "unattempted" % var)
+    else:
+        print("vm-journal: %s: BLOCKED: no lease "
+              "(want %s=user@host:port); unattempted" % (var, var))
+    return None
+
+
+def refuse_duplicate_lease(lease, other_var):
+    """Upfront duplicate-endpoint refusal for one live leg.
+
+    When the other lease var names the same endpoint, fail
+    loudly: two legs must never share one harness. A missing
+    or malformed other lease is not a duplicate (the owning
+    leg reports its own BLOCKED receipt).
+    """
+    other = _parse_lease_tuple(other_var)
+    assert other != lease, \
+        "both journal lease vars name the same endpoint; refusing " \
+        "to run two legs on one harness"
 
 
 def require_lease(var):
@@ -345,19 +373,39 @@ def owned_caller(profile):
     return owned[0]
 
 
+# Component bound mirrored from the product parser
+# (src/platform/evidence.rs TRIPLE_BOUND): overflow makes the
+# release unparseable rather than wrapping.
+TRIPLE_BOUND = 2147483647
+
+
 def kernel_triple(release):
-    """Leading major.minor.patch parse mirroring the floor table."""
+    """Leading major.minor parse mirroring the product parser.
+
+    ASCII digits only; each component bounded by
+    TRIPLE_BOUND; overflow, or a dot without preceding
+    digits, makes the release unparseable (False) — never a
+    raised ValueError, so the typed live-leg refusal holds.
+    """
     parts, acc, have = [], 0, False
+    failed = False
     for char in release:
-        if char.isdigit():
-            acc = acc * 10 + int(char)
+        if "0" <= char <= "9":
+            digit = ord(char) - ord("0")
+            if acc > (TRIPLE_BOUND - digit) // 10:
+                failed = True
+                break
+            acc = acc * 10 + digit
             have = True
-        elif char == "." and len(parts) < 2 and have:
+        elif char == "." and len(parts) < 2:
+            if not have:
+                failed = True
+                break
             parts.append(acc)
             acc, have = 0, False
         else:
             break
-    if not have:
+    if failed or not have:
         return (False, 0, 0)
     parts.append(acc)
     while len(parts) < 3:
@@ -401,12 +449,18 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     C source). btf_sha256 is guest-measured (asserted present and
     well-formed only); every per-cycle receipt_sha256 is asserted
     present and well-formed here and verified over fetched bytes
-    by the live leg.
+    by the live leg. The transport-bytes digest and the
+    per-CPU (seventh) receipt binding are asserted present and
+    well-formed here and verified over fetched bytes by the
+    live leg.
     """
     assert exports["schema"] == "memveil-journal-gate-export/1"
     assert exports["state_claim"] == "unavailable"
     assert "shared_bytes" not in exports
     assert exports["pages"] == str(pages)
+    assert isinstance(exports.get("transport_sha256"), str) and \
+        HEX64.match(exports["transport_sha256"]), \
+        "transport receipt digest missing or malformed"
     transport = exports["transport"]
     assert transport["schema"] == "memveil-owned-transport/1"
     assert transport["status"] == "PASS"
@@ -439,6 +493,13 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
             "per-cycle receipt digest missing or malformed"
     second = exports["per_cpu"]
     assert second["epoch"] not in epochs
+    assert second.get("pages") == str(pages), \
+        "per-CPU pass pages disagree with the controlled pages"
+    assert second.get("receipt") == "percpu-cycle.json", \
+        "per-CPU receipt name is not the pinned worker receipt"
+    assert isinstance(second.get("receipt_sha256"), str) and \
+        HEX64.match(second["receipt_sha256"]), \
+        "per-CPU receipt digest missing or malformed"
     assert second["cleanup"] == "unloaded"
     assert second["sums"] == {"@journal_req": "2", "@journal_res": "2"}
     reparsed = journal_guest.parse_per_cpu(second["tracer_stdout"])
@@ -453,13 +514,16 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
 def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
     """Fetch one worker receipt by validated name; verify its digest.
 
-    Names are constrained to the worker receipt shape
-    (cycle-<n>-<m>.json); anything else refuses before any SSH.
-    Size-bounded like the export read; the digest is verified
-    over the fetched bytes (worker receipts are ASCII JSON, so
-    the UTF-8 round-trip is byte-exact) before parsing.
+    Names are constrained to the worker receipt shapes
+    (cycle-<n>-<m>.json for the transport cycles,
+    percpu-cycle.json for the per-CPU second-count pass);
+    anything else refuses before any SSH. Size-bounded like
+    the export read; the digest is verified over the fetched
+    bytes (worker receipts are ASCII JSON, so the UTF-8
+    round-trip is byte-exact) before parsing.
     """
-    if not re.fullmatch(r"cycle-[0-9]+-[0-3]\.json", name):
+    if not re.fullmatch(r"(?:cycle-[0-9]+-[0-3]|percpu-cycle)\.json",
+                        name):
         raise ValueError("refusing unexpected guest receipt name")
     proc = run_ssh(lease, guest_read_argv(
         "%s/out/%s" % (remote_dir, name), sudo=True), timeout=60)
@@ -469,6 +533,25 @@ def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
     found = hashlib.sha256(proc.stdout.encode("utf-8")).hexdigest()
     assert found == want_sha256, \
         "worker receipt differs on guest: %s" % name
+    return json.loads(proc.stdout)
+
+
+def fetch_transport_bytes(lease, remote_dir, want_sha256):
+    """Fetch transport.json bytes; verify the digest; parse.
+
+    Fixed name (no caller-supplied path component), read
+    through `sudo -n cat` like the other privileged collect
+    outputs, size-bounded like the export read; the digest is
+    verified over the fetched bytes before parsing.
+    """
+    proc = run_ssh(lease, guest_read_argv(
+        "%s/out/transport.json" % remote_dir, sudo=True), timeout=60)
+    assert proc.returncode == 0, "guest transport receipt unreadable"
+    assert len(proc.stdout) <= 1048576, \
+        "guest transport receipt exceeds bound"
+    found = hashlib.sha256(proc.stdout.encode("utf-8")).hexdigest()
+    assert found == want_sha256, \
+        "transport receipt differs on guest"
     return json.loads(proc.stdout)
 
 
@@ -797,12 +880,16 @@ def _sample_exports():
         "schema": "memveil-journal-gate-export/1",
         "state_claim": "unavailable",
         "pages": "4",
+        "transport_sha256": "55" * 32,
         "transport": transport,
         "per_cpu": {
             "epoch": "999",
+            "pages": "4",
             "cleanup": "unloaded",
             "sums": {"@journal_req": "2", "@journal_res": "2"},
             "tracer_stdout": tracer_stdout,
+            "receipt_sha256": "66" * 32,
+            "receipt": "percpu-cycle.json",
             "native_rows": 2,
         },
     }
@@ -864,6 +951,49 @@ def test_offline_export_verdict_rejects_wrong_or_missing_digests():
         verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
     dirty = _sample_exports()
     del dirty["transport"]["cycles"][2]["receipt_sha256"]
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["transport_sha256"] = "invalid"
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    del dirty["transport_sha256"]
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["per_cpu"]["receipt_sha256"] = "invalid"
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    del dirty["per_cpu"]["receipt_sha256"]
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+
+
+def test_offline_export_verdict_rejects_bad_percpu_binding():
+    expected = _sample_digests()
+    clean = _sample_exports()
+    assert len(verify_exports(clean, 4, "bpftrace v0.25.0",
+                              expected)) == 7
+    dirty = _sample_exports()
+    dirty["per_cpu"]["receipt"] = "cycle-0-0.json"
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["per_cpu"]["receipt"] = "../transport.json"
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    del dirty["per_cpu"]["receipt"]
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["per_cpu"]["pages"] = "8"
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    del dirty["per_cpu"]["pages"]
     with pytest.raises(AssertionError):
         verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
 
@@ -934,6 +1064,12 @@ def test_offline_receipt_fetch_validates_name_and_digest(monkeypatch):
                                ["private", "4", 0]]
     assert calls == [["sudo", "-n", "cat",
                       "/tmp/gate/out/cycle-0-0.json"]]
+    seventh = fetch_guest_receipt(lease, "/tmp/gate",
+                                  "percpu-cycle.json", want)
+    assert seventh["rows"] == [["shared", "4", 0],
+                               ["private", "4", 0]]
+    assert calls[-1] == ["sudo", "-n", "cat",
+                         "/tmp/gate/out/percpu-cycle.json"]
     with pytest.raises(AssertionError):
         fetch_guest_receipt(lease, "/tmp/gate", "cycle-0-0.json",
                             "ff" * 32)
@@ -955,6 +1091,43 @@ def test_offline_receipt_fetch_validates_name_and_digest(monkeypatch):
     with pytest.raises(AssertionError):
         fetch_guest_receipt(lease, "/tmp/gate", "cycle-0-0.json",
                             want)
+
+
+def test_offline_transport_fetch_verifies_digest(monkeypatch):
+    import types
+
+    calls = []
+    body = json.dumps(_sample_exports()["transport"])
+    want = hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    def fake_run_ssh(lease, remote_argv, timeout=120):
+        calls.append(remote_argv)
+        return types.SimpleNamespace(returncode=0, stdout=body,
+                                     stderr="")
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh", fake_run_ssh)
+    lease = ("tester", "harness.example", "2222")
+    fetched = fetch_transport_bytes(lease, "/tmp/gate", want)
+    assert fetched == _sample_exports()["transport"]
+    assert calls == [["sudo", "-n", "cat",
+                      "/tmp/gate/out/transport.json"]]
+    with pytest.raises(AssertionError):
+        fetch_transport_bytes(lease, "/tmp/gate", "ff" * 32)
+
+    def failing_run_ssh(lease, remote_argv, timeout=120):
+        return types.SimpleNamespace(returncode=1, stdout="",
+                                     stderr="denied")
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh",
+                        failing_run_ssh)
+    with pytest.raises(AssertionError):
+        fetch_transport_bytes(lease, "/tmp/gate", want)
+
+    def oversized_run_ssh(lease, remote_argv, timeout=120):
+        return types.SimpleNamespace(returncode=0,
+                                     stdout="x" * 1048577, stderr="")
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh",
+                        oversized_run_ssh)
+    with pytest.raises(AssertionError):
+        fetch_transport_bytes(lease, "/tmp/gate", want)
 
 
 def test_offline_symlinked_shipment_ships_bytes():
@@ -1132,12 +1305,76 @@ def test_offline_stale_remote_dir_refuses_upfront(monkeypatch):
         require_remote_dir_absent(lease, "/tmp/memveil-journal-gate")
 
 
+def test_offline_gate_lock_path_is_fixed(monkeypatch):
+    monkeypatch.setenv("TMPDIR", "/nowhere-else")
+    assert GATE_LOCK_PATH == "/tmp/memveil-journal-gate.lock"
+
+
+def test_offline_stale_refusal_skips_cleanup(monkeypatch):
+    import contextlib
+    import types
+
+    seen = []
+
+    def stale_run_ssh(lease, remote_argv, timeout=120):
+        seen.append(remote_argv)
+        if remote_argv[0] == "test":
+            return types.SimpleNamespace(returncode=1, stdout="",
+                                         stderr="")
+        if remote_argv[:2] == ["uname", "-r"]:
+            return types.SimpleNamespace(
+                returncode=0,
+                stdout=os.environ.get("VM_JOURNAL_SELFTEST_RELEASE",
+                                      "6.8.0-147-generic"),
+                stderr="")
+        if remote_argv[:2] == ["bpftrace", "--version"]:
+            return types.SimpleNamespace(returncode=0,
+                                         stdout=_tracer_lock_version(),
+                                         stderr="")
+        return types.SimpleNamespace(returncode=0, stdout="ordinary",
+                                     stderr="")
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "run_ssh", stale_run_ssh)
+    monkeypatch.setattr(module, "gate_serial_lock",
+                        lambda timeout=60: contextlib.nullcontext())
+    monkeypatch.setattr(module, "binary_under_test", lambda: "unused")
+    monkeypatch.setenv(SUBFLOOR_VAR, "tester@harness.example:2223")
+    monkeypatch.delenv(LEASE_VAR, raising=False)
+    monkeypatch.setenv("VM_JOURNAL_SELFTEST_RELEASE",
+                       "6.8.0-147-generic")
+    with pytest.raises(AssertionError, match="already exists"):
+        test_live_floor_refusal_on_subfloor_harness()
+    assert seen[0] == ["uname", "-r"]
+    assert seen[1] == ["test", "!", "-e", "/tmp/memveil-journal-gate"]
+    assert [argv for argv in seen if "rm" in argv] == [], \
+        "stale-dir refusal must not delete the unadopted dir"
+    seen.clear()
+    monkeypatch.setenv(LEASE_VAR, "tester@harness.example:2222")
+    monkeypatch.delenv(SUBFLOOR_VAR, raising=False)
+    monkeypatch.setenv(MODULE_VAR, os.path.abspath(__file__))
+    monkeypatch.setenv("VM_JOURNAL_SELFTEST_RELEASE",
+                       "7.0.0-43-generic")
+    with pytest.raises(AssertionError, match="already exists"):
+        test_live_positive_owned_cycles_on_eligible_harness()
+    assert [argv for argv in seen if "rm" in argv] == [], \
+        "stale-dir refusal must not delete the unadopted dir"
+
+
 def test_offline_unparseable_release_refuses_before_floor_verdict():
-    for bad in ("", "garbage", "6..8", ".", "x.y.z"):
+    for bad in ("", "garbage", "6..8", ".", "x.y.z", "².11.0",
+                "6.².0", "999999999999999.0.0", "6.999999999999999.0",
+                "2147483648.0.0"):
         with pytest.raises(AssertionError, match="unparseable"):
             check_guest_release(bad, want_eligible=True)
         with pytest.raises(AssertionError, match="unparseable"):
             check_guest_release(bad, want_eligible=False)
+    # Oversized and non-ASCII releases are unparseable data,
+    # never escaping ValueErrors from the typed gate.
+    assert kernel_triple("999999999999999.0.0") == (False, 0, 0)
+    assert kernel_triple("².11.0") == (False, 0, 0)
+    assert kernel_triple("")[0] is False
+    assert kernel_triple("2147483647.11.0") == (True, 2147483647, 11)
+    assert kernel_triple("7.0.0-43-generic") == (True, 7, 0)
     with pytest.raises(AssertionError, match="below-floor"):
         check_guest_release("6.8.0-147-generic", want_eligible=True)
     with pytest.raises(AssertionError, match="eligible"):
@@ -1183,16 +1420,27 @@ def test_live_positive_owned_cycles_on_eligible_harness():
         print("vm-journal: live positive legs: BLOCKED: no eligible "
               "harness lease; unattempted")
         return
+    refuse_duplicate_lease(lease, SUBFLOOR_VAR)
     remote = "/tmp/memveil-journal-gate"
     with gate_serial_lock():
+        adopted = []
         try:
-            _positive_owned_cycles(lease, remote)
+            _positive_owned_cycles(lease, remote, adopted)
         finally:
-            _best_effort_cleanup(lease, remote, sudo=True,
-                                 leg="live positive legs")
+            if adopted:
+                _best_effort_cleanup(lease, remote, sudo=True,
+                                     leg="live positive legs")
 
 
-def _positive_owned_cycles(lease, remote):
+def _positive_owned_cycles(lease, remote, adopted=None):
+    """Eligible-harness owned cycles; marks adoption for cleanup.
+
+    `adopted` is an out-flag owned by the entry point: it is
+    set once the stale-dir check has passed (so any remote
+    dir from here on is ours), and the entry point skips
+    `finally` cleanup when a refusal fired before adoption —
+    a refused unknown dir is never deleted.
+    """
     module = os.environ.get(MODULE_VAR)
     assert module, \
         "lease held but %s names no oracle module" % MODULE_VAR
@@ -1213,8 +1461,12 @@ def _positive_owned_cycles(lease, remote):
     assert proc.stdout.strip() == _tracer_lock_version(), \
         "guest tracer drifts from the repository lock"
     require_remote_dir_absent(lease, remote)
+    if adopted is not None:
+        adopted.append(True)
     ship_tree(lease, _guest_files(binary, module), remote)
     proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    assert proc.returncode == 0, \
+        "guest module listing failed: %s" % proc.stderr[-200:]
     assert "memveil_region_oracle" not in proc.stdout.split(), \
         "guest already carries the oracle module"
     proc = run_ssh(lease,
@@ -1246,11 +1498,28 @@ def _positive_owned_cycles(lease, remote):
     assert len(epochs) == 7
     assert exports["kernel_release"] == release
     caller = owned_caller(packaged_profile())
+    fetched_transport = fetch_transport_bytes(
+        lease, remote, exports["transport_sha256"])
+    assert fetched_transport == exports["transport"], \
+        "embedded transport differs from fetched transport.json bytes"
     for cycle in exports["transport"]["cycles"]:
         receipt = fetch_guest_receipt(lease, remote,
                                       cycle["receipt"],
                                       cycle["receipt_sha256"])
         verify_worker_receipt(receipt, cycle, pages, caller)
+    second = exports["per_cpu"]
+    percpu = fetch_guest_receipt(lease, remote,
+                                 second["receipt"],
+                                 second["receipt_sha256"])
+    # The guest runs the per-CPU worker with retain-seconds 0;
+    # the seventh receipt gets the same exact caller-labelled
+    # tuple-sequence verification as the six transport cycles.
+    verify_worker_receipt(
+        percpu,
+        {"epoch": second["epoch"], "retained_seconds": "0"},
+        pages, caller)
+    assert len(percpu["rows"]) == second["native_rows"], \
+        "per-CPU fetched rows disagree with the export claim"
     print("vm-journal: live positive legs: PASS: 7 epochs agree "
           "caller-labelled with fetched native rows; digests bound; "
           "state unavailable")
@@ -1261,14 +1530,19 @@ def _positive_owned_cycles(lease, remote):
                    timeout=120)
     assert proc.returncode == 3, \
         "harness journal path did not refuse: exit %d" % proc.returncode
+    assert proc.stdout == "", \
+        "harness refusal printed to stdout: %r" % proc.stdout[:200]
     assert FROZEN_CODE in proc.stderr
     assert UNADMITTED_FIX in proc.stderr
-    assert "attached" not in proc.stderr.lower()
-    assert "shared_bytes" not in proc.stderr
+    combined = proc.stdout + proc.stderr
+    assert "attached" not in combined.lower()
+    assert "shared_bytes" not in combined
     proc = run_ssh(lease, ["test", "!", "-e", "%s/refused" % remote],
                    timeout=60)
     assert proc.returncode == 0, "refusal created guest output"
     proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    assert proc.returncode == 0, \
+        "guest module listing failed: %s" % proc.stderr[-200:]
     assert "memveil_region_oracle" not in proc.stdout.split(), \
         "oracle module survived guest cleanup"
     proc = run_ssh(lease, guest_cleanup_argv(remote, sudo=True),
@@ -1292,22 +1566,35 @@ def test_live_floor_refusal_on_subfloor_harness():
         print("vm-journal: live floor-refusal legs: BLOCKED: no "
               "below-floor harness lease; unattempted")
         return
+    refuse_duplicate_lease(lease, LEASE_VAR)
     remote = "/tmp/memveil-journal-gate"
     with gate_serial_lock():
+        adopted = []
         try:
-            _subfloor_refusal(lease, remote)
+            _subfloor_refusal(lease, remote, adopted)
         finally:
-            _best_effort_cleanup(lease, remote, sudo=False,
-                                 leg="live floor-refusal legs")
+            if adopted:
+                _best_effort_cleanup(lease, remote, sudo=False,
+                                     leg="live floor-refusal legs")
 
 
-def _subfloor_refusal(lease, remote):
+def _subfloor_refusal(lease, remote, adopted=None):
+    """Below-floor typed refusal; marks adoption for cleanup.
+
+    `adopted` is an out-flag owned by the entry point: it is
+    set once the stale-dir check has passed (so any remote
+    dir from here on is ours), and the entry point skips
+    `finally` cleanup when a refusal fired before adoption —
+    a refused unknown dir is never deleted.
+    """
     binary = binary_under_test()
     proc = run_ssh(lease, ["uname", "-r"], timeout=60)
     assert proc.returncode == 0, "guest release unreadable"
     release = proc.stdout.strip()
     check_guest_release(release, want_eligible=False)
     require_remote_dir_absent(lease, remote)
+    if adopted is not None:
+        adopted.append(True)
     ship_tree(lease, _guest_files(binary), remote)
     before = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
     assert before.returncode == 0
@@ -1318,15 +1605,20 @@ def _subfloor_refusal(lease, remote):
                    timeout=120)
     assert proc.returncode == 3, \
         "subfloor journal path did not refuse: exit %d" % proc.returncode
+    assert proc.stdout == "", \
+        "subfloor refusal printed to stdout: %r" % proc.stdout[:200]
     assert FROZEN_CODE in proc.stderr
     # Branch 2: the floor gate refuses before the status gate runs.
     assert FLOOR_FIX in proc.stderr
-    assert "attached" not in proc.stderr.lower()
-    assert "shared_bytes" not in proc.stderr
+    combined = proc.stdout + proc.stderr
+    assert "attached" not in combined.lower()
+    assert "shared_bytes" not in combined
     proc = run_ssh(lease, ["test", "!", "-e", "%s/refused" % remote],
                    timeout=60)
     assert proc.returncode == 0, "refusal created guest output"
     after = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    assert after.returncode == 0, \
+        "guest module listing failed: %s" % after.stderr[-200:]
     assert after.stdout == before.stdout, "guest module set changed"
     proc = run_ssh(lease, ["rm", "-rf", remote], timeout=60)
     assert proc.returncode == 0
@@ -1343,6 +1635,11 @@ def test_matrix_rows_carry_lease_or_blocked_verdicts():
     assert set(JOURNAL_ROWS) | {SUBFLOOR_ROW} == expected
     held = {var for var in (LEASE_VAR, SUBFLOOR_VAR)
             if parse_lease(var) is not None}
+    if LEASE_VAR in held and SUBFLOOR_VAR in held:
+        assert _parse_lease_tuple(LEASE_VAR) != \
+            _parse_lease_tuple(SUBFLOOR_VAR), \
+            "both journal lease vars name the same endpoint; " \
+            "refusing duplicate lease-held rows"
     table = {}
     for row in JOURNAL_ROWS:
         # "lease-held" names only the lease state: the live legs
@@ -1372,3 +1669,135 @@ def test_offline_row_guard_labels_lease_held_rows(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "row 6.8: lease-held" in out
     assert "row 6.8: live" not in out
+
+
+def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
+    monkeypatch.setenv(LEASE_VAR, "mvtest@127.0.0.1:2224")
+    monkeypatch.setenv(SUBFLOOR_VAR, "mvtest@127.0.0.1:2224")
+    with pytest.raises(AssertionError, match="same endpoint"):
+        test_matrix_rows_carry_lease_or_blocked_verdicts()
+    capsys.readouterr()
+    monkeypatch.setenv(SUBFLOOR_VAR, "mvtest@127.0.0.1:2223")
+    test_matrix_rows_carry_lease_or_blocked_verdicts()
+    out = capsys.readouterr().out
+    assert "row 7.0: lease-held" in out
+    assert "row 6.8: lease-held" in out
+    lease = ("mvtest", "127.0.0.1", "2224")
+    monkeypatch.setenv(SUBFLOOR_VAR, "mvtest@127.0.0.1:2224")
+    with pytest.raises(AssertionError, match="same endpoint"):
+        refuse_duplicate_lease(lease, SUBFLOOR_VAR)
+    with pytest.raises(AssertionError, match="same endpoint"):
+        refuse_duplicate_lease(lease, LEASE_VAR)
+    monkeypatch.delenv(SUBFLOOR_VAR, raising=False)
+    refuse_duplicate_lease(lease, SUBFLOOR_VAR)
+    monkeypatch.setenv(SUBFLOOR_VAR, "not-a-lease")
+    refuse_duplicate_lease(lease, SUBFLOOR_VAR)
+    monkeypatch.setenv(SUBFLOOR_VAR, "mvtest@127.0.0.1:2223")
+    refuse_duplicate_lease(lease, SUBFLOOR_VAR)
+
+
+def _mocked_positive_replies(stdout="", probe_code=0):
+    """Reply script for a mocked eligible-leg run.
+
+    Mirrors the live leg's remote-command order: release,
+    cpuinfo, tracer, stale-dir probe, module listing,
+    collection, export read, transport-bytes read, refusal,
+    refusal-absence probe, final module listing, cleanup.
+    Per-cycle and per-CPU receipt fetches stay mocked out by
+    the caller (fetch-level behavior has its own legs).
+    """
+    from subprocess import CompletedProcess
+
+    def reply(out="", err="", code=0):
+        return CompletedProcess([], code, out, err)
+
+    exports = _sample_exports()
+    exports["kernel_release"] = "7.0.0-43-generic"
+    transport_body = json.dumps(exports["transport"])
+    transport_digest = hashlib.sha256(
+        transport_body.encode("utf-8")).hexdigest()
+    exports["transport_sha256"] = transport_digest
+    return iter([
+        reply(exports["kernel_release"]),
+        reply("ordinary"),
+        reply(_tracer_lock_version()),
+        reply(),
+        reply("module_a module_b"),
+        reply(),
+        reply(json.dumps(exports)),
+        reply(transport_body),
+        reply(stdout, FROZEN_CODE + "\n" + UNADMITTED_FIX, 3),
+        reply(),
+        reply("module_a module_b", "module probe failed",
+              probe_code),
+        reply(),
+    ])
+
+
+def test_offline_refusal_residue_covers_stdout_and_probe_rc(
+        monkeypatch):
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "ship_tree", lambda *a: None)
+    monkeypatch.setattr(module, "verify_exports",
+                        lambda *a: range(7))
+    monkeypatch.setattr(module, "fetch_guest_receipt",
+                        lambda *a: {"rows": [["shared", "4", 0],
+                                             ["private", "4", 0]]})
+    monkeypatch.setattr(module, "verify_worker_receipt",
+                        lambda *a: None)
+    monkeypatch.setenv(MODULE_VAR, os.path.abspath(__file__))
+
+    def run_clean_shape(monkeypatch, replies):
+        monkeypatch.setattr(module, "run_ssh",
+                            lambda *a, **kw: next(replies))
+        _positive_owned_cycles(("x", "unused", "1"),
+                               "/tmp/memveil-journal-gate")
+
+    with pytest.raises(AssertionError, match="stdout"):
+        run_clean_shape(
+            monkeypatch,
+            _mocked_positive_replies(
+                stdout="attached shared_bytes"))
+    with pytest.raises(AssertionError, match="listing failed"):
+        run_clean_shape(monkeypatch,
+                        _mocked_positive_replies(probe_code=255))
+    run_clean_shape(monkeypatch, _mocked_positive_replies())
+
+
+def test_offline_subfloor_residue_covers_stdout(monkeypatch):
+    import types
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "ship_tree", lambda *a: None)
+    monkeypatch.setattr(module, "binary_under_test",
+                        lambda: "unused")
+
+    def run_shape(monkeypatch, stdout):
+        replies = iter([
+            types.SimpleNamespace(returncode=0,
+                                  stdout="6.8.0-147-generic",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0, stdout="",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0,
+                                  stdout="module_a module_b",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=3, stdout=stdout,
+                                  stderr=FROZEN_CODE + "\n" +
+                                  FLOOR_FIX),
+            types.SimpleNamespace(returncode=0, stdout="",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0,
+                                  stdout="module_a module_b",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0, stdout="",
+                                  stderr=""),
+        ])
+        monkeypatch.setattr(module, "run_ssh",
+                            lambda *a, **kw: next(replies))
+        _subfloor_refusal(("x", "unused", "1"),
+                          "/tmp/memveil-journal-gate")
+
+    with pytest.raises(AssertionError, match="stdout"):
+        run_shape(monkeypatch, "attached shared_bytes")
+    run_shape(monkeypatch, "")

@@ -170,7 +170,24 @@ def validate_guest_manifest(doc):
         raise ValueError("manifest synthetic flag invalid")
 
 
-def bind_candidate_or_synthetic(doc):
+def refuse_unverified_enabled_evidence(doc):
+    """Ordinary path: the SNP-evidence hash must be the frozen one.
+
+    The wrapper verifies the frozen ordinary evidence (the
+    placeholder for "no SNP evidence", cross-checked against
+    the frozen ordinary session control in leg_no_enabled_claim),
+    so a manifest describing different "SNP evidence" is
+    unverified false evidence and refuses.
+    """
+    frozen = read_json(
+        Path(REPO) / "tests" / "fixtures" / "journal" / FROZEN_MANIFEST)
+    if doc["enabled_snp_evidence_sha256"] != \
+            frozen["enabled_snp_evidence_sha256"]:
+        raise ValueError("manifest enabled-snp evidence hash is not "
+                         "the frozen ordinary evidence")
+
+
+def bind_candidate_or_synthetic(doc, binary):
     candidate = os.environ.get("MV_CANDIDATE_MANIFEST")
     if not candidate:
         if doc["synthetic"] is not True:
@@ -193,6 +210,17 @@ def bind_candidate_or_synthetic(doc):
             source.get("commit") != doc["source_commit"]:
         raise ValueError("manifest does not bind candidate source")
     refuse_candidate_enabled_mode_claim(parsed)
+    files = parsed.get("files")
+    if not isinstance(files, dict):
+        raise ValueError("candidate closure is unparsable")
+    want = files.get("bin/memveil")
+    if not isinstance(want, str) or not HEX64.match(want):
+        raise ValueError("candidate closure does not bind bin/memveil")
+    with open(binary, "rb") as stream:
+        found = hashlib.sha256(stream.read()).hexdigest()
+    if found != want:
+        raise ValueError(
+            "binary under test is outside the candidate closure")
     return "candidate-bound"
 
 
@@ -346,7 +374,8 @@ def main():
         doc = read_external_manifest(manifest_path)
         validate_guest_manifest(doc)
         print("%s: leg manifest-shape: PASS" % LABEL)
-        mode = bind_candidate_or_synthetic(doc)
+        refuse_unverified_enabled_evidence(doc)
+        mode = bind_candidate_or_synthetic(doc, binary)
         print("%s: leg manifest-binding: PASS (%s)" % (LABEL, mode))
         profile, caller = bind_profile_and_cases(doc)
         print("%s: leg packaged-profile: PASS (%s unadmitted)"
