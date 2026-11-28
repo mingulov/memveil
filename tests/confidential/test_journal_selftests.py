@@ -644,3 +644,55 @@ def test_selftest_unmutated_bundle_copy_accepted(
     assert "candidate-bound" in proc.stdout
     assert "bundle-bound" in proc.stdout
     assert "%s: PASS" % label in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+@pytest.mark.parametrize("shape", ("digest", "nested", "top"))
+def test_selftest_duplicate_candidate_keys_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label, shape):
+    # A candidate with a repeated key refuses loudly instead
+    # of collapsing to the last value: the conflicting
+    # `bin/memveil` digest shape is the reported bypass, and
+    # nested (`source.commit`) plus top-level (`files`)
+    # repeats refuse the same way.
+    binary = _binary()
+    profile_id = _profile_id_for(frozen)
+    with open(binary, "rb") as stream:
+        binary_digest = hashlib.sha256(stream.read()).hexdigest()
+    with open(os.path.join(REPO, "profiles", "journal-candidates",
+                           profile_id + ".json"), "rb") as stream:
+        profile_digest = hashlib.sha256(stream.read()).hexdigest()
+    files = {
+        "bin/memveil": binary_digest,
+        "profiles/journal-candidates/%s.json"
+        % profile_id: profile_digest,
+        "bpf/conversion_journal.bpf.o": hashlib.sha256(
+            _BUNDLE_OBJECT_BYTES).hexdigest(),
+    }
+    raw = json.dumps({"source": {"commit": "1" * 40}, "files": files},
+                     sort_keys=True)
+    if shape == "digest":
+        raw = raw.replace(
+            '"bin/memveil": ',
+            '"bin/memveil": "%s", "bin/memveil": ' % ("0" * 64), 1)
+    elif shape == "nested":
+        raw = raw.replace(
+            '"commit": "%s"' % ("1" * 40),
+            '"commit": "%s", "commit": "%s"'
+            % ("2" * 40, "1" * 40), 1)
+    else:
+        raw = raw.replace('{"files": {', '{"files": {}, "files": {', 1)
+    candidate_bytes = raw.encode("utf-8")
+    manifest, candidate, _ = _signed_manifest(
+        tmp_path, frozen, candidate_bytes,
+        "candidate-dupkey-%s-%s.json" % (label, shape))
+    monkeypatch.setenv("MEMVEIL_BIN", binary)
+    proc = _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
+                                       var, manifest, candidate)
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "duplicate candidate key" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr

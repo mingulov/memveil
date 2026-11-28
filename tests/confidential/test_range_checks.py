@@ -128,6 +128,21 @@ def validate_range_manifest(doc):
         raise ValueError("manifest synthetic flag invalid")
 
 
+def _unique_candidate_object(pairs):
+    """Duplicate-rejecting candidate hook (every level).
+
+    A repeated key refuses loudly instead of collapsing to
+    the last value: a conflicting `bin/memveil` digest must
+    never bind.
+    """
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate candidate key: " + key)
+        result[key] = value
+    return result
+
+
 def bind_candidate_or_synthetic(doc, binary):
     candidate = os.environ.get("MV_CANDIDATE_MANIFEST")
     if not candidate:
@@ -143,7 +158,8 @@ def bind_candidate_or_synthetic(doc, binary):
         raise ValueError("candidate manifest exceeds bound")
     if hashlib.sha256(data).hexdigest() != doc["candidate_manifest_sha256"]:
         raise ValueError("manifest does not bind this candidate")
-    parsed = json.loads(data.decode("utf-8"))
+    parsed = json.loads(data.decode("utf-8"),
+                        object_pairs_hook=_unique_candidate_object)
     if not isinstance(parsed, dict):
         raise ValueError("candidate manifest is not an object")
     source = parsed.get("source", {})
