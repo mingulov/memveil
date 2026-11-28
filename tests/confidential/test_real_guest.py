@@ -78,6 +78,48 @@ def fail(reason):
     return 1
 
 
+def _sanitize_reason(text):
+    """FAIL-line reason: bounded printable run, no control bytes."""
+    cleaned = "".join(
+        char if 32 <= ord(char) < 127 else "?" for char in str(text))
+    return cleaned[:200]
+
+
+# SNP enabled-mode vocabulary for the candidate-bound evidence
+# check: session-environment spellings (sev_snp / kernel_reported /
+# external_verified) plus the dashed owned-qualification spellings
+# (sev-snp). Real candidate manifests carry no "environment"
+# section at all, so only an explicit enabled-mode claim trips it.
+SNP_ENABLED_MODES = ("sev_snp", "sev-snp", "snp")
+VERIFIED_DETECTIONS = ("kernel_reported", "verified")
+ATTESTED_STATES = ("external_verified", "verified", "attested",
+                   "performed")
+
+
+def refuse_candidate_enabled_mode_claim(parsed):
+    """Ordinary path: verified/attested SNP enabled-mode claims refuse.
+
+    Reads the bound candidate manifest's own evidence section;
+    absence of any claim passes (real ordinary candidates make
+    none). A verified or attested SNP enabled-mode claim is a
+    forged enabled-mode artifact on this path and fails closed.
+    """
+    environment = parsed.get("environment", {})
+    if not environment:
+        return
+    if not isinstance(environment, dict):
+        raise ValueError("candidate environment evidence is malformed")
+    mode = environment.get("mode", "unknown")
+    detection = environment.get("detection", "unverified")
+    attestation = environment.get("attestation", "not_performed")
+    if mode in SNP_ENABLED_MODES and (
+            detection in VERIFIED_DETECTIONS
+            or attestation in ATTESTED_STATES):
+        raise ValueError(
+            "candidate claims verified/attested SNP enabled-mode "
+            "evidence on the ordinary path")
+
+
 def read_external_manifest(path):
     raw = Path(path)
     if raw.is_symlink() or not raw.is_file():
@@ -114,6 +156,10 @@ def validate_guest_manifest(doc):
     if not isinstance(doc["profile_id"], str) or not 1 <= len(
             doc["profile_id"]) <= 128:
         raise ValueError("manifest profile id invalid")
+    if ".." in doc["profile_id"] or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]*", doc["profile_id"]):
+        raise ValueError(
+            "manifest profile id escapes the packaged profile dir")
     cases = doc["required_cases"]
     if (not isinstance(cases, list) or not 1 <= len(cases) <= 16
             or len(set(cases)) != len(cases)
@@ -140,16 +186,29 @@ def bind_candidate_or_synthetic(doc):
     if hashlib.sha256(data).hexdigest() != doc["candidate_manifest_sha256"]:
         raise ValueError("manifest does not bind this candidate")
     parsed = json.loads(data.decode("utf-8"))
-    if parsed.get("source", {}).get("commit") != doc["source_commit"]:
+    if not isinstance(parsed, dict):
+        raise ValueError("candidate manifest is not an object")
+    source = parsed.get("source", {})
+    if not isinstance(source, dict) or \
+            source.get("commit") != doc["source_commit"]:
         raise ValueError("manifest does not bind candidate source")
+    refuse_candidate_enabled_mode_claim(parsed)
     return "candidate-bound"
 
 
 def bind_profile_and_cases(doc):
+    profile_id = doc["profile_id"]
+    if ".." in profile_id or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]*", profile_id):
+        raise ValueError(
+            "manifest profile id escapes the packaged profile dir")
     profile_path = (
         Path(REPO) / "profiles" / "journal-candidates"
-        / (doc["profile_id"] + ".json"))
+        / (profile_id + ".json"))
     profile = read_json(profile_path)
+    if profile.get("profile_id") != profile_id:
+        raise ValueError(
+            "packaged profile id does not match manifest profile id")
     if profile.get("contract") != "memveil-journal-profile/1":
         raise ValueError("packaged profile contract mismatch")
     if profile.get("evidence_class") != "source_reviewed_provisional":
@@ -296,10 +355,10 @@ def main():
         leg_owned_tuples(caller)
         leg_no_enabled_claim(profile)
         leg_unavailable_state(binary)
-    except (OSError, ValueError, KeyError, TypeError,
+    except (OSError, ValueError, KeyError, TypeError, AttributeError,
             subprocess.SubprocessError) as exc:
-        return fail("missing, invalid or mismatched evidence (%s)"
-                    % type(exc).__name__)
+        return fail("missing, invalid or mismatched evidence (%s: %s)"
+                    % (type(exc).__name__, _sanitize_reason(exc)))
     for cell in ("enabled-snp", "real-io", "independent-tuples",
                  "loss-and-cleanup"):
         print("%s: cell %s: ABSENT: no admitted confidential target "

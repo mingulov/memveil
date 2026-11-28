@@ -24,12 +24,16 @@ This module never pytest-skips: missing required inputs fail,
 and BLOCKED states pass with printed receipts.
 """
 
+import contextlib
+import fcntl
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -60,6 +64,10 @@ LEASE_VAR = "MEMVEIL_JOURNAL_LEASE"
 SUBFLOOR_VAR = "MEMVEIL_JOURNAL_LEASE_SUBFLOOR"
 MODULE_VAR = "MEMVEIL_JOURNAL_ORACLE_MODULE"
 GUEST_ENV = "MEMVEIL_JOURNAL_GUEST"
+# Host-side serial guard: one gate run per harness at a time.
+GATE_LOCK_PATH = os.path.join(tempfile.gettempdir(),
+                              "memveil-journal-gate.lock")
+HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 
 # Claimed journal rows: eligible minors from the 6.11 floor
 # through the 7.3 ceiling, plus the below-floor reference.
@@ -204,6 +212,65 @@ def guest_cleanup_argv(remote_dir, sudo):
     return ["rm", "-rf", remote_dir]
 
 
+@contextlib.contextmanager
+def gate_serial_lock(timeout=60):
+    """Host-side inter-process serial guard for the harness legs.
+
+    Held for the whole live leg so two gate runs never share one
+    harness concurrently. Bounded wait, then a loud failure: the
+    leg fails instead of silently serializing forever.
+    """
+    fd = os.open(GATE_LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise AssertionError(
+                        "journal gate is already running (lock %s "
+                        "held); refusing concurrent harness use"
+                        % GATE_LOCK_PATH)
+                time.sleep(0.2)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def require_remote_dir_absent(lease, remote_dir):
+    """Up-front stale-dir refusal: never adopt, never delete unknown dirs.
+
+    `test ! -e` exits 1 when the dir exists (refuse loudly) and 0
+    when it is absent (proceed); any other status is an SSH/probe
+    failure, not a verdict.
+    """
+    proc = run_ssh(lease, ["test", "!", "-e", remote_dir], timeout=60)
+    assert proc.returncode != 1, \
+        "remote gate dir already exists on guest; refusing to adopt " \
+        "or delete an unknown dir: %s" % remote_dir
+    assert proc.returncode == 0, \
+        "guest gate-dir probe failed: %s" % proc.stderr[-200:]
+
+
+def _best_effort_cleanup(lease, remote_dir, sudo, leg):
+    """Finally-block guest cleanup: warnings only, never masks failures."""
+    try:
+        proc = run_ssh(lease, guest_cleanup_argv(remote_dir, sudo),
+                       timeout=60)
+    except Exception as exc:
+        print("vm-journal: %s: WARNING: guest cleanup raised %s; "
+              "residue may remain" % (leg, type(exc).__name__))
+    else:
+        if proc.returncode != 0:
+            print("vm-journal: %s: WARNING: guest cleanup exited %d; "
+                  "residue may remain" % (leg, proc.returncode))
+
+
 def _resolve_ship_path(path):
     """One shipment input dereferenced to a regular file.
 
@@ -303,8 +370,39 @@ def floor_eligible(release):
     return ok and (major > 6 or (major == 6 and minor >= 11))
 
 
-def verify_exports(exports, pages, tracer_version):
-    """Host verdict over guest exports; the host never trusts guests."""
+def check_guest_release(release, want_eligible):
+    """Typed live-leg release gate: unparseable refuses before any verdict.
+
+    An unparseable release is a distinct upfront refusal, never
+    folded into the floor verdict (an empty/garbage release is
+    not below-floor, and must not fail deep with no cleanup).
+    """
+    ok, _, _ = kernel_triple(release)
+    assert ok, "guest release is unparseable; refusing live leg"
+    if want_eligible:
+        assert floor_eligible(release), \
+            "eligible-harness lease names a below-floor kernel"
+    else:
+        assert not floor_eligible(release), \
+            "subfloor lease names an eligible kernel"
+
+
+def _file_sha256(path):
+    """Host-side digest of one shipped byte input."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def verify_exports(exports, pages, tracer_version, expected_digests):
+    """Host verdict over guest exports; the host never trusts guests.
+
+    expected_digests binds the guest's claims to the bytes the
+    host shipped hash-verified: module_sha256 (oracle module),
+    runner_sha256 (owned_region.py), oracle_source_sha256 (oracle
+    C source). btf_sha256 is guest-measured (asserted present and
+    well-formed only); every per-cycle receipt_sha256 is asserted
+    present and well-formed here and verified over fetched bytes
+    by the live leg.
+    """
     assert exports["schema"] == "memveil-journal-gate-export/1"
     assert exports["state_claim"] == "unavailable"
     assert "shared_bytes" not in exports
@@ -317,6 +415,15 @@ def verify_exports(exports, pages, tracer_version):
     assert transport["pages"] == str(pages)
     assert transport["bpftrace_version"] == tracer_version
     assert transport["shared_hook_blind_spot"] is True
+    assert transport.get("module_sha256") == \
+        expected_digests["module_sha256"]
+    assert transport.get("runner_sha256") == \
+        expected_digests["runner_sha256"]
+    assert transport.get("oracle_source_sha256") == \
+        expected_digests["oracle_source_sha256"]
+    assert isinstance(transport.get("btf_sha256"), str) and \
+        HEX64.match(transport["btf_sha256"]), \
+        "guest btf digest missing or malformed"
     epochs = set()
     cycles = transport["cycles"]
     assert 6 <= len(cycles) <= 20 and len(cycles) % 2 == 0
@@ -327,6 +434,9 @@ def verify_exports(exports, pages, tracer_version):
         assert item["counts"] == {key: "1" for key in
                                   ("shared_entry", "private_entry",
                                    "shared_exit", "private_exit")}
+        assert isinstance(item.get("receipt_sha256"), str) and \
+            HEX64.match(item["receipt_sha256"]), \
+            "per-cycle receipt digest missing or malformed"
     second = exports["per_cpu"]
     assert second["epoch"] not in epochs
     assert second["cleanup"] == "unloaded"
@@ -338,6 +448,60 @@ def verify_exports(exports, pages, tracer_version):
         "host reparse disagrees with guest per-CPU sums"
     assert second["native_rows"] == 2
     return sorted(epochs) + [second["epoch"]]
+
+
+def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
+    """Fetch one worker receipt by validated name; verify its digest.
+
+    Names are constrained to the worker receipt shape
+    (cycle-<n>-<m>.json); anything else refuses before any SSH.
+    Size-bounded like the export read; the digest is verified
+    over the fetched bytes (worker receipts are ASCII JSON, so
+    the UTF-8 round-trip is byte-exact) before parsing.
+    """
+    if not re.fullmatch(r"cycle-[0-9]+-[0-3]\.json", name):
+        raise ValueError("refusing unexpected guest receipt name")
+    proc = run_ssh(lease, guest_read_argv(
+        "%s/out/%s" % (remote_dir, name), sudo=True), timeout=60)
+    assert proc.returncode == 0, "guest receipt unreadable: %s" % name
+    assert len(proc.stdout) <= 65536, \
+        "guest receipt exceeds bound: %s" % name
+    found = hashlib.sha256(proc.stdout.encode("utf-8")).hexdigest()
+    assert found == want_sha256, \
+        "worker receipt differs on guest: %s" % name
+    return json.loads(proc.stdout)
+
+
+def verify_worker_receipt(receipt, cycle, pages, caller):
+    """Exact per-cycle tuple agreement from fetched native rows.
+
+    receipt is the parsed worker receipt fetched from the guest
+    (the owned_region.worker shape: epoch/pages/rows/cleanup/
+    retained_seconds/status); cycle is the transport cycle entry
+    naming it. Ordinal is the 1-based row position per the
+    worker's native contract (shared first, private second); the
+    caller-labelled comparison runs through the same gate entry
+    as the offline tuple leg.
+    """
+    assert set(receipt) == {"epoch", "pages", "rows", "cleanup",
+                            "retained_seconds", "status"}
+    assert receipt["status"] == "PASS"
+    assert receipt["cleanup"] == "unloaded"
+    assert receipt["epoch"] == cycle["epoch"]
+    assert receipt["pages"] == str(pages)
+    assert receipt["retained_seconds"] == cycle["retained_seconds"]
+    rows = receipt["rows"]
+    assert rows == [["shared", str(pages), 0],
+                    ["private", str(pages), 0]], \
+        "fetched native rows are not the exact owned sequence"
+    native = [(row[0], row[1], row[2]) for row in rows]
+    compare_observations(native, [
+        {"direction": "shared", "pages": str(pages), "result": 0,
+         "caller": caller},
+        {"direction": "private", "pages": str(pages), "result": 0,
+         "caller": caller},
+    ], caller)
+    return native
 
 
 def test_offline_admission_refuses_before_output():
@@ -597,6 +761,13 @@ def test_offline_lease_shapes_or_blocked():
         os.environ.update(saved)
 
 
+def _sample_digests():
+    """Fixed expected digests matching the clean sample export."""
+    return {"module_sha256": "11" * 32,
+            "runner_sha256": "22" * 32,
+            "oracle_source_sha256": "33" * 32}
+
+
 def _sample_exports():
     counts = {key: "1" for key in
               ("shared_entry", "private_entry", "shared_exit",
@@ -610,20 +781,23 @@ def _sample_exports():
         '{"type": "attached_probes", "data": {"probes": 4}}\n'
         '{"type": "map", "data": {"@journal_req": {"0": 2}}}\n'
         '{"type": "map", "data": {"@journal_res": {"1": 2}}}\n')
+    transport = {
+        "schema": "memveil-owned-transport/1",
+        "status": "PASS",
+        "semantics": "ordinary_noop_transport_only",
+        "state_claim": "unavailable",
+        "pages": "4",
+        "bpftrace_version": "bpftrace v0.25.0",
+        "shared_hook_blind_spot": True,
+        "btf_sha256": "44" * 32,
+        "cycles": cycles,
+    }
+    transport.update(_sample_digests())
     return {
         "schema": "memveil-journal-gate-export/1",
         "state_claim": "unavailable",
         "pages": "4",
-        "transport": {
-            "schema": "memveil-owned-transport/1",
-            "status": "PASS",
-            "semantics": "ordinary_noop_transport_only",
-            "state_claim": "unavailable",
-            "pages": "4",
-            "bpftrace_version": "bpftrace v0.25.0",
-            "shared_hook_blind_spot": True,
-            "cycles": cycles,
-        },
+        "transport": transport,
         "per_cpu": {
             "epoch": "999",
             "cleanup": "unloaded",
@@ -636,28 +810,151 @@ def _sample_exports():
 
 def test_offline_export_verdict_accepts_clean_rejects_dirty():
     exports = _sample_exports()
-    epochs = verify_exports(exports, 4, "bpftrace v0.25.0")
+    epochs = verify_exports(exports, 4, "bpftrace v0.25.0",
+                            _sample_digests())
     assert len(epochs) == 7
     dirty = _sample_exports()
     dirty["per_cpu"]["cleanup"] = "quarantined_reboot_required"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0")
+        verify_exports(dirty, 4, "bpftrace v0.25.0", _sample_digests())
     dirty = _sample_exports()
     dirty["state_claim"] = "shared"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0")
+        verify_exports(dirty, 4, "bpftrace v0.25.0", _sample_digests())
     dirty = _sample_exports()
     dirty["per_cpu"]["sums"] = {"@journal_req": "3", "@journal_res": "2"}
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0")
+        verify_exports(dirty, 4, "bpftrace v0.25.0", _sample_digests())
     dirty = _sample_exports()
     dirty["transport"]["cycles"][0]["counts"]["shared_entry"] = "2"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0")
+        verify_exports(dirty, 4, "bpftrace v0.25.0", _sample_digests())
     dirty = _sample_exports()
     del dirty["transport"]["cycles"][0]
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0")
+        verify_exports(dirty, 4, "bpftrace v0.25.0", _sample_digests())
+
+
+def test_offline_export_verdict_rejects_wrong_or_missing_digests():
+    clean = _sample_exports()
+    expected = _sample_digests()
+    assert len(verify_exports(clean, 4, "bpftrace v0.25.0",
+                              expected)) == 7
+    for field in ("module_sha256", "runner_sha256",
+                  "oracle_source_sha256"):
+        dirty = _sample_exports()
+        dirty["transport"][field] = "ff" * 32
+        with pytest.raises(AssertionError):
+            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        dirty = _sample_exports()
+        del dirty["transport"][field]
+        with pytest.raises(AssertionError):
+            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["transport"]["btf_sha256"] = "zz" + "00" * 31
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    del dirty["transport"]["btf_sha256"]
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["transport"]["cycles"][2]["receipt_sha256"] = "not-a-digest"
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    del dirty["transport"]["cycles"][2]["receipt_sha256"]
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+
+
+def _sample_worker_receipt(pages=4, epoch="101", retained="0"):
+    return {"epoch": epoch, "pages": str(pages),
+            "rows": [["shared", str(pages), 0],
+                     ["private", str(pages), 0]],
+            "cleanup": "unloaded", "retained_seconds": retained,
+            "status": "PASS"}
+
+
+def test_offline_worker_receipt_verdict_pins_exact_sequences():
+    caller = owned_caller(packaged_profile())
+    cycle = {"epoch": "101", "retained_seconds": "0"}
+    native = verify_worker_receipt(
+        _sample_worker_receipt(), cycle, 4, caller)
+    assert native == [("shared", "4", 0), ("private", "4", 0)]
+    bad_rows = _sample_worker_receipt()
+    bad_rows["rows"][1][2] = 1
+    with pytest.raises(AssertionError):
+        verify_worker_receipt(bad_rows, cycle, 4, caller)
+    swapped = _sample_worker_receipt()
+    swapped["rows"] = [swapped["rows"][1], swapped["rows"][0]]
+    with pytest.raises(AssertionError):
+        verify_worker_receipt(swapped, cycle, 4, caller)
+    short = _sample_worker_receipt()
+    short["rows"] = short["rows"][:1]
+    with pytest.raises(AssertionError):
+        verify_worker_receipt(short, cycle, 4, caller)
+    for field, value in (("status", "FAIL"),
+                         ("cleanup", "quarantined_reboot_required"),
+                         ("epoch", "102"), ("pages", "8"),
+                         ("retained_seconds", "1")):
+        dirty = _sample_worker_receipt()
+        dirty[field] = value
+        with pytest.raises(AssertionError):
+            verify_worker_receipt(dirty, cycle, 4, caller)
+    extra = _sample_worker_receipt()
+    extra["foreign"] = "field"
+    with pytest.raises(AssertionError):
+        verify_worker_receipt(extra, cycle, 4, caller)
+
+
+def test_offline_receipt_fetch_validates_name_and_digest(monkeypatch):
+    import types
+
+    calls = []
+
+    def fake_run_ssh(lease, remote_argv, timeout=120):
+        calls.append(remote_argv)
+        body = json.dumps(_sample_worker_receipt())
+        return types.SimpleNamespace(returncode=0, stdout=body,
+                                     stderr="")
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh", fake_run_ssh)
+    lease = ("tester", "harness.example", "2222")
+    for bad in ("../transport.json", "/abs/cycle-0-0.json",
+                "cycle-0-0.json;rm", "cycle-0-9.json", "transport.json",
+                "", "cycle.json"):
+        with pytest.raises(ValueError):
+            fetch_guest_receipt(lease, "/tmp/gate", bad, "ab" * 32)
+    assert calls == [], "bad receipt names must refuse before any SSH"
+    body = json.dumps(_sample_worker_receipt())
+    want = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    receipt = fetch_guest_receipt(lease, "/tmp/gate", "cycle-0-0.json",
+                                  want)
+    assert receipt["rows"] == [["shared", "4", 0],
+                               ["private", "4", 0]]
+    assert calls == [["sudo", "-n", "cat",
+                      "/tmp/gate/out/cycle-0-0.json"]]
+    with pytest.raises(AssertionError):
+        fetch_guest_receipt(lease, "/tmp/gate", "cycle-0-0.json",
+                            "ff" * 32)
+
+    def failing_run_ssh(lease, remote_argv, timeout=120):
+        return types.SimpleNamespace(returncode=1, stdout="",
+                                     stderr="denied")
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh",
+                        failing_run_ssh)
+    with pytest.raises(AssertionError):
+        fetch_guest_receipt(lease, "/tmp/gate", "cycle-0-0.json",
+                            want)
+
+    def oversized_run_ssh(lease, remote_argv, timeout=120):
+        return types.SimpleNamespace(returncode=0,
+                                     stdout="x" * 65537, stderr="")
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh",
+                        oversized_run_ssh)
+    with pytest.raises(AssertionError):
+        fetch_guest_receipt(lease, "/tmp/gate", "cycle-0-0.json",
+                            want)
 
 
 def test_offline_symlinked_shipment_ships_bytes():
@@ -736,13 +1033,28 @@ def test_offline_owned_region_flat_shipped_files_resolve():
                os.path.join(REPO, "tests", "kernel",
                             "memveil_region_oracle.c")))
     with tempfile.TemporaryDirectory() as tmp:
+        stage_dir = os.path.join(tmp, "stage")
+        os.mkdir(stage_dir)
         for name, src in staged:
-            shutil.copy(src, os.path.join(tmp, name))
+            shutil.copy(src, os.path.join(stage_dir, name))
+        # Planted decoys beside the flat stage, at the parent-tree
+        # paths the unconstrained nested-first lookup preferred: a
+        # bogus lock and a bogus oracle source that must NOT win.
+        decoy_lock_dir = os.path.join(tmp, "vm")
+        os.mkdir(decoy_lock_dir)
+        Path(os.path.join(decoy_lock_dir, "kernels.lock.json")).write_text(
+            '{"tools": {"bpftrace": "bogus-tracer"}}')
+        decoy_kernel_dir = os.path.join(tmp, "kernel")
+        os.mkdir(decoy_kernel_dir)
+        Path(os.path.join(decoy_kernel_dir,
+                          "memveil_region_oracle.c")).write_text(
+            "/* planted decoy: not the shipped oracle source */\n")
         spec = importlib.util.spec_from_file_location(
-            "flat_owned_region", os.path.join(tmp, "owned_region.py"))
+            "flat_owned_region",
+            os.path.join(stage_dir, "owned_region.py"))
         flat = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(flat)
-        stage = Path(tmp).resolve()
+        stage = Path(stage_dir).resolve()
         assert flat.shipped_file("vm", "kernels.lock.json") == \
             stage / "kernels.lock.json"
         assert flat.shipped_file("kernel", "memveil_region_oracle.c") == \
@@ -750,6 +1062,9 @@ def test_offline_owned_region_flat_shipped_files_resolve():
         lock = json.loads(flat.shipped_file(
             "vm", "kernels.lock.json").read_text())
         assert lock["tools"]["bpftrace"] == _tracer_lock_version()
+        source = flat.shipped_file(
+            "kernel", "memveil_region_oracle.c").read_text()
+        assert "planted decoy" not in source
     assert nested_owned.shipped_file("vm", "kernels.lock.json") == \
         Path(REPO).resolve() / "tests" / "vm" / "kernels.lock.json"
     assert nested_owned.shipped_file("kernel", "memveil_region_oracle.c") == \
@@ -780,6 +1095,55 @@ def test_offline_privileged_guest_argv_runs_through_sudo():
     assert guest_read_argv(export, sudo=False) == ["cat", export]
     assert guest_cleanup_argv(remote, sudo=False) == \
         ["rm", "-rf", remote]
+
+
+def test_offline_gate_serial_lock_refuses_second_holder():
+    with gate_serial_lock(timeout=5):
+        with pytest.raises(AssertionError, match="already running"):
+            with gate_serial_lock(timeout=1):
+                pass
+    with gate_serial_lock(timeout=5):
+        pass
+
+
+def test_offline_stale_remote_dir_refuses_upfront(monkeypatch):
+    import types
+
+    seen = []
+
+    def exiting_run_ssh(code):
+        def fake(lease, remote_argv, timeout=120):
+            seen.append(remote_argv)
+            return types.SimpleNamespace(returncode=code, stdout="",
+                                         stderr="probe-stderr")
+        return fake
+    lease = ("tester", "harness.example", "2222")
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh",
+                        exiting_run_ssh(1))
+    with pytest.raises(AssertionError, match="already exists"):
+        require_remote_dir_absent(lease, "/tmp/memveil-journal-gate")
+    assert seen == [["test", "!", "-e", "/tmp/memveil-journal-gate"]]
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh",
+                        exiting_run_ssh(0))
+    require_remote_dir_absent(lease, "/tmp/memveil-journal-gate")
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh",
+                        exiting_run_ssh(255))
+    with pytest.raises(AssertionError, match="probe failed"):
+        require_remote_dir_absent(lease, "/tmp/memveil-journal-gate")
+
+
+def test_offline_unparseable_release_refuses_before_floor_verdict():
+    for bad in ("", "garbage", "6..8", ".", "x.y.z"):
+        with pytest.raises(AssertionError, match="unparseable"):
+            check_guest_release(bad, want_eligible=True)
+        with pytest.raises(AssertionError, match="unparseable"):
+            check_guest_release(bad, want_eligible=False)
+    with pytest.raises(AssertionError, match="below-floor"):
+        check_guest_release("6.8.0-147-generic", want_eligible=True)
+    with pytest.raises(AssertionError, match="eligible"):
+        check_guest_release("7.0.0-43-generic", want_eligible=False)
+    check_guest_release("7.0.0-43-generic", want_eligible=True)
+    check_guest_release("6.8.0-147-generic", want_eligible=False)
 
 
 def _tracer_lock_version():
@@ -819,6 +1183,16 @@ def test_live_positive_owned_cycles_on_eligible_harness():
         print("vm-journal: live positive legs: BLOCKED: no eligible "
               "harness lease; unattempted")
         return
+    remote = "/tmp/memveil-journal-gate"
+    with gate_serial_lock():
+        try:
+            _positive_owned_cycles(lease, remote)
+        finally:
+            _best_effort_cleanup(lease, remote, sudo=True,
+                                 leg="live positive legs")
+
+
+def _positive_owned_cycles(lease, remote):
     module = os.environ.get(MODULE_VAR)
     assert module, \
         "lease held but %s names no oracle module" % MODULE_VAR
@@ -826,12 +1200,10 @@ def test_live_positive_owned_cycles_on_eligible_harness():
         "oracle module input is not a regular file"
     binary = binary_under_test()
     pages = 4
-    remote = "/tmp/memveil-journal-gate"
     proc = run_ssh(lease, ["uname", "-r"], timeout=60)
     assert proc.returncode == 0, "guest release unreadable"
     release = proc.stdout.strip()
-    assert floor_eligible(release), \
-        "eligible-harness lease names a below-floor kernel"
+    check_guest_release(release, want_eligible=True)
     proc = run_ssh(lease, ["cat", "/proc/cpuinfo"], timeout=60)
     assert proc.returncode == 0
     assert not {"sev", "sev_snp", "tdx_guest"} & set(proc.stdout.split()), \
@@ -840,6 +1212,7 @@ def test_live_positive_owned_cycles_on_eligible_harness():
     assert proc.returncode == 0
     assert proc.stdout.strip() == _tracer_lock_version(), \
         "guest tracer drifts from the repository lock"
+    require_remote_dir_absent(lease, remote)
     ship_tree(lease, _guest_files(binary, module), remote)
     proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
     assert "memveil_region_oracle" not in proc.stdout.split(), \
@@ -859,10 +1232,27 @@ def test_live_positive_owned_cycles_on_eligible_harness():
         "%s/out/journal-gate.json" % remote, sudo=True), timeout=60)
     assert proc.returncode == 0 and len(proc.stdout) <= 1048576
     exports = json.loads(proc.stdout)
-    epochs = verify_exports(exports, pages, _tracer_lock_version())
+    expected = {
+        "module_sha256": _file_sha256(_resolve_ship_path(module)),
+        "runner_sha256": _file_sha256(_resolve_ship_path(
+            os.path.join(REPO, "tests", "confidential",
+                         "owned_region.py"))),
+        "oracle_source_sha256": _file_sha256(_resolve_ship_path(
+            os.path.join(REPO, "tests", "kernel",
+                         "memveil_region_oracle.c"))),
+    }
+    epochs = verify_exports(exports, pages, _tracer_lock_version(),
+                            expected)
     assert len(epochs) == 7
     assert exports["kernel_release"] == release
-    print("vm-journal: live positive legs: PASS: 7 epochs agree; "
+    caller = owned_caller(packaged_profile())
+    for cycle in exports["transport"]["cycles"]:
+        receipt = fetch_guest_receipt(lease, remote,
+                                      cycle["receipt"],
+                                      cycle["receipt_sha256"])
+        verify_worker_receipt(receipt, cycle, pages, caller)
+    print("vm-journal: live positive legs: PASS: 7 epochs agree "
+          "caller-labelled with fetched native rows; digests bound; "
           "state unavailable")
     proc = run_ssh(lease, ["%s/memveil" % remote, "record",
                            "--output", "%s/refused" % remote,
@@ -873,6 +1263,11 @@ def test_live_positive_owned_cycles_on_eligible_harness():
         "harness journal path did not refuse: exit %d" % proc.returncode
     assert FROZEN_CODE in proc.stderr
     assert UNADMITTED_FIX in proc.stderr
+    assert "attached" not in proc.stderr.lower()
+    assert "shared_bytes" not in proc.stderr
+    proc = run_ssh(lease, ["test", "!", "-e", "%s/refused" % remote],
+                   timeout=60)
+    assert proc.returncode == 0, "refusal created guest output"
     proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
     assert "memveil_region_oracle" not in proc.stdout.split(), \
         "oracle module survived guest cleanup"
@@ -897,13 +1292,22 @@ def test_live_floor_refusal_on_subfloor_harness():
         print("vm-journal: live floor-refusal legs: BLOCKED: no "
               "below-floor harness lease; unattempted")
         return
-    binary = binary_under_test()
     remote = "/tmp/memveil-journal-gate"
+    with gate_serial_lock():
+        try:
+            _subfloor_refusal(lease, remote)
+        finally:
+            _best_effort_cleanup(lease, remote, sudo=False,
+                                 leg="live floor-refusal legs")
+
+
+def _subfloor_refusal(lease, remote):
+    binary = binary_under_test()
     proc = run_ssh(lease, ["uname", "-r"], timeout=60)
     assert proc.returncode == 0, "guest release unreadable"
     release = proc.stdout.strip()
-    assert not floor_eligible(release), \
-        "subfloor lease names an eligible kernel"
+    check_guest_release(release, want_eligible=False)
+    require_remote_dir_absent(lease, remote)
     ship_tree(lease, _guest_files(binary), remote)
     before = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
     assert before.returncode == 0
@@ -931,14 +1335,40 @@ def test_live_floor_refusal_on_subfloor_harness():
 
 
 def test_matrix_rows_carry_lease_or_blocked_verdicts():
+    # Pinned row set: adding or removing a journal row without
+    # updating this guard must fail (the JOURNAL_ROWS constant
+    # alone cannot prove the inventory is complete).
+    expected = {"6.11", "6.12", "6.18", "7.0", "7.1", "7.2", "7.3",
+                "6.8"}
+    assert set(JOURNAL_ROWS) | {SUBFLOOR_ROW} == expected
     held = {var for var in (LEASE_VAR, SUBFLOOR_VAR)
             if parse_lease(var) is not None}
     table = {}
     for row in JOURNAL_ROWS:
-        table[row] = "live" if row == "7.0" and LEASE_VAR in held \
-            else "BLOCKED"
-    table[SUBFLOOR_ROW] = "live" if SUBFLOOR_VAR in held else "BLOCKED"
-    assert set(table) == set(JOURNAL_ROWS) | {SUBFLOOR_ROW}
-    assert set(table.values()) <= {"live", "BLOCKED"}
+        # "lease-held" names only the lease state: the live legs
+        # run separately (this guard never executes them).
+        table[row] = "lease-held" \
+            if row == "7.0" and LEASE_VAR in held else "BLOCKED"
+    table[SUBFLOOR_ROW] = "lease-held" if SUBFLOOR_VAR in held \
+        else "BLOCKED"
+    assert set(table) == expected
+    assert set(table.values()) <= {"lease-held", "BLOCKED"}
     for row in list(JOURNAL_ROWS) + [SUBFLOOR_ROW]:
         print("vm-journal: row %s: %s" % (row, table[row]))
+
+
+def test_offline_row_guard_labels_lease_held_rows(monkeypatch, capsys):
+    monkeypatch.setenv(LEASE_VAR, "tester@harness.example:2222")
+    monkeypatch.delenv(SUBFLOOR_VAR, raising=False)
+    test_matrix_rows_carry_lease_or_blocked_verdicts()
+    out = capsys.readouterr().out
+    assert "row 7.0: lease-held" in out
+    assert "row 7.0: live" not in out
+    for row in ("6.11", "6.12", "6.18", "7.1", "7.2", "7.3", "6.8"):
+        assert "row %s: BLOCKED" % row in out
+    monkeypatch.setenv(SUBFLOOR_VAR, "tester@harness.example:2223")
+    monkeypatch.delenv(LEASE_VAR, raising=False)
+    test_matrix_rows_carry_lease_or_blocked_verdicts()
+    out = capsys.readouterr().out
+    assert "row 6.8: lease-held" in out
+    assert "row 6.8: live" not in out

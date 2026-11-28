@@ -12,6 +12,8 @@ vacuous. No leg provisions, loads, or writes into the checkout;
 wrapper legs run the release binary through its refusal paths.
 """
 
+import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -116,14 +118,49 @@ def _run_wrapper(monkeypatch, wrapper, arming, manifest_var, manifest):
         capture_output=True, text=True, timeout=300)
 
 
+WRAPPER_CASES = (("test_range_checks.py", "MEMVEIL_CONFIDENTIAL_RANGES",
+                  "MEMVEIL_CONFIDENTIAL_RANGE_MANIFEST",
+                  "range-manifest.json", "confidential-ranges"),
+                 ("test_real_guest.py", "MEMVEIL_CONFIDENTIAL_REAL",
+                  "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST",
+                  "guest-manifest.json", "confidential-real"),
+                 ("test_late_attach.py", "MEMVEIL_CONFIDENTIAL_LATE_ATTACH",
+                  "MEMVEIL_CONFIDENTIAL_RANGE_MANIFEST",
+                  "late-manifest.json", "confidential-late-attach"))
+
+
+def _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
+                                manifest_var, manifest, candidate):
+    monkeypatch.setenv(arming, "1")
+    monkeypatch.setenv(manifest_var, manifest)
+    monkeypatch.setenv("MV_CANDIDATE_MANIFEST", candidate)
+    monkeypatch.delenv("MV_BUNDLE_TARBALL", raising=False)
+    return subprocess.run(
+        [sys.executable, os.path.join(CONFIDENTIAL, wrapper)],
+        capture_output=True, text=True, timeout=300)
+
+
+def _signed_manifest(tmp_path, frozen, candidate_bytes, name):
+    """Manifest copy re-signed to test-controlled candidate bytes."""
+    candidate_path = tmp_path / name
+    candidate_path.write_bytes(candidate_bytes)
+    digest = hashlib.sha256(candidate_bytes).hexdigest()
+    commit = "1" * 40
+    manifest = _manifest(
+        tmp_path, frozen,
+        lambda doc: doc.update(candidate_manifest_sha256=digest,
+                               source_commit=commit))
+    return manifest, str(candidate_path), commit
+
+
 def test_selftest_missing_native_cases_rejected():
     admission, native, observed = _docs()
     native["cases"] = native["cases"][:1]
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="cases required"):
         validate(admission, native, observed)
     admission, native, observed = _docs()
     observed["cases"] = observed["cases"][:1]
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="cases required"):
         validate(admission, native, observed)
 
 
@@ -137,16 +174,17 @@ def test_selftest_manifest_missing_cases_rejected(tmp_path, monkeypatch):
                         "MEMVEIL_CONFIDENTIAL_RANGE_MANIFEST", manifest)
     assert proc.returncode == 1, proc.stdout[-500:]
     assert "FAIL confidential-ranges" in proc.stdout
+    assert "lacks required cases" in proc.stdout
 
 
 def test_selftest_duplicate_tuples_rejected():
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="identity/order mismatch"):
         parse_ledger("epoch=1 ordinal=1 direction=shared pages=4 "
                      "result=0\nepoch=1 ordinal=1 direction=shared "
                      "pages=4 result=0\n", 1, 4)
     native = parse_ledger(_ledger(1, 4), 1, 4)
     rows = _rows(4)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="count mismatch"):
         compare_observations(native, rows + [rows[0]], CALLER)
 
 
@@ -154,11 +192,11 @@ def test_selftest_foreign_tuples_rejected():
     native = parse_ledger(_ledger(1, 4), 1, 4)
     rows = _rows(4)
     rows[0]["caller"] = "foreign-caller"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="mismatched observation"):
         compare_observations(native, rows, CALLER)
     rows = _rows(4)
     rows[1]["result"] = -5
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="mismatched observation"):
         compare_observations(native, rows, CALLER)
 
 
@@ -172,6 +210,7 @@ def test_selftest_wrong_package_rejected(tmp_path, monkeypatch):
                         "MEMVEIL_CONFIDENTIAL_RANGE_MANIFEST", manifest)
     assert proc.returncode == 1, proc.stdout[-500:]
     assert "FAIL confidential-ranges" in proc.stdout
+    assert "needs candidate inputs" in proc.stdout
 
 
 def test_selftest_wrong_profile_rejected(tmp_path, monkeypatch):
@@ -184,12 +223,13 @@ def test_selftest_wrong_profile_rejected(tmp_path, monkeypatch):
                         "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST", manifest)
     assert proc.returncode == 1, proc.stdout[-500:]
     assert "FAIL confidential-real" in proc.stdout
+    assert "outside bounds" in proc.stdout
 
 
 def test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch):
     admission, native, observed = _docs()
     admission["product_sha256"] = "cd" * 32
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="identity mismatch"):
         validate(admission, native, observed)
     _binary()
     manifest = _manifest(tmp_path, "guest-manifest.json")
@@ -205,11 +245,11 @@ def test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch):
 def test_selftest_failed_cleanup_rejected():
     admission, native, observed = _docs()
     native["cases"][1]["cleanup"] = "quarantined_reboot_required"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="sequence/cleanup mismatch"):
         validate(admission, native, observed)
     admission, native, observed = _docs()
     native["cases"][0]["cleanup"] = "unproved_reboot_required"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="sequence/cleanup mismatch"):
         validate(admission, native, observed)
 
 
@@ -218,9 +258,9 @@ def test_selftest_oracle_ledger_substitution_rejected():
                    '{"type": "map", "data": {"@shared_entry": 1, '
                    '"@private_entry": 1, "@shared_exit": 1, '
                    '"@private_exit": 1}}\n')
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="metadata"):
         parse_ledger(counts_text, 1, 4)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Expecting value"):
         parse_counts(_ledger(1, 4))
 
 
@@ -228,17 +268,114 @@ def test_selftest_valid_inputs_accepted(tmp_path, monkeypatch):
     admission, native, observed = _docs()
     validate(admission, native, observed)
     _binary()
-    cases = (("test_range_checks.py", "MEMVEIL_CONFIDENTIAL_RANGES",
-              "MEMVEIL_CONFIDENTIAL_RANGE_MANIFEST",
-              "range-manifest.json", "confidential-ranges"),
-             ("test_real_guest.py", "MEMVEIL_CONFIDENTIAL_REAL",
-              "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST",
-              "guest-manifest.json", "confidential-real"),
-             ("test_late_attach.py", "MEMVEIL_CONFIDENTIAL_LATE_ATTACH",
-              "MEMVEIL_CONFIDENTIAL_RANGE_MANIFEST",
-              "late-manifest.json", "confidential-late-attach"))
-    for wrapper, arming, var, frozen, label in cases:
+    for wrapper, arming, var, frozen, label in WRAPPER_CASES:
         manifest = _manifest(tmp_path, frozen)
         proc = _run_wrapper(monkeypatch, wrapper, arming, var, manifest)
         assert proc.returncode == 0, proc.stdout[-800:]
         assert "%s: PASS" % label in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+@pytest.mark.parametrize("evil", ("/tmp/f1/evil", "../evil-profile",
+                                  "..\\evil-profile", "doubledot..inside",
+                                  "/abs"))
+def test_selftest_profile_id_escapes_refused(tmp_path, monkeypatch,
+                                             wrapper, arming, var,
+                                             frozen, label, evil):
+    _binary()
+    manifest = _manifest(
+        tmp_path, frozen, lambda doc: doc.update(profile_id=evil))
+    proc = _run_wrapper(monkeypatch, wrapper, arming, var, manifest)
+    assert proc.returncode == 1, proc.stdout[-500:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "escapes the packaged profile dir" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_profile_id_mismatch_refused(monkeypatch, wrapper,
+                                              arming, var, frozen,
+                                              label):
+    name = "mismatch_%s" % label.replace("-", "_")
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(CONFIDENTIAL, wrapper))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(
+        module, "read_json",
+        lambda path: {"profile_id": "another-profile-id"})
+    with pytest.raises(ValueError, match="does not match"):
+        module.bind_profile_and_cases(
+            {"profile_id": "linux-7.0.14-x86-journal-provisional"})
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+@pytest.mark.parametrize(
+    "candidate_bytes,reason",
+    ((b"[]", "not an object"),
+     (b'{"source": []}', "does not bind candidate source"),
+     (json.dumps({"source": {"commit": "0" * 40}}).encode("utf-8"),
+      "does not bind candidate source")))
+def test_selftest_malformed_candidate_refused_cleanly(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen, label,
+        candidate_bytes, reason):
+    _binary()
+    manifest, candidate, _ = _signed_manifest(
+        tmp_path, frozen, candidate_bytes,
+        "candidate-%s.json" % label)
+    proc = _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
+                                       var, manifest, candidate)
+    assert proc.returncode == 1, proc.stdout[-500:]
+    assert "FAIL %s" % label in proc.stdout
+    assert reason in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize("environment", (
+    {"mode": "sev_snp", "detection": "kernel_reported",
+     "attestation": "external_verified"},
+    {"mode": "sev-snp", "detection": "verified",
+     "attestation": "attested"},
+))
+def test_selftest_tampered_enabled_candidate_refused(
+        tmp_path, monkeypatch, environment):
+    _binary()
+    candidate_bytes = json.dumps(
+        {"source": {"commit": "1" * 40},
+         "environment": environment}, sort_keys=True).encode("utf-8")
+    manifest, candidate, _ = _signed_manifest(
+        tmp_path, "guest-manifest.json", candidate_bytes,
+        "candidate-tampered.json")
+    proc = _run_wrapper_with_candidate(
+        monkeypatch, "test_real_guest.py",
+        "MEMVEIL_CONFIDENTIAL_REAL",
+        "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST", manifest, candidate)
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL confidential-real" in proc.stdout
+    assert "SNP enabled-mode" in proc.stdout
+
+
+@pytest.mark.parametrize("candidate_doc", (
+    {"source": {"commit": "1" * 40}},
+    {"source": {"commit": "1" * 40},
+     "environment": {"mode": "unknown", "detection": "unverified",
+                     "attestation": "not_performed"}},
+))
+def test_selftest_clean_candidate_bound_accepted(
+        tmp_path, monkeypatch, candidate_doc):
+    _binary()
+    candidate_bytes = json.dumps(
+        candidate_doc, sort_keys=True).encode("utf-8")
+    manifest, candidate, _ = _signed_manifest(
+        tmp_path, "guest-manifest.json", candidate_bytes,
+        "candidate-clean.json")
+    proc = _run_wrapper_with_candidate(
+        monkeypatch, "test_real_guest.py",
+        "MEMVEIL_CONFIDENTIAL_REAL",
+        "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST", manifest, candidate)
+    assert proc.returncode == 0, proc.stdout[-800:]
+    assert "candidate-bound" in proc.stdout
+    assert "confidential-real: PASS" in proc.stdout

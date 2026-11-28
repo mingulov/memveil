@@ -91,17 +91,24 @@ def shipped_file(*parts):
     (tests/confidential/owned_region.py -> tests/<parts...>); the
     journal gate ships the guest files FLAT beside this script, so
     fall back to the script's own directory + basename. In-repo
-    callers resolve the nested path exactly as before. When both
-    are absent the nested path is returned so the read fails loudly.
+    callers resolve the nested path exactly as before. The nested
+    path is taken ONLY at the repo shape (tests/confidential/);
+    anywhere else (e.g. a flat stage under a world-writable
+    parent) only the shipped sibling resolves, so a planted
+    parent tree can never win. When both are absent the nested
+    path is returned on the repo shape (else the flat one) so the
+    read fails loudly.
     """
     base = Path(__file__).resolve().parent
+    repo_shaped = base.name == "confidential" and \
+        base.parent.name == "tests"
     nested = base.parent.joinpath(*parts)
-    if nested.is_file():
+    if repo_shaped and nested.is_file():
         return nested
     flat = base / Path(*parts).name
     if flat.is_file():
         return flat
-    return nested
+    return nested if repo_shaped else flat
 
 
 def save_new(path, value):
