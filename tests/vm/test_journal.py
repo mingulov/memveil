@@ -471,8 +471,11 @@ def claim_remote_dir(lease, remote_dir):
     sentinel file carrying a fresh unique token lands inside
     the claimed dir; the token is recorded for the later
     ownership confirmations and returned. If the sentinel
-    write fails, the dir is ours but unprovable, so the claim
-    removes what it just made and refuses (adopting nothing).
+    write fails, the claim removes what it just made only
+    when the token round-trips (an unreadable sentinel
+    refuses removal, leaving a loud stale-dir refusal for
+    the next run rather than deleting an unprovable dir)
+    and refuses (adopting nothing).
     """
     proc = run_ssh(lease, ["mkdir", remote_dir], timeout=60)
     if proc.returncode != 0:
@@ -487,9 +490,9 @@ def claim_remote_dir(lease, remote_dir):
                    timeout=60)
     if proc.returncode != 0:
         _best_effort_cleanup(lease, remote_dir, sudo=False,
-                             leg="gate claim")
+                             leg="gate claim", token=token)
         raise AssertionError(
-            "gate ownership sentinel unwritable; claim removed: %s"
+            "gate ownership sentinel unwritable; claim refused: %s"
             % remote_dir)
     _gate_tokens[remote_dir] = token
     return token
@@ -517,6 +520,23 @@ def require_remote_dir_adopted(lease, remote_dir):
         "guest gate-dir adoption probe failed: %s" % proc.stderr[-200:]
 
 
+def _read_gate_token(lease, remote_dir):
+    """Re-read the gate ownership sentinel; None when unreadable.
+
+    The single sentinel-read path shared by confirmation and
+    every removal: the caller compares the returned bytes to
+    the claim token it holds. A nonzero `cat` (missing
+    sentinel, swapped dir) yields None — never an exception
+    — so every caller refuses removal the same way.
+    """
+    proc = run_ssh(lease, ["cat", "%s/%s" % (remote_dir,
+                                             GATE_SENTINEL_NAME)],
+                   timeout=60)
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
 def _require_gate_token(lease, remote_dir):
     """Sentinel-token ownership confirmation: ours only if SAME token.
 
@@ -533,10 +553,7 @@ def _require_gate_token(lease, remote_dir):
         raise StaleDirRefusal(
             "guest gate dir was never claimed by this leg; "
             "refusing to use or delete it: %s" % remote_dir)
-    proc = run_ssh(lease, ["cat", "%s/%s" % (remote_dir,
-                                             GATE_SENTINEL_NAME)],
-                   timeout=60)
-    if proc.returncode != 0 or proc.stdout != want:
+    if _read_gate_token(lease, remote_dir) != want:
         raise StaleDirRefusal(
             "guest gate dir ownership token mismatch (swapped "
             "under us?); refusing to use or delete it: %s"
@@ -566,8 +583,28 @@ def confirm_remote_dir_adopted(lease, remote_dir, adopted):
         raise
 
 
-def _best_effort_cleanup(lease, remote_dir, sudo, leg):
-    """Finally-block guest cleanup: warnings only, never masks failures."""
+def _best_effort_cleanup(lease, remote_dir, sudo, leg, token):
+    """Finally-block guest cleanup: warnings only, never masks failures.
+
+    Ownership is re-verified IMMEDIATELY before removal: the
+    sentinel is re-read and must equal the claim `token` this
+    leg holds (a point-in-time confirmation is not a removal
+    guard). A missing/mismatched token — or no token at all
+    — refuses loudly and removes NOTHING, so a replacement
+    dir swapped in after confirmation survives.
+    """
+    try:
+        current = _read_gate_token(lease, remote_dir)
+    except Exception as exc:
+        print("vm-journal: %s: WARNING: gate ownership re-read "
+              "raised %s; refusing removal; residue may remain"
+              % (leg, type(exc).__name__))
+        return
+    if token is None or current != token:
+        print("vm-journal: %s: WARNING: gate ownership token "
+              "mismatch (swapped under us?); refusing removal; "
+              "residue may remain" % leg)
+        return
     try:
         proc = run_ssh(lease, guest_cleanup_argv(remote_dir, sudo),
                        timeout=60)
@@ -578,6 +615,28 @@ def _best_effort_cleanup(lease, remote_dir, sudo, leg):
         if proc.returncode != 0:
             print("vm-journal: %s: WARNING: guest cleanup exited %d; "
                   "residue may remain" % (leg, proc.returncode))
+
+
+def _remove_owned_dir(lease, remote_dir, sudo, token):
+    """Mid-leg removal of the leg's own dir; ownership re-verified.
+
+    Re-reads the sentinel immediately before `rm -rf` and
+    requires the claim `token`: a swapped-in replacement
+    raises StaleDirRefusal and is NEVER deleted (adoption
+    stays set, so the entry point's `finally` re-verifies
+    and refuses too). A successful removal returns the
+    `rm` proc; the caller clears adoption so `finally`
+    cannot issue a second removal.
+    """
+    if _read_gate_token(lease, remote_dir) != token:
+        raise StaleDirRefusal(
+            "guest gate dir ownership token mismatch (swapped "
+            "under us?); refusing to use or delete it: %s"
+            % remote_dir)
+    proc = run_ssh(lease, guest_cleanup_argv(remote_dir, sudo),
+                   timeout=60)
+    assert proc.returncode == 0
+    return proc
 
 
 def _resolve_ship_path(path):
@@ -846,6 +905,17 @@ def _unique_json_object(pairs):
             raise ValueError("duplicate JSON key: " + key)
         result[key] = value
     return result
+
+
+def _parse_export_json(text):
+    """Parse outer journal-gate.json with duplicate-key rejection.
+
+    The single outer-export parse path: every level rejects
+    repeated keys (the worker/transport fetches already do),
+    so conflicting `cleanup` outcomes refuse instead of
+    collapsing to the last value.
+    """
+    return json.loads(text, object_pairs_hook=_unique_json_object)
 
 
 def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
@@ -1784,6 +1854,33 @@ def test_offline_fetched_receipts_reject_duplicate_keys(monkeypatch):
             hashlib.sha256(nested_dup).hexdigest())
 
 
+def test_offline_outer_export_rejects_duplicate_keys():
+    """Conflicting outer-export evidence refuses; clean verifies.
+
+    The outer `journal-gate.json` parse rejects repeated keys
+    at the top level and nested (the conflicting-`cleanup`
+    shape): a `quarantined_reboot_required` followed by
+    `unloaded` must refuse, never collapse. Clean exports
+    still parse and verify to seven epochs.
+    """
+    clean = json.dumps(_sample_exports())
+    epochs = verify_exports(_parse_export_json(clean), 4,
+                            "bpftrace v0.25.0", _sample_digests())
+    assert len(epochs) == 7
+    nested_dup = clean.replace(
+        '"cleanup":',
+        '"cleanup": "quarantined_reboot_required", "cleanup":', 1)
+    assert nested_dup != clean
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        _parse_export_json(nested_dup)
+    # The first `"pages"` in the dumped export is the
+    # top-level one (transport/per_cpu pages come later).
+    top_dup = clean.replace('"pages": ', '"pages": "9", "pages": ', 1)
+    assert top_dup != clean
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        _parse_export_json(top_dup)
+
+
 def test_offline_symlinked_shipment_ships_bytes():
     import tarfile
     import hashlib
@@ -2292,6 +2389,73 @@ def test_offline_swapped_gate_dir_refuses_and_survives(
     assert stranger_adopted == []
 
 
+def test_offline_cleanup_reverifies_token_before_removal(
+        monkeypatch, tmp_path, capsys):
+    """Every removal re-reads the sentinel; swaps survive cleanup.
+
+    A directory swapped in AFTER confirmation reaches a
+    re-verified removal, not an unchecked `rm -rf`: the
+    foreign marker survives both the best-effort and the
+    mid-leg removal paths. The leg's own dir is removed
+    exactly once (a second cleanup finds no token and
+    refuses), and a dir whose sentinel went missing refuses
+    removal too.
+    """
+    from subprocess import run
+
+    module = sys.modules[__name__]
+    removals = []
+
+    def counting_run_ssh(lease, remote_argv, timeout=120):
+        # ssh-style joining: the local stand-in joins argv
+        # with spaces and runs it through the shell, exactly
+        # what ssh does with the argv on the remote side.
+        if "rm" in remote_argv:
+            removals.append(list(remote_argv))
+        return run(" ".join(remote_argv), shell=True,
+                   capture_output=True, text=True,
+                   timeout=timeout)
+
+    monkeypatch.setattr(module, "run_ssh", counting_run_ssh)
+    gate = tmp_path / "gate"
+    token = claim_remote_dir(None, str(gate))
+    adopted = [True]
+    confirm_remote_dir_adopted(None, str(gate), adopted)
+    gate.rename(tmp_path / "displaced")
+    gate.mkdir()
+    marker = gate / "foreign"
+    marker.touch()
+    _best_effort_cleanup(None, str(gate), sudo=False,
+                         leg="selftest", token=token)
+    assert marker.is_file(), "swapped dir must survive cleanup"
+    assert gate.is_dir()
+    with pytest.raises(StaleDirRefusal, match="token mismatch"):
+        _remove_owned_dir(None, str(gate), sudo=False, token=token)
+    assert marker.is_file(), "swapped dir must survive mid-leg removal"
+    assert "refusing removal" in capsys.readouterr().out
+    assert removals == [], "refused swap must attempt no removal"
+
+    own = tmp_path / "own"
+    own_token = claim_remote_dir(None, str(own))
+    _best_effort_cleanup(None, str(own), sudo=False,
+                         leg="selftest", token=own_token)
+    assert not own.exists(), "own dir must be removed"
+    assert len(removals) == 1, "own dir must be removed exactly once"
+    _best_effort_cleanup(None, str(own), sudo=False,
+                         leg="selftest", token=own_token)
+    assert len(removals) == 1, "second cleanup must not re-remove"
+    assert "refusing removal" in capsys.readouterr().out
+
+    bare = tmp_path / "bare"
+    bare_token = claim_remote_dir(None, str(bare))
+    (bare / GATE_SENTINEL_NAME).unlink()
+    _best_effort_cleanup(None, str(bare), sudo=False,
+                         leg="selftest", token=bare_token)
+    assert bare.is_dir(), "missing-sentinel dir must survive"
+    assert len(removals) == 1, "missing sentinel must refuse removal"
+    assert "refusing removal" in capsys.readouterr().out
+
+
 def test_offline_sentinel_command_survives_ssh_joining(
         monkeypatch, tmp_path):
     """The claim-time sentinel write survives ssh argv-joining.
@@ -2388,15 +2552,18 @@ def test_live_positive_owned_cycles_on_eligible_harness():
     remote = "/tmp/memveil-journal-gate"
     with gate_serial_lock():
         adopted = []
+        claim = []
         try:
-            _positive_owned_cycles(lease, remote, adopted)
+            _positive_owned_cycles(lease, remote, adopted, claim)
         finally:
             if adopted:
-                _best_effort_cleanup(lease, remote, sudo=True,
-                                     leg="live positive legs")
+                _best_effort_cleanup(
+                    lease, remote, sudo=True,
+                    leg="live positive legs",
+                    token=claim[0] if claim else None)
 
 
-def _positive_owned_cycles(lease, remote, adopted=None):
+def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     """Eligible-harness owned cycles; marks adoption for cleanup.
 
     `adopted` is an out-flag owned by the entry point: it is
@@ -2406,7 +2573,12 @@ def _positive_owned_cycles(lease, remote, adopted=None):
     adoption — a refused unknown dir is never deleted. A
     post-shipment recheck un-adopts a swapped entry, and the
     leg's own successful removal clears the flag so `finally`
-    never removes twice.
+    never removes twice. `claim` is an out-list receiving
+    the claim token for the entry point's `finally`
+    cleanup, which re-verifies it immediately before any
+    removal. Every removal in this leg (the mid-leg success
+    removal and the entry point's `finally`) re-reads the
+    sentinel first: a post-confirmation swap survives.
     """
     module = os.environ.get(MODULE_VAR)
     assert module, \
@@ -2428,9 +2600,11 @@ def _positive_owned_cycles(lease, remote, adopted=None):
     assert proc.stdout.strip() == _tracer_lock_version(), \
         "guest tracer drifts from the repository lock"
     require_remote_dir_absent(lease, remote)
-    claim_remote_dir(lease, remote)
+    token = claim_remote_dir(lease, remote)
     if adopted is not None:
         adopted.append(True)
+    if claim is not None:
+        claim.append(token)
     ship_tree(lease, _guest_files(binary, module), remote)
     confirm_remote_dir_adopted(lease, remote, adopted)
     proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
@@ -2452,7 +2626,7 @@ def _positive_owned_cycles(lease, remote, adopted=None):
     proc = run_ssh(lease, guest_read_argv(
         "%s/out/journal-gate.json" % remote, sudo=True), timeout=60)
     assert proc.returncode == 0 and len(proc.stdout) <= 1048576
-    exports = json.loads(proc.stdout)
+    exports = _parse_export_json(proc.stdout)
     expected = {
         "module_sha256": _file_sha256(_resolve_ship_path(module)),
         "runner_sha256": _file_sha256(_resolve_ship_path(
@@ -2511,12 +2685,11 @@ def _positive_owned_cycles(lease, remote, adopted=None):
         "guest module listing failed: %s" % proc.stderr[-200:]
     assert "memveil_region_oracle" not in proc.stdout.split(), \
         "oracle module survived guest cleanup"
-    proc = run_ssh(lease, guest_cleanup_argv(remote, sudo=True),
-                   timeout=60)
-    assert proc.returncode == 0
-    # The leg removed its own dir: clear adoption so the entry
-    # point's `finally` cannot issue a second `rm -rf` (removal
-    # itself stays best-effort; only the flag handling changes).
+    # The leg removes its own dir only after re-verifying
+    # the claim token: a post-confirmation swap raises
+    # instead of being deleted. Then clear adoption so the
+    # entry point's `finally` cannot issue a second `rm -rf`.
+    _remove_owned_dir(lease, remote, sudo=True, token=token)
     if adopted is not None:
         del adopted[:]
     # PASS prints only after the whole leg succeeds (refusal +
@@ -2546,15 +2719,18 @@ def test_live_floor_refusal_on_subfloor_harness():
     remote = "/tmp/memveil-journal-gate"
     with gate_serial_lock():
         adopted = []
+        claim = []
         try:
-            _subfloor_refusal(lease, remote, adopted)
+            _subfloor_refusal(lease, remote, adopted, claim)
         finally:
             if adopted:
-                _best_effort_cleanup(lease, remote, sudo=False,
-                                     leg="live floor-refusal legs")
+                _best_effort_cleanup(
+                    lease, remote, sudo=False,
+                    leg="live floor-refusal legs",
+                    token=claim[0] if claim else None)
 
 
-def _subfloor_refusal(lease, remote, adopted=None):
+def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     """Below-floor typed refusal; marks adoption for cleanup.
 
     `adopted` is an out-flag owned by the entry point: it is
@@ -2564,7 +2740,12 @@ def _subfloor_refusal(lease, remote, adopted=None):
     adoption — a refused unknown dir is never deleted. A
     post-shipment recheck un-adopts a swapped entry, and the
     leg's own successful removal clears the flag so `finally`
-    never removes twice.
+    never removes twice. `claim` is an out-list receiving
+    the claim token for the entry point's `finally`
+    cleanup, which re-verifies it immediately before any
+    removal. Every removal in this leg (the mid-leg success
+    removal and the entry point's `finally`) re-reads the
+    sentinel first: a post-confirmation swap survives.
     """
     binary = binary_under_test()
     proc = run_ssh(lease, ["uname", "-r"], timeout=60)
@@ -2572,9 +2753,11 @@ def _subfloor_refusal(lease, remote, adopted=None):
     release = proc.stdout.strip()
     check_guest_release(release, want_eligible=False)
     require_remote_dir_absent(lease, remote)
-    claim_remote_dir(lease, remote)
+    token = claim_remote_dir(lease, remote)
     if adopted is not None:
         adopted.append(True)
+    if claim is not None:
+        claim.append(token)
     ship_tree(lease, _guest_files(binary), remote)
     confirm_remote_dir_adopted(lease, remote, adopted)
     before = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
@@ -2601,10 +2784,11 @@ def _subfloor_refusal(lease, remote, adopted=None):
     assert after.returncode == 0, \
         "guest module listing failed: %s" % after.stderr[-200:]
     assert after.stdout == before.stdout, "guest module set changed"
-    proc = run_ssh(lease, ["rm", "-rf", remote], timeout=60)
-    assert proc.returncode == 0
-    # The leg removed its own dir: clear adoption so the entry
-    # point's `finally` cannot issue a second `rm -rf`.
+    # The leg removes its own dir only after re-verifying
+    # the claim token: a post-confirmation swap raises
+    # instead of being deleted. Then clear adoption so the
+    # entry point's `finally` cannot issue a second `rm -rf`.
+    _remove_owned_dir(lease, remote, sudo=False, token=token)
     if adopted is not None:
         del adopted[:]
     print("vm-journal: live floor-refusal legs: PASS: typed exit-3 "
@@ -2838,6 +3022,51 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
         guest_cleanup_argv("/tmp/memveil-journal-gate",
                            sudo=True)], \
         "successful leg must issue a single removal"
+
+
+def test_offline_mocked_entry_refuses_duplicate_export(monkeypatch):
+    """The live leg's export read rejects conflicting evidence.
+
+    Duplicate `cleanup` outcomes in the fetched export bytes
+    refuse at the leg's own parse — the mocked entry point
+    must fail closed instead of verifying collapsed
+    evidence.
+    """
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "ship_tree", lambda *a: None)
+    monkeypatch.setattr(module, "binary_under_test",
+                        lambda: "unused")
+    monkeypatch.setenv(MODULE_VAR, os.path.abspath(__file__))
+    replies = list(_mocked_positive_replies())
+    for pos, reply in enumerate(replies):
+        if "journal-gate-export" in reply.stdout:
+            duped = reply.stdout.replace(
+                '"cleanup":',
+                '"cleanup": "quarantined_reboot_required", '
+                '"cleanup":', 1)
+            assert duped != reply.stdout
+            replies[pos] = subprocess.CompletedProcess(
+                [], 0, duped, "")
+            break
+    else:
+        raise AssertionError("mocked replies carry no export read")
+    scripted = iter(replies)
+
+    def routed_run_ssh(lease, remote_argv, timeout=120):
+        if len(remote_argv) == 1 and \
+                remote_argv[0].startswith("sh -c "):
+            return subprocess.CompletedProcess([], 0, "", "")
+        if remote_argv[0] == "cat" and remote_argv[1].endswith(
+                "/" + GATE_SENTINEL_NAME):
+            return subprocess.CompletedProcess(
+                [], 0, module._gate_tokens[
+                    "/tmp/memveil-journal-gate"], "")
+        return next(scripted)
+
+    monkeypatch.setattr(module, "run_ssh", routed_run_ssh)
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        _positive_owned_cycles(("x", "unused", "1"),
+                               "/tmp/memveil-journal-gate")
 
 
 def test_offline_subfloor_residue_covers_stdout(monkeypatch):

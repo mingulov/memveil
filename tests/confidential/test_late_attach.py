@@ -42,10 +42,12 @@ CONFIDENTIAL = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(CONFIDENTIAL))
 sys.path.insert(0, CONFIDENTIAL)
 sys.path.insert(0, os.path.join(REPO, "tests", "cli"))
+sys.path.insert(0, os.path.join(REPO, "tools"))
 
 from owned_qualification import read_json  # noqa: E402
 from owned_region import compare_observations, parse_ledger  # noqa: E402
 from memveil_bin import resolve_memveil_bin  # noqa: E402
+from candidate import load_manifest  # noqa: E402
 
 LABEL = "confidential-late-attach"
 ARMING = "MEMVEIL_CONFIDENTIAL_LATE_ATTACH"
@@ -183,6 +185,15 @@ def bind_candidate_or_synthetic(doc, binary):
     if found != want:
         raise ValueError(
             "binary under test is outside the candidate closure")
+    # The existing candidate loader is the oracle for the full
+    # manifest shape (schema, source inventory, artifact set):
+    # whatever it rejects, the wrapper rejects.
+    try:
+        load_manifest(raw)
+    except ValueError as exc:
+        raise ValueError(
+            "candidate manifest rejected by the candidate "
+            "loader: %s" % exc)
     return "candidate-bound", files
 
 

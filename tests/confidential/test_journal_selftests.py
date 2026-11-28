@@ -33,6 +33,10 @@ from memveil_bin import resolve_memveil_bin  # noqa: E402
 
 CONFIDENTIAL = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(CONFIDENTIAL))
+sys.path.insert(0, os.path.join(REPO, "tools"))
+
+from candidate import canonical as candidate_canonical  # noqa: E402
+from candidate import load_manifest as candidate_load_manifest  # noqa: E402
 CALLER = "owned-selftest"
 SHA = "ab" * 32
 
@@ -151,6 +155,45 @@ def _signed_manifest(tmp_path, frozen, candidate_bytes, name):
         lambda doc: doc.update(candidate_manifest_sha256=digest,
                                source_commit=commit))
     return manifest, str(candidate_path), commit
+
+
+def _loader_candidate_bytes(source_commit, files):
+    """Full memveil-candidate/2 bytes the existing loader accepts.
+
+    The wrappers validate bound candidates through the
+    existing candidate loader, so constructed controls that
+    must BIND carry the full sealed shape (schema, source
+    inventory, toolchain, receipts, whole-closure files map,
+    six-role artifact set) serialized with the loader's own
+    canonical form. Pinned digests (binary, profile, object)
+    come from the caller; every other digest is a fixed
+    non-placeholder stand-in (the loader checks shapes, not
+    real-file agreement — the wrapper's own closure checks
+    bind the real bytes).
+    """
+    doc = {
+        "schema": "memveil-candidate/2",
+        "origin": "local-build",
+        "source": {"commit": source_commit,
+                   "tree": "ab" * 20,
+                   "inventory_sha256": "cd" * 32},
+        "toolchain": {
+            "cargo_lock_sha256": "cd" * 32,
+            "ebpf_lock_sha256": "cd" * 32,
+            "tools": {"cargo": "1.100.0", "rustc": "1.100.0",
+                      "bpf_linker": "0.9.12"},
+        },
+        "build_receipt_sha256": "cd" * 32,
+        "bundle_manifest_sha256": "cd" * 32,
+        "policy_sha256": "cd" * 32,
+        "files": files,
+        "artifacts": [
+            {"role": role, "name": "%s-artifact.bin" % role,
+             "size": "1", "sha256": "cd" * 32}
+            for role in ("bundle", "deb", "rpm", "source", "sbom",
+                         "provenance")],
+    }
+    return candidate_canonical(doc)
 
 
 def test_selftest_missing_native_cases_rejected():
@@ -335,6 +378,37 @@ def test_selftest_malformed_candidate_refused_cleanly(
     assert "Traceback" not in proc.stderr
 
 
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_loader_rejected_candidate_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    # An incomplete candidate (source + files only: no schema,
+    # source inventory, or artifact set) passes the wrapper's
+    # own sha/source/binary checks, but the existing loader
+    # rejects it — and so must the wrapper. (The
+    # loader-accepted positive control is the unmutated bundle
+    # copy below, which binds `candidate-bound` and PASSes.)
+    binary = _binary()
+    with open(binary, "rb") as stream:
+        binary_digest = hashlib.sha256(stream.read()).hexdigest()
+    candidate_bytes = candidate_canonical(
+        {"source": {"commit": "1" * 40},
+         "files": {"bin/memveil": binary_digest}})
+    manifest, candidate, _ = _signed_manifest(
+        tmp_path, frozen, candidate_bytes,
+        "candidate-incomplete-%s.json" % label)
+    with pytest.raises(ValueError, match="invalid fields"):
+        candidate_load_manifest(candidate)
+    proc = _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
+                                       var, manifest, candidate)
+    assert proc.returncode == 1, proc.stdout[-800:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "candidate loader" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
 @pytest.mark.parametrize("environment", (
     {"mode": "sev_snp", "detection": "kernel_reported",
      "attestation": "external_verified"},
@@ -359,14 +433,20 @@ def test_selftest_tampered_enabled_candidate_refused(
     assert "SNP enabled-mode" in proc.stdout
 
 
-@pytest.mark.parametrize("candidate_doc", (
-    {"source": {"commit": "1" * 40}},
-    {"source": {"commit": "1" * 40},
-     "environment": {"mode": "unknown", "detection": "unverified",
-                     "attestation": "not_performed"}},
+@pytest.mark.parametrize("candidate_doc,reason,loader_ok", (
+    ({"source": {"commit": "1" * 40}},
+     "packaged BPF object is missing", True),
+    # The unknown-environment shape still passes the wrapper's
+    # own enabled-mode check, but the loader takes only the
+    # exact sealed field set: the extra top-level key refuses
+    # at the candidate loader before object binding runs.
+    ({"source": {"commit": "1" * 40},
+      "environment": {"mode": "unknown", "detection": "unverified",
+                      "attestation": "not_performed"}},
+     "candidate loader", False),
 ))
 def test_selftest_checkout_candidate_bound_refuses_missing_object(
-        tmp_path, monkeypatch, candidate_doc):
+        tmp_path, monkeypatch, candidate_doc, reason, loader_ok):
     # Checkout candidate-bound runs refuse at the object half of
     # the closure even with a fully pinned closure: checkout
     # trees carry no packaged object file, and no mode may skip
@@ -382,19 +462,31 @@ def test_selftest_checkout_candidate_bound_refuses_missing_object(
         closure["profiles/journal-candidates/%s.json"
                 % profile_id] = hashlib.sha256(stream.read()).hexdigest()
     closure["bpf/conversion_journal.bpf.o"] = "ab" * 32
-    doc = dict(candidate_doc, files=dict(closure))
-    candidate_bytes = json.dumps(
-        doc, sort_keys=True).encode("utf-8")
+    closure["bpf/swiotlb_attempt.bpf.o"] = "ab" * 32
+    closure["bpf/swiotlb_lifecycle.bpf.o"] = "ab" * 32
+    closure["bpf/swiotlb_copy.bpf.o"] = "ab" * 32
+    closure["lib/memveil/libmemveil.so"] = "ab" * 32
+    if loader_ok:
+        candidate_bytes = _loader_candidate_bytes(
+            "1" * 40, dict(closure))
+    else:
+        candidate_bytes = candidate_canonical(
+            dict(candidate_doc, files=dict(closure)))
     manifest, candidate, _ = _signed_manifest(
         tmp_path, "guest-manifest.json", candidate_bytes,
         "candidate-clean.json")
+    if loader_ok:
+        candidate_load_manifest(candidate)
+    else:
+        with pytest.raises(ValueError, match="invalid fields"):
+            candidate_load_manifest(candidate)
     proc = _run_wrapper_with_candidate(
         monkeypatch, "test_real_guest.py",
         "MEMVEIL_CONFIDENTIAL_REAL",
         "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST", manifest, candidate)
     assert proc.returncode == 1, proc.stdout[-800:]
     assert "FAIL confidential-real" in proc.stdout
-    assert "packaged BPF object is missing" in proc.stdout
+    assert reason in proc.stdout
     assert "Traceback" not in proc.stdout
     assert "Traceback" not in proc.stderr
 
@@ -526,15 +618,33 @@ def _bundle_case(tmp_path, monkeypatch, wrapper, arming, var,
         % profile_id: profile_digest,
         "bpf/conversion_journal.bpf.o": hashlib.sha256(
             _BUNDLE_OBJECT_BYTES).hexdigest(),
+        "bpf/swiotlb_attempt.bpf.o": "ab" * 32,
+        "bpf/swiotlb_lifecycle.bpf.o": "ab" * 32,
+        "bpf/swiotlb_copy.bpf.o": "ab" * 32,
+        "lib/memveil/libmemveil.so": "ab" * 32,
     }
     for key in drop:
         del files[key]
-    candidate_bytes = json.dumps(
-        {"source": {"commit": "1" * 40}, "files": files},
-        sort_keys=True).encode("utf-8")
+        if key.startswith("profiles/"):
+            # A decoy profiles entry keeps the closure
+            # loader-shaped (the loader needs SOME profiles
+            # member) while the wrapper's binding for the
+            # manifest's OWN profile id still refuses.
+            files["profiles/journal-candidates/decoy.json"] = \
+                "ab" * 32
+    candidate_bytes = _loader_candidate_bytes("1" * 40, files)
     manifest, candidate, _ = _signed_manifest(
         tmp_path, frozen, candidate_bytes,
         "candidate-bundle-%s.json" % label)
+    if "bpf/conversion_journal.bpf.o" in files:
+        # Must bind: the loader accepts, so any refusal is
+        # the wrapper's own path, never setup drift.
+        candidate_load_manifest(candidate)
+    else:
+        # The dropped object is loader-unshaped by design:
+        # the wrapper must refuse at the loader.
+        with pytest.raises(ValueError):
+            candidate_load_manifest(candidate)
     monkeypatch.setenv("MEMVEIL_BIN",
                        str(root / "bin" / "memveil"))
     return _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
@@ -561,22 +671,26 @@ def test_selftest_mutated_bundle_profile_refused(
 
 @pytest.mark.parametrize(
     "wrapper,arming,var,frozen,label", WRAPPER_CASES)
-@pytest.mark.parametrize("missing", ("profile", "object"))
+@pytest.mark.parametrize("missing,reason", (
+    ("profile", "does not bind the packaged profile"),
+    # The dropped object is loader-unshaped (the loader
+    # demands the exact four-object BPF set), so the wrapper
+    # refuses at the candidate loader before its own
+    # object-binding path runs.
+    ("object", "candidate loader")))
 def test_selftest_bundle_missing_closure_entry_refused(
         tmp_path, monkeypatch, wrapper, arming, var, frozen,
-        label, missing):
+        label, missing, reason):
     profile_id = _profile_id_for(frozen)
     if missing == "profile":
         key = "profiles/journal-candidates/%s.json" % profile_id
-        noun = "the packaged profile"
     else:
         key = "bpf/conversion_journal.bpf.o"
-        noun = "the packaged BPF object"
     proc = _bundle_case(tmp_path, monkeypatch, wrapper, arming,
                         var, frozen, label, drop=(key,))
     assert proc.returncode == 1, proc.stdout[-800:]
     assert "FAIL %s" % label in proc.stdout
-    assert "does not bind %s" % noun in proc.stdout
+    assert reason in proc.stdout
     assert "Traceback" not in proc.stdout
     assert "Traceback" not in proc.stderr
 
