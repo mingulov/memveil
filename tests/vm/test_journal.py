@@ -49,6 +49,7 @@ REPO = os.path.dirname(
 FROZEN_CODE = "journal_profile_not_admitted"
 FLOOR_FIX = "needs kernel 6.11+"
 UNADMITTED_FIX = "profile is not admitted for this host"
+DISCOVERY_FIX = "candidate profile unavailable for this host"
 UNKNOWN_FIX = "floor unknown"
 LEASE_VAR = "MEMVEIL_JOURNAL_LEASE"
 SUBFLOOR_VAR = "MEMVEIL_JOURNAL_LEASE_SUBFLOOR"
@@ -731,6 +732,16 @@ def test_live_positive_owned_cycles_on_eligible_harness():
 
 
 def test_live_floor_refusal_on_subfloor_harness():
+    """Typed refusal on the below-floor harness: the discovery gate.
+
+    The packaged profile is unadmitted and this gate never
+    supplies an admitted profile explicitly, so profile discovery
+    finds no candidate on a below-floor host (candidates are
+    filtered by the 6.11 floor before admission runs) and `record`
+    refuses with the discovery fix line. The `needs kernel 6.11+`
+    floor fix appears only when an admitted profile is explicitly
+    supplied, which this gate never does with the packaged profile.
+    """
     try:
         lease = require_lease(SUBFLOOR_VAR)
     except BlockedReceipt:
@@ -754,7 +765,9 @@ def test_live_floor_refusal_on_subfloor_harness():
     assert proc.returncode == 3, \
         "subfloor journal path did not refuse: exit %d" % proc.returncode
     assert FROZEN_CODE in proc.stderr
-    assert FLOOR_FIX in proc.stderr
+    # Discovery gate, not the explicit-profile floor gate: no
+    # candidate survives the floor filter, so admission never runs.
+    assert DISCOVERY_FIX in proc.stderr
     assert "attached" not in proc.stderr.lower()
     assert "shared_bytes" not in proc.stderr
     proc = run_ssh(lease, ["test", "!", "-e", "%s/refused" % remote],

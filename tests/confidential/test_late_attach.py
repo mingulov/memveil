@@ -54,6 +54,7 @@ FROZEN_MANIFEST = "late-manifest.json"
 FROZEN_CODE = "journal_profile_not_admitted"
 FLOOR_FIX = "needs kernel 6.11+"
 UNADMITTED_FIX = "profile is not admitted for this host"
+DISCOVERY_FIX = "candidate profile unavailable for this host"
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 
@@ -186,9 +187,13 @@ def leg_admission_refusals(binary):
             if proc.returncode != 3 or FROZEN_CODE not in proc.stderr:
                 raise ValueError(
                     "%s journal selection did not refuse typed" % verb)
+            # Documented gates: explicit-profile floor, unadmitted
+            # profile, and discovery (no candidate survives the
+            # floor filter on a below-floor host).
             if verb in ("record", "top") and \
                     FLOOR_FIX not in proc.stderr and \
-                    UNADMITTED_FIX not in proc.stderr:
+                    UNADMITTED_FIX not in proc.stderr and \
+                    DISCOVERY_FIX not in proc.stderr:
                 raise ValueError(
                     "%s refusal names no documented gate" % verb)
             if os.path.exists(target):
