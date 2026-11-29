@@ -664,13 +664,38 @@ def run_ssh(lease, remote_argv, timeout=120):
     """
     _require_shell_safe_argv(remote_argv)
     user, host, port = lease
-    return subprocess.run(
-        ["ssh", "-p", port, "-o", "BatchMode=yes",
-         "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
-         "-o", "ForwardX11=no", "%s@%s" % (user, host)]
-        + remote_argv,
-        stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=timeout)
+    try:
+        return subprocess.run(
+            ["ssh", "-p", port, "-o", "BatchMode=yes",
+             "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
+             "-o", "ForwardX11=no", "%s@%s" % (user, host)]
+            + remote_argv,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        # Fresh raise, clean traceback: the original
+        # traceback's `subprocess.py` frames hold the raw
+        # partial guest output as locals (`stdout`,
+        # `stderr`, `stdout_seq`, `stderr_seq`, `data`),
+        # which `-l --tb=long` would print. Scrubbing
+        # `exc.stdout`/`exc.stderr` alone leaves those
+        # inner frames intact, so the partial streams
+        # scrub through the censor and a FRESH
+        # `TimeoutExpired` (same cmd/timeout) raises
+        # `from None` — its traceback starts HERE, with
+        # no stdlib frame left to leak. The TYPE is
+        # unchanged, so callers still see
+        # `TimeoutExpired` (transport-failure identity
+        # kept); only the traceback is clean.
+        out = exc.stdout
+        err = exc.stderr
+        if out is not None:
+            out = _scrub_stream(out)
+        if err is not None:
+            err = _scrub_stream(err)
+        raise subprocess.TimeoutExpired(
+            exc.cmd, exc.timeout, output=out,
+            stderr=err) from None
 
 
 def run_ssh_bytes(lease, remote_argv, timeout=120):
@@ -688,13 +713,33 @@ def run_ssh_bytes(lease, remote_argv, timeout=120):
     """
     _require_shell_safe_argv(remote_argv)
     user, host, port = lease
-    return subprocess.run(
-        ["ssh", "-p", port, "-o", "BatchMode=yes",
-         "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
-         "-o", "ForwardX11=no", "%s@%s" % (user, host)]
-        + remote_argv,
-        stdin=subprocess.DEVNULL, capture_output=True,
-        timeout=timeout)
+    try:
+        return subprocess.run(
+            ["ssh", "-p", port, "-o", "BatchMode=yes",
+             "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
+             "-o", "ForwardX11=no", "%s@%s" % (user, host)]
+            + remote_argv,
+            stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        # Fresh raise, clean traceback (see `run_ssh`):
+        # the original traceback's `subprocess.py`
+        # frames hold the raw partial guest output as
+        # locals, so the partial byte streams scrub
+        # through the censor and a FRESH
+        # `TimeoutExpired` (same cmd/timeout) raises
+        # `from None` — its traceback starts HERE.
+        # The TYPE is unchanged (transport-failure
+        # identity kept); only the traceback is clean.
+        out = exc.stdout
+        err = exc.stderr
+        if out is not None:
+            out = _scrub_stream(out)
+        if err is not None:
+            err = _scrub_stream(err)
+        raise subprocess.TimeoutExpired(
+            exc.cmd, exc.timeout, output=out,
+            stderr=err) from None
 
 
 def guest_read_argv(path, sudo):
@@ -3972,6 +4017,155 @@ def test_offline_transport_failures_keep_identity(monkeypatch):
     assert excinfo.value.errno == 2
     assert excinfo.value.filename == "ssh"
     assert str(excinfo.value) == str(missing)
+
+
+def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
+    """A REAL subprocess timeout leaks no raw guest bytes under --tb=long.
+
+    The identity leg above raises a hand-built
+    `TimeoutExpired` with no stdlib frames, so it cannot
+    see the inner-frame exposure: a real timeout's
+    traceback holds the raw partial guest output in
+    `subprocess.py` locals (`stdout`, `stderr`,
+    `stdout_seq`, `stderr_seq`, `data`), which `-l
+    --tb=long` prints. This leg times out a REAL
+    subprocess through BOTH `run_ssh` helpers — a
+    fakebin `ssh` first on PATH prints
+    runtime-generated address/IP-like lines, then sleeps
+    past a 1-second timeout — and lets both timeouts
+    propagate under `-l --tb=long`. The outer leg
+    requires BOTH inner tests to fail with
+    `TimeoutExpired` (type preserved, same cmd/timeout,
+    payload scrubbed — asserted inside before the
+    re-raise, which also proves the fake actually ran)
+    and the runtime-generated secrets to appear NOWHERE
+    in the full inner output. Staging runs once at inner
+    import inside a helper that is deleted afterwards,
+    so no inner frame ever holds a secret local — only
+    the witness file and the fake script on disk do, and
+    neither is printed.
+    """
+    scratch = tmp_path / "test_real_timeout_traceback.py"
+    scratch.write_text(
+        "import os\n"
+        "import secrets\n"
+        "import subprocess\n"
+        "from pathlib import Path\n"
+        "\n"
+        "import pytest\n"
+        "\n"
+        'pytest.register_assert_rewrite("test_journal")\n'
+        "import test_journal as j\n"
+        "\n"
+        "\n"
+        "def _stage_fake_ssh():\n"
+        '    value = "0x" + secrets.token_hex(4)\n'
+        '    ip = "10.%d.%d.%d" % (secrets.randbelow(200) + 1,\n'
+        "                          secrets.randbelow(256),\n"
+        "                          secrets.randbelow(256))\n"
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness_timeout.txt")\n'
+        '    witness.write_text(value + "\\n" + ip + "\\n")\n'
+        '    fakebin = Path(__file__).with_name("fakebin_timeout")\n'
+        "    fakebin.mkdir(exist_ok=True)\n"
+        '    script = fakebin / "ssh"\n'
+        "    lines = [\n"
+        '        "#!/bin/sh",\n'
+        '        "echo \'partial guest dump %s trailing\'" % value,\n'
+        '        "echo \'route via %s failed\' >&2" % ip,\n'
+        '        "exec sleep 30",\n'
+        "    ]\n"
+        '    script.write_text("\\n".join(lines) + "\\n")\n'
+        "    os.chmod(str(script), 0o755)\n"
+        "    os.environ[\"PATH\"] = str(fakebin) + os.pathsep + \\\n"
+        '        os.environ["PATH"]\n'
+        "\n"
+        "\n"
+        "_stage_fake_ssh()\n"
+        "del _stage_fake_ssh\n"
+        "\n"
+        "\n"
+        "def test_text_helper_timeout_traceback_is_clean():\n"
+        "    try:\n"
+        '        j.run_ssh(("x", "unused", "1"), ["uname", "-r"],\n'
+        "                  timeout=1)\n"
+        "    except subprocess.TimeoutExpired as exc:\n"
+        "        Path(__file__).with_name(\n"
+        '            "result_timeout_text.txt").write_text(\n'
+        "                type(exc).__name__)\n"
+        "        assert type(exc) is subprocess.TimeoutExpired\n"
+        "        assert exc.timeout == 1\n"
+        '        assert exc.cmd[-2:] == ["uname", "-r"]\n'
+        "        # Partial output on timeout arrives\n"
+        "        # undecided (bytes) even in text mode:\n"
+        "        # communicate() raises before decoding.\n"
+        '        assert b"[redacted]" in exc.stdout\n'
+        "        raise\n"
+        '    raise AssertionError("a hung ssh must time out")\n'
+        "\n"
+        "\n"
+        "def test_bytes_helper_timeout_traceback_is_clean():\n"
+        "    try:\n"
+        '        j.run_ssh_bytes(("x", "unused", "1"),\n'
+        '                        ["uname", "-r"], timeout=1)\n'
+        "    except subprocess.TimeoutExpired as exc:\n"
+        "        Path(__file__).with_name(\n"
+        '            "result_timeout_bytes.txt").write_text(\n'
+        "                type(exc).__name__)\n"
+        "        assert type(exc) is subprocess.TimeoutExpired\n"
+        "        assert exc.timeout == 1\n"
+        '        assert exc.cmd[-2:] == ["uname", "-r"]\n'
+        '        assert b"[redacted]" in exc.stdout\n'
+        "        raise\n"
+        '    raise AssertionError("a hung ssh must time out")\n')
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for var in (LEASE_VAR, SUBFLOOR_VAR):
+        env.pop(var, None)
+    # The child pytest must not inherit ambient
+    # addopts (see the dispatcher-shape leg): drop
+    # the env var and clear config-file addopts in
+    # the child's own args.
+    env.pop("PYTEST_ADDOPTS", None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-o", "addopts=",
+         "-q", "-l", "--tb=long", "-p", "no:cacheprovider",
+         str(scratch)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=300, cwd=REPO, env=env)
+    out = proc.stdout + proc.stderr
+    # Both inner tests must FAIL (the timeouts really
+    # fired through the helper path — a fast return
+    # would fail them with AssertionError instead,
+    # which the per-test result files below would
+    # catch); the FAILED lines name both tests, and
+    # each result file pins the raised TYPE
+    # (`TimeoutExpired` preserved).
+    assert proc.returncode == 1, \
+        "the inner timeout leg must fail both tests:\n%s" % out[-2000:]
+    assert "2 failed" in out, \
+        "both inner timeout tests must run and fail:\n%s" % out[-2000:]
+    failed = [line for line in out.splitlines()
+              if line.startswith("FAILED")]
+    assert len(failed) == 2, \
+        "both inner timeout tests must report FAILED:\n%s" % out[-2000:]
+    assert any("test_text_helper_timeout_traceback_is_clean" in line
+               for line in failed)
+    assert any("test_bytes_helper_timeout_traceback_is_clean" in line
+               for line in failed)
+    for name in ("result_timeout_text.txt",
+                 "result_timeout_bytes.txt"):
+        assert (tmp_path / name).read_text().strip() == \
+            "TimeoutExpired", name
+    witnessed = (tmp_path / "secret_witness_timeout.txt").read_text().split()
+    assert len(witnessed) == 2, \
+        "the inner leg must witness its secrets"
+    assert witnessed[0].startswith("0x") and len(witnessed[0]) == 10
+    assert len(witnessed[1].split(".")) == 4
+    for secret in witnessed:
+        assert secret not in out, \
+            "raw guest value leaked into the failing output"
 
 
 def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
