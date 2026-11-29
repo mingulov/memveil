@@ -351,7 +351,16 @@ def test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch):
     assert matches, \
         "real-guest wrapper emitted no enabled-snp receipt to scan"
     for line in matches:
-        assert _cell_receipt_status(line) == "ABSENT", line
+        # Fixed status-rejection reason (not the bare
+        # receipt line): the PRESENT-rejection legs
+        # below match on this reason, so a
+        # wrong-reason failure — e.g. the parser
+        # hiding PRESENT and tripping the
+        # no-receipt assert above — cannot pass
+        # them.
+        status = _cell_receipt_status(line)
+        assert status == "ABSENT", \
+            "enabled-snp receipt status is not ABSENT: %s" % line
 
 
 def test_selftest_false_enabled_mode_requires_receipt(
@@ -391,8 +400,35 @@ def test_selftest_false_enabled_mode_rejects_present_claim(
         "confidential-real: PASS\n", "")
     monkeypatch.setattr(module, "_run_wrapper",
                         lambda *args: reply)
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="status is not ABSENT"):
         test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
+
+
+def test_selftest_false_enabled_mode_rejects_hidden_present(
+        tmp_path, monkeypatch):
+    """A PRESENT-hiding parser regression fails the self-test.
+
+    If `_cell_receipt` ever discards PRESENT receipts,
+    the PRESENT-claim leg above must FAIL (its
+    `match=` pins the status-rejection reason, so the
+    no-receipt error the hidden PRESENT trips cannot
+    satisfy it) — an unqualified `pytest.raises` would
+    wrongly pass. The expected failure is pytest's own
+    pattern-mismatch error naming the pinned reason.
+    """
+    module = sys.modules[__name__]
+    real_parse = module._cell_receipt
+
+    def discard_present(line):
+        parsed = real_parse(line)
+        return None \
+            if parsed is not None and parsed[2] == "PRESENT" \
+            else parsed
+
+    monkeypatch.setattr(module, "_cell_receipt", discard_present)
+    with pytest.raises(AssertionError, match="status is not ABSENT"):
+        test_selftest_false_enabled_mode_rejects_present_claim(
+            tmp_path, monkeypatch)
 
 
 def test_selftest_false_enabled_mode_rejects_contradictory_receipt(
@@ -421,7 +457,7 @@ def test_selftest_false_enabled_mode_rejects_contradictory_receipt(
         "contradicts this verdict\n", "")
     monkeypatch.setattr(module, "_run_wrapper",
                         lambda *args: reply)
-    with pytest.raises(AssertionError):
+    with pytest.raises(AssertionError, match="status is not ABSENT"):
         test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
     reply = CompletedProcess(
         [], 0,
@@ -988,7 +1024,7 @@ def _bundle_case(tmp_path, monkeypatch, wrapper, arming, var,
     else:
         # The dropped object is loader-unshaped by design:
         # the wrapper must refuse at the loader.
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="unverified BPF object"):
             candidate_load_manifest(candidate)
     monkeypatch.setenv("MEMVEIL_BIN",
                        str(root / "bin" / "memveil"))

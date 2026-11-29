@@ -161,9 +161,20 @@ def parse_per_cpu(text):
         item = json.loads(line, object_pairs_hook=unique)
         if not isinstance(item, dict):
             raise ValueError("invalid tracer document")
-        if item.get("type") == "attached_probes" and item.get(
-                "data", {}).get("probes") == 4:
-            continue
+        if item.get("type") == "attached_probes":
+            # The probes row carries a data object:
+            # a null (or otherwise unshaped) `data`
+            # refuses NAMED — never a bare
+            # `AttributeError` off `.get`. A probe
+            # count other than four falls through to
+            # the map check below and refuses there,
+            # as before.
+            data = item.get("data")
+            if not isinstance(data, dict):
+                raise ValueError(
+                    "attached_probes row data is not an object")
+            if data.get("probes") == 4:
+                continue
         if item.get("type") != "map" or not isinstance(
                 item.get("data"), dict):
             raise ValueError("unexpected tracer output or loss")

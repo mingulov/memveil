@@ -186,6 +186,22 @@ def scrub_guest_proc(proc):
     bytes, so a forbidden-looking token in a
     legitimate receipt can never cause a false
     refusal.
+
+    Sanitize-on-raise discipline: a failing frame
+    must never retain raw guest bytes — bind, then
+    scrub, then (on failure) sanitize-and-raise.
+    Every `except` path around guest-byte
+    parsing/verification/digest-binding scrubs the
+    held guest objects (mutating `proc.stdout`/
+    `proc.stderr` changes what the traceback shows),
+    rebinds raw byte/string locals to
+    censored-or-empty values, and re-raises the SAME
+    type and message with `from None` (the fresh
+    raise cuts the stdlib parse frames — which hold
+    the raw document in unsanitizable locals — out
+    of the printed traceback). Digest-then-parse
+    ordering is kept: digests bind over raw bytes
+    BEFORE any scrubbing.
     """
     proc.stdout = _scrub_stream(proc.stdout)
     proc.stderr = _scrub_stream(proc.stderr)
@@ -247,16 +263,31 @@ def _raw_export_release_digest(raw_text):
     frame. Parses with duplicate-key rejection
     like the leg's own parse (a conflicting
     export refuses here, fail-closed); a short
-    or unshaped export refuses TYPED.
+    or unshaped export refuses TYPED. Sanitize-on-
+    raise: every failure below rebinds the raw
+    locals and re-raises the same type/message
+    with `from None` (see `scrub_guest_proc`).
     """
-    assert len(raw_text) <= 1048576, \
-        "guest export exceeds bound"
-    doc = _parse_export_json(raw_text)
-    release = doc.get("kernel_release") \
-        if isinstance(doc, dict) else None
-    if not isinstance(release, str) or not release:
-        raise AssertionError(
-            "export kernel_release is missing or empty")
+    try:
+        assert len(raw_text) <= 1048576, \
+            "guest export exceeds bound"
+        doc = _parse_export_json(raw_text)
+        release = doc.get("kernel_release") \
+            if isinstance(doc, dict) else None
+        if not isinstance(release, str) or not release:
+            raise AssertionError(
+                "export kernel_release is missing or empty")
+    except AssertionError as exc:
+        message = str(exc)
+        raw_text = ""
+        doc = None
+        release = ""
+        raise AssertionError(message) from None
+    except ValueError as exc:
+        message = str(exc)
+        raw_text = ""
+        doc = None
+        raise ValueError(message) from None
     return hashlib.sha256(
         release.encode("utf-8")).hexdigest()
 
@@ -1309,7 +1340,15 @@ PER_CPU_RETAINED_SECONDS = "0"
 # Required nested key sets, derived from the
 # producers that build them (read-only
 # references, same method as the outer closed
-# set): the per-CPU section from
+# set): the transport top level from the owned
+# transport (`owned_region.transport`, the
+# `transport.json` save dict: schema, status,
+# semantics, kernel_release, btf_sha256,
+# module_sha256, runner_sha256,
+# oracle_source_sha256, pages, cycles,
+# bpftrace_version, bpftrace_sha256,
+# shared_hook_blind_spot, state_claim), the
+# per-CPU section from
 # `journal_guest.run_per_cpu_pass` (its return
 # dict), each transport cycle from the owned
 # transport (`owned_region.transport`, the
@@ -1321,6 +1360,12 @@ PER_CPU_RETAINED_SECONDS = "0"
 # nested keys still refuse only through the
 # state sweep (producers evolve separately):
 # presence is required, closed shape is not.
+TRANSPORT_TOP_LEVEL_REQUIRED_KEYS = frozenset({
+    "schema", "status", "semantics", "kernel_release",
+    "btf_sha256", "module_sha256", "runner_sha256",
+    "oracle_source_sha256", "pages", "cycles",
+    "bpftrace_version", "bpftrace_sha256",
+    "shared_hook_blind_spot", "state_claim"})
 PER_CPU_REQUIRED_KEYS = frozenset({"epoch", "pages", "counts",
                                    "sums", "tracer_stdout",
                                    "receipt_sha256", "receipt",
@@ -1500,6 +1545,22 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     assert transport_digest_ok, \
         "transport receipt digest missing or malformed"
     transport = exports["transport"]
+    # The transport section is an object FIRST
+    # (before any `set()`/subscript): a null
+    # section refuses NAMED — never a bare
+    # `TypeError`.
+    transport_shaped = isinstance(transport, dict)
+    assert transport_shaped, \
+        "the transport section is not an object"
+    # Required transport keys FIRST (before any
+    # subscript): a missing key refuses NAMED, so
+    # no `KeyError` escapes. The names come from
+    # the lane-owned constant, never the guest.
+    missing_transport = sorted(
+        TRANSPORT_TOP_LEVEL_REQUIRED_KEYS - set(transport))
+    assert not missing_transport, \
+        "the transport section is missing required key(s): %s" % \
+        ",".join(missing_transport)
     transport_schema_ok = transport["schema"] == \
         "memveil-owned-transport/1"
     assert transport_schema_ok, \
@@ -1513,6 +1574,20 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     transport_claim_ok = transport["state_claim"] == "unavailable"
     assert transport_claim_ok, \
         "transport state claim is not unavailable"
+    # The transport names the kernel it ran on: it
+    # MUST equal the outer export's release EXACTLY
+    # (internal consistency — a transport from
+    # another kernel refuses even when every other
+    # field verifies). Both sides are pinned
+    # nonempty strings by now (the outer release
+    # above, the required keys here), so `==` is
+    # exact string equality. Precomputed boolean,
+    # static message: neither side interpolates.
+    transport_kernel_ok = transport["kernel_release"] == \
+        exports["kernel_release"]
+    assert transport_kernel_ok, \
+        "transport kernel release disagrees with the export " \
+        "kernel release"
     _refuse_concrete_state(transport, "the transport receipt")
     transport_pages_ok = transport["pages"] == str(pages)
     assert transport_pages_ok, \
@@ -1593,6 +1668,13 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
                       for value in found),
             ",".join(EXPECTED_TRANSPORT_RETENTION))
     second = exports["per_cpu"]
+    # The per-CPU section is an object FIRST
+    # (before any `set()`/subscript): a null
+    # section refuses NAMED — never a bare
+    # `TypeError`.
+    second_shaped = isinstance(second, dict)
+    assert second_shaped, \
+        "the per-CPU section is not an object"
     # Required per-CPU keys FIRST (before any
     # subscript): a missing key refuses NAMED, so no
     # `KeyError` escapes. The names come from the
@@ -1681,7 +1763,17 @@ def _unique_json_object(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("duplicate JSON key: " + censor(key))
+            # Sanitize-on-raise: the raw key/value
+            # locals rebind BEFORE the raise, so the
+            # failing frame retains only the censored
+            # diagnostic (see `scrub_guest_proc`).
+            censored = censor(key)
+            pairs = []
+            result = {}
+            key = ""
+            value = None
+            raise ValueError(
+                "duplicate JSON key: " + censored)
         result[key] = value
     return result
 
@@ -1692,9 +1784,19 @@ def _parse_export_json(text):
     The single outer-export parse path: every level rejects
     repeated keys (the worker/transport fetches already do),
     so conflicting `cleanup` outcomes refuse instead of
-    collapsing to the last value.
+    collapsing to the last value. Sanitize-on-raise: the
+    raw text rebinds and the same message re-raises as a
+    plain ValueError with `from None` (a stdlib
+    JSONDecodeError normalizes to ValueError here — same
+    message, never a bare subtype — and its unsanitizable
+    parse frames leave the printed traceback).
     """
-    return json.loads(text, object_pairs_hook=_unique_json_object)
+    try:
+        return json.loads(text, object_pairs_hook=_unique_json_object)
+    except ValueError as exc:
+        message = str(exc)
+        text = ""
+        raise ValueError(message) from None
 
 
 def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
@@ -1715,21 +1817,39 @@ def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
     proc = run_ssh_bytes(lease, guest_read_argv(
         "%s/out/%s" % (remote_dir, name), sudo=True), timeout=60)
     raw = proc.stdout
-    proc = scrub_guest_proc(proc)
-    # The receipt name originates from the guest export,
-    # so it censors before interpolating (the fullmatch
-    # above already constrains it to an inert charset —
-    # censoring is identity there — but the rule holds
-    # literally: guest-derived content never prints raw).
-    assert proc.returncode == 0, \
-        "guest receipt unreadable: %s" % censor(name)
-    assert len(raw) <= 65536, \
-        "guest receipt exceeds bound: %s" % censor(name)
-    found = hashlib.sha256(raw).hexdigest()
-    assert found == want_sha256, \
-        "worker receipt differs on guest: %s" % censor(name)
-    return json.loads(raw,
-                      object_pairs_hook=_unique_json_object)
+    try:
+        proc = scrub_guest_proc(proc)
+        # The receipt name originates from the guest export,
+        # so it censors before interpolating (the fullmatch
+        # above already constrains it to an inert charset —
+        # censoring is identity there — but the rule holds
+        # literally: guest-derived content never prints raw).
+        assert proc.returncode == 0, \
+            "guest receipt unreadable: %s" % censor(name)
+        assert len(raw) <= 65536, \
+            "guest receipt exceeds bound: %s" % censor(name)
+        found = hashlib.sha256(raw).hexdigest()
+        assert found == want_sha256, \
+            "worker receipt differs on guest: %s" % censor(name)
+        return json.loads(raw,
+                          object_pairs_hook=_unique_json_object)
+    except AssertionError as exc:
+        # Sanitize-on-raise (see `scrub_guest_proc`):
+        # the digest binds over the raw bytes BEFORE
+        # any scrubbing, and every failure below
+        # rebinds the raw locals and re-raises the
+        # same type/message with `from None`.
+        message = str(exc)
+        raw = b""
+        name = ""
+        proc = scrub_guest_proc(proc)
+        raise AssertionError(message) from None
+    except ValueError as exc:
+        message = str(exc)
+        raw = b""
+        name = ""
+        proc = scrub_guest_proc(proc)
+        raise ValueError(message) from None
 
 
 def fetch_transport_bytes(lease, remote_dir, want_sha256):
@@ -1745,15 +1865,32 @@ def fetch_transport_bytes(lease, remote_dir, want_sha256):
     proc = run_ssh_bytes(lease, guest_read_argv(
         "%s/out/transport.json" % remote_dir, sudo=True), timeout=60)
     raw = proc.stdout
-    proc = scrub_guest_proc(proc)
-    assert proc.returncode == 0, "guest transport receipt unreadable"
-    assert len(raw) <= 1048576, \
-        "guest transport receipt exceeds bound"
-    found = hashlib.sha256(raw).hexdigest()
-    assert found == want_sha256, \
-        "transport receipt differs on guest"
-    return json.loads(raw,
-                      object_pairs_hook=_unique_json_object)
+    try:
+        proc = scrub_guest_proc(proc)
+        assert proc.returncode == 0, \
+            "guest transport receipt unreadable"
+        assert len(raw) <= 1048576, \
+            "guest transport receipt exceeds bound"
+        found = hashlib.sha256(raw).hexdigest()
+        assert found == want_sha256, \
+            "transport receipt differs on guest"
+        return json.loads(raw,
+                          object_pairs_hook=_unique_json_object)
+    except AssertionError as exc:
+        # Sanitize-on-raise (see `scrub_guest_proc`):
+        # the digest binds over the raw bytes BEFORE
+        # any scrubbing, and every failure below
+        # rebinds the raw locals and re-raises the
+        # same type/message with `from None`.
+        message = str(exc)
+        raw = b""
+        proc = scrub_guest_proc(proc)
+        raise AssertionError(message) from None
+    except ValueError as exc:
+        message = str(exc)
+        raw = b""
+        proc = scrub_guest_proc(proc)
+        raise ValueError(message) from None
 
 
 def verify_worker_receipt(receipt, cycle, pages, caller):
@@ -2317,8 +2454,13 @@ def _sample_exports():
         "status": "PASS",
         "semantics": "ordinary_noop_transport_only",
         "state_claim": "unavailable",
+        # The sample transport names the same kernel
+        # as the outer export (internal consistency:
+        # the verdict binds the two exactly).
+        "kernel_release": "7.0.0-43-generic",
         "pages": "4",
         "bpftrace_version": "bpftrace v0.25.0",
+        "bpftrace_sha256": "77" * 32,
         "shared_hook_blind_spot": True,
         "btf_sha256": "44" * 32,
         "cycles": cycles,
@@ -2426,6 +2568,67 @@ def test_offline_export_verdict_rejects_wrong_or_missing_digests():
     dirty = _sample_exports()
     del dirty["per_cpu"]["receipt_sha256"]
     with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+
+
+def test_offline_export_verdict_binds_transport_kernel():
+    """The transport names the kernel it ran on — exactly.
+
+    A transport receipt naming another kernel than the
+    outer export refuses (internal consistency), and a
+    transport WITHOUT a kernel release refuses NAMED
+    (never a bare `KeyError`): the gate binds the
+    transport's own `kernel_release` to the export's.
+    A matching transport verifies to seven epochs
+    (the clean positive every verdict leg shares).
+    """
+    expected = _sample_digests()
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+    dirty = _sample_exports()
+    dirty["transport"]["kernel_release"] = "6.8.0-147-generic"
+    with pytest.raises(AssertionError,
+                       match="transport kernel release disagrees"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    del dirty["transport"]["kernel_release"]
+    with pytest.raises(AssertionError,
+                       match="transport section is missing "
+                             "required key.*kernel_release"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+
+
+def test_offline_export_verdict_names_malformed_nested_sections():
+    """Malformed nested evidence refuses NAMED, one level deeper.
+
+    A null `per_cpu` section, a transport missing its
+    `schema`, and an `attached_probes` row with null
+    `data` each refuse with the section/field NAMED —
+    never a bare `TypeError`/`KeyError`/`AttributeError`.
+    Clean exports still verify to seven epochs.
+    """
+    expected = _sample_digests()
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+    dirty = _sample_exports()
+    dirty["per_cpu"] = None
+    with pytest.raises(AssertionError,
+                       match="per-CPU section is not an object"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    del dirty["transport"]["schema"]
+    with pytest.raises(AssertionError,
+                       match="transport section is missing "
+                             "required key.*schema"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["per_cpu"]["tracer_stdout"] = \
+        '{"type":"attached_probes","data":null}\n'
+    with pytest.raises(ValueError,
+                       match="attached_probes row data is not "
+                             "an object"):
         verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
 
 
@@ -4943,8 +5146,21 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     # RAW export/probe binding BEFORE scrubbing
     # (same sanctioned window as the refusal marker
     # scans): only the boolean stays in this frame.
-    export_matches_probed = _raw_export_release_digest(
-        proc.stdout) == raw_release_digest
+    # Sanitize-on-raise: the binding parses the RAW
+    # read, so a conflicting export refuses here
+    # with `proc` still raw — scrub it BEFORE the
+    # raise re-fires (see `scrub_guest_proc`).
+    try:
+        export_matches_probed = _raw_export_release_digest(
+            proc.stdout) == raw_release_digest
+    except AssertionError as exc:
+        message = str(exc)
+        proc = scrub_guest_proc(proc)
+        raise AssertionError(message) from None
+    except ValueError as exc:
+        message = str(exc)
+        proc = scrub_guest_proc(proc)
+        raise ValueError(message) from None
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 0 and len(proc.stdout) <= 1048576
     exports = _parse_export_json(proc.stdout)
@@ -5334,7 +5550,11 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
     probe non-recursive (it never selects itself); the leases
     are mocked (unset), never the output. A registration
     guard ties the hardcoded shape to the real `tools/test`
-    line so the two cannot drift apart.
+    line so the two cannot drift apart. The pass COUNT
+    comes from exact receipt-line counts — never the
+    pytest summary line, whose rendering ambient
+    addopts reshape — and the child's environment is
+    sanitized so ambient addopts cannot reach it.
     """
     gate = os.path.abspath(__file__)
     nodes = ["%s::%s" % (gate, case) for case in (
@@ -5343,17 +5563,40 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
         "test_matrix_rows_carry_lease_or_blocked_verdicts")]
     monkeypatch.delenv(LEASE_VAR, raising=False)
     monkeypatch.delenv(SUBFLOOR_VAR, raising=False)
+    # Deterministic child shape: the child pytest must
+    # not inherit ambient addopts (a hostile
+    # `PYTEST_ADDOPTS` such as `-q` reshapes its
+    # output), so the child's environment drops the
+    # variable AND its own args clear config-file
+    # addopts — `-o addopts=` alone does NOT clear
+    # the env var, hence both halves.
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest"] + nodes + ["-q", "-s"],
+        [sys.executable, "-m", "pytest", "-o", "addopts="] +
+        nodes + ["-q", "-s"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=300, cwd=str(tmp_path))
+        timeout=300, cwd=str(tmp_path), env=env)
     assert proc.returncode == 0, proc.stderr[-1000:]
     for marker in ("live positive legs: BLOCKED",
                    "live floor-refusal legs: BLOCKED",
                    "row 7.0: BLOCKED",
-                   "row 6.8: BLOCKED",
-                   "3 passed"):
+                   "row 6.8: BLOCKED"):
         assert marker in proc.stdout, marker
+    # Exact receipt counts replace the pytest summary
+    # line: the summary rendering is addopts-sensitive
+    # by design, while the gate's own receipt lines
+    # are its stable contract — one leg receipt per
+    # live leg plus one row receipt per pinned row
+    # proves all three legs ran exactly once (no
+    # duplicated or missing leg).
+    assert proc.stdout.count("live positive legs: BLOCKED") == 1
+    assert proc.stdout.count(
+        "live floor-refusal legs: BLOCKED") == 1
+    rows = [line for line in proc.stdout.splitlines()
+            if line.startswith("vm-journal: row ")
+            and line.endswith(": BLOCKED")]
+    assert len(rows) == 8, rows
     for absent in ("live positive legs: PASS",
                    "live floor-refusal legs: PASS"):
         assert absent not in proc.stdout, absent
@@ -5366,6 +5609,25 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
     assert len(lines) == 1, "one vm-journal pytest line expected"
     assert " -s" in lines[0], \
         "the vm-journal registration must stream receipts"
+
+
+@pytest.mark.parametrize("hostile", ("-q", "-x", "-k nomatch"))
+def test_offline_dispatcher_shape_ignores_hostile_addopts(
+        monkeypatch, tmp_path, hostile):
+    """The dispatcher shape stays green under hostile ambient addopts.
+
+    A hostile `PYTEST_ADDOPTS` in the ambient environment
+    (`-q` suppresses the child summary; `-k nomatch`
+    deselects every child node) must not fail the
+    dispatcher-shape leg: the child sanitizes its
+    environment, and the leg counts receipt lines
+    instead of reading the summary. Each hostile value
+    runs the full dispatcher leg above unmodified.
+    """
+    monkeypatch.setenv("PYTEST_ADDOPTS",
+                       "%s -p no:cacheprovider" % hostile)
+    test_offline_dispatcher_shape_shows_blocked_receipts(
+        monkeypatch, tmp_path)
 
 
 def _mocked_positive_replies(stdout="", probe_code=0, refusal_err=None,
@@ -6132,9 +6394,15 @@ def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
         env.pop(var, None)
+    # The child pytest must not inherit ambient
+    # addopts (see the dispatcher-shape leg): drop
+    # the env var and clear config-file addopts in
+    # the child's own args.
+    env.pop("PYTEST_ADDOPTS", None)
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-s",
-         "--tb=long", "-p", "no:cacheprovider", str(scratch)],
+        [sys.executable, "-m", "pytest", "-o", "addopts=",
+         "-q", "-s", "--tb=long", "-p", "no:cacheprovider",
+         str(scratch)],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
         timeout=300, cwd=REPO, env=env)
     assert proc.returncode != 0, \
@@ -6199,10 +6467,16 @@ def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
         env.pop(var, None)
+    # The child pytest must not inherit ambient
+    # addopts (see the dispatcher-shape leg): drop
+    # the env var and clear config-file addopts in
+    # the child's own args.
+    env.pop("PYTEST_ADDOPTS", None)
     for tb_flag in ("--tb=short", "--tb=long"):
         proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-s",
-             tb_flag, "-p", "no:cacheprovider", str(scratch)],
+            [sys.executable, "-m", "pytest", "-o", "addopts=",
+             "-q", "-s", tb_flag, "-p", "no:cacheprovider",
+             str(scratch)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
             timeout=300, cwd=REPO, env=env)
         assert proc.returncode != 0, \
@@ -6214,6 +6488,322 @@ def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
         assert value not in proc.stdout + proc.stderr, \
             "raw guest stdout value leaked into the failing output " \
             "(%s)" % tb_flag
+
+
+def test_offline_failed_release_parse_retains_no_raw_guest_bytes(
+        tmp_path):
+    """A failing release parse leaves no raw guest bytes in ANY frame.
+
+    A mocked eligible leg reads a conflicting export
+    carrying a runtime-generated pointer-shaped secret;
+    the leg must refuse with the duplicate-key refusal
+    AND the raised traceback must retain the secret in
+    NO frame's locals (the inner test walks every
+    frame). The inner pytest runs with `-l --tb=long`
+    for maximum leakage surface; the secret is
+    generated at runtime — never a source literal —
+    so echoed source cannot mask a leak. The outer
+    leg requires the inner run green with the secret
+    value nowhere in its full output.
+    """
+    scratch = tmp_path / "test_release_parse_receipt.py"
+    scratch.write_text(
+        "from pathlib import Path\n"
+        "from subprocess import CompletedProcess\n"
+        "import pytest\n"
+        "import secrets\n"
+        "import traceback\n"
+        "\n"
+        'pytest.register_assert_rewrite("test_journal")\n'
+        "import test_journal as j\n"
+        "\n"
+        "def _assert_frames_clean(tb, witness):\n"
+        "    secret = Path(witness).read_text().strip()\n"
+        '    assert secret.startswith("0x") and len(secret) == 10\n'
+        "    for frame, _ in traceback.walk_tb(tb):\n"
+        "        for name, value in frame.f_locals.items():\n"
+        "            assert secret not in repr(value), \\\n"
+        '                (frame.f_code.co_name, name)\n'
+        "\n"
+        "def test_release_parse_sanitizes(monkeypatch):\n"
+        '    value = "0x" + secrets.token_hex(4)\n'
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness.txt")\n'
+        "    witness.write_text(value)\n"
+        "    monkeypatch.setenv(j.MODULE_VAR, __file__)\n"
+        '    monkeypatch.setattr(j, "binary_under_test",\n'
+        '                        lambda: "unused")\n'
+        '    for name in ("require_remote_dir_absent", "ship_tree",\n'
+        '                 "confirm_remote_dir_adopted"):\n'
+        "        monkeypatch.setattr(j, name, lambda *args: None)\n"
+        '    monkeypatch.setattr(j, "claim_remote_dir",\n'
+        '                        lambda *args: "a" * 32)\n'
+        "    export = '{\"kernel_release\":\"7.0.0-43-generic\","
+        '\"x\":\"%s\",\"x\":0}\' % value\n'
+        '    script = ["7.0.0-43-generic", "ordinary",\n'
+        '              j._tracer_lock_version(), "", "", export]\n'
+        "    replies = iter(CompletedProcess([], 0, out, \"\")\n"
+        "                     for out in script)\n"
+        '    monkeypatch.setattr(j, "run_ssh",\n'
+        "                        lambda *args, **kwargs: "
+        "next(replies))\n"
+        "    try:\n"
+        '        j._positive_owned_cycles(None, "/unused")\n'
+        "    except ValueError as exc:\n"
+        "        tb = exc.__traceback__\n"
+        "        message = str(exc)\n"
+        "    else:\n"
+        '        raise AssertionError("conflicting export must refuse")\n'
+        '    assert "duplicate JSON key" in message\n'
+        "    del value, witness, export, script, replies, message\n"
+        "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
+        '        "secret_witness.txt"))\n'
+        "    del tb\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for var in (LEASE_VAR, SUBFLOOR_VAR):
+        env.pop(var, None)
+    # The child pytest must not inherit ambient
+    # addopts (see the dispatcher-shape leg): drop
+    # the env var and clear config-file addopts in
+    # the child's own args.
+    env.pop("PYTEST_ADDOPTS", None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-o", "addopts=",
+         "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
+         str(scratch)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=300, cwd=REPO, env=env)
+    assert proc.returncode == 0, \
+        "the inner release-parse leg must pass:\n%s" % proc.stdout[-2000:]
+    value = (tmp_path / "secret_witness.txt").read_text().strip()
+    assert len(value) == 10, "the inner leg must witness its secret"
+    assert value not in proc.stdout + proc.stderr, \
+        "raw guest value leaked into the failing output"
+
+
+def test_offline_failed_worker_fetch_retains_no_raw_guest_bytes(
+        tmp_path):
+    """A failing worker fetch leaves no raw guest bytes in ANY frame.
+
+    The digest-mismatch path AND the conflicting-body
+    path (matching digest, duplicate keys) each carry a
+    runtime-generated pointer-shaped secret; each must
+    refuse with its own refusal AND retain the secret
+    in NO frame's locals (each inner test walks every
+    frame). The inner pytest runs with `-l --tb=long`
+    for maximum leakage surface; the outer leg requires
+    the inner run green with both secret values nowhere
+    in its full output.
+    """
+    scratch = tmp_path / "test_worker_fetch_receipt.py"
+    scratch.write_text(
+        "from pathlib import Path\n"
+        "from subprocess import CompletedProcess\n"
+        "import hashlib\n"
+        "import pytest\n"
+        "import secrets\n"
+        "import traceback\n"
+        "\n"
+        'pytest.register_assert_rewrite("test_journal")\n'
+        "import test_journal as j\n"
+        "\n"
+        "def _assert_frames_clean(tb, witness):\n"
+        "    secret = Path(witness).read_text().strip()\n"
+        '    assert secret.startswith("0x") and len(secret) == 10\n'
+        "    for frame, _ in traceback.walk_tb(tb):\n"
+        "        for name, value in frame.f_locals.items():\n"
+        "            assert secret not in repr(value), \\\n"
+        '                (frame.f_code.co_name, name)\n'
+        "\n"
+        "def test_worker_fetch_digest_mismatch_sanitizes(monkeypatch):\n"
+        '    value = "0x" + secrets.token_hex(4)\n'
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness_digest.txt")\n'
+        "    witness.write_text(value)\n"
+        '    body = (\'{"epoch":"101","pages":"4","rows":[],\'\n'
+        '            \'"cleanup":"x","retained_seconds":"0",\'\n'
+        '            \'"status":"x","note":"%s"}\' % value).encode(\n'
+        '                "utf-8")\n'
+        "    def reply(lease, argv, timeout=120):\n"
+        '        return CompletedProcess(argv, 0, body, b"")\n'
+        '    monkeypatch.setattr(j, "run_ssh_bytes", reply)\n'
+        "    try:\n"
+        '        j.fetch_guest_receipt(None, "/unused",\n'
+        '                                "cycle-0-0.json", "00" * 32)\n'
+        "    except AssertionError as exc:\n"
+        "        tb = exc.__traceback__\n"
+        "        message = str(exc)\n"
+        "    else:\n"
+        '        raise AssertionError("digest mismatch must refuse")\n'
+        '    assert "worker receipt differs on guest" in message\n'
+        "    del value, witness, body, reply, message\n"
+        "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
+        '        "secret_witness_digest.txt"))\n'
+        "    del tb\n"
+        "\n"
+        "def test_worker_fetch_parse_failure_sanitizes(monkeypatch):\n"
+        '    value = "0x" + secrets.token_hex(4)\n'
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness_parse.txt")\n'
+        "    witness.write_text(value)\n"
+        '    body = (\'{"epoch":"101","note":"%s","note":0}\'\n'
+        '            % value).encode("utf-8")\n'
+        "    want = hashlib.sha256(body).hexdigest()\n"
+        "    def reply(lease, argv, timeout=120):\n"
+        '        return CompletedProcess(argv, 0, body, b"")\n'
+        '    monkeypatch.setattr(j, "run_ssh_bytes", reply)\n'
+        "    try:\n"
+        '        j.fetch_guest_receipt(None, "/unused",\n'
+        '                                "cycle-0-0.json", want)\n'
+        "    except ValueError as exc:\n"
+        "        tb = exc.__traceback__\n"
+        "        message = str(exc)\n"
+        "    else:\n"
+        '        raise AssertionError("conflicting receipt must refuse")\n'
+        '    assert "duplicate JSON key" in message\n'
+        "    del value, witness, body, want, reply, message\n"
+        "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
+        '        "secret_witness_parse.txt"))\n'
+        "    del tb\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for var in (LEASE_VAR, SUBFLOOR_VAR):
+        env.pop(var, None)
+    # The child pytest must not inherit ambient
+    # addopts (see the dispatcher-shape leg): drop
+    # the env var and clear config-file addopts in
+    # the child's own args.
+    env.pop("PYTEST_ADDOPTS", None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-o", "addopts=",
+         "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
+         str(scratch)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=300, cwd=REPO, env=env)
+    assert proc.returncode == 0, \
+        "the inner worker-fetch legs must pass:\n%s" % proc.stdout[-2000:]
+    for witness in ("secret_witness_digest.txt",
+                    "secret_witness_parse.txt"):
+        value = (tmp_path / witness).read_text().strip()
+        assert len(value) == 10, \
+            "the inner leg must witness its secret (%s)" % witness
+        assert value not in proc.stdout + proc.stderr, \
+            "raw guest value leaked into the failing output " \
+            "(%s)" % witness
+
+
+def test_offline_failed_transport_fetch_retains_no_raw_guest_bytes(
+        tmp_path):
+    """A failing transport fetch leaves no raw guest bytes in ANY frame.
+
+    The transport twin of the worker-fetch leg above:
+    the digest-mismatch path AND the conflicting-body
+    path (matching digest, duplicate keys) each carry a
+    runtime-generated pointer-shaped secret; each must
+    refuse with its own refusal AND retain the secret
+    in NO frame's locals (each inner test walks every
+    frame). The inner pytest runs with `-l --tb=long`
+    for maximum leakage surface; the outer leg requires
+    the inner run green with both secret values nowhere
+    in its full output.
+    """
+    scratch = tmp_path / "test_transport_fetch_receipt.py"
+    scratch.write_text(
+        "from pathlib import Path\n"
+        "from subprocess import CompletedProcess\n"
+        "import hashlib\n"
+        "import pytest\n"
+        "import secrets\n"
+        "import traceback\n"
+        "\n"
+        'pytest.register_assert_rewrite("test_journal")\n'
+        "import test_journal as j\n"
+        "\n"
+        "def _assert_frames_clean(tb, witness):\n"
+        "    secret = Path(witness).read_text().strip()\n"
+        '    assert secret.startswith("0x") and len(secret) == 10\n'
+        "    for frame, _ in traceback.walk_tb(tb):\n"
+        "        for name, value in frame.f_locals.items():\n"
+        "            assert secret not in repr(value), \\\n"
+        '                (frame.f_code.co_name, name)\n'
+        "\n"
+        "def test_transport_fetch_digest_mismatch_sanitizes(\n"
+        "        monkeypatch):\n"
+        '    value = "0x" + secrets.token_hex(4)\n'
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness_digest.txt")\n'
+        "    witness.write_text(value)\n"
+        '    body = (\'{"schema":"x","note":"%s"}\'\n'
+        '            % value).encode("utf-8")\n'
+        "    def reply(lease, argv, timeout=120):\n"
+        '        return CompletedProcess(argv, 0, body, b"")\n'
+        '    monkeypatch.setattr(j, "run_ssh_bytes", reply)\n'
+        "    try:\n"
+        '        j.fetch_transport_bytes(None, "/unused", "00" * 32)\n'
+        "    except AssertionError as exc:\n"
+        "        tb = exc.__traceback__\n"
+        "        message = str(exc)\n"
+        "    else:\n"
+        '        raise AssertionError("digest mismatch must refuse")\n'
+        '    assert "transport receipt differs on guest" in message\n'
+        "    del value, witness, body, reply, message\n"
+        "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
+        '        "secret_witness_digest.txt"))\n'
+        "    del tb\n"
+        "\n"
+        "def test_transport_fetch_parse_failure_sanitizes(\n"
+        "        monkeypatch):\n"
+        '    value = "0x" + secrets.token_hex(4)\n'
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness_parse.txt")\n'
+        "    witness.write_text(value)\n"
+        '    body = (\'{"schema":"x","note":"%s","note":0}\'\n'
+        '            % value).encode("utf-8")\n'
+        "    want = hashlib.sha256(body).hexdigest()\n"
+        "    def reply(lease, argv, timeout=120):\n"
+        '        return CompletedProcess(argv, 0, body, b"")\n'
+        '    monkeypatch.setattr(j, "run_ssh_bytes", reply)\n'
+        "    try:\n"
+        '        j.fetch_transport_bytes(None, "/unused", want)\n'
+        "    except ValueError as exc:\n"
+        "        tb = exc.__traceback__\n"
+        "        message = str(exc)\n"
+        "    else:\n"
+        '        raise AssertionError("conflicting receipt must refuse")\n'
+        '    assert "duplicate JSON key" in message\n'
+        "    del value, witness, body, want, reply, message\n"
+        "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
+        '        "secret_witness_parse.txt"))\n'
+        "    del tb\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for var in (LEASE_VAR, SUBFLOOR_VAR):
+        env.pop(var, None)
+    # The child pytest must not inherit ambient
+    # addopts (see the dispatcher-shape leg): drop
+    # the env var and clear config-file addopts in
+    # the child's own args.
+    env.pop("PYTEST_ADDOPTS", None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-o", "addopts=",
+         "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
+         str(scratch)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=300, cwd=REPO, env=env)
+    assert proc.returncode == 0, \
+        "the inner transport-fetch legs must pass:\n%s" % proc.stdout[-2000:]
+    for witness in ("secret_witness_digest.txt",
+                    "secret_witness_parse.txt"):
+        value = (tmp_path / witness).read_text().strip()
+        assert len(value) == 10, \
+            "the inner leg must witness its secret (%s)" % witness
+        assert value not in proc.stdout + proc.stderr, \
+            "raw guest value leaked into the failing output " \
+            "(%s)" % witness
 
 
 def test_offline_scrub_preserves_consumed_guest_shapes():
