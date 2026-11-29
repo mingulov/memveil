@@ -4603,6 +4603,7 @@ def _latin1_test_locale():
     # Plain ISO-8859-1 first (strict latin-1 before
     # latin-9 and other single-byte spellings).
     latin.sort(key=lambda name: "iso885915" in name.lower())
+    found = None
     for name in latin:
         # The forced locale governs the preferred
         # encoding; stdio stays helper-pinned UTF-8.
@@ -4618,12 +4619,14 @@ def _latin1_test_locale():
         codec = "".join(char for char in probe.stdout.upper()
                         if char.isalnum())
         if codec.startswith("ISO8859"):
-            return name
-    assert latin, \
+            found = name
+            break
+    assert found is not None, \
         "no usable latin-1 locale: `locale -a` names none that " \
         "decodes as ISO-8859-1/15 (this module never skips; " \
         "install one *-iso88591 system locale to run the " \
         "forced-locale legs)"
+    return found
 
 
 def test_offline_invalid_guest_utf8_refuses_named_under_latin1(tmp_path):

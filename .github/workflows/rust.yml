@@ -189,7 +189,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            binutils bpftrace bpftool cpio python3-pytest \
+            binutils bpftrace bpftool cpio locales python3-pytest \
             python3-yaml rpm rpm2cpio strace
           # readelf (binutils), rpmbuild (rpm), rpm2cpio,
           # cpio, and strace serve the packaging and
@@ -198,6 +198,10 @@ jobs:
           # tests over mocked row runs. The runner already
           # ships git, a C toolchain, ssh-keygen, and
           # dpkg-deb.
+          # One ISO-8859-1 locale for the journal gate's
+          # forced-locale legs, which refuse to skip when
+          # none is installed.
+          sudo locale-gen de_DE
       - name: Install Rust toolchains
         run: |
           curl -fsSL -o /tmp/rustup-init \
