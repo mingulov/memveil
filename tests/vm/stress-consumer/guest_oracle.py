@@ -359,7 +359,8 @@ def rebuild_from_kbuild(scratch, kbuild=None):
                                  dir=scratch)
     kernel = os.path.join(REPO, "tests", "kernel")
     for name in ("Makefile", "memveil_dma_oracle.c",
-                 "memveil_region_oracle.c"):
+                 "memveil_region_oracle.c",
+                 "memveil_exposure_oracle.c"):
         shutil.copyfile(os.path.join(kernel, name),
                         os.path.join(build_dir, name))
     kflags = "-g0 -ffile-prefix-map=%s=. " \

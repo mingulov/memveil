@@ -127,6 +127,7 @@ substitution step is needed.
        cp "$ROOT/tests/kernel/Makefile" \
            "$ROOT/tests/kernel/memveil_dma_oracle.c" \
            "$ROOT/tests/kernel/memveil_region_oracle.c" \
+           "$ROOT/tests/kernel/memveil_exposure_oracle.c" \
            "$ROOT/build/vm/oracle-manual/"
        make -C "$ROOT/build/vm/oracle-manual" \
            KDIR=/lib/modules/7.0.0-34-generic/build

@@ -280,6 +280,7 @@ def test_oracle_sha_reuse_is_not_file_presence(monkeypatch,tmp_path):
     monkeypatch.setattr(env.subprocess,'run',run)
     monkeypatch.setattr(env,'module_build_identity',lambda **kw:dict(release='test'))
     (tmp_path/'memveil_region_oracle.c').write_text('region')
+    (tmp_path/'memveil_exposure_oracle.c').write_text('exposure')
     monkeypatch.setattr(env.os.path,'isfile',lambda p: True)
     with pytest.raises(RuntimeError,match='rebuild reached'): env.ensure_oracle_module()
 
