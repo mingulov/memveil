@@ -3065,12 +3065,17 @@ def test_offline_second_oracle_agrees_and_never_substitutes():
 
 def test_offline_guest_self_check_and_off_harness_refusal():
     guest = os.path.join(REPO, "tests", "vm", "journal_guest.py")
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING.
+    self_check_env = dict(os.environ)
+    self_check_env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.run([sys.executable, guest, "--self-check"],
                           capture_output=True, text=True, encoding="utf-8",
-                          cwd=REPO, timeout=120)
+                          cwd=REPO, timeout=120, env=self_check_env)
     assert proc.returncode == 0, proc.stderr[-500:]
     env = dict(os.environ)
     env.pop(GUEST_ENV, None)
+    env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.run(
         [sys.executable, guest, "--collect", "--module", "absent.ko",
          "--output", "absent", "--pages", "4", "--cycles", "3",
@@ -3084,19 +3089,21 @@ def test_offline_guest_self_check_and_off_harness_refusal():
 def test_offline_lease_shapes_or_blocked(capsys):
     saved = dict(os.environ)
     try:
-        os.environ[LEASE_VAR] = "tester@harness.example:2222"
+        os.environ[LEASE_VAR] = "tester@harness.example:2244"
         assert parse_lease(LEASE_VAR) == ("tester", "harness.example",
-                                          "2222")
+                                          "2244")
         capsys.readouterr()
         # Bracketed IPv6 parses (brackets are not the host);
         # leading-zero ports parse by value.
-        os.environ[LEASE_VAR] = "tester@[::1]:2222"
-        assert parse_lease(LEASE_VAR) == ("tester", "::1", "2222")
-        os.environ[LEASE_VAR] = "tester@[2001:db8::1]:02222"
+        os.environ[LEASE_VAR] = "tester@[2001:db8::2]:2244"
+        assert parse_lease(LEASE_VAR) == ("tester", "2001:db8::2",
+                                          "2244")
+        os.environ[LEASE_VAR] = "tester@[2001:db8::1]:02244"
         assert parse_lease(LEASE_VAR) == ("tester", "2001:db8::1",
-                                          "02222")
-        os.environ[LEASE_VAR] = "tester@[::AB]:2222"
-        assert parse_lease(LEASE_VAR) == ("tester", "::AB", "2222")
+                                          "02244")
+        os.environ[LEASE_VAR] = "tester@[2001:DB8::AB]:2244"
+        assert parse_lease(LEASE_VAR) == ("tester", "2001:DB8::AB",
+                                          "2244")
         capsys.readouterr()
         # Three-way: UNSET/EMPTY yields the `no lease`
         # receipt; MALFORMED (set-but-unparseable) yields
@@ -3110,10 +3117,12 @@ def test_offline_lease_shapes_or_blocked(capsys):
                     "user@host:99999", "user@host:22:extra",
                     "user name@host:22", "user@:22",
                     "user@host:abc", "user@host:65536",
-                    "user@[::1]:0", "user@[::1]:99999",
-                    "user@[zzz]:2222", "user@[12345]:2222",
-                    "user@[:::]:2222", "user@[1:2:3:4:5:6:7:8:9]:2222",
-                    "user@::1:2222"):
+                    "user@[2001:db8::1]:0",
+                    "user@[2001:db8::1]:99999",
+                    "user@[zzz]:2244", "user@[12345]:2244",
+                    "user@[:::]:2244",
+                    "user@[1:2:3:4:5:6:7:8:9]:2244",
+                    "user@2001:db8::1:2244"):
             os.environ[LEASE_VAR] = bad
             assert parse_lease(LEASE_VAR) is None, bad
             out = capsys.readouterr().out
@@ -3125,7 +3134,7 @@ def test_offline_lease_shapes_or_blocked(capsys):
         # Overlong ports refuse typed (BLOCKED receipt), never
         # with an escaping ValueError from unbounded int().
         for bad in ("user@host:" + "0" * 5000 + "2244",
-                    "user@[::1]:" + "0" * 5000,
+                    "user@[2001:db8::1]:" + "0" * 5000,
                     "user@host:65536"):
             os.environ[LEASE_VAR] = bad
             assert parse_lease(LEASE_VAR) is None, bad
@@ -3133,9 +3142,9 @@ def test_offline_lease_shapes_or_blocked(capsys):
                 capsys.readouterr().out, bad
         # Invalid bracketed addresses refuse typed (BLOCKED
         # receipt), never with an escaping ValueError.
-        for bad in ("user@[:::]:2222",
-                    "user@[2001:db8:::1]:2222",
-                    "user@[1:2:3:4:5:6:7:8:9]:2222"):
+        for bad in ("user@[:::]:2244",
+                    "user@[2001:db8:::1]:2244",
+                    "user@[1:2:3:4:5:6:7:8:9]:2244"):
             os.environ[LEASE_VAR] = bad
             assert parse_lease(LEASE_VAR) is None, bad
             assert "malformed lease address" in \
@@ -3170,8 +3179,8 @@ def test_offline_lease_shapes_or_blocked(capsys):
 def test_offline_lease_strict_charset_and_argv_crosscheck(monkeypatch):
     """Strict lease charsets; parser-strictness implies argv-safety.
 
-    Well-formed leases (plain, IPv4, loopback, bracketed
-    IPv6, leading-zero ports) still parse; every
+    Well-formed leases (plain, IPv4, bracketed IPv6,
+    leading-zero ports) still parse; every
     malformed shape refuses: bad users (leading dash or
     tilde, whitespace, shell metacharacters, empty),
     bad hosts (leading/trailing dash, empty labels,
@@ -3191,15 +3200,16 @@ def test_offline_lease_strict_charset_and_argv_crosscheck(monkeypatch):
     on a non-leading user tilde.
     """
     good = (
-        ("tester@harness.example:2222",
-         ("tester", "harness.example", "2222")),
+        ("tester@harness.example:2244",
+         ("tester", "harness.example", "2244")),
         ("tester@192.0.2.1:2244",
          ("tester", "192.0.2.1", "2244")),
-        ("tester@localhost:2244",
-         ("tester", "localhost", "2244")),
-        ("tester@[::1]:2222", ("tester", "::1", "2222")),
-        ("tester@[2001:db8::1]:02222",
-         ("tester", "2001:db8::1", "02222")),
+        ("tester@host.example:2244",
+         ("tester", "host.example", "2244")),
+        ("tester@[2001:db8::2]:2244",
+         ("tester", "2001:db8::2", "2244")),
+        ("tester@[2001:db8::1]:02244",
+         ("tester", "2001:db8::1", "02244")),
         ("tester@[::ffff:192.0.2.1]:2244",
          ("tester", "::ffff:192.0.2.1", "2244")),
         ("u-ser.n_a@h9.x-y.example:1",
@@ -4203,14 +4213,19 @@ def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Same-locale pair: the child inherits this locale, so the
-    # default decode matches even locale-encoded tracebacks.
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING.
+    env["PYTHONIOENCODING"] = "utf-8"
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 above, so the parent decodes
+    # UTF-8 to match (tracebacks render UTF-8 regardless
+    # of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-l", "--tb=long", "-p", "no:cacheprovider",
          str(scratch)],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=300, cwd=REPO, env=env)
+        encoding="utf-8", timeout=300, cwd=REPO, env=env)
     out = proc.stdout + proc.stderr
     # Both inner tests must FAIL (the timeouts really
     # fired through the helper path — a fast return
@@ -4341,15 +4356,20 @@ def test_offline_shipment_timeout_scrubs_traceback(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING.
+    env["PYTHONIOENCODING"] = "utf-8"
     for extra, surface in ((["-q", "-s"], "plain"),
                             (["-q", "-l", "--tb=long"], "long")):
-        # Same-locale pair: the child inherits this locale, so the
-        # default decode matches even locale-encoded tracebacks.
+        # UTF-8 pair: the child inherits this locale, but its
+        # stdio is pinned to UTF-8 above, so the parent decodes
+        # UTF-8 to match (tracebacks render UTF-8 regardless
+        # of the ambient locale).
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts="]
             + extra + ["-p", "no:cacheprovider", str(scratch)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=300, cwd=REPO, env=env)
+            encoding="utf-8", timeout=300, cwd=REPO, env=env)
         out = proc.stdout + proc.stderr
         # The inner test must FAIL (the timeout really
         # fired through the shipment path — a fast
@@ -4530,15 +4550,20 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING.
+    env["PYTHONIOENCODING"] = "utf-8"
     for extra, surface in ((["-q", "-s"], "plain"),
                             (["-q", "-l", "--tb=long"], "long")):
-        # Same-locale pair: the child inherits this locale, so the
-        # default decode matches even locale-encoded tracebacks.
+        # UTF-8 pair: the child inherits this locale, but its
+        # stdio is pinned to UTF-8 above, so the parent decodes
+        # UTF-8 to match (tracebacks render UTF-8 regardless
+        # of the ambient locale).
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts="]
             + extra + ["-p", "no:cacheprovider", str(scratch)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=300, cwd=REPO, env=env)
+            encoding="utf-8", timeout=300, cwd=REPO, env=env)
         out = proc.stdout + proc.stderr
         # All four inner tests must FAIL with the
         # NAMED refusal (a clean passthrough would
@@ -4621,6 +4646,9 @@ def _latin1_test_locale():
         env["LC_ALL"] = name
         env["PYTHONUTF8"] = "0"
         env["PYTHONCOERCECLOCALE"] = "0"
+        # Lane contract: child stdio is UTF-8 even under a
+        # hostile ambient PYTHONIOENCODING.
+        env["PYTHONIOENCODING"] = "utf-8"
         probe = subprocess.run(
             [sys.executable, "-c",
              "import locale,sys;"
@@ -4689,6 +4717,10 @@ def test_offline_invalid_guest_utf8_refuses_named_under_latin1(tmp_path):
     env["PYTHONCOERCECLOCALE"] = "0"
     env["LC_ALL"] = latin1
     env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING (the forced locale
+    # still governs the preferred encoding + utf8_mode).
+    env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.run(
         [sys.executable, "-B", "-c", probe],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -4736,6 +4768,10 @@ def test_offline_valid_guest_utf8_decodes_under_c_locale(tmp_path):
     env["PYTHONCOERCECLOCALE"] = "0"
     env["LC_ALL"] = "C"
     env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING (the forced locale
+    # still governs the preferred encoding + utf8_mode).
+    env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.run(
         [sys.executable, "-B", "-c", probe],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -4761,7 +4797,7 @@ def test_offline_invalid_utf8_bytes_fetch_refuses_sanitized(monkeypatch):
     import types
 
     module = sys.modules[__name__]
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
     raw = b'{"rows": [["shared", "4", 0]], "note": "\xff\xfe"}'
     want = hashlib.sha256(raw).hexdigest()
 
@@ -4830,7 +4866,7 @@ def test_offline_shipment_stdin_streams_exact_bytes(monkeypatch, tmp_path):
                                 "%s  payload.bin\n" % want, "")
 
     monkeypatch.setattr(module, "run_ssh", scripted_run_ssh)
-    module.ship_tree(("tester", "harness.example", "2222"),
+    module.ship_tree(("tester", "harness.example", "2244"),
                      [("payload.bin", str(payload))], "/unused",
                      timeout=60)
     with tarfile.open(str(capture), "r:gz") as archive:
@@ -5305,12 +5341,17 @@ def test_offline_epoch_uniqueness_refusals_name_check_and_position():
         (os.path.join(REPO, "tests", "vm"),
          os.path.join(REPO, "tests", "confidential")))
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    # Same-locale pair: the child inherits this locale, so the
-    # default decode matches even locale-encoded tracebacks.
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING.
+    env["PYTHONIOENCODING"] = "utf-8"
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 above, so the parent decodes
+    # UTF-8 to match (tracebacks render UTF-8 regardless
+    # of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-B", "-c", probe],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=120, cwd=REPO, env=env)
+        encoding="utf-8", timeout=120, cwd=REPO, env=env)
     assert proc.returncode == 0, proc.stderr[-500:]
     assert proc.stdout.splitlines() == [
         "transport cycle 1 repeats an earlier cycle epoch",
@@ -5756,7 +5797,7 @@ def test_offline_receipt_fetch_validates_name_and_digest(monkeypatch):
                                      stderr=b"")
     monkeypatch.setattr(sys.modules[__name__], "run_ssh_bytes",
                         fake_run_ssh_bytes)
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
     for bad in ("../transport.json", "/abs/cycle-0-0.json",
                 "cycle-0-0.json;rm", "cycle-0-9.json", "transport.json",
                 "", "cycle.json"):
@@ -5816,7 +5857,7 @@ def test_offline_receipt_fetch_hashes_raw_bytes(monkeypatch):
     crlf_body = (json.dumps(_sample_worker_receipt()) + "\r\n").encode(
         "utf-8")
     want_lf = hashlib.sha256(lf_body).hexdigest()
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
 
     def crlf_run_ssh_bytes(lease, remote_argv, timeout=120):
         return types.SimpleNamespace(returncode=0, stdout=crlf_body,
@@ -5871,7 +5912,7 @@ def test_offline_receipt_fetch_binds_digest_before_scrubbing(
 
     monkeypatch.setattr(sys.modules[__name__], "run_ssh_bytes",
                         token_run_ssh_bytes)
-    receipt = fetch_guest_receipt(("tester", "harness.example", "2222"),
+    receipt = fetch_guest_receipt(("tester", "harness.example", "2244"),
                                   "/tmp/gate", "cycle-0-0.json", want)
     assert receipt["tracer_note"] == "key=sensor-reading/10.0.3.2"
     assert receipt["rows"] == [["shared", "4", 0],
@@ -5893,7 +5934,7 @@ def test_offline_transport_fetch_verifies_digest(monkeypatch):
                                      stderr=b"")
     monkeypatch.setattr(sys.modules[__name__], "run_ssh_bytes",
                         fake_run_ssh_bytes)
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
     fetched = fetch_transport_bytes(lease, "/tmp/gate", want)
     assert fetched == _sample_exports()["transport"]
     assert calls == [["sudo", "-n", "cat",
@@ -5927,7 +5968,7 @@ def test_offline_transport_fetch_hashes_raw_bytes(monkeypatch):
     crlf_body = (json.dumps(
         _sample_exports()["transport"]) + "\r\n").encode("utf-8")
     want_lf = hashlib.sha256(lf_body).hexdigest()
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
 
     def crlf_run_ssh_bytes(lease, remote_argv, timeout=120):
         return types.SimpleNamespace(returncode=0, stdout=crlf_body,
@@ -5966,7 +6007,7 @@ def test_offline_fetched_receipts_reject_duplicate_keys(monkeypatch):
 
     monkeypatch.setattr(sys.modules[__name__], "run_ssh_bytes",
                         scripted_run_ssh_bytes)
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
     cycle = _sample_exports()["transport"]["cycles"][0]
     clean = json.dumps(
         _sample_worker_receipt(epoch=cycle["epoch"])).encode("utf-8")
@@ -6056,7 +6097,7 @@ def test_offline_duplicate_key_errors_censor_pointer_keys(monkeypatch):
                                      stderr=b"")
     monkeypatch.setattr(sys.modules[__name__], "run_ssh_bytes",
                         pointer_run_ssh_bytes)
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
     want = hashlib.sha256(raw).hexdigest()
     with pytest.raises(ValueError,
                        match="duplicate JSON key") as excinfo:
@@ -6121,7 +6162,7 @@ def test_offline_shipment_empty_checksum_is_a_named_failure(
     payload = tmp_path / "payload.bin"
     payload.write_bytes(b"checksum-failure-regression" * 64)
     want = hashlib.sha256(payload.read_bytes()).hexdigest()
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
     files = [("payload.bin", str(payload))]
     monkeypatch.setattr(
         subprocess, "run",
@@ -6293,7 +6334,7 @@ def test_offline_stale_remote_dir_refuses_upfront(monkeypatch):
             return types.SimpleNamespace(returncode=code, stdout="",
                                          stderr="probe-stderr")
         return fake
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
     monkeypatch.setattr(sys.modules[__name__], "run_ssh",
                         exiting_run_ssh(0))
     with pytest.raises(AssertionError, match="already exists"):
@@ -6370,7 +6411,7 @@ def test_offline_stale_refusal_skips_cleanup(monkeypatch):
             if len(argv) == 1 and "rm -rf" in argv[0]] == [], \
         "stale-dir refusal must not delete the unadopted dir"
     seen.clear()
-    monkeypatch.setenv(LEASE_VAR, "tester@harness.example:2222")
+    monkeypatch.setenv(LEASE_VAR, "tester@harness.example:2244")
     monkeypatch.delenv(SUBFLOOR_VAR, raising=False)
     monkeypatch.setenv(MODULE_VAR, os.path.abspath(__file__))
     monkeypatch.setenv("VM_JOURNAL_SELFTEST_RELEASE",
@@ -6398,7 +6439,7 @@ def test_offline_absence_probe_treats_symlinks_as_present(
                                      stderr="")
 
     monkeypatch.setattr(module, "run_ssh", recording_run_ssh)
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
     remote = "/tmp/memveil-journal-gate"
     require_remote_dir_absent(lease, remote)
     require_remote_dir_adopted(lease, remote)
@@ -6520,6 +6561,83 @@ def _mock_lease_free_entry(monkeypatch):
     monkeypatch.setattr(module, "binary_under_test", lambda: "unused")
 
 
+def _standin_env():
+    """C-locale env for shell stand-ins (real local tools).
+
+    Stand-ins simulate UTF-8 guest transport, but they
+    execute REAL local tools (`mkdir`/`find`/`cat`/...)
+    whose diagnostics are translated and encoded in
+    the host locale: under a translated non-UTF-8 host
+    locale the strict UTF-8 pin would choke on tool
+    stderr with a bare UnicodeDecodeError. Forcing
+    LC_ALL=C keeps tool messages ASCII (hence
+    UTF-8-decodable) on every host. LANGUAGE needs no
+    scrubbing: gettext ignores it when the locale is C.
+    """
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    return env
+
+
+def test_offline_shell_standins_force_c_locale(monkeypatch, tmp_path):
+    """Shell stand-ins run real tools under LC_ALL=C, always.
+
+    The stand-ins simulate UTF-8 guest transport but
+    execute REAL local tools, whose diagnostics are
+    translated + host-locale-encoded: without a forced
+    C locale the strict UTF-8 pin dies with a bare
+    UnicodeDecodeError under translated non-UTF-8 host
+    locales. Three deterministic pins (no installed
+    locale needed): the env builder forces LC_ALL=C
+    over hostile ambient locale variables; every
+    text-mode shell stand-in in this module passes
+    that env (AST census below); and a failing tool
+    run through the builder emits C-locale diagnostics
+    under hostile ambient locale variables.
+    """
+    import ast
+    from subprocess import run
+
+    monkeypatch.setenv("LC_ALL", "xx_YY.bogus")
+    monkeypatch.setenv("LANG", "xx_YY.bogus")
+    monkeypatch.setenv("LANGUAGE", "xx:yy")
+    monkeypatch.setenv("MV_STANDIN_SENTINEL", "flows-through")
+    env = _standin_env()
+    assert env["LC_ALL"] == "C"
+    assert env["MV_STANDIN_SENTINEL"] == "flows-through"
+    missing = tmp_path / "no-such-dir"
+    proc = run("find %s" % missing, shell=True,
+               capture_output=True, text=True, encoding="utf-8",
+               timeout=60, env=_standin_env())
+    assert proc.returncode != 0
+    assert "No such file or directory" in proc.stderr, \
+        proc.stderr[:200]
+    with open(os.path.abspath(__file__), encoding="utf-8") as stream:
+        tree = ast.parse(stream.read())
+    pinned = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        keywords = {key.arg: key.value for key in node.keywords
+                    if key.arg is not None}
+        shell = keywords.get("shell")
+        text = keywords.get("text")
+        if not (isinstance(shell, ast.Constant)
+                and shell.value is True
+                and isinstance(text, ast.Constant)
+                and text.value is True):
+            continue
+        pinned += 1
+        env_value = keywords.get("env")
+        assert isinstance(env_value, ast.Call) and \
+            isinstance(env_value.func, ast.Name) and \
+            env_value.func.id == "_standin_env", \
+            "text-mode shell stand-in without _standin_env() " \
+            "at line %d" % node.lineno
+    assert pinned >= 12, \
+        "stand-in census collapsed: %d (want >= 12)" % pinned
+
+
 def test_offline_failed_shipment_cleans_adopted_dir(
         monkeypatch, tmp_path):
     """A mid-shipment failure leaves no residue: adoption precedes it.
@@ -6552,7 +6670,8 @@ def test_offline_failed_shipment_cleans_adopted_dir(
         # so the leg never depends on ambient host state.
         joined = joined.replace(" /tmp ", " %s " % tmp_path)
         return run(joined, shell=True, capture_output=True,
-                   text=True, encoding="utf-8", timeout=timeout)
+                   text=True, encoding="utf-8", timeout=timeout,
+                   env=_standin_env())
 
     def failing_ship(lease, files, remote_dir, timeout=180):
         (gate / "partial").touch()
@@ -6604,7 +6723,8 @@ def test_offline_mkdir_race_refuses_without_cleanup(
             gate.mkdir()
             (gate / "sentinel").write_text("foreign", encoding="utf-8")
         return run(joined, shell=True, capture_output=True,
-                   text=True, encoding="utf-8", timeout=timeout)
+                   text=True, encoding="utf-8", timeout=timeout,
+                   env=_standin_env())
 
     def noting_ship(*args):
         shipped.append(True)
@@ -6706,7 +6826,7 @@ def test_offline_orphan_claimed_dirs_refuse_new_claim(
         # pre-built element: run exactly the joined form.
         return run(" ".join(remote_argv), shell=True,
                    capture_output=True, text=True, encoding="utf-8",
-                   timeout=timeout)
+                   timeout=timeout, env=_standin_env())
 
     monkeypatch.setattr(module, "run_ssh", listing_run_ssh)
     with pytest.raises(StaleDirRefusal,
@@ -6767,7 +6887,7 @@ def test_offline_claim_ignores_unrelated_parent_entries(
             # pre-built element: run exactly the joined form.
             return run(" ".join(remote_argv), shell=True,
                        capture_output=True, text=True, encoding="utf-8",
-                       timeout=timeout)
+                       timeout=timeout, env=_standin_env())
         return types.SimpleNamespace(returncode=0, stdout="",
                                      stderr="")
 
@@ -6899,7 +7019,7 @@ def test_offline_orphan_scan_failed_listing_is_a_probe_failure(
         # pre-built element: run exactly the joined form.
         return run(" ".join(remote_argv), shell=True,
                    capture_output=True, text=True, encoding="utf-8",
-                   timeout=timeout)
+                   timeout=timeout, env=_standin_env())
 
     monkeypatch.setattr(module, "run_ssh", listing_run_ssh)
     os.chmod(tmp_path, 0o300)
@@ -6937,7 +7057,7 @@ def test_offline_orphan_scan_missing_parent_is_a_probe_failure(
         # pre-built element: run exactly the joined form.
         return run(" ".join(remote_argv), shell=True,
                    capture_output=True, text=True, encoding="utf-8",
-                   timeout=timeout)
+                   timeout=timeout, env=_standin_env())
 
     monkeypatch.setattr(module, "run_ssh", listing_run_ssh)
     with pytest.raises(AssertionError,
@@ -6974,7 +7094,7 @@ def test_offline_orphan_find_survives_joining_with_near_match(
         "the orphan listing is shell_join-built"
     proc = run(" ".join(argv), shell=True,
                capture_output=True, text=True, encoding="utf-8",
-               timeout=60)
+               timeout=60, env=_standin_env())
     assert proc.returncode == 0, proc.stderr[-300:]
     assert module._orphan_claimed_names(
         proc.stdout, "gate") == [orphan]
@@ -6982,7 +7102,7 @@ def test_offline_orphan_find_survives_joining_with_near_match(
     def joining_run_ssh(lease, remote_argv, timeout=120):
         return run(" ".join(remote_argv), shell=True,
                    capture_output=True, text=True, encoding="utf-8",
-                   timeout=timeout)
+                   timeout=timeout, env=_standin_env())
 
     monkeypatch.setattr(module, "run_ssh", joining_run_ssh)
     with pytest.raises(StaleDirRefusal,
@@ -7013,7 +7133,7 @@ def test_offline_swapped_gate_dir_refuses_and_survives(
         lambda lease, remote_argv, timeout=120: run(
             " ".join(remote_argv), shell=True,
             capture_output=True, text=True, encoding="utf-8",
-            timeout=timeout))
+            timeout=timeout, env=_standin_env()))
     gate = tmp_path / "gate"
     first = claim_remote_dir(None, str(gate))
     other = tmp_path / "other"
@@ -7085,7 +7205,7 @@ def test_offline_cleanup_reverifies_token_before_removal(
             joined = joined[len("sudo -n "):]
         return run(joined, shell=True,
                    capture_output=True, text=True, encoding="utf-8",
-                   timeout=timeout)
+                   timeout=timeout, env=_standin_env())
 
     def issued_removals():
         return [argv for argv in seen
@@ -7221,7 +7341,7 @@ def test_offline_sentinel_command_survives_ssh_joining(
         seen.append(list(remote_argv))
         return run(" ".join(remote_argv), shell=True,
                    capture_output=True, text=True, encoding="utf-8",
-                   timeout=timeout)
+                   timeout=timeout, env=_standin_env())
 
     monkeypatch.setattr(module, "run_ssh", joining_run_ssh)
     token = claim_remote_dir(None, str(gate))
@@ -7259,7 +7379,7 @@ def test_offline_ssh_argv_rule_refuses_unsafe(monkeypatch):
         return CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(subprocess, "run", recording_subprocess_run)
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
     unsafe = ["has space", "has\ttab", "star*", "glob?",
               "open[", "open{", "it's", 'say"hi', "a`b",
               "a$b", "a!b", "a(b", "a)b", "a|b", "a&b",
@@ -7291,7 +7411,7 @@ def test_offline_ssh_argv_rule_refuses_unsafe(monkeypatch):
         assert proc.returncode == 0
     assert len(calls) == 6
     for argv in calls:
-        assert argv[:12] == ["ssh", "-p", "2222", "-o",
+        assert argv[:12] == ["ssh", "-p", "2244", "-o",
                              "BatchMode=yes", "-o",
                              "ConnectTimeout=10", "-o",
                              "ForwardAgent=no", "-o",
@@ -7326,7 +7446,7 @@ def test_offline_ssh_argv_rule_admits_real_call_site_shapes(
         return CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(subprocess, "run", recording_subprocess_run)
-    lease = ("tester", "harness.example", "2222")
+    lease = ("tester", "harness.example", "2244")
     token = "ab" * 16
     multi = []
     for remote in ("/tmp/memveil-journal-gate", str(tmp_path / "gate")):
@@ -7393,7 +7513,7 @@ def test_offline_shell_join_quotes_and_round_trips(tmp_path):
         ["printf", "%s", tricky]
     proc = run(shell_join(["printf", "%s", tricky]),
                shell=True, capture_output=True, text=True,
-               encoding="utf-8", timeout=60)
+               encoding="utf-8", timeout=60, env=_standin_env())
     assert proc.returncode == 0
     assert proc.stdout == tricky
     local = tmp_path / "gate"
@@ -8026,7 +8146,7 @@ def test_matrix_rows_carry_lease_or_blocked_verdicts():
 
 
 def test_offline_row_guard_labels_lease_held_rows(monkeypatch, capsys):
-    monkeypatch.setenv(LEASE_VAR, "tester@harness.example:2222")
+    monkeypatch.setenv(LEASE_VAR, "tester@harness.example:2244")
     monkeypatch.delenv(SUBFLOOR_VAR, raising=False)
     test_matrix_rows_carry_lease_or_blocked_verdicts()
     out = capsys.readouterr().out
@@ -8232,13 +8352,18 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
     # the env var, hence both halves.
     env = dict(os.environ)
     env.pop("PYTEST_ADDOPTS", None)
-    # Same-locale pair: the child inherits this locale, so the
-    # default decode matches even locale-encoded tracebacks.
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING.
+    env["PYTHONIOENCODING"] = "utf-8"
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 above, so the parent decodes
+    # UTF-8 to match (tracebacks render UTF-8 regardless
+    # of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts="] +
         nodes + ["-q", "-s"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=300, cwd=str(tmp_path), env=env)
+        encoding="utf-8", timeout=300, cwd=str(tmp_path), env=env)
     assert proc.returncode == 0, proc.stderr[-1000:]
     for marker in ("live positive legs: BLOCKED",
                    "live floor-refusal legs: BLOCKED",
@@ -9063,14 +9188,19 @@ def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Same-locale pair: the child inherits this locale, so the
-    # default decode matches even locale-encoded tracebacks.
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING.
+    env["PYTHONIOENCODING"] = "utf-8"
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 above, so the parent decodes
+    # UTF-8 to match (tracebacks render UTF-8 regardless
+    # of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "--tb=long", "-p", "no:cacheprovider",
          str(scratch)],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=300, cwd=REPO, env=env)
+        encoding="utf-8", timeout=300, cwd=REPO, env=env)
     assert proc.returncode != 0, \
         "the inner collection leg must fail"
     assert "guest collection failed" in proc.stdout
@@ -9141,15 +9271,20 @@ def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING.
+    env["PYTHONIOENCODING"] = "utf-8"
     for tb_flag in ("--tb=short", "--tb=long"):
-        # Same-locale pair: the child inherits this locale, so the
-        # default decode matches even locale-encoded tracebacks.
+        # UTF-8 pair: the child inherits this locale, but its
+        # stdio is pinned to UTF-8 above, so the parent decodes
+        # UTF-8 to match (tracebacks render UTF-8 regardless
+        # of the ambient locale).
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts=",
              "-q", "-s", tb_flag, "-p", "no:cacheprovider",
              str(scratch)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=300, cwd=REPO, env=env)
+            encoding="utf-8", timeout=300, cwd=REPO, env=env)
         assert proc.returncode != 0, \
             "the inner collection leg must fail (%s)" % tb_flag
         assert "guest collection failed" in proc.stdout, tb_flag

@@ -410,6 +410,9 @@ def self_check():
         raise ValueError("self-check accepted a malformed count map")
     env = dict(os.environ)
     env.pop(GUEST_ENV, None)
+    # Lane contract: child stdio is UTF-8 even under a
+    # hostile ambient PYTHONIOENCODING.
+    env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--collect",
          "--module", "absent.ko", "--output", "absent",
