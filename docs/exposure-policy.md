@@ -100,3 +100,15 @@ most 64 ASCII characters. These are initial
 constraints, not permission to relax budgets after a
 failure. See [exposure coverage](exposure-coverage.md)
 for the capabilities a policy can require.
+
+## Worked policies
+
+Five authored policies in this file format ship with
+the ordinary exercise examples (offline text; nothing
+evaluates them yet): the healthy allowlist, the strict
+seeded allowlist, the lifecycle boundary, the baseline
+scope, and the inconclusive context policy. See the
+exercise index at `examples/exposure/README.md` and
+the [security walkthrough](security-walkthrough.md);
+each case directory holds its policy beside its README,
+answer sheet, and live-leg receipt.

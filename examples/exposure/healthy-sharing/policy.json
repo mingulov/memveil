@@ -1,0 +1,24 @@
+{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "healthy-sharing-allowlist",
+  "subject_scope": "virtio-queue-requests",
+  "applies_to": {"platform": "ordinary-linux", "profile": "pinned-at-execution"},
+  "required_sources": ["dma-virtio-paths"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "no-unexpected-queue",
+      "selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": [
+    {"exception_id": "admitted-device-path", "rule_id": "no-unexpected-queue", "field": "peer_class", "values": ["host-device"], "reason": "admitted device path"}
+  ],
+  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "steady ordinary traffic on the designated eligible harness (see README)"},
+  "expected_findings": ["On the exercise build the required source is unavailable, so evaluation is inconclusive, never conforming.", "Once the adapter ships: a queue request outside the admitted device peer is a violation; a request from the admitted device peer is a known deviation; an empty finalized capture with complete sources conforms.", "Shape pinned by golden case-conforms, case-deviates, case-violates-loss and case-unavailable."]
+}

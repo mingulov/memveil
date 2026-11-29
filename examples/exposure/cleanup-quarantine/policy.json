@@ -1,0 +1,22 @@
+{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "cleanup-lifecycle-boundary",
+  "subject_scope": "virtio-queue-lifetimes",
+  "applies_to": {"platform": "ordinary-linux", "profile": "pinned-at-execution"},
+  "required_sources": ["object-lineage"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "queues-released",
+      "selector": {"object_class": "queue", "source_id": "object-lineage"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": {"status": "released"}
+    }
+  ],
+  "exceptions": [],
+  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "one retained object plus one released control (see README)"},
+  "expected_findings": ["On the exercise build the required source is unavailable, so evaluation is inconclusive, never conforming.", "Once the adapter ships: an object still live at a finalized capture is a violation; released objects conform; an unfinalized capture is inconclusive, never teardown.", "Safe quarantine holds retained objects out of findings pending review; it never silently drops them.", "Shape pinned by golden case-boundary-ok and case-unavailable."]
+}
