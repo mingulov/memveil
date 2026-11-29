@@ -115,26 +115,42 @@ def _manifest(tmp_path, frozen, mutate=None):
     return dst
 
 
-def _child_python_env():
-    """UTF-8-stdio env for child-Python spawns.
+def run_child_python(argv, *, timeout, overrides=None, remove=(),
+                     cwd=None, stdin=subprocess.DEVNULL):
+    """Run a child Python with UTF-8 stdio pinned by construction.
 
-    Every `sys.executable` child in this module
-    (the confidential wrappers) runs with this env:
-    `PYTHONIOENCODING=utf-8` keeps the child's stdio
-    UTF-8 under a hostile ambient `PYTHONIOENCODING`,
-    and the parent decodes `encoding="utf-8"` to match
-    (a UTF-8 pair — Python tracebacks render UTF-8
-    regardless of the ambient locale, so the
-    same-locale exception for LOCALE-encoded tool
-    diagnostics never applies to Python-child stdio).
-    Fresh dict per call; callers set their arming and
-    manifest variables first (via `monkeypatch`,
-    which lands in `os.environ`) so this builder
-    carries them into the child.
+    The ONLY `sys.executable` spawn in this module
+    (the confidential wrappers behind `_run_wrapper`
+    and `_run_wrapper_with_candidate`): every caller
+    routes through here, so there is no caller-side
+    env to rebind, hoist, or mutate — the
+    use-before-binding, branch-order, and
+    method-mutation bypass shapes are inexpressible.
+    The env builds from `os.environ`, applies caller
+    `overrides`, drops `remove` names, and pins
+    `PYTHONIOENCODING=utf-8` LAST, so no override or
+    removal can unset it; the parent decodes
+    `encoding="utf-8"` to match (a UTF-8 pair —
+    Python tracebacks render UTF-8 regardless of the
+    ambient locale, so the same-locale exception for
+    LOCALE-encoded tool diagnostics never applies to
+    Python-child stdio). There is deliberately NO raw
+    `env` parameter: an `env` passthrough would
+    reintroduce the bypass. Fresh dict per call;
+    callers set their arming and manifest variables
+    first (via `monkeypatch`, which lands in
+    `os.environ`) so this helper carries them into
+    the child.
     """
     env = dict(os.environ)
+    env.update(overrides or {})
+    for var in remove:
+        env.pop(var, None)
     env["PYTHONIOENCODING"] = "utf-8"
-    return env
+    return subprocess.run(
+        [sys.executable, *argv],
+        stdin=stdin, capture_output=True, text=True,
+        encoding="utf-8", timeout=timeout, cwd=cwd, env=env)
 
 
 def _run_wrapper(monkeypatch, wrapper, arming, manifest_var, manifest):
@@ -142,14 +158,8 @@ def _run_wrapper(monkeypatch, wrapper, arming, manifest_var, manifest):
     monkeypatch.setenv(manifest_var, manifest)
     monkeypatch.delenv("MV_CANDIDATE_MANIFEST", raising=False)
     monkeypatch.delenv("MV_BUNDLE_TARBALL", raising=False)
-    # UTF-8 pair: the child inherits this locale, but its
-    # stdio is pinned to UTF-8 by `_child_python_env`,
-    # so the parent decodes UTF-8 to match (tracebacks
-    # render UTF-8 regardless of the ambient locale).
-    return subprocess.run(
-        [sys.executable, os.path.join(CONFIDENTIAL, wrapper)],
-        capture_output=True, text=True, encoding="utf-8",
-        timeout=300, env=_child_python_env())
+    return run_child_python([os.path.join(CONFIDENTIAL, wrapper)],
+                            timeout=300, stdin=None)
 
 
 WRAPPER_CASES = (("test_range_checks.py", "MEMVEIL_CONFIDENTIAL_RANGES",
@@ -169,14 +179,8 @@ def _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
     monkeypatch.setenv(manifest_var, manifest)
     monkeypatch.setenv("MV_CANDIDATE_MANIFEST", candidate)
     monkeypatch.delenv("MV_BUNDLE_TARBALL", raising=False)
-    # UTF-8 pair: the child inherits this locale, but its
-    # stdio is pinned to UTF-8 by `_child_python_env`,
-    # so the parent decodes UTF-8 to match (tracebacks
-    # render UTF-8 regardless of the ambient locale).
-    return subprocess.run(
-        [sys.executable, os.path.join(CONFIDENTIAL, wrapper)],
-        capture_output=True, text=True, encoding="utf-8",
-        timeout=300, env=_child_python_env())
+    return run_child_python([os.path.join(CONFIDENTIAL, wrapper)],
+                            timeout=300, stdin=None)
 
 
 def _signed_manifest(tmp_path, frozen, candidate_bytes, name):
@@ -232,136 +236,92 @@ def _loader_candidate_bytes(source_commit, files):
 
 
 def test_selftest_child_python_spawns_pin_utf8_stdio(monkeypatch):
-    """Every child-Python spawn pins UTF-8 stdio via one builder.
+    """Every child-Python spawn pins UTF-8 stdio via one helper.
 
     Each `sys.executable` child (the confidential
     wrappers behind `_run_wrapper` and
-    `_run_wrapper_with_candidate`) must run with
-    `_child_python_env()` and be decoded
+    `_run_wrapper_with_candidate`) must run through
+    `run_child_python`, which builds the env itself
+    and pins `PYTHONIOENCODING=utf-8` LAST, after
+    caller overrides, with the parent decoding
     `encoding="utf-8"`: without the pin a hostile
     ambient `PYTHONIOENCODING` makes the child emit
     UTF-16 and the positive `FAIL`-line assertions
-    collapse. Three deterministic pins (no hostile
-    ambient needed): the env builder forces
-    `PYTHONIOENCODING=utf-8` over a hostile ambient
-    value; a marker probe through the builder still
-    decodes exactly under that hostile value; and an
-    AST census requires every `sys.executable` spawn
-    in this module to pass that env (the tripwire
-    count guards a silently empty scan).
+    collapse. Five deterministic pins (no hostile
+    ambient needed): a marker probe through the
+    helper still decodes exactly under a hostile
+    ambient value; the ambient env flows through
+    the helper; caller overrides apply; a hostile
+    pin override still loses to the helper's last
+    pin; and an AST census requires the module's
+    single `sys.executable` reference to sit inside
+    the helper's own `run()` call, with the pin
+    stored after every override/removal merge (the
+    tripwire count guards a silently empty scan).
     """
     import ast
 
     monkeypatch.setenv("PYTHONIOENCODING", "utf-16")
     monkeypatch.setenv("MV_CHILD_SENTINEL", "flows-through")
-    env = _child_python_env()
-    assert env["PYTHONIOENCODING"] == "utf-8"
-    assert env["MV_CHILD_SENTINEL"] == "flows-through"
-    assert env is not _child_python_env()
-    probe = subprocess.run(
-        [sys.executable, "-c", "print('CHILD-STDIO-MARKER')"],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        encoding="utf-8", timeout=60, env=_child_python_env())
+    probe = run_child_python(
+        ["-c", "print('CHILD-STDIO-MARKER')"], timeout=60)
     assert probe.returncode == 0, probe.stderr[-500:]
     assert probe.stdout.splitlines() == ["CHILD-STDIO-MARKER"], \
         probe.stdout[:200]
+    flow = run_child_python(
+        ["-c", "import os; print(os.environ.get('MV_CHILD_SENTINEL'))"],
+        timeout=60)
+    assert flow.returncode == 0, flow.stderr[-500:]
+    assert flow.stdout.splitlines() == ["flows-through"], \
+        flow.stdout[:200]
+    pinned = run_child_python(
+        ["-c", "import os; print(os.environ.get('MV_CHILD_SENTINEL')); "
+               "print(os.environ.get('PYTHONIOENCODING'))"],
+        timeout=60,
+        overrides={"MV_CHILD_SENTINEL": "override-wins",
+                   "PYTHONIOENCODING": "utf-16"})
+    assert pinned.returncode == 0, pinned.stderr[-500:]
+    assert pinned.stdout.splitlines() == ["override-wins", "utf-8"], \
+        pinned.stdout[:200]
     with open(os.path.abspath(__file__), encoding="utf-8") as stream:
         tree = ast.parse(stream.read())
-    # Names bound from the builder still route through
-    # it — but only inside the function that binds
-    # them, and only while nothing rebinds them: bare
-    # names are function-scoped, so each spawn is
-    # checked against its OWN function's bindings (a
-    # module-global name set would let one helper's
-    # binding cover another's regressed spawn), and
-    # any store to the name AFTER the builder binding
-    # fails the census. Subscript mutation (`env["X"]
-    # = ...`) is not a store to the name and stays
-    # allowed.
+    # Structural invariant: exactly one helper owns
+    # child-Python spawning, so there is no
+    # caller-side env to attack — the
+    # use-before-binding, branch-order, and
+    # method-mutation bypass shapes are inexpressible
+    # (no `env=` to rebind, hoist, or mutate). The
+    # census pins the structure: the helper takes no
+    # raw `env` parameter (an `env` passthrough would
+    # reintroduce the bypass); the module's single
+    # `sys.executable` reference sits inside the
+    # helper's own `run()` call (text + UTF-8 decode,
+    # env built in-helper); every override/removal
+    # merge precedes the stdio pin; the pin precedes
+    # the `run()` call. The floor is exact: adding OR
+    # removing a spawn without updating the helper
+    # fails.
     parents = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
             parents[child] = node
-
-    def is_builder_call(value):
-        return isinstance(value, ast.Call) \
-            and isinstance(value.func, ast.Name) \
-            and value.func.id == "_child_python_env"
-
-    def bindings_in(scope):
-        """Builder vs other binding positions, per name.
-
-        Nested function/lambda bodies are their own
-        scopes and stay excluded. Positions are
-        (lineno, col) source order; match-statement
-        nodes are matched by type name so the scan
-        parses on older Pythons too.
-        """
-        built = {}
-        rest = {}
-
-        def note(mapping, name, node):
-            mapping.setdefault(name, []).append(
-                (node.lineno, node.col_offset))
-
-        def visit(node):
-            for child in ast.iter_child_nodes(node):
-                if isinstance(child, (ast.FunctionDef,
-                                      ast.AsyncFunctionDef,
-                                      ast.Lambda)):
-                    continue
-                if isinstance(child, ast.Name) \
-                        and isinstance(child.ctx, (ast.Store,
-                                                  ast.Del)):
-                    target = rest
-                    if isinstance(child.ctx, ast.Store):
-                        holder = parents[child]
-                        if isinstance(holder, ast.Assign) \
-                                and is_builder_call(
-                                    holder.value) \
-                                and child in holder.targets:
-                            target = built
-                    note(target, child.id, child)
-                elif isinstance(child, ast.ExceptHandler) \
-                        and child.name is not None:
-                    note(rest, child.name, child)
-                elif type(child).__name__ in ("MatchAs",
-                                              "MatchStar") \
-                        and child.name is not None:
-                    note(rest, child.name, child)
-                elif type(child).__name__ == "MatchMapping" \
-                        and child.rest is not None:
-                    note(rest, child.rest, child)
-                elif isinstance(child, (ast.Import,
-                                        ast.ImportFrom)):
-                    for alias in child.names:
-                        if alias.asname is not None:
-                            note(rest, alias.asname, child)
-                elif isinstance(child, ast.arguments):
-                    found = list(child.args) \
-                        + list(child.posonlyargs) \
-                        + list(child.kwonlyargs)
-                    for arg in found:
-                        note(rest, arg.arg, arg)
-                    for arg in (child.vararg, child.kwarg):
-                        if arg is not None:
-                            note(rest, arg.arg, arg)
-                elif isinstance(child, (ast.Global,
-                                        ast.Nonlocal)):
-                    for name in child.names:
-                        note(rest, name, child)
-                visit(child)
-
-        visit(scope)
-        return built, rest
-
-    scopes = {node: bindings_in(node)
-              for node in ast.walk(tree)
-              if isinstance(node, (ast.FunctionDef,
-                                   ast.AsyncFunctionDef))}
-    scopes[tree] = bindings_in(tree)
-    pinned = 0
-    checked = []
+    helpers = [node for node in ast.walk(tree)
+               if isinstance(node, ast.FunctionDef)
+               and node.name == "run_child_python"]
+    assert len(helpers) == 1, \
+        "want exactly one run_child_python helper, found %d" \
+        % len(helpers)
+    helper = helpers[0]
+    given = list(helper.args.args) \
+        + list(helper.args.posonlyargs) \
+        + list(helper.args.kwonlyargs)
+    params = [arg.arg for arg in given]
+    for extra in (helper.args.vararg, helper.args.kwarg):
+        if extra is not None:
+            params.append(extra.arg)
+    assert "env" not in params, \
+        "run_child_python must take no raw env parameter"
+    runs = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -378,60 +338,88 @@ def test_selftest_child_python_spawns_pin_utf8_stdio(monkeypatch):
             and isinstance(child.value, ast.Name)
             and child.value.id == "sys"
             for child in ast.walk(node))
-        if not has_child:
-            continue
-        pinned += 1
-        checked.append(node)
-        keywords = {key.arg: key.value for key in node.keywords
-                    if key.arg is not None}
-        text = keywords.get("text")
-        assert isinstance(text, ast.Constant) \
-            and text.value is True, \
-            "child-Python spawn without text=True " \
-            "at line %d" % node.lineno
-        codec = keywords.get("encoding")
-        assert isinstance(codec, ast.Constant) \
-            and codec.value == "utf-8", \
-            "child-Python spawn without encoding=utf-8 " \
-            "at line %d" % node.lineno
-        holder = keywords.get("env")
-        if isinstance(holder, ast.Call) \
-                and isinstance(holder.func, ast.Name) \
-                and holder.func.id == "_child_python_env":
-            ok = True
-            detail = ""
-        elif isinstance(holder, ast.Name):
-            scope = node
-            while scope not in scopes:
-                scope = parents[scope]
-            built, rest = scopes[scope]
-            bound = built.get(holder.id, [])
-            if not bound:
-                ok = False
-                detail = "without _child_python_env()"
-            else:
-                latest = max(bound)
-                rebound = [pos for pos in rest.get(holder.id, [])
-                           if pos > latest]
-                ok = not rebound
-                if rebound:
-                    detail = "with env rebound after " \
-                        "_child_python_env()"
-                else:
-                    detail = ""
-        else:
-            ok = False
-            detail = "without _child_python_env()"
-        assert ok, \
-            "child-Python spawn %s at line %d" % (detail, node.lineno)
+        if has_child:
+            runs.append(node)
+    assert len(runs) == 1, \
+        "want exactly one child-Python run() call, found %d" \
+        % len(runs)
+    spawn = runs[0]
+    scope = spawn
+    while scope is not helper and scope is not tree:
+        scope = parents[scope]
+    assert scope is helper, \
+        "child-Python run() outside run_child_python " \
+        "at line %d" % spawn.lineno
+    keywords = {key.arg: key.value for key in spawn.keywords
+                if key.arg is not None}
+    text = keywords.get("text")
+    assert isinstance(text, ast.Constant) \
+        and text.value is True, \
+        "child-Python spawn without text=True " \
+        "at line %d" % spawn.lineno
+    codec = keywords.get("encoding")
+    assert isinstance(codec, ast.Constant) \
+        and codec.value == "utf-8", \
+        "child-Python spawn without encoding=utf-8 " \
+        "at line %d" % spawn.lineno
+    holder = keywords.get("env")
+    assert isinstance(holder, ast.Name), \
+        "child-Python spawn without an in-helper env name " \
+        "at line %d" % spawn.lineno
+    target = holder.id
+    bound = [node for node in ast.walk(helper)
+             if isinstance(node, ast.Name)
+             and node.id == target
+             and isinstance(node.ctx, ast.Store)]
+    assert bound, \
+        "child-Python env name never bound in run_child_python"
+
+    def pin_key(node):
+        key = node.slice
+        if type(key).__name__ == "Index":
+            key = key.value
+        if isinstance(key, ast.Constant):
+            return key.value
+        return None
+
+    pins = []
+    merges = []
+    for node in ast.walk(helper):
+        if isinstance(node, ast.Subscript) \
+                and isinstance(node.ctx, ast.Store) \
+                and isinstance(node.value, ast.Name) \
+                and node.value.id == target \
+                and pin_key(node) == "PYTHONIOENCODING":
+            pins.append(node)
+        elif isinstance(node, ast.Call) \
+                and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in ("update", "pop") \
+                and isinstance(node.func.value, ast.Name) \
+                and node.func.value.id == target:
+            merges.append(node)
+    assert len(pins) == 1, \
+        "want exactly one stdio pin store, found %d" % len(pins)
+    pin = pins[0]
+    stored = parents[pin]
+    assert isinstance(stored, ast.Assign) \
+        and isinstance(stored.value, ast.Constant) \
+        and stored.value.value == "utf-8", \
+        "stdio pin must store utf-8 at line %d" % pin.lineno
+    assert merges, \
+        "no override/removal merge in run_child_python"
+    pin_pos = (pin.lineno, pin.col_offset)
+    for merge in merges:
+        assert (merge.lineno, merge.col_offset) < pin_pos, \
+            "env merge after the stdio pin at line %d" % merge.lineno
+    assert pin_pos < (spawn.lineno, spawn.col_offset), \
+        "stdio pin after the run() call at line %d" % spawn.lineno
     # Reference-count rule: EVERY `sys.executable`
-    # reference in the module must sit inside a
-    # census-checked `run()` call — a hoisted argv
-    # (reference outside any checked call) fails even
-    # though the `run()` itself may look fine. The
-    # floor is exact: adding OR removing a spawn
-    # without updating the census fails.
-    seen = set(checked)
+    # reference in the module must sit inside the
+    # helper's own `run()` call — a direct spawn
+    # outside the helper fails even though the
+    # helper itself may look fine. The floor is
+    # exact: adding OR removing a spawn without
+    # updating the helper fails.
     refs = [child for child in ast.walk(tree)
             if isinstance(child, ast.Attribute)
             and child.attr == "executable"
@@ -439,14 +427,14 @@ def test_selftest_child_python_spawns_pin_utf8_stdio(monkeypatch):
             and child.value.id == "sys"]
     for ref in refs:
         scope = ref
-        while scope not in seen and scope is not tree:
+        while scope is not spawn and scope is not tree:
             scope = parents[scope]
-        assert scope in seen, \
-            "sys.executable reference outside any checked " \
+        assert scope is spawn, \
+            "sys.executable reference outside the helper " \
             "run() at line %d" % ref.lineno
-    assert len(refs) == pinned == 3, \
+    assert len(refs) == len(runs) == 1, \
         "child-Python census drift: %d references vs %d " \
-        "checked (want 3 == 3)" % (len(refs), pinned)
+        "checked (want 1 == 1)" % (len(refs), len(runs))
 
 
 def test_selftest_missing_native_cases_rejected():
