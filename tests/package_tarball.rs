@@ -99,6 +99,33 @@ fn tarball_layout() {
             "bundle lacks examples/policies/{name}"
         );
     }
+    assert!(
+        set.bundle
+            .join("examples")
+            .join("exposure")
+            .join("README.md")
+            .is_file(),
+        "bundle lacks examples/exposure/README.md"
+    );
+    for case in [
+        "cleanup-quarantine",
+        "healthy-sharing",
+        "incomplete-observation",
+        "pre-attach-baseline",
+        "seeded-sharing",
+    ] {
+        for name in ["README.md", "policy.json"] {
+            assert!(
+                set.bundle
+                    .join("examples")
+                    .join("exposure")
+                    .join(case)
+                    .join(name)
+                    .is_file(),
+                "bundle lacks examples/exposure/{case}/{name}"
+            );
+        }
+    }
     // Known deltas: no bridge, no conda/pixi runtime, no Mojo texts.
     let mut bridge = Vec::new();
     let mut stack = vec![set.bundle.clone()];
@@ -2260,6 +2287,86 @@ fn validate_tag_rejects() {
             String::from_utf8_lossy(&out.stderr).contains("bad bundle tag"),
             "tag {bad:?}: {}",
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn malformed_exposure_refuses() {
+    // The exposure staging gate mirrors the policies branch: a
+    // missing index README or a case without its worked policy
+    // refuses the seal fail-closed, never a partial bundle.
+    // Each damage runs the real packager against a git-free
+    // export of the pinned tree, so the refusal proves the
+    // seal path itself, not a helper alone.
+    let root = h::pristine_root();
+    let binary = h::ensure_release_binary();
+    let bpf = h::bpf_out_dir();
+    let script = h::scripts_dir().join("package-tarball.py");
+    for (damage, remove) in [
+        ("missing-index", "examples/exposure/README.md"),
+        (
+            "case-without-policy",
+            "examples/exposure/healthy-sharing/policy.json",
+        ),
+    ] {
+        let tmp = h::scratch(&format!("exposure-{damage}"));
+        let export = tmp.join("root");
+        fs::create_dir_all(&export).unwrap();
+        let archive = tmp.join("tree.tar");
+        h::run_ok(
+            "git",
+            &[
+                "-C",
+                root.to_str().unwrap(),
+                "archive",
+                "HEAD",
+                "-o",
+                archive.to_str().unwrap(),
+            ],
+            None,
+        );
+        h::run_ok(
+            "tar",
+            &[
+                "-x",
+                "-f",
+                archive.to_str().unwrap(),
+                "-C",
+                export.to_str().unwrap(),
+            ],
+            None,
+        );
+        let victim = export.join(remove);
+        assert!(victim.is_file(), "{damage}: setup lacks {remove}");
+        fs::remove_file(&victim).unwrap();
+        let dest = tmp.join("out");
+        let proc = h::run(
+            "python3",
+            &[
+                script.to_str().unwrap(),
+                "--root",
+                export.to_str().unwrap(),
+                "--binary",
+                binary.to_str().unwrap(),
+                "--bpf-dir",
+                bpf.to_str().unwrap(),
+                "--out",
+                dest.to_str().unwrap(),
+            ],
+            None,
+        );
+        assert!(!proc.status.success(), "{damage} packaged");
+        let stderr = String::from_utf8_lossy(&proc.stderr);
+        assert!(
+            stderr.contains("missing ") && stderr.contains(remove),
+            "{damage}: {stderr}"
+        );
+        assert!(
+            !dest
+                .join(format!("memveil-{}", h::engine_version()))
+                .exists(),
+            "{damage} refusal left a bundle"
         );
     }
 }

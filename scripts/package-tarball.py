@@ -31,6 +31,8 @@ Layout of ``dist/memveil-<version>/``::
                            (worked example with oracle logs)
     examples/policies/     authored policy files (worked examples
                            for the offline policy evaluator)
+    examples/exposure/     operator walkthroughs (index plus
+                           per-case policy/answer/receipt files)
     LICENSE, LICENSES/   MemVeil's own license texts
     licenses/              GCC runtime texts for the shipped lib
     licenses/crates/       per-crate notice files staged from
@@ -2008,6 +2010,26 @@ def main(argv):
             fail("no policy files under %s" % policies)
         shutil.copytree(policies,
                         os.path.join(staged, "examples", "policies"))
+        # Exposure walkthroughs: the index plus one directory per
+        # case, each carrying its worked policy. Cases ship no
+        # captures by design, so the gate mirrors the policies
+        # branch (index README plus README + policy.json per
+        # case), never the capture branch; the whole tree ships
+        # with its .md artifacts.
+        exposure = os.path.join(root, "examples", "exposure")
+        if not os.path.isfile(os.path.join(exposure, "README.md")):
+            fail("missing %s" % os.path.join(exposure, "README.md"))
+        cases = sorted(name for name in os.listdir(exposure)
+                       if os.path.isdir(os.path.join(exposure, name)))
+        if not cases:
+            fail("no exposure cases under %s" % exposure)
+        for case in cases:
+            case_dir = os.path.join(exposure, case)
+            for name in ("README.md", "policy.json"):
+                if not os.path.isfile(os.path.join(case_dir, name)):
+                    fail("missing %s" % os.path.join(case_dir, name))
+        shutil.copytree(exposure,
+                        os.path.join(staged, "examples", "exposure"))
 
         # License texts: MemVeil's own plus the GCC runtime texts
         # for the shipped lib. A missing text fails the package.

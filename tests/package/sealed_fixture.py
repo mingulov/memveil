@@ -77,6 +77,48 @@ SHAPED_EXTRA_FILES = {
     b"synthetic example\n",
     "examples/policies/lifecycle-boundary.json":
     b"synthetic example\n",
+    "examples/exposure/README.md":
+    b"synthetic example\n",
+    "examples/exposure/cleanup-quarantine/README.md":
+    b"synthetic example\n",
+    "examples/exposure/cleanup-quarantine/answer-template.md":
+    b"synthetic example\n",
+    "examples/exposure/cleanup-quarantine/live-leg-receipt.md":
+    b"synthetic example\n",
+    "examples/exposure/cleanup-quarantine/policy.json":
+    b"synthetic example\n",
+    "examples/exposure/healthy-sharing/README.md":
+    b"synthetic example\n",
+    "examples/exposure/healthy-sharing/answer-template.md":
+    b"synthetic example\n",
+    "examples/exposure/healthy-sharing/live-leg-receipt.md":
+    b"synthetic example\n",
+    "examples/exposure/healthy-sharing/policy.json":
+    b"synthetic example\n",
+    "examples/exposure/incomplete-observation/README.md":
+    b"synthetic example\n",
+    "examples/exposure/incomplete-observation/answer-template.md":
+    b"synthetic example\n",
+    "examples/exposure/incomplete-observation/live-leg-receipt.md":
+    b"synthetic example\n",
+    "examples/exposure/incomplete-observation/policy.json":
+    b"synthetic example\n",
+    "examples/exposure/pre-attach-baseline/README.md":
+    b"synthetic example\n",
+    "examples/exposure/pre-attach-baseline/answer-template.md":
+    b"synthetic example\n",
+    "examples/exposure/pre-attach-baseline/live-leg-receipt.md":
+    b"synthetic example\n",
+    "examples/exposure/pre-attach-baseline/policy.json":
+    b"synthetic example\n",
+    "examples/exposure/seeded-sharing/README.md":
+    b"synthetic example\n",
+    "examples/exposure/seeded-sharing/answer-template.md":
+    b"synthetic example\n",
+    "examples/exposure/seeded-sharing/live-leg-receipt.md":
+    b"synthetic example\n",
+    "examples/exposure/seeded-sharing/policy.json":
+    b"synthetic example\n",
     "LICENSES/GPL-2.0-or-later.txt":
     b"synthetic license\n",
     "LICENSES/GPL-2.0.txt":
@@ -335,7 +377,7 @@ def _shape_bundle(fix, dest):
         path.write_bytes(data)
         files[rel] = _sha_bytes(data)
     # The workshop's demo example has no FHS destination in
-    # the real packagers (they stage only the three worked
+    # the real packagers (they stage only the four worked
     # examples), so it leaves the shaped closure.
     demo = bundle / "examples" / "demo" / "fixture.txt"
     demo.unlink()

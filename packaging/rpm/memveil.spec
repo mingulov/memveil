@@ -142,6 +142,8 @@ cp -rp "$B/examples/lifecycle-copy" \
     "%{buildroot}/usr/share/memveil/docs/examples/lifecycle-copy"
 cp -rp "$B/examples/policies" \
     "%{buildroot}/usr/share/memveil/docs/examples/policies"
+cp -rp "$B/examples/exposure" \
+    "%{buildroot}/usr/share/memveil/docs/examples/exposure"
 mkdir -p "%{buildroot}/usr/share/doc/memveil"
 cat > "%{buildroot}/usr/share/doc/memveil/copyright" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
