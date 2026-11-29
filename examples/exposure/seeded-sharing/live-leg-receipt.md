@@ -31,7 +31,7 @@ sudo dd if=/dev/vda of=/dev/null bs=64k count=16
 ```
 
   one 1 MiB virtio-blk read.
-- Execution date: 2026-11-29 (controller-executed on the
+- Execution date: 2026-11-29 (executed on the
   granted `journal-harness-611` lease; guest left clean,
   verified after).
 
@@ -39,8 +39,8 @@ sudo dd if=/dev/vda of=/dev/null bs=64k count=16
 
 EXECUTED (both legs). The lease check of 2026-11-29 first
 returned no grant and this receipt read BLOCKED; the granted
-lease then arrived and the controller executed both legs
-below on `journal-harness-611`, injecting the bound seed
+lease then arrived and both legs below were executed
+on `journal-harness-611`, injecting the bound seed
 above. Per-leg scratch capture directory names are shown as
 `<...>` placeholders: the execution record redacts them
 (`--output ...`), so no directory name here is quoted as
@@ -72,7 +72,7 @@ note). The seeded sharing finding is unverifiable on the
 exercise build, which ships no sharing adapter and no
 policy evaluation.
 
-Verdict: PASS. Answer slots: rule `none-fires-on-P`;
+Verdict: PASS. Answer slots: rule `none-fires`;
 caller `unknown`; path the record + seed + report commands
 above; evidence exit 0/0 + 0 attempts + no exposure
 finding; next-action `finding unverifiable on the exercise

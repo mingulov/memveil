@@ -14,7 +14,7 @@ source `79110c0`); designated harnesses `journal-harness-611`
 for the baseline-coverage probe and `journal-harness-01`
 (Ubuntu 24.04.5, kernel 6.8.0-147-generic, below floor) for
 the typed floor refusal; status EXECUTED
-(controller-executed 2026-11-29 on the granted leases) —
+(2026-11-29 on the granted leases) —
 see `live-leg-receipt.md`; receipt date 2026-11-29.
 
 An honest late-attach baseline: the operator probes the

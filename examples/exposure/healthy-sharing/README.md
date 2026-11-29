@@ -11,7 +11,7 @@ Provenance: provisional 0.2.0 exercise build (tarball sha256
 `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
 source `79110c0`); designated harness `journal-harness-611`
 (Ubuntu 26.04, kernel 7.0.0-43-generic, eligible: 6.11+);
-status EXECUTED (controller-executed 2026-11-29 on the
+status EXECUTED (2026-11-29 on the
 granted lease) — see `live-leg-receipt.md`; receipt date
 2026-11-29.
 

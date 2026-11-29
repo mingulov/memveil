@@ -34,8 +34,8 @@ by exact exit, stderr, and number agreement.
   typed floor refusal. No other machine is an applicable
   cell.
 - A granted lease per harness. Ten live legs plus two
-  held-out workloads ran controller-executed on
-  2026-11-29 on the granted leases (guests left clean,
+  held-out workloads were executed on 2026-11-29
+  on the granted leases (guests left clean,
   verified after). Exact commands, workload bindings, exit
   codes, outputs, hashes, and kernel and profile
   identities are pinned per case in its live-leg receipt.

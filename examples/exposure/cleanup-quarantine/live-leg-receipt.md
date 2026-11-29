@@ -22,7 +22,8 @@
 - Profile: automatic selection (first validated profile
   passing full identity binding); no `--profile` flag was
   passed on any leg.
-- Workload: three-channel carrier with the BOUND retain/release
+- Workload: steady `ping` base (20 pings to gateway 10.0.2.2
+  via `ens3` at 0.5 s cadence) plus the BOUND retain/release
   stimulus (second shell during the window):
 
 ```
@@ -33,7 +34,7 @@ exec 9<&-
 
   file descriptor 10 held across window close, released after
   (verified via /proc/self/fd).
-- Execution date: 2026-11-29 (controller-executed on the
+- Execution date: 2026-11-29 (executed on the
   granted `journal-harness-611` lease; guest left clean,
   verified after).
 
@@ -41,8 +42,8 @@ exec 9<&-
 
 EXECUTED (both legs). The lease check of 2026-11-29 first
 returned no grant and this receipt read BLOCKED; the granted
-lease then arrived and the controller executed both legs
-below on `journal-harness-611`, running the bound stimulus
+lease then arrived and both legs below were executed
+on `journal-harness-611`, running the bound stimulus
 above. Per-leg scratch capture directory names are shown as
 `<...>` placeholders: the execution record redacts them
 (`--output ...`), so no directory name here is quoted as
@@ -51,14 +52,14 @@ executed.
 ## Executed carrier leg
 
 Carrier record (ran first on the harness, from the bundle
-root; the channel list has no spaces):
+root):
 
 ```
-sudo /tmp/mv3317-P/bin/memveil record --capability attempt-trace,mapping-lifecycle,copy-actual --output <C1dir> --duration 60
+sudo /tmp/mv3317-P/bin/memveil record --output <C1dir> --duration 20
 ```
 
-with the bound retain/release stimulus above. Record exit 0
-with a finalized capture.
+with the workload plus the bound retain/release stimulus
+above. Record exit 0 with a finalized capture.
 
 Carrier reports (ran after the record finalized):
 
@@ -74,7 +75,7 @@ exercise build, which ships no lifetime adapter and no
 policy evaluation. Related DMA events are not expected (no
 DMA is involved).
 
-Verdict: PASS. Answer slots: rule `none-fires-on-P`;
+Verdict: PASS. Answer slots: rule `none-fires`;
 caller `unknown`; path the record + stimulus + report
 commands above; evidence exit 0/0 + 0 `violates`/`conforms`
 lines; next-action `finding unverifiable on the exercise

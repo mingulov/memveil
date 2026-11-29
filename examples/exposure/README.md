@@ -23,7 +23,7 @@ source `79110c0`); designated harnesses
 `journal-harness-611` (Ubuntu 26.04, kernel 7.0.0-43-generic,
 eligible: 6.11+) and `journal-harness-01` (Ubuntu
 24.04.5, kernel 6.8.0-147-generic, below floor); live legs
-EXECUTED (controller-executed 2026-11-29 on the granted
+EXECUTED (2026-11-29 on the granted
 leases) — see the per-case live-leg receipts; receipt date
 2026-11-29. The exercise tarball extracts to a nested
 `memveil-0.2.0/` top directory: `cd` into it (or strip that

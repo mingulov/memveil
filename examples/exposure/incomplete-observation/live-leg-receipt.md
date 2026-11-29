@@ -25,7 +25,7 @@
 - Workload: steady `ping` base (see `README.md`): 20 pings to
   gateway 10.0.2.2 via `ens3` (virtio-net) at 0.5 s cadence
   during the 20 s window.
-- Execution date: 2026-11-29 (controller-executed on the
+- Execution date: 2026-11-29 (executed on the
   granted `journal-harness-611` lease; guest left clean,
   verified after).
 
@@ -33,8 +33,8 @@
 
 EXECUTED (both fresh-capture legs). The lease check of
 2026-11-29 first returned no grant and this receipt read
-BLOCKED; the granted lease then arrived and the controller
-executed both legs below on `journal-harness-611`. Per-leg
+BLOCKED; the granted lease then arrived and both legs
+below were executed on `journal-harness-611`. Per-leg
 scratch capture directory names are shown as `<...>`
 placeholders: the execution record redacts them (`--output
 ...`), so no directory name here is quoted as executed. The

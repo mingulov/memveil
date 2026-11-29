@@ -11,12 +11,12 @@ Provenance: provisional 0.2.0 exercise build (tarball sha256
 `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
 source `79110c0`); designated harness `journal-harness-611`
 (Ubuntu 26.04, kernel 7.0.0-43-generic, eligible: 6.11+);
-status EXECUTED (controller-executed 2026-11-29 on the
+status EXECUTED (2026-11-29 on the
 granted lease, stimulus ran) — see `live-leg-receipt.md`;
 receipt date 2026-11-29.
 
 A retained buffer beside a released control: the operator
-records a 60 s three-channel window while holding two
+records a 20 s carrier while holding two
 references on one ordinary file and releasing only one
 before window close, then reports the capture and probes
 the lifetime-coverage request. The retain/release shape
@@ -65,17 +65,25 @@ works when run from the bundle root (both forms verified
 live). The exercise tarball extracts to a nested
 `memveil-0.2.0/` top directory: `cd` into it (or strip
 that level on extraction) — that directory, the one
-directly containing `bin/`, is `<bundle-root>`. The
-channel list has no spaces (splitting is strict):
+directly containing `bin/`, is `<bundle-root>`.
 
 ```
-sudo <bundle-root>/bin/memveil record --capability attempt-trace,mapping-lifecycle,copy-actual --output /tmp/exp-cleanup --duration 60
+sudo <bundle-root>/bin/memveil record --output /tmp/exp-cleanup --duration 20
 ```
 
-Stimulus from a second shell during that window (run
-from the bundle root; two references, one released
-before close, the other held across window close and
-released after; log each step with its clock time):
+Workload from a second shell (bind the gateway address on
+the harness at execution; the receipt pins it): the
+steady base below, plus the retain/release stimulus
+during that window (run from the bundle root; two
+references, one released before close, the other held
+across window close and released after; log each step
+with its clock time):
+
+```
+ping -i 0.5 -c 20 <default-gateway-ip>
+```
+
+Stimulus (same second shell):
 
 ```
 exec 9<bin

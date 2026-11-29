@@ -31,7 +31,7 @@
   passed on any leg (both legs refuse before any profile
   binds).
 - Workload: none (both requests refuse before collection).
-- Execution date: 2026-11-29 (controller-executed on the
+- Execution date: 2026-11-29 (executed on the
   granted `journal-harness-611` and `journal-harness-01`
   leases; guests left clean, verified after).
 
@@ -39,8 +39,8 @@
 
 EXECUTED (both legs). The lease check of 2026-11-29 first
 returned no grant and this receipt read BLOCKED; the granted
-leases then arrived and the controller executed both legs
-below, each on its designated harness.
+leases then arrived and both legs below were executed,
+each on its designated harness.
 
 ## Executed baseline probe
 
