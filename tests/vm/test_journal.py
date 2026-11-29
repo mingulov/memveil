@@ -324,9 +324,15 @@ class BlockedReceipt(Exception):
     """A live leg has no lease: receipt text, never an attempt."""
 
 
-_LEASE_RX = re.compile(r"([A-Za-z0-9_.-]+)@([^@: \t\[\]]+):([0-9]+)")
+_LEASE_USER_RX = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.~-]*")
+_LEASE_HOST_RX = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*")
+_LEASE_RX = re.compile(r"(%s)@([^@: \t\[\]]+):([0-9]+)"
+                       % _LEASE_USER_RX.pattern)
 _LEASE_V6_RX = re.compile(
-    r"([A-Za-z0-9_.-]+)@\[([0-9A-Fa-f:.]+)\]:([0-9]+)")
+    r"(%s)@\[([0-9A-Fa-f:.]+)\]:([0-9]+)"
+    % _LEASE_USER_RX.pattern)
 # Ports are ASCII digits (`[0-9]` matches ASCII only), bounded in
 # length BEFORE int() so a megabyte of digits refuses typed
 # instead of escaping as a ValueError; leading zeros parse by
@@ -355,20 +361,53 @@ def _valid_lease_host_v6(host):
     return True
 
 
+def _valid_lease_host(host):
+    """Unbracketed-host check: IPv4 literal or LDH hostname.
+
+    IPv4 literals validate via the stdlib `ipaddress`
+    module WITHOUT resolution (no DNS, no network);
+    anything else must be dot-separated LDH labels
+    (letters/digits/hyphens, every label starting and
+    ending alphanumeric — no leading dash, no empty
+    labels, no whitespace, no shell metacharacters).
+    A colon cannot reach here (the split keeps it).
+    """
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        pass
+    else:
+        return True
+    return len(host) <= 253 and \
+        _LEASE_HOST_RX.fullmatch(host) is not None
+
+
 def _parse_lease_tuple(var):
     """Quiet parse of one lease var: (user, host, port) or None.
 
     Accepts `user@host:port` and the bracketed IPv6 form
     `user@[ipv6]:port` (the brackets are not part of the
     host; the bracketed host must be a syntactic IPv6
-    address); anything else — including an overlong,
-    non-numeric, or out-of-range port — is not a lease (the
-    typed BLOCKED receipt is printed by parse_lease).
+    address). Every component validates strictly BEFORE
+    any ssh call: the user matches
+    `[A-Za-z0-9_.][A-Za-z0-9_.~-]*` (no `@`, no leading
+    dash, no whitespace/globs/quotes/shell metacharacters),
+    the unbracketed host is an IPv4 literal or an LDH
+    hostname (no leading dash), the port keeps the
+    bounded 1..65535 rule. In particular no component
+    may start with `-`: a lease value becomes the
+    `user@host` ssh operand, so a leading dash would be
+    an ssh option injection (`-oProxyCommand=...` is
+    malformed, never a lease). Anything else is not a
+    lease (the typed BLOCKED receipt is printed by
+    parse_lease).
     """
     raw = os.environ.get(var, "")
     match = _LEASE_RX.fullmatch(raw)
     if match:
         user, host, port = match.groups()
+        if not _valid_lease_host(host):
+            return None
     else:
         match = _LEASE_V6_RX.fullmatch(raw)
         if not match:
@@ -384,14 +423,23 @@ def _parse_lease_tuple(var):
 def parse_lease(var):
     """Parse one lease, or None with a typed BLOCKED receipt.
 
-    A present-but-unparseable value refuses loudly (malformed
-    port vs. malformed address vs. missing lease), never with
-    an escaping ValueError.
+    Three-way: UNSET/EMPTY yields the `no lease` receipt;
+    MALFORMED (anything set-but-unparseable — bad shape,
+    bad user, bad host, bad port) yields a `malformed
+    lease` receipt naming the component (never echoing
+    the value); well-formed yields the lease tuple. A
+    typo'd granted lease is therefore distinguishable
+    from an unset one, and `require_lease` fails the leg
+    loudly on malformed — never silently unattempted.
     """
     lease = _parse_lease_tuple(var)
     if lease is not None:
         return lease
     raw = os.environ.get(var, "")
+    if not raw:
+        print("vm-journal: %s: BLOCKED: no lease "
+              "(want %s=user@host:port); unattempted" % (var, var))
+        return None
     match = _LEASE_RX.fullmatch(raw) or _LEASE_V6_RX.fullmatch(raw)
     if match and not _valid_lease_port(match.group(3)):
         print("vm-journal: %s: BLOCKED: malformed lease port; "
@@ -402,8 +450,13 @@ def parse_lease(var):
         print("vm-journal: %s: BLOCKED: malformed lease address; "
               "unattempted" % var)
         return None
-    print("vm-journal: %s: BLOCKED: no lease "
-          "(want %s=user@host:port); unattempted" % (var, var))
+    hostmatch = _LEASE_RX.fullmatch(raw)
+    if hostmatch and not _valid_lease_host(hostmatch.group(2)):
+        print("vm-journal: %s: BLOCKED: malformed lease host; "
+              "unattempted" % var)
+        return None
+    print("vm-journal: %s: BLOCKED: malformed lease; "
+          "unattempted" % var)
     return None
 
 
@@ -414,7 +467,9 @@ def parse_lease(var):
 # `127.0.0.1`); the parsed loopback addresses unify with the
 # `localhost` name. Non-IP hostnames keep the existing
 # case-insensitive SPELLING comparison (documented,
-# unchanged). Wider DNS aliases are OUT OF SCOPE: the gate
+# unchanged — every such spelling already passed the
+# strict LDH lease-host check). Wider DNS aliases are OUT
+# OF SCOPE: the gate
 # attempts no resolution (no network, no DNS lookups), so
 # distinct non-loopback spellings compare distinct even when
 # they might resolve alike.
@@ -432,8 +487,8 @@ def _normalize_lease_endpoint(lease):
     lower-cased spellings otherwise, with the loopback
     addresses and the `localhost` name unified. Usernames stay
     case-sensitive (SSH usernames are). Only well-formed
-    parsed tuples reach here (the lease parser refuses
-    malformed ports and addresses first).
+    parsed tuples reach here (the lease parser strictly
+    validates every component first).
     """
     user, host, port = lease
     try:
@@ -468,11 +523,24 @@ def refuse_duplicate_lease(lease, other_var):
 
 
 def require_lease(var):
-    """Lease tuple, or a BlockedReceipt when the lease is absent."""
+    """Lease tuple, BlockedReceipt, or loud malformed refusal.
+
+    Unset/empty yields BlockedReceipt; set-but-malformed
+    raises ValueError. A malformed granted lease fails
+    the leg — never a
+    quiet unattempted pass: the live legs catch ONLY
+    BlockedReceipt, so this ValueError (naming the
+    variable, never echoing its value) is a nonzero
+    verdict. Raised BEFORE any ssh call.
+    """
     lease = parse_lease(var)
-    if lease is None:
-        raise BlockedReceipt(var)
-    return lease
+    if lease is not None:
+        return lease
+    if os.environ.get(var, ""):
+        raise ValueError(
+            "refusing malformed journal lease in %s: set but "
+            "unparseable; fix or unset the variable" % var)
+    raise BlockedReceipt(var)
 
 
 # Remote-argv fail-closed rule: ssh JOINS argv with
@@ -1255,21 +1323,30 @@ def _require_canonical_epoch(value):
     (`str(int(s)) == s`), value 1..2^64-1. Anything else is a
     loud host-verdict refusal. The length bound runs before
     int() so a megabyte of digits refuses typed instead of
-    escaping as a ValueError.
+    escaping as a ValueError. Sanitize-on-raise: the raw
+    value rebinds before raising, so `-l --tb=long`
+    frames stay clean (see `scrub_guest_proc`).
     """
-    if isinstance(value, str) and 1 <= len(value) <= 20 \
-            and value.isascii() and value.isdigit():
-        number = int(value)
-        if str(number) == value and 1 <= number < 2**64:
-            return value
-    # Guest-derived epochs reach this diagnostic, so the
-    # shown value censors first: a JSON-escaped pointer
-    # that decoded during parsing must never print raw.
-    shown = censor(value) \
-        if isinstance(value, str) and len(value) <= 32 \
-        else "<%s>" % type(value).__name__
-    raise AssertionError(
-        "epoch %r is not a canonical nonzero decimal u64" % (shown,))
+    try:
+        if isinstance(value, str) and 1 <= len(value) <= 20 \
+                and value.isascii() and value.isdigit():
+            number = int(value)
+            if str(number) == value and 1 <= number < 2**64:
+                return value
+        # Guest-derived epochs reach this diagnostic, so the
+        # shown value censors first: a JSON-escaped pointer
+        # that decoded during parsing must never print raw.
+        shown = censor(value) \
+            if isinstance(value, str) and len(value) <= 32 \
+            else "<%s>" % type(value).__name__
+        raise AssertionError(
+            "epoch %r is not a canonical nonzero decimal u64"
+            % (shown,))
+    except AssertionError as exc:
+        message = str(exc)
+        value = ""
+        shown = ""
+        raise AssertionError(message) from None
 
 
 # Concrete-state keys, CLOSED set from the frozen journal
@@ -1392,12 +1469,20 @@ def _refuse_concrete_state(section, where):
     explanation for `assert key not in section` would
     re-emit the whole guest section — the message names
     only the lane-owned key + section name.
+    Sanitize-on-raise: the guest section rebinds before
+    raising, so `-l --tb=long` frames stay clean (see
+    `scrub_guest_proc`).
     """
-    for key in sorted(CONCRETE_STATE_KEYS):
-        absent = key not in section
-        assert absent, \
-            "export claims state unavailable but carries %s in %s" \
-            % (key, where)
+    try:
+        for key in sorted(CONCRETE_STATE_KEYS):
+            absent = key not in section
+            assert absent, \
+                "export claims state unavailable but carries %s in %s" \
+                % (key, where)
+    except AssertionError as exc:
+        message = str(exc)
+        section = {}
+        raise AssertionError(message) from None
 
 
 def _refuse_concrete_state_tree(node, where):
@@ -1413,23 +1498,37 @@ def _refuse_concrete_state_tree(node, where):
     before interpolating: a JSON-escaped pointer that
     decoded during parsing must never print raw (the
     closed-set key itself is a lane-owned constant).
+    Sanitize-on-raise: the guest node and the
+    guest-keyed path rebind before raising, so `-l
+    --tb=long` frames stay clean at every recursion
+    level (see `scrub_guest_proc`).
     """
-    if isinstance(node, dict):
-        for key in sorted(node):
-            if key in CONCRETE_STATE_KEYS:
-                raise AssertionError(
-                    "export claims state unavailable but carries "
-                    "%s at %s" % (key, censor(where)))
-        for key in sorted(node):
-            child = node[key]
-            if isinstance(child, (dict, list)):
-                _refuse_concrete_state_tree(
-                    child, "%s.%s" % (where, key))
-    elif isinstance(node, list):
-        for pos, item in enumerate(node):
-            if isinstance(item, (dict, list)):
-                _refuse_concrete_state_tree(
-                    item, "%s[%d]" % (where, pos))
+    try:
+        if isinstance(node, dict):
+            for key in sorted(node):
+                if key in CONCRETE_STATE_KEYS:
+                    raise AssertionError(
+                        "export claims state unavailable but carries "
+                        "%s at %s" % (key, censor(where)))
+            for key in sorted(node):
+                child = node[key]
+                if isinstance(child, (dict, list)):
+                    _refuse_concrete_state_tree(
+                        child, "%s.%s" % (where, key))
+        elif isinstance(node, list):
+            for pos, item in enumerate(node):
+                if isinstance(item, (dict, list)):
+                    _refuse_concrete_state_tree(
+                        item, "%s[%d]" % (where, pos))
+    except AssertionError as exc:
+        message = str(exc)
+        node = {}
+        where = ""
+        key = ""
+        child = None
+        pos = 0
+        item = None
+        raise AssertionError(message) from None
 
 
 def _canonical_exported_counts(claimed):
@@ -1448,33 +1547,51 @@ def _canonical_exported_counts(claimed):
     unshaped refuses NAMED here — never a bare
     `TypeError`/`KeyError` — with a static message
     (guest map names and bucket spellings never
-    interpolate).
+    interpolate). Sanitize-on-raise: the guest
+    holdings rebind before raising, so `-l
+    --tb=long` frames stay clean (see
+    `scrub_guest_proc`).
     """
-    if type(claimed) is not dict:
-        raise AssertionError(
-            "per-CPU exported counts are not a map")
-    canonical = {}
-    for name, buckets in claimed.items():
-        if type(buckets) is not dict or not buckets:
+    try:
+        if type(claimed) is not dict:
             raise AssertionError(
-                "per-CPU exported counts carry a map "
-                "without keyed buckets")
+                "per-CPU exported counts are not a map")
+        canonical = {}
+        for name, buckets in claimed.items():
+            if type(buckets) is not dict or not buckets:
+                raise AssertionError(
+                    "per-CPU exported counts carry a map "
+                    "without keyed buckets")
+            parsed = {}
+            for cpu, value in buckets.items():
+                # The length bound runs before int() so a
+                # megabyte of digits refuses NAMED instead
+                # of escaping as a stdlib ValueError from
+                # the digit limit.
+                if not isinstance(cpu, str) or not cpu.isascii() \
+                        or not cpu.isdigit() or len(cpu) > 20 \
+                        or type(value) is not int or value < 0:
+                    raise AssertionError(
+                        "per-CPU exported counts carry a "
+                        "malformed bucket")
+                number = int(cpu)
+                if str(number) != cpu or number in parsed:
+                    raise AssertionError(
+                        "per-CPU exported counts carry a "
+                        "non-canonical or aliased bucket")
+                parsed[number] = value
+            canonical[name] = parsed
+        return canonical
+    except AssertionError as exc:
+        message = str(exc)
+        claimed = {}
+        canonical = {}
+        name = ""
+        buckets = {}
         parsed = {}
-        for cpu, value in buckets.items():
-            if not isinstance(cpu, str) or not cpu.isascii() \
-                    or not cpu.isdigit() or type(value) is not int \
-                    or value < 0:
-                raise AssertionError(
-                    "per-CPU exported counts carry a "
-                    "malformed bucket")
-            number = int(cpu)
-            if str(number) != cpu or number in parsed:
-                raise AssertionError(
-                    "per-CPU exported counts carry a "
-                    "non-canonical or aliased bucket")
-            parsed[number] = value
-        canonical[name] = parsed
-    return canonical
+        cpu = ""
+        value = 0
+        raise AssertionError(message) from None
 
 
 def verify_exports(exports, pages, tracer_version, expected_digests):
@@ -1489,261 +1606,323 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     by the live leg. The transport-bytes digest and the
     per-CPU (seventh) receipt binding are asserted present and
     well-formed here and verified over fetched bytes by the
-    live leg.
+    live leg. Sanitize-on-raise: a refusal rebinds the
+    guest-holding locals and re-raises the SAME
+    type/message with `from None`, so `-l --tb=long`
+    frames stay clean (see `scrub_guest_proc`).
     """
-    # Diagnostic rule for this verdict (and the worker
-    # verdict below): pytest renders assertion operands
-    # on failure, so every assert over guest-derived
-    # data checks a PRECOMPUTED boolean — never a raw
-    # comparison — and its message is static or
-    # interpolates only lane-owned constants and
-    # censor()-passed short strings. Raw guest bytes
-    # (including JSON-escape-decoded tokens the wire
-    # censor never saw) can then reach no diagnostic.
-    # Only provably token-free operands (ints, lens,
-    # validated-canonical digit strings, lane-owned
-    # names) assert inline.
-    #
-    # Required top-level keys FIRST (before any
-    # subscript): a missing key refuses NAMED here, so
-    # no `KeyError` may escape to the caller. The set
-    # is the exact set the collector emits
-    # (`journal_guest.collect` — the same source as the
-    # closed set above); the missing NAMES come from
-    # that lane-owned constant, never from the guest —
-    # so the rendered list asserts inline.
-    missing = sorted(EXPORT_TOP_LEVEL_KEYS - set(exports))
-    assert not missing, \
-        "export is missing required top-level key(s): %s" % \
-        ",".join(missing)
-    # The test-only marker pins EXACTLY True (`is`,
-    # never `==`: `1 == True`). The message names the
-    # marker without interpolating the guest value.
-    marker_exact = exports["test_only"] is True
-    assert marker_exact, \
-        "export test_only marker is not exactly true"
-    # `kernel_release` present (pinned above) and
-    # nonempty, so the shape stands alone; the live
-    # leg keeps its separate leased-release equality
-    # check. No guest value interpolates here either.
-    release_present = isinstance(exports["kernel_release"], str) \
-        and bool(exports["kernel_release"])
-    assert release_present, \
-        "export kernel_release is missing or empty"
-    schema_ok = exports["schema"] == "memveil-journal-gate-export/1"
-    assert schema_ok, \
-        "export schema is not memveil-journal-gate-export/1"
-    claim_ok = exports["state_claim"] == "unavailable"
-    assert claim_ok, "export state claim is not unavailable"
-    _refuse_concrete_state(exports, "the top-level export")
-    pages_ok = exports["pages"] == str(pages)
-    assert pages_ok, \
-        "export pages disagree with the controlled pages"
-    transport_digest_ok = isinstance(
-        exports.get("transport_sha256"), str) and bool(HEX64.match(
-            exports["transport_sha256"]))
-    assert transport_digest_ok, \
-        "transport receipt digest missing or malformed"
-    transport = exports["transport"]
-    # The transport section is an object FIRST
-    # (before any `set()`/subscript): a null
-    # section refuses NAMED — never a bare
-    # `TypeError`.
-    transport_shaped = isinstance(transport, dict)
-    assert transport_shaped, \
-        "the transport section is not an object"
-    # Required transport keys FIRST (before any
-    # subscript): a missing key refuses NAMED, so
-    # no `KeyError` escapes. The names come from
-    # the lane-owned constant, never the guest.
-    missing_transport = sorted(
-        TRANSPORT_TOP_LEVEL_REQUIRED_KEYS - set(transport))
-    assert not missing_transport, \
-        "the transport section is missing required key(s): %s" % \
-        ",".join(missing_transport)
-    transport_schema_ok = transport["schema"] == \
-        "memveil-owned-transport/1"
-    assert transport_schema_ok, \
-        "transport schema is not memveil-owned-transport/1"
-    transport_status_ok = transport["status"] == "PASS"
-    assert transport_status_ok, "transport status is not PASS"
-    semantics_ok = transport["semantics"] == \
-        "ordinary_noop_transport_only"
-    assert semantics_ok, \
-        "transport semantics are not ordinary_noop_transport_only"
-    transport_claim_ok = transport["state_claim"] == "unavailable"
-    assert transport_claim_ok, \
-        "transport state claim is not unavailable"
-    # The transport names the kernel it ran on: it
-    # MUST equal the outer export's release EXACTLY
-    # (internal consistency — a transport from
-    # another kernel refuses even when every other
-    # field verifies). Both sides are pinned
-    # nonempty strings by now (the outer release
-    # above, the required keys here), so `==` is
-    # exact string equality. Precomputed boolean,
-    # static message: neither side interpolates.
-    transport_kernel_ok = transport["kernel_release"] == \
-        exports["kernel_release"]
-    assert transport_kernel_ok, \
-        "transport kernel release disagrees with the export " \
-        "kernel release"
-    _refuse_concrete_state(transport, "the transport receipt")
-    transport_pages_ok = transport["pages"] == str(pages)
-    assert transport_pages_ok, \
-        "transport pages disagree with the controlled pages"
-    tracer_ok = transport["bpftrace_version"] == tracer_version
-    assert tracer_ok, \
-        "transport tracer version disagrees with the expected version"
-    blind_spot_ok = transport["shared_hook_blind_spot"] is True
-    assert blind_spot_ok, "transport blind-spot flag is not true"
-    module_digest_ok = transport.get("module_sha256") == \
-        expected_digests["module_sha256"]
-    assert module_digest_ok, \
-        "transport module digest does not match the shipped module"
-    runner_digest_ok = transport.get("runner_sha256") == \
-        expected_digests["runner_sha256"]
-    assert runner_digest_ok, \
-        "transport runner digest does not match the shipped runner"
-    source_digest_ok = transport.get("oracle_source_sha256") == \
-        expected_digests["oracle_source_sha256"]
-    assert source_digest_ok, \
-        "transport oracle-source digest does not match the shipped source"
-    btf_ok = isinstance(transport.get("btf_sha256"), str) and \
-        bool(HEX64.match(transport["btf_sha256"]))
-    assert btf_ok, "guest btf digest missing or malformed"
-    epochs = set()
-    cycles = transport["cycles"]
-    # Lens render as ints: provably token-free, asserts
-    # inline under the diagnostic rule above.
-    assert 6 <= len(cycles) <= 20 and len(cycles) % 2 == 0
-    for item in cycles:
-        # Required per-cycle keys FIRST (before any
+    try:
+        # Diagnostic rule for this verdict (and the worker
+        # verdict below): pytest renders assertion operands
+        # on failure, so every assert over guest-derived
+        # data checks a PRECOMPUTED boolean — never a raw
+        # comparison — and its message is static or
+        # interpolates only lane-owned constants and
+        # censor()-passed short strings. Raw guest bytes
+        # (including JSON-escape-decoded tokens the wire
+        # censor never saw) can then reach no diagnostic.
+        # Only provably token-free operands (ints, lens,
+        # validated-canonical digit strings, lane-owned
+        # names) assert inline.
+        #
+        # Required top-level keys FIRST (before any
+        # subscript): a missing key refuses NAMED here, so
+        # no `KeyError` may escape to the caller. The set
+        # is the exact set the collector emits
+        # (`journal_guest.collect` — the same source as the
+        # closed set above); the missing NAMES come from
+        # that lane-owned constant, never from the guest —
+        # so the rendered list asserts inline.
+        # The export is an object FIRST (before any
+        # `set()`/subscript): a null export refuses NAMED —
+        # never a bare `TypeError`.
+        exports_shaped = isinstance(exports, dict)
+        assert exports_shaped, \
+            "the journal export is not an object"
+        missing = sorted(EXPORT_TOP_LEVEL_KEYS - set(exports))
+        assert not missing, \
+            "export is missing required top-level key(s): %s" % \
+            ",".join(missing)
+        # The test-only marker pins EXACTLY True (`is`,
+        # never `==`: `1 == True`). The message names the
+        # marker without interpolating the guest value.
+        marker_exact = exports["test_only"] is True
+        assert marker_exact, \
+            "export test_only marker is not exactly true"
+        # `kernel_release` present (pinned above) and
+        # nonempty, so the shape stands alone; the live
+        # leg keeps its separate leased-release equality
+        # check. No guest value interpolates here either.
+        release_present = isinstance(exports["kernel_release"], str) \
+            and bool(exports["kernel_release"])
+        assert release_present, \
+            "export kernel_release is missing or empty"
+        schema_ok = exports["schema"] == "memveil-journal-gate-export/1"
+        assert schema_ok, \
+            "export schema is not memveil-journal-gate-export/1"
+        claim_ok = exports["state_claim"] == "unavailable"
+        assert claim_ok, "export state claim is not unavailable"
+        _refuse_concrete_state(exports, "the top-level export")
+        pages_ok = exports["pages"] == str(pages)
+        assert pages_ok, \
+            "export pages disagree with the controlled pages"
+        transport_digest_ok = isinstance(
+            exports.get("transport_sha256"), str) and bool(HEX64.match(
+                exports["transport_sha256"]))
+        assert transport_digest_ok, \
+            "transport receipt digest missing or malformed"
+        transport = exports["transport"]
+        # The transport section is an object FIRST
+        # (before any `set()`/subscript): a null
+        # section refuses NAMED — never a bare
+        # `TypeError`.
+        transport_shaped = isinstance(transport, dict)
+        assert transport_shaped, \
+            "the transport section is not an object"
+        # Required transport keys FIRST (before any
         # subscript): a missing key refuses NAMED, so
         # no `KeyError` escapes. The names come from
         # the lane-owned constant, never the guest.
-        missing_cycle = sorted(
-            TRANSPORT_CYCLE_REQUIRED_KEYS - set(item))
-        assert not missing_cycle, \
-            "a transport cycle is missing required key(s): %s" % \
-            ",".join(missing_cycle)
-        epoch = _require_canonical_epoch(item["epoch"])
-        # Canonical digit strings render token-free (the
-        # helper validated the shape), so the
-        # dup-check asserts inline.
-        assert epoch not in epochs
-        epochs.add(epoch)
-        _refuse_concrete_state(item, "a transport cycle")
-        counts_ok = item["counts"] == {key: "1" for key in
-                                       ("shared_entry",
-                                        "private_entry",
-                                        "shared_exit",
-                                        "private_exit")}
-        assert counts_ok, \
-            "transport cycle counts are not the pinned one-count sequence"
-        cycle_digest_ok = isinstance(
-            item.get("receipt_sha256"), str) and bool(HEX64.match(
-                item["receipt_sha256"]))
-        assert cycle_digest_ok, \
-            "per-cycle receipt digest missing or malformed"
-    # Requested retention profile: per-cycle receipt
-    # agreement (checked by the live leg) is not
-    # enough — the six cycles must carry the EXACT
-    # order-sensitive sequence the gate requested
-    # (`EXPECTED_TRANSPORT_RETENTION`). Wrong, missing
-    # (`.get` yields None, never a `KeyError`), extra,
-    # swapped, or non-string retention all refuse. The
-    # found values are guest-derived, so the comparison
-    # is a precomputed boolean and each value censors
-    # (short strings) or collapses to its type name
-    # before reaching the diagnostic.
-    found = [item.get("retained_seconds") for item in cycles]
-    profile_ok = list(found) == list(EXPECTED_TRANSPORT_RETENTION)
-    assert profile_ok, \
-        "transport retention profile is not the requested " \
-        "immediate/retained sequence: got [%s], want [%s]" % (
-            ",".join(censor(value)
-                      if isinstance(value, str) and len(value) <= 32
-                      else "<%s>" % type(value).__name__
-                      for value in found),
-            ",".join(EXPECTED_TRANSPORT_RETENTION))
-    second = exports["per_cpu"]
-    # The per-CPU section is an object FIRST
-    # (before any `set()`/subscript): a null
-    # section refuses NAMED — never a bare
-    # `TypeError`.
-    second_shaped = isinstance(second, dict)
-    assert second_shaped, \
-        "the per-CPU section is not an object"
-    # Required per-CPU keys FIRST (before any
-    # subscript): a missing key refuses NAMED, so no
-    # `KeyError` escapes. The names come from the
-    # lane-owned constant, never the guest.
-    missing_second = sorted(
-        PER_CPU_REQUIRED_KEYS - set(second))
-    assert not missing_second, \
-        "the per-CPU section is missing required key(s): %s" % \
-        ",".join(missing_second)
-    _refuse_concrete_state(second, "the per-CPU section")
-    _require_canonical_epoch(second["epoch"])
-    # Canonical digit string (validated just above):
-    # renders token-free, asserts inline.
-    assert second["epoch"] not in epochs
-    second_pages_ok = second.get("pages") == str(pages)
-    assert second_pages_ok, \
-        "per-CPU pass pages disagree with the controlled pages"
-    second_receipt_ok = second.get("receipt") == "percpu-cycle.json"
-    assert second_receipt_ok, \
-        "per-CPU receipt name is not the pinned worker receipt"
-    second_digest_ok = isinstance(
-        second.get("receipt_sha256"), str) and bool(HEX64.match(
-            second["receipt_sha256"]))
-    assert second_digest_ok, \
-        "per-CPU receipt digest missing or malformed"
-    second_cleanup_ok = second["cleanup"] == "unloaded"
-    assert second_cleanup_ok, "per-CPU cleanup is not unloaded"
-    sums_ok = second["sums"] == {"@journal_req": "2",
-                                 "@journal_res": "2"}
-    assert sums_ok, \
-        "per-CPU sums are not the pinned two-count sequence"
-    reparsed = journal_guest.parse_per_cpu(second["tracer_stdout"])
-    resummed = {name: str(sum(buckets.values()))
-                for name, buckets in reparsed.items()}
-    reparse_ok = resummed == second["sums"]
-    assert reparse_ok, \
-        "host reparse disagrees with guest per-CPU sums"
-    # The exported `counts` map must EQUAL the
-    # host-reparsed per-CPU map EXACTLY (same maps,
-    # same buckets, same values — canonical
-    # int-keyed form on both sides): sums alone
-    # cannot catch a contradictory per-CPU
-    # breakdown, and the host never trusts the
-    # guest's own rollup. The comparison is a
-    # precomputed boolean with a static message
-    # (guest counts never interpolate).
-    claimed_counts = _canonical_exported_counts(second["counts"])
-    counts_exact_ok = claimed_counts == reparsed
-    assert counts_exact_ok, \
-        "exported per-CPU counts disagree with the host " \
-        "reparsed tracer stream"
-    native_rows_ok = second["native_rows"] == 2
-    assert native_rows_ok, "per-CPU native-row count is not two"
-    # Whole-tree sweep AFTER the fixed-level verdicts (their
-    # section-naming messages stay): a closed-set key nested
-    # anywhere — however deep — refuses, since the export
-    # model demands these keys ABSENT at every level.
-    _refuse_concrete_state_tree(exports, "export")
-    # Closed outer shape: the lane owns this schema, so an
-    # unknown top-level section refuses structurally — even
-    # one carrying no state key yet. The section names are
-    # guest-derived, so the check is a precomputed boolean
-    # and each name censors before interpolating.
-    unknown = sorted(set(exports) - EXPORT_TOP_LEVEL_KEYS)
-    shape_closed = not unknown
-    assert shape_closed, \
-        "export carries unknown top-level section(s): %s" % \
-        ",".join(censor(key) for key in unknown)
-    return sorted(epochs) + [second["epoch"]]
+        missing_transport = sorted(
+            TRANSPORT_TOP_LEVEL_REQUIRED_KEYS - set(transport))
+        assert not missing_transport, \
+            "the transport section is missing required key(s): %s" % \
+            ",".join(missing_transport)
+        transport_schema_ok = transport["schema"] == \
+            "memveil-owned-transport/1"
+        assert transport_schema_ok, \
+            "transport schema is not memveil-owned-transport/1"
+        transport_status_ok = transport["status"] == "PASS"
+        assert transport_status_ok, "transport status is not PASS"
+        semantics_ok = transport["semantics"] == \
+            "ordinary_noop_transport_only"
+        assert semantics_ok, \
+            "transport semantics are not ordinary_noop_transport_only"
+        transport_claim_ok = transport["state_claim"] == "unavailable"
+        assert transport_claim_ok, \
+            "transport state claim is not unavailable"
+        # The transport names the kernel it ran on: it
+        # MUST equal the outer export's release EXACTLY
+        # (internal consistency — a transport from
+        # another kernel refuses even when every other
+        # field verifies). Both sides are pinned
+        # nonempty strings by now (the outer release
+        # above, the required keys here), so `==` is
+        # exact string equality. Precomputed boolean,
+        # static message: neither side interpolates.
+        transport_kernel_ok = transport["kernel_release"] == \
+            exports["kernel_release"]
+        assert transport_kernel_ok, \
+            "transport kernel release disagrees with the export " \
+            "kernel release"
+        _refuse_concrete_state(transport, "the transport receipt")
+        transport_pages_ok = transport["pages"] == str(pages)
+        assert transport_pages_ok, \
+            "transport pages disagree with the controlled pages"
+        tracer_ok = transport["bpftrace_version"] == tracer_version
+        assert tracer_ok, \
+            "transport tracer version disagrees with the expected version"
+        blind_spot_ok = transport["shared_hook_blind_spot"] is True
+        assert blind_spot_ok, "transport blind-spot flag is not true"
+        module_digest_ok = transport.get("module_sha256") == \
+            expected_digests["module_sha256"]
+        assert module_digest_ok, \
+            "transport module digest does not match the shipped module"
+        runner_digest_ok = transport.get("runner_sha256") == \
+            expected_digests["runner_sha256"]
+        assert runner_digest_ok, \
+            "transport runner digest does not match the shipped runner"
+        source_digest_ok = transport.get("oracle_source_sha256") == \
+            expected_digests["oracle_source_sha256"]
+        assert source_digest_ok, \
+            "transport oracle-source digest does not match the shipped source"
+        btf_ok = isinstance(transport.get("btf_sha256"), str) and \
+            bool(HEX64.match(transport["btf_sha256"]))
+        assert btf_ok, "guest btf digest missing or malformed"
+        epochs = set()
+        cycles = transport["cycles"]
+        # The cycles field is a list FIRST (before any
+        # `len()`): a null field refuses NAMED — never a
+        # bare `TypeError` — and the count rule carries its
+        # message (no empty AssertionError). Precomputed
+        # booleans throughout: pytest introspection must
+        # never render the guest cycles in the `E` lines.
+        cycles_shaped = isinstance(cycles, list)
+        assert cycles_shaped, \
+            "the transport cycles field is not a list"
+        cycles_sized = 6 <= len(cycles) <= 20 and \
+            len(cycles) % 2 == 0
+        assert cycles_sized, \
+            "transport cycle count is not an even number from six to twenty"
+        for item in cycles:
+            # Each cycle is an object FIRST (before any
+            # `set()`/subscript): a null entry refuses
+            # NAMED — never a bare `TypeError`.
+            item_shaped = isinstance(item, dict)
+            assert item_shaped, \
+                "a transport cycle is not an object"
+            # Required per-cycle keys FIRST (before any
+            # subscript): a missing key refuses NAMED, so
+            # no `KeyError` escapes. The names come from
+            # the lane-owned constant, never the guest.
+            missing_cycle = sorted(
+                TRANSPORT_CYCLE_REQUIRED_KEYS - set(item))
+            assert not missing_cycle, \
+                "a transport cycle is missing required key(s): %s" % \
+                ",".join(missing_cycle)
+            epoch = _require_canonical_epoch(item["epoch"])
+            # Canonical digit strings render token-free (the
+            # helper validated the shape), so the
+            # dup-check asserts inline.
+            assert epoch not in epochs
+            epochs.add(epoch)
+            _refuse_concrete_state(item, "a transport cycle")
+            counts_ok = item["counts"] == {key: "1" for key in
+                                           ("shared_entry",
+                                            "private_entry",
+                                            "shared_exit",
+                                            "private_exit")}
+            assert counts_ok, \
+                "transport cycle counts are not the pinned one-count sequence"
+            cycle_digest_ok = isinstance(
+                item.get("receipt_sha256"), str) and bool(HEX64.match(
+                    item["receipt_sha256"]))
+            assert cycle_digest_ok, \
+                "per-cycle receipt digest missing or malformed"
+        # Requested retention profile: per-cycle receipt
+        # agreement (checked by the live leg) is not
+        # enough — the six cycles must carry the EXACT
+        # order-sensitive sequence the gate requested
+        # (`EXPECTED_TRANSPORT_RETENTION`). Wrong, missing
+        # (`.get` yields None, never a `KeyError`), extra,
+        # swapped, or non-string retention all refuse. The
+        # found values are guest-derived, so the comparison
+        # is a precomputed boolean and each value censors
+        # (short strings) or collapses to its type name
+        # before reaching the diagnostic.
+        found = [item.get("retained_seconds") for item in cycles]
+        profile_ok = list(found) == list(EXPECTED_TRANSPORT_RETENTION)
+        assert profile_ok, \
+            "transport retention profile is not the requested " \
+            "immediate/retained sequence: got [%s], want [%s]" % (
+                ",".join(censor(value)
+                          if isinstance(value, str) and len(value) <= 32
+                          else "<%s>" % type(value).__name__
+                          for value in found),
+                ",".join(EXPECTED_TRANSPORT_RETENTION))
+        second = exports["per_cpu"]
+        # The per-CPU section is an object FIRST
+        # (before any `set()`/subscript): a null
+        # section refuses NAMED — never a bare
+        # `TypeError`.
+        second_shaped = isinstance(second, dict)
+        assert second_shaped, \
+            "the per-CPU section is not an object"
+        # Required per-CPU keys FIRST (before any
+        # subscript): a missing key refuses NAMED, so no
+        # `KeyError` escapes. The names come from the
+        # lane-owned constant, never the guest.
+        missing_second = sorted(
+            PER_CPU_REQUIRED_KEYS - set(second))
+        assert not missing_second, \
+            "the per-CPU section is missing required key(s): %s" % \
+            ",".join(missing_second)
+        _refuse_concrete_state(second, "the per-CPU section")
+        _require_canonical_epoch(second["epoch"])
+        # Canonical digit string (validated just above):
+        # renders token-free, asserts inline.
+        assert second["epoch"] not in epochs
+        second_pages_ok = second.get("pages") == str(pages)
+        assert second_pages_ok, \
+            "per-CPU pass pages disagree with the controlled pages"
+        second_receipt_ok = second.get("receipt") == "percpu-cycle.json"
+        assert second_receipt_ok, \
+            "per-CPU receipt name is not the pinned worker receipt"
+        second_digest_ok = isinstance(
+            second.get("receipt_sha256"), str) and bool(HEX64.match(
+                second["receipt_sha256"]))
+        assert second_digest_ok, \
+            "per-CPU receipt digest missing or malformed"
+        second_cleanup_ok = second["cleanup"] == "unloaded"
+        assert second_cleanup_ok, "per-CPU cleanup is not unloaded"
+        sums_ok = second["sums"] == {"@journal_req": "2",
+                                     "@journal_res": "2"}
+        assert sums_ok, \
+            "per-CPU sums are not the pinned two-count sequence"
+        reparsed = journal_guest.parse_per_cpu(second["tracer_stdout"])
+        resummed = {name: str(sum(buckets.values()))
+                    for name, buckets in reparsed.items()}
+        reparse_ok = resummed == second["sums"]
+        assert reparse_ok, \
+            "host reparse disagrees with guest per-CPU sums"
+        # The exported `counts` map must EQUAL the
+        # host-reparsed per-CPU map EXACTLY (same maps,
+        # same buckets, same values — canonical
+        # int-keyed form on both sides): sums alone
+        # cannot catch a contradictory per-CPU
+        # breakdown, and the host never trusts the
+        # guest's own rollup. The comparison is a
+        # precomputed boolean with a static message
+        # (guest counts never interpolate).
+        claimed_counts = _canonical_exported_counts(second["counts"])
+        counts_exact_ok = claimed_counts == reparsed
+        assert counts_exact_ok, \
+            "exported per-CPU counts disagree with the host " \
+            "reparsed tracer stream"
+        native_rows_ok = second["native_rows"] == 2
+        assert native_rows_ok, "per-CPU native-row count is not two"
+        # Whole-tree sweep AFTER the fixed-level verdicts (their
+        # section-naming messages stay): a closed-set key nested
+        # anywhere — however deep — refuses, since the export
+        # model demands these keys ABSENT at every level.
+        _refuse_concrete_state_tree(exports, "export")
+        # Closed outer shape: the lane owns this schema, so an
+        # unknown top-level section refuses structurally — even
+        # one carrying no state key yet. The section names are
+        # guest-derived, so the check is a precomputed boolean
+        # and each name censors before interpolating.
+        unknown = sorted(set(exports) - EXPORT_TOP_LEVEL_KEYS)
+        shape_closed = not unknown
+        assert shape_closed, \
+            "export carries unknown top-level section(s): %s" % \
+            ",".join(censor(key) for key in unknown)
+        return sorted(epochs) + [second["epoch"]]
+    except AssertionError as exc:
+        # Sanitize-on-raise (see `scrub_guest_proc`): every
+        # verdict above checks guest-derived data, so a
+        # refusal rebinds the guest-holding locals and
+        # re-raises the SAME type/message with `from None`
+        # — `-l --tb=long` frames stay clean (booleans,
+        # lane constants, and canonical epochs only).
+        message = str(exc)
+        exports = {}
+        transport = {}
+        cycles = []
+        item = {}
+        epoch = ""
+        found = []
+        second = {}
+        claimed_counts = {}
+        reparsed = {}
+        resummed = {}
+        unknown = []
+        epochs = set()
+        raise AssertionError(message) from None
+    except ValueError as exc:
+        message = str(exc)
+        exports = {}
+        transport = {}
+        cycles = []
+        item = {}
+        epoch = ""
+        found = []
+        second = {}
+        claimed_counts = {}
+        reparsed = {}
+        resummed = {}
+        unknown = []
+        epochs = set()
+        raise ValueError(message) from None
 
 
 def _unique_json_object(pairs):
@@ -1923,81 +2102,131 @@ def verify_worker_receipt(receipt, cycle, pages, caller):
     compares two helper-validated canonical digit strings
     (provably token-free) and asserts inline; the caller
     equality compares profile/test-authored labels (not
-    guest data) and asserts inline.
+    guest data) and asserts inline. Sanitize-on-raise: a
+    refusal rebinds the guest-holding locals and
+    re-raises the SAME type/message with `from None`,
+    so `-l --tb=long` frames stay clean (see
+    `scrub_guest_proc`).
     """
-    # Required receipt keys FIRST (before any
-    # subscript): a missing key refuses NAMED, so no
-    # `KeyError` escapes. The names come from the
-    # lane-owned constant, never the guest. The
-    # exact-shape check below then guards only
-    # against unknown EXTRA keys.
-    missing_receipt = sorted(
-        WORKER_RECEIPT_REQUIRED_KEYS - set(receipt))
-    assert not missing_receipt, \
-        "fetched worker receipt is missing required key(s): %s" % \
-        ",".join(missing_receipt)
-    shape_ok = set(receipt) == set(WORKER_RECEIPT_REQUIRED_KEYS)
-    assert shape_ok, \
-        "fetched worker receipt is not the pinned field set"
-    status_ok = receipt["status"] == "PASS"
-    assert status_ok, "fetched worker receipt status is not PASS"
-    cleanup_ok = receipt["cleanup"] == "unloaded"
-    assert cleanup_ok, "fetched worker receipt cleanup is not unloaded"
-    _require_canonical_epoch(receipt["epoch"])
-    # `.get` on the cycle side: the live leg runs
-    # `verify_exports` (which now requires every
-    # per-cycle key) before fetching receipts, but a
-    # short cycle must still refuse TYPED here — a
-    # missing epoch fails the canonical helper and a
-    # missing retention fails the equality below,
-    # never a bare `KeyError`.
-    _require_canonical_epoch(cycle.get("epoch"))
-    assert receipt["epoch"] == cycle.get("epoch")
-    pages_ok = receipt["pages"] == str(pages)
-    assert pages_ok, \
-        "fetched worker receipt pages disagree with the controlled pages"
-    retained_ok = receipt["retained_seconds"] == \
-        cycle.get("retained_seconds")
-    assert retained_ok, \
-        "fetched worker receipt retention disagrees with its cycle"
-    rows = receipt["rows"]
-    # Types + lens render token-free (type objects and
-    # ints only — the row VALUES never render), so the
-    # shape checks assert inline.
-    assert type(rows) is list and len(rows) == 2, \
-        "fetched native rows are not the pinned two-row sequence"
-    for row in rows:
-        # Strict native-row typing: `==` alone is unsound here
-        # (`False == 0` and `0.0 == 0` are True), and `isinstance`
-        # is WRONG for the same reason (`isinstance(True, int)`
-        # is True). Only exact types pass.
-        assert type(row) is list and len(row) == 3, \
-            "fetched native row shape mismatch"
-        direction, row_pages, result = row
-        direction_ok = type(direction) is str and \
-            direction in ("shared", "private")
-        assert direction_ok, \
-            "fetched native row direction is not admitted"
-        row_pages_ok = type(row_pages) is str and \
-            row_pages == str(pages)
-        assert row_pages_ok, "fetched native row pages mismatch"
-        result_ok = type(result) is int and result == 0
-        assert result_ok, \
-            "fetched native row result is not exact integer zero"
-    sequence_ok = [row[0] for row in rows] == ["shared", "private"]
-    assert sequence_ok, \
-        "fetched native rows are not the exact owned sequence"
-    expected = owned_caller(packaged_profile())
-    assert caller == expected, \
-        "caller label is not the gate's single pinned owned label"
-    native = [(row[0], row[1], row[2]) for row in rows]
-    compare_observations(native, [
-        {"direction": "shared", "pages": str(pages), "result": 0,
-         "caller": caller},
-        {"direction": "private", "pages": str(pages), "result": 0,
-         "caller": caller},
-    ], caller)
-    return native
+    try:
+        # Required receipt keys FIRST (before any
+        # subscript): a missing key refuses NAMED, so no
+        # `KeyError` escapes. The names come from the
+        # lane-owned constant, never the guest. The
+        # exact-shape check below then guards only
+        # against unknown EXTRA keys.
+        # The receipt and its cycle entry are objects
+        # FIRST (before any `set()`/subscript/`.get`): a
+        # null receipt or cycle refuses NAMED — never a
+        # bare `TypeError`/`AttributeError`.
+        receipt_shaped = isinstance(receipt, dict)
+        assert receipt_shaped, \
+            "fetched worker receipt is not an object"
+        cycle_shaped = isinstance(cycle, dict)
+        assert cycle_shaped, \
+            "worker receipt cycle entry is not an object"
+        missing_receipt = sorted(
+            WORKER_RECEIPT_REQUIRED_KEYS - set(receipt))
+        assert not missing_receipt, \
+            "fetched worker receipt is missing required key(s): %s" % \
+            ",".join(missing_receipt)
+        shape_ok = set(receipt) == set(WORKER_RECEIPT_REQUIRED_KEYS)
+        assert shape_ok, \
+            "fetched worker receipt is not the pinned field set"
+        status_ok = receipt["status"] == "PASS"
+        assert status_ok, "fetched worker receipt status is not PASS"
+        cleanup_ok = receipt["cleanup"] == "unloaded"
+        assert cleanup_ok, "fetched worker receipt cleanup is not unloaded"
+        _require_canonical_epoch(receipt["epoch"])
+        # `.get` on the cycle side: the live leg runs
+        # `verify_exports` (which now requires every
+        # per-cycle key) before fetching receipts, but a
+        # short cycle must still refuse TYPED here — a
+        # missing epoch fails the canonical helper and a
+        # missing retention fails the equality below,
+        # never a bare `KeyError`.
+        _require_canonical_epoch(cycle.get("epoch"))
+        assert receipt["epoch"] == cycle.get("epoch")
+        pages_ok = receipt["pages"] == str(pages)
+        assert pages_ok, \
+            "fetched worker receipt pages disagree with the controlled pages"
+        retained_ok = receipt["retained_seconds"] == \
+            cycle.get("retained_seconds")
+        assert retained_ok, \
+            "fetched worker receipt retention disagrees with its cycle"
+        rows = receipt["rows"]
+        # Precomputed booleans with static messages: pytest
+        # introspection renders assert OPERANDS, so a guest
+        # operand must never sit in an assert expression —
+        # the row VALUES would print in the `E` lines (and
+        # `-l` would print the raw `receipt` local too; the
+        # sanitize-on-raise wrapper below rebinds it).
+        rows_shaped = type(rows) is list and len(rows) == 2
+        assert rows_shaped, \
+            "fetched native rows are not the pinned two-row sequence"
+        for row in rows:
+            # Strict native-row typing: `==` alone is unsound here
+            # (`False == 0` and `0.0 == 0` are True), and `isinstance`
+            # is WRONG for the same reason (`isinstance(True, int)`
+            # is True). Only exact types pass. The verdict is a
+            # precomputed boolean (see above): the guest row
+            # never sits in the assert expression.
+            row_shaped = type(row) is list and len(row) == 3
+            assert row_shaped, \
+                "fetched native row shape mismatch"
+            direction, row_pages, result = row
+            direction_ok = type(direction) is str and \
+                direction in ("shared", "private")
+            assert direction_ok, \
+                "fetched native row direction is not admitted"
+            row_pages_ok = type(row_pages) is str and \
+                row_pages == str(pages)
+            assert row_pages_ok, "fetched native row pages mismatch"
+            result_ok = type(result) is int and result == 0
+            assert result_ok, \
+                "fetched native row result is not exact integer zero"
+        sequence_ok = [row[0] for row in rows] == ["shared", "private"]
+        assert sequence_ok, \
+            "fetched native rows are not the exact owned sequence"
+        expected = owned_caller(packaged_profile())
+        assert caller == expected, \
+            "caller label is not the gate's single pinned owned label"
+        native = [(row[0], row[1], row[2]) for row in rows]
+        compare_observations(native, [
+            {"direction": "shared", "pages": str(pages), "result": 0,
+             "caller": caller},
+            {"direction": "private", "pages": str(pages), "result": 0,
+             "caller": caller},
+        ], caller)
+        return native
+    except AssertionError as exc:
+        # Sanitize-on-raise (see `scrub_guest_proc`): every
+        # verdict above checks guest-derived data, so a
+        # refusal rebinds the guest-holding locals and
+        # re-raises the SAME type/message with `from None`
+        # — `-l --tb=long` frames stay clean (booleans,
+        # lane constants, and canonical epochs only).
+        message = str(exc)
+        receipt = {}
+        cycle = {}
+        rows = []
+        row = []
+        direction = ""
+        row_pages = ""
+        result = 0
+        native = []
+        raise AssertionError(message) from None
+    except ValueError as exc:
+        message = str(exc)
+        receipt = {}
+        cycle = {}
+        rows = []
+        row = []
+        direction = ""
+        row_pages = ""
+        result = 0
+        native = []
+        raise ValueError(message) from None
 
 
 def test_offline_admission_refuses_before_output():
@@ -2384,7 +2613,15 @@ def test_offline_lease_shapes_or_blocked(capsys):
         os.environ[LEASE_VAR] = "tester@[::AB]:2222"
         assert parse_lease(LEASE_VAR) == ("tester", "::AB", "2222")
         capsys.readouterr()
-        for bad in ("", "nope", "user@host", "user@host:0",
+        # Three-way: UNSET/EMPTY yields the `no lease`
+        # receipt; MALFORMED (set-but-unparseable) yields
+        # a `malformed lease` receipt — never `no lease`
+        # — and `require_lease` fails LOUDLY on it (the
+        # live leg verdict is nonzero, never a quiet
+        # unattempted pass).
+        for bad in ("nope", "bogus", "user@host", "mvtest@127.0.0.1",
+                    "-oProxyCommand=x@h:22", "-user@host:22",
+                    "user@-host:22", "user@host:0",
                     "user@host:99999", "user@host:22:extra",
                     "user name@host:22", "user@:22",
                     "user@host:abc", "user@host:65536",
@@ -2394,7 +2631,12 @@ def test_offline_lease_shapes_or_blocked(capsys):
                     "user@::1:2222"):
             os.environ[LEASE_VAR] = bad
             assert parse_lease(LEASE_VAR) is None, bad
-        capsys.readouterr()
+            out = capsys.readouterr().out
+            assert "malformed lease" in out, bad
+            assert "no lease" not in out, bad
+            with pytest.raises(ValueError, match="malformed"):
+                require_lease(LEASE_VAR)
+            capsys.readouterr()
         # Overlong ports refuse typed (BLOCKED receipt), never
         # with an escaping ValueError from unbounded int().
         for bad in ("user@host:" + "0" * 5000 + "2224",
@@ -2413,13 +2655,135 @@ def test_offline_lease_shapes_or_blocked(capsys):
             assert parse_lease(LEASE_VAR) is None, bad
             assert "malformed lease address" in \
                 capsys.readouterr().out, bad
+        # Invalid unbracketed hosts refuse typed (BLOCKED
+        # receipt naming the host).
+        for bad in ("user@-host:22", "user@host-:22",
+                    "user@my_host:22", "user@.host:22",
+                    "user@a..b:22"):
+            os.environ[LEASE_VAR] = bad
+            assert parse_lease(LEASE_VAR) is None, bad
+            assert "malformed lease host" in \
+                capsys.readouterr().out, bad
+        # Empty and unset yield the `no lease` receipt
+        # and BlockedReceipt (quiet unattempted).
+        os.environ[LEASE_VAR] = ""
+        assert parse_lease(LEASE_VAR) is None
+        assert "no lease" in capsys.readouterr().out
+        with pytest.raises(BlockedReceipt):
+            require_lease(LEASE_VAR)
+        capsys.readouterr()
         del os.environ[LEASE_VAR]
         assert parse_lease(LEASE_VAR) is None
+        assert "no lease" in capsys.readouterr().out
         with pytest.raises(BlockedReceipt):
             require_lease(LEASE_VAR)
     finally:
         os.environ.clear()
         os.environ.update(saved)
+
+
+def test_offline_lease_strict_charset_and_argv_crosscheck(monkeypatch):
+    """Strict lease charsets; parser-strictness implies argv-safety.
+
+    Well-formed leases (plain, IPv4, loopback, bracketed
+    IPv6, leading-zero ports) still parse; every
+    malformed shape refuses: bad users (leading dash or
+    tilde, whitespace, shell metacharacters, empty),
+    bad hosts (leading/trailing dash, empty labels,
+    underscores, whitespace, metacharacters, empty),
+    bad ports, and the ssh option-injection shape
+    (`-o...`). The fail-closed-argv-rule unsafe-word
+    battery refuses as whole lease values AND embedded
+    in every component slot — with exactly one
+    documented exception:
+    mid-word tilde in the user slot (`a~b`), which the
+    required user charset admits and which is argv-safe
+    (tilde expands only at word start; lease components
+    travel only as local subprocess argv, never through
+    a shell). Every parsed `user@host` operand starts
+    alphanumeric (no ssh option injection), carries no
+    whitespace, and trips the fail-closed argv rule at most
+    on a non-leading user tilde.
+    """
+    good = (
+        ("tester@harness.example:2222",
+         ("tester", "harness.example", "2222")),
+        ("mvtest@127.0.0.1:2224",
+         ("mvtest", "127.0.0.1", "2224")),
+        ("mvtest@localhost:2224",
+         ("mvtest", "localhost", "2224")),
+        ("tester@[::1]:2222", ("tester", "::1", "2222")),
+        ("tester@[2001:db8::1]:02222",
+         ("tester", "2001:db8::1", "02222")),
+        ("mvtest@[::ffff:127.0.0.1]:2224",
+         ("mvtest", "::ffff:127.0.0.1", "2224")),
+        ("u-ser.n_a@h9.x-y.example:1",
+         ("u-ser.n_a", "h9.x-y.example", "1")),
+        ("a~b@host:22", ("a~b", "host", "22")),
+    )
+    for value, want in good:
+        monkeypatch.setenv(LEASE_VAR, value)
+        assert _parse_lease_tuple(LEASE_VAR) == want, value
+        user, host, port = want
+        element = "%s@%s" % (user, host)
+        assert element[0] != "-", value
+        assert not any(part[:1] == "-" for part in want), value
+        assert " " not in element and "\t" not in element, value
+        assert _SHELL_UNSAFE_RX.search(host) is None, value
+        assert _SHELL_UNSAFE_RX.search(port) is None, value
+        hit = _SHELL_UNSAFE_RX.search(user)
+        if hit is None:
+            continue
+        assert hit.group(0) == "~", value
+        assert user[0] != "~", value
+    malformed = (
+        # Bad users: leading dash/tilde, metacharacters,
+        # whitespace, empty.
+        "-user@host:22", "~user@host:22", "us er@host:22",
+        "u\ts@host:22",
+        "u*s@host:22", "u?s@host:22", "u[s@host:22",
+        "u{s@host:22", "u's@host:22", 'u"s@host:22',
+        "u`s@host:22", "u$s@host:22", "u!s@host:22",
+        "u(s@host:22", "u)s@host:22", "u|s@host:22",
+        "u&s@host:22", "u;s@host:22", "u<s@host:22",
+        "u>s@host:22", "u\\s@host:22", "#s@host:22",
+        "u#s@host:22", "@host:22",
+        # Bad hosts: leading/trailing dash, empty labels,
+        # underscores, whitespace, metacharacters, empty,
+        # and bracketed non-IPv6.
+        "user@-host:22", "user@host-:22", "user@.host:22",
+        "user@host.:22", "user@a..b:22", "user@my_host:22",
+        "user@ho st:22", "user@:22", "user@[127.0.0.1]:22",
+        # Option-injection shapes.
+        "-oProxyCommand=x@h:22", "-ofoo@h:22",
+        # Bad shapes and ports.
+        "bogus", "user@host", "user@host:", "user@host:0",
+        "user@host:99999", "user@host:22:extra",
+    )
+    for value in malformed:
+        monkeypatch.setenv(LEASE_VAR, value)
+        assert _parse_lease_tuple(LEASE_VAR) is None, value
+    # Fail-closed-argv cross-check: every unsafe word refuses as a
+    # whole lease value and embedded in each slot.
+    unsafe = ["has space", "has\ttab", "star*", "glob?",
+              "open[", "open{", "it's", 'say"hi', "a`b",
+              "a$b", "a!b", "a(b", "a)b", "a|b", "a&b",
+              "a;b", "a<b", "a>b", "", "[0-9a-f]{32}",
+              "a\\b", "\\", "#word", "#", "mid#hash", "~",
+              "~user/x", "a~b"]
+    for word in unsafe:
+        monkeypatch.setenv(LEASE_VAR, word)
+        assert _parse_lease_tuple(LEASE_VAR) is None, word
+        monkeypatch.setenv(LEASE_VAR, "user@%s:22" % word)
+        assert _parse_lease_tuple(LEASE_VAR) is None, word
+        monkeypatch.setenv(LEASE_VAR, "user@host:%s" % word)
+        assert _parse_lease_tuple(LEASE_VAR) is None, word
+        monkeypatch.setenv(LEASE_VAR, "%s@host:22" % word)
+        if word == "a~b":
+            assert _parse_lease_tuple(LEASE_VAR) == \
+                ("a~b", "host", "22")
+        else:
+            assert _parse_lease_tuple(LEASE_VAR) is None, word
 
 
 def _sample_digests():
@@ -2865,6 +3229,110 @@ def test_offline_export_diagnostics_omit_guest_bytes():
     assert len(verify_exports(_sample_exports(), 4,
                               "bpftrace v0.25.0",
                               expected)) == 7
+
+
+def test_offline_nested_evidence_refusals_name_their_section():
+    """Every malformed nested shape refuses NAMED — never bare.
+
+    The final systematic sweep: `transport.cycles`
+    must be a list (None/dict/str refuse naming the
+    field), every cycle must be an object, the cycle
+    count rule carries its message (no empty
+    AssertionError), `per_cpu.tracer_stdout` must be
+    text (None/number refuse in the shared parser so
+    host+guest agree), and every other field access in
+    the verdicts guards its shape (null export,
+    receipt, or cycle; garbage tracer lines; obscene
+    bucket ids) — no bare TypeError/KeyError/
+    AttributeError and no empty message escapes.
+    Clean exports and receipts still verify.
+    """
+    expected = _sample_digests()
+    tracer = "bpftrace v0.25.0"
+
+    def refuses_naming(mutate, fragment):
+        dirty = _sample_exports()
+        mutate(dirty)
+        with pytest.raises((AssertionError, ValueError)) as excinfo:
+            verify_exports(dirty, 4, tracer, expected)
+        assert str(excinfo.value), "refusal must carry a message"
+        assert fragment in str(excinfo.value), str(excinfo.value)
+
+    # The reported shapes: null/wrong-type cycles and
+    # null/wrong-type tracer output.
+    refuses_naming(
+        lambda dirty: dirty["transport"].update(cycles=None),
+        "transport cycles field is not a list")
+    refuses_naming(
+        lambda dirty: dirty["transport"].update(cycles={}),
+        "transport cycles field is not a list")
+    refuses_naming(
+        lambda dirty: dirty["transport"].update(cycles="abcd"),
+        "transport cycles field is not a list")
+    refuses_naming(
+        lambda dirty: dirty["transport"].update(cycles=[None]),
+        "transport cycle count is not an even number")
+    refuses_naming(
+        lambda dirty: dirty["per_cpu"].update(tracer_stdout=None),
+        "per-CPU tracer output is not text")
+    refuses_naming(
+        lambda dirty: dirty["per_cpu"].update(tracer_stdout=7),
+        "per-CPU tracer output is not text")
+    # Null cycle entries (the count passes, the entry
+    # guard fires) and garbage tracer lines refuse
+    # naming their section too.
+    refuses_naming(
+        lambda dirty: dirty["transport"].update(
+            cycles=[None] * 6),
+        "a transport cycle is not an object")
+    refuses_naming(
+        lambda dirty: dirty["per_cpu"].update(
+            tracer_stdout="not json\n"),
+        "invalid tracer document")
+    refuses_naming(
+        lambda dirty: dirty["per_cpu"].update(tracer_stdout=""),
+        "incomplete per-CPU counts")
+    # Obscene bucket ids refuse NAMED on both sides of
+    # the per-CPU comparison (host reparse AND exported
+    # counts) instead of escaping from unbounded int().
+    refuses_naming(
+        lambda dirty: dirty["per_cpu"].update(
+            tracer_stdout=dirty["per_cpu"]["tracer_stdout"].replace(
+                '"0":', '"%s":' % ("9" * 5000), 1)),
+        "invalid per-CPU bucket")
+    refuses_naming(
+        lambda dirty: dirty["per_cpu"]["counts"][
+            "@journal_req"].update({"9" * 5000: 1}),
+        "malformed bucket")
+    # Null/shapeless verdict inputs refuse NAMED.
+    for shapeless in (None, 7, "export", [1], [{"a": 1}]):
+        with pytest.raises((AssertionError, ValueError)) as excinfo:
+            verify_exports(shapeless, 4, tracer, expected)
+        assert "journal export is not an object" in str(excinfo.value)
+    caller = owned_caller(packaged_profile())
+    cycle = {"epoch": "101", "retained_seconds": "0"}
+    for shapeless in (None, 7, "receipt", [1]):
+        with pytest.raises((AssertionError, ValueError)) as excinfo:
+            verify_worker_receipt(shapeless, cycle, 4, caller)
+        assert "worker receipt is not an object" in \
+            str(excinfo.value)
+    for shapeless in (None, 7, "cycle", [1]):
+        with pytest.raises((AssertionError, ValueError)) as excinfo:
+            verify_worker_receipt(
+                _sample_worker_receipt(), shapeless, 4, caller)
+        assert "cycle entry is not an object" in str(excinfo.value)
+    # The shared parser refuses non-text identically
+    # when called directly (host+guest agreement).
+    for shapeless in (None, 7, b"bytes", ["x"]):
+        with pytest.raises(ValueError,
+                           match="tracer output is not text"):
+            journal_guest.parse_per_cpu(shapeless)
+    # Clean positives: the sweep refuses nothing valid.
+    assert len(verify_exports(_sample_exports(), 4, tracer,
+                              expected)) == 7
+    native = verify_worker_receipt(
+        _sample_worker_receipt(), cycle, 4, caller)
+    assert native == [("shared", "4", 0), ("private", "4", 0)]
 
 
 def test_offline_export_verdict_pins_requested_retention():
@@ -6804,6 +7272,156 @@ def test_offline_failed_transport_fetch_retains_no_raw_guest_bytes(
         assert value not in proc.stdout + proc.stderr, \
             "raw guest value leaked into the failing output " \
             "(%s)" % witness
+
+
+def test_offline_failed_worker_rows_retain_no_raw_guest_bytes(tmp_path):
+    """Failing row/cycle verdicts leave no raw guest bytes in ANY frame.
+
+    Three mocked verdicts fail, each carrying a
+    runtime-generated pointer-shaped secret: a three-row
+    worker receipt (the reported shape), a worker
+    receipt outside the pinned field set, and a
+    three-cycle transport export. Each must refuse with
+    its own NAMED refusal AND retain the secret in NO
+    frame's locals (each inner test walks every frame).
+    The inner pytest runs TWICE — under default flags
+    AND under `-l --tb=long` — for both leakage
+    surfaces; each secret is generated at runtime —
+    never a source literal — so echoed source cannot
+    mask a leak. The outer leg requires the inner run
+    green with every secret value nowhere in its full
+    output, on both surfaces.
+    """
+    scratch = tmp_path / "test_worker_rows_receipt.py"
+    scratch.write_text(
+        "from pathlib import Path\n"
+        "from subprocess import CompletedProcess\n"
+        "import hashlib\n"
+        "import json\n"
+        "import pytest\n"
+        "import secrets\n"
+        "import traceback\n"
+        "\n"
+        'pytest.register_assert_rewrite("test_journal")\n'
+        "import test_journal as j\n"
+        "\n"
+        "def _assert_frames_clean(tb, witness):\n"
+        "    secret = Path(witness).read_text().strip()\n"
+        '    assert secret.startswith("0x") and len(secret) == 10\n'
+        "    for frame, _ in traceback.walk_tb(tb):\n"
+        "        for name, value in frame.f_locals.items():\n"
+        "            assert secret not in repr(value), \\\n"
+        '                (frame.f_code.co_name, name)\n'
+        "\n"
+        "def test_worker_rows_refusal_sanitizes(monkeypatch):\n"
+        '    value = "0x" + secrets.token_hex(4)\n'
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness_rows.txt")\n'
+        "    witness.write_text(value)\n"
+        "    receipt = j._sample_worker_receipt()\n"
+        '    receipt["rows"] = receipt["rows"] + [[value, "4", 0]]\n'
+        "    body = json.dumps(receipt).encode()\n"
+        "    del receipt\n"
+        "    monkeypatch.setattr(j, \"run_ssh_bytes\",\n"
+        "        lambda lease, argv, timeout=120: CompletedProcess(\n"
+        '            argv, 0, body, b""))\n'
+        "    got = j.fetch_guest_receipt(\n"
+        '        None, "/unused", "cycle-0-0.json",\n'
+        "        hashlib.sha256(body).hexdigest())\n"
+        "    try:\n"
+        "        j.verify_worker_receipt(\n"
+        '            got, {"epoch": "101", "retained_seconds": "0"},\n'
+        "            4, j.owned_caller(j.packaged_profile()))\n"
+        "    except AssertionError as exc:\n"
+        "        tb = exc.__traceback__\n"
+        "        message = str(exc)\n"
+        "    else:\n"
+        '        raise AssertionError("three rows must refuse")\n'
+        '    assert "pinned two-row sequence" in message\n'
+        "    del value, witness, body, got, message\n"
+        "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
+        '        "secret_witness_rows.txt"))\n'
+        "    del tb\n"
+        "\n"
+        "def test_worker_field_set_refusal_sanitizes():\n"
+        '    value = "0x" + secrets.token_hex(4)\n'
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness_shape.txt")\n'
+        "    witness.write_text(value)\n"
+        "    receipt = j._sample_worker_receipt()\n"
+        '    receipt["note"] = value\n'
+        "    try:\n"
+        "        j.verify_worker_receipt(\n"
+        '            receipt, {"epoch": "101",\n'
+        '                      "retained_seconds": "0"},\n'
+        "            4, j.owned_caller(j.packaged_profile()))\n"
+        "    except AssertionError as exc:\n"
+        "        tb = exc.__traceback__\n"
+        "        message = str(exc)\n"
+        "    else:\n"
+        '        raise AssertionError("extra key must refuse")\n'
+        '    assert "not the pinned field set" in message\n'
+        "    del value, witness, receipt, message\n"
+        "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
+        '        "secret_witness_shape.txt"))\n'
+        "    del tb\n"
+        "\n"
+        "def test_transport_cycles_refusal_sanitizes():\n"
+        '    value = "0x" + secrets.token_hex(4)\n'
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness_cycles.txt")\n'
+        "    witness.write_text(value)\n"
+        "    exports = j._sample_exports()\n"
+        '    exports["transport"]["cycles"] = \\\n'
+        '        exports["transport"]["cycles"][:3]\n'
+        "    for item in exports[\"transport\"][\"cycles\"]:\n"
+        '        item["epoch"] = value\n'
+        "    try:\n"
+        "        j.verify_exports(exports, 4,\n"
+        "                         j._tracer_lock_version(),\n"
+        "                         j._sample_digests())\n"
+        "    except AssertionError as exc:\n"
+        "        tb = exc.__traceback__\n"
+        "        message = str(exc)\n"
+        "    else:\n"
+        '        raise AssertionError("three cycles must refuse")\n'
+        '    assert "even number from six to twenty" in message\n'
+        "    del value, witness, exports, item, message\n"
+        "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
+        '        "secret_witness_cycles.txt"))\n'
+        "    del tb\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for var in (LEASE_VAR, SUBFLOOR_VAR):
+        env.pop(var, None)
+    # The child pytest must not inherit ambient
+    # addopts (see the dispatcher-shape leg): drop
+    # the env var and clear config-file addopts in
+    # the child's own args.
+    env.pop("PYTEST_ADDOPTS", None)
+    witnesses = ("secret_witness_rows.txt",
+                 "secret_witness_shape.txt",
+                 "secret_witness_cycles.txt")
+    for surface, extra in (("default", []),
+                           ("locals-long", ["-l", "--tb=long"])):
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-o", "addopts=",
+             "-q", "-s"] + extra + ["-p", "no:cacheprovider",
+                                    str(scratch)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=300, cwd=REPO, env=env)
+        assert proc.returncode == 0, \
+            "the inner rows legs must pass (%s):\n%s" % (
+                surface, proc.stdout[-2000:])
+        for witness in witnesses:
+            value = (tmp_path / witness).read_text().strip()
+            assert len(value) == 10, \
+                "the inner leg must witness its secret " \
+                "(%s/%s)" % (surface, witness)
+            assert value not in proc.stdout + proc.stderr, \
+                "raw guest value leaked into the failing output " \
+                "(%s/%s)" % (surface, witness)
 
 
 def test_offline_scrub_preserves_consumed_guest_shapes():

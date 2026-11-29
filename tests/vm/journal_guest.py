@@ -144,60 +144,99 @@ def parse_per_cpu(text):
     loss markers) refuses. Repeated keys refuse during the
     JSON parse itself, before any bucket check could see a
     collapsed map. Returns {map: {cpu: count}}.
+
+    Shared by the guest collector and the host verdict, so
+    both sides refuse identically: a non-text input (None,
+    a number) refuses NAMED here — never a bare TypeError
+    off `len()` — and a malformed JSON line refuses NAMED
+    (never a bare JSONDecodeError subtype). Sanitize-on-
+    raise: every failure rebinds the guest-holding locals
+    and re-raises the same message with `from None`, so
+    host `-l --tb=long` frames stay clean.
     """
-    if len(text) > 65536:
-        raise ValueError("tracer output exceeded bound")
+    try:
+        if not isinstance(text, str):
+            raise ValueError("per-CPU tracer output is not text")
+        if len(text) > 65536:
+            raise ValueError("tracer output exceeded bound")
 
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate JSON key in tracer output")
-            result[key] = value
-        return result
-
-    counts = {}
-    for line in text.splitlines():
-        item = json.loads(line, object_pairs_hook=unique)
-        if not isinstance(item, dict):
-            raise ValueError("invalid tracer document")
-        if item.get("type") == "attached_probes":
-            # The probes row carries a data object:
-            # a null (or otherwise unshaped) `data`
-            # refuses NAMED — never a bare
-            # `AttributeError` off `.get`. A probe
-            # count other than four falls through to
-            # the map check below and refuses there,
-            # as before.
-            data = item.get("data")
-            if not isinstance(data, dict):
-                raise ValueError(
-                    "attached_probes row data is not an object")
-            if data.get("probes") == 4:
-                continue
-        if item.get("type") != "map" or not isinstance(
-                item.get("data"), dict):
-            raise ValueError("unexpected tracer output or loss")
-        for name, buckets in item["data"].items():
-            if name not in PER_CPU_MAPS or name in counts:
-                raise ValueError("missing, duplicate or foreign count map")
-            if not isinstance(buckets, dict) or not buckets:
-                raise ValueError("per-CPU buckets are not a keyed map")
-            parsed = {}
-            for cpu, value in buckets.items():
-                if (not isinstance(cpu, str) or not cpu.isascii()
-                        or not cpu.isdigit() or type(value) is not int
-                        or value < 0):
-                    raise ValueError("invalid per-CPU bucket")
-                number = int(cpu)
-                if str(number) != cpu or number in parsed:
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
                     raise ValueError(
-                        "non-canonical or aliased per-CPU bucket")
-                parsed[number] = value
-            counts[name] = parsed
-    if set(counts) != set(PER_CPU_MAPS):
-        raise ValueError("incomplete per-CPU counts")
-    return counts
+                        "duplicate JSON key in tracer output")
+                result[key] = value
+            return result
+
+        counts = {}
+        for line in text.splitlines():
+            try:
+                item = json.loads(line, object_pairs_hook=unique)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    "invalid tracer document: %s" % exc)
+            if not isinstance(item, dict):
+                raise ValueError("invalid tracer document")
+            if item.get("type") == "attached_probes":
+                # The probes row carries a data object:
+                # a null (or otherwise unshaped) `data`
+                # refuses NAMED — never a bare
+                # `AttributeError` off `.get`. A probe
+                # count other than four falls through to
+                # the map check below and refuses there,
+                # as before.
+                data = item.get("data")
+                if not isinstance(data, dict):
+                    raise ValueError(
+                        "attached_probes row data is not an object")
+                if data.get("probes") == 4:
+                    continue
+            if item.get("type") != "map" or not isinstance(
+                    item.get("data"), dict):
+                raise ValueError("unexpected tracer output or loss")
+            for name, buckets in item["data"].items():
+                if name not in PER_CPU_MAPS or name in counts:
+                    raise ValueError(
+                        "missing, duplicate or foreign count map")
+                if not isinstance(buckets, dict) or not buckets:
+                    raise ValueError(
+                        "per-CPU buckets are not a keyed map")
+                parsed = {}
+                for cpu, value in buckets.items():
+                    # The length bound runs before int() so
+                    # a megabyte of digits refuses NAMED
+                    # instead of escaping as a stdlib
+                    # ValueError from the digit limit.
+                    if (not isinstance(cpu, str)
+                            or not cpu.isascii()
+                            or not cpu.isdigit()
+                            or len(cpu) > 20
+                            or type(value) is not int
+                            or value < 0):
+                        raise ValueError("invalid per-CPU bucket")
+                    number = int(cpu)
+                    if str(number) != cpu or number in parsed:
+                        raise ValueError(
+                            "non-canonical or aliased per-CPU bucket")
+                    parsed[number] = value
+                counts[name] = parsed
+        if set(counts) != set(PER_CPU_MAPS):
+            raise ValueError("incomplete per-CPU counts")
+        return counts
+    except ValueError as exc:
+        message = str(exc)
+        text = ""
+        line = ""
+        item = {}
+        data = {}
+        name = ""
+        buckets = {}
+        parsed = {}
+        cpu = ""
+        value = 0
+        counts = {}
+        raise ValueError(message) from None
 
 
 def collect(args):
@@ -323,6 +362,8 @@ def self_check():
                   "@journal_res": {0: 2}}:
         raise ValueError("self-check per-CPU parse mismatch")
     for bad in (
+            None,
+            7,
             '{"type": "map", "data": {"@journal_req": {"0": 1}}}\n',
             '{"type": "map", "data": {"@foreign": {"0": 1}}}\n'
             '{"type": "map", "data": {"@journal_res": {"0": 1}}}\n',
