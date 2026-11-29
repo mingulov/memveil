@@ -13,8 +13,14 @@
   the bundle root is required for the floor leg below. Below,
   `<bundle-root>` is that extracted bundle root directory
   (`/tmp/mv3317-P` in the executed legs); privileged commands
-  use the absolute binary path because `sudo` resolves no
-  relative path.
+  use the absolute binary path so each command reproduces
+  regardless of the reader's working directory — relative
+  `sudo bin/memveil …` also works when run from the bundle
+  root (both forms verified live). The exercise tarball
+  extracts to a nested `memveil-0.2.0/` top directory: `cd`
+  into it (or strip that level on extraction) — that
+  directory, the one directly containing `bin/`, is
+  `<bundle-root>`.
 - Designated harnesses: `journal-harness-611` (Ubuntu
   26.04, kernel 7.0.0-43-generic, eligible: 6.11+, BTF
   present) for the baseline probe; `journal-harness-01`

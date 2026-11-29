@@ -25,7 +25,11 @@ eligible: 6.11+) and `journal-harness-01` (Ubuntu
 24.04.5, kernel 6.8.0-147-generic, below floor); live legs
 EXECUTED (controller-executed 2026-11-29 on the granted
 leases) — see the per-case live-leg receipts; receipt date
-2026-11-29.
+2026-11-29. The exercise tarball extracts to a nested
+`memveil-0.2.0/` top directory: `cd` into it (or strip that
+level on extraction) — that directory, the one directly
+containing `bin/`, is the bundle root the case procedures
+call `<bundle-root>`.
 
 ## Cases
 
