@@ -247,3 +247,15 @@ Refusal reasons:
 | `no-requested-metrics` | A comparison with no requested rows |
 | `duplicate-metric` | A comparison naming one metric twice |
 | `unknown-compatibility` | A comparison row with an unknown verdict label |
+
+## Worked examples
+
+The ordinary exercise examples illustrate the request
+and refusal shapes above on a provisional build (live
+legs blocked; see each case receipt): the [exercise
+index](../examples/exposure/README.md) links every
+coverage request to its case or blocker, and the
+[security walkthrough](security-walkthrough.md) ties
+the five cases into one operator session. None of the
+capabilities ship yet; the examples change no coverage
+claim.
