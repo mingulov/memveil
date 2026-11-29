@@ -117,7 +117,9 @@ def validate_request(pages, epoch):
 # `"key": "value"` shape in both quote styles, and
 # a quoted value after a bare `key` marker in both
 # quote styles — inner spaces and escapes
-# included), process-id paths (the pid plus any
+# included — plus an UNTERMINATED quoted value in
+# both quote styles, which consumes to the end of
+# the line), process-id paths (the pid plus any
 # tail — a tail can carry another pid, so the
 # whole token redacts), and IPv4 literals never
 # reach gate output. Every pattern consumes its
@@ -127,10 +129,14 @@ def validate_request(pages, epoch):
 # shapes run FIRST: the bare key pattern would
 # otherwise eat the marker and stop at the
 # closing quote, leaving the quoted value behind.
+# Terminated quoted values match before their
+# unterminated fallbacks, so `key="a" trailing`
+# still redacts only the value while `key="a b`
+# (no closing quote) redacts to end of line.
 FORBIDDEN_PATTERNS = (r"0[xX][0-9a-fA-F]{4,}",
-                      r'''(?i)"key"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\S*)''',
-                      r'''(?i)'key'\s*:\s*(?:'(?:[^'\\]|\\.)*'|\S*)''',
-                      r'''(?i)\bkey\b\s*(?:[:=]\s*)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S*)''',
+                      r'''(?i)"key"\s*:\s*(?:"(?:[^"\\]|\\.)*"|"[^"\n]*|\S*)''',
+                      r'''(?i)'key'\s*:\s*(?:'(?:[^'\\]|\\.)*'|'[^'\n]*|\S*)''',
+                      r'''(?i)\bkey\b\s*(?:[:=]\s*)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|"[^"\n]*|'[^'\n]*|\S*)''',
                       r"/proc/[0-9]+(?:/\S*)?",
                       r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _CENSOR_RX = [re.compile(pattern) for pattern in FORBIDDEN_PATTERNS]
@@ -1167,7 +1173,11 @@ def _require_canonical_epoch(value):
         number = int(value)
         if str(number) == value and 1 <= number < 2**64:
             return value
-    shown = value if isinstance(value, str) and len(value) <= 32 \
+    # Guest-derived epochs reach this diagnostic, so the
+    # shown value censors first: a JSON-escaped pointer
+    # that decoded during parsing must never print raw.
+    shown = censor(value) \
+        if isinstance(value, str) and len(value) <= 32 \
         else "<%s>" % type(value).__name__
     raise AssertionError(
         "epoch %r is not a canonical nonzero decimal u64" % (shown,))
@@ -1213,6 +1223,31 @@ EXPORT_TOP_LEVEL_KEYS = frozenset({"schema", "test_only",
                                     "transport_sha256", "transport",
                                     "per_cpu", "state_claim"})
 
+# Requested retention profile, derived from the owned
+# transport contract (READ-ONLY
+# `tests/confidential/owned_region.py`, `transport`):
+# lines 229-230 loop `for cycle in
+# range(args.cycles): for retained in (0,
+# args.retain_seconds)` and line 244 appends each
+# entry's `retained_seconds` as `str(retained)` in
+# loop order. The gate requests `--cycles 3
+# --retain-seconds 1` (the live-leg collect
+# invocation), so the six transport cycles MUST
+# carry exactly `["0", "1", "0", "1", "0", "1"]` in
+# this order — the contract orders them, so the
+# comparison is order-sensitive, and the receipt
+# names pair the same way (`cycle-{cycle}-{retained}.json`).
+EXPECTED_TRANSPORT_RETENTION = ("0", "1", "0", "1", "0", "1")
+
+# Per-CPU pass retention, derived from the guest
+# collector (`tests/vm/journal_guest.py`,
+# `run_per_cpu_pass`): the seventh worker cycle runs
+# with `--retain-seconds 0`, so its fetched receipt
+# MUST carry `retained_seconds == "0"` (pinned
+# through the live leg's synthetic-cycle call to
+# `verify_worker_receipt`).
+PER_CPU_RETAINED_SECONDS = "0"
+
 
 def _refuse_concrete_state(section, where):
     """Contradictory-state refusal for one export section.
@@ -1222,9 +1257,14 @@ def _refuse_concrete_state(section, where):
     present here — concrete, null, or empty — refuses,
     since the export model demands these keys ABSENT
     (exact field sets admit no null-valued extras).
+    The check is a precomputed boolean: pytest's own
+    explanation for `assert key not in section` would
+    re-emit the whole guest section — the message names
+    only the lane-owned key + section name.
     """
     for key in sorted(CONCRETE_STATE_KEYS):
-        assert key not in section, \
+        absent = key not in section
+        assert absent, \
             "export claims state unavailable but carries %s in %s" \
             % (key, where)
 
@@ -1238,13 +1278,17 @@ def _refuse_concrete_state_tree(node, where):
     here). Presence refuses with any value — concrete,
     null, or empty — since the model demands ABSENT.
     `where` is a dotted descent path for the diagnostic.
+    The path accumulates GUEST keys, so it censors
+    before interpolating: a JSON-escaped pointer that
+    decoded during parsing must never print raw (the
+    closed-set key itself is a lane-owned constant).
     """
     if isinstance(node, dict):
         for key in sorted(node):
             if key in CONCRETE_STATE_KEYS:
                 raise AssertionError(
                     "export claims state unavailable but carries "
-                    "%s at %s" % (key, where))
+                    "%s at %s" % (key, censor(where)))
         for key in sorted(node):
             child = node[key]
             if isinstance(child, (dict, list)):
@@ -1271,64 +1315,174 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     well-formed here and verified over fetched bytes by the
     live leg.
     """
-    assert exports["schema"] == "memveil-journal-gate-export/1"
-    assert exports["state_claim"] == "unavailable"
+    # Diagnostic rule for this verdict (and the worker
+    # verdict below): pytest renders assertion operands
+    # on failure, so every assert over guest-derived
+    # data checks a PRECOMPUTED boolean — never a raw
+    # comparison — and its message is static or
+    # interpolates only lane-owned constants and
+    # censor()-passed short strings. Raw guest bytes
+    # (including JSON-escape-decoded tokens the wire
+    # censor never saw) can then reach no diagnostic.
+    # Only provably token-free operands (ints, lens,
+    # validated-canonical digit strings, lane-owned
+    # names) assert inline.
+    #
+    # Required top-level keys FIRST (before any
+    # subscript): a missing key refuses NAMED here, so
+    # no `KeyError` may escape to the caller. The set
+    # is the exact set the collector emits
+    # (`journal_guest.collect` — the same source as the
+    # closed set above); the missing NAMES come from
+    # that lane-owned constant, never from the guest —
+    # so the rendered list asserts inline.
+    missing = sorted(EXPORT_TOP_LEVEL_KEYS - set(exports))
+    assert not missing, \
+        "export is missing required top-level key(s): %s" % \
+        ",".join(missing)
+    # The test-only marker pins EXACTLY True (`is`,
+    # never `==`: `1 == True`). The message names the
+    # marker without interpolating the guest value.
+    marker_exact = exports["test_only"] is True
+    assert marker_exact, \
+        "export test_only marker is not exactly true"
+    # `kernel_release` present (pinned above) and
+    # nonempty, so the shape stands alone; the live
+    # leg keeps its separate leased-release equality
+    # check. No guest value interpolates here either.
+    release_present = isinstance(exports["kernel_release"], str) \
+        and bool(exports["kernel_release"])
+    assert release_present, \
+        "export kernel_release is missing or empty"
+    schema_ok = exports["schema"] == "memveil-journal-gate-export/1"
+    assert schema_ok, \
+        "export schema is not memveil-journal-gate-export/1"
+    claim_ok = exports["state_claim"] == "unavailable"
+    assert claim_ok, "export state claim is not unavailable"
     _refuse_concrete_state(exports, "the top-level export")
-    assert exports["pages"] == str(pages)
-    assert isinstance(exports.get("transport_sha256"), str) and \
-        HEX64.match(exports["transport_sha256"]), \
+    pages_ok = exports["pages"] == str(pages)
+    assert pages_ok, \
+        "export pages disagree with the controlled pages"
+    transport_digest_ok = isinstance(
+        exports.get("transport_sha256"), str) and bool(HEX64.match(
+            exports["transport_sha256"]))
+    assert transport_digest_ok, \
         "transport receipt digest missing or malformed"
     transport = exports["transport"]
-    assert transport["schema"] == "memveil-owned-transport/1"
-    assert transport["status"] == "PASS"
-    assert transport["semantics"] == "ordinary_noop_transport_only"
-    assert transport["state_claim"] == "unavailable"
+    transport_schema_ok = transport["schema"] == \
+        "memveil-owned-transport/1"
+    assert transport_schema_ok, \
+        "transport schema is not memveil-owned-transport/1"
+    transport_status_ok = transport["status"] == "PASS"
+    assert transport_status_ok, "transport status is not PASS"
+    semantics_ok = transport["semantics"] == \
+        "ordinary_noop_transport_only"
+    assert semantics_ok, \
+        "transport semantics are not ordinary_noop_transport_only"
+    transport_claim_ok = transport["state_claim"] == "unavailable"
+    assert transport_claim_ok, \
+        "transport state claim is not unavailable"
     _refuse_concrete_state(transport, "the transport receipt")
-    assert transport["pages"] == str(pages)
-    assert transport["bpftrace_version"] == tracer_version
-    assert transport["shared_hook_blind_spot"] is True
-    assert transport.get("module_sha256") == \
+    transport_pages_ok = transport["pages"] == str(pages)
+    assert transport_pages_ok, \
+        "transport pages disagree with the controlled pages"
+    tracer_ok = transport["bpftrace_version"] == tracer_version
+    assert tracer_ok, \
+        "transport tracer version disagrees with the expected version"
+    blind_spot_ok = transport["shared_hook_blind_spot"] is True
+    assert blind_spot_ok, "transport blind-spot flag is not true"
+    module_digest_ok = transport.get("module_sha256") == \
         expected_digests["module_sha256"]
-    assert transport.get("runner_sha256") == \
+    assert module_digest_ok, \
+        "transport module digest does not match the shipped module"
+    runner_digest_ok = transport.get("runner_sha256") == \
         expected_digests["runner_sha256"]
-    assert transport.get("oracle_source_sha256") == \
+    assert runner_digest_ok, \
+        "transport runner digest does not match the shipped runner"
+    source_digest_ok = transport.get("oracle_source_sha256") == \
         expected_digests["oracle_source_sha256"]
-    assert isinstance(transport.get("btf_sha256"), str) and \
-        HEX64.match(transport["btf_sha256"]), \
-        "guest btf digest missing or malformed"
+    assert source_digest_ok, \
+        "transport oracle-source digest does not match the shipped source"
+    btf_ok = isinstance(transport.get("btf_sha256"), str) and \
+        bool(HEX64.match(transport["btf_sha256"]))
+    assert btf_ok, "guest btf digest missing or malformed"
     epochs = set()
     cycles = transport["cycles"]
+    # Lens render as ints: provably token-free, asserts
+    # inline under the diagnostic rule above.
     assert 6 <= len(cycles) <= 20 and len(cycles) % 2 == 0
     for item in cycles:
         epoch = _require_canonical_epoch(item["epoch"])
+        # Canonical digit strings render token-free (the
+        # helper validated the shape), so the
+        # dup-check asserts inline.
         assert epoch not in epochs
         epochs.add(epoch)
         _refuse_concrete_state(item, "a transport cycle")
-        assert item["counts"] == {key: "1" for key in
-                                  ("shared_entry", "private_entry",
-                                   "shared_exit", "private_exit")}
-        assert isinstance(item.get("receipt_sha256"), str) and \
-            HEX64.match(item["receipt_sha256"]), \
+        counts_ok = item["counts"] == {key: "1" for key in
+                                       ("shared_entry",
+                                        "private_entry",
+                                        "shared_exit",
+                                        "private_exit")}
+        assert counts_ok, \
+            "transport cycle counts are not the pinned one-count sequence"
+        cycle_digest_ok = isinstance(
+            item.get("receipt_sha256"), str) and bool(HEX64.match(
+                item["receipt_sha256"]))
+        assert cycle_digest_ok, \
             "per-cycle receipt digest missing or malformed"
+    # Requested retention profile: per-cycle receipt
+    # agreement (checked by the live leg) is not
+    # enough — the six cycles must carry the EXACT
+    # order-sensitive sequence the gate requested
+    # (`EXPECTED_TRANSPORT_RETENTION`). Wrong, missing
+    # (`.get` yields None, never a `KeyError`), extra,
+    # swapped, or non-string retention all refuse. The
+    # found values are guest-derived, so the comparison
+    # is a precomputed boolean and each value censors
+    # (short strings) or collapses to its type name
+    # before reaching the diagnostic.
+    found = [item.get("retained_seconds") for item in cycles]
+    profile_ok = list(found) == list(EXPECTED_TRANSPORT_RETENTION)
+    assert profile_ok, \
+        "transport retention profile is not the requested " \
+        "immediate/retained sequence: got [%s], want [%s]" % (
+            ",".join(censor(value)
+                      if isinstance(value, str) and len(value) <= 32
+                      else "<%s>" % type(value).__name__
+                      for value in found),
+            ",".join(EXPECTED_TRANSPORT_RETENTION))
     second = exports["per_cpu"]
     _refuse_concrete_state(second, "the per-CPU section")
     _require_canonical_epoch(second["epoch"])
+    # Canonical digit string (validated just above):
+    # renders token-free, asserts inline.
     assert second["epoch"] not in epochs
-    assert second.get("pages") == str(pages), \
+    second_pages_ok = second.get("pages") == str(pages)
+    assert second_pages_ok, \
         "per-CPU pass pages disagree with the controlled pages"
-    assert second.get("receipt") == "percpu-cycle.json", \
+    second_receipt_ok = second.get("receipt") == "percpu-cycle.json"
+    assert second_receipt_ok, \
         "per-CPU receipt name is not the pinned worker receipt"
-    assert isinstance(second.get("receipt_sha256"), str) and \
-        HEX64.match(second["receipt_sha256"]), \
+    second_digest_ok = isinstance(
+        second.get("receipt_sha256"), str) and bool(HEX64.match(
+            second["receipt_sha256"]))
+    assert second_digest_ok, \
         "per-CPU receipt digest missing or malformed"
-    assert second["cleanup"] == "unloaded"
-    assert second["sums"] == {"@journal_req": "2", "@journal_res": "2"}
+    second_cleanup_ok = second["cleanup"] == "unloaded"
+    assert second_cleanup_ok, "per-CPU cleanup is not unloaded"
+    sums_ok = second["sums"] == {"@journal_req": "2",
+                                 "@journal_res": "2"}
+    assert sums_ok, \
+        "per-CPU sums are not the pinned two-count sequence"
     reparsed = journal_guest.parse_per_cpu(second["tracer_stdout"])
     resummed = {name: str(sum(buckets.values()))
                 for name, buckets in reparsed.items()}
-    assert resummed == second["sums"], \
+    reparse_ok = resummed == second["sums"]
+    assert reparse_ok, \
         "host reparse disagrees with guest per-CPU sums"
-    assert second["native_rows"] == 2
+    native_rows_ok = second["native_rows"] == 2
+    assert native_rows_ok, "per-CPU native-row count is not two"
     # Whole-tree sweep AFTER the fixed-level verdicts (their
     # section-naming messages stay): a closed-set key nested
     # anywhere — however deep — refuses, since the export
@@ -1336,11 +1490,14 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     _refuse_concrete_state_tree(exports, "export")
     # Closed outer shape: the lane owns this schema, so an
     # unknown top-level section refuses structurally — even
-    # one carrying no state key yet.
+    # one carrying no state key yet. The section names are
+    # guest-derived, so the check is a precomputed boolean
+    # and each name censors before interpolating.
     unknown = sorted(set(exports) - EXPORT_TOP_LEVEL_KEYS)
-    assert not unknown, \
+    shape_closed = not unknown
+    assert shape_closed, \
         "export carries unknown top-level section(s): %s" % \
-        ",".join(unknown)
+        ",".join(censor(key) for key in unknown)
     return sorted(epochs) + [second["epoch"]]
 
 
@@ -1396,12 +1553,18 @@ def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
         "%s/out/%s" % (remote_dir, name), sudo=True), timeout=60)
     raw = proc.stdout
     proc = scrub_guest_proc(proc)
-    assert proc.returncode == 0, "guest receipt unreadable: %s" % name
+    # The receipt name originates from the guest export,
+    # so it censors before interpolating (the fullmatch
+    # above already constrains it to an inert charset —
+    # censoring is identity there — but the rule holds
+    # literally: guest-derived content never prints raw).
+    assert proc.returncode == 0, \
+        "guest receipt unreadable: %s" % censor(name)
     assert len(raw) <= 65536, \
-        "guest receipt exceeds bound: %s" % name
+        "guest receipt exceeds bound: %s" % censor(name)
     found = hashlib.sha256(raw).hexdigest()
     assert found == want_sha256, \
-        "worker receipt differs on guest: %s" % name
+        "worker receipt differs on guest: %s" % censor(name)
     return json.loads(raw,
                       object_pairs_hook=_unique_json_object)
 
@@ -1451,17 +1614,39 @@ def verify_worker_receipt(receipt, cycle, pages, caller):
     distinctness, digest binding of the fetched bytes, and the
     bpftrace second counts — never two-source caller
     observation.
+
+    The export-verdict diagnostic rule applies here too:
+    pytest renders assertion operands on failure, so every
+    assert over the fetched receipt/cycle checks a
+    PRECOMPUTED boolean with a static message — raw guest
+    bytes can reach no diagnostic. The epoch equality
+    compares two helper-validated canonical digit strings
+    (provably token-free) and asserts inline; the caller
+    equality compares profile/test-authored labels (not
+    guest data) and asserts inline.
     """
-    assert set(receipt) == {"epoch", "pages", "rows", "cleanup",
-                            "retained_seconds", "status"}
-    assert receipt["status"] == "PASS"
-    assert receipt["cleanup"] == "unloaded"
+    shape_ok = set(receipt) == {"epoch", "pages", "rows", "cleanup",
+                                "retained_seconds", "status"}
+    assert shape_ok, \
+        "fetched worker receipt is not the pinned field set"
+    status_ok = receipt["status"] == "PASS"
+    assert status_ok, "fetched worker receipt status is not PASS"
+    cleanup_ok = receipt["cleanup"] == "unloaded"
+    assert cleanup_ok, "fetched worker receipt cleanup is not unloaded"
     _require_canonical_epoch(receipt["epoch"])
     _require_canonical_epoch(cycle["epoch"])
     assert receipt["epoch"] == cycle["epoch"]
-    assert receipt["pages"] == str(pages)
-    assert receipt["retained_seconds"] == cycle["retained_seconds"]
+    pages_ok = receipt["pages"] == str(pages)
+    assert pages_ok, \
+        "fetched worker receipt pages disagree with the controlled pages"
+    retained_ok = receipt["retained_seconds"] == \
+        cycle["retained_seconds"]
+    assert retained_ok, \
+        "fetched worker receipt retention disagrees with its cycle"
     rows = receipt["rows"]
+    # Types + lens render token-free (type objects and
+    # ints only — the row VALUES never render), so the
+    # shape checks assert inline.
     assert type(rows) is list and len(rows) == 2, \
         "fetched native rows are not the pinned two-row sequence"
     for row in rows:
@@ -1472,14 +1657,18 @@ def verify_worker_receipt(receipt, cycle, pages, caller):
         assert type(row) is list and len(row) == 3, \
             "fetched native row shape mismatch"
         direction, row_pages, result = row
-        assert type(direction) is str and direction in ("shared",
-                                                       "private"), \
+        direction_ok = type(direction) is str and \
+            direction in ("shared", "private")
+        assert direction_ok, \
             "fetched native row direction is not admitted"
-        assert type(row_pages) is str and row_pages == str(pages), \
-            "fetched native row pages mismatch"
-        assert type(result) is int and result == 0, \
+        row_pages_ok = type(row_pages) is str and \
+            row_pages == str(pages)
+        assert row_pages_ok, "fetched native row pages mismatch"
+        result_ok = type(result) is int and result == 0
+        assert result_ok, \
             "fetched native row result is not exact integer zero"
-    assert [row[0] for row in rows] == ["shared", "private"], \
+    sequence_ok = [row[0] for row in rows] == ["shared", "private"]
+    assert sequence_ok, \
         "fetched native rows are not the exact owned sequence"
     expected = owned_caller(packaged_profile())
     assert caller == expected, \
@@ -1701,6 +1890,25 @@ def test_offline_terminal_censoring():
     assert censor('key="abc') == "[redacted]"
     assert censor("key='abc") == "[redacted]"
     assert "TEST_VALUE" not in censor('key="first TEST_VALUE"')
+    # An unterminated quote with INNER SPACES redacts to
+    # the end of the line in both quote styles: no
+    # closing quote means the whole remainder is value.
+    assert censor('key="first TEST_VALUE') == "[redacted]"
+    assert censor("key='first TEST_VALUE") == "[redacted]"
+    assert censor('key="a b c') == "[redacted]"
+    assert censor("key='a b c") == "[redacted]"
+    assert censor('KEY: "a b') == "[redacted]"
+    # The JSON shapes fail closed the same way: an
+    # unterminated quoted value redacts to end of line.
+    assert censor('"key": "abc def') == "[redacted]"
+    assert censor("'key': 'abc def") == "[redacted]"
+    assert censor('"key": "a') == "[redacted]"
+    # The unterminated fallback stops at the newline: a
+    # later line is not the value (while a TERMINATED
+    # quote still spans lines exactly as before).
+    assert censor('key="abc\nnext') == "[redacted]\nnext"
+    assert censor("key='abc\nnext") == "[redacted]\nnext"
+    assert censor('key="a\nb"') == "[redacted]"
     # Near-words are not the marker: the leading boundary stays.
     assert censor("monkey=sekret") == "monkey=sekret"
     assert censor("keyboard") == "keyboard"
@@ -1884,11 +2092,18 @@ def _sample_exports():
     counts = {key: "1" for key in
               ("shared_entry", "private_entry", "shared_exit",
                "private_exit")}
-    cycles = [{"epoch": str(100 + pos), "retained_seconds": "0",
+    # The clean sample carries the EXACT requested
+    # retention profile (`EXPECTED_TRANSPORT_RETENTION`)
+    # with the contract's receipt names
+    # (`cycle-{cycle}-{retained}.json`): the positive
+    # legs prove the exact profile verifies.
+    cycles = [{"epoch": str(100 + pos),
+               "retained_seconds": retained,
                "counts": dict(counts),
                "receipt_sha256": "ab" * 32,
-               "receipt": "cycle-%d-0.json" % pos}
-              for pos in range(6)]
+               "receipt": "cycle-%d-%s.json" % (pos // 2, retained)}
+              for pos, retained in
+              enumerate(EXPECTED_TRANSPORT_RETENTION)]
     tracer_stdout = (
         '{"type": "attached_probes", "data": {"probes": 4}}\n'
         '{"type": "map", "data": {"@journal_req": {"0": 2}}}\n'
@@ -2102,6 +2317,242 @@ def test_offline_export_verdict_refuses_nested_concrete_state():
                               expected)) == 7
 
 
+def test_offline_export_diagnostics_omit_guest_bytes():
+    """Refusal diagnostics never print raw guest-derived bytes.
+
+    Every message built from export content censors
+    first: a JSON-escaped pointer that decoded during
+    parsing (`\\u0030\\u00781234` -> `0x1234`) appears
+    NOWHERE raw — not in the recursive-state key path,
+    not in the unknown-section list, not in the epoch
+    refusal, and not in the retention-profile refusal.
+    Clean exports still verify to seven epochs.
+    """
+    expected = _sample_digests()
+    # Decoded-pointer key path (the reported shape).
+    dirty = _sample_exports()
+    dirty["per_cpu"]["0x1234"] = {"region_state": "shared"}
+    wire = json.dumps(dirty).replace(
+        "0x1234", r"\u0030\u00781234")
+    with pytest.raises(AssertionError) as excinfo:
+        verify_exports(_parse_export_json(censor(wire)), 4,
+                       "bpftrace v0.25.0", expected)
+    assert "0x1234" not in str(excinfo.value)
+    assert "[redacted]" in str(excinfo.value)
+    # Unknown-section names censor too.
+    dirty = _sample_exports()
+    dirty["0x9999abcd"] = {"note": "no state key here"}
+    with pytest.raises(AssertionError) as excinfo:
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    assert "unknown top-level section" in str(excinfo.value)
+    assert "0x9999abcd" not in str(excinfo.value)
+    # Epoch refusals censor the shown value.
+    dirty = _sample_exports()
+    dirty["transport"]["cycles"][0]["epoch"] = "0x1234"
+    with pytest.raises(AssertionError) as excinfo:
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    assert "0x1234" not in str(excinfo.value)
+    # Retention-profile refusals censor the found values.
+    dirty = _sample_exports()
+    dirty["transport"]["cycles"][1]["retained_seconds"] = \
+        "key=sekret"
+    with pytest.raises(AssertionError) as excinfo:
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    assert "retention profile" in str(excinfo.value)
+    assert "sekret" not in str(excinfo.value)
+    # Previously bare comparisons across both verdicts
+    # render no raw value either: pytest's operand
+    # explanation is gone with the boolean shape, and
+    # each static message names only its section.
+    caller = owned_caller(packaged_profile())
+    export_cases = (
+        ("schema", "0xdeadbeef", "export schema is not"),
+        ("pages", "0x4", "export pages disagree"),
+        ("state_claim", "key=sekret", "export state claim"),
+    )
+    for field, poison, fragment in export_cases:
+        dirty = _sample_exports()
+        dirty[field] = poison
+        with pytest.raises(AssertionError) as excinfo:
+            verify_exports(dirty, 4, "bpftrace v0.25.0",
+                           expected)
+        assert fragment in str(excinfo.value)
+        assert poison not in str(excinfo.value)
+    transport_cases = (
+        ("status", "key=sekret", "transport status is not"),
+        ("semantics", "0xdeadbeef", "transport semantics"),
+        ("module_sha256", "0x" + "ab" * 31,
+         "transport module digest does not match"),
+    )
+    for field, poison, fragment in transport_cases:
+        dirty = _sample_exports()
+        dirty["transport"][field] = poison
+        with pytest.raises(AssertionError) as excinfo:
+            verify_exports(dirty, 4, "bpftrace v0.25.0",
+                           expected)
+        assert fragment in str(excinfo.value)
+        assert poison not in str(excinfo.value)
+    dirty = _sample_exports()
+    dirty["transport"]["cycles"][0]["counts"][
+        "shared_entry"] = "0x1"
+    with pytest.raises(AssertionError) as excinfo:
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    assert "cycle counts are not the pinned" in str(excinfo.value)
+    assert "0x1" not in str(excinfo.value)
+    second_cases = (
+        ("cleanup", "0xdeadbeef", "per-CPU cleanup is not"),
+        ("native_rows", "0x2", "per-CPU native-row count"),
+    )
+    for field, poison, fragment in second_cases:
+        dirty = _sample_exports()
+        dirty["per_cpu"][field] = poison
+        with pytest.raises(AssertionError) as excinfo:
+            verify_exports(dirty, 4, "bpftrace v0.25.0",
+                           expected)
+        assert fragment in str(excinfo.value)
+        assert poison not in str(excinfo.value)
+    dirty = _sample_exports()
+    dirty["per_cpu"]["sums"] = {"@journal_req": "0x2",
+                                "@journal_res": "2"}
+    with pytest.raises(AssertionError) as excinfo:
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    assert "per-CPU sums are not the pinned" in str(excinfo.value)
+    assert "0x2" not in str(excinfo.value)
+    worker_cycle = {"epoch": "101", "retained_seconds": "0"}
+    worker_cases = (
+        ("status", "0x1", "receipt status is not PASS"),
+        ("pages", "key=sekret", "receipt pages disagree"),
+        ("cleanup", "0xdeadbeef", "receipt cleanup is not"),
+    )
+    for field, poison, fragment in worker_cases:
+        receipt = _sample_worker_receipt()
+        receipt[field] = poison
+        with pytest.raises(AssertionError) as excinfo:
+            verify_worker_receipt(receipt, worker_cycle, 4,
+                                  caller)
+        assert fragment in str(excinfo.value)
+        assert poison not in str(excinfo.value)
+    receipt = _sample_worker_receipt()
+    receipt["rows"][0][0] = "0xshared"
+    with pytest.raises(AssertionError) as excinfo:
+        verify_worker_receipt(receipt, worker_cycle, 4,
+                              caller)
+    assert "direction is not admitted" in str(excinfo.value)
+    assert "0xshared" not in str(excinfo.value)
+    receipt = _sample_worker_receipt()
+    receipt["rows"][1][2] = "0x0"
+    with pytest.raises(AssertionError) as excinfo:
+        verify_worker_receipt(receipt, worker_cycle, 4,
+                              caller)
+    assert "result is not exact integer zero" in \
+        str(excinfo.value)
+    assert "0x0" not in str(excinfo.value)
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+
+
+def test_offline_export_verdict_pins_requested_retention():
+    """The six cycles match the requested retention profile.
+
+    Order-sensitive `["0", "1", "0", "1", "0", "1"]`
+    (`EXPECTED_TRANSPORT_RETENTION`, derived from the
+    owned transport contract for the gate's `--cycles 3
+    --retain-seconds 1` request): all-zero retention
+    refuses even with agreeing worker receipts, a
+    swapped pair refuses, and missing/extra/non-string
+    retention refuses. The exact profile verifies to
+    seven epochs.
+    """
+    expected = _sample_digests()
+    assert [cycle["retained_seconds"] for cycle in
+            _sample_exports()["transport"]["cycles"]] == \
+        ["0", "1", "0", "1", "0", "1"]
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+    # All-zero retention refuses (the reported shape).
+    dirty = _sample_exports()
+    for cycle in dirty["transport"]["cycles"]:
+        cycle["retained_seconds"] = "0"
+    with pytest.raises(AssertionError,
+                       match="retention profile"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    # A swapped immediate/retained pair refuses (ordered).
+    dirty = _sample_exports()
+    dirty["transport"]["cycles"][0]["retained_seconds"] = "1"
+    dirty["transport"]["cycles"][1]["retained_seconds"] = "0"
+    with pytest.raises(AssertionError,
+                       match="retention profile"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    # Missing, extra, and non-string retention refuse.
+    dirty = _sample_exports()
+    del dirty["transport"]["cycles"][3]["retained_seconds"]
+    with pytest.raises(AssertionError,
+                       match="retention profile"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["transport"]["cycles"][0]["retained_seconds"] = 0
+    with pytest.raises(AssertionError,
+                       match="retention profile"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    extra = dict(dirty["transport"]["cycles"][0])
+    extra["epoch"] = "200"
+    dirty["transport"]["cycles"].append(extra)
+    dirty["transport"]["cycles"].append(
+        dict(extra, epoch="201"))
+    with pytest.raises(AssertionError,
+                       match="retention profile"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+
+
+def test_offline_export_verdict_requires_closed_shape_and_marker():
+    """Missing keys refuse named; test_only pins exactly True.
+
+    Every required top-level key (the exact set the
+    collector emits) refuses NAMED when deleted — no
+    `KeyError` escapes — `test_only` accepts only the
+    exact `True` singleton (`1`/`"true"`/None refuse),
+    and `kernel_release` must be present and nonempty.
+    Clean exports still verify to seven epochs.
+    """
+    expected = _sample_digests()
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+    for key in sorted(EXPORT_TOP_LEVEL_KEYS):
+        dirty = _sample_exports()
+        del dirty[key]
+        with pytest.raises(AssertionError) as excinfo:
+            verify_exports(dirty, 4, "bpftrace v0.25.0",
+                           expected)
+        assert "missing required top-level key" in \
+            str(excinfo.value)
+        assert key in str(excinfo.value)
+    for bad in (False, None, 0, 1, "true", "True", 1.0, [], {}):
+        dirty = _sample_exports()
+        dirty["test_only"] = bad
+        with pytest.raises(AssertionError,
+                           match="test_only marker is not exactly true"):
+            verify_exports(dirty, 4, "bpftrace v0.25.0",
+                           expected)
+    # The marker refusal names the marker without
+    # rendering the guest value (boolean shape).
+    dirty = _sample_exports()
+    dirty["test_only"] = "0x1"
+    with pytest.raises(AssertionError) as excinfo:
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    assert "0x1" not in str(excinfo.value)
+    for bad in ("", None, 0, False, [], {}):
+        dirty = _sample_exports()
+        dirty["kernel_release"] = bad
+        with pytest.raises(AssertionError,
+                           match="kernel_release is missing or empty"):
+            verify_exports(dirty, 4, "bpftrace v0.25.0",
+                           expected)
+
+
 def test_offline_export_verdict_rejects_bad_percpu_binding():
     expected = _sample_digests()
     clean = _sample_exports()
@@ -2289,6 +2740,37 @@ def test_offline_worker_receipt_rejects_noncanonical_epochs():
     receipt = _sample_worker_receipt(epoch=str(2**64 - 1))
     cycle = {"epoch": str(2**64 - 1), "retained_seconds": "0"}
     verify_worker_receipt(receipt, cycle, 4, caller)
+
+
+def test_offline_per_cpu_receipt_pins_zero_retention():
+    """The seventh (per-CPU) receipt pins zero retention.
+
+    The guest runs the per-CPU worker with
+    `--retain-seconds 0`, and the live leg verifies the
+    fetched seventh receipt through
+    `verify_worker_receipt` against a synthetic
+    `PER_CPU_RETAINED_SECONDS` cycle: zero verifies, any
+    other (or missing) retention refuses, exactly like
+    the six transport cycles.
+    """
+    caller = owned_caller(packaged_profile())
+    assert PER_CPU_RETAINED_SECONDS == "0"
+    cycle = {"epoch": "999",
+             "retained_seconds": PER_CPU_RETAINED_SECONDS}
+    verify_worker_receipt(
+        _sample_worker_receipt(pages=4, epoch="999",
+                               retained="0"),
+        cycle, 4, caller)
+    for bad in ("1", "2", "", "0 "):
+        receipt = _sample_worker_receipt(pages=4, epoch="999",
+                                         retained=bad)
+        with pytest.raises(AssertionError):
+            verify_worker_receipt(receipt, cycle, 4, caller)
+    receipt = _sample_worker_receipt(pages=4, epoch="999",
+                                     retained="0")
+    del receipt["retained_seconds"]
+    with pytest.raises(AssertionError):
+        verify_worker_receipt(receipt, cycle, 4, caller)
 
 
 def test_offline_receipt_fetch_validates_name_and_digest(monkeypatch):
@@ -4139,11 +4621,19 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     epochs = verify_exports(exports, pages, _tracer_lock_version(),
                             expected)
     assert len(epochs) == 7
-    assert exports["kernel_release"] == release
+    # Precomputed boolean (the verdict diagnostic rule):
+    # pytest's own explanation for a raw comparison would
+    # re-emit the parsed guest release — the message names
+    # the check without interpolating it. The leased
+    # release on the other side is scrubbed-final.
+    release_bound = exports["kernel_release"] == release
+    assert release_bound, \
+        "export kernel release disagrees with the probed guest"
     caller = owned_caller(packaged_profile())
     fetched_transport = fetch_transport_bytes(
         lease, remote, exports["transport_sha256"])
-    assert fetched_transport == exports["transport"], \
+    transport_bound = fetched_transport == exports["transport"]
+    assert transport_bound, \
         "embedded transport differs from fetched transport.json bytes"
     for cycle in exports["transport"]["cycles"]:
         receipt = fetch_guest_receipt(lease, remote,
@@ -4154,14 +4644,18 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     percpu = fetch_guest_receipt(lease, remote,
                                  second["receipt"],
                                  second["receipt_sha256"])
-    # The guest runs the per-CPU worker with retain-seconds 0;
-    # the seventh receipt gets the same exact test-attributed
-    # tuple-sequence verification as the six transport cycles.
+    # The guest runs the per-CPU worker with retain-seconds 0
+    # (`PER_CPU_RETAINED_SECONDS`); the seventh receipt gets
+    # the same exact test-attributed tuple-sequence
+    # verification as the six transport cycles, pinning its
+    # retention to the expected zero alongside the tuples.
     verify_worker_receipt(
         percpu,
-        {"epoch": second["epoch"], "retained_seconds": "0"},
+        {"epoch": second["epoch"],
+         "retained_seconds": PER_CPU_RETAINED_SECONDS},
         pages, caller)
-    assert len(percpu["rows"]) == second["native_rows"], \
+    rows_bound = len(percpu["rows"]) == second["native_rows"]
+    assert rows_bound, \
         "per-CPU fetched rows disagree with the export claim"
     proc = run_ssh(lease, ["%s/memveil" % remote, "record",
                            "--output", "%s/refused" % remote,
@@ -4291,6 +4785,20 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     assert FROZEN_CODE in proc.stderr
     # Branch 2: the floor gate refuses before the status gate runs.
     assert FLOOR_FIX in proc.stderr
+    # The refusal's `(this kernel: X)` suffix binds to the
+    # probed guest release: a refusal naming any other
+    # kernel (or no kernel — a missing/unparseable suffix
+    # refuses too, since the binary always emits it)
+    # refuses here. Both sides are scrubbed streams, and
+    # both censor again before interpolating.
+    fix_line = next(line for line in proc.stderr.splitlines()
+                    if FLOOR_FIX in line)
+    suffix = re.search(r"\(this kernel: ([^()]*)\)", fix_line)
+    assert suffix, \
+        "subfloor refusal fix line names no guest kernel"
+    assert suffix.group(1) == release, \
+        "subfloor refusal names kernel %r, not the probed " \
+        "guest %r" % (censor(suffix.group(1)), censor(release))
     # The marker scan ran over the RAW streams above (a
     # `key=<marker>` refusal censors to `[redacted]`, so a
     # post-scrub scan would pass it); only the booleans
@@ -4780,7 +5288,8 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
                                   stderr=""),
             types.SimpleNamespace(returncode=3, stdout=stdout,
                                   stderr=FROZEN_CODE + "\n" +
-                                  FLOOR_FIX),
+                                  FLOOR_FIX + " (this kernel: "
+                                  "6.8.0-147-generic)"),
             types.SimpleNamespace(returncode=0, stdout="",
                                   stderr=""),
             types.SimpleNamespace(returncode=0,
@@ -4870,13 +5379,18 @@ def test_offline_subfloor_refusal_scans_raw_stderr(
     from subprocess import CompletedProcess
 
     module = sys.modules[__name__]
+    # The binary always emits the `(this kernel: X)`
+    # suffix on the fix line, so every mocked refusal
+    # carries the suffix bound to the mocked probe —
+    # the marker shapes still refuse on their markers.
+    fix = "%s (this kernel: 6.8.0-147-generic)" % FLOOR_FIX
     if shape == "key":
-        stderr = "%s\n%s\nkey=%s" % (FROZEN_CODE, FLOOR_FIX,
+        stderr = "%s\n%s\nkey=%s" % (FROZEN_CODE, fix,
                                      marker)
     elif shape == "bare":
-        stderr = "%s\n%s\n%s" % (FROZEN_CODE, FLOOR_FIX, marker)
+        stderr = "%s\n%s\n%s" % (FROZEN_CODE, fix, marker)
     else:
-        stderr = "%s\n%s" % (FROZEN_CODE, FLOOR_FIX)
+        stderr = "%s\n%s" % (FROZEN_CODE, fix)
     replies = iter([
         CompletedProcess([], 0, "6.8.0-147-generic", ""),
         CompletedProcess([], 0, "module_a module_b", ""),
@@ -4913,6 +5427,76 @@ def test_offline_subfloor_refusal_scans_raw_stderr(
             "live floor-refusal legs: PASS") == 1
     else:
         assert marker not in str(excinfo.value)
+        assert "live floor-refusal legs: PASS" not in \
+            buf.getvalue()
+    assert capsys.readouterr().out == "", \
+        "a mocked leg must print no production receipt to real stdout"
+
+
+@pytest.mark.parametrize("suffix, verdict", (
+    (" (this kernel: 6.8.0-147-generic)", "pass"),
+    (" (this kernel: 9.9.9-wrong)", "refuse-mismatch"),
+    ("", "refuse-missing"),
+    (" (this kernel: 6.8.0-147-generic", "refuse-unparseable"),
+))
+def test_offline_subfloor_refusal_binds_probed_kernel(
+        monkeypatch, capsys, suffix, verdict):
+    """The floor-fix suffix must name the probed guest kernel.
+
+    The binary always emits `(this kernel: X)` on the
+    fix line; the leg binds X to the `uname -r` probe by
+    exact string equality. A mismatched kernel, a missing
+    suffix, and an unparseable (unterminated) suffix all
+    refuse; the matching suffix passes. Mocked
+    transports, no lease.
+    """
+    import io
+    from subprocess import CompletedProcess
+
+    module = sys.modules[__name__]
+    replies = iter([
+        CompletedProcess([], 0, "6.8.0-147-generic\n", ""),
+        CompletedProcess([], 0, "module_a module_b", ""),
+        CompletedProcess([], 3, "",
+                         "%s\n%s%s" % (FROZEN_CODE, FLOOR_FIX,
+                                       suffix)),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "module_a module_b", ""),
+    ])
+    monkeypatch.setattr(module, "run_ssh",
+                        lambda *args, **kwargs: next(replies))
+    monkeypatch.setattr(module, "binary_under_test",
+                        lambda: "unused")
+    for name in ("require_remote_dir_absent", "ship_tree",
+                 "confirm_remote_dir_adopted"):
+        monkeypatch.setattr(module, name, lambda *args: None)
+    monkeypatch.setattr(module, "claim_remote_dir",
+                        lambda *args: "token")
+    monkeypatch.setattr(module, "_remove_owned_dir",
+                        lambda *args, **kwargs: None)
+    # Mocked-receipt rule (see the positive residue leg):
+    # the leg body runs under a captured stdout, so a
+    # production receipt can never reach real stdout from
+    # a mocked path.
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        if verdict == "pass":
+            module._subfloor_refusal(("x", "unused", "1"),
+                                     "/tmp/memveil-journal-gate")
+        elif verdict == "refuse-mismatch":
+            with pytest.raises(AssertionError,
+                               match="not the probed guest"):
+                module._subfloor_refusal(("x", "unused", "1"),
+                                         "/tmp/memveil-journal-gate")
+        else:
+            with pytest.raises(AssertionError,
+                               match="names no guest kernel"):
+                module._subfloor_refusal(("x", "unused", "1"),
+                                         "/tmp/memveil-journal-gate")
+    if verdict == "pass":
+        assert buf.getvalue().count(
+            "live floor-refusal legs: PASS") == 1
+    else:
         assert "live floor-refusal legs: PASS" not in \
             buf.getvalue()
     assert capsys.readouterr().out == "", \

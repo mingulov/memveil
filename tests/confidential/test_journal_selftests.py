@@ -288,6 +288,23 @@ def _cell_receipt_status(line):
     return ""
 
 
+def _cell_receipt_name(line):
+    """Parse the CELL name from one receipt line.
+
+    Splits on the `: ` field separator like the status
+    parser and returns the cell name — the text after
+    `cell ` in the `cell <name>` field. Anything
+    unshaped returns "" (never a real cell): a whole-line
+    substring scan would accept another cell's receipt
+    that merely MENTIONS the wanted cell, so only an
+    exact cell-name parse selects the receipt.
+    """
+    for field in line.split(": "):
+        if field.startswith("cell "):
+            return field[len("cell "):]
+    return ""
+
+
 def test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch):
     admission, native, observed = _docs()
     admission["product_sha256"] = "cd" * 32
@@ -299,8 +316,12 @@ def test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch):
                         "MEMVEIL_CONFIDENTIAL_REAL",
                         "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST", manifest)
     assert proc.returncode == 0, proc.stdout[-500:]
+    # Exact-cell match: the `enabled-snp` CELL's own
+    # receipt must exist (a `cell irrelevant` line that
+    # merely mentions `enabled-snp` selects nothing) and
+    # its own status must be exactly ABSENT.
     matches = [line for line in proc.stdout.splitlines()
-               if "enabled-snp" in line]
+               if _cell_receipt_name(line) == "enabled-snp"]
     assert matches, \
         "real-guest wrapper emitted no enabled-snp receipt to scan"
     for line in matches:
@@ -378,6 +399,49 @@ def test_selftest_false_enabled_mode_rejects_contradictory_receipt(
         test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
     reply = CompletedProcess(
         [], 0,
+        "confidential-real: cell enabled-snp: ABSENT: no admitted "
+        "confidential target provided; unattempted\n", "")
+    monkeypatch.setattr(module, "_run_wrapper",
+                        lambda *args: reply)
+    test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
+
+
+def test_selftest_false_enabled_mode_rejects_cross_cell_mention(
+        tmp_path, monkeypatch):
+    """Another cell's receipt cannot satisfy the enabled-snp scan.
+
+    The cell name parses EXACTLY: `cell irrelevant:
+    ABSENT: mentions enabled-snp` names the `irrelevant`
+    cell, so the `enabled-snp` scan selects nothing and
+    fails on the missing receipt — the mention in the
+    explanation text does not count. An exact-cell
+    `ABSENT` passes (the parser pins the real wrapper's
+    receipt shape); unshaped lines name no cell.
+    """
+    from subprocess import CompletedProcess
+
+    assert _cell_receipt_name(
+        "confidential-real: cell enabled-snp: ABSENT: no admitted "
+        "confidential target provided; unattempted") == "enabled-snp"
+    assert _cell_receipt_name(
+        "confidential-real: cell irrelevant: ABSENT: mentions "
+        "enabled-snp") == "irrelevant"
+    assert _cell_receipt_name("enabled-snp without fields") == ""
+    assert _cell_receipt_name(
+        "confidential-real: PASS: mentions enabled-snp") == ""
+    module = sys.modules[__name__]
+    reply = CompletedProcess(
+        [], 0,
+        "confidential-real: cell irrelevant: ABSENT: mentions "
+        "enabled-snp\n", "")
+    monkeypatch.setattr(module, "_run_wrapper",
+                        lambda *args: reply)
+    with pytest.raises(AssertionError, match="no enabled-snp receipt"):
+        test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
+    reply = CompletedProcess(
+        [], 0,
+        "confidential-real: cell irrelevant: ABSENT: mentions "
+        "enabled-snp\n"
         "confidential-real: cell enabled-snp: ABSENT: no admitted "
         "confidential target provided; unattempted\n", "")
     monkeypatch.setattr(module, "_run_wrapper",
