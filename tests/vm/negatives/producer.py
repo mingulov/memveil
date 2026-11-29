@@ -64,8 +64,8 @@ PINNED_INPUTS = {
         "ff66d753570934d2edc3f5610abfb085246d45a005f6a919"
         "9462e03a93914db1",
     "crates/ebpf/Cargo.toml":
-        "0bac8479a9f8c3a0bcf214807a724619c0a10202a798cdd2"
-        "cbf7d4d19841199d",
+        "e1aaef9a0906497813d9acd01ad0c2c1cf9e261b65e2a28a"
+        "a19f9e33c2f19fec",
     "crates/ebpf/Cargo.lock":
         "73ce54d9a6a19029d8d6e2dc5242ea53e8054285d205b32b"
         "066ef8bb432f5ea8",
