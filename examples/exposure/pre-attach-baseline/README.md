@@ -10,12 +10,12 @@
 Provenance: provisional 0.2.0 exercise build (tarball sha256
 `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
 source `79110c0`); designated harnesses `journal-harness-611`
-(Ubuntu 26.04, kernel 7.0.0-43, eligible: 6.11+) for the
-baseline-coverage probe and `journal-harness-01` (Ubuntu
-24.04.5, kernel 6.8.0-147, below floor) for the typed
-floor refusal; status BLOCKED (leases not granted, no
-capture taken) — see `live-leg-receipt.md`; receipt date
-2026-11-29.
+(Ubuntu 26.04, kernel 7.0.0-43-generic, eligible: 6.11+)
+for the baseline-coverage probe and `journal-harness-01`
+(Ubuntu 24.04.5, kernel 6.8.0-147-generic, below floor) for
+the typed floor refusal; status EXECUTED
+(controller-executed 2026-11-29 on the granted leases) —
+see `live-leg-receipt.md`; receipt date 2026-11-29.
 
 An honest late-attach baseline: the operator probes the
 baseline-coverage request on the eligible harness and
@@ -34,9 +34,9 @@ made. The correct answer is the pair of typed refusals.
   it.
 - `answer-template.md` — blank operator answer sheet (rule,
   caller, path, evidence, next-action slots).
-- `live-leg-receipt.md` — lease record, exact commands,
-  workload, kernels, profile rule, and the BLOCKED status
-  with its missing prerequisites.
+- `live-leg-receipt.md` — lease record, exact executed
+  commands, workload, kernels, profile rule, exit codes,
+  outputs, and the PASS verdict per leg.
 
 Reviewed before inclusion: procedure and policy text only;
 no capture bytes, no guest identifiers, no payloads, keys,
@@ -45,11 +45,23 @@ exercise commands, or host identifiers.
 
 ## Try it
 
-Needs the granted leases; every command below is BLOCKED
-until then (see `live-leg-receipt.md`). From the unpacked
-exercise build, with no `--profile` flag (the first
-validated profile passing full identity binding wins; the
-receipt pins the printed profile decision).
+Ran on the granted leases (see `live-leg-receipt.md` for
+the executed record). From the extracted bundle root of
+the unpacked exercise build, with no `--profile` flag
+(the first validated profile passing full identity
+binding wins).
+
+Bundle-root layout requirement (learned live): the
+journal request resolves profiles from the binary path,
+so a bare `bin/memveil` copied alone to a scratch
+directory refuses with the discovery branch (`candidate
+profile unavailable`, branch 1) instead of the floor
+branch — observed once on the below-floor harness, then
+superseded by rerunning from the extracted bundle root,
+which refuses with the floor branch exactly as
+pre-registered. Run every `record` command below from the
+bundle root. The `unknown capability` probes are
+unaffected (the capability check precedes discovery).
 
 On `journal-harness-611`, probe the baseline-coverage
 request (no workload needed: the request refuses before
@@ -68,25 +80,35 @@ sudo bin/memveil record --capability conversion-journal --output /tmp/exp-baseli
 
 ## Expected
 
-Pre-registered (not observed — the live legs are blocked).
-The eligible-harness probe exits 2 with:
+Expected (pre-registered). The eligible-harness probe
+exits 2 with the typed refusal below and creates no
+capture directory. The below-floor attempt exits 3 with
+the frozen code line plus the fix line (the parenthesized
+kernel release binds at execution; pre-registered from
+the harness inventory as 6.8.0-147); it creates no
+capture directory, attaches nothing, and finalizes
+nothing.
+
+Observed (2026-11-29, `journal-harness-611` +
+`journal-harness-01`): the probe exit 2 with:
 
 ```
 memveil record: unknown capability: census; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
 ```
 
-and creates no capture directory. The below-floor attempt
-exits 3 with the frozen code line plus the fix line (the
-parenthesized kernel release binds at execution):
+and no capture directory. The below-floor attempt exit 3
+with the release bound to 6.8.0-147-generic:
 
 ```
 memveil record: journal_profile_not_admitted
-memveil record: fix: capability conversion-journal needs kernel 6.11+ (this kernel: 6.8.0-147)
+memveil record: fix: capability conversion-journal needs kernel 6.11+ (this kernel: 6.8.0-147-generic)
 ```
 
-It creates no capture directory, attaches nothing, and
-finalizes nothing. Record the five answer slots per leg
-in `answer-template.md`; the exercise grader holds the
+with no capture directory, nothing attached, and nothing
+finalized.
+
+Match: yes. Record the five answer slots per leg in
+`answer-template.md`; the exercise grader holds the
 independent expected answers. Absence of a baseline is
 not a zero-sharing claim.
 

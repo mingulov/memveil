@@ -10,18 +10,19 @@
 Provenance: provisional 0.2.0 exercise build (tarball sha256
 `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
 source `79110c0`); designated harness `journal-harness-611`
-(Ubuntu 26.04, kernel 7.0.0-43, eligible: 6.11+); status
-BLOCKED (lease not granted, no capture taken) — see
-`live-leg-receipt.md`; receipt date 2026-11-29.
+(Ubuntu 26.04, kernel 7.0.0-43-generic, eligible: 6.11+);
+status EXECUTED (controller-executed 2026-11-29 on the
+granted lease) — see `live-leg-receipt.md`; receipt date
+2026-11-29.
 
 Missing coverage never conforms: the operator records a
 20 s carrier, reports it normally and under `--strict`,
 and probes the context-coverage request. The normal
 report stays partial by design; the strict report
 refuses to conform; the coverage probe refuses as
-unknown. The strict behavior below is already executed
-offline against the two held captures (see Expected);
-the fresh-capture legs are blocked with the lease.
+unknown. The strict behavior below is executed both live
+on the fresh capture and offline against the two held
+captures (see Expected).
 
 ## Files
 
@@ -32,9 +33,9 @@ the fresh-capture legs are blocked with the lease.
   the exercise build evaluates it.
 - `answer-template.md` — blank operator answer sheet (rule,
   caller, path, evidence, next-action slots).
-- `live-leg-receipt.md` — lease record, exact commands,
-  workload, kernel, profile rule, and the BLOCKED status
-  with its missing prerequisite.
+- `live-leg-receipt.md` — lease record, exact executed
+  commands, workload, kernel, profile rule, exit codes,
+  outputs, and the PASS verdict per leg.
 
 Reviewed before inclusion: procedure and policy text only;
 no capture bytes, no guest identifiers, no payloads, keys,
@@ -43,12 +44,13 @@ exercise commands, or host identifiers.
 
 ## Try it
 
-Needs the granted `journal-harness-611` lease; every
-command below is BLOCKED until then (see
-`live-leg-receipt.md`). From the unpacked exercise build
-on the harness, with no `--profile` flag (the first
-validated profile passing full identity binding wins; the
-receipt pins the printed profile decision):
+Ran on the granted `journal-harness-611` lease (see
+`live-leg-receipt.md` for the executed record). From the
+extracted bundle root of the unpacked exercise build on
+the harness — the bundle root is required, not the bare
+binary alone (see `../pre-attach-baseline/README.md`) —
+with no `--profile` flag (the first validated profile
+passing full identity binding wins):
 
 ```
 sudo bin/memveil record --output /tmp/exp-incomplete --duration 20
@@ -77,24 +79,28 @@ sudo bin/memveil record --capability exposure-context --output /tmp/exp-incomple
 
 ## Expected
 
-Pre-registered for the blocked fresh-capture legs: record
-exit 0 with a finalized capture; normal report exit 0
-with a partial verdict; strict report exit 4 (incomplete
-evidence never conforms); the coverage probe exits 2
-with:
+Expected (pre-registered): record exit 0 with a finalized
+capture; normal report exit 0 with a partial verdict;
+strict report exit 4 (incomplete evidence never
+conforms); the coverage probe exits 2 with the typed
+refusal below and creates no capture directory.
+
+Observed (2026-11-29, `journal-harness-611`): record exit
+0; normal report exit 0 with a partial verdict; strict
+report exit 4; the coverage probe exit 2 with:
 
 ```
 memveil record: unknown capability: exposure-context; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
 ```
 
-and creates no capture directory.
+and no capture directory.
 
-Executed offline (exercise build, unprivileged build-host
-check, not a lease leg): `report --strict` over both
-held captures exits 4 with `partial_unknown_loss`
-verdicts (30 and 208 delivered events); conversion and
-region rows render `unavailable` with reasons, never
-zero. Record the five answer slots in
+Match: yes. Also executed offline (exercise build,
+unprivileged build-host check, not a lease leg):
+`report --strict` over both held captures exits 4 with
+`partial_unknown_loss` verdicts (30 and 208 delivered
+events); conversion and region rows render `unavailable`
+with reasons, never zero. Record the five answer slots in
 `answer-template.md`; the exercise grader holds the
 independent expected answers.
 

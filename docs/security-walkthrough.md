@@ -28,16 +28,20 @@ by exact exit, stderr, and number agreement.
   `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
   source `79110c0`), unpacked on each harness.
 - The designated harnesses: `journal-harness-611`
-  (Ubuntu 26.04, kernel 7.0.0-43, eligible: 6.11+) for
-  the positive legs, and `journal-harness-01` (Ubuntu
-  24.04.5, kernel 6.8.0-147, below floor) for the typed
-  floor refusal. No other machine is an applicable
+  (Ubuntu 26.04, kernel 7.0.0-43-generic, eligible: 6.11+)
+  for the positive legs, and `journal-harness-01` (Ubuntu
+  24.04.5, kernel 6.8.0-147-generic, below floor) for the
+  typed floor refusal. No other machine is an applicable
   cell.
-- A granted lease per harness. Lease status, exact
-  commands, workload bindings, and kernel and profile
-  identities are pinned per case in its live-leg
-  receipt; at the time of writing every live leg is
-  BLOCKED (leases not granted, no capture taken).
+- A granted lease per harness. All eleven live legs ran
+  controller-executed on 2026-11-29 on the granted leases
+  (guests left clean, verified after). Exact commands,
+  workload bindings, exit codes, outputs, hashes, and
+  kernel and profile identities are pinned per case in its
+  live-leg receipt. Every `record` command below runs from
+  the extracted bundle root of the unpacked build — the
+  bundle root is required, not the bare binary alone (see
+  `../examples/exposure/pre-attach-baseline/README.md`).
 
 End-to-end means `record` then `report` in text, JSON,
 and Markdown. Profile selection is automatic (no
@@ -69,27 +73,34 @@ bin/memveil report --format json /tmp/exp-healthy
 bin/memveil report --format markdown /tmp/exp-healthy
 ```
 
-Pre-registered expectation (not yet observed): record
-exit 0 with a finalized capture; each report exit 0
-with counts as observed and detail loss 0; zero
-violation-like output lines. A quiet window with zero
-attempts is honest (covered and quiet); only missing
-coverage is unknown. Then probe the sharing-coverage
-request:
+Pre-registered expectation: record exit 0 with a finalized
+capture; each report exit 0 with counts as observed and
+detail loss 0; zero violation-like output lines. A quiet
+window with zero attempts is honest (covered and quiet);
+only missing coverage is unknown.
+
+Observed (2026-11-29, `journal-harness-611`): record exit 0
+with a finalized capture (30/30 pings to gateway 10.0.2.2
+via `ens3`); each report exit 0 with 0 attempts, verdict
+`partial_known_loss`, detail loss 0, and zero
+violation-like output lines (only the informational
+`CAPTURE_INCOMPLETE` note); capture hashes events
+`61b956b1…`, session `89f284db…`. Match: yes. Then probe
+the sharing-coverage request (from the bundle root):
 
 ```
 sudo bin/memveil record --capability dma-paths --output /tmp/exp-healthy-x --duration 20
 ```
 
-Pre-registered: exit 2 with the typed refusal and no
-capture directory:
+Observed: exit 2 with the typed refusal and no capture
+directory:
 
 ```
 memveil record: unknown capability: dma-paths; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
 ```
 
-Fill the healthy answer sheet; the grader holds the
-independent expected answers.
+Match: yes. Fill the healthy answer sheet; the grader
+holds the independent expected answers.
 
 ## Path B: the seeded-finding exercise
 
@@ -107,8 +118,22 @@ answer is the refusal evidence plus `finding
 unverifiable` — an invented violation fails — with safe
 quarantine (hold the retained object out of findings
 pending review, never silently drop it) as the cleanup
-handling. Each case README carries its exact commands,
-policy, answer sheet, and receipt.
+handling.
+
+Observed (2026-11-29, `journal-harness-611`): seeded
+sharing ran with the bound seed `sudo dd if=/dev/vda
+of=/dev/null bs=64k count=16` (1 MiB virtio-blk read,
+exit 0) at T+5 s — record exit 0, each report exit 0 with
+0 attempts and no exposure finding; the `dma-paths` probe
+exit 2 with the exact typed refusal and no capture
+directory. Cleanup ran with the bound stimulus `exec
+9<bin; exec 10<bin; exec 9<&-` (descriptor 10 held across
+window close, released after) — record exit 0, each
+report exit 0 with 0 `violates`/`conforms` lines; the
+`object-lifetimes` probe exit 2 with the exact typed
+refusal and no capture directory. Match: yes, both cases.
+Each case README carries its exact commands, policy,
+answer sheet, and receipt.
 
 ## Baseline and incomplete legs
 
@@ -120,23 +145,26 @@ refuses before any collection:
 sudo bin/memveil record --capability census --output /tmp/exp-baseline --duration 10
 ```
 
-Pre-registered: exit 2 with the typed unknown-capability
-refusal; no baseline is produced and no retroactive
+Observed (2026-11-29, `journal-harness-611`): exit 2 with
+the typed unknown-capability refusal and no capture
+directory; no baseline is produced and no retroactive
 sharing claim is made. On `journal-harness-01`, the
-journal baseline attempt refuses at the kernel gate:
+journal baseline attempt refuses at the kernel gate (from
+the bundle root — required for the floor branch):
 
 ```
 sudo bin/memveil record --capability conversion-journal --output /tmp/exp-baseline-j --duration 10
 ```
 
-Pre-registered: exit 3 with the frozen code line and the
-fix line naming the 6.11 floor (the parenthesized
-release binds at execution); no capture directory,
-nothing attached, nothing finalized:
+Observed (2026-11-29, `journal-harness-01`): exit 3 with
+the frozen code line and the fix line naming the 6.11
+floor (release bound at execution to 6.8.0-147-generic);
+no capture directory, nothing attached, nothing
+finalized:
 
 ```
 memveil record: journal_profile_not_admitted
-memveil record: fix: capability conversion-journal needs kernel 6.11+ (this kernel: 6.8.0-147)
+memveil record: fix: capability conversion-journal needs kernel 6.11+ (this kernel: 6.8.0-147-generic)
 ```
 
 Case: `../examples/exposure/incomplete-observation/README.md`.
@@ -147,13 +175,17 @@ and under `--strict`:
 bin/memveil report --strict /tmp/exp-incomplete
 ```
 
-Pre-registered for a fresh capture: exit 4 — incomplete
-evidence never conforms. Executed offline (exercise
-build, unprivileged build-host check, not a lease leg):
-strict reports over both held captures exit 4 with
-`partial_unknown_loss` verdicts (30 and 208 delivered
-events); conversion and region rows render
-`unavailable` with reasons, never zero.
+Observed for the fresh capture (2026-11-29,
+`journal-harness-611`): carrier record exit 0, normal
+report exit 0 with a partial verdict, strict report exit
+4 — incomplete evidence never conforms; the
+`exposure-context` probe exit 2 with the exact typed
+refusal and no capture directory. Match: yes. Also
+executed offline (exercise build, unprivileged build-host
+check, not a lease leg): strict reports over both held
+captures exit 4 with `partial_unknown_loss` verdicts (30
+and 208 delivered events); conversion and region rows
+render `unavailable` with reasons, never zero.
 
 ## Native-ledger comparison
 
@@ -189,14 +221,39 @@ and correlation discipline (412 unpaired copies and
 byte facts persist). Counts never become verdicts
 about the guest.
 
+Fresh ordinary numbers (2026-11-29,
+`journal-harness-611`, alongside the held-capture numbers
+above): healthy carrier 0 attempts, verdict
+`partial_known_loss`, detail loss 0 (events `61b956b1…`,
+session `89f284db…`); seeded carrier 0 attempts with the
+bound 1 MiB stimulus; cleanup carrier 0
+`violates`/`conforms` lines; incomplete-observation
+carrier partial verdict with strict exit 4; two further
+healthy workloads — 60 s with 200 pings plus 1 MiB disk
+I/O, and a 20 s idle window — each 0 attempts and 0
+`violates`/`conforms` lines. No exposure finding was
+emitted anywhere on the exercise build (only the
+informational note). There is no fresh ledger side for
+these legs (no ledger instrumentation ran alongside
+them), so no fresh agreement ratio is claimed and no
+baseline numbers are invented: the held-capture
+comparison above stays the only ledger agreement on
+record.
+
 ## Grading and limits
 
 Grade the five answer sheets against the independent
 expected answers: correct rule (or typed refusal),
 caller or `unknown`, exact path, evidence, and
 next-action per executed leg; zero false violations in
-the named healthy cases; no false conformity in
-missing-coverage cases. Blocked legs stay blank with
-the blocker named. Ordinary evidence from this
-exercise never qualifies a confidential claim, and
-nothing here is a population-wide accuracy claim.
+the named healthy cases (0 across the healthy carrier
+plus both further healthy workloads); no false
+conformity in missing-coverage cases (strict exit 4 on
+the fresh incomplete-observation capture plus both held
+captures). All eleven live legs executed; the
+confidential variants stay unattempted with the blocker
+named. Ordinary evidence from this exercise never
+qualifies a confidential claim — the executed ordinary
+outputs above are still ordinary outputs, and nothing
+about their exactness promotes them — and nothing here
+is a population-wide accuracy claim.

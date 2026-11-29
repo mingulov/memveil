@@ -10,9 +10,10 @@
 Provenance: provisional 0.2.0 exercise build (tarball sha256
 `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
 source `79110c0`); designated harness `journal-harness-611`
-(Ubuntu 26.04, kernel 7.0.0-43, eligible: 6.11+); status
-BLOCKED (lease not granted, no capture taken) — see
-`live-leg-receipt.md`; receipt date 2026-11-29.
+(Ubuntu 26.04, kernel 7.0.0-43-generic, eligible: 6.11+);
+status EXECUTED (controller-executed 2026-11-29 on the
+granted lease, stimulus ran) — see `live-leg-receipt.md`;
+receipt date 2026-11-29.
 
 A retained buffer beside a released control: the operator
 records a 60 s three-channel window while holding two
@@ -36,9 +37,10 @@ silently drop it) as the handling.
   build evaluates it.
 - `answer-template.md` — blank operator answer sheet (rule,
   caller, path, evidence, next-action slots).
-- `live-leg-receipt.md` — lease record, exact commands,
-  workload, kernel, profile rule, and the BLOCKED status
-  with its missing prerequisite.
+- `live-leg-receipt.md` — lease record, exact executed
+  commands, bound retain/release stimulus, workload,
+  kernel, profile rule, exit codes, outputs, and the PASS
+  verdict per leg.
 
 Reviewed before inclusion: procedure and policy text only;
 no capture bytes, no guest identifiers, no payloads, keys,
@@ -47,13 +49,15 @@ exercise commands, or host identifiers.
 
 ## Try it
 
-Needs the granted `journal-harness-611` lease; every
-command below is BLOCKED until then (see
-`live-leg-receipt.md`). From the unpacked exercise build
-on the harness, with no `--profile` flag (the first
-validated profile passing full identity binding wins; the
-receipt pins the printed profile decision). The channel
-list has no spaces (splitting is strict):
+Ran on the granted `journal-harness-611` lease (see
+`live-leg-receipt.md` for the executed record, including
+the bound stimulus). From the extracted bundle root of
+the unpacked exercise build on the harness — the bundle
+root is required, not the bare binary alone (see
+`../pre-attach-baseline/README.md`) — with no `--profile`
+flag (the first validated profile passing full identity
+binding wins). The channel list has no spaces (splitting
+is strict):
 
 ```
 sudo bin/memveil record --capability attempt-trace,mapping-lifecycle,copy-actual --output /tmp/exp-cleanup --duration 60
@@ -87,21 +91,29 @@ sudo bin/memveil record --capability object-lifetimes --output /tmp/exp-cleanup-
 
 ## Expected
 
-Pre-registered (not observed — the live legs are blocked):
-carrier record exit 0 with a finalized capture; each
-report exit 0 with counts as observed (likely quiet:
-ordinary file holds are not DMA); zero violation-like
-output lines; the coverage probe exits 2 with:
+Expected (pre-registered): carrier record exit 0 with a
+finalized capture; each report exit 0 with counts as
+observed (likely quiet: ordinary file holds are not DMA);
+zero violation-like output lines; the coverage probe exits
+2 with the typed refusal below and creates no capture
+directory.
+
+Observed (2026-11-29, `journal-harness-611`): bound
+stimulus `exec 9<bin; exec 10<bin; exec 9<&-` (descriptor
+10 held across window close, released after); record exit
+0; each report exit 0 with 0 `violates`/`conforms` lines;
+the coverage probe exit 2 with:
 
 ```
 memveil record: unknown capability: object-lifetimes; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
 ```
 
-and creates no capture directory. Record the five answer
-slots in `answer-template.md` with the stimulus log, the
-refusal evidence, and safe quarantine as the next-action;
-the exercise grader holds the independent expected
-answers.
+and no capture directory.
+
+Match: yes. Record the five answer slots in
+`answer-template.md` with the stimulus log, the refusal
+evidence, and safe quarantine as the next-action; the
+exercise grader holds the independent expected answers.
 
 See also: `../README.md`,
 `../../../docs/security-walkthrough.md`.

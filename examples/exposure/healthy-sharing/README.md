@@ -10,9 +10,10 @@
 Provenance: provisional 0.2.0 exercise build (tarball sha256
 `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
 source `79110c0`); designated harness `journal-harness-611`
-(Ubuntu 26.04, kernel 7.0.0-43, eligible: 6.11+); status
-BLOCKED (lease not granted, no capture taken) — see
-`live-leg-receipt.md`; receipt date 2026-11-29.
+(Ubuntu 26.04, kernel 7.0.0-43-generic, eligible: 6.11+);
+status EXECUTED (controller-executed 2026-11-29 on the
+granted lease) — see `live-leg-receipt.md`; receipt date
+2026-11-29.
 
 Steady ordinary traffic with no unexpected sharing: the
 operator records a 20 s window and reports it in three
@@ -31,9 +32,9 @@ for the coverage probe.
   on the exercise build evaluates it.
 - `answer-template.md` — blank operator answer sheet (rule,
   caller, path, evidence, next-action slots).
-- `live-leg-receipt.md` — lease record, exact commands,
-  workload, kernel, profile rule, and the BLOCKED status
-  with its missing prerequisite.
+- `live-leg-receipt.md` — lease record, exact executed
+  commands, workload, kernel, profile rule, exit codes,
+  outputs, hashes, and the PASS verdict per leg.
 
 Reviewed before inclusion: procedure and policy text only;
 no capture bytes, no guest identifiers, no payloads, keys,
@@ -42,12 +43,13 @@ exercise commands, or host identifiers.
 
 ## Try it
 
-Needs the granted `journal-harness-611` lease; every
-command below is BLOCKED until then (see
-`live-leg-receipt.md`). From the unpacked exercise build
-on the harness, with no `--profile` flag (the first
-validated profile passing full identity binding wins; the
-receipt pins the printed profile decision):
+Ran on the granted `journal-harness-611` lease (see
+`live-leg-receipt.md` for the executed record). From the
+extracted bundle root of the unpacked exercise build on
+the harness — the bundle root is required, not the bare
+binary alone (see `../pre-attach-baseline/README.md`) —
+with no `--profile` flag (the first validated profile
+passing full identity binding wins):
 
 ```
 sudo bin/memveil record --output /tmp/exp-healthy --duration 20
@@ -77,20 +79,30 @@ sudo bin/memveil record --capability dma-paths --output /tmp/exp-healthy-x --dur
 
 ## Expected
 
-Pre-registered (not observed — the live legs are blocked):
-carrier record exit 0 with a finalized capture; each
-report exit 0 with counts as observed and detail loss 0;
-zero violation-like output lines; the coverage probe
-exits 2 with:
+Expected (pre-registered): carrier record exit 0 with a
+finalized capture; each report exit 0 with counts as
+observed and detail loss 0; zero violation-like output
+lines; the coverage probe exits 2 with the typed refusal
+below and creates no capture directory.
+
+Observed (2026-11-29, `journal-harness-611`): record exit 0
+(30/30 pings); each report exit 0 with 0 attempts, verdict
+`partial_known_loss`, detail loss 0, and zero
+violation-like output lines (only the informational
+`CAPTURE_INCOMPLETE` note); capture hashes events
+`61b956b1…`, session `89f284db…`; the coverage probe exit 2
+with:
 
 ```
 memveil record: unknown capability: dma-paths; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
 ```
 
-and creates no capture directory. Record the five answer
-slots in `answer-template.md`; the exercise grader holds
-the independent expected answers. A quiet window with
-zero attempts is honest (covered and quiet); only missing
+and no capture directory.
+
+Match: yes. Record the five answer slots in
+`answer-template.md`; the exercise grader holds the
+independent expected answers. A quiet window with zero
+attempts is honest (covered and quiet); only missing
 coverage is unknown.
 
 See also: `../README.md`,

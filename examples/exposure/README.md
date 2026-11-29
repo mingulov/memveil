@@ -20,11 +20,11 @@ Provenance (shared by all five cases): provisional 0.2.0
 exercise build (tarball sha256
 `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
 source `79110c0`); designated harnesses
-`journal-harness-611` (Ubuntu 26.04, kernel 7.0.0-43,
+`journal-harness-611` (Ubuntu 26.04, kernel 7.0.0-43-generic,
 eligible: 6.11+) and `journal-harness-01` (Ubuntu
-24.04.5, kernel 6.8.0-147, below floor); live legs
-BLOCKED (leases not granted, no capture taken) — see
-the per-case live-leg receipts; receipt date
+24.04.5, kernel 6.8.0-147-generic, below floor); live legs
+EXECUTED (controller-executed 2026-11-29 on the granted
+leases) — see the per-case live-leg receipts; receipt date
 2026-11-29.
 
 ## Cases
@@ -61,15 +61,15 @@ memveil record: unknown capability: census; valid capabilities: attempt-trace, m
 
 | Coverage request | Exercise case | Live status |
 | --- | --- | --- |
-| `census` | `pre-attach-baseline/README.md` | Blocked: `journal-harness-611` lease not granted |
-| `object-lifetimes` | `cleanup-quarantine/README.md` | Blocked: `journal-harness-611` lease not granted |
-| `dma-paths` | `healthy-sharing/README.md`, `seeded-sharing/README.md` | Blocked: `journal-harness-611` lease not granted |
-| `shared-buffers` | none (retention aspect rides with `cleanup-quarantine/README.md`; same exit-2 refusal class, verified offline) | Blocked: `journal-harness-611` lease not granted |
-| `host-interfaces` | none (representative exit-2 refusal, verified offline) | Blocked: `journal-harness-611` lease not granted |
-| `mapping-inventory` | none (representative exit-2 refusal, verified offline) | Blocked: `journal-harness-611` lease not granted |
-| `exposure-context` | `incomplete-observation/README.md` | Blocked: `journal-harness-611` lease not granted |
-| `conversion-journal` | `pre-attach-baseline/README.md` (floor leg) | Blocked: `journal-harness-01` lease not granted |
-| `conversion-observe` | none (exit-3 no-record-channel, verified offline) | Blocked: `journal-harness-01` lease not granted |
+| `census` | `pre-attach-baseline/README.md` | Executed 2026-11-29: exit 2, exact refusal (see `pre-attach-baseline/live-leg-receipt.md`) |
+| `object-lifetimes` | `cleanup-quarantine/README.md` | Executed 2026-11-29: exit 2, exact refusal (see `cleanup-quarantine/live-leg-receipt.md`) |
+| `dma-paths` | `healthy-sharing/README.md`, `seeded-sharing/README.md` | Executed 2026-11-29: exit 2, exact refusal, both probes (see `healthy-sharing/live-leg-receipt.md` + `seeded-sharing/live-leg-receipt.md`) |
+| `shared-buffers` | none (retention aspect rides with `cleanup-quarantine/README.md`; same exit-2 refusal class, verified offline) | Not run live: no dedicated leg in this exercise; representative exit-2 refusal verified offline |
+| `host-interfaces` | none (representative exit-2 refusal, verified offline) | Not run live: no dedicated leg in this exercise; representative exit-2 refusal verified offline |
+| `mapping-inventory` | none (representative exit-2 refusal, verified offline) | Not run live: no dedicated leg in this exercise; representative exit-2 refusal verified offline |
+| `exposure-context` | `incomplete-observation/README.md` | Executed 2026-11-29: exit 2, exact refusal (see `incomplete-observation/live-leg-receipt.md`) |
+| `conversion-journal` | `pre-attach-baseline/README.md` (floor leg) | Executed 2026-11-29: exit 3 floor refusal, bound release (see `pre-attach-baseline/live-leg-receipt.md`) |
+| `conversion-observe` | none (exit-3 no-record-channel, verified offline) | Not run live: no dedicated leg in this exercise; exit-3 refusal verified offline |
 
 The ordinary channels (`attempt-trace`, `mapping-lifecycle`,
 `copy-actual`) are the carriers every case records with;
