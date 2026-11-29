@@ -83,6 +83,23 @@ KNOWN_CASES = frozenset({
     "request-only-state", "native-tuple-agreement",
 })
 
+# How each KNOWN_CASE is evidenced in this wrapper's
+# output (read by the coverage meta-leg, never guessed):
+# ordinary cases by their PASS leg line, confidential
+# cells by their ABSENT receipt. Every known case MUST
+# appear here — a case with no leg and no receipt is
+# the silent-case hole, never a quiet pass.
+CASE_COVERAGE = {
+    "owned-success": (
+        "leg", "%s: leg admission-refusals: PASS" % LABEL),
+    "native-tuple-agreement": (
+        "leg", "%s: leg owned-tuples: PASS" % LABEL),
+    "request-only-state": (
+        "leg", "%s: leg unavailable-state: PASS" % LABEL),
+    "owned-retained": ("cell", "owned-retained"),
+    "owned-restored": ("cell", "owned-restored"),
+}
+
 
 def fail(reason):
     print("FAIL %s: %s" % (LABEL, reason))
@@ -137,10 +154,14 @@ def validate_range_manifest(doc):
         raise ValueError(
             "manifest profile id escapes the packaged profile dir")
     cases = doc["required_cases"]
+    # The per-element check runs BEFORE the set
+    # construction: an unhashable element (a list)
+    # refuses with the NAMED reason instead of
+    # surfacing a raw `TypeError` from `set()`.
     if (not isinstance(cases, list) or not 1 <= len(cases) <= 16
-            or len(set(cases)) != len(cases)
             or any(not isinstance(case, str) or len(case) > 64
-                   for case in cases)):
+                   for case in cases)
+            or len(set(cases)) != len(cases)):
         raise ValueError("manifest required cases invalid")
     if not isinstance(doc["synthetic"], bool):
         raise ValueError("manifest synthetic flag invalid")
@@ -258,6 +279,24 @@ def packaged_profile_path(binary, profile_id):
             "packaged profile escapes the checkout; refusing to "
             "consume bytes outside the packaged profile dir")
     return Path(resolved), False
+
+
+def packaged_profiles_dir(binary, profile_id):
+    """Resolved profiles dir for the admission legs' explicit probe.
+
+    Bundle-first per `packaged_profile_path` (the same
+    resolution, reused — never forked): the admission
+    legs probe the SAME packaged bytes this run
+    validated, with `--profiles-dir` pointing at the
+    resolved dir. Implicit discovery would follow the
+    BINARY location instead — an out-of-tree copy of
+    the same bytes would refuse on the discovery
+    branch rather than the packaged-profile gates
+    (the ordinary-slice pin rationale: the wrapper
+    proves packaged-profile behavior).
+    """
+    profile_path, _ = packaged_profile_path(binary, profile_id)
+    return str(Path(profile_path).parent.parent)
 
 
 def bind_closure_object(binary, bundle_mode, files):
@@ -438,12 +477,13 @@ def run_binary(binary, args, timeout=120):
                           cwd=REPO, timeout=timeout)
 
 
-def leg_admission_refusals(binary):
+def leg_admission_refusals(binary, profiles_dir):
     with tempfile.TemporaryDirectory() as tmp:
         for verb in ("record", "top", "qualify"):
             target = os.path.join(tmp, verb)
             proc = run_binary(binary, [verb, "--output", target,
-                                       "--capability", "conversion-journal"])
+                                       "--capability", "conversion-journal",
+                                       "--profiles-dir", profiles_dir])
             if proc.returncode != 3 or FROZEN_CODE not in proc.stderr:
                 raise ValueError(
                     "%s journal selection did not refuse typed" % verb)
@@ -451,7 +491,10 @@ def leg_admission_refusals(binary):
             # (branch 2) below the 6.11 floor, the status gate
             # (branch 3) on eligible hosts. The missing-file
             # discovery refusal is NOT accepted here: it would
-            # mask a missing input as a pass.
+            # mask a missing input as a pass. The profiles
+            # dir passes EXPLICITLY (the resolved packaged
+            # dir — bundle-first), so an out-of-tree binary
+            # copy probes the same packaged profile.
             if verb in ("record", "top") and \
                     FLOOR_FIX not in proc.stderr and \
                     UNADMITTED_FIX not in proc.stderr:
@@ -545,7 +588,8 @@ def main():
             binding = ""
         print("%s: leg packaged-profile: PASS (%s unadmitted%s)"
               % (LABEL, profile["profile_id"], binding))
-        leg_admission_refusals(binary)
+        profiles_dir = packaged_profiles_dir(binary, doc["profile_id"])
+        leg_admission_refusals(binary, profiles_dir)
         leg_owned_tuples(caller)
         leg_unavailable_state(binary)
     except (OSError, ValueError, KeyError, TypeError, AttributeError,

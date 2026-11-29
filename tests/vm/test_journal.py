@@ -35,6 +35,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -75,6 +76,17 @@ GUEST_ENV = "MEMVEIL_JOURNAL_GUEST"
 # different TMPDIR values must still serialize on one lock.
 GATE_LOCK_PATH = "/tmp/memveil-journal-gate.lock"
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+# Worker receipt names, derived from the producers that emit
+# them (read-only references): the owned transport writes
+# `cycle-{cycle}-{retained}.json` per cycle
+# (`owned_region.transport`, the appended cycle dict's
+# `target.name`), and the guest collector writes
+# `percpu-cycle.json` for the per-CPU second-count pass
+# (`journal_guest.run_per_cpu_pass`). Anchored, no path
+# separators — a name outside this shape refuses before any
+# fetch, so no guest string ever reaches the remote path.
+RECEIPT_NAME_RX = re.compile(
+    r"(?:cycle-[0-9]+-[0-3]|percpu-cycle)\.json\Z")
 
 # Claimed journal rows: eligible minors from the 6.11 floor
 # through the 7.3 ceiling, plus the below-floor reference.
@@ -289,6 +301,19 @@ def _raw_export_release_digest(raw_text):
         raw_text = ""
         doc = None
         raise ValueError(message) from None
+    except Exception:
+        # Class closure: ANY unexpected failure above
+        # sanitizes and re-raises as a NAMED ValueError —
+        # never a bare stdlib exception, and never the
+        # original message (it can carry guest bytes).
+        # `BaseException` (`KeyboardInterrupt`/
+        # `SystemExit`) is never caught here.
+        raw_text = ""
+        doc = None
+        release = ""
+        raise ValueError(
+            "export kernel release binding hit an unexpected error"
+        ) from None
     return hashlib.sha256(
         release.encode("utf-8")).hexdigest()
 
@@ -477,10 +502,15 @@ def parse_lease(var):
 # variants), with IPv4-mapped IPv6 unmapped first
 # (`::ffff:127.0.0.1` names `127.0.0.1`); the whole
 # loopback range unifies via `is_loopback` (`127.0.0.0/8`,
-# `::1`, mapped forms) together with the `localhost` name.
-# Wider DNS aliases are OUT OF SCOPE: distinct non-loopback
-# spellings compare distinct even when they might resolve
-# alike.
+# `::1`, mapped forms) together with the `localhost` name —
+# and the UNSPECIFIED addresses (`0.0.0.0`, `::`, and every
+# numeric spelling resolving onto them such as `0`/`00`)
+# unify into the SAME "local" group: on Linux a connect()
+# to the unspecified address reaches a loopback listener,
+# so an unspecified lease endpoint names the loopback
+# harness. Wider DNS aliases are OUT OF SCOPE: distinct
+# non-local spellings compare distinct even when they
+# might resolve alike.
 _LOOPBACK_NAMES = frozenset({"localhost"})
 
 
@@ -492,8 +522,10 @@ def _normalize_lease_endpoint(lease):
     they parse — `ipaddress` first, then numeric-only
     `getaddrinfo` (AI_NUMERICHOST: no DNS, ever) — with
     IPv4-mapped IPv6 unmapped first, and as lower-cased
-    spellings otherwise; the loopback range (`is_loopback`)
-    and the `localhost` name unify. Usernames stay
+    spellings otherwise; the loopback range (`is_loopback`),
+    the unspecified addresses (`is_unspecified`, which
+    connect() routes to loopback), and the `localhost`
+    name unify into one "local" group. Usernames stay
     case-sensitive (SSH usernames are). Only well-formed
     parsed tuples reach here (the lease parser strictly
     validates every component first).
@@ -517,8 +549,9 @@ def _normalize_lease_endpoint(lease):
             addr = addr.ipv4_mapped
         host_key = ("ip", addr)
     if (host_key[0] == "name" and host_key[1] in _LOOPBACK_NAMES) \
-            or (host_key[0] == "ip" and host_key[1].is_loopback):
-        host_key = "loopback"
+            or (host_key[0] == "ip" and (host_key[1].is_loopback
+                                         or host_key[1].is_unspecified)):
+        host_key = "local"
     return (user, host_key, int(port))
 
 
@@ -1788,6 +1821,11 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
         btf_ok = isinstance(transport.get("btf_sha256"), str) and \
             bool(HEX64.match(transport["btf_sha256"]))
         assert btf_ok, "guest btf digest missing or malformed"
+        bpftrace_ok = isinstance(
+            transport.get("bpftrace_sha256"), str) and bool(HEX64.match(
+                transport["bpftrace_sha256"]))
+        assert bpftrace_ok, \
+            "guest bpftrace digest missing or malformed"
         epochs = set()
         cycles = transport["cycles"]
         # The cycles field is a list FIRST (before any
@@ -1842,6 +1880,18 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
                     item["receipt_sha256"]))
             assert cycle_digest_ok, \
                 "per-cycle receipt digest missing or malformed"
+            # The receipt NAME validates here too (before
+            # any fetch consumes it): a non-string or
+            # off-shape name refuses NAMED — never a bare
+            # `TypeError` from the fetch's match. The
+            # shape is the fetch's accepted union (either
+            # producer's name), so anything verifying
+            # here fetches without a name refusal.
+            cycle_receipt_ok = isinstance(
+                item.get("receipt"), str) and bool(
+                    RECEIPT_NAME_RX.match(item["receipt"]))
+            assert cycle_receipt_ok, \
+                "per-cycle receipt name missing or malformed"
         # Requested retention profile: per-cycle receipt
         # agreement (checked by the live leg) is not
         # enough — the six cycles must carry the EXACT
@@ -2006,6 +2056,36 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
         raise ValueError(
             "journal export is malformed: nesting exceeds bounds"
         ) from None
+    except Exception:
+        # Class closure: ANY unexpected guest-data failure
+        # (a `TypeError`/`KeyError`/`AttributeError`/
+        # `IndexError` from an adversarial shape the
+        # fixed-level checks did not name) sanitizes and
+        # re-raises as a NAMED ValueError — never a bare
+        # stdlib exception, and never the original message
+        # (a `KeyError` message IS the missing key:
+        # guest-derived, so it never interpolates).
+        # `BaseException` (`KeyboardInterrupt`/
+        # `SystemExit`) is never caught here. No
+        # `BlockedReceipt` source exists inside this
+        # verdict (it never touches leases), so no
+        # BLOCKED verdict can reach this handler.
+        exports = {}
+        transport = {}
+        cycles = []
+        pos = 0
+        item = {}
+        epoch = ""
+        found = []
+        second = {}
+        claimed_counts = {}
+        reparsed = {}
+        resummed = {}
+        unknown = []
+        epochs = set()
+        raise ValueError(
+            "journal export verification hit an unexpected error"
+        ) from None
 
 
 def _unique_json_object(pairs):
@@ -2071,6 +2151,16 @@ def _parse_export_json(text):
         raise ValueError(
             "journal export text is malformed: nesting exceeds bounds"
         ) from None
+    except Exception:
+        # Class closure (see `verify_exports`): ANY
+        # unexpected parse failure sanitizes and
+        # re-raises as a NAMED ValueError — never a bare
+        # stdlib exception, and never the original
+        # message. `BaseException` is never caught here.
+        text = ""
+        raise ValueError(
+            "journal export text is malformed: unexpected parse error"
+        ) from None
 
 
 def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
@@ -2079,14 +2169,22 @@ def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
     Names are constrained to the worker receipt shapes
     (cycle-<n>-<m>.json for the transport cycles,
     percpu-cycle.json for the per-CPU second-count pass);
-    anything else refuses before any SSH. Size-bounded like
-    the export read; the digest is verified over the raw
-    fetched bytes (bytes-mode SSH, no newline translation)
-    before parsing from those same bytes with duplicate-key
-    rejection at every level.
+    anything else refuses before any SSH. A non-string
+    name refuses the same way: the match never sees an
+    unvalidated value, so no bare `TypeError` escapes.
+    Size-bounded like the export read; the digest is
+    verified over the raw fetched bytes (bytes-mode SSH,
+    no newline translation) before parsing from those
+    same bytes with duplicate-key rejection at every
+    level.
     """
-    if not re.fullmatch(r"(?:cycle-[0-9]+-[0-3]|percpu-cycle)\.json",
-                        name):
+    # The name validates BEFORE any match or SSH (see
+    # above): both guest-derived parameters rebind
+    # before the raise (sanitize-on-raise at the entry
+    # itself).
+    if not isinstance(name, str) or not RECEIPT_NAME_RX.match(name):
+        name = ""
+        want_sha256 = ""
         raise ValueError("refusing unexpected guest receipt name")
     proc = run_ssh_bytes(lease, guest_read_argv(
         "%s/out/%s" % (remote_dir, name), sudo=True), timeout=60)
@@ -2116,12 +2214,14 @@ def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
         message = str(exc)
         raw = b""
         name = ""
+        want_sha256 = ""
         proc = scrub_guest_proc(proc)
         raise AssertionError(message) from None
     except ValueError as exc:
         message = str(exc)
         raw = b""
         name = ""
+        want_sha256 = ""
         proc = scrub_guest_proc(proc)
         raise ValueError(message) from None
     except RecursionError:
@@ -2135,9 +2235,29 @@ def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
         # static message.
         raw = b""
         name = ""
+        want_sha256 = ""
         proc = scrub_guest_proc(proc)
         raise ValueError(
             "guest receipt text is malformed: nesting exceeds bounds"
+        ) from None
+    except Exception:
+        # Class closure (see `verify_exports`): ANY
+        # unexpected fetch failure sanitizes and
+        # re-raises as a NAMED ValueError — never a bare
+        # stdlib exception, and never the original
+        # message. `BaseException` is never caught here.
+        # The SSH call itself sits OUTSIDE this `try`:
+        # transport failures (`TimeoutExpired`, `OSError`)
+        # are lane failures with their own identity, not
+        # guest-data handling, so they still propagate
+        # as-is. No `BlockedReceipt` source exists
+        # inside this fetch (it never touches leases).
+        raw = b""
+        name = ""
+        want_sha256 = ""
+        proc = scrub_guest_proc(proc)
+        raise ValueError(
+            "guest receipt fetch hit an unexpected error"
         ) from None
 
 
@@ -2173,11 +2293,13 @@ def fetch_transport_bytes(lease, remote_dir, want_sha256):
         # same type/message with `from None`.
         message = str(exc)
         raw = b""
+        want_sha256 = ""
         proc = scrub_guest_proc(proc)
         raise AssertionError(message) from None
     except ValueError as exc:
         message = str(exc)
         raw = b""
+        want_sha256 = ""
         proc = scrub_guest_proc(proc)
         raise ValueError(message) from None
     except RecursionError:
@@ -2190,9 +2312,26 @@ def fetch_transport_bytes(lease, remote_dir, want_sha256):
         # nor allocates beyond small constants and one
         # static message.
         raw = b""
+        want_sha256 = ""
         proc = scrub_guest_proc(proc)
         raise ValueError(
             "guest transport text is malformed: nesting exceeds bounds"
+        ) from None
+    except Exception:
+        # Class closure (see `verify_exports` and
+        # `fetch_guest_receipt`): ANY unexpected fetch
+        # failure sanitizes and re-raises as a NAMED
+        # ValueError — never a bare stdlib exception,
+        # and never the original message. `BaseException`
+        # is never caught here. The SSH call itself sits
+        # OUTSIDE this `try`, so transport failures keep
+        # their own identity; no `BlockedReceipt`
+        # source exists inside this fetch.
+        raw = b""
+        want_sha256 = ""
+        proc = scrub_guest_proc(proc)
+        raise ValueError(
+            "guest transport fetch hit an unexpected error"
         ) from None
 
 
@@ -2380,6 +2519,25 @@ def verify_worker_receipt(receipt, cycle, pages, caller):
         raise ValueError(
             "fetched worker receipt is malformed: nesting exceeds bounds"
         ) from None
+    except Exception:
+        # Class closure (see `verify_exports`): ANY
+        # unexpected guest-data failure sanitizes and
+        # re-raises as a NAMED ValueError — never a bare
+        # stdlib exception, and never the original
+        # message. `BaseException` is never caught here.
+        # No `BlockedReceipt` source exists inside this
+        # verdict (it never touches leases).
+        receipt = {}
+        cycle = {}
+        rows = []
+        row = []
+        direction = ""
+        row_pages = ""
+        result = 0
+        native = []
+        raise ValueError(
+            "worker receipt verification hit an unexpected error"
+        ) from None
 
 
 def test_offline_admission_refuses_before_output():
@@ -2403,11 +2561,20 @@ def test_offline_host_row_refusal_names_its_gate():
     binary = binary_under_test()
     release = os.uname().release
     ok, _, _ = kernel_triple(release)
+    # The profiles dir passes EXPLICITLY (the checkout
+    # packaged profiles): this leg tests the host row
+    # against THE packaged profile, so discovery must
+    # not follow the binary location — an out-of-tree
+    # copy of the same bytes probes the same profile
+    # and names the same gate (location-independent by
+    # construction).
+    profiles = os.path.join(REPO, "profiles")
     with tempfile.TemporaryDirectory() as tmp:
         target = os.path.join(tmp, "row")
         proc = subprocess.run(
             [binary, "record", "--output", target,
-             "--capability", "conversion-journal"],
+             "--capability", "conversion-journal",
+             "--profiles-dir", profiles],
             capture_output=True, text=True, cwd=REPO, timeout=120)
     assert proc.returncode == 3
     assert FROZEN_CODE in proc.stderr
@@ -2418,6 +2585,46 @@ def test_offline_host_row_refusal_names_its_gate():
     else:
         assert FLOOR_FIX in proc.stderr
     print("vm-journal: host row %s refuses typed" % release)
+
+
+def test_offline_host_row_out_of_tree_binary_matches(
+        monkeypatch, tmp_path):
+    """An out-of-tree binary copy names the same host-row gate.
+
+    Shape test (no new live legs): with MEMVEIL_BIN
+    pointing at a byte-identical binary copy outside the
+    checkout, the explicit `--profiles-dir` probe refuses
+    on the SAME branch as the in-tree host-row leg — the
+    discovery branch can no longer mask the
+    packaged-profile gates.
+    """
+    binary = binary_under_test()
+    copied = tmp_path / "memveil-copy"
+    shutil.copy(binary, copied)
+    os.chmod(copied, 0o755)
+    monkeypatch.setenv("MEMVEIL_BIN", str(copied))
+    assert binary_under_test() == str(copied)
+    release = os.uname().release
+    ok, _, _ = kernel_triple(release)
+    profiles = os.path.join(REPO, "profiles")
+    target = tmp_path / "row-copy"
+    proc = subprocess.run(
+        [str(copied), "record", "--output", str(target),
+         "--capability", "conversion-journal",
+         "--profiles-dir", profiles],
+        capture_output=True, text=True, cwd=REPO, timeout=120)
+    assert proc.returncode == 3
+    assert FROZEN_CODE in proc.stderr
+    # Same branch rule as the host-row leg above.
+    if not ok:
+        assert UNKNOWN_FIX in proc.stderr
+    elif floor_eligible(release):
+        assert UNADMITTED_FIX in proc.stderr
+    else:
+        assert FLOOR_FIX in proc.stderr
+    assert not os.path.lexists(target), \
+        "out-of-tree host-row refusal created output"
+    print("vm-journal: out-of-tree host row %s refuses typed" % release)
 
 
 def test_offline_missing_profiles_dir_refusal_names_discovery():
@@ -3149,6 +3356,80 @@ def test_offline_export_verdict_names_malformed_nested_sections():
         verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
 
 
+def test_offline_export_verdict_refuses_malformed_receipt_names():
+    """A non-string or off-shape cycle receipt name refuses NAMED.
+
+    Every per-cycle `receipt` must be a string in the
+    collector's receipt-name shape before any fetch
+    consumes it: null, numbers, booleans, lists, dicts,
+    and off-shape strings (path escapes, bad suffixes,
+    unknown names) each refuse with the name check
+    NAMED — never a bare `TypeError` from the fetch's
+    match. The check mirrors the fetch's accepted union
+    (either producer's name), so the other producer's
+    well-formed name still verifies; clean exports
+    verify to seven epochs.
+    """
+    expected = _sample_digests()
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+    for bad in (None, 0, 1.5, True, ["cycle-1-1.json"],
+                {"name": "cycle-1-1.json"}, "../transport.json",
+                "/abs/cycle-1-1.json", "cycle-1-1.json;rm",
+                "cycle-1-9.json", "transport.json", "", "cycle.json"):
+        dirty = _sample_exports()
+        dirty["transport"]["cycles"][1]["receipt"] = bad
+        with pytest.raises(AssertionError,
+                           match="per-cycle receipt name missing "
+                                 "or malformed"):
+            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    # The first cycle refuses the same way (position-independent).
+    dirty = _sample_exports()
+    dirty["transport"]["cycles"][0]["receipt"] = None
+    with pytest.raises(AssertionError,
+                       match="per-cycle receipt name missing "
+                             "or malformed"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    # The fetch's accepted union verifies: the per-CPU
+    # producer's well-formed name in a cycle is odd but
+    # fetchable, so the verdict (which gates the fetch)
+    # accepts it.
+    union = _sample_exports()
+    union["transport"]["cycles"][1]["receipt"] = "percpu-cycle.json"
+    assert len(verify_exports(union, 4, "bpftrace v0.25.0",
+                              expected)) == 7
+
+
+def test_offline_export_verdict_refuses_malformed_bpftrace_digest():
+    """The transport bpftrace digest pins 64-hex like its siblings.
+
+    `bpftrace_sha256` follows the same discipline as the
+    other guest-measured digests (the btf shape check):
+    a missing, non-string, or off-shape value refuses
+    NAMED. A deleted field refuses at the required-keys
+    check; clean exports still verify to seven epochs.
+    """
+    expected = _sample_digests()
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+    for bad in (None, 0, True, ["77" * 32], "zz" + "00" * 31,
+                "77" * 31, "77" * 33, "AB" * 32, ""):
+        dirty = _sample_exports()
+        dirty["transport"]["bpftrace_sha256"] = bad
+        with pytest.raises(AssertionError,
+                           match="guest bpftrace digest missing "
+                                 "or malformed"):
+            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    del dirty["transport"]["bpftrace_sha256"]
+    with pytest.raises(AssertionError,
+                       match="transport section is missing "
+                             "required key.*bpftrace_sha256"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+
+
 def test_offline_export_verdict_refuses_concrete_state_when_unavailable():
     """An unavailable state claim tolerates no concrete state keys.
 
@@ -3382,6 +3663,156 @@ def test_offline_overdeep_evidence_refuses_named(monkeypatch):
             owned_caller(packaged_profile()))
     assert str(excinfo.value) == \
         "fetched worker receipt is malformed: nesting exceeds bounds"
+
+
+def test_offline_unexpected_verifier_errors_convert_named(monkeypatch):
+    """Unexpected verifier failures convert to NAMED ValueErrors.
+
+    Class closure: when guest-data handling below a
+    verifier/fetch entry point raises outside
+    `AssertionError`/`ValueError`/`RecursionError` (a
+    `TypeError`/`KeyError`/`AttributeError`/`IndexError`
+    from an adversarial shape), the entry point
+    sanitizes its guest holdings and re-raises a NAMED
+    ValueError — never the bare exception, and never
+    its message (which can carry guest bytes). Each of
+    the four types proves its conversion at a wired
+    entry point; `BaseException` still propagates
+    (`KeyboardInterrupt` is never swallowed); the
+    live-leg verification block converts the same way
+    while a `BlockedReceipt` passes through
+    unconverted (a verdict, never evidence).
+    """
+    from subprocess import CompletedProcess
+
+    module = sys.modules[__name__]
+
+    def boom(exc):
+        def raiser(*args, **kwargs):
+            raise exc
+        return raiser
+
+    real_loads = json.loads
+    real_parse = module._parse_export_json
+    real_epoch = module._require_canonical_epoch
+    # Wiring: a bare stdlib failure below each fetch
+    # converts (the fetch digest must pass so the
+    # parse below it is reached).
+    body = b'{"epoch": "101"}'
+    monkeypatch.setattr(
+        module, "run_ssh_bytes",
+        lambda lease, argv, timeout=120: CompletedProcess(
+            argv, 0, body, b""))
+    monkeypatch.setattr(
+        json, "loads",
+        boom(AttributeError("boom 0xdeadbeef")))
+    with pytest.raises(ValueError) as excinfo:
+        fetch_guest_receipt(None, "/unused", "cycle-0-0.json",
+                            hashlib.sha256(body).hexdigest())
+    assert str(excinfo.value) == \
+        "guest receipt fetch hit an unexpected error"
+    monkeypatch.setattr(
+        json, "loads", boom(IndexError("boom 0xdeadbeef")))
+    with pytest.raises(ValueError) as excinfo:
+        fetch_transport_bytes(
+            None, "/unused", hashlib.sha256(body).hexdigest())
+    assert str(excinfo.value) == \
+        "guest transport fetch hit an unexpected error"
+    monkeypatch.setattr(
+        json, "loads", boom(TypeError("boom 0xdeadbeef")))
+    with pytest.raises(ValueError) as excinfo:
+        _parse_export_json('{"schema": "memveil-journal-gate-export/1"}')
+    assert str(excinfo.value) == \
+        "journal export text is malformed: unexpected parse error"
+    monkeypatch.setattr(json, "loads", real_loads)
+    # Wiring: the verdict backstops convert a bare
+    # failure from anywhere below into the named refusal.
+    monkeypatch.setattr(
+        module, "_refuse_concrete_state_tree",
+        boom(TypeError("boom 0xdeadbeef")))
+    with pytest.raises(ValueError) as excinfo:
+        verify_exports(_sample_exports(), 4,
+                       _tracer_lock_version(), _sample_digests())
+    assert str(excinfo.value) == \
+        "journal export verification hit an unexpected error"
+    monkeypatch.setattr(
+        module, "_require_canonical_epoch",
+        boom(KeyError("boom 0xdeadbeef")))
+    with pytest.raises(ValueError) as excinfo:
+        verify_worker_receipt(
+            _sample_worker_receipt(),
+            {"epoch": "101", "retained_seconds": "0"}, 4,
+            owned_caller(packaged_profile()))
+    assert str(excinfo.value) == \
+        "worker receipt verification hit an unexpected error"
+    # Wiring: the pre-scrub release binding converts.
+    monkeypatch.setattr(
+        module, "_parse_export_json",
+        boom(AttributeError("boom 0xdeadbeef")))
+    with pytest.raises(ValueError) as excinfo:
+        _raw_export_release_digest(
+            '{"kernel_release": "7.0.0-43-generic"}')
+    assert str(excinfo.value) == \
+        "export kernel release binding hit an unexpected error"
+    monkeypatch.setattr(module, "_parse_export_json", real_parse)
+    # `BaseException` is never swallowed: a
+    # `KeyboardInterrupt` below the verdict propagates
+    # (the epoch helper restores first, so the verdict
+    # reaches the patched tree sweep).
+    monkeypatch.setattr(module, "_require_canonical_epoch", real_epoch)
+    monkeypatch.setattr(
+        module, "_refuse_concrete_state_tree",
+        boom(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        verify_exports(_sample_exports(), 4,
+                       _tracer_lock_version(), _sample_digests())
+    # The live-leg verification block converts the same
+    # way: a mocked eligible run whose verdict raises
+    # bare fails with the block's NAMED ValueError.
+    monkeypatch.setattr(module, "ship_tree", lambda *a: None)
+    monkeypatch.setattr(module, "binary_under_test",
+                        lambda: "unused")
+    monkeypatch.setenv(MODULE_VAR, os.path.abspath(__file__))
+
+    def routed_run_ssh(scripted):
+        def routed(lease, remote_argv, timeout=120):
+            if len(remote_argv) == 1 and \
+                    remote_argv[0].startswith(("find ", "sh -c ")):
+                return subprocess.CompletedProcess([], 0, "", "")
+            if remote_argv[0] == "cat" and remote_argv[1].endswith(
+                    "/" + GATE_SENTINEL_NAME):
+                return subprocess.CompletedProcess(
+                    [], 0, module._gate_tokens[
+                        "/tmp/memveil-journal-gate"], "")
+            return next(scripted)
+        return routed
+
+    import io
+
+    monkeypatch.setattr(module, "run_ssh", routed_run_ssh(
+        iter(list(_mocked_positive_replies()))))
+    monkeypatch.setattr(module, "verify_exports",
+                        boom(TypeError("boom 0xdeadbeef")))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        with pytest.raises(ValueError) as excinfo:
+            _positive_owned_cycles(("x", "unused", "1"),
+                                   "/tmp/memveil-journal-gate")
+    assert str(excinfo.value) == \
+        "live journal verification hit an unexpected error"
+    assert "live positive legs: PASS" not in buf.getvalue()
+    # ... while a BLOCKED verdict passes through
+    # unconverted (a verdict, never evidence).
+    monkeypatch.setattr(module, "run_ssh", routed_run_ssh(
+        iter(list(_mocked_positive_replies()))))
+    monkeypatch.setattr(module, "verify_exports",
+                        boom(BlockedReceipt("synthetic test block")))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        with pytest.raises(BlockedReceipt):
+            _positive_owned_cycles(("x", "unused", "1"),
+                                   "/tmp/memveil-journal-gate")
+    assert "live positive legs: PASS" not in buf.getvalue()
 
 
 def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
@@ -4283,7 +4714,15 @@ def test_offline_receipt_fetch_validates_name_and_digest(monkeypatch):
     for bad in ("../transport.json", "/abs/cycle-0-0.json",
                 "cycle-0-0.json;rm", "cycle-0-9.json", "transport.json",
                 "", "cycle.json"):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError,
+                           match="refusing unexpected guest receipt name"):
+            fetch_guest_receipt(lease, "/tmp/gate", bad, "ab" * 32)
+    # Non-string names refuse NAMED the same way — never a
+    # bare `TypeError` from the match — and before any SSH.
+    for bad in (None, 0, 1.5, True, ["cycle-0-0.json"],
+                {"name": "cycle-0-0.json"}):
+        with pytest.raises(ValueError,
+                           match="refusing unexpected guest receipt name"):
             fetch_guest_receipt(lease, "/tmp/gate", bad, "ab" * 32)
     assert calls == [], "bad receipt names must refuse before any SSH"
     body = json.dumps(_sample_worker_receipt()).encode("utf-8")
@@ -6146,12 +6585,17 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     # epochs, the fetched transport, each cycle/receipt pair,
     # the per-CPU section and its receipt — and re-raises the
     # SAME type/message with `from None`, so `-l --tb=long`
-    # prints no raw guest value from this frame. `expected`,
-    # `caller`, and the boolean verdicts are lane-owned and
-    # stay; `proc` is already scrubbed at every site below
-    # and re-scrubs (idempotent) for robustness. Names created
-    # inside the block pre-bind empty so the handler rebinds
-    # total names only.
+    # prints no raw guest value from this frame. An
+    # unexpected (non-`AssertionError`/`ValueError`)
+    # failure re-raises as a NAMED ValueError instead
+    # (class closure — never the original message, which
+    # can carry guest bytes); `BlockedReceipt` passes
+    # through unconverted (a verdict, never evidence).
+    # `expected`, `caller`, and the boolean verdicts are
+    # lane-owned and stay; `proc` is already scrubbed at
+    # every site below and re-scrubs (idempotent) for
+    # robustness. Names created inside the block pre-bind
+    # empty so the handler rebinds total names only.
     epochs = []
     fetched_transport = {}
     cycle = {}
@@ -6223,6 +6667,31 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
         second = {}
         percpu = {}
         raise ValueError(message) from None
+    except BlockedReceipt:
+        # BLOCKED is a verdict, never evidence: it
+        # passes through unconverted (no guest data is
+        # at stake, and converting it would forge a
+        # failure from an unattempted leg).
+        raise
+    except Exception:
+        # Class closure (see `verify_exports`): ANY
+        # unexpected failure above sanitizes this
+        # frame's guest holdings and re-raises as a
+        # NAMED ValueError — never a bare stdlib
+        # exception, and never the original message.
+        # `BaseException` (`KeyboardInterrupt`/
+        # `SystemExit`) is never caught here.
+        proc = scrub_guest_proc(proc)
+        exports = {}
+        epochs = []
+        fetched_transport = {}
+        cycle = {}
+        receipt = {}
+        second = {}
+        percpu = {}
+        raise ValueError(
+            "live journal verification hit an unexpected error"
+        ) from None
     proc = run_ssh(lease, ["%s/memveil" % remote, "record",
                            "--output", "%s/refused" % remote,
                            "--capability", "conversion-journal",
@@ -6489,14 +6958,21 @@ def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
     refuse_duplicate_lease(lease, SUBFLOOR_VAR)
     # Normalized duplicates refuse in BOTH the row guard and
     # the live-leg upfront check: leading-zero ports, host
-    # case variants, numeric-IP spellings, and loopback
-    # spellings name one endpoint.
+    # case variants, numeric-IP spellings, and local
+    # spellings (loopback plus unspecified, which
+    # connect() routes to loopback) name one endpoint.
     duplicates = (
         ("mvtest@127.0.0.1:2224", "mvtest@127.0.0.1:02224"),
         ("mvtest@127.0.0.1:2224", "mvtest@127.0.0.2:2224"),
         ("mvtest@127.0.0.1:2224", "mvtest@127.1:2224"),
         ("mvtest@127.0.0.1:2224", "mvtest@2130706433:2224"),
         ("mvtest@127.0.0.1:2224", "mvtest@0x7f.0.0.1:2224"),
+        ("mvtest@127.0.0.1:2224", "mvtest@0.0.0.0:2224"),
+        ("mvtest@127.0.0.1:2224", "mvtest@0:2224"),
+        ("mvtest@127.0.0.1:2224", "mvtest@00:2224"),
+        ("mvtest@127.0.0.1:2224", "mvtest@[::]:2224"),
+        ("mvtest@[::1]:2224", "mvtest@[::]:2224"),
+        ("mvtest@localhost:2224", "mvtest@0.0.0.0:2224"),
         ("mvtest@127.0.0.1:2224",
          "mvtest@[::ffff:127.0.0.2]:2224"),
         ("mvtest@host-a.example:2224",
@@ -8060,6 +8536,173 @@ def test_offline_failed_worker_rows_retain_no_raw_guest_bytes(tmp_path):
             timeout=300, cwd=REPO, env=env)
         assert proc.returncode == 0, \
             "the inner rows legs must pass (%s):\n%s" % (
+                surface, proc.stdout[-2000:])
+        for witness in witnesses:
+            value = (tmp_path / witness).read_text().strip()
+            assert len(value) == 10, \
+                "the inner leg must witness its secret " \
+                "(%s/%s)" % (surface, witness)
+            assert value not in proc.stdout + proc.stderr, \
+                "raw guest value leaked into the failing output " \
+                "(%s/%s)" % (surface, witness)
+
+
+def test_offline_nonstr_receipt_refuses_named_with_clean_frames(tmp_path):
+    """Non-string cycle receipts refuse NAMED with clean frames.
+
+    Five mocked eligible-leg runs fail, each carrying a
+    non-string cycle receipt (null, a number, a boolean,
+    a list, a dict — the driver-level repro shapes) plus
+    a runtime-generated pointer-shaped secret smuggled
+    in an extra transport key. Each must refuse with the
+    NAMED receipt-name refusal AND retain the secret in
+    NO frame's locals. Every inner test drives the REAL
+    `_positive_owned_cycles` (mocked SSH) and walks the
+    REAL failing frames WITHOUT deleting the driver's
+    copy first: the test's own staging lives in a
+    module-level box (never in test-frame locals), so
+    only the derived diagnostic deletes before the walk
+    while every production frame is walked intact. The
+    inner pytest runs THREE times — under default flags,
+    `-l --tb=long`, and `-l --tb=long -vv` — for all
+    leakage surfaces; each secret is generated at
+    runtime — never a source literal — so echoed source
+    cannot mask a leak. The outer leg requires the
+    inner run green with every secret value nowhere in
+    its full output, on all surfaces.
+    """
+    cases = (("none", "None"), ("number", "0"),
+             ("boolean", "True"), ("list", '["x"]'),
+             ("dict", '{"k": "v"}'))
+    parts = [
+        "from pathlib import Path",
+        "from subprocess import CompletedProcess",
+        "import hashlib",
+        "import json",
+        "import os",
+        "import pytest",
+        "import secrets",
+        "import traceback",
+        "",
+        'pytest.register_assert_rewrite("test_journal")',
+        "import test_journal as j",
+        "",
+        "def _assert_frames_clean(tb, witness):",
+        "    secret = Path(witness).read_text().strip()",
+        '    assert secret.startswith("0x") and len(secret) == 10',
+        "    for frame, _ in traceback.walk_tb(tb):",
+        "        for name, value in frame.f_locals.items():",
+        "            assert secret not in repr(value), \\",
+        "                (frame.f_code.co_name, name)",
+        "",
+        "class Box: pass",
+        "BOX = Box()",
+        "# Staging lives in BOX (never in test-frame locals),",
+        "# and the builders below RETURN before the driver",
+        "# runs — so no walked frame holds repro staging.",
+        "",
+        "def _prepare(witness_name, bad_receipt):",
+        '    BOX.value = "0x" + secrets.token_hex(4)',
+        "    witness = Path(__file__).with_name(witness_name)",
+        "    witness.write_text(BOX.value)",
+        "    exports = j._sample_exports()",
+        '    t = exports["transport"]',
+        '    t["module_sha256"] = j._file_sha256(',
+        "        os.path.abspath(j.__file__))",
+        '    t["runner_sha256"] = j._file_sha256(os.path.join(',
+        '        j.REPO, "tests", "confidential", "owned_region.py"))',
+        '    t["oracle_source_sha256"] = j._file_sha256(os.path.join(',
+        '        j.REPO, "tests", "kernel",',
+        '        "memveil_region_oracle.c"))',
+        '    t["cycles"][1]["receipt"] = bad_receipt',
+        '    t["extra_note"] = BOX.value',
+        "    bad = j._sample_worker_receipt(epoch=\"100\")",
+        "    BOX.bad = json.dumps(bad).encode()",
+        "    BOX.tbody = json.dumps(t).encode()",
+        '    exports["transport_sha256"] = hashlib.sha256(',
+        "        BOX.tbody).hexdigest()",
+        "    BOX.export_text = json.dumps(exports)",
+        "    BOX.replies = list(j._mocked_positive_replies())",
+        "    for pos, r in enumerate(BOX.replies):",
+        '        if "journal-gate-export" in r.stdout:',
+        "            BOX.replies[pos] = CompletedProcess(",
+        "                [], 0, BOX.export_text, \"\")",
+        "    BOX.it = iter(BOX.replies)",
+        "",
+        "def _route(monkeypatch):",
+        '    monkeypatch.setattr(j, "ship_tree", lambda *a: None)',
+        '    monkeypatch.setattr(j, "binary_under_test",',
+        '                        lambda: "unused")',
+        "    monkeypatch.setenv(j.MODULE_VAR,",
+        "                       os.path.abspath(j.__file__))",
+        "    def routed(lease, argv, timeout=120):",
+        "        if len(argv) == 1 and argv[0].startswith(",
+        '                ("find ", "sh -c ")):',
+        '            return CompletedProcess([], 0, "", "")',
+        '        if argv[0] == "cat" and argv[1].endswith(',
+        '                "/" + j.GATE_SENTINEL_NAME):',
+        "            return CompletedProcess(",
+        "                [], 0, j._gate_tokens[",
+        '                    "/tmp/memveil-journal-gate"], "")',
+        "        return next(BOX.it)",
+        "    def routed_bytes(lease, argv, timeout=120):",
+        '        if argv[-1].endswith("transport.json"):',
+        "            return CompletedProcess(argv, 0, BOX.tbody, b\"\")",
+        "        return CompletedProcess(argv, 0, BOX.bad, b\"\")",
+        '    monkeypatch.setattr(j, "run_ssh", routed)',
+        '    monkeypatch.setattr(j, "run_ssh_bytes", routed_bytes)',
+        "",
+    ]
+    for stem, literal in cases:
+        parts.extend([
+            "def test_nonstr_receipt_%s_refuses_named(monkeypatch):"
+            % stem,
+            '    _prepare("secret_witness_receipt_%s.txt", %s)'
+            % (stem, literal),
+            "    _route(monkeypatch)",
+            "    try:",
+            '        j._positive_owned_cycles(("x", "unused", "1"),',
+            '                                 "/tmp/memveil-journal-gate")',
+            "    except AssertionError as exc:",
+            "        tb = exc.__traceback__",
+            "        message = str(exc)",
+            "    else:",
+            '        raise AssertionError('
+            '"non-string receipt must refuse")',
+            '    assert "per-cycle receipt name missing or malformed" '
+            "in message",
+            "    del message",
+            "    _assert_frames_clean(tb, Path(__file__).with_name(",
+            '        "secret_witness_receipt_%s.txt"))' % stem,
+            "    del tb",
+            "",
+        ])
+    scratch = tmp_path / "test_nonstr_receipt_frames.py"
+    scratch.write_text("\n".join(parts))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for var in (LEASE_VAR, SUBFLOOR_VAR):
+        env.pop(var, None)
+    # The child pytest must not inherit ambient
+    # addopts (see the dispatcher-shape leg): drop
+    # the env var and clear config-file addopts in
+    # the child's own args.
+    env.pop("PYTEST_ADDOPTS", None)
+    witnesses = tuple("secret_witness_receipt_%s.txt" % stem
+                      for stem, _ in cases)
+    for surface, extra in (("default", []),
+                           ("locals-long", ["-l", "--tb=long"]),
+                           ("locals-long-vv",
+                            ["-l", "--tb=long", "-vv"])):
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-o", "addopts=",
+             "-q", "-s"] + extra + ["-p", "no:cacheprovider",
+                                    str(scratch)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=300, cwd=REPO, env=env)
+        assert proc.returncode == 0, \
+            "the inner receipt legs must pass (%s):\n%s" % (
                 surface, proc.stdout[-2000:])
         for witness in witnesses:
             value = (tmp_path / witness).read_text().strip()

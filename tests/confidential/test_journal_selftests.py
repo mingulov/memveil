@@ -266,6 +266,50 @@ def test_selftest_exact_known_cases_accepted(
     assert "%s: PASS" % label in proc.stdout
 
 
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_unhashable_required_case_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    # Element validation runs before set hashing: an
+    # unhashable required-case element refuses with the
+    # NAMED reason instead of a raw `TypeError`.
+    _binary()
+
+    def add_unhashable(doc):
+        doc["required_cases"] = doc["required_cases"] + [["x"]]
+
+    manifest = _manifest(tmp_path, frozen, add_unhashable)
+    proc = _run_wrapper(monkeypatch, wrapper, arming, var, manifest)
+    assert proc.returncode == 1, proc.stdout[-500:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "manifest required cases invalid" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+@pytest.mark.parametrize("evil", (123, None, True))
+def test_selftest_nonstr_required_case_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label, evil):
+    # A non-string scalar element refuses with the same
+    # NAMED reason (never a bare `TypeError`).
+    _binary()
+
+    def add_nonstr(doc):
+        doc["required_cases"] = doc["required_cases"] + [evil]
+
+    manifest = _manifest(tmp_path, frozen, add_nonstr)
+    proc = _run_wrapper(monkeypatch, wrapper, arming, var, manifest)
+    assert proc.returncode == 1, proc.stdout[-500:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "manifest required cases invalid" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
 def test_selftest_duplicate_tuples_rejected():
     with pytest.raises(ValueError, match="identity/order mismatch"):
         parse_ledger("epoch=1 ordinal=1 direction=shared pages=4 "
@@ -605,6 +649,88 @@ def test_selftest_false_enabled_mode_rejects_misleading_pass_line(
     test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
 
 
+def test_selftest_real_guest_retained_restored_cells_absent(
+        tmp_path, monkeypatch):
+    """The real-guest shared-slice cells print ABSENT receipts.
+
+    `owned-retained` and `owned-restored` sit in the
+    real-guest known set (shared ordinary-slice cases),
+    so the wrapper's output must evidence them — with
+    explicit ABSENT receipts matching the ranges
+    wrapper's treatment of the same two cases
+    (unattempted-with-reason, never attempted). Each
+    receipt parses with the exact cell+status
+    discipline: the `confidential-real` label, the
+    exact cell name, and exactly ABSENT.
+    """
+    _binary()
+    manifest = _manifest(tmp_path, "guest-manifest.json")
+    proc = _run_wrapper(monkeypatch, "test_real_guest.py",
+                        "MEMVEIL_CONFIDENTIAL_REAL",
+                        "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST", manifest)
+    assert proc.returncode == 0, proc.stdout[-500:]
+    for cell in ("owned-retained", "owned-restored"):
+        matches = [line for line in proc.stdout.splitlines()
+                   if _cell_receipt_label(line) == "confidential-real"
+                   and _cell_receipt_name(line) == cell]
+        assert matches, \
+            "real-guest wrapper emitted no %s receipt to scan" % cell
+        for line in matches:
+            status = _cell_receipt_status(line)
+            assert status == "ABSENT", \
+                "%s receipt status is not ABSENT: %s" % (cell, line)
+
+
+def _load_wrapper_module(wrapper, label):
+    """Import one wrapper script as a module (read-only)."""
+    name = "coverage_%s" % label.replace("-", "_")
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(CONFIDENTIAL, wrapper))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_wrapper_output_covers_every_known_case(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    """Every known case is evidenced in the wrapper's output.
+
+    Coverage meta-leg (pins the silent-case hole
+    closed): the wrapper's own case-to-evidence mapping
+    must name EXACTLY its known set (no unmapped case,
+    no stale entry), and a positive run's output must
+    carry every mapped leg PASS line and every mapped
+    cell ABSENT receipt (exact label+cell+status
+    parse). A required case with no leg and no receipt
+    can never pass silently again.
+    """
+    _binary()
+    module = _load_wrapper_module(wrapper, label)
+    assert set(module.CASE_COVERAGE) == set(module.KNOWN_CASES), \
+        "coverage mapping drifts from the known case set"
+    manifest = _manifest(tmp_path, frozen)
+    proc = _run_wrapper(monkeypatch, wrapper, arming, var, manifest)
+    assert proc.returncode == 0, proc.stdout[-800:]
+    lines = proc.stdout.splitlines()
+    for case in sorted(module.CASE_COVERAGE):
+        kind, want = module.CASE_COVERAGE[case]
+        if kind == "leg":
+            assert want in lines, \
+                "no output line evidences known case %s" % case
+        else:
+            matches = [line for line in lines
+                       if _cell_receipt_label(line) == module.LABEL
+                       and _cell_receipt_name(line) == want]
+            assert matches, \
+                "no receipt evidences known case %s" % case
+            for line in matches:
+                assert _cell_receipt_status(line) == "ABSENT", \
+                    "%s receipt status is not ABSENT: %s" % (case, line)
+
+
 def test_selftest_failed_cleanup_rejected():
     admission, native, observed = _docs()
     native["cases"][1]["cleanup"] = "quarantined_reboot_required"
@@ -711,6 +837,29 @@ def test_selftest_alternate_profile_id_pinned(
     assert "ordinary-slice pin" in proc.stdout
     assert "Traceback" not in proc.stdout
     assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_out_of_tree_binary_matches(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    # Shape test (no new live legs): with MEMVEIL_BIN
+    # pointing at a byte-identical binary copy outside
+    # the checkout (no bundle beside it), the wrapper
+    # still passes — the admission legs probe the
+    # RESOLVED packaged profiles dir explicitly, so
+    # discovery can no longer follow the binary
+    # location onto the discovery branch.
+    binary = _binary()
+    copied = tmp_path / ("memveil-copy-%s" % label)
+    shutil.copy(binary, copied)
+    os.chmod(copied, 0o755)
+    monkeypatch.setenv("MEMVEIL_BIN", str(copied))
+    manifest = _manifest(tmp_path, frozen)
+    proc = _run_wrapper(monkeypatch, wrapper, arming, var, manifest)
+    assert proc.returncode == 0, proc.stdout[-800:]
+    assert "%s: PASS" % label in proc.stdout
 
 
 @pytest.mark.parametrize(
