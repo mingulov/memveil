@@ -51,20 +51,29 @@ of the unpacked exercise build on the harness — the bundle
 root is required, not the bare binary alone (see
 `../pre-attach-baseline/README.md`) — with no `--profile`
 flag (the first validated profile passing full identity
-binding wins):
+binding wins). Below, `<bundle-root>` is that extracted
+bundle root directory (`/tmp/mv3317-P` in the executed
+legs); privileged commands use the absolute binary path
+because `sudo` resolves no relative path.
 
 ```
-sudo bin/memveil record --output /tmp/exp-seeded --duration 20
+sudo <bundle-root>/bin/memveil record --output /tmp/exp-seeded --duration 20
 ```
 
 Workload from a second shell (bind the gateway address on
 the harness at execution; the receipt pins it): the
-steady base plus exactly one extra burst at T+5 s after
-record start, from the undeclared source:
+steady base below plus exactly one extra burst at T+5 s
+after record start, from the undeclared source — the
+bound seed stimulus (exit 0):
 
 ```
-ping -i 0.2 -c 100 <default-gateway-ip>
-ping -i 0.05 -c 20 <default-gateway-ip>
+ping -i 0.5 -c 20 <default-gateway-ip>
+```
+
+At T+5 s after record start (same second shell):
+
+```
+sudo dd if=/dev/vda of=/dev/null bs=64k count=16
 ```
 
 Then report the capture in three formats (no root needed):
@@ -78,7 +87,7 @@ bin/memveil report --format markdown /tmp/exp-seeded
 Then probe the sharing-coverage request (same harness):
 
 ```
-sudo bin/memveil record --capability dma-paths --output /tmp/exp-seeded-x --duration 20
+sudo <bundle-root>/bin/memveil record --capability dma-paths --output /tmp/exp-seeded-x --duration 20
 ```
 
 ## Expected

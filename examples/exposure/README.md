@@ -5,8 +5,8 @@
 > build. Ordinary evidence never qualifies a
 > confidential-guest claim. No confidential example exists
 > in this directory; every confidential-shaped variant is
-> unattempted and recorded as blocked in each case
-> receipt.
+> Unattempted in each case receipt (no confidential cell
+> touched, no confidential example invented).
 
 Five worked exercise cases plus the operator narrative in
 `../../docs/security-walkthrough.md`. Each case is one
@@ -48,9 +48,12 @@ leases) — see the per-case live-leg receipts; receipt date
 Every coverage request below links to its exercise case
 or to an explicit blocker. No row is silently skipped.
 The exercise build serves none of these requests: the
-seven planned ids refuse as unknown (exit 2) and the
-two journal names refuse without a record channel
-(exit 3). That refusal shape was verified offline on
+seven planned ids refuse as unknown (exit 2),
+`conversion-observe` refuses without a record channel
+(exit 3, verified offline), and `conversion-journal`
+refuses at the kernel floor on a below-floor host
+(exit 3, floor leg). That refusal shape was verified
+offline on
 the exercise build (unprivileged build-host check, not
 a lease leg) for all seven planned ids; each refuses
 before any host binding with, for example:

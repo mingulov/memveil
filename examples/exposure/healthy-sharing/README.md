@@ -49,10 +49,14 @@ extracted bundle root of the unpacked exercise build on
 the harness — the bundle root is required, not the bare
 binary alone (see `../pre-attach-baseline/README.md`) —
 with no `--profile` flag (the first validated profile
-passing full identity binding wins):
+passing full identity binding wins). Below,
+`<bundle-root>` is that extracted bundle root directory
+(`/tmp/mv3317-P` in the executed legs); privileged
+commands use the absolute binary path because `sudo`
+resolves no relative path.
 
 ```
-sudo bin/memveil record --output /tmp/exp-healthy --duration 20
+sudo <bundle-root>/bin/memveil record --output /tmp/exp-healthy --duration 20
 ```
 
 During that window, run the steady workload from a second
@@ -60,7 +64,7 @@ shell (bind the gateway address on the harness at
 execution; the receipt pins it):
 
 ```
-ping -i 0.2 -c 100 <default-gateway-ip>
+ping -i 0.5 -c 30 <default-gateway-ip>
 ```
 
 Then report the capture in three formats (no root needed):
@@ -74,7 +78,7 @@ bin/memveil report --format markdown /tmp/exp-healthy
 Then probe the sharing-coverage request (same harness):
 
 ```
-sudo bin/memveil record --capability dma-paths --output /tmp/exp-healthy-x --duration 20
+sudo <bundle-root>/bin/memveil record --capability dma-paths --output /tmp/exp-healthy-x --duration 20
 ```
 
 ## Expected

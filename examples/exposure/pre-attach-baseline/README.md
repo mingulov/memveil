@@ -49,7 +49,10 @@ Ran on the granted leases (see `live-leg-receipt.md` for
 the executed record). From the extracted bundle root of
 the unpacked exercise build, with no `--profile` flag
 (the first validated profile passing full identity
-binding wins).
+binding wins). Below, `<bundle-root>` is that extracted
+bundle root directory (`/tmp/mv3317-P` in the executed
+legs); privileged commands use the absolute binary path
+because `sudo` resolves no relative path.
 
 Bundle-root layout requirement (learned live): the
 journal request resolves profiles from the binary path,
@@ -68,14 +71,14 @@ request (no workload needed: the request refuses before
 any collection):
 
 ```
-sudo bin/memveil record --capability census --output /tmp/exp-baseline --duration 10
+sudo <bundle-root>/bin/memveil record --capability census --output /tmp/exp-baseline --duration 10
 ```
 
 On `journal-harness-01`, attempt the journal baseline
 (same no-workload note; the kernel gate fires first):
 
 ```
-sudo bin/memveil record --capability conversion-journal --output /tmp/exp-baseline-j --duration 10
+sudo <bundle-root>/bin/memveil record --capability conversion-journal --output /tmp/exp-baseline-j --duration 10
 ```
 
 ## Expected

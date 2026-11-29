@@ -50,17 +50,21 @@ extracted bundle root of the unpacked exercise build on
 the harness — the bundle root is required, not the bare
 binary alone (see `../pre-attach-baseline/README.md`) —
 with no `--profile` flag (the first validated profile
-passing full identity binding wins):
+passing full identity binding wins). Below,
+`<bundle-root>` is that extracted bundle root directory
+(`/tmp/mv3317-P` in the executed legs); privileged
+commands use the absolute binary path because `sudo`
+resolves no relative path.
 
 ```
-sudo bin/memveil record --output /tmp/exp-incomplete --duration 20
+sudo <bundle-root>/bin/memveil record --output /tmp/exp-incomplete --duration 20
 ```
 
 Workload from a second shell (bind the gateway address on
 the harness at execution; the receipt pins it):
 
 ```
-ping -i 0.2 -c 100 <default-gateway-ip>
+ping -i 0.5 -c 20 <default-gateway-ip>
 ```
 
 Then the normal report plus the strict report (no root
@@ -74,7 +78,7 @@ bin/memveil report --strict /tmp/exp-incomplete
 Then probe the context-coverage request (same harness):
 
 ```
-sudo bin/memveil record --capability exposure-context --output /tmp/exp-incomplete-x --duration 20
+sudo <bundle-root>/bin/memveil record --capability exposure-context --output /tmp/exp-incomplete-x --duration 20
 ```
 
 ## Expected

@@ -33,15 +33,20 @@ by exact exit, stderr, and number agreement.
   24.04.5, kernel 6.8.0-147-generic, below floor) for the
   typed floor refusal. No other machine is an applicable
   cell.
-- A granted lease per harness. All eleven live legs ran
-  controller-executed on 2026-11-29 on the granted leases
-  (guests left clean, verified after). Exact commands,
-  workload bindings, exit codes, outputs, hashes, and
-  kernel and profile identities are pinned per case in its
-  live-leg receipt. Every `record` command below runs from
-  the extracted bundle root of the unpacked build — the
-  bundle root is required, not the bare binary alone (see
+- A granted lease per harness. Ten live legs plus two
+  held-out workloads ran controller-executed on
+  2026-11-29 on the granted leases (guests left clean,
+  verified after). Exact commands, workload bindings, exit
+  codes, outputs, hashes, and kernel and profile
+  identities are pinned per case in its live-leg receipt.
+  Every `record` command below runs from the extracted
+  bundle root of the unpacked build — the bundle root is
+  required, not the bare binary alone (see
   `examples/exposure/pre-attach-baseline/README.md`).
+  Below, `<bundle-root>` is that extracted bundle root
+  directory (`/tmp/mv3317-P` in the executed legs);
+  privileged commands use the absolute binary path
+  because `sudo` resolves no relative path.
 
 End-to-end means `record` then `report` in text, JSON,
 and Markdown. Profile selection is automatic (no
@@ -55,14 +60,14 @@ Case: `examples/exposure/healthy-sharing/README.md`.
 Record a 20 s steady window on `journal-harness-611`:
 
 ```
-sudo bin/memveil record --output /tmp/exp-healthy --duration 20
+sudo <bundle-root>/bin/memveil record --output /tmp/exp-healthy --duration 20
 ```
 
 Workload from a second shell (bind the gateway address
 on the harness at execution):
 
 ```
-ping -i 0.2 -c 100 <default-gateway-ip>
+ping -i 0.5 -c 30 <default-gateway-ip>
 ```
 
 Report the capture three ways:
@@ -89,7 +94,7 @@ violation-like output lines (only the informational
 the sharing-coverage request (from the bundle root):
 
 ```
-sudo bin/memveil record --capability dma-paths --output /tmp/exp-healthy-x --duration 20
+sudo <bundle-root>/bin/memveil record --capability dma-paths --output /tmp/exp-healthy-x --duration 20
 ```
 
 Observed: exit 2 with the typed refusal and no capture
@@ -142,7 +147,7 @@ On `journal-harness-611`, the baseline-coverage probe
 refuses before any collection:
 
 ```
-sudo bin/memveil record --capability census --output /tmp/exp-baseline --duration 10
+sudo <bundle-root>/bin/memveil record --capability census --output /tmp/exp-baseline --duration 10
 ```
 
 Observed (2026-11-29, `journal-harness-611`): exit 2 with
@@ -153,7 +158,7 @@ journal baseline attempt refuses at the kernel gate (from
 the bundle root — required for the floor branch):
 
 ```
-sudo bin/memveil record --capability conversion-journal --output /tmp/exp-baseline-j --duration 10
+sudo <bundle-root>/bin/memveil record --capability conversion-journal --output /tmp/exp-baseline-j --duration 10
 ```
 
 Observed (2026-11-29, `journal-harness-01`): exit 3 with
@@ -250,7 +255,8 @@ the named healthy cases (0 across the healthy carrier
 plus both further healthy workloads); no false
 conformity in missing-coverage cases (strict exit 4 on
 the fresh incomplete-observation capture plus both held
-captures). All eleven live legs executed; the
+captures). Ten live legs plus two held-out workloads
+were executed; the
 confidential variants stay unattempted with the blocker
 named. Ordinary evidence from this exercise never
 qualifies a confidential claim — the executed ordinary

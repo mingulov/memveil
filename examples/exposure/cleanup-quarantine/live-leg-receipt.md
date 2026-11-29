@@ -6,7 +6,11 @@
   `ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`.
   Shipped whole (114-file bundle) to the harness; `bin/memveil`
   hash-verified `02ce1ed2…ea0e2` on receipt. Every command below
-  ran from the extracted bundle root on the harness.
+  ran from the extracted bundle root on the harness. Below,
+  `<bundle-root>` is that extracted bundle root directory
+  (`/tmp/mv3317-P` in the executed legs); privileged commands
+  use the absolute binary path because `sudo` resolves no
+  relative path.
 - Designated harness: `journal-harness-611` (Ubuntu 26.04,
   kernel 7.0.0-43-generic, eligible: 6.11+, BTF present).
 - Profile: automatic selection (first validated profile
@@ -44,7 +48,7 @@ Carrier record (ran first on the harness, from the bundle
 root; the channel list has no spaces):
 
 ```
-sudo bin/memveil record --capability attempt-trace,mapping-lifecycle,copy-actual --output <C1dir> --duration 60
+sudo /tmp/mv3317-P/bin/memveil record --capability attempt-trace,mapping-lifecycle,copy-actual --output <C1dir> --duration 60
 ```
 
 with the bound retain/release stimulus above. Record exit 0
@@ -77,7 +81,7 @@ Coverage probe (ran last on the harness, from the bundle
 root; capability probes are layout-independent):
 
 ```
-sudo bin/memveil record --capability object-lifetimes --output <C1x> --duration 20
+sudo <bundle-root>/bin/memveil record --capability object-lifetimes --output <C1x> --duration 20
 ```
 
 Exit 2 with the exact typed refusal on stderr and no capture

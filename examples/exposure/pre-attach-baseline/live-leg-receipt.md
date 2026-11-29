@@ -10,7 +10,11 @@
   its harness: a bare `bin/memveil` copied alone refuses
   with the discovery branch (`candidate profile
   unavailable`, branch 1) instead of the floor branch, so
-  the bundle root is required for the floor leg below.
+  the bundle root is required for the floor leg below. Below,
+  `<bundle-root>` is that extracted bundle root directory
+  (`/tmp/mv3317-P` in the executed legs); privileged commands
+  use the absolute binary path because `sudo` resolves no
+  relative path.
 - Designated harnesses: `journal-harness-611` (Ubuntu
   26.04, kernel 7.0.0-43-generic, eligible: 6.11+, BTF
   present) for the baseline probe; `journal-harness-01`
@@ -38,7 +42,7 @@ Baseline probe (ran on `journal-harness-611`, from the
 bundle root; capability probes are layout-independent):
 
 ```
-sudo bin/memveil record --capability census --output <B1dir> --duration 10
+sudo /tmp/mv3317-P/bin/memveil record --capability census --output <B1dir> --duration 10
 ```
 
 Exit 2 with the exact typed refusal on stderr and no capture
@@ -64,7 +68,7 @@ root — required: only from the bundle root does this
 harness refuse with the floor branch):
 
 ```
-sudo bin/memveil record --capability conversion-journal --output <B1j> --duration 10
+sudo <bundle-root>/bin/memveil record --capability conversion-journal --output <B1j> --duration 10
 ```
 
 Exit 3 with the frozen code line plus the fix line on

@@ -252,7 +252,8 @@ Refusal reasons:
 
 The ordinary exercise examples illustrate the request
 and refusal shapes above on a provisional build (live
-legs blocked; see each case receipt): the exercise
+legs executed 2026-11-29; see each case receipt): the
+exercise
 index at `examples/exposure/README.md` links every
 coverage request to its case or blocker, and the
 [security walkthrough](security-walkthrough.md) ties

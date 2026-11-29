@@ -56,22 +56,31 @@ the unpacked exercise build on the harness — the bundle
 root is required, not the bare binary alone (see
 `../pre-attach-baseline/README.md`) — with no `--profile`
 flag (the first validated profile passing full identity
-binding wins). The channel list has no spaces (splitting
-is strict):
+binding wins). Below, `<bundle-root>` is that extracted
+bundle root directory (`/tmp/mv3317-P` in the executed
+legs); privileged commands use the absolute binary path
+because `sudo` resolves no relative path. The channel
+list has no spaces (splitting is strict):
 
 ```
-sudo bin/memveil record --capability attempt-trace,mapping-lifecycle,copy-actual --output /tmp/exp-cleanup --duration 60
+sudo <bundle-root>/bin/memveil record --capability attempt-trace,mapping-lifecycle,copy-actual --output /tmp/exp-cleanup --duration 60
 ```
 
-Stimulus from a second shell during that window (two
-references, one released before close; log each step
-with its clock time):
+Stimulus from a second shell during that window (run
+from the bundle root; two references, one released
+before close, the other held across window close and
+released after; log each step with its clock time):
 
 ```
-head -c 1048576 /dev/urandom > /dev/shm/exp-quarantine
-exec 9</dev/shm/exp-quarantine
-exec 10</dev/shm/exp-quarantine
+exec 9<bin
+exec 10<bin
 exec 9<&-
+```
+
+Descriptor 10 stays open across window close; release it
+after the window finalizes:
+
+```
 exec 10<&-
 ```
 
@@ -86,7 +95,7 @@ bin/memveil report --format markdown /tmp/exp-cleanup
 Then probe the lifetime-coverage request (same harness):
 
 ```
-sudo bin/memveil record --capability object-lifetimes --output /tmp/exp-cleanup-x --duration 20
+sudo <bundle-root>/bin/memveil record --capability object-lifetimes --output /tmp/exp-cleanup-x --duration 20
 ```
 
 ## Expected
