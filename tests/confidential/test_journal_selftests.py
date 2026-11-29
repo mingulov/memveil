@@ -282,9 +282,53 @@ def test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch):
                         "MEMVEIL_CONFIDENTIAL_REAL",
                         "MEMVEIL_CONFIDENTIAL_GUEST_MANIFEST", manifest)
     assert proc.returncode == 0, proc.stdout[-500:]
-    for line in proc.stdout.splitlines():
-        if "enabled-snp" in line:
-            assert "ABSENT" in line, line
+    matches = [line for line in proc.stdout.splitlines()
+               if "enabled-snp" in line]
+    assert matches, \
+        "real-guest wrapper emitted no enabled-snp receipt to scan"
+    for line in matches:
+        assert "ABSENT" in line, line
+
+
+def test_selftest_false_enabled_mode_requires_receipt(
+        tmp_path, monkeypatch):
+    """The output scan is existential: a missing receipt fails.
+
+    When the wrapper reply carries no `enabled-snp`
+    line at all, the false-enabled-mode self-test must
+    FAIL (a scan that passes over zero matching lines
+    checks nothing). The real-wrapper leg above proves
+    the ABSENT receipt passes.
+    """
+    from subprocess import CompletedProcess
+
+    module = sys.modules[__name__]
+    reply = CompletedProcess([], 0, "confidential-real: PASS\n", "")
+    monkeypatch.setattr(module, "_run_wrapper",
+                        lambda *args: reply)
+    with pytest.raises(AssertionError, match="no enabled-snp receipt"):
+        test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
+
+
+def test_selftest_false_enabled_mode_rejects_present_claim(
+        tmp_path, monkeypatch):
+    """A non-ABSENT enabled-snp receipt fails the self-test.
+
+    An `enabled-snp` line WITHOUT the ABSENT marker (a
+    forged or confused present-claim) fails — only the
+    ABSENT receipt the real wrapper emits passes.
+    """
+    from subprocess import CompletedProcess
+
+    module = sys.modules[__name__]
+    reply = CompletedProcess(
+        [], 0,
+        "confidential-real: cell enabled-snp: PRESENT: forged evidence\n"
+        "confidential-real: PASS\n", "")
+    monkeypatch.setattr(module, "_run_wrapper",
+                        lambda *args: reply)
+    with pytest.raises(AssertionError):
+        test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
 
 
 def test_selftest_failed_cleanup_rejected():

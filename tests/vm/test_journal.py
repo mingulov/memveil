@@ -113,14 +113,21 @@ def validate_request(pages, epoch):
 
 
 # Terminal censor patterns: pointers, key material
-# (marker PLUS value), process-id paths (the pid
-# plus any tail — a tail can carry another pid, so
-# the whole token redacts), and IPv4 literals never
-# reach gate output. Every pattern consumes its
-# whole forbidden token: a marker that matched
-# while its value survived would print the very
-# material the censor exists to remove.
+# (marker PLUS value, including the JSON-quoted
+# `"key": "value"` shape in both quote styles),
+# process-id paths (the pid plus any tail — a tail
+# can carry another pid, so the whole token
+# redacts), and IPv4 literals never reach gate
+# output. Every pattern consumes its whole
+# forbidden token: a marker that matched while its
+# value survived would print the very material the
+# censor exists to remove. The JSON shapes run
+# FIRST: the bare key pattern would otherwise eat
+# the marker and stop at the closing quote,
+# leaving the quoted value behind.
 FORBIDDEN_PATTERNS = (r"0[xX][0-9a-fA-F]{4,}",
+                      r'''(?i)"key"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\S*)''',
+                      r'''(?i)'key'\s*:\s*(?:'(?:[^'\\]|\\.)*'|\S*)''',
                       r"(?i)\bkey\b\s*(?:[:=]\s*)?\S*",
                       r"/proc/[0-9]+(?:/\S*)?",
                       r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
@@ -134,25 +141,39 @@ def censor(text):
     return text
 
 
+def _scrub_stream(value):
+    """One guest stream censored; bytes round-trip losslessly."""
+    if isinstance(value, bytes):
+        return censor(value.decode(
+            "utf-8", "surrogateescape")).encode(
+                "utf-8", "surrogateescape")
+    return censor(value)
+
+
 def scrub_guest_proc(proc):
-    """Censor-at-receipt: scrub held guest stderr before any assert runs.
+    """Censor-at-receipt: scrub held guest output before any assert runs.
 
     Raw guest bytes must never sit in a pytest-visible
     variable past the call site: a failing assert prints
     the held object's repr (and `--tb=long` prints every
     frame's locals), so every guest call scrubs its
-    result immediately, before any assert that could
-    fail. stderr is diagnostics-only, hence censored;
-    stdout stays byte-exact (digests and parses compare
-    over exact bytes). Bytes-mode stderr round-trips
-    losslessly: only redacted spans change.
+    result — BOTH stdout and stderr — immediately,
+    before any assert that could fail. Bytes-mode
+    streams round-trip losslessly: only redacted spans
+    change.
+
+    Exact-bytes discipline: text consumers read the
+    scrubbed stdout (every legitimate consumed shape
+    is pinned censor-identical, so scrubbing cannot
+    flip a verdict); the bytes fetch helpers instead
+    bind their digests over the raw bytes BEFORE
+    scrubbing and parse those same digest-bound
+    bytes, so a forbidden-looking token in a
+    legitimate receipt can never cause a false
+    refusal.
     """
-    if isinstance(proc.stderr, bytes):
-        proc.stderr = censor(proc.stderr.decode(
-            "utf-8", "surrogateescape")).encode(
-                "utf-8", "surrogateescape")
-    else:
-        proc.stderr = censor(proc.stderr)
+    proc.stdout = _scrub_stream(proc.stdout)
+    proc.stderr = _scrub_stream(proc.stderr)
     return proc
 
 
@@ -352,10 +373,14 @@ def require_lease(var):
 # element-wise and REFUSED (a loud ValueError, no
 # SSH call) unless every element is shell-safe: no
 # whitespace, no glob characters (`*?[{`), no
-# quotes, no `` $`!()|&;<> ``. An empty argv, or a
-# non-string or empty element, refuses the same way
-# (joining would drop it silently).
-_SHELL_UNSAFE_RX = re.compile(r"[\s*?\[{'\"`$!()|&;<>]")
+# quotes, no `` $`!()|&;<> ``, no backslash (it
+# would escape the joining space and fuse words),
+# no `#` (it would start a remote comment and drop
+# the rest of the command), no `~` (it would expand
+# to a home path). An empty argv, or a non-string
+# or empty element, refuses the same way (joining
+# would drop it silently, collapsing the command).
+_SHELL_UNSAFE_RX = re.compile(r"[\s*?\[{'\"`$!()|&;<>\\#~]")
 
 
 def shell_join(argv):
@@ -979,7 +1004,8 @@ def ship_tree(lease, files, remote_dir, timeout=180):
         proc = run_ssh(lease, ["sha256sum", "%s/%s" % (remote_dir, name)],
                        timeout=60)
         proc = scrub_guest_proc(proc)
-        if proc.returncode or proc.stdout.split()[0] != want:
+        fields = proc.stdout.split()
+        if proc.returncode or not fields or fields[0] != want:
             raise ValueError("shipped file differs on guest: %s" % name)
 
 
@@ -1112,6 +1138,44 @@ def _require_canonical_epoch(value):
         "epoch %r is not a canonical nonzero decimal u64" % (shown,))
 
 
+# Concrete-state keys, CLOSED set from the frozen journal
+# contracts (read-only oracle): report-v0.2.0 $defs.journal
+# pins `shared_bytes`/`unreverted_ranges` null-only, and
+# session-v0.2.0 properties.journal pins
+# `region_identity`/`region_state` null-only (the persistent
+# identity/state the contracts never establish); both pin
+# `state_reason` to the `request_only_source` const. No
+# other frozen-contract key denotes concrete conversion
+# state: counts and reasons are measurements, `state_reason`
+# is the unavailability reason (not a value),
+# `closure_evidence` is governed by closure (not the state
+# claim), and `region_state` elsewhere is a capability
+# channel NAME (report/session v0.1.x/v0.3.0), not a
+# value key. The export model (owned_qualification exact()
+# field sets for transport/cycles/cases, journal_guest
+# collect() for the outer export) admits NONE of these
+# keys at any level — not even null — so an export that
+# claims state unavailable while carrying one, with ANY
+# value, is contradictory and refuses.
+CONCRETE_STATE_KEYS = frozenset({"shared_bytes", "unreverted_ranges",
+                                 "region_identity", "region_state"})
+
+
+def _refuse_concrete_state(section, where):
+    """Contradictory-state refusal for one export section.
+
+    The caller has already pinned the governing
+    `state_claim` to `unavailable`: every closed-set key
+    present here — concrete, null, or empty — refuses,
+    since the export model demands these keys ABSENT
+    (exact field sets admit no null-valued extras).
+    """
+    for key in sorted(CONCRETE_STATE_KEYS):
+        assert key not in section, \
+            "export claims state unavailable but carries %s in %s" \
+            % (key, where)
+
+
 def verify_exports(exports, pages, tracer_version, expected_digests):
     """Host verdict over guest exports; the host never trusts guests.
 
@@ -1128,7 +1192,7 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     """
     assert exports["schema"] == "memveil-journal-gate-export/1"
     assert exports["state_claim"] == "unavailable"
-    assert "shared_bytes" not in exports
+    _refuse_concrete_state(exports, "the top-level export")
     assert exports["pages"] == str(pages)
     assert isinstance(exports.get("transport_sha256"), str) and \
         HEX64.match(exports["transport_sha256"]), \
@@ -1138,6 +1202,7 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     assert transport["status"] == "PASS"
     assert transport["semantics"] == "ordinary_noop_transport_only"
     assert transport["state_claim"] == "unavailable"
+    _refuse_concrete_state(transport, "the transport receipt")
     assert transport["pages"] == str(pages)
     assert transport["bpftrace_version"] == tracer_version
     assert transport["shared_hook_blind_spot"] is True
@@ -1157,6 +1222,7 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
         epoch = _require_canonical_epoch(item["epoch"])
         assert epoch not in epochs
         epochs.add(epoch)
+        _refuse_concrete_state(item, "a transport cycle")
         assert item["counts"] == {key: "1" for key in
                                   ("shared_entry", "private_entry",
                                    "shared_exit", "private_exit")}
@@ -1164,6 +1230,7 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
             HEX64.match(item["receipt_sha256"]), \
             "per-cycle receipt digest missing or malformed"
     second = exports["per_cpu"]
+    _refuse_concrete_state(second, "the per-CPU section")
     _require_canonical_epoch(second["epoch"])
     assert second["epoch"] not in epochs
     assert second.get("pages") == str(pages), \
@@ -1227,14 +1294,15 @@ def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
         raise ValueError("refusing unexpected guest receipt name")
     proc = run_ssh_bytes(lease, guest_read_argv(
         "%s/out/%s" % (remote_dir, name), sudo=True), timeout=60)
+    raw = proc.stdout
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "guest receipt unreadable: %s" % name
-    assert len(proc.stdout) <= 65536, \
+    assert len(raw) <= 65536, \
         "guest receipt exceeds bound: %s" % name
-    found = hashlib.sha256(proc.stdout).hexdigest()
+    found = hashlib.sha256(raw).hexdigest()
     assert found == want_sha256, \
         "worker receipt differs on guest: %s" % name
-    return json.loads(proc.stdout,
+    return json.loads(raw,
                       object_pairs_hook=_unique_json_object)
 
 
@@ -1250,14 +1318,15 @@ def fetch_transport_bytes(lease, remote_dir, want_sha256):
     """
     proc = run_ssh_bytes(lease, guest_read_argv(
         "%s/out/transport.json" % remote_dir, sudo=True), timeout=60)
+    raw = proc.stdout
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "guest transport receipt unreadable"
-    assert len(proc.stdout) <= 1048576, \
+    assert len(raw) <= 1048576, \
         "guest transport receipt exceeds bound"
-    found = hashlib.sha256(proc.stdout).hexdigest()
+    found = hashlib.sha256(raw).hexdigest()
     assert found == want_sha256, \
         "transport receipt differs on guest"
-    return json.loads(proc.stdout,
+    return json.loads(raw,
                       object_pairs_hook=_unique_json_object)
 
 
@@ -1494,9 +1563,29 @@ def test_offline_terminal_censoring():
     assert censor("key:  v") == "[redacted]"
     assert censor("Key :  V") == "[redacted]"
     assert censor("key") == "[redacted]"
+    # The JSON-quoted shape redacts whole — quotes, marker,
+    # separator, and value — in both quote styles, with
+    # optional spacing and any value spelling (quoted,
+    # empty, numeric, null, unquoted, or quote-escaped):
+    # a quoted value must never survive its marker.
+    assert censor('"key": "TEST_VALUE"') == "[redacted]"
+    assert censor("'key': 'TEST_VALUE'") == "[redacted]"
+    assert censor('"KEY" : "v"') == "[redacted]"
+    assert censor("'Key':  'V'") == "[redacted]"
+    assert censor('"key": ""') == "[redacted]"
+    assert censor('"key": 7') == "[redacted]"
+    assert censor('"key": null') == "[redacted]"
+    assert censor('"key": TEST_VALUE') == "[redacted]"
+    assert censor('"key": "a\\"b"') == "[redacted]"
+    assert "TEST_VALUE" not in censor('"key": "TEST_VALUE"')
     # Near-words are not the marker: the leading boundary stays.
     assert censor("monkey=sekret") == "monkey=sekret"
     assert censor("keyboard") == "keyboard"
+    # The JSON shape is marker-specific: ordinary quoted
+    # pairs are not key material and pass through.
+    assert censor('"monkey": "x"') == '"monkey": "x"'
+    assert censor('{"receipt": "cycle-0-0.json"}') == \
+        '{"receipt": "cycle-0-0.json"}'
     assert "TEST_VALUE" not in censor("key=TEST_VALUE")
     assert "sekret" not in censor(dirty)
     assert "deadbeef" not in censor(dirty)
@@ -1788,6 +1877,61 @@ def test_offline_export_verdict_rejects_wrong_or_missing_digests():
         verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
 
 
+def test_offline_export_verdict_refuses_concrete_state_when_unavailable():
+    """An unavailable state claim tolerates no concrete state keys.
+
+    The closed set (`shared_bytes`, `unreverted_ranges`,
+    `region_identity`, `region_state` — every
+    concrete-state key the frozen journal contracts
+    name) refuses at EVERY level of the export (top,
+    transport, per_cpu, cycles) when the governing
+    claim is `unavailable`: presence with a concrete
+    value, null, or an empty value all refuse, since
+    the export model demands these keys ABSENT (exact
+    field sets admit no null-valued extras). The
+    cycle sweep is position-independent (first and
+    last items pinned); clean exports still verify to
+    seven epochs.
+    """
+    expected = _sample_digests()
+
+    def section(doc, where, pos=0):
+        if where == "top":
+            return doc
+        if where == "transport":
+            return doc["transport"]
+        if where == "per_cpu":
+            return doc["per_cpu"]
+        return doc["transport"]["cycles"][pos]
+
+    for key in sorted(CONCRETE_STATE_KEYS):
+        for where in ("top", "transport", "per_cpu", "cycles"):
+            dirty = _sample_exports()
+            section(dirty, where)[key] = "7"
+            with pytest.raises(AssertionError,
+                               match="claims state unavailable"):
+                verify_exports(dirty, 4, "bpftrace v0.25.0",
+                               expected)
+    # The cycle sweep covers every item, not just the first.
+    dirty = _sample_exports()
+    section(dirty, "cycles", -1)["shared_bytes"] = "7"
+    with pytest.raises(AssertionError, match="a transport cycle"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    # Null and empty values refuse too: the model says
+    # ABSENT, so explicit null/empty is not absence.
+    for value in (None, "", {}, []):
+        for where in ("top", "transport", "per_cpu", "cycles"):
+            dirty = _sample_exports()
+            section(dirty, where)["region_state"] = value
+            with pytest.raises(AssertionError,
+                               match="claims state unavailable"):
+                verify_exports(dirty, 4, "bpftrace v0.25.0",
+                               expected)
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+
+
 def test_offline_export_verdict_rejects_bad_percpu_binding():
     expected = _sample_digests()
     clean = _sample_exports()
@@ -2066,6 +2210,45 @@ def test_offline_receipt_fetch_hashes_raw_bytes(monkeypatch):
                                ["private", "4", 0]]
 
 
+def test_offline_receipt_fetch_binds_digest_before_scrubbing(
+        monkeypatch):
+    """The bytes path verifies raw bytes, never scrubbed ones.
+
+    A receipt carrying a forbidden-looking token (here a
+    `key=` pair in a guest-measured string field) still
+    verifies when its digest matches — the digest binds
+    the raw fetched bytes BEFORE scrubbing — and the
+    parsed content keeps its exact bytes. (Shape
+    validation of the parsed receipt is the separate
+    worker-receipt verdict's job, not the fetch's.)
+    """
+    import types
+
+    body = dict(_sample_worker_receipt())
+    body["tracer_note"] = "key=sensor-reading/10.0.3.2"
+    raw = json.dumps(body, sort_keys=True).encode("utf-8")
+    assert censor(raw.decode("utf-8")) != raw.decode("utf-8"), \
+        "the regression body must carry a forbidden-looking token"
+    want = hashlib.sha256(raw).hexdigest()
+    seen = []
+
+    def token_run_ssh_bytes(lease, remote_argv, timeout=120):
+        proc = types.SimpleNamespace(returncode=0, stdout=raw,
+                                     stderr=b"")
+        seen.append(proc)
+        return proc
+
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh_bytes",
+                        token_run_ssh_bytes)
+    receipt = fetch_guest_receipt(("tester", "harness.example", "2222"),
+                                  "/tmp/gate", "cycle-0-0.json", want)
+    assert receipt["tracer_note"] == "key=sensor-reading/10.0.3.2"
+    assert receipt["rows"] == [["shared", "4", 0],
+                               ["private", "4", 0]]
+    assert seen[0].stdout != raw, \
+        "the held proc must be scrubbed even as the fetch binds raw"
+
+
 def test_offline_transport_fetch_verifies_digest(monkeypatch):
     import types
 
@@ -2246,6 +2429,46 @@ def test_offline_symlinked_shipment_ships_bytes():
             _resolve_ship_path(os.path.join(tmp, "missing"))
         with pytest.raises(ValueError):
             _resolve_ship_path(tmp)
+
+
+def test_offline_shipment_empty_checksum_is_a_named_failure(
+        monkeypatch, tmp_path):
+    """An unreadable checksum is a failed verification, not a crash.
+
+    A zero-rc `sha256sum` reply with empty (or
+    whitespace-only) stdout raises the SAME named
+    digest-mismatch ValueError as a hash mismatch —
+    never a bare IndexError. A matching checksum
+    ships clean; a mismatched one raises the same
+    named failure.
+    """
+    from subprocess import CompletedProcess
+
+    module = sys.modules[__name__]
+    payload = tmp_path / "payload.bin"
+    payload.write_bytes(b"checksum-failure-regression" * 64)
+    want = hashlib.sha256(payload.read_bytes()).hexdigest()
+    lease = ("tester", "harness.example", "2222")
+    files = [("payload.bin", str(payload))]
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda *args, **kwargs: CompletedProcess([], 0, "", ""))
+    checksums = iter([])
+
+    def scripted_run_ssh(lease, remote_argv, timeout=120):
+        assert remote_argv[0] == "sha256sum"
+        return CompletedProcess(remote_argv, 0, next(checksums), "")
+
+    monkeypatch.setattr(module, "run_ssh", scripted_run_ssh)
+    for stdout in ("", "   \n"):
+        checksums = iter([stdout])
+        with pytest.raises(ValueError, match="differs on guest"):
+            ship_tree(lease, files, "/unused")
+    checksums = iter(["%s  payload.bin\n" % ("00" * 32)])
+    with pytest.raises(ValueError, match="differs on guest"):
+        ship_tree(lease, files, "/unused")
+    checksums = iter(["%s  payload.bin\n" % want])
+    ship_tree(lease, files, "/unused")
 
 
 def test_offline_flat_tree_guest_root_resolves():
@@ -3334,11 +3557,12 @@ def test_offline_ssh_argv_rule_refuses_unsafe(monkeypatch):
     """The fail-closed argv rule: unsafe argv never reaches SSH.
 
     Every multi-element argv carrying whitespace, glob
-    characters, quotes, or shell metacharacters refuses
-    with a loud ValueError BEFORE any subprocess starts
-    (the recorder proves no SSH call happens); empty
-    argv, empty elements, and non-string elements refuse
-    the same way. Safe multi-element argv and single
+    characters, quotes, shell metacharacters, a
+    backslash, a hash, or a tilde refuses with a loud
+    ValueError BEFORE any subprocess starts (the
+    recorder proves no SSH call happens); empty argv,
+    empty elements, and non-string elements refuse the
+    same way. Safe multi-element argv and single
     pre-built elements pass through with the ssh prefix
     intact. Both `run_ssh` variants enforce the rule.
     """
@@ -3355,7 +3579,9 @@ def test_offline_ssh_argv_rule_refuses_unsafe(monkeypatch):
     unsafe = ["has space", "has\ttab", "star*", "glob?",
               "open[", "open{", "it's", 'say"hi', "a`b",
               "a$b", "a!b", "a(b", "a)b", "a|b", "a&b",
-              "a;b", "a<b", "a>b", "", "[0-9a-f]{32}"]
+              "a;b", "a<b", "a>b", "", "[0-9a-f]{32}",
+              "a\\b", "\\", "#word", "#", "mid#hash", "~",
+              "~user/x", "a~b"]
     for helper in (run_ssh, run_ssh_bytes):
         for bad in unsafe:
             with pytest.raises(ValueError, match="needing shell"):
@@ -3390,6 +3616,80 @@ def test_offline_ssh_argv_rule_refuses_unsafe(monkeypatch):
     assert calls[0][12:] == ["uname", "-r"]
     assert calls[2][12:] == [shell_join(
         ["find", "/tmp/gate", "-regex", "[0-9a-f]{32}"])]
+
+
+def test_offline_ssh_argv_rule_admits_real_call_site_shapes(
+        monkeypatch, tmp_path):
+    """Every legitimate call-site argv passes the extended rule.
+
+    The positive matrix over the real call-site shapes:
+    fixed probes, claim/sentinel/verify words, both
+    `guest_read_argv` shapes, the collect invocation
+    (fixed paths, flags, hex-free words, `VAR=value`),
+    and the harness `record` refusal — each over the
+    fixed live remote dir AND a tmp dir, through BOTH
+    helpers, with the recorder proving each reaches SSH
+    (a refusal here would be a false refusal of a leg's
+    own command). All five single-prebuilt commands
+    pass verbatim with their metacharacters intact.
+    """
+    from subprocess import CompletedProcess
+
+    calls = []
+
+    def recording_subprocess_run(argv, **kwargs):
+        calls.append(argv)
+        return CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", recording_subprocess_run)
+    lease = ("tester", "harness.example", "2222")
+    token = "ab" * 16
+    multi = []
+    for remote in ("/tmp/memveil-journal-gate", str(tmp_path / "gate")):
+        multi.extend([
+            ["test", "-e", remote, "-o", "-L", remote],
+            ["mkdir", remote],
+            ["cat", "%s/%s" % (remote, GATE_SENTINEL_NAME)],
+            ["sha256sum", "%s/memveil" % remote],
+            guest_read_argv("%s/out/cycle-0-0.json" % remote,
+                            sudo=False),
+            guest_read_argv("%s/out/transport.json" % remote,
+                            sudo=True),
+            ["uname", "-r"],
+            ["cat", "/proc/cpuinfo"],
+            ["bpftrace", "--version"],
+            ["ls", "/sys/module"],
+            ["sudo", "-n", "env", "%s=1" % GUEST_ENV, "python3",
+             "%s/journal_guest.py" % remote, "--collect",
+             "--module", "%s/oracle.ko" % remote,
+             "--output", "%s/out" % remote,
+             "--pages", "4", "--cycles", "3",
+             "--retain-seconds", "1"],
+            ["%s/memveil" % remote, "record",
+             "--output", "%s/refused" % remote,
+             "--capability", "conversion-journal",
+             "--profiles-dir", "%s/profiles" % remote],
+        ])
+    gate = "/tmp/memveil-journal-gate"
+    single = [gate_sentinel_argv(token, gate),
+              guest_verified_cleanup_argv(gate, False, token),
+              guest_verified_cleanup_argv(gate, True, token),
+              orphan_claimed_listing_argv(gate),
+              [shell_join(["test", "!", "-e",
+                           "%s/refused" % gate])]]
+    for argv in single:
+        assert len(argv) == 1
+    count = 0
+    for helper in (run_ssh, run_ssh_bytes):
+        for argv in multi + single:
+            proc = helper(lease, list(argv), timeout=5)
+            assert proc.returncode == 0, argv
+            count += 1
+    assert len(calls) == count, \
+        "every legitimate argv must reach SSH"
+    for argv in calls:
+        assert argv[0] == "ssh"
+        assert argv[-1] != ""
 
 
 def test_offline_shell_join_quotes_and_round_trips(tmp_path):
@@ -4226,12 +4526,13 @@ def test_offline_collection_failure_scrubs_held_guest_output(monkeypatch):
     """A failed collection never leaves raw guest bytes pytest-visible.
 
     The censor-at-receipt rule: the held result is
-    scrubbed right after the guest call, before any
-    assert that could fail and print the object repr —
-    so the raised message AND the held stderr carry no
-    raw value (the inverted near-miss shape: mocked
-    stderr `key=TEST_VALUE`, failing assert, nothing
-    raw surviving anywhere the failure can show).
+    scrubbed — BOTH stdout and stderr — right after
+    the guest call, before any assert that could fail
+    and print the object repr — so the raised message
+    AND the held streams carry no raw value (the
+    inverted near-miss shape: mocked `key=TEST_VALUE`
+    on either stream, failing assert, nothing raw
+    surviving anywhere the failure can show).
     """
     from subprocess import CompletedProcess
 
@@ -4240,9 +4541,18 @@ def test_offline_collection_failure_scrubs_held_guest_output(monkeypatch):
     scrub_guest_proc(proc)
     assert proc.stderr == "[redacted]"
     assert "TEST_VALUE" not in repr(proc)
+    proc = CompletedProcess([], 1, "key=TEST_VALUE", "generic error")
+    scrub_guest_proc(proc)
+    assert proc.stdout == "[redacted]"
+    assert proc.stderr == "generic error"
+    assert "TEST_VALUE" not in repr(proc)
     raw = CompletedProcess([], 1, b"", b"key=TEST_VALUE")
     scrub_guest_proc(raw)
     assert raw.stderr == b"[redacted]"
+    raw = CompletedProcess([], 1, b"key=TEST_VALUE", b"generic error")
+    scrub_guest_proc(raw)
+    assert raw.stdout == b"[redacted]"
+    assert "TEST_VALUE" not in repr(raw)
     monkeypatch.setenv(MODULE_VAR, os.path.abspath(__file__))
     monkeypatch.setattr(module, "binary_under_test", lambda: "unused")
     for name in ("require_remote_dir_absent", "ship_tree",
@@ -4250,15 +4560,29 @@ def test_offline_collection_failure_scrubs_held_guest_output(monkeypatch):
         monkeypatch.setattr(module, name, lambda *args: None)
     monkeypatch.setattr(module, "claim_remote_dir",
                         lambda *args: "a" * 32)
-    replies = iter(["7.0.0-43-generic", "ordinary",
-                    _tracer_lock_version(), ""])
 
     def reply(lease, argv, timeout):
         if argv[:2] == ["sudo", "-n"]:
             return CompletedProcess(argv, 1, "", "key=TEST_VALUE")
         return CompletedProcess(argv, 0, next(replies), "")
 
+    replies = iter(["7.0.0-43-generic", "ordinary",
+                    _tracer_lock_version(), ""])
     monkeypatch.setattr(module, "run_ssh", reply)
+    with pytest.raises(AssertionError) as excinfo:
+        module._positive_owned_cycles(None, "/unused")
+    assert "guest collection failed" in str(excinfo.value)
+    assert "TEST_VALUE" not in str(excinfo.value)
+
+    def stdout_reply(lease, argv, timeout):
+        if argv[:2] == ["sudo", "-n"]:
+            return CompletedProcess(argv, 1, "key=TEST_VALUE",
+                                    "generic error")
+        return CompletedProcess(argv, 0, next(replies), "")
+
+    replies = iter(["7.0.0-43-generic", "ordinary",
+                    _tracer_lock_version(), ""])
+    monkeypatch.setattr(module, "run_ssh", stdout_reply)
     with pytest.raises(AssertionError) as excinfo:
         module._positive_owned_cycles(None, "/unused")
     assert "guest collection failed" in str(excinfo.value)
@@ -4327,3 +4651,119 @@ def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
     assert len(value) == 22, "the inner leg must witness its secret"
     assert value not in proc.stdout + proc.stderr, \
         "raw guest value leaked into the failing output"
+
+
+def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
+        tmp_path):
+    """The FULL failing-collection output carries no raw STDOUT value.
+
+    The stdout twin of the stderr leg above: a mocked
+    collection fails with a runtime-generated secret on
+    guest STDOUT (plain stderr). The inner pytest runs
+    twice — under `--tb=short` AND `--tb=long` — for
+    maximum leakage surface (assertion rewrites, every
+    frame's locals, echoed test source). The secret is
+    generated at runtime — never a source literal — so
+    echoed source cannot mask a leak: each inner run
+    must fail (the collection did) with the censored
+    receipt, and the secret value nowhere.
+    """
+    scratch = tmp_path / "test_collection_stdout_receipt.py"
+    scratch.write_text(
+        "from pathlib import Path\n"
+        "from subprocess import CompletedProcess\n"
+        "import pytest\n"
+        "import secrets\n"
+        "\n"
+        'pytest.register_assert_rewrite("test_journal")\n'
+        "import test_journal as j\n"
+        "\n"
+        "def test_failed_collection(monkeypatch):\n"
+        '    value = "S3CR3T" + secrets.token_hex(8)\n'
+        "    Path(__file__).with_name(\n"
+        '        "secret_witness.txt").write_text(value)\n'
+        "    monkeypatch.setenv(j.MODULE_VAR, __file__)\n"
+        '    monkeypatch.setattr(j, "binary_under_test",\n'
+        '                        lambda: "unused")\n'
+        '    for name in ("require_remote_dir_absent", "ship_tree",\n'
+        '                 "confirm_remote_dir_adopted"):\n'
+        "        monkeypatch.setattr(j, name, lambda *args: None)\n"
+        '    monkeypatch.setattr(j, "claim_remote_dir",\n'
+        '                        lambda *args: "a" * 32)\n'
+        '    replies = iter(["7.0.0-43-generic", "ordinary",\n'
+        '                    j._tracer_lock_version(), ""])\n'
+        "    def reply(lease, argv, timeout):\n"
+        '        if argv[:2] == ["sudo", "-n"]:\n'
+        '            return CompletedProcess(argv, 1,\n'
+        '                                    "key=" + value,\n'
+        '                                    "generic error")\n'
+        "        return CompletedProcess(argv, 0,\n"
+        "                                next(replies), \"\")\n"
+        '    monkeypatch.setattr(j, "run_ssh", reply)\n'
+        '    j._positive_owned_cycles(None, "/unused")\n')
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for var in (LEASE_VAR, SUBFLOOR_VAR):
+        env.pop(var, None)
+    for tb_flag in ("--tb=short", "--tb=long"):
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-s",
+             tb_flag, "-p", "no:cacheprovider", str(scratch)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=300, cwd=REPO, env=env)
+        assert proc.returncode != 0, \
+            "the inner collection leg must fail (%s)" % tb_flag
+        assert "guest collection failed" in proc.stdout, tb_flag
+        value = (tmp_path / "secret_witness.txt").read_text().strip()
+        assert len(value) == 22, \
+            "the inner leg must witness its secret (%s)" % tb_flag
+        assert value not in proc.stdout + proc.stderr, \
+            "raw guest stdout value leaked into the failing output " \
+            "(%s)" % tb_flag
+
+
+def test_offline_scrub_preserves_consumed_guest_shapes():
+    """Scrubbed stdout still carries every legitimate consumed shape.
+
+    Text consumers read scrubbed stdout, so each shape a
+    leg consumes — releases, tracer version, cpuinfo
+    flags, module listings, orphan names, claim tokens,
+    checksum lines, the export JSON, and the refusal
+    needles — is pinned censor-identical: scrubbing can
+    neither flip a verdict nor hide a negative needle.
+    """
+    from subprocess import CompletedProcess
+
+    shapes = [
+        "7.0.0-43-generic",
+        "6.8.0-147-generic",
+        _tracer_lock_version(),
+        "processor : 0\nflags : fpu vme pse tsc\n",
+        "module_a module_b",
+        "memveil_region_oracle",
+        "/tmp/memveil-journal-gate-claimed-%s\x00" % ("ab" * 16),
+        "gate-claimed-%s" % ("ab" * 16),
+        "cd" * 16,
+        "%s  memveil\n" % ("e3" * 32),
+        "attached shared_bytes",
+        "shared_bytes",
+        json.dumps(_sample_exports(), sort_keys=True),
+        json.dumps(_sample_worker_receipt(), sort_keys=True),
+    ]
+    for shape in shapes:
+        assert censor(shape) == shape, shape[:60]
+        proc = CompletedProcess([], 0, shape, "")
+        scrub_guest_proc(proc)
+        assert proc.stdout == shape, shape[:60]
+    # A present confidential flag survives the scrub: the
+    # ordinary-guest negative cannot go blind.
+    flagged = "flags : fpu sev_snp tdx_guest\n"
+    assert censor(flagged) == flagged
+    assert {"sev", "sev_snp", "tdx_guest"} & \
+        set(censor(flagged).split())
+    # Bytes mode preserves the same shapes losslessly.
+    for shape in shapes:
+        raw = CompletedProcess([], 0, shape.encode("utf-8"), b"")
+        scrub_guest_proc(raw)
+        assert raw.stdout == shape.encode("utf-8"), shape[:60]
