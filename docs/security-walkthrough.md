@@ -14,7 +14,7 @@ collection: prepare the build, walk the healthy path,
 walk the seeded-finding path, run the baseline and
 incomplete legs, compare against the guest ledger, and
 grade five answer sheets. The five worked cases live
-under `../examples/exposure/`; this narrative ties them
+under `examples/exposure/`; this narrative ties them
 into a single operator session.
 
 This exercise is not a population-wide accuracy claim:
@@ -41,7 +41,7 @@ by exact exit, stderr, and number agreement.
   live-leg receipt. Every `record` command below runs from
   the extracted bundle root of the unpacked build — the
   bundle root is required, not the bare binary alone (see
-  `../examples/exposure/pre-attach-baseline/README.md`).
+  `examples/exposure/pre-attach-baseline/README.md`).
 
 End-to-end means `record` then `report` in text, JSON,
 and Markdown. Profile selection is automatic (no
@@ -51,7 +51,7 @@ printed decision.
 
 ## Path A: the healthy exercise
 
-Case: `../examples/exposure/healthy-sharing/README.md`.
+Case: `examples/exposure/healthy-sharing/README.md`.
 Record a 20 s steady window on `journal-harness-611`:
 
 ```
@@ -104,8 +104,8 @@ holds the independent expected answers.
 
 ## Path B: the seeded-finding exercise
 
-Cases: `../examples/exposure/seeded-sharing/README.md`
-and `../examples/exposure/cleanup-quarantine/README.md`.
+Cases: `examples/exposure/seeded-sharing/README.md`
+and `examples/exposure/cleanup-quarantine/README.md`.
 Same carrier shape as Path A, plus exactly one seeded
 stimulus per case: one extra burst from an undeclared
 source at T+5 s (seeded sharing), and a two-reference
@@ -137,7 +137,7 @@ answer sheet, and receipt.
 
 ## Baseline and incomplete legs
 
-Case: `../examples/exposure/pre-attach-baseline/README.md`.
+Case: `examples/exposure/pre-attach-baseline/README.md`.
 On `journal-harness-611`, the baseline-coverage probe
 refuses before any collection:
 
@@ -167,7 +167,7 @@ memveil record: journal_profile_not_admitted
 memveil record: fix: capability conversion-journal needs kernel 6.11+ (this kernel: 6.8.0-147-generic)
 ```
 
-Case: `../examples/exposure/incomplete-observation/README.md`.
+Case: `examples/exposure/incomplete-observation/README.md`.
 The carrier reports normally (exit 0, partial verdict)
 and under `--strict`:
 
