@@ -496,7 +496,9 @@ def leg_admission_refusals(binary):
                     UNADMITTED_FIX not in proc.stderr:
                 raise ValueError(
                     "%s refusal names no documented gate" % verb)
-            if os.path.exists(target):
+            # `lexists`: a dangling symlink is residue too
+            # (`exists` passes it, like `test ! -e`).
+            if os.path.lexists(target):
                 raise ValueError(
                     "%s created output on refusal" % verb)
     print("%s: leg admission-refusals: PASS" % LABEL)

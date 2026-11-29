@@ -114,21 +114,23 @@ def validate_request(pages, epoch):
 
 # Terminal censor patterns: pointers, key material
 # (marker PLUS value, including the JSON-quoted
-# `"key": "value"` shape in both quote styles),
-# process-id paths (the pid plus any tail — a tail
-# can carry another pid, so the whole token
-# redacts), and IPv4 literals never reach gate
-# output. Every pattern consumes its whole
-# forbidden token: a marker that matched while its
-# value survived would print the very material the
-# censor exists to remove. The JSON shapes run
-# FIRST: the bare key pattern would otherwise eat
-# the marker and stop at the closing quote,
-# leaving the quoted value behind.
+# `"key": "value"` shape in both quote styles, and
+# a quoted value after a bare `key` marker in both
+# quote styles — inner spaces and escapes
+# included), process-id paths (the pid plus any
+# tail — a tail can carry another pid, so the
+# whole token redacts), and IPv4 literals never
+# reach gate output. Every pattern consumes its
+# whole forbidden token: a marker that matched
+# while its value survived would print the very
+# material the censor exists to remove. The JSON
+# shapes run FIRST: the bare key pattern would
+# otherwise eat the marker and stop at the
+# closing quote, leaving the quoted value behind.
 FORBIDDEN_PATTERNS = (r"0[xX][0-9a-fA-F]{4,}",
                       r'''(?i)"key"\s*:\s*(?:"(?:[^"\\]|\\.)*"|\S*)''',
                       r'''(?i)'key'\s*:\s*(?:'(?:[^'\\]|\\.)*'|\S*)''',
-                      r"(?i)\bkey\b\s*(?:[:=]\s*)?\S*",
+                      r'''(?i)\bkey\b\s*(?:[:=]\s*)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S*)''',
                       r"/proc/[0-9]+(?:/\S*)?",
                       r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _CENSOR_RX = [re.compile(pattern) for pattern in FORBIDDEN_PATTERNS]
@@ -175,6 +177,24 @@ def scrub_guest_proc(proc):
     proc.stdout = _scrub_stream(proc.stdout)
     proc.stderr = _scrub_stream(proc.stderr)
     return proc
+
+
+def _refusal_stream_markers(stdout, stderr):
+    """Refusal-marker scan over RAW (pre-censor) guest streams.
+
+    Returns (claimed_attach, claimed_shared): whether the raw
+    refusal output names `attached` (any case) or carries
+    `shared_bytes`. Runs BEFORE `scrub_guest_proc`: censoring
+    turns `key=<marker>` into `[redacted]`, so a post-scrub
+    scan passes a failed refusal. The raw strings live only
+    in this frame (gone on return); callers keep the two
+    booleans and assert them with messages carrying no
+    guest bytes at all, so raw guest output never reaches
+    pytest output (the censor-at-receipt rule holds).
+    """
+    combined = "%s%s" % (stdout, stderr)
+    return ("attached" in combined.lower(),
+            "shared_bytes" in combined)
 
 
 def count_events(records):
@@ -467,6 +487,21 @@ def guest_read_argv(path, sudo):
     if sudo:
         return ["sudo", "-n", "cat", path]
     return ["cat", path]
+
+
+def guest_refusal_absence_argv(remote):
+    """Remote argv proving a refusal left no output behind.
+
+    One `shell_join`-built element (the `!` word needs
+    shell syntax): `test ! -e X -a ! -L X` over the
+    refusal target. A symlink — even dangling — is
+    residue (`test ! -e` alone passes a dangling link),
+    so the probe also refuses `-L`. Exit 0 means truly
+    absent; both live legs share this one shape.
+    """
+    target = "%s/refused" % remote
+    return [shell_join(["test", "!", "-e", target,
+                        "-a", "!", "-L", target])]
 
 
 # Claimed-dir infix: the verified removal renames `<remote>`
@@ -1139,9 +1174,9 @@ def _require_canonical_epoch(value):
 
 
 # Concrete-state keys, CLOSED set from the frozen journal
-# contracts (read-only oracle): report-v0.2.0 $defs.journal
-# pins `shared_bytes`/`unreverted_ranges` null-only, and
-# session-v0.2.0 properties.journal pins
+# contracts (read-only oracle): report-v0.2.0
+# properties.journal pins `shared_bytes`/`unreverted_ranges`
+# null-only, and session-v0.2.0 properties.journal pins
 # `region_identity`/`region_state` null-only (the persistent
 # identity/state the contracts never establish); both pin
 # `state_reason` to the `request_only_source` const. No
@@ -1151,14 +1186,32 @@ def _require_canonical_epoch(value):
 # `closure_evidence` is governed by closure (not the state
 # claim), and `region_state` elsewhere is a capability
 # channel NAME (report/session v0.1.x/v0.3.0), not a
-# value key. The export model (owned_qualification exact()
-# field sets for transport/cycles/cases, journal_guest
-# collect() for the outer export) admits NONE of these
-# keys at any level — not even null — so an export that
-# claims state unavailable while carrying one, with ANY
-# value, is contradictory and refuses.
+# value key. The set was re-derived from both schemas
+# for the recursive sweep: no fifth key, so the set
+# neither grows nor shrinks. The export model
+# (owned_qualification exact() field sets for
+# transport/cycles/cases, journal_guest collect() for the
+# outer export) admits NONE of these keys at any level —
+# not even null — so an export that claims state
+# unavailable while carrying one, with ANY value, is
+# contradictory and refuses.
 CONCRETE_STATE_KEYS = frozenset({"shared_bytes", "unreverted_ranges",
                                  "region_identity", "region_state"})
+
+# Closed outer-export shape, derived from the collector
+# that builds it (`journal_guest.collect`, read-only
+# reference): the lane owns the
+# `memveil-journal-gate-export/1` schema, so any
+# top-level key outside this exact set refuses
+# structurally. Nested transport/worker receipts keep
+# the recursive sweep rather than closed-shape: their
+# producers (owned_region transport/worker) evolve
+# separately, so the gate judges their state claims,
+# not their exact field sets.
+EXPORT_TOP_LEVEL_KEYS = frozenset({"schema", "test_only",
+                                    "kernel_release", "pages",
+                                    "transport_sha256", "transport",
+                                    "per_cpu", "state_claim"})
 
 
 def _refuse_concrete_state(section, where):
@@ -1174,6 +1227,34 @@ def _refuse_concrete_state(section, where):
         assert key not in section, \
             "export claims state unavailable but carries %s in %s" \
             % (key, where)
+
+
+def _refuse_concrete_state_tree(node, where):
+    """Contradictory-state refusal over the WHOLE export tree.
+
+    The fixed-level sweep above names the known sections;
+    this walk refuses a closed-set key at ANY depth
+    (a `details` object smuggling `region_state` refuses
+    here). Presence refuses with any value — concrete,
+    null, or empty — since the model demands ABSENT.
+    `where` is a dotted descent path for the diagnostic.
+    """
+    if isinstance(node, dict):
+        for key in sorted(node):
+            if key in CONCRETE_STATE_KEYS:
+                raise AssertionError(
+                    "export claims state unavailable but carries "
+                    "%s at %s" % (key, where))
+        for key in sorted(node):
+            child = node[key]
+            if isinstance(child, (dict, list)):
+                _refuse_concrete_state_tree(
+                    child, "%s.%s" % (where, key))
+    elif isinstance(node, list):
+        for pos, item in enumerate(node):
+            if isinstance(item, (dict, list)):
+                _refuse_concrete_state_tree(
+                    item, "%s[%d]" % (where, pos))
 
 
 def verify_exports(exports, pages, tracer_version, expected_digests):
@@ -1248,6 +1329,18 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     assert resummed == second["sums"], \
         "host reparse disagrees with guest per-CPU sums"
     assert second["native_rows"] == 2
+    # Whole-tree sweep AFTER the fixed-level verdicts (their
+    # section-naming messages stay): a closed-set key nested
+    # anywhere — however deep — refuses, since the export
+    # model demands these keys ABSENT at every level.
+    _refuse_concrete_state_tree(exports, "export")
+    # Closed outer shape: the lane owns this schema, so an
+    # unknown top-level section refuses structurally — even
+    # one carrying no state key yet.
+    unknown = sorted(set(exports) - EXPORT_TOP_LEVEL_KEYS)
+    assert not unknown, \
+        "export carries unknown top-level section(s): %s" % \
+        ",".join(unknown)
     return sorted(epochs) + [second["epoch"]]
 
 
@@ -1257,11 +1350,18 @@ def _unique_json_object(pairs):
     A repeated key refuses loudly instead of collapsing to
     the last value: conflicting evidence (e.g. two `cleanup`
     outcomes in one worker receipt) must never verify.
+    The offending key is censored before it reaches the
+    diagnostic: guest keys can be pointer-shaped, and a
+    raw key in the error would print the very material
+    the censor exists to remove. This one hook serves
+    every lane parse path (outer export, worker
+    receipts, transport body), so the censored shape is
+    uniform.
     """
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("duplicate JSON key: " + key)
+            raise ValueError("duplicate JSON key: " + censor(key))
         result[key] = value
     return result
 
@@ -1405,7 +1505,9 @@ def test_offline_admission_refuses_before_output():
                 capture_output=True, text=True, cwd=REPO, timeout=120)
             assert proc.returncode == 3, proc.stderr[-300:]
             assert FROZEN_CODE in proc.stderr
-            assert not os.path.exists(target), \
+            # `lexists`: a dangling symlink is residue too
+            # (`exists` passes it, like `test ! -e`).
+            assert not os.path.lexists(target), \
                 "%s created output on refusal" % verb
 
 
@@ -1445,7 +1547,9 @@ def test_offline_missing_profiles_dir_refusal_names_discovery():
         assert proc.returncode == 3
         assert FROZEN_CODE in proc.stderr
         assert DISCOVERY_FIX in proc.stderr
-        assert not os.path.exists(target), \
+        # `lexists`: a dangling symlink is residue too
+        # (`exists` passes it, like `test ! -e`).
+        assert not os.path.lexists(target), \
             "discovery refusal created output"
     print("vm-journal: missing profiles dir refuses typed (branch 1)")
 
@@ -1578,6 +1682,25 @@ def test_offline_terminal_censoring():
     assert censor('"key": TEST_VALUE') == "[redacted]"
     assert censor('"key": "a\\"b"') == "[redacted]"
     assert "TEST_VALUE" not in censor('"key": "TEST_VALUE"')
+    # A quoted value after a bare `key` marker redacts whole —
+    # quotes, marker, separator, and value — in both quote
+    # styles, with inner spaces and escapes: a spaced value
+    # must never survive its marker.
+    assert censor('key="first TEST_VALUE"') == "[redacted]"
+    assert censor("key='first TEST_VALUE'") == "[redacted]"
+    assert censor('key = "a b c"') == "[redacted]"
+    assert censor('KEY: "a b"') == "[redacted]"
+    assert censor('key="a\\"b c"') == "[redacted]"
+    assert censor("key='a\\'b c'") == "[redacted]"
+    assert censor('key=""') == "[redacted]"
+    assert censor("key=''") == "[redacted]"
+    assert censor('key="a" trailing') == "[redacted] trailing"
+    assert censor("key='a' trailing") == "[redacted] trailing"
+    # An unterminated quote still redacts the bare remainder
+    # (fail-closed): the value never survives unquoted.
+    assert censor('key="abc') == "[redacted]"
+    assert censor("key='abc") == "[redacted]"
+    assert "TEST_VALUE" not in censor('key="first TEST_VALUE"')
     # Near-words are not the marker: the leading boundary stays.
     assert censor("monkey=sekret") == "monkey=sekret"
     assert censor("keyboard") == "keyboard"
@@ -1784,6 +1907,8 @@ def _sample_exports():
     transport.update(_sample_digests())
     return {
         "schema": "memveil-journal-gate-export/1",
+        "test_only": True,
+        "kernel_release": "7.0.0-43-generic",
         "state_claim": "unavailable",
         "pages": "4",
         "transport_sha256": "55" * 32,
@@ -1927,6 +2052,51 @@ def test_offline_export_verdict_refuses_concrete_state_when_unavailable():
                                match="claims state unavailable"):
                 verify_exports(dirty, 4, "bpftrace v0.25.0",
                                expected)
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+
+
+def test_offline_export_verdict_refuses_nested_concrete_state():
+    """Closed-set keys refuse at ANY depth; unknown top-level refuses.
+
+    The whole-tree sweep refuses a state key nested
+    inside an extra object at several depths (the
+    reported per-CPU `details` shape, a transport
+    grandchild, a mid-list cycle great-grandchild, a
+    null-valued smuggle) — presence with any value
+    refuses, since the model demands ABSENT. An
+    unknown top-level section refuses STRUCTURALLY
+    even with no state key in it. Clean exports still
+    verify to seven epochs.
+    """
+    expected = _sample_digests()
+    dirty = _sample_exports()
+    dirty["per_cpu"]["details"] = {"region_state": "shared"}
+    with pytest.raises(AssertionError,
+                       match="claims state unavailable"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["transport"]["extra"] = {"deep": {"shared_bytes": "1"}}
+    with pytest.raises(AssertionError,
+                       match="claims state unavailable"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["transport"]["cycles"][2]["note"] = {
+        "deeper": {"region_identity": None}}
+    with pytest.raises(AssertionError,
+                       match="claims state unavailable"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["per_cpu"]["details"] = {"unreverted_ranges": []}
+    with pytest.raises(AssertionError,
+                       match="claims state unavailable"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    dirty = _sample_exports()
+    dirty["details"] = {"note": "no state key here"}
+    with pytest.raises(AssertionError,
+                       match="unknown top-level section"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
     assert len(verify_exports(_sample_exports(), 4,
                               "bpftrace v0.25.0",
                               expected)) == 7
@@ -2400,6 +2570,48 @@ def test_offline_outer_export_rejects_duplicate_keys():
     assert top_dup != clean
     with pytest.raises(ValueError, match="duplicate JSON key"):
         _parse_export_json(top_dup)
+
+
+def test_offline_duplicate_key_errors_censor_pointer_keys(monkeypatch):
+    """Duplicate-key diagnostics never print raw guest key bytes.
+
+    Guest keys can be pointer-shaped: the diagnostic
+    censors the offending key on every lane parse path
+    (outer export, worker receipts, transport body —
+    one shared hook, one censored shape). Benign keys
+    still name themselves (no over-redaction).
+    """
+    import types
+
+    raw = b'{"0x1234": 1, "0x1234": 2}'
+    with pytest.raises(ValueError,
+                       match="duplicate JSON key") as excinfo:
+        _parse_export_json(raw.decode("utf-8"))
+    assert "duplicate JSON key: [redacted]" in str(excinfo.value)
+    assert "0x1234" not in str(excinfo.value)
+
+    def pointer_run_ssh_bytes(lease, remote_argv, timeout=120):
+        return types.SimpleNamespace(returncode=0, stdout=raw,
+                                     stderr=b"")
+    monkeypatch.setattr(sys.modules[__name__], "run_ssh_bytes",
+                        pointer_run_ssh_bytes)
+    lease = ("tester", "harness.example", "2222")
+    want = hashlib.sha256(raw).hexdigest()
+    with pytest.raises(ValueError,
+                       match="duplicate JSON key") as excinfo:
+        fetch_guest_receipt(lease, "/tmp/gate", "cycle-0-0.json",
+                            want)
+    assert "0x1234" not in str(excinfo.value)
+    with pytest.raises(ValueError,
+                       match="duplicate JSON key") as excinfo:
+        fetch_transport_bytes(lease, "/tmp/gate", want)
+    assert "0x1234" not in str(excinfo.value)
+    with pytest.raises(ValueError,
+                       match=r"duplicate JSON key: cleanup"):
+        _parse_export_json('{"cleanup": 1, "cleanup": 2}')
+    with pytest.raises(ValueError,
+                       match=r"duplicate JSON key: \[redacted\]"):
+        _parse_export_json('{"key": 1, "key": 2}')
 
 
 def test_offline_symlinked_shipment_ships_bytes():
@@ -2886,7 +3098,9 @@ def test_offline_failed_shipment_cleans_adopted_dir(
     monkeypatch.setattr(module, "ship_tree", failing_ship)
     with pytest.raises(ValueError, match="differs on guest"):
         test_live_floor_refusal_on_subfloor_harness()
-    assert not gate.exists(), "failed shipment left residue"
+    # `lexists`: a dangling symlink is residue too.
+    assert not os.path.lexists(gate), \
+        "failed shipment left residue"
 
 
 def test_offline_mkdir_race_refuses_without_cleanup(
@@ -3470,7 +3684,8 @@ def test_offline_cleanup_reverifies_token_before_removal(
         base = len(seen)
         _best_effort_cleanup(None, str(own), sudo=sudo,
                              leg="selftest", token=own_token)
-        assert not own.exists(), "own dir must be removed"
+        # `lexists`: a dangling symlink is residue too.
+        assert not os.path.lexists(own), "own dir must be removed"
         assert len(seen) == base + 1, \
             "own-dir removal must be a single remote command"
         _best_effort_cleanup(None, str(own), sudo=sudo,
@@ -3481,7 +3696,8 @@ def test_offline_cleanup_reverifies_token_before_removal(
         base = len(seen)
         _remove_owned_dir(None, str(own_mid), sudo=sudo,
                           token=own_mid_token)
-        assert not own_mid.exists()
+        # `lexists`: a dangling symlink is residue too.
+        assert not os.path.lexists(own_mid)
         assert len(seen) == base + 1, \
             "mid-leg removal must be a single remote command"
         with pytest.raises(StaleDirRefusal):
@@ -3675,8 +3891,7 @@ def test_offline_ssh_argv_rule_admits_real_call_site_shapes(
               guest_verified_cleanup_argv(gate, False, token),
               guest_verified_cleanup_argv(gate, True, token),
               orphan_claimed_listing_argv(gate),
-              [shell_join(["test", "!", "-e",
-                           "%s/refused" % gate])]]
+              guest_refusal_absence_argv(gate)]
     for argv in single:
         assert len(argv) == 1
     count = 0
@@ -3697,10 +3912,11 @@ def test_offline_shell_join_quotes_and_round_trips(tmp_path):
 
     Words needing quotes (spaces, globs, quotes,
     metacharacters) round-trip through the shell
-    byte-exact — including the `test ! -e` shape — and
-    every pre-built remote command (sentinel, cleanup
-    in both privilege shapes, orphan find, absence
-    probe) is one canonical `shell_join`-built element.
+    byte-exact — including the refusal-absence probe
+    shape — and every pre-built remote command
+    (sentinel, cleanup in both privilege shapes,
+    orphan find, absence probe) is one canonical
+    `shell_join`-built element.
     """
     from subprocess import run
 
@@ -3712,24 +3928,57 @@ def test_offline_shell_join_quotes_and_round_trips(tmp_path):
                timeout=60)
     assert proc.returncode == 0
     assert proc.stdout == tricky
-    missing = tmp_path / "missing"
-    present = tmp_path / "present"
-    present.touch()
-    for path, code in ((missing, 0), (present, 1)):
-        proc = run(shell_join(["test", "!", "-e", str(path)]),
-                   shell=True, capture_output=True, text=True,
-                   timeout=60)
-        assert proc.returncode == code, str(path)
+    local = tmp_path / "gate"
+    local.mkdir()
+    probe = guest_refusal_absence_argv(str(local))[0]
+    assert "test" in shlex.split(probe)
+    target = local / "refused"
+    # Absent passes; a file, a dangling symlink, and a
+    # live symlink all fail — any link is residue.
+    assert run(probe, shell=True, capture_output=True,
+               timeout=60).returncode == 0
+    target.touch()
+    assert run(probe, shell=True, capture_output=True,
+               timeout=60).returncode == 1
+    target.unlink()
+    target.symlink_to("missing")
+    assert run(probe, shell=True, capture_output=True,
+               timeout=60).returncode == 1
+    assert target.is_symlink(), "probe must preserve the residue"
+    target.unlink()
+    real = local / "real"
+    real.touch()
+    target.symlink_to(real)
+    assert run(probe, shell=True, capture_output=True,
+               timeout=60).returncode == 1
     gate = "/tmp/memveil-journal-gate"
     token = "ab" * 16
     for argv in (gate_sentinel_argv(token, gate),
                 guest_verified_cleanup_argv(gate, False, token),
                 guest_verified_cleanup_argv(gate, True, token),
                 orphan_claimed_listing_argv(gate),
-                [shell_join(["test", "!", "-e",
-                             "%s/refused" % gate])]):
+                guest_refusal_absence_argv(gate)):
         assert len(argv) == 1
         assert argv == [shell_join(shlex.split(argv[0]))], argv
+
+
+def test_offline_absence_checks_treat_symlinks_as_residue(tmp_path):
+    """The local no-output predicate sees dangling links as residue.
+
+    The refusal-output and cleanup assertions use
+    `os.path.lexists` (not `exists`): a dangling symlink
+    left behind fails the check instead of passing it —
+    the local twin of the remote probe's `-L` refusal.
+    """
+    target = tmp_path / "target"
+    assert not os.path.lexists(target)
+    target.symlink_to("missing")
+    assert not os.path.exists(target)
+    assert os.path.lexists(target)
+    assert target.is_symlink()
+    target.unlink()
+    target.touch()
+    assert os.path.lexists(target)
 
 
 def test_offline_unparseable_release_refuses_before_floor_verdict():
@@ -3919,6 +4168,8 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
                            "--capability", "conversion-journal",
                            "--profiles-dir", "%s/profiles" % remote],
                    timeout=120)
+    claimed_attach, claimed_shared = _refusal_stream_markers(
+        proc.stdout, proc.stderr)
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 3, \
         "harness journal path did not refuse: exit %d" % proc.returncode
@@ -3926,14 +4177,17 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
         "harness refusal printed to stdout: %r" % proc.stdout[:200]
     assert FROZEN_CODE in proc.stderr
     assert UNADMITTED_FIX in proc.stderr
-    combined = proc.stdout + proc.stderr
-    assert "attached" not in combined.lower()
-    assert "shared_bytes" not in combined
-    # The `!` word is not shell-safe, so this probe goes the
-    # pre-built single-element route (fail-closed argv rule).
-    proc = run_ssh(lease, [shell_join(
-        ["test", "!", "-e", "%s/refused" % remote])],
-        timeout=60)
+    # The marker scan ran over the RAW streams above (a
+    # `key=<marker>` refusal censors to `[redacted]`, so a
+    # post-scrub scan would pass it); only the booleans
+    # survive — the messages carry no guest bytes at all,
+    # since bare markers pass the censor byte-identical by
+    # design and any excerpt would re-emit them.
+    assert not claimed_attach, "harness refusal claims attach"
+    assert not claimed_shared, \
+        "harness refusal claims shared state"
+    proc = run_ssh(lease, guest_refusal_absence_argv(remote),
+                   timeout=60)
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "refusal created guest output"
     proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
@@ -4027,6 +4281,8 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
                            "--capability", "conversion-journal",
                            "--profiles-dir", "%s/profiles" % remote],
                    timeout=120)
+    claimed_attach, claimed_shared = _refusal_stream_markers(
+        proc.stdout, proc.stderr)
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 3, \
         "subfloor journal path did not refuse: exit %d" % proc.returncode
@@ -4035,14 +4291,17 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     assert FROZEN_CODE in proc.stderr
     # Branch 2: the floor gate refuses before the status gate runs.
     assert FLOOR_FIX in proc.stderr
-    combined = proc.stdout + proc.stderr
-    assert "attached" not in combined.lower()
-    assert "shared_bytes" not in combined
-    # The `!` word is not shell-safe, so this probe goes the
-    # pre-built single-element route (fail-closed argv rule).
-    proc = run_ssh(lease, [shell_join(
-        ["test", "!", "-e", "%s/refused" % remote])],
-        timeout=60)
+    # The marker scan ran over the RAW streams above (a
+    # `key=<marker>` refusal censors to `[redacted]`, so a
+    # post-scrub scan would pass it); only the booleans
+    # survive — the messages carry no guest bytes at all,
+    # since bare markers pass the censor byte-identical by
+    # design and any excerpt would re-emit them.
+    assert not claimed_attach, "subfloor refusal claims attach"
+    assert not claimed_shared, \
+        "subfloor refusal claims shared state"
+    proc = run_ssh(lease, guest_refusal_absence_argv(remote),
+                   timeout=60)
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "refusal created guest output"
     after = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
@@ -4235,7 +4494,7 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
         "the vm-journal registration must stream receipts"
 
 
-def _mocked_positive_replies(stdout="", probe_code=0):
+def _mocked_positive_replies(stdout="", probe_code=0, refusal_err=None):
     """Reply script for a mocked eligible-leg run.
 
     Mirrors the live leg's remote-command order: release,
@@ -4250,7 +4509,9 @@ def _mocked_positive_replies(stdout="", probe_code=0):
     here: the re-read must return the token the claim
     recorded. The transport-bytes fetch and the
     per-cycle/per-CPU receipt fetches stay mocked out by the
-    caller (fetch-level behavior has its own legs).
+    caller (fetch-level behavior has its own legs). The
+    refusal stderr defaults to the clean typed shape;
+    callers probing the marker scan pass `refusal_err`.
     """
     from subprocess import CompletedProcess
 
@@ -4259,6 +4520,8 @@ def _mocked_positive_replies(stdout="", probe_code=0):
 
     exports = _sample_exports()
     exports["kernel_release"] = "7.0.0-43-generic"
+    if refusal_err is None:
+        refusal_err = FROZEN_CODE + "\n" + UNADMITTED_FIX
     return iter([
         reply(exports["kernel_release"]),
         reply("ordinary"),
@@ -4269,7 +4532,7 @@ def _mocked_positive_replies(stdout="", probe_code=0):
         reply("module_a module_b"),
         reply(),
         reply(json.dumps(exports)),
-        reply(stdout, FROZEN_CODE + "\n" + UNADMITTED_FIX, 3),
+        reply(stdout, refusal_err, 3),
         reply(),
         reply("module_a module_b", "module probe failed",
               probe_code),
@@ -4365,6 +4628,73 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
             token=module._gate_tokens[
                 "/tmp/memveil-journal-gate"])], \
         "successful leg must issue a single removal"
+
+
+@pytest.mark.parametrize("marker", ("attached", "shared_bytes"))
+@pytest.mark.parametrize("shape", ("key", "bare"))
+def test_offline_positive_refusal_scans_raw_stderr(
+        monkeypatch, marker, shape):
+    """A marker in the eligible refusal stderr refuses — raw scan.
+
+    The eligible leg's marker twin of the subfloor leg
+    above: `key=<marker>` and bare `<marker>` in the
+    mocked branch-3 refusal stderr refuse (the scan runs
+    over the RAW streams, before censoring), and the
+    failure message carries no guest bytes. The clean
+    shape passes (the residue leg's passing shape
+    covers it — confirmed green alongside).
+    """
+    import io
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "ship_tree", lambda *a: None)
+    monkeypatch.setattr(module, "verify_exports",
+                        lambda *a: range(7))
+    monkeypatch.setattr(module, "fetch_transport_bytes",
+                        lambda *a: _sample_exports()["transport"])
+    monkeypatch.setattr(module, "fetch_guest_receipt",
+                        lambda *a: {"rows": [["shared", "4", 0],
+                                             ["private", "4", 0]]})
+    monkeypatch.setattr(module, "verify_worker_receipt",
+                        lambda *a: None)
+    monkeypatch.setenv(MODULE_VAR, os.path.abspath(__file__))
+    if shape == "key":
+        refusal_err = "%s\n%s\nkey=%s" % (FROZEN_CODE,
+                                          UNADMITTED_FIX, marker)
+    else:
+        refusal_err = "%s\n%s\n%s" % (FROZEN_CODE, UNADMITTED_FIX,
+                                      marker)
+    replies = _mocked_positive_replies(refusal_err=refusal_err)
+
+    def routed_run_ssh(lease, remote_argv, timeout=120):
+        if len(remote_argv) == 1 and \
+                "rm -rf" in remote_argv[0]:
+            return subprocess.CompletedProcess([], 0, "", "")
+        if len(remote_argv) == 1 and \
+                remote_argv[0].startswith("find "):
+            return subprocess.CompletedProcess([], 0, "", "")
+        if len(remote_argv) == 1 and \
+                remote_argv[0].startswith("sh -c "):
+            return subprocess.CompletedProcess([], 0, "", "")
+        if remote_argv[0] == "cat" and remote_argv[1].endswith(
+                "/" + GATE_SENTINEL_NAME):
+            return subprocess.CompletedProcess(
+                [], 0, module._gate_tokens[
+                    "/tmp/memveil-journal-gate"], "")
+        return next(replies)
+
+    monkeypatch.setattr(module, "run_ssh", routed_run_ssh)
+    # Mocked-receipt rule (see the residue leg): the leg
+    # body runs under a captured stdout, so a production
+    # receipt can never reach real stdout from a mocked
+    # path.
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        with pytest.raises(AssertionError) as excinfo:
+            _positive_owned_cycles(("x", "unused", "1"),
+                                   "/tmp/memveil-journal-gate")
+    assert marker not in str(excinfo.value)
+    assert "live positive legs: PASS" not in buf.getvalue()
 
 
 def test_offline_mocked_entry_refuses_duplicate_export(monkeypatch):
@@ -4520,6 +4850,73 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
             token=module._gate_tokens[
                 "/tmp/memveil-journal-gate"])], \
         "successful leg must issue a single removal"
+
+
+@pytest.mark.parametrize("marker", ("attached", "shared_bytes"))
+@pytest.mark.parametrize("shape", ("key", "bare", "clean"))
+def test_offline_subfloor_refusal_scans_raw_stderr(
+        monkeypatch, capsys, marker, shape):
+    """A marker in mocked refusal stderr refuses — even `key=<marker>`.
+
+    Censoring turns `key=<marker>` into `[redacted]`, so
+    the leg scans the RAW refusal streams: both the
+    `key=<marker>` and the bare `<marker>` refusal
+    shapes refuse. The failure message carries no
+    guest bytes at all (bare markers pass the censor
+    byte-identical by design, so no excerpt can
+    appear). A clean refusal passes.
+    """
+    import io
+    from subprocess import CompletedProcess
+
+    module = sys.modules[__name__]
+    if shape == "key":
+        stderr = "%s\n%s\nkey=%s" % (FROZEN_CODE, FLOOR_FIX,
+                                     marker)
+    elif shape == "bare":
+        stderr = "%s\n%s\n%s" % (FROZEN_CODE, FLOOR_FIX, marker)
+    else:
+        stderr = "%s\n%s" % (FROZEN_CODE, FLOOR_FIX)
+    replies = iter([
+        CompletedProcess([], 0, "6.8.0-147-generic", ""),
+        CompletedProcess([], 0, "module_a module_b", ""),
+        CompletedProcess([], 3, "", stderr),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "module_a module_b", ""),
+    ])
+    monkeypatch.setattr(module, "run_ssh",
+                        lambda *args, **kwargs: next(replies))
+    monkeypatch.setattr(module, "binary_under_test",
+                        lambda: "unused")
+    for name in ("require_remote_dir_absent", "ship_tree",
+                 "confirm_remote_dir_adopted"):
+        monkeypatch.setattr(module, name, lambda *args: None)
+    monkeypatch.setattr(module, "claim_remote_dir",
+                        lambda *args: "token")
+    monkeypatch.setattr(module, "_remove_owned_dir",
+                        lambda *args, **kwargs: None)
+    # Mocked-receipt rule (see the positive residue leg):
+    # the leg body runs under a captured stdout, so a
+    # production receipt can never reach real stdout from
+    # a mocked path.
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        if shape == "clean":
+            module._subfloor_refusal(("x", "unused", "1"),
+                                     "/tmp/memveil-journal-gate")
+        else:
+            with pytest.raises(AssertionError) as excinfo:
+                module._subfloor_refusal(("x", "unused", "1"),
+                                         "/tmp/memveil-journal-gate")
+    if shape == "clean":
+        assert buf.getvalue().count(
+            "live floor-refusal legs: PASS") == 1
+    else:
+        assert marker not in str(excinfo.value)
+        assert "live floor-refusal legs: PASS" not in \
+            buf.getvalue()
+    assert capsys.readouterr().out == "", \
+        "a mocked leg must print no production receipt to real stdout"
 
 
 def test_offline_collection_failure_scrubs_held_guest_output(monkeypatch):

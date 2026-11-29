@@ -271,6 +271,23 @@ def test_selftest_wrong_profile_rejected(tmp_path, monkeypatch):
     assert "outside bounds" in proc.stdout
 
 
+def _cell_receipt_status(line):
+    """Parse one `label: cell <name>: <STATUS>: <text>` receipt line.
+
+    Splits on the `: ` field separator and returns the
+    status token — the field right after the `cell
+    <name>` field. Anything unshaped returns "" (never
+    ABSENT): a substring scan would accept `PRESENT:
+    ABSENT contradicts this verdict`, so only an exact
+    status-token parse judges the receipt.
+    """
+    fields = line.split(": ")
+    for pos, field in enumerate(fields):
+        if field.startswith("cell ") and pos + 1 < len(fields):
+            return fields[pos + 1]
+    return ""
+
+
 def test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch):
     admission, native, observed = _docs()
     admission["product_sha256"] = "cd" * 32
@@ -287,7 +304,7 @@ def test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch):
     assert matches, \
         "real-guest wrapper emitted no enabled-snp receipt to scan"
     for line in matches:
-        assert "ABSENT" in line, line
+        assert _cell_receipt_status(line) == "ABSENT", line
 
 
 def test_selftest_false_enabled_mode_requires_receipt(
@@ -329,6 +346,43 @@ def test_selftest_false_enabled_mode_rejects_present_claim(
                         lambda *args: reply)
     with pytest.raises(AssertionError):
         test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
+
+
+def test_selftest_false_enabled_mode_rejects_contradictory_receipt(
+        tmp_path, monkeypatch):
+    """A PRESENT status smuggling ABSENT in its text still fails.
+
+    The status token parses EXACTLY: `PRESENT: ABSENT
+    contradicts this verdict` carries the ABSENT marker
+    as a substring but its status is PRESENT, so the
+    self-test fails. An exact `ABSENT` status passes
+    (the parser pins the real wrapper's receipt shape).
+    """
+    from subprocess import CompletedProcess
+
+    assert _cell_receipt_status(
+        "confidential-real: cell enabled-snp: ABSENT: no admitted "
+        "confidential target provided; unattempted") == "ABSENT"
+    assert _cell_receipt_status(
+        "confidential-real: cell enabled-snp: PRESENT: ABSENT "
+        "contradicts this verdict") == "PRESENT"
+    assert _cell_receipt_status("enabled-snp without fields") == ""
+    module = sys.modules[__name__]
+    reply = CompletedProcess(
+        [], 0,
+        "confidential-real: cell enabled-snp: PRESENT: ABSENT "
+        "contradicts this verdict\n", "")
+    monkeypatch.setattr(module, "_run_wrapper",
+                        lambda *args: reply)
+    with pytest.raises(AssertionError):
+        test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
+    reply = CompletedProcess(
+        [], 0,
+        "confidential-real: cell enabled-snp: ABSENT: no admitted "
+        "confidential target provided; unattempted\n", "")
+    monkeypatch.setattr(module, "_run_wrapper",
+                        lambda *args: reply)
+    test_selftest_false_enabled_mode_rejected(tmp_path, monkeypatch)
 
 
 def test_selftest_failed_cleanup_rejected():
