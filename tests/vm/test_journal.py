@@ -6698,18 +6698,43 @@ def test_offline_child_python_spawns_pin_utf8_stdio(monkeypatch):
     # Names bound from the builder (`env =
     # `_child_python_env()`, possibly mutated
     # afterwards) still route through it — but only
-    # inside the function that binds them: bare names
-    # are function-scoped, so each spawn is checked
+    # inside the function that binds them, and only
+    # while nothing rebinds them: bare names are
+    # function-scoped, so each spawn is checked
     # against its OWN function's bindings (a
     # module-global name set would let one leg's
-    # binding cover another leg's regressed spawn).
+    # binding cover another leg's regressed spawn),
+    # and any store to the name AFTER the builder
+    # binding fails the census (`env =
+    # `_child_python_env()` followed by `env =
+    # dict(os.environ)` would otherwise pass).
+    # Subscript mutation (`env["X"] = ...`) is not a
+    # store to the name and stays allowed.
     parents = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
             parents[child] = node
 
-    def bound_in(scope):
-        found = set()
+    def is_builder_call(value):
+        return isinstance(value, ast.Call) \
+            and isinstance(value.func, ast.Name) \
+            and value.func.id == "_child_python_env"
+
+    def bindings_in(scope):
+        """Builder vs other binding positions, per name.
+
+        Nested function/lambda bodies are their own
+        scopes and stay excluded. Positions are
+        (lineno, col) source order; match-statement
+        nodes are matched by type name so the scan
+        parses on older Pythons too.
+        """
+        built = {}
+        rest = {}
+
+        def note(mapping, name, node):
+            mapping.setdefault(name, []).append(
+                (node.lineno, node.col_offset))
 
         def visit(node):
             for child in ast.iter_child_nodes(node):
@@ -6717,25 +6742,58 @@ def test_offline_child_python_spawns_pin_utf8_stdio(monkeypatch):
                                       ast.AsyncFunctionDef,
                                       ast.Lambda)):
                     continue
-                if isinstance(child, ast.Assign) \
-                        and isinstance(child.value, ast.Call) \
-                        and isinstance(child.value.func, ast.Name) \
-                        and child.value.func.id == \
-                        "_child_python_env":
-                    for target in child.targets:
-                        if isinstance(target, ast.Name):
-                            found.add(target.id)
+                if isinstance(child, ast.Name) \
+                        and isinstance(child.ctx, (ast.Store,
+                                                  ast.Del)):
+                    target = rest
+                    if isinstance(child.ctx, ast.Store):
+                        holder = parents[child]
+                        if isinstance(holder, ast.Assign) \
+                                and is_builder_call(
+                                    holder.value) \
+                                and child in holder.targets:
+                            target = built
+                    note(target, child.id, child)
+                elif isinstance(child, ast.ExceptHandler) \
+                        and child.name is not None:
+                    note(rest, child.name, child)
+                elif type(child).__name__ in ("MatchAs",
+                                              "MatchStar") \
+                        and child.name is not None:
+                    note(rest, child.name, child)
+                elif type(child).__name__ == "MatchMapping" \
+                        and child.rest is not None:
+                    note(rest, child.rest, child)
+                elif isinstance(child, (ast.Import,
+                                        ast.ImportFrom)):
+                    for alias in child.names:
+                        if alias.asname is not None:
+                            note(rest, alias.asname, child)
+                elif isinstance(child, ast.arguments):
+                    found = list(child.args) \
+                        + list(child.posonlyargs) \
+                        + list(child.kwonlyargs)
+                    for arg in found:
+                        note(rest, arg.arg, arg)
+                    for arg in (child.vararg, child.kwarg):
+                        if arg is not None:
+                            note(rest, arg.arg, arg)
+                elif isinstance(child, (ast.Global,
+                                        ast.Nonlocal)):
+                    for name in child.names:
+                        note(rest, name, child)
                 visit(child)
 
         visit(scope)
-        return found
+        return built, rest
 
-    scopes = {node: bound_in(node)
+    scopes = {node: bindings_in(node)
               for node in ast.walk(tree)
               if isinstance(node, (ast.FunctionDef,
                                    ast.AsyncFunctionDef))}
-    scopes[tree] = bound_in(tree)
+    scopes[tree] = bindings_in(tree)
     pinned = 0
+    checked = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -6755,6 +6813,7 @@ def test_offline_child_python_spawns_pin_utf8_stdio(monkeypatch):
         if not has_child:
             continue
         pinned += 1
+        checked.append(node)
         keywords = {key.arg: key.value for key in node.keywords
                     if key.arg is not None}
         text = keywords.get("text")
@@ -6772,18 +6831,54 @@ def test_offline_child_python_spawns_pin_utf8_stdio(monkeypatch):
                 and isinstance(holder.func, ast.Name) \
                 and holder.func.id == "_child_python_env":
             ok = True
+            detail = ""
         elif isinstance(holder, ast.Name):
             scope = node
             while scope not in scopes:
                 scope = parents[scope]
-            ok = holder.id in scopes[scope]
+            built, rest = scopes[scope]
+            bound = built.get(holder.id, [])
+            if not bound:
+                ok = False
+                detail = "without _child_python_env()"
+            else:
+                latest = max(bound)
+                rebound = [pos for pos in rest.get(holder.id, [])
+                           if pos > latest]
+                ok = not rebound
+                if rebound:
+                    detail = "with env rebound after " \
+                        "_child_python_env()"
+                else:
+                    detail = ""
         else:
             ok = False
+            detail = "without _child_python_env()"
         assert ok, \
-            "child-Python spawn without _child_python_env() " \
-            "at line %d" % node.lineno
-    assert pinned >= 18, \
-        "child-Python census collapsed: %d (want >= 18)" % pinned
+            "child-Python spawn %s at line %d" % (detail, node.lineno)
+    # Reference-count rule: EVERY `sys.executable`
+    # reference in the module must sit inside a
+    # census-checked `run()` call — a hoisted argv
+    # (reference outside any checked call) fails even
+    # though the `run()` itself may look fine. The
+    # floor is exact: adding OR removing a spawn
+    # without updating the census fails.
+    seen = set(checked)
+    refs = [child for child in ast.walk(tree)
+            if isinstance(child, ast.Attribute)
+            and child.attr == "executable"
+            and isinstance(child.value, ast.Name)
+            and child.value.id == "sys"]
+    for ref in refs:
+        scope = ref
+        while scope not in seen and scope is not tree:
+            scope = parents[scope]
+        assert scope in seen, \
+            "sys.executable reference outside any checked " \
+            "run() at line %d" % ref.lineno
+    assert len(refs) == pinned == 19, \
+        "child-Python census drift: %d references vs %d " \
+        "checked (want 19 == 19)" % (len(refs), pinned)
 
 
 def test_offline_failed_shipment_cleans_adopted_dir(
