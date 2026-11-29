@@ -148,11 +148,13 @@ def parse_per_cpu(text):
     Shared by the guest collector and the host verdict, so
     both sides refuse identically: a non-text input (None,
     a number) refuses NAMED here — never a bare TypeError
-    off `len()` — and a malformed JSON line refuses NAMED
-    (never a bare JSONDecodeError subtype). Sanitize-on-
-    raise: every failure rebinds the guest-holding locals
-    and re-raises the same message with `from None`, so
-    host `-l --tb=long` frames stay clean.
+    off `len()` — a malformed JSON line refuses NAMED
+    (never a bare JSONDecodeError subtype), and an
+    over-deep line refuses NAMED (never a bare
+    RecursionError). Sanitize-on-raise: every failure
+    rebinds the guest-holding locals and re-raises the
+    same message with `from None`, so host `-l --tb=long`
+    frames stay clean.
     """
     try:
         if not isinstance(text, str):
@@ -237,6 +239,29 @@ def parse_per_cpu(text):
         value = 0
         counts = {}
         raise ValueError(message) from None
+    except RecursionError:
+        # Belt-and-braces: an over-deep tracer line (or any
+        # over-deep structure below this shared parse)
+        # collapses here into a NAMED malformed-evidence
+        # refusal — never a bare RecursionError naming no
+        # section — so host and guest refuse identically.
+        # Catching is safe: the failing descent already
+        # unwound to this frame, and this handler neither
+        # recurses nor allocates beyond small constants
+        # and one static message (no guest interpolation).
+        text = ""
+        line = ""
+        item = {}
+        data = {}
+        name = ""
+        buckets = {}
+        parsed = {}
+        cpu = ""
+        value = 0
+        counts = {}
+        raise ValueError(
+            "per-CPU tracer output is malformed: nesting exceeds bounds"
+        ) from None
 
 
 def collect(args):

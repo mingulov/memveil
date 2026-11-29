@@ -223,6 +223,49 @@ def test_selftest_manifest_missing_cases_rejected(tmp_path, monkeypatch):
     assert "lacks required cases" in proc.stdout
 
 
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_unknown_required_cases_refused(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    # An unrunnable required case is a
+    # manifest/implementation mismatch, never a silent skip:
+    # frozen ⊆ manifest ⊆ known.
+    _binary()
+
+    def add_foreign(doc):
+        doc["required_cases"] = \
+            doc["required_cases"] + ["foreign-case"]
+
+    manifest = _manifest(tmp_path, frozen, add_foreign)
+    proc = _run_wrapper(monkeypatch, wrapper, arming, var, manifest)
+    assert proc.returncode == 1, proc.stdout[-500:]
+    assert "FAIL %s" % label in proc.stdout
+    assert "outside the implemented set" in proc.stdout
+    assert "Traceback" not in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "wrapper,arming,var,frozen,label", WRAPPER_CASES)
+def test_selftest_exact_known_cases_accepted(
+        tmp_path, monkeypatch, wrapper, arming, var, frozen,
+        label):
+    # The exact implemented case set passes: the unknown-case
+    # rule refuses only cases outside it.
+    _binary()
+    with open(os.path.join(REPO, "tests", "fixtures", "journal",
+                           frozen),
+              encoding="utf-8") as stream:
+        frozen_cases = json.load(stream)["required_cases"]
+    manifest = _manifest(
+        tmp_path, frozen,
+        lambda doc: doc.update(required_cases=list(frozen_cases)))
+    proc = _run_wrapper(monkeypatch, wrapper, arming, var, manifest)
+    assert proc.returncode == 0, proc.stdout[-800:]
+    assert "%s: PASS" % label in proc.stdout
+
+
 def test_selftest_duplicate_tuples_rejected():
     with pytest.raises(ValueError, match="identity/order mismatch"):
         parse_ledger("epoch=1 ordinal=1 direction=shared pages=4 "

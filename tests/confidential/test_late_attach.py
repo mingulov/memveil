@@ -73,6 +73,21 @@ SHA_FIELDS = (
     "oracle_module_sha256", "ordinary_transport_receipt_sha256",
 )
 
+# Cases this wrapper implements, read from the leg functions
+# below (never guessed): `leg_pre_window_absent`
+# (pre-window-absent), `leg_baseline_unknown`
+# (baseline-unknown), `leg_late_owned_tuples`
+# (late-owned-tuples), and `leg_unavailable_state`
+# (request-only-state). The live-late-attach-flow cell in
+# `main` is a harness cell, not a manifest case. An
+# unrunnable required case is a manifest/implementation
+# mismatch, never a silent skip (same philosophy as the
+# stale-dir rule): frozen ⊆ manifest ⊆ known.
+KNOWN_CASES = frozenset({
+    "pre-window-absent", "baseline-unknown",
+    "late-owned-tuples", "request-only-state",
+})
+
 
 def fail(reason):
     print("FAIL %s: %s" % (LABEL, reason))
@@ -399,6 +414,11 @@ def bind_profile_and_cases(doc, binary, files):
                if case not in doc["required_cases"]]
     if missing:
         raise ValueError("manifest lacks required cases")
+    unknown = [case for case in doc["required_cases"]
+               if case not in KNOWN_CASES]
+    if unknown:
+        raise ValueError(
+            "manifest names required cases outside the implemented set")
     owned = sorted(key for key, value in profile["caller_labels"].items()
                    if value == "owned")
     if not owned:

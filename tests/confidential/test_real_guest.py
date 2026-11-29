@@ -74,6 +74,27 @@ SHA_FIELDS = (
     "io_receipt_sha256", "tuple_ledger_sha256",
 )
 
+# Cases this wrapper implements, read from the leg functions
+# below (never guessed): the ordinary suite is the ranges
+# suite plus `leg_no_enabled_claim` (the enabled-snp
+# ordinary half: the fixture claims no guest mode while the
+# profile demands enabled-snp evidence), covering the five
+# shared ordinary-slice cases — owned-success (the
+# `leg_admission_refusals` proof), native-tuple-agreement
+# (`leg_owned_tuples`), request-only-state
+# (`leg_unavailable_state`), owned-retained, owned-restored —
+# and the four real-guest confidential cells carry explicit
+# ABSENT receipts in `main`. An unrunnable required case is
+# a manifest/implementation mismatch, never a silent skip
+# (same philosophy as the stale-dir rule): frozen ⊆ manifest
+# ⊆ known.
+KNOWN_CASES = frozenset({
+    "owned-success", "owned-retained", "owned-restored",
+    "request-only-state", "native-tuple-agreement",
+    "enabled-snp", "real-io", "independent-tuples",
+    "loss-and-cleanup",
+})
+
 
 def fail(reason):
     print("FAIL %s: %s" % (LABEL, reason))
@@ -453,6 +474,11 @@ def bind_profile_and_cases(doc, binary, files):
                if case not in doc["required_cases"]]
     if missing:
         raise ValueError("manifest lacks required cases")
+    unknown = [case for case in doc["required_cases"]
+               if case not in KNOWN_CASES]
+    if unknown:
+        raise ValueError(
+            "manifest names required cases outside the implemented set")
     owned = sorted(key for key, value in profile["caller_labels"].items()
                    if value == "owned")
     if not owned:
