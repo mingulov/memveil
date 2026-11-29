@@ -547,7 +547,7 @@ def bind_profile_and_cases(doc, binary, files):
 
 def run_binary(binary, args, timeout=120):
     return subprocess.run([binary] + args, capture_output=True, text=True,
-                          cwd=REPO, timeout=timeout)
+                          encoding="utf-8", cwd=REPO, timeout=timeout)
 
 
 def leg_admission_refusals(binary, profiles_dir):

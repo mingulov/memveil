@@ -284,7 +284,7 @@ def collect(args):
         raise ValueError("cycles outside bounded test limits")
     if not 1 <= args.retain_seconds <= 3:
         raise ValueError("retention outside bounded test limits")
-    flags = Path("/proc/cpuinfo").read_text().split()
+    flags = Path("/proc/cpuinfo").read_text(encoding="utf-8").split()
     if any(flag in flags for flag in ("sev", "sev_snp", "tdx_guest")):
         raise ValueError("ordinary guest runner refuses confidential "
                          "CPU capabilities")
@@ -292,9 +292,9 @@ def collect(args):
     if not tracer:
         raise ValueError("bpftrace missing")
     version = subprocess.run([tracer, "--version"], capture_output=True,
-                             text=True, check=True,
+                             text=True, encoding="utf-8", check=True,
                              timeout=60).stdout.strip()
-    lock = json.loads(shipped_lock_path().read_text())
+    lock = json.loads(shipped_lock_path().read_text(encoding="utf-8"))
     if version != lock["tools"]["bpftrace"]:
         raise ValueError("tracer version differs from the shipped lock")
     owned_region = load_owned_region()
@@ -307,7 +307,8 @@ def collect(args):
     enter_owned_guest()
     if owned_region.transport(transport_args) != 0:
         raise ValueError("owned transport cycles did not pass")
-    transport = json.loads((output / "transport.json").read_text())
+    transport = json.loads(
+        (output / "transport.json").read_text(encoding="utf-8"))
     second = run_per_cpu_pass(owned_region, module, output, args.pages,
                               tracer)
     export = {
@@ -339,13 +340,13 @@ def run_per_cpu_pass(owned_region, module, output, pages, tracer):
     proc = subprocess.run(
         [tracer, "-f", "json", "-e", per_cpu_program(pages),
          "-c", shlex.join(child)],
-        capture_output=True, text=True, timeout=180)
+        capture_output=True, text=True, encoding="utf-8", timeout=180)
     if proc.returncode or proc.stderr.strip():
         raise ValueError("per-CPU tracer or worker failed")
     if len(proc.stdout) > 65536:
         raise ValueError("per-CPU tracer output exceeded bound")
     counts = parse_per_cpu(proc.stdout)
-    receipt = json.loads(target.read_text())
+    receipt = json.loads(target.read_text(encoding="utf-8"))
     if receipt["status"] != "PASS" or receipt["cleanup"] != "unloaded":
         raise ValueError("per-CPU worker or cleanup did not pass")
     if receipt["rows"] != [["shared", str(pages), 0],
@@ -413,7 +414,8 @@ def self_check():
         [sys.executable, str(Path(__file__).resolve()), "--collect",
          "--module", "absent.ko", "--output", "absent",
          "--pages", "4", "--cycles", "3", "--retain-seconds", "1"],
-        capture_output=True, text=True, timeout=60, env=env)
+        capture_output=True, text=True, encoding="utf-8",
+        timeout=60, env=env)
     if proc.returncode == 0 or GUEST_ENV not in proc.stderr:
         raise ValueError("self-check off-harness refusal missing")
     print("journal-guest: self-check passed")

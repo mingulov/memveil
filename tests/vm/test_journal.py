@@ -718,9 +718,22 @@ def _exec_ssh(lease, remote_argv, timeout, text_mode, stdin, shape):
         extra = {"input": bytes(stdin)}
     else:
         extra = {"stdin": stdin}
+    # Guest text evidence is defined as UTF-8,
+    # independent of host locale: pin the decode
+    # explicitly whenever text mode is used (strict —
+    # the default `errors="strict"`, never overridden
+    # here), so the named refusal below fires on
+    # malformed guest bytes under EVERY locale. Without
+    # this, `text=True` decodes with the locale's
+    # preferred encoding: a latin-1 host would silently
+    # decode invalid bytes (the forbidden
+    # sanitize-and-continue) while a C host would
+    # falsely refuse valid non-ASCII UTF-8. Bytes mode
+    # never decodes, so it takes no encoding.
     try:
         return subprocess.run(
             argv, capture_output=True, text=text_mode,
+            encoding="utf-8" if text_mode else None,
             timeout=timeout, **extra)
     except subprocess.TimeoutExpired as exc:
         # Fresh raise, clean traceback: the original
@@ -2654,7 +2667,8 @@ def test_offline_admission_refuses_before_output():
             proc = subprocess.run(
                 [binary, verb, "--output", target,
                  "--capability", "conversion-journal"],
-                capture_output=True, text=True, cwd=REPO, timeout=120)
+                capture_output=True, text=True, encoding="utf-8",
+                cwd=REPO, timeout=120)
             assert proc.returncode == 3, proc.stderr[-300:]
             assert FROZEN_CODE in proc.stderr
             # `lexists`: a dangling symlink is residue too
@@ -2681,7 +2695,8 @@ def test_offline_host_row_refusal_names_its_gate():
             [binary, "record", "--output", target,
              "--capability", "conversion-journal",
              "--profiles-dir", profiles],
-            capture_output=True, text=True, cwd=REPO, timeout=120)
+            capture_output=True, text=True, encoding="utf-8",
+            cwd=REPO, timeout=120)
     assert proc.returncode == 3
     assert FROZEN_CODE in proc.stderr
     if not ok:
@@ -2718,7 +2733,8 @@ def test_offline_host_row_out_of_tree_binary_matches(
         [str(copied), "record", "--output", str(target),
          "--capability", "conversion-journal",
          "--profiles-dir", profiles],
-        capture_output=True, text=True, cwd=REPO, timeout=120)
+        capture_output=True, text=True, encoding="utf-8",
+        cwd=REPO, timeout=120)
     assert proc.returncode == 3
     assert FROZEN_CODE in proc.stderr
     # Same branch rule as the host-row leg above.
@@ -2744,7 +2760,8 @@ def test_offline_missing_profiles_dir_refusal_names_discovery():
             [binary, "record", "--output", target,
              "--capability", "conversion-journal",
              "--profiles-dir", empty],
-            capture_output=True, text=True, cwd=REPO, timeout=120)
+            capture_output=True, text=True, encoding="utf-8",
+            cwd=REPO, timeout=120)
         assert proc.returncode == 3
         assert FROZEN_CODE in proc.stderr
         assert DISCOVERY_FIX in proc.stderr
@@ -2839,8 +2856,8 @@ def test_offline_late_attach_excludes_pre_window():
     fixture = os.path.join(REPO, "tests", "fixtures", "journal",
                            "pre-attach")
     proc = subprocess.run([binary, "report", "--format", "json", fixture],
-                          capture_output=True, text=True, cwd=REPO,
-                          timeout=120)
+                          capture_output=True, text=True, encoding="utf-8",
+                          cwd=REPO, timeout=120)
     assert proc.returncode == 0, proc.stderr[-300:]
     report = json.loads(proc.stdout)
     assert report["journal"]["requests"] == "0"
@@ -2991,8 +3008,8 @@ def test_offline_unavailable_state_and_losses_explicit():
     fixture = os.path.join(REPO, "tests", "fixtures", "journal",
                            "success")
     proc = subprocess.run([binary, "report", "--format", "json", fixture],
-                          capture_output=True, text=True, cwd=REPO,
-                          timeout=120)
+                          capture_output=True, text=True, encoding="utf-8",
+                          cwd=REPO, timeout=120)
     assert proc.returncode == 0, proc.stderr[-300:]
     report = json.loads(proc.stdout)
     assert report["journal"]["shared_bytes"] is None
@@ -3009,7 +3026,8 @@ def test_offline_unavailable_state_and_losses_explicit():
     for args in (["report", fixture],
                  ["report", "--format", "markdown", fixture]):
         proc = subprocess.run([binary] + args, capture_output=True,
-                              text=True, cwd=REPO, timeout=120)
+                              text=True, encoding="utf-8",
+                              cwd=REPO, timeout=120)
         assert proc.returncode == 0
         assert not pointer.search(proc.stdout)
 
@@ -3048,8 +3066,8 @@ def test_offline_second_oracle_agrees_and_never_substitutes():
 def test_offline_guest_self_check_and_off_harness_refusal():
     guest = os.path.join(REPO, "tests", "vm", "journal_guest.py")
     proc = subprocess.run([sys.executable, guest, "--self-check"],
-                          capture_output=True, text=True, cwd=REPO,
-                          timeout=120)
+                          capture_output=True, text=True, encoding="utf-8",
+                          cwd=REPO, timeout=120)
     assert proc.returncode == 0, proc.stderr[-500:]
     env = dict(os.environ)
     env.pop(GUEST_ENV, None)
@@ -3057,7 +3075,8 @@ def test_offline_guest_self_check_and_off_harness_refusal():
         [sys.executable, guest, "--collect", "--module", "absent.ko",
          "--output", "absent", "--pages", "4", "--cycles", "3",
          "--retain-seconds", "1"],
-        capture_output=True, text=True, cwd=REPO, timeout=60, env=env)
+        capture_output=True, text=True, encoding="utf-8",
+        cwd=REPO, timeout=60, env=env)
     assert proc.returncode != 0
     assert GUEST_ENV in proc.stderr
 
@@ -3085,7 +3104,7 @@ def test_offline_lease_shapes_or_blocked(capsys):
         # — and `require_lease` fails LOUDLY on it (the
         # live leg verdict is nonzero, never a quiet
         # unattempted pass).
-        for bad in ("nope", "bogus", "user@host", "mvtest@127.0.0.1",
+        for bad in ("nope", "bogus", "user@host", "tester@192.0.2.1",
                     "-oProxyCommand=x@h:22", "-user@host:22",
                     "user@-host:22", "user@host:0",
                     "user@host:99999", "user@host:22:extra",
@@ -3105,7 +3124,7 @@ def test_offline_lease_shapes_or_blocked(capsys):
             capsys.readouterr()
         # Overlong ports refuse typed (BLOCKED receipt), never
         # with an escaping ValueError from unbounded int().
-        for bad in ("user@host:" + "0" * 5000 + "2224",
+        for bad in ("user@host:" + "0" * 5000 + "2244",
                     "user@[::1]:" + "0" * 5000,
                     "user@host:65536"):
             os.environ[LEASE_VAR] = bad
@@ -3174,15 +3193,15 @@ def test_offline_lease_strict_charset_and_argv_crosscheck(monkeypatch):
     good = (
         ("tester@harness.example:2222",
          ("tester", "harness.example", "2222")),
-        ("mvtest@127.0.0.1:2224",
-         ("mvtest", "127.0.0.1", "2224")),
-        ("mvtest@localhost:2224",
-         ("mvtest", "localhost", "2224")),
+        ("tester@192.0.2.1:2244",
+         ("tester", "192.0.2.1", "2244")),
+        ("tester@localhost:2244",
+         ("tester", "localhost", "2244")),
         ("tester@[::1]:2222", ("tester", "::1", "2222")),
         ("tester@[2001:db8::1]:02222",
          ("tester", "2001:db8::1", "02222")),
-        ("mvtest@[::ffff:127.0.0.1]:2224",
-         ("mvtest", "::ffff:127.0.0.1", "2224")),
+        ("tester@[::ffff:192.0.2.1]:2244",
+         ("tester", "::ffff:192.0.2.1", "2244")),
         ("u-ser.n_a@h9.x-y.example:1",
          ("u-ser.n_a", "h9.x-y.example", "1")),
         ("a~b@host:22", ("a~b", "host", "22")),
@@ -3219,7 +3238,7 @@ def test_offline_lease_strict_charset_and_argv_crosscheck(monkeypatch):
         # and bracketed non-IPv6.
         "user@-host:22", "user@host-:22", "user@.host:22",
         "user@host.:22", "user@a..b:22", "user@my_host:22",
-        "user@ho st:22", "user@:22", "user@[127.0.0.1]:22",
+        "user@ho st:22", "user@:22", "user@[192.0.2.1]:22",
         # Option-injection shapes.
         "-oProxyCommand=x@h:22", "-ofoo@h:22",
         # Bad shapes and ports.
@@ -4023,7 +4042,7 @@ def test_offline_transport_failures_keep_identity(monkeypatch):
     # fetch succeeds first): the SAME type re-raises,
     # with the same cmd/args — only the guest payload
     # attributes scrub.
-    ssh_cmd = ["ssh", "-p", "2224", "mvtest@127.0.0.1",
+    ssh_cmd = ["ssh", "-p", "2244", "tester@192.0.2.1",
                "sudo", "-n", "cat", "receipt"]
     hung = subprocess.TimeoutExpired(
         ssh_cmd, 60,
@@ -4118,7 +4137,8 @@ def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
         "                          secrets.randbelow(256))\n"
         "    witness = Path(__file__).with_name(\n"
         '        "secret_witness_timeout.txt")\n'
-        '    witness.write_text(value + "\\n" + ip + "\\n")\n'
+        '    witness.write_text(value + "\\n" + ip + "\\n",\n'
+        '                         encoding="utf-8")\n'
         '    fakebin = Path(__file__).with_name("fakebin_timeout")\n'
         "    fakebin.mkdir(exist_ok=True)\n"
         '    script = fakebin / "ssh"\n'
@@ -4128,7 +4148,8 @@ def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
         '        "echo \'route via %s failed\' >&2" % ip,\n'
         '        "exec sleep 30",\n'
         "    ]\n"
-        '    script.write_text("\\n".join(lines) + "\\n")\n'
+        '    script.write_text("\\n".join(lines) + "\\n",\n'
+        '                        encoding="utf-8")\n'
         "    os.chmod(str(script), 0o755)\n"
         "    os.environ[\"PATH\"] = str(fakebin) + os.pathsep + \\\n"
         '        os.environ["PATH"]\n'
@@ -4145,7 +4166,7 @@ def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
         "    except subprocess.TimeoutExpired as exc:\n"
         "        Path(__file__).with_name(\n"
         '            "result_timeout_text.txt").write_text(\n'
-        "                type(exc).__name__)\n"
+        "                type(exc).__name__, encoding=\"utf-8\")\n"
         "        assert type(exc) is subprocess.TimeoutExpired\n"
         "        assert exc.timeout == 1\n"
         '        assert exc.cmd[-2:] == ["uname", "-r"]\n'
@@ -4164,13 +4185,14 @@ def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
         "    except subprocess.TimeoutExpired as exc:\n"
         "        Path(__file__).with_name(\n"
         '            "result_timeout_bytes.txt").write_text(\n'
-        "                type(exc).__name__)\n"
+        "                type(exc).__name__, encoding=\"utf-8\")\n"
         "        assert type(exc) is subprocess.TimeoutExpired\n"
         "        assert exc.timeout == 1\n"
         '        assert exc.cmd[-2:] == ["uname", "-r"]\n'
         '        assert b"[redacted]" in exc.stdout\n'
         "        raise\n"
-        '    raise AssertionError("a hung ssh must time out")\n')
+        '    raise AssertionError("a hung ssh must time out")\n',
+        encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -4181,6 +4203,8 @@ def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
+    # Same-locale pair: the child inherits this locale, so the
+    # default decode matches even locale-encoded tracebacks.
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-l", "--tb=long", "-p", "no:cacheprovider",
@@ -4209,9 +4233,11 @@ def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
                for line in failed)
     for name in ("result_timeout_text.txt",
                  "result_timeout_bytes.txt"):
-        assert (tmp_path / name).read_text().strip() == \
+        assert (tmp_path / name).read_text(
+            encoding="utf-8").strip() == \
             "TimeoutExpired", name
-    witnessed = (tmp_path / "secret_witness_timeout.txt").read_text().split()
+    witnessed = (tmp_path / "secret_witness_timeout.txt").read_text(
+        encoding="utf-8").split()
     assert len(witnessed) == 2, \
         "the inner leg must witness its secrets"
     assert witnessed[0].startswith("0x") and len(witnessed[0]) == 10
@@ -4265,7 +4291,8 @@ def test_offline_shipment_timeout_scrubs_traceback(tmp_path):
         "                          secrets.randbelow(256))\n"
         "    witness = Path(__file__).with_name(\n"
         '        "secret_witness_ship_timeout.txt")\n'
-        '    witness.write_text(value + "\\n" + ip + "\\n")\n'
+        '    witness.write_text(value + "\\n" + ip + "\\n",\n'
+        '                         encoding="utf-8")\n'
         '    fakebin = Path(__file__).with_name("fakebin_ship_timeout")\n'
         "    fakebin.mkdir(exist_ok=True)\n"
         '    script = fakebin / "ssh"\n'
@@ -4275,7 +4302,8 @@ def test_offline_shipment_timeout_scrubs_traceback(tmp_path):
         '        "echo \'route via %s failed\' >&2" % ip,\n'
         '        "exec sleep 30",\n'
         "    ]\n"
-        '    script.write_text("\\n".join(lines) + "\\n")\n'
+        '    script.write_text("\\n".join(lines) + "\\n",\n'
+        '                        encoding="utf-8")\n'
         "    os.chmod(str(script), 0o755)\n"
         "    os.environ[\"PATH\"] = str(fakebin) + os.pathsep + \\\n"
         '        os.environ["PATH"]\n'
@@ -4287,7 +4315,7 @@ def test_offline_shipment_timeout_scrubs_traceback(tmp_path):
         "\n"
         "def test_ship_tree_timeout_traceback_is_clean(tmp_path):\n"
         '    target = tmp_path / "a.txt"\n'
-        '    target.write_text("x")\n'
+        '    target.write_text("x", encoding="utf-8")\n'
         "    try:\n"
         '        j.ship_tree(("x", "unused", "1"),\n'
         '                      [("a.txt", str(target))],\n'
@@ -4295,13 +4323,14 @@ def test_offline_shipment_timeout_scrubs_traceback(tmp_path):
         "    except subprocess.TimeoutExpired as exc:\n"
         "        Path(__file__).with_name(\n"
         '            "result_ship_timeout.txt").write_text(\n'
-        "                type(exc).__name__)\n"
+        "                type(exc).__name__, encoding=\"utf-8\")\n"
         "        assert type(exc) is subprocess.TimeoutExpired\n"
         "        assert exc.timeout == 1\n"
         '        assert exc.cmd[-1].startswith("tar xzf - -C ")\n'
         '        assert b"[redacted]" in exc.stdout\n'
         "        raise\n"
-        '    raise AssertionError("a hung shipment must time out")\n')
+        '    raise AssertionError("a hung shipment must time out")\n',
+        encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -4314,6 +4343,8 @@ def test_offline_shipment_timeout_scrubs_traceback(tmp_path):
     env.pop("PYTEST_ADDOPTS", None)
     for extra, surface in ((["-q", "-s"], "plain"),
                             (["-q", "-l", "--tb=long"], "long")):
+        # Same-locale pair: the child inherits this locale, so the
+        # default decode matches even locale-encoded tracebacks.
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts="]
             + extra + ["-p", "no:cacheprovider", str(scratch)],
@@ -4339,9 +4370,10 @@ def test_offline_shipment_timeout_scrubs_traceback(tmp_path):
             "the inner shipment test must report FAILED " \
             "(%s):\n%s" % (surface, out[-2000:])
         assert (tmp_path / "result_ship_timeout.txt").read_text(
-        ).strip() == "TimeoutExpired", surface
+            encoding="utf-8").strip() == "TimeoutExpired", surface
         witnessed = (tmp_path /
-                     "secret_witness_ship_timeout.txt").read_text().split()
+                     "secret_witness_ship_timeout.txt").read_text(
+                         encoding="utf-8").split()
         assert len(witnessed) == 2, \
             "the inner leg must witness its secrets (%s)" % surface
         assert witnessed[0].startswith("0x") and \
@@ -4402,7 +4434,8 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
         "                          secrets.randbelow(256))\n"
         "    witness = Path(__file__).with_name(\n"
         '        "secret_witness_bad_utf8.txt")\n'
-        '    witness.write_text(addr + "\\n" + ip + "\\n")\n'
+        '    witness.write_text(addr + "\\n" + ip + "\\n",\n'
+        '                         encoding="utf-8")\n'
         '    base = Path(__file__).with_name("fakebin_bad_utf8")\n'
         "    base.mkdir(exist_ok=True)\n"
         '    clean_out = "guest dump clean trailing"\n'
@@ -4420,7 +4453,7 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
         "            \"#!/bin/sh\\n\"\n"
         "            \"printf '%s\\\\n'\\n\" % out_line +\n"
         "            \"printf '%s\\\\n' >&2\\n\" % err_line +\n"
-        "            \"exit 0\\n\")\n"
+        "            \"exit 0\\n\", encoding=\"utf-8\")\n"
         "        os.chmod(str(script), 0o755)\n"
         "\n"
         "\n"
@@ -4441,7 +4474,8 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
         "        assert \"uname\" in str(exc)\n"
         "        assert \"UTF-8\" in str(exc)\n"
         "        Path(__file__).with_name(result).write_text(\n"
-        "            type(exc).__name__ + \"\\n\" + str(exc))\n"
+        "            type(exc).__name__ + \"\\n\" + str(exc),\n"
+        "            encoding=\"utf-8\")\n"
         "        raise\n"
         "    finally:\n"
         "        os.environ[\"PATH\"] = saved\n"
@@ -4468,7 +4502,7 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
         "        / \"both\") + os.pathsep + saved\n"
         "    try:\n"
         "        target = tmp_path / \"a.txt\"\n"
-        "        target.write_text(\"x\")\n"
+        "        target.write_text(\"x\", encoding=\"utf-8\")\n"
         "        j.ship_tree((\"x\", \"unused\", \"1\"),\n"
         "                    [(\"a.txt\", str(target))],\n"
         "                    \"/tmp/memveil-journal-gate\", timeout=30)\n"
@@ -4478,12 +4512,14 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
         "        assert \"UTF-8\" in str(exc)\n"
         "        Path(__file__).with_name(\n"
         "            \"result_bad_utf8_ship.txt\").write_text(\n"
-        "                type(exc).__name__ + \"\\n\" + str(exc))\n"
+        "                type(exc).__name__ + \"\\n\" + str(exc),\n"
+        "                encoding=\"utf-8\")\n"
         "        raise\n"
         "    finally:\n"
         "        os.environ[\"PATH\"] = saved\n"
         "    raise AssertionError(\n"
-        "        \"invalid shipment UTF-8 must refuse named\")\n")
+        "        \"invalid shipment UTF-8 must refuse named\")\n",
+        encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -4496,6 +4532,8 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
     env.pop("PYTEST_ADDOPTS", None)
     for extra, surface in ((["-q", "-s"], "plain"),
                             (["-q", "-l", "--tb=long"], "long")):
+        # Same-locale pair: the child inherits this locale, so the
+        # default decode matches even locale-encoded tracebacks.
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts="]
             + extra + ["-p", "no:cacheprovider", str(scratch)],
@@ -4531,7 +4569,7 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
                             ("result_bad_utf8_both.txt", "uname"),
                             ("result_bad_utf8_ship.txt",
                              "guest shipment")):
-            text = (tmp_path / name).read_text()
+            text = (tmp_path / name).read_text(encoding="utf-8")
             assert text.startswith("ValueError\n"), (surface, name)
             assert shape in text and "UTF-8" in text, (surface, name)
         assert "ValueError: refusing malformed guest text output" \
@@ -4539,7 +4577,8 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
             "the named refusal must surface (%s):\n%s" % (
                 surface, out[-2000:])
         witnessed = (tmp_path /
-                     "secret_witness_bad_utf8.txt").read_text().split()
+                     "secret_witness_bad_utf8.txt").read_text(
+                         encoding="utf-8").split()
         assert len(witnessed) == 2, \
             "the inner leg must witness its secrets (%s)" % surface
         assert witnessed[0].startswith("0x") and \
@@ -4549,6 +4588,160 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
             assert secret not in out, \
                 "raw guest value leaked into the failing output " \
                 "(%s)" % surface
+
+
+def _latin1_test_locale():
+    """One installed latin-1 locale name, or fail loudly.
+
+    The forced-locale legs need a REAL single-byte latin
+    locale: invalid guest bytes must decode silently
+    without the pin, which only a latin decoding does
+    (`C` is ASCII and cannot stand in). Candidates come
+    from `locale -a`; each is verified to decode as
+    latin-1 (preferred encoding outside UTF-8) before
+    use. With none installed the legs FAIL — this module
+    never skips, and a skipped locale leg would mask
+    exactly this bug class.
+    """
+    proc = subprocess.run(
+        ["locale", "-a"], capture_output=True, text=True,
+        encoding="utf-8", timeout=60)
+    assert proc.returncode == 0, proc.stderr[-300:]
+    names = [line.strip() for line in proc.stdout.splitlines()
+             if line.strip()]
+    latin = [name for name in names
+             if "iso88591" in name.lower()
+             or "iso885915" in name.lower()
+             or "latin1" in name.lower()]
+    # Plain ISO-8859-1 first (strict latin-1 before
+    # latin-9 and other single-byte spellings).
+    latin.sort(key=lambda name: "iso885915" in name.lower())
+    for name in latin:
+        env = dict(os.environ)
+        env["LC_ALL"] = name
+        env["PYTHONUTF8"] = "0"
+        env["PYTHONCOERCECLOCALE"] = "0"
+        probe = subprocess.run(
+            [sys.executable, "-c",
+             "import locale,sys;"
+             "sys.stdout.write(locale.getpreferredencoding(False))"],
+            stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, encoding="utf-8", timeout=60, env=env)
+        if probe.returncode != 0:
+            continue
+        codec = "".join(char for char in probe.stdout.upper()
+                        if char.isalnum())
+        if codec.startswith("ISO8859"):
+            return name
+    assert latin, \
+        "no usable latin-1 locale: `locale -a` names none that " \
+        "decodes as ISO-8859-1/15 (this module never skips; " \
+        "install one *-iso88591 system locale to run the " \
+        "forced-locale legs)"
+
+
+def test_offline_invalid_guest_utf8_refuses_named_under_latin1(tmp_path):
+    """The named UTF-8 refusal holds under a latin-1 host locale.
+
+    `run_ssh` decodes guest text as strict UTF-8 NO MATTER
+    the host locale: a disposable child under a REAL
+    latin-1 locale (LC_ALL plus UTF-8 mode off, verified
+    above) still refuses invalid guest bytes with the
+    NAMED refusal — never the silent latin-1 decode
+    (sanitize-and-continue) the locale default would
+    give. The child asserts coercion is off, drives one
+    remote command through a fake `ssh`, and prints one
+    marker; the parent pins the exit and the marker.
+    """
+    latin1 = _latin1_test_locale()
+    fakebin = tmp_path / "fakebin_latin1_utf8"
+    fakebin.mkdir()
+    (fakebin / "ssh").write_text(
+        "#!/bin/sh\n"
+        "printf 'guest dump 0xffff888012345678 \\377 trailing\\n'\n"
+        "printf 'route via 10.9.8.7 failed\\n' >&2\n"
+        "exit 0\n",
+        encoding="utf-8")
+    os.chmod(str(fakebin / "ssh"), 0o755)
+    probe = (
+        "import os\n"
+        "import sys\n"
+        "assert sys.flags.utf8_mode == 0, sys.flags\n"
+        "assert os.environ.get(\"LC_ALL\"), os.environ.get(\"LC_ALL\")\n"
+        "import test_journal as j\n"
+        "try:\n"
+        "    p = j.run_ssh((\"x\", \"unused\", \"1\"),\n"
+        "                  [\"uname\", \"-r\"], timeout=5)\n"
+        "except ValueError as exc:\n"
+        "    assert type(exc) is ValueError\n"
+        "    assert \"uname\" in str(exc)\n"
+        "    assert \"UTF-8\" in str(exc)\n"
+        "    print(\"NAMED-UTF8-REFUSAL\")\n"
+        "else:\n"
+        "    print(\"NO-REFUSAL: \" + ascii(p.stdout))\n"
+        "    raise SystemExit(1)\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        (os.path.join(REPO, "tests", "vm"),
+         os.path.join(REPO, "tests", "confidential")))
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONUTF8"] = "0"
+    env["PYTHONCOERCECLOCALE"] = "0"
+    env["LC_ALL"] = latin1
+    env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", probe],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        encoding="utf-8", timeout=120, cwd=REPO, env=env)
+    assert proc.returncode == 0, proc.stderr[-1000:]
+    assert proc.stdout.splitlines() == ["NAMED-UTF8-REFUSAL"], \
+        proc.stdout
+
+
+def test_offline_valid_guest_utf8_decodes_under_c_locale(tmp_path):
+    """Valid non-ASCII guest UTF-8 decodes under a C host locale.
+
+    The pinned decode cuts both ways: under LC_ALL=C with
+    UTF-8 mode off (ASCII host decoding), a valid UTF-8
+    release string with non-ASCII characters still
+    decodes to the EXACT string — never the false "not
+    valid UTF-8" refusal the locale default would give.
+    Same disposable-child shape as the latin-1 leg above.
+    """
+    fakebin = tmp_path / "fakebin_c_valid_utf8"
+    fakebin.mkdir()
+    (fakebin / "ssh").write_text(
+        "#!/bin/sh\n"
+        "printf \"7.0.0-43-g\\303\\251n\\303\\251ric\\n\"\n"
+        "exit 0\n",
+        encoding="utf-8")
+    os.chmod(str(fakebin / "ssh"), 0o755)
+    probe = (
+        "import os\n"
+        "import sys\n"
+        "assert sys.flags.utf8_mode == 0, sys.flags\n"
+        "assert os.environ.get(\"LC_ALL\") == \"C\"\n"
+        "import test_journal as j\n"
+        "p = j.run_ssh((\"x\", \"unused\", \"1\"),\n"
+        "              [\"uname\", \"-r\"], timeout=5)\n"
+        "assert p.stdout == \"7.0.0-43-g\\u00e9n\\u00e9ric\\n\","
+        " ascii(p.stdout)\n"
+        "print(\"DECODED-UTF8\")\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        (os.path.join(REPO, "tests", "vm"),
+         os.path.join(REPO, "tests", "confidential")))
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONUTF8"] = "0"
+    env["PYTHONCOERCECLOCALE"] = "0"
+    env["LC_ALL"] = "C"
+    env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", probe],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        encoding="utf-8", timeout=120, cwd=REPO, env=env)
+    assert proc.returncode == 0, proc.stderr[-1000:]
+    assert proc.stdout.splitlines() == ["DECODED-UTF8"], proc.stdout
 
 
 def test_offline_invalid_utf8_bytes_fetch_refuses_sanitized(monkeypatch):
@@ -4624,7 +4817,8 @@ def test_offline_shipment_stdin_streams_exact_bytes(monkeypatch, tmp_path):
     fakebin.mkdir()
     capture = tmp_path / "captured-stdin.tar.gz"
     script = fakebin / "ssh"
-    script.write_text("#!/bin/sh\ncat > '%s'\nexit 0\n" % capture)
+    script.write_text("#!/bin/sh\ncat > '%s'\nexit 0\n" % capture,
+                      encoding="utf-8")
     os.chmod(str(script), 0o755)
     monkeypatch.setenv("PATH",
                        str(fakebin) + os.pathsep + os.environ["PATH"])
@@ -4648,7 +4842,8 @@ def test_offline_shipment_stdin_streams_exact_bytes(monkeypatch, tmp_path):
     catbin = tmp_path / "fakebin_cat"
     catbin.mkdir()
     catscript = catbin / "ssh"
-    catscript.write_text("#!/bin/sh\ncat\nexit 0\n")
+    catscript.write_text("#!/bin/sh\ncat\nexit 0\n",
+                         encoding="utf-8")
     os.chmod(str(catscript), 0o755)
     monkeypatch.setenv("PATH",
                        str(catbin) + os.pathsep + os.environ["PATH"])
@@ -4683,7 +4878,8 @@ def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
         "import test_journal as j\n"
         "\n"
         "def _assert_frames_clean(tb, witness):\n"
-        "    secret = Path(witness).read_text().strip()\n"
+        "    secret = Path(witness).read_text(\n"
+        "        encoding=\"utf-8\").strip()\n"
         '    assert secret.startswith("0x") and len(secret) == 10\n'
         "    for frame, _ in traceback.walk_tb(tb):\n"
         "        for name, value in frame.f_locals.items():\n"
@@ -4694,7 +4890,7 @@ def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
         '    value = "0x" + secrets.token_hex(4)\n'
         "    witness = Path(__file__).with_name(\n"
         '        "secret_witness_deep.txt")\n'
-        "    witness.write_text(value)\n"
+        "    witness.write_text(value, encoding=\"utf-8\")\n"
         "    exports = j._sample_exports()\n"
         '    nest = "deep"\n'
         "    for _ in range(j._STATE_TREE_MAX_DEPTH + 5):\n"
@@ -4715,7 +4911,8 @@ def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
         "    del value, witness, exports, nest, message\n"
         "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
         '        "secret_witness_deep.txt"))\n'
-        "    del tb\n")
+        "    del tb\n",
+        encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -4726,6 +4923,8 @@ def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
+    # Same-locale pair: the child inherits this locale, so the
+    # default decode matches even locale-encoded tracebacks.
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
@@ -4734,7 +4933,8 @@ def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
         timeout=300, cwd=REPO, env=env)
     assert proc.returncode == 0, \
         "the inner deep-refusal leg must pass:\n%s" % proc.stdout[-2000:]
-    value = (tmp_path / "secret_witness_deep.txt").read_text().strip()
+    value = (tmp_path / "secret_witness_deep.txt").read_text(
+        encoding="utf-8").strip()
     assert len(value) == 10, "the inner leg must witness its secret"
     assert value not in proc.stdout + proc.stderr, \
         "raw guest value leaked into the failing output"
@@ -5105,6 +5305,8 @@ def test_offline_epoch_uniqueness_refusals_name_check_and_position():
         (os.path.join(REPO, "tests", "vm"),
          os.path.join(REPO, "tests", "confidential")))
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # Same-locale pair: the child inherits this locale, so the
+    # default decode matches even locale-encoded tracebacks.
     proc = subprocess.run(
         [sys.executable, "-B", "-c", probe],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -5964,7 +6166,8 @@ def test_offline_flat_tree_guest_root_resolves():
         assert flat.guest_root() == stage
         assert flat.owned_region_dir() == stage
         assert flat.shipped_lock_path() == stage / "kernels.lock.json"
-        lock = json.loads(flat.shipped_lock_path().read_text())
+        lock = json.loads(
+            flat.shipped_lock_path().read_text(encoding="utf-8"))
         assert lock["tools"]["bpftrace"] == _tracer_lock_version()
         owned = flat.load_owned_region()
         assert callable(owned.parse_ledger)
@@ -5999,12 +6202,13 @@ def test_offline_owned_region_flat_shipped_files_resolve():
         decoy_lock_dir = os.path.join(tmp, "vm")
         os.mkdir(decoy_lock_dir)
         Path(os.path.join(decoy_lock_dir, "kernels.lock.json")).write_text(
-            '{"tools": {"bpftrace": "bogus-tracer"}}')
+            '{"tools": {"bpftrace": "bogus-tracer"}}', encoding="utf-8")
         decoy_kernel_dir = os.path.join(tmp, "kernel")
         os.mkdir(decoy_kernel_dir)
         Path(os.path.join(decoy_kernel_dir,
                           "memveil_region_oracle.c")).write_text(
-            "/* planted decoy: not the shipped oracle source */\n")
+            "/* planted decoy: not the shipped oracle source */\n",
+            encoding="utf-8")
         spec = importlib.util.spec_from_file_location(
             "flat_owned_region",
             os.path.join(stage_dir, "owned_region.py"))
@@ -6016,10 +6220,11 @@ def test_offline_owned_region_flat_shipped_files_resolve():
         assert flat.shipped_file("kernel", "memveil_region_oracle.c") == \
             stage / "memveil_region_oracle.c"
         lock = json.loads(flat.shipped_file(
-            "vm", "kernels.lock.json").read_text())
+            "vm", "kernels.lock.json").read_text(encoding="utf-8"))
         assert lock["tools"]["bpftrace"] == _tracer_lock_version()
         source = flat.shipped_file(
-            "kernel", "memveil_region_oracle.c").read_text()
+            "kernel", "memveil_region_oracle.c").read_text(
+                encoding="utf-8")
         assert "planted decoy" not in source
     assert nested_owned.shipped_file("vm", "kernels.lock.json") == \
         Path(REPO).resolve() / "tests" / "vm" / "kernels.lock.json"
@@ -6152,7 +6357,7 @@ def test_offline_stale_refusal_skips_cleanup(monkeypatch):
     monkeypatch.setattr(module, "gate_serial_lock",
                         lambda timeout=60: contextlib.nullcontext())
     monkeypatch.setattr(module, "binary_under_test", lambda: "unused")
-    monkeypatch.setenv(SUBFLOOR_VAR, "tester@harness.example:2223")
+    monkeypatch.setenv(SUBFLOOR_VAR, "tester@harness.example:2243")
     monkeypatch.delenv(LEASE_VAR, raising=False)
     monkeypatch.setenv("VM_JOURNAL_SELFTEST_RELEASE",
                        "6.8.0-147-generic")
@@ -6276,7 +6481,7 @@ def test_offline_adoption_marks_cleanup_after_verify(monkeypatch):
     monkeypatch.setattr(module, "gate_serial_lock",
                         lambda timeout=60: contextlib.nullcontext())
     monkeypatch.setattr(module, "binary_under_test", lambda: "unused")
-    monkeypatch.setenv(SUBFLOOR_VAR, "tester@harness.example:2223")
+    monkeypatch.setenv(SUBFLOOR_VAR, "tester@harness.example:2243")
     monkeypatch.delenv(LEASE_VAR, raising=False)
 
     # Adoption verification fails: refuse before marking adoption,
@@ -6347,7 +6552,7 @@ def test_offline_failed_shipment_cleans_adopted_dir(
         # so the leg never depends on ambient host state.
         joined = joined.replace(" /tmp ", " %s " % tmp_path)
         return run(joined, shell=True, capture_output=True,
-                   text=True, timeout=timeout)
+                   text=True, encoding="utf-8", timeout=timeout)
 
     def failing_ship(lease, files, remote_dir, timeout=180):
         (gate / "partial").touch()
@@ -6397,9 +6602,9 @@ def test_offline_mkdir_race_refuses_without_cleanup(
             # The race: a foreign entry lands after the probe
             # passed, so the exclusive claim fails EEXIST.
             gate.mkdir()
-            (gate / "sentinel").write_text("foreign")
+            (gate / "sentinel").write_text("foreign", encoding="utf-8")
         return run(joined, shell=True, capture_output=True,
-                   text=True, timeout=timeout)
+                   text=True, encoding="utf-8", timeout=timeout)
 
     def noting_ship(*args):
         shipped.append(True)
@@ -6412,7 +6617,8 @@ def test_offline_mkdir_race_refuses_without_cleanup(
     assert [argv for argv in seen
             if len(argv) == 1 and "rm -rf" in argv[0]] == [], \
         "refused claim must attempt no cleanup"
-    assert (gate / "sentinel").read_text() == "foreign"
+    assert (gate / "sentinel").read_text(
+        encoding="utf-8") == "foreign"
 
 
 def test_offline_orphan_matcher_pins_the_rename_shape():
@@ -6499,7 +6705,7 @@ def test_offline_orphan_claimed_dirs_refuse_new_claim(
         # ssh-style joining is the identity on one
         # pre-built element: run exactly the joined form.
         return run(" ".join(remote_argv), shell=True,
-                   capture_output=True, text=True,
+                   capture_output=True, text=True, encoding="utf-8",
                    timeout=timeout)
 
     monkeypatch.setattr(module, "run_ssh", listing_run_ssh)
@@ -6560,7 +6766,7 @@ def test_offline_claim_ignores_unrelated_parent_entries(
             # ssh-style joining is the identity on one
             # pre-built element: run exactly the joined form.
             return run(" ".join(remote_argv), shell=True,
-                       capture_output=True, text=True,
+                       capture_output=True, text=True, encoding="utf-8",
                        timeout=timeout)
         return types.SimpleNamespace(returncode=0, stdout="",
                                      stderr="")
@@ -6692,7 +6898,7 @@ def test_offline_orphan_scan_failed_listing_is_a_probe_failure(
         # ssh-style joining is the identity on one
         # pre-built element: run exactly the joined form.
         return run(" ".join(remote_argv), shell=True,
-                   capture_output=True, text=True,
+                   capture_output=True, text=True, encoding="utf-8",
                    timeout=timeout)
 
     monkeypatch.setattr(module, "run_ssh", listing_run_ssh)
@@ -6730,7 +6936,7 @@ def test_offline_orphan_scan_missing_parent_is_a_probe_failure(
         # ssh-style joining is the identity on one
         # pre-built element: run exactly the joined form.
         return run(" ".join(remote_argv), shell=True,
-                   capture_output=True, text=True,
+                   capture_output=True, text=True, encoding="utf-8",
                    timeout=timeout)
 
     monkeypatch.setattr(module, "run_ssh", listing_run_ssh)
@@ -6767,14 +6973,15 @@ def test_offline_orphan_find_survives_joining_with_near_match(
     assert argv == [shell_join(shlex.split(argv[0]))], \
         "the orphan listing is shell_join-built"
     proc = run(" ".join(argv), shell=True,
-               capture_output=True, text=True, timeout=60)
+               capture_output=True, text=True, encoding="utf-8",
+               timeout=60)
     assert proc.returncode == 0, proc.stderr[-300:]
     assert module._orphan_claimed_names(
         proc.stdout, "gate") == [orphan]
 
     def joining_run_ssh(lease, remote_argv, timeout=120):
         return run(" ".join(remote_argv), shell=True,
-                   capture_output=True, text=True,
+                   capture_output=True, text=True, encoding="utf-8",
                    timeout=timeout)
 
     monkeypatch.setattr(module, "run_ssh", joining_run_ssh)
@@ -6805,7 +7012,8 @@ def test_offline_swapped_gate_dir_refuses_and_survives(
         module, "run_ssh",
         lambda lease, remote_argv, timeout=120: run(
             " ".join(remote_argv), shell=True,
-            capture_output=True, text=True, timeout=timeout))
+            capture_output=True, text=True, encoding="utf-8",
+            timeout=timeout))
     gate = tmp_path / "gate"
     first = claim_remote_dir(None, str(gate))
     other = tmp_path / "other"
@@ -6814,7 +7022,8 @@ def test_offline_swapped_gate_dir_refuses_and_survives(
     adopted = [True]
     confirm_remote_dir_adopted(None, str(gate), adopted)
     assert adopted == [True]
-    assert (gate / GATE_SENTINEL_NAME).read_text() == first
+    assert (gate / GATE_SENTINEL_NAME).read_text(
+        encoding="utf-8") == first
     gate.rename(tmp_path / "displaced")
     gate.mkdir()
     marker = gate / "foreign"
@@ -6875,7 +7084,7 @@ def test_offline_cleanup_reverifies_token_before_removal(
         if joined.startswith("sudo -n "):
             joined = joined[len("sudo -n "):]
         return run(joined, shell=True,
-                   capture_output=True, text=True,
+                   capture_output=True, text=True, encoding="utf-8",
                    timeout=timeout)
 
     def issued_removals():
@@ -7011,7 +7220,7 @@ def test_offline_sentinel_command_survives_ssh_joining(
     def joining_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
         return run(" ".join(remote_argv), shell=True,
-                   capture_output=True, text=True,
+                   capture_output=True, text=True, encoding="utf-8",
                    timeout=timeout)
 
     monkeypatch.setattr(module, "run_ssh", joining_run_ssh)
@@ -7184,7 +7393,7 @@ def test_offline_shell_join_quotes_and_round_trips(tmp_path):
         ["printf", "%s", tricky]
     proc = run(shell_join(["printf", "%s", tricky]),
                shell=True, capture_output=True, text=True,
-               timeout=60)
+               encoding="utf-8", timeout=60)
     assert proc.returncode == 0
     assert proc.stdout == tricky
     local = tmp_path / "gate"
@@ -7825,7 +8034,7 @@ def test_offline_row_guard_labels_lease_held_rows(monkeypatch, capsys):
     assert "row 7.0: live" not in out
     for row in ("6.11", "6.12", "6.18", "7.1", "7.2", "7.3", "6.8"):
         assert "row %s: BLOCKED" % row in out
-    monkeypatch.setenv(SUBFLOOR_VAR, "tester@harness.example:2223")
+    monkeypatch.setenv(SUBFLOOR_VAR, "tester@harness.example:2243")
     monkeypatch.delenv(LEASE_VAR, raising=False)
     test_matrix_rows_carry_lease_or_blocked_verdicts()
     out = capsys.readouterr().out
@@ -7834,18 +8043,33 @@ def test_offline_row_guard_labels_lease_held_rows(monkeypatch, capsys):
 
 
 def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
-    monkeypatch.setenv(LEASE_VAR, "mvtest@127.0.0.1:2224")
-    monkeypatch.setenv(SUBFLOOR_VAR, "mvtest@127.0.0.1:2224")
+    module = sys.modules[__name__]
+
+    def _never_exec(*args, **kwargs):
+        raise RuntimeError(
+            "the duplicate battery is pure parsing and "
+            "normalization; it must never exec ssh or any "
+            "subprocess")
+
+    # Never-dials guard: every endpoint below is parsed and
+    # compared only — if any path here ever reached an exec,
+    # the test fails above instead of dialing anything.
+    monkeypatch.setattr(subprocess, "run", _never_exec)
+    monkeypatch.setattr(module, "run_ssh", _never_exec)
+    monkeypatch.setattr(module, "run_ssh_bytes", _never_exec)
+    monkeypatch.setattr(module, "ship_tree", _never_exec)
+    monkeypatch.setenv(LEASE_VAR, "tester@127.0.0.1:2244")
+    monkeypatch.setenv(SUBFLOOR_VAR, "tester@127.0.0.1:2244")
     with pytest.raises(AssertionError, match="same endpoint"):
         test_matrix_rows_carry_lease_or_blocked_verdicts()
     capsys.readouterr()
-    monkeypatch.setenv(SUBFLOOR_VAR, "mvtest@127.0.0.1:2223")
+    monkeypatch.setenv(SUBFLOOR_VAR, "tester@127.0.0.1:2243")
     test_matrix_rows_carry_lease_or_blocked_verdicts()
     out = capsys.readouterr().out
     assert "row 7.0: lease-held" in out
     assert "row 6.8: lease-held" in out
-    lease = ("mvtest", "127.0.0.1", "2224")
-    monkeypatch.setenv(SUBFLOOR_VAR, "mvtest@127.0.0.1:2224")
+    lease = ("tester", "127.0.0.1", "2244")
+    monkeypatch.setenv(SUBFLOOR_VAR, "tester@127.0.0.1:2244")
     with pytest.raises(AssertionError, match="same endpoint"):
         refuse_duplicate_lease(lease, SUBFLOOR_VAR)
     with pytest.raises(AssertionError, match="same endpoint"):
@@ -7854,7 +8078,7 @@ def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
     refuse_duplicate_lease(lease, SUBFLOOR_VAR)
     monkeypatch.setenv(SUBFLOOR_VAR, "not-a-lease")
     refuse_duplicate_lease(lease, SUBFLOOR_VAR)
-    monkeypatch.setenv(SUBFLOOR_VAR, "mvtest@127.0.0.1:2223")
+    monkeypatch.setenv(SUBFLOOR_VAR, "tester@127.0.0.1:2243")
     refuse_duplicate_lease(lease, SUBFLOOR_VAR)
     # Normalized duplicates refuse in BOTH the row guard and
     # the live-leg upfront check: leading-zero ports, host
@@ -7864,43 +8088,49 @@ def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
     # no role in identity — the same harness under a
     # different user, alone or combined with a spelling
     # variant, is still one harness) name one endpoint.
+    # Anchor values: the HOST spellings are load-bearing
+    # (loopback/unspecified/numeric-IP equivalence is
+    # exactly what this battery pins), while the user
+    # (`tester`, `root`, `other`) and ports (`2244`,
+    # `2243`) are arbitrary non-lab values — no pair here
+    # names a live lease endpoint.
     duplicates = (
-        ("mvtest@127.0.0.1:2224", "root@127.0.0.1:2224"),
-        ("mvtest@127.0.0.1:2224", "MVTEST@127.0.0.1:2224"),
-        ("root@127.0.0.1:2224", "other@127.0.0.1:2224"),
-        ("mvtest@127.0.0.1:2224", "root@localhost:02224"),
-        ("MVTEST@[::1]:2224", "mvtest@127.0.0.1:2224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@127.0.0.1:02224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@127.0.0.2:2224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@127.1:2224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@2130706433:2224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@0x7f.0.0.1:2224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@0.0.0.0:2224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@0:2224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@00:2224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@[::]:2224"),
-        ("mvtest@[::1]:2224", "mvtest@[::]:2224"),
-        ("mvtest@localhost:2224", "mvtest@0.0.0.0:2224"),
-        ("mvtest@127.0.0.1:2224",
-         "mvtest@[::ffff:127.0.0.2]:2224"),
-        ("mvtest@host-a.example:2224",
-         "mvtest@HOST-A.EXAMPLE:2224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@localhost:2224"),
-        ("mvtest@LOCALHOST:2224", "mvtest@localhost:2224"),
-        ("mvtest@LocalHost:02224", "mvtest@127.0.0.1:2224"),
-        ("mvtest@127.0.0.1:2224", "mvtest@[::1]:2224"),
-        ("mvtest@[::1]:2224", "mvtest@localhost:2224"),
-        ("mvtest@[::1]:02224", "mvtest@127.0.0.1:2224"),
-        ("mvtest@127.0.0.1:2224",
-         "mvtest@[0:0:0:0:0:0:0:1]:2224"),
-        ("mvtest@[::1]:2224",
-         "mvtest@[0:0:0:0:0:0:0:1]:2224"),
-        ("mvtest@127.0.0.1:2224",
-         "mvtest@[::ffff:127.0.0.1]:2224"),
-        ("mvtest@[::1]:2224",
-         "mvtest@[::FFFF:127.0.0.1]:2224"),
-        ("mvtest@[2001:DB8::1]:2224",
-         "mvtest@[2001:db8::1]:2224"),
+        ("tester@127.0.0.1:2244", "root@127.0.0.1:2244"),
+        ("tester@127.0.0.1:2244", "TESTER@127.0.0.1:2244"),
+        ("root@127.0.0.1:2244", "other@127.0.0.1:2244"),
+        ("tester@127.0.0.1:2244", "root@localhost:02244"),
+        ("TESTER@[::1]:2244", "tester@127.0.0.1:2244"),
+        ("tester@127.0.0.1:2244", "tester@127.0.0.1:02244"),
+        ("tester@127.0.0.1:2244", "tester@127.0.0.2:2244"),
+        ("tester@127.0.0.1:2244", "tester@127.1:2244"),
+        ("tester@127.0.0.1:2244", "tester@2130706433:2244"),
+        ("tester@127.0.0.1:2244", "tester@0x7f.0.0.1:2244"),
+        ("tester@127.0.0.1:2244", "tester@0.0.0.0:2244"),
+        ("tester@127.0.0.1:2244", "tester@0:2244"),
+        ("tester@127.0.0.1:2244", "tester@00:2244"),
+        ("tester@127.0.0.1:2244", "tester@[::]:2244"),
+        ("tester@[::1]:2244", "tester@[::]:2244"),
+        ("tester@localhost:2244", "tester@0.0.0.0:2244"),
+        ("tester@127.0.0.1:2244",
+         "tester@[::ffff:127.0.0.2]:2244"),
+        ("tester@host-a.example:2244",
+         "tester@HOST-A.EXAMPLE:2244"),
+        ("tester@127.0.0.1:2244", "tester@localhost:2244"),
+        ("tester@LOCALHOST:2244", "tester@localhost:2244"),
+        ("tester@LocalHost:02244", "tester@127.0.0.1:2244"),
+        ("tester@127.0.0.1:2244", "tester@[::1]:2244"),
+        ("tester@[::1]:2244", "tester@localhost:2244"),
+        ("tester@[::1]:02244", "tester@127.0.0.1:2244"),
+        ("tester@127.0.0.1:2244",
+         "tester@[0:0:0:0:0:0:0:1]:2244"),
+        ("tester@[::1]:2244",
+         "tester@[0:0:0:0:0:0:0:1]:2244"),
+        ("tester@127.0.0.1:2244",
+         "tester@[::ffff:127.0.0.1]:2244"),
+        ("tester@[::1]:2244",
+         "tester@[::FFFF:127.0.0.1]:2244"),
+        ("tester@[2001:DB8::1]:2244",
+         "tester@[2001:db8::1]:2244"),
     )
     for first, second in duplicates:
         monkeypatch.setenv(LEASE_VAR, first)
@@ -7915,14 +8145,14 @@ def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
     # non-loopback hosts (usernames alone never
     # distinguish — those pairs moved to `duplicates`).
     distinct = (
-        ("mvtest@127.0.0.1:2224", "mvtest@127.0.0.1:2223"),
-        ("mvtest@host-a.example:2224", "mvtest@host-b.example:2224"),
-        ("mvtest@[::1]:2224", "mvtest@[::1]:2223"),
-        ("mvtest@[2001:db8::1]:2224", "mvtest@[2001:db8::2]:2224"),
-        ("mvtest@192.0.2.1:2224", "mvtest@192.0.2.2:2224"),
-        ("mvtest@[::1]:2224", "mvtest@[::2]:2224"),
-        ("mvtest@[2001:db8::1]:2224",
-         "mvtest@host-a.example:2224"),
+        ("tester@127.0.0.1:2244", "tester@127.0.0.1:2243"),
+        ("tester@host-a.example:2244", "tester@host-b.example:2244"),
+        ("tester@[::1]:2244", "tester@[::1]:2243"),
+        ("tester@[2001:db8::1]:2244", "tester@[2001:db8::2]:2244"),
+        ("tester@192.0.2.1:2244", "tester@192.0.2.2:2244"),
+        ("tester@[::1]:2244", "tester@[::2]:2244"),
+        ("tester@[2001:db8::1]:2244",
+         "tester@host-a.example:2244"),
     )
     for first, second in distinct:
         monkeypatch.setenv(LEASE_VAR, first)
@@ -8002,6 +8232,8 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
     # the env var, hence both halves.
     env = dict(os.environ)
     env.pop("PYTEST_ADDOPTS", None)
+    # Same-locale pair: the child inherits this locale, so the
+    # default decode matches even locale-encoded tracebacks.
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts="] +
         nodes + ["-q", "-s"],
@@ -8800,7 +9032,8 @@ def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
         "def test_failed_collection(monkeypatch):\n"
         '    value = "S3CR3T" + secrets.token_hex(8)\n'
         "    Path(__file__).with_name(\n"
-        '        "secret_witness.txt").write_text(value)\n'
+        '        "secret_witness.txt").write_text(\n'
+        '            value, encoding="utf-8")\n'
         "    monkeypatch.setenv(j.MODULE_VAR, __file__)\n"
         '    monkeypatch.setattr(j, "binary_under_test",\n'
         '                        lambda: "unused")\n'
@@ -8818,7 +9051,8 @@ def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
         "        return CompletedProcess(argv, 0,\n"
         "                                next(replies), \"\")\n"
         '    monkeypatch.setattr(j, "run_ssh", reply)\n'
-        '    j._positive_owned_cycles(None, "/unused")\n')
+        '    j._positive_owned_cycles(None, "/unused")\n',
+        encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -8829,6 +9063,8 @@ def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
+    # Same-locale pair: the child inherits this locale, so the
+    # default decode matches even locale-encoded tracebacks.
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "--tb=long", "-p", "no:cacheprovider",
@@ -8838,7 +9074,8 @@ def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
     assert proc.returncode != 0, \
         "the inner collection leg must fail"
     assert "guest collection failed" in proc.stdout
-    value = (tmp_path / "secret_witness.txt").read_text().strip()
+    value = (tmp_path / "secret_witness.txt").read_text(
+        encoding="utf-8").strip()
     assert len(value) == 22, "the inner leg must witness its secret"
     assert value not in proc.stdout + proc.stderr, \
         "raw guest value leaked into the failing output"
@@ -8872,7 +9109,8 @@ def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
         "def test_failed_collection(monkeypatch):\n"
         '    value = "S3CR3T" + secrets.token_hex(8)\n'
         "    Path(__file__).with_name(\n"
-        '        "secret_witness.txt").write_text(value)\n'
+        '        "secret_witness.txt").write_text(\n'
+        '            value, encoding="utf-8")\n'
         "    monkeypatch.setenv(j.MODULE_VAR, __file__)\n"
         '    monkeypatch.setattr(j, "binary_under_test",\n'
         '                        lambda: "unused")\n'
@@ -8891,7 +9129,8 @@ def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
         "        return CompletedProcess(argv, 0,\n"
         "                                next(replies), \"\")\n"
         '    monkeypatch.setattr(j, "run_ssh", reply)\n'
-        '    j._positive_owned_cycles(None, "/unused")\n')
+        '    j._positive_owned_cycles(None, "/unused")\n',
+        encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -8903,6 +9142,8 @@ def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
     for tb_flag in ("--tb=short", "--tb=long"):
+        # Same-locale pair: the child inherits this locale, so the
+        # default decode matches even locale-encoded tracebacks.
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts=",
              "-q", "-s", tb_flag, "-p", "no:cacheprovider",
@@ -8912,7 +9153,8 @@ def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
         assert proc.returncode != 0, \
             "the inner collection leg must fail (%s)" % tb_flag
         assert "guest collection failed" in proc.stdout, tb_flag
-        value = (tmp_path / "secret_witness.txt").read_text().strip()
+        value = (tmp_path / "secret_witness.txt").read_text(
+            encoding="utf-8").strip()
         assert len(value) == 22, \
             "the inner leg must witness its secret (%s)" % tb_flag
         assert value not in proc.stdout + proc.stderr, \
@@ -8948,7 +9190,8 @@ def test_offline_failed_release_parse_retains_no_raw_guest_bytes(
         "import test_journal as j\n"
         "\n"
         "def _assert_frames_clean(tb, witness):\n"
-        "    secret = Path(witness).read_text().strip()\n"
+        "    secret = Path(witness).read_text(\n"
+        "        encoding=\"utf-8\").strip()\n"
         '    assert secret.startswith("0x") and len(secret) == 10\n'
         "    for frame, _ in traceback.walk_tb(tb):\n"
         "        for name, value in frame.f_locals.items():\n"
@@ -8959,7 +9202,7 @@ def test_offline_failed_release_parse_retains_no_raw_guest_bytes(
         '    value = "0x" + secrets.token_hex(4)\n'
         "    witness = Path(__file__).with_name(\n"
         '        "secret_witness.txt")\n'
-        "    witness.write_text(value)\n"
+        "    witness.write_text(value, encoding=\"utf-8\")\n"
         "    monkeypatch.setenv(j.MODULE_VAR, __file__)\n"
         '    monkeypatch.setattr(j, "binary_under_test",\n'
         '                        lambda: "unused")\n'
@@ -8988,7 +9231,8 @@ def test_offline_failed_release_parse_retains_no_raw_guest_bytes(
         "    del value, witness, export, script, replies, message\n"
         "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
         '        "secret_witness.txt"))\n'
-        "    del tb\n")
+        "    del tb\n",
+        encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -8999,6 +9243,8 @@ def test_offline_failed_release_parse_retains_no_raw_guest_bytes(
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
+    # Same-locale pair: the child inherits this locale, so the
+    # default decode matches even locale-encoded tracebacks.
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
@@ -9007,7 +9253,8 @@ def test_offline_failed_release_parse_retains_no_raw_guest_bytes(
         timeout=300, cwd=REPO, env=env)
     assert proc.returncode == 0, \
         "the inner release-parse leg must pass:\n%s" % proc.stdout[-2000:]
-    value = (tmp_path / "secret_witness.txt").read_text().strip()
+    value = (tmp_path / "secret_witness.txt").read_text(
+        encoding="utf-8").strip()
     assert len(value) == 10, "the inner leg must witness its secret"
     assert value not in proc.stdout + proc.stderr, \
         "raw guest value leaked into the failing output"
@@ -9040,7 +9287,8 @@ def test_offline_failed_worker_fetch_retains_no_raw_guest_bytes(
         "import test_journal as j\n"
         "\n"
         "def _assert_frames_clean(tb, witness):\n"
-        "    secret = Path(witness).read_text().strip()\n"
+        "    secret = Path(witness).read_text(\n"
+        "        encoding=\"utf-8\").strip()\n"
         '    assert secret.startswith("0x") and len(secret) == 10\n'
         "    for frame, _ in traceback.walk_tb(tb):\n"
         "        for name, value in frame.f_locals.items():\n"
@@ -9051,7 +9299,7 @@ def test_offline_failed_worker_fetch_retains_no_raw_guest_bytes(
         '    value = "0x" + secrets.token_hex(4)\n'
         "    witness = Path(__file__).with_name(\n"
         '        "secret_witness_digest.txt")\n'
-        "    witness.write_text(value)\n"
+        "    witness.write_text(value, encoding=\"utf-8\")\n"
         '    body = (\'{"epoch":"101","pages":"4","rows":[],\'\n'
         '            \'"cleanup":"x","retained_seconds":"0",\'\n'
         '            \'"status":"x","note":"%s"}\' % value).encode(\n'
@@ -9077,7 +9325,7 @@ def test_offline_failed_worker_fetch_retains_no_raw_guest_bytes(
         '    value = "0x" + secrets.token_hex(4)\n'
         "    witness = Path(__file__).with_name(\n"
         '        "secret_witness_parse.txt")\n'
-        "    witness.write_text(value)\n"
+        "    witness.write_text(value, encoding=\"utf-8\")\n"
         '    body = (\'{"epoch":"101","note":"%s","note":0}\'\n'
         '            % value).encode("utf-8")\n'
         "    want = hashlib.sha256(body).hexdigest()\n"
@@ -9096,7 +9344,8 @@ def test_offline_failed_worker_fetch_retains_no_raw_guest_bytes(
         "    del value, witness, body, want, reply, message\n"
         "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
         '        "secret_witness_parse.txt"))\n'
-        "    del tb\n")
+        "    del tb\n",
+        encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -9107,6 +9356,8 @@ def test_offline_failed_worker_fetch_retains_no_raw_guest_bytes(
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
+    # Same-locale pair: the child inherits this locale, so the
+    # default decode matches even locale-encoded tracebacks.
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
@@ -9117,7 +9368,8 @@ def test_offline_failed_worker_fetch_retains_no_raw_guest_bytes(
         "the inner worker-fetch legs must pass:\n%s" % proc.stdout[-2000:]
     for witness in ("secret_witness_digest.txt",
                     "secret_witness_parse.txt"):
-        value = (tmp_path / witness).read_text().strip()
+        value = (tmp_path / witness).read_text(
+            encoding="utf-8").strip()
         assert len(value) == 10, \
             "the inner leg must witness its secret (%s)" % witness
         assert value not in proc.stdout + proc.stderr, \
@@ -9153,7 +9405,8 @@ def test_offline_failed_transport_fetch_retains_no_raw_guest_bytes(
         "import test_journal as j\n"
         "\n"
         "def _assert_frames_clean(tb, witness):\n"
-        "    secret = Path(witness).read_text().strip()\n"
+        "    secret = Path(witness).read_text(\n"
+        "        encoding=\"utf-8\").strip()\n"
         '    assert secret.startswith("0x") and len(secret) == 10\n'
         "    for frame, _ in traceback.walk_tb(tb):\n"
         "        for name, value in frame.f_locals.items():\n"
@@ -9165,7 +9418,7 @@ def test_offline_failed_transport_fetch_retains_no_raw_guest_bytes(
         '    value = "0x" + secrets.token_hex(4)\n'
         "    witness = Path(__file__).with_name(\n"
         '        "secret_witness_digest.txt")\n'
-        "    witness.write_text(value)\n"
+        "    witness.write_text(value, encoding=\"utf-8\")\n"
         '    body = (\'{"schema":"x","note":"%s"}\'\n'
         '            % value).encode("utf-8")\n'
         "    def reply(lease, argv, timeout=120):\n"
@@ -9189,7 +9442,7 @@ def test_offline_failed_transport_fetch_retains_no_raw_guest_bytes(
         '    value = "0x" + secrets.token_hex(4)\n'
         "    witness = Path(__file__).with_name(\n"
         '        "secret_witness_parse.txt")\n'
-        "    witness.write_text(value)\n"
+        "    witness.write_text(value, encoding=\"utf-8\")\n"
         '    body = (\'{"schema":"x","note":"%s","note":0}\'\n'
         '            % value).encode("utf-8")\n'
         "    want = hashlib.sha256(body).hexdigest()\n"
@@ -9207,7 +9460,8 @@ def test_offline_failed_transport_fetch_retains_no_raw_guest_bytes(
         "    del value, witness, body, want, reply, message\n"
         "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
         '        "secret_witness_parse.txt"))\n'
-        "    del tb\n")
+        "    del tb\n",
+        encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -9218,6 +9472,8 @@ def test_offline_failed_transport_fetch_retains_no_raw_guest_bytes(
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
+    # Same-locale pair: the child inherits this locale, so the
+    # default decode matches even locale-encoded tracebacks.
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
@@ -9228,7 +9484,8 @@ def test_offline_failed_transport_fetch_retains_no_raw_guest_bytes(
         "the inner transport-fetch legs must pass:\n%s" % proc.stdout[-2000:]
     for witness in ("secret_witness_digest.txt",
                     "secret_witness_parse.txt"):
-        value = (tmp_path / witness).read_text().strip()
+        value = (tmp_path / witness).read_text(
+            encoding="utf-8").strip()
         assert len(value) == 10, \
             "the inner leg must witness its secret (%s)" % witness
         assert value not in proc.stdout + proc.stderr, \
@@ -9275,7 +9532,8 @@ def test_offline_failed_worker_rows_retain_no_raw_guest_bytes(tmp_path):
         "import test_journal as j\n"
         "\n"
         "def _assert_frames_clean(tb, witness):\n"
-        "    secret = Path(witness).read_text().strip()\n"
+        "    secret = Path(witness).read_text(\n"
+        "        encoding=\"utf-8\").strip()\n"
         '    assert secret.startswith("0x") and len(secret) == 10\n'
         "    for frame, _ in traceback.walk_tb(tb):\n"
         "        for name, value in frame.f_locals.items():\n"
@@ -9291,7 +9549,7 @@ def test_offline_failed_worker_rows_retain_no_raw_guest_bytes(tmp_path):
         "def _prepare(witness_name, poison):\n"
         '    BOX.value = "0x" + secrets.token_hex(4)\n'
         "    witness = Path(__file__).with_name(witness_name)\n"
-        "    witness.write_text(BOX.value)\n"
+        "    witness.write_text(BOX.value, encoding=\"utf-8\")\n"
         "    exports = j._sample_exports()\n"
         '    t = exports["transport"]\n'
         '    t["module_sha256"] = j._file_sha256(\n'
@@ -9416,7 +9674,8 @@ def test_offline_failed_worker_rows_retain_no_raw_guest_bytes(tmp_path):
         "    del message\n"
         "    _assert_frames_clean(tb, Path(__file__).with_name(\n"
         '        "secret_witness_cycles.txt"))\n'
-        "    del tb\n")
+        "    del tb\n",
+        encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -9435,6 +9694,8 @@ def test_offline_failed_worker_rows_retain_no_raw_guest_bytes(tmp_path):
                            ("locals-long", ["-l", "--tb=long"]),
                            ("locals-long-vv",
                             ["-l", "--tb=long", "-vv"])):
+        # Same-locale pair: the child inherits this locale, so the
+        # default decode matches even locale-encoded tracebacks.
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts=",
              "-q", "-s"] + extra + ["-p", "no:cacheprovider",
@@ -9445,7 +9706,8 @@ def test_offline_failed_worker_rows_retain_no_raw_guest_bytes(tmp_path):
             "the inner rows legs must pass (%s):\n%s" % (
                 surface, proc.stdout[-2000:])
         for witness in witnesses:
-            value = (tmp_path / witness).read_text().strip()
+            value = (tmp_path / witness).read_text(
+                encoding="utf-8").strip()
             assert len(value) == 10, \
                 "the inner leg must witness its secret " \
                 "(%s/%s)" % (surface, witness)
@@ -9495,7 +9757,8 @@ def test_offline_nonstr_receipt_refuses_named_with_clean_frames(tmp_path):
         "import test_journal as j",
         "",
         "def _assert_frames_clean(tb, witness):",
-        "    secret = Path(witness).read_text().strip()",
+        "    secret = Path(witness).read_text(",
+        "        encoding=\"utf-8\").strip()",
         '    assert secret.startswith("0x") and len(secret) == 10',
         "    for frame, _ in traceback.walk_tb(tb):",
         "        for name, value in frame.f_locals.items():",
@@ -9511,7 +9774,7 @@ def test_offline_nonstr_receipt_refuses_named_with_clean_frames(tmp_path):
         "def _prepare(witness_name, bad_receipt):",
         '    BOX.value = "0x" + secrets.token_hex(4)',
         "    witness = Path(__file__).with_name(witness_name)",
-        "    witness.write_text(BOX.value)",
+        "    witness.write_text(BOX.value, encoding=\"utf-8\")",
         "    exports = j._sample_exports()",
         '    t = exports["transport"]',
         '    t["module_sha256"] = j._file_sha256(',
@@ -9585,7 +9848,7 @@ def test_offline_nonstr_receipt_refuses_named_with_clean_frames(tmp_path):
             "",
         ])
     scratch = tmp_path / "test_nonstr_receipt_frames.py"
-    scratch.write_text("\n".join(parts))
+    scratch.write_text("\n".join(parts), encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -9602,6 +9865,8 @@ def test_offline_nonstr_receipt_refuses_named_with_clean_frames(tmp_path):
                            ("locals-long", ["-l", "--tb=long"]),
                            ("locals-long-vv",
                             ["-l", "--tb=long", "-vv"])):
+        # Same-locale pair: the child inherits this locale, so the
+        # default decode matches even locale-encoded tracebacks.
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts=",
              "-q", "-s"] + extra + ["-p", "no:cacheprovider",
@@ -9612,7 +9877,8 @@ def test_offline_nonstr_receipt_refuses_named_with_clean_frames(tmp_path):
             "the inner receipt legs must pass (%s):\n%s" % (
                 surface, proc.stdout[-2000:])
         for witness in witnesses:
-            value = (tmp_path / witness).read_text().strip()
+            value = (tmp_path / witness).read_text(
+                encoding="utf-8").strip()
             assert len(value) == 10, \
                 "the inner leg must witness its secret " \
                 "(%s/%s)" % (surface, witness)

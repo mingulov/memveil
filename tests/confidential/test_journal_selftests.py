@@ -120,6 +120,8 @@ def _run_wrapper(monkeypatch, wrapper, arming, manifest_var, manifest):
     monkeypatch.setenv(manifest_var, manifest)
     monkeypatch.delenv("MV_CANDIDATE_MANIFEST", raising=False)
     monkeypatch.delenv("MV_BUNDLE_TARBALL", raising=False)
+    # Same-locale pair: the child inherits this locale, so the
+    # default decode matches even locale-encoded tracebacks.
     return subprocess.run(
         [sys.executable, os.path.join(CONFIDENTIAL, wrapper)],
         capture_output=True, text=True, timeout=300)
@@ -142,6 +144,8 @@ def _run_wrapper_with_candidate(monkeypatch, wrapper, arming,
     monkeypatch.setenv(manifest_var, manifest)
     monkeypatch.setenv("MV_CANDIDATE_MANIFEST", candidate)
     monkeypatch.delenv("MV_BUNDLE_TARBALL", raising=False)
+    # Same-locale pair: the child inherits this locale, so the
+    # default decode matches even locale-encoded tracebacks.
     return subprocess.run(
         [sys.executable, os.path.join(CONFIDENTIAL, wrapper)],
         capture_output=True, text=True, timeout=300)
