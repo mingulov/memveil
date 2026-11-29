@@ -132,11 +132,18 @@ def validate_request(pages, epoch):
 # Terminated quoted values match before their
 # unterminated fallbacks, so `key="a" trailing`
 # still redacts only the value while `key="a b`
-# (no closing quote) redacts to end of line.
+# (no closing quote) redacts to end of line. The
+# unterminated fallbacks scan ESCAPE-AWARE: a
+# backslash-quote pair (`\\.` alternative first)
+# consumes as content, so only an UNESCAPED
+# matching quote ends the span — an escaped quote
+# in an unterminated value (`key="first \"
+# TEST_VALUE`) no longer stops the fallback and
+# leaks the remainder.
 FORBIDDEN_PATTERNS = (r"0[xX][0-9a-fA-F]{4,}",
-                      r'''(?i)"key"\s*:\s*(?:"(?:[^"\\]|\\.)*"|"[^"\n]*|\S*)''',
-                      r'''(?i)'key'\s*:\s*(?:'(?:[^'\\]|\\.)*'|'[^'\n]*|\S*)''',
-                      r'''(?i)\bkey\b\s*(?:[:=]\s*)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|"[^"\n]*|'[^'\n]*|\S*)''',
+                      r'''(?i)"key"\s*:\s*(?:"(?:[^"\\]|\\.)*"|"(?:\\.|[^"\n])*|\S*)''',
+                      r'''(?i)'key'\s*:\s*(?:'(?:[^'\\]|\\.)*'|'(?:\\.|[^'\n])*|\S*)''',
+                      r'''(?i)\bkey\b\s*(?:[:=]\s*)?(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|"(?:\\.|[^"\n])*|'(?:\\.|[^'\n])*|\S*)''',
                       r"/proc/[0-9]+(?:/\S*)?",
                       r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _CENSOR_RX = [re.compile(pattern) for pattern in FORBIDDEN_PATTERNS]
@@ -201,6 +208,57 @@ def _refusal_stream_markers(stdout, stderr):
     combined = "%s%s" % (stdout, stderr)
     return ("attached" in combined.lower(),
             "shared_bytes" in combined)
+
+
+def _raw_refusal_kernel_digest(raw_stderr):
+    """sha256 of `(this kernel: X)` parsed from RAW refusal stderr.
+
+    Pre-scrub binding for the floor-fix kernel
+    check: the caller passes the RAW refusal
+    stderr (the same sanctioned window as the
+    marker scan above), and only the digest (or
+    None) leaves this frame — raw guest bytes
+    never sit in a leg-local past the scrub call
+    site (the censor-at-receipt rule). A missing
+    fix line or a missing/unparseable suffix
+    yields None WITHOUT refusing: the leg's own
+    exit-code/stdout/needle checks run first, and
+    the suffix-presence refusal keeps its exact
+    original position and message below.
+    """
+    fix_line = next((line for line in raw_stderr.splitlines()
+                     if FLOOR_FIX in line), None)
+    if fix_line is None:
+        return None
+    suffix = re.search(r"\(this kernel: ([^()]*)\)", fix_line)
+    if not suffix:
+        return None
+    return hashlib.sha256(
+        suffix.group(1).encode("utf-8")).hexdigest()
+
+
+def _raw_export_release_digest(raw_text):
+    """sha256 of `kernel_release` parsed from RAW export bytes.
+
+    Pre-scrub binding for the eligible leg's
+    export/probe release check: the caller passes
+    the RAW export read (the same sanctioned
+    window), and only the digest leaves this
+    frame. Parses with duplicate-key rejection
+    like the leg's own parse (a conflicting
+    export refuses here, fail-closed); a short
+    or unshaped export refuses TYPED.
+    """
+    assert len(raw_text) <= 1048576, \
+        "guest export exceeds bound"
+    doc = _parse_export_json(raw_text)
+    release = doc.get("kernel_release") \
+        if isinstance(doc, dict) else None
+    if not isinstance(release, str) or not release:
+        raise AssertionError(
+            "export kernel_release is missing or empty")
+    return hashlib.sha256(
+        release.encode("utf-8")).hexdigest()
 
 
 def count_events(records):
@@ -1248,6 +1306,34 @@ EXPECTED_TRANSPORT_RETENTION = ("0", "1", "0", "1", "0", "1")
 # `verify_worker_receipt`).
 PER_CPU_RETAINED_SECONDS = "0"
 
+# Required nested key sets, derived from the
+# producers that build them (read-only
+# references, same method as the outer closed
+# set): the per-CPU section from
+# `journal_guest.run_per_cpu_pass` (its return
+# dict), each transport cycle from the owned
+# transport (`owned_region.transport`, the
+# appended cycle dict), each worker receipt from
+# the owned worker (`owned_region.worker`, the
+# saved receipt dict). A missing key refuses
+# NAMED (lane-owned names render inline), so no
+# `KeyError` escapes the verdicts. Unknown EXTRA
+# nested keys still refuse only through the
+# state sweep (producers evolve separately):
+# presence is required, closed shape is not.
+PER_CPU_REQUIRED_KEYS = frozenset({"epoch", "pages", "counts",
+                                   "sums", "tracer_stdout",
+                                   "receipt_sha256", "receipt",
+                                   "cleanup", "native_rows"})
+TRANSPORT_CYCLE_REQUIRED_KEYS = frozenset({"epoch",
+                                           "retained_seconds",
+                                           "counts", "receipt_sha256",
+                                           "receipt"})
+WORKER_RECEIPT_REQUIRED_KEYS = frozenset({"epoch", "pages", "rows",
+                                          "cleanup",
+                                          "retained_seconds",
+                                          "status"})
+
 
 def _refuse_concrete_state(section, where):
     """Contradictory-state refusal for one export section.
@@ -1299,6 +1385,51 @@ def _refuse_concrete_state_tree(node, where):
             if isinstance(item, (dict, list)):
                 _refuse_concrete_state_tree(
                     item, "%s[%d]" % (where, pos))
+
+
+def _canonical_exported_counts(claimed):
+    """Strict int-keyed form of the exported per-CPU counts.
+
+    The collector emits `{map: {cpu-string: int}}`
+    (`run_per_cpu_pass`); the host reparse yields
+    `{map: {cpu-int: int}}` (`parse_per_cpu`). This
+    helper canonicalizes the EXPORTED side to the
+    same int-keyed form so the verdict compares
+    exactly (same maps, same buckets, same values).
+    Bucket spelling follows the reparse rule
+    (ASCII digits, no leading zeros, no aliases);
+    counts are exact non-negative ints (`type(x)
+    is int`: `True`/`2.0` are not counts). Anything
+    unshaped refuses NAMED here — never a bare
+    `TypeError`/`KeyError` — with a static message
+    (guest map names and bucket spellings never
+    interpolate).
+    """
+    if type(claimed) is not dict:
+        raise AssertionError(
+            "per-CPU exported counts are not a map")
+    canonical = {}
+    for name, buckets in claimed.items():
+        if type(buckets) is not dict or not buckets:
+            raise AssertionError(
+                "per-CPU exported counts carry a map "
+                "without keyed buckets")
+        parsed = {}
+        for cpu, value in buckets.items():
+            if not isinstance(cpu, str) or not cpu.isascii() \
+                    or not cpu.isdigit() or type(value) is not int \
+                    or value < 0:
+                raise AssertionError(
+                    "per-CPU exported counts carry a "
+                    "malformed bucket")
+            number = int(cpu)
+            if str(number) != cpu or number in parsed:
+                raise AssertionError(
+                    "per-CPU exported counts carry a "
+                    "non-canonical or aliased bucket")
+            parsed[number] = value
+        canonical[name] = parsed
+    return canonical
 
 
 def verify_exports(exports, pages, tracer_version, expected_digests):
@@ -1412,6 +1543,15 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     # inline under the diagnostic rule above.
     assert 6 <= len(cycles) <= 20 and len(cycles) % 2 == 0
     for item in cycles:
+        # Required per-cycle keys FIRST (before any
+        # subscript): a missing key refuses NAMED, so
+        # no `KeyError` escapes. The names come from
+        # the lane-owned constant, never the guest.
+        missing_cycle = sorted(
+            TRANSPORT_CYCLE_REQUIRED_KEYS - set(item))
+        assert not missing_cycle, \
+            "a transport cycle is missing required key(s): %s" % \
+            ",".join(missing_cycle)
         epoch = _require_canonical_epoch(item["epoch"])
         # Canonical digit strings render token-free (the
         # helper validated the shape), so the
@@ -1453,6 +1593,15 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
                       for value in found),
             ",".join(EXPECTED_TRANSPORT_RETENTION))
     second = exports["per_cpu"]
+    # Required per-CPU keys FIRST (before any
+    # subscript): a missing key refuses NAMED, so no
+    # `KeyError` escapes. The names come from the
+    # lane-owned constant, never the guest.
+    missing_second = sorted(
+        PER_CPU_REQUIRED_KEYS - set(second))
+    assert not missing_second, \
+        "the per-CPU section is missing required key(s): %s" % \
+        ",".join(missing_second)
     _refuse_concrete_state(second, "the per-CPU section")
     _require_canonical_epoch(second["epoch"])
     # Canonical digit string (validated just above):
@@ -1481,6 +1630,20 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
     reparse_ok = resummed == second["sums"]
     assert reparse_ok, \
         "host reparse disagrees with guest per-CPU sums"
+    # The exported `counts` map must EQUAL the
+    # host-reparsed per-CPU map EXACTLY (same maps,
+    # same buckets, same values — canonical
+    # int-keyed form on both sides): sums alone
+    # cannot catch a contradictory per-CPU
+    # breakdown, and the host never trusts the
+    # guest's own rollup. The comparison is a
+    # precomputed boolean with a static message
+    # (guest counts never interpolate).
+    claimed_counts = _canonical_exported_counts(second["counts"])
+    counts_exact_ok = claimed_counts == reparsed
+    assert counts_exact_ok, \
+        "exported per-CPU counts disagree with the host " \
+        "reparsed tracer stream"
     native_rows_ok = second["native_rows"] == 2
     assert native_rows_ok, "per-CPU native-row count is not two"
     # Whole-tree sweep AFTER the fixed-level verdicts (their
@@ -1625,8 +1788,18 @@ def verify_worker_receipt(receipt, cycle, pages, caller):
     equality compares profile/test-authored labels (not
     guest data) and asserts inline.
     """
-    shape_ok = set(receipt) == {"epoch", "pages", "rows", "cleanup",
-                                "retained_seconds", "status"}
+    # Required receipt keys FIRST (before any
+    # subscript): a missing key refuses NAMED, so no
+    # `KeyError` escapes. The names come from the
+    # lane-owned constant, never the guest. The
+    # exact-shape check below then guards only
+    # against unknown EXTRA keys.
+    missing_receipt = sorted(
+        WORKER_RECEIPT_REQUIRED_KEYS - set(receipt))
+    assert not missing_receipt, \
+        "fetched worker receipt is missing required key(s): %s" % \
+        ",".join(missing_receipt)
+    shape_ok = set(receipt) == set(WORKER_RECEIPT_REQUIRED_KEYS)
     assert shape_ok, \
         "fetched worker receipt is not the pinned field set"
     status_ok = receipt["status"] == "PASS"
@@ -1634,13 +1807,20 @@ def verify_worker_receipt(receipt, cycle, pages, caller):
     cleanup_ok = receipt["cleanup"] == "unloaded"
     assert cleanup_ok, "fetched worker receipt cleanup is not unloaded"
     _require_canonical_epoch(receipt["epoch"])
-    _require_canonical_epoch(cycle["epoch"])
-    assert receipt["epoch"] == cycle["epoch"]
+    # `.get` on the cycle side: the live leg runs
+    # `verify_exports` (which now requires every
+    # per-cycle key) before fetching receipts, but a
+    # short cycle must still refuse TYPED here — a
+    # missing epoch fails the canonical helper and a
+    # missing retention fails the equality below,
+    # never a bare `KeyError`.
+    _require_canonical_epoch(cycle.get("epoch"))
+    assert receipt["epoch"] == cycle.get("epoch")
     pages_ok = receipt["pages"] == str(pages)
     assert pages_ok, \
         "fetched worker receipt pages disagree with the controlled pages"
     retained_ok = receipt["retained_seconds"] == \
-        cycle["retained_seconds"]
+        cycle.get("retained_seconds")
     assert retained_ok, \
         "fetched worker receipt retention disagrees with its cycle"
     rows = receipt["rows"]
@@ -1903,6 +2083,30 @@ def test_offline_terminal_censoring():
     assert censor('"key": "abc def') == "[redacted]"
     assert censor("'key': 'abc def") == "[redacted]"
     assert censor('"key": "a') == "[redacted]"
+    # An ESCAPED quote inside an unterminated value
+    # does not end the span (either style, bare or
+    # JSON): the fallback scans escape-aware, so the
+    # remainder still redacts whole.
+    assert censor(r'key="first \" TEST_VALUE') == "[redacted]"
+    assert censor(r"key='first \' TEST_VALUE") == "[redacted]"
+    assert censor(r'"key": "first \" TEST_VALUE') == "[redacted]"
+    assert censor(r"'key': 'first \' TEST_VALUE") == "[redacted]"
+    # An escaped quote inside a TERMINATED value
+    # still closes at the real (unescaped) quote:
+    # only the value redacts, trailing text survives.
+    assert censor(r'key="a\"b" trailing') == "[redacted] trailing"
+    assert censor(r"key='a\'b' trailing") == "[redacted] trailing"
+    # Backslash-before-closing-quote edges: an even
+    # run closes (the quote is unescaped), an odd
+    # run escapes it (the value runs to end of
+    # line), and a trailing lone backslash is value
+    # content, not a terminator.
+    assert censor(r'key="a\\" trailing') == "[redacted] trailing"
+    assert censor(r"key='a\\' trailing") == "[redacted] trailing"
+    assert censor(r'key="a\\\" trailing') == "[redacted]"
+    assert censor(r"key='a\\\' trailing") == "[redacted]"
+    assert censor('key="abc\\') == "[redacted]"
+    assert censor("key='abc\\") == "[redacted]"
     # The unterminated fallback stops at the newline: a
     # later line is not the value (while a TERMINATED
     # quote still spans lines exactly as before).
@@ -2132,6 +2336,14 @@ def _sample_exports():
             "epoch": "999",
             "pages": "4",
             "cleanup": "unloaded",
+            # The exported per-CPU breakdown in the
+            # collector's canonical form (`{map:
+            # {cpu-string: int}}`): it MUST equal the
+            # host reparse of `tracer_stdout` exactly
+            # (`@journal_req` bucket 0 holds 2,
+            # `@journal_res` bucket 1 holds 2).
+            "counts": {"@journal_req": {"0": 2},
+                       "@journal_res": {"1": 2}},
             "sums": {"@journal_req": "2", "@journal_res": "2"},
             "tracer_stdout": tracer_stdout,
             "receipt_sha256": "66" * 32,
@@ -2485,11 +2697,14 @@ def test_offline_export_verdict_pins_requested_retention():
     with pytest.raises(AssertionError,
                        match="retention profile"):
         verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
-    # Missing, extra, and non-string retention refuse.
+    # Missing retention refuses NAMED at the
+    # per-cycle required-key check (before the
+    # profile comparison runs); extra and
+    # non-string retention refuse at the profile.
     dirty = _sample_exports()
     del dirty["transport"]["cycles"][3]["retained_seconds"]
     with pytest.raises(AssertionError,
-                       match="retention profile"):
+                       match="missing required key"):
         verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
     dirty = _sample_exports()
     dirty["transport"]["cycles"][0]["retained_seconds"] = 0
@@ -2549,6 +2764,116 @@ def test_offline_export_verdict_requires_closed_shape_and_marker():
         dirty["kernel_release"] = bad
         with pytest.raises(AssertionError,
                            match="kernel_release is missing or empty"):
+            verify_exports(dirty, 4, "bpftrace v0.25.0",
+                           expected)
+
+
+def test_offline_export_verdict_requires_nested_keys():
+    """Every required nested key refuses NAMED when deleted.
+
+    The O3 required-key discipline extends INTO the
+    nested sections: each required per-CPU key (the
+    exact set `run_per_cpu_pass` emits), each
+    required per-cycle key (the exact set the owned
+    transport appends), and each required worker
+    receipt key (the exact set the owned worker
+    saves) refuses with its NAME in the message —
+    no `KeyError` escapes either verdict (the
+    `pytest.raises(AssertionError)` shape proves
+    it: a `KeyError` would fail the leg). Clean
+    exports still verify to seven epochs.
+    """
+    expected = _sample_digests()
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+    for key in sorted(PER_CPU_REQUIRED_KEYS):
+        dirty = _sample_exports()
+        del dirty["per_cpu"][key]
+        with pytest.raises(AssertionError) as excinfo:
+            verify_exports(dirty, 4, "bpftrace v0.25.0",
+                           expected)
+        assert "missing required key" in str(excinfo.value)
+        assert key in str(excinfo.value)
+    for key in sorted(TRANSPORT_CYCLE_REQUIRED_KEYS):
+        dirty = _sample_exports()
+        del dirty["transport"]["cycles"][2][key]
+        with pytest.raises(AssertionError) as excinfo:
+            verify_exports(dirty, 4, "bpftrace v0.25.0",
+                           expected)
+        assert "missing required key" in str(excinfo.value)
+        assert key in str(excinfo.value)
+    caller = owned_caller(packaged_profile())
+    cycle = {"epoch": "101", "retained_seconds": "0"}
+    for key in sorted(WORKER_RECEIPT_REQUIRED_KEYS):
+        receipt = _sample_worker_receipt()
+        del receipt[key]
+        with pytest.raises(AssertionError) as excinfo:
+            verify_worker_receipt(receipt, cycle, 4, caller)
+        assert "missing required key" in str(excinfo.value)
+        assert key in str(excinfo.value)
+    # A short cycle refuses TYPED at the worker
+    # verdict too (never `KeyError`): a missing
+    # epoch fails the canonical helper, a missing
+    # retention fails the retention equality.
+    with pytest.raises(AssertionError):
+        verify_worker_receipt(_sample_worker_receipt(),
+                              {"retained_seconds": "0"}, 4,
+                              caller)
+    with pytest.raises(AssertionError):
+        verify_worker_receipt(_sample_worker_receipt(),
+                              {"epoch": "101"}, 4, caller)
+
+
+def test_offline_export_verdict_compares_percpu_counts_to_stream():
+    """Exported per-CPU counts must equal the reparsed stream.
+
+    The pinned sums plus the host reparse are not
+    enough: a contradictory exported `counts` map
+    (99 requests against a stream reporting 2)
+    refuses NAMED, as do a foreign map, an
+    aliased bucket, and an unshaped counts value —
+    while the clean breakdown verifies. The
+    counts/sums/stream triple cannot disagree in
+    any direction: sums-vs-pins, reparse-vs-sums,
+    and counts-vs-reparse each refuse.
+    """
+    expected = _sample_digests()
+    assert len(verify_exports(_sample_exports(), 4,
+                              "bpftrace v0.25.0",
+                              expected)) == 7
+    # The reported shape: exported counts
+    # contradict the reparsed tracer stream.
+    dirty = _sample_exports()
+    dirty["per_cpu"]["counts"] = {"@journal_req": {"0": 99},
+                                  "@journal_res": {"0": 0}}
+    with pytest.raises(AssertionError,
+                       match="counts disagree with the host "
+                             "reparsed"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    # Same totals, wrong breakdown: sums agree
+    # with the stream, counts do not.
+    dirty = _sample_exports()
+    dirty["per_cpu"]["counts"] = {"@journal_req": {"0": 1,
+                                                   "1": 1},
+                                  "@journal_res": {"1": 2}}
+    with pytest.raises(AssertionError,
+                       match="counts disagree with the host "
+                             "reparsed"):
+        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+    # A foreign map, an aliased bucket, and an
+    # unshaped counts value each refuse.
+    for counts in ({"@journal_req": {"0": 2},
+                    "@journal_res": {"1": 2},
+                    "@foreign": {"0": 1}},
+                   {"@journal_req": {"0": 1, "00": 1},
+                    "@journal_res": {"1": 2}},
+                   {"@journal_req": {"0": 2},
+                    "@journal_res": {"1": "2"}},
+                   ["@journal_req", "@journal_res"]):
+        dirty = _sample_exports()
+        dirty["per_cpu"]["counts"] = counts
+        with pytest.raises(AssertionError):
             verify_exports(dirty, 4, "bpftrace v0.25.0",
                            expected)
 
@@ -4564,6 +4889,15 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     binary = binary_under_test()
     pages = 4
     proc = run_ssh(lease, ["uname", "-r"], timeout=60)
+    # RAW release binding BEFORE scrubbing: the
+    # export/probe release check below compares raw
+    # equality via digests (comparing censored
+    # releases would false-pass two kernels
+    # differing only inside a censored span). Only
+    # the digest stays in this frame — never the
+    # raw bytes.
+    raw_release_digest = hashlib.sha256(
+        proc.stdout.strip().encode("utf-8")).hexdigest()
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "guest release unreadable"
     release = proc.stdout.strip()
@@ -4606,6 +4940,11 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
         "guest collection failed: %s" % censor(proc.stderr[-500:])
     proc = run_ssh(lease, guest_read_argv(
         "%s/out/journal-gate.json" % remote, sudo=True), timeout=60)
+    # RAW export/probe binding BEFORE scrubbing
+    # (same sanctioned window as the refusal marker
+    # scans): only the boolean stays in this frame.
+    export_matches_probed = _raw_export_release_digest(
+        proc.stdout) == raw_release_digest
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 0 and len(proc.stdout) <= 1048576
     exports = _parse_export_json(proc.stdout)
@@ -4622,12 +4961,15 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
                             expected)
     assert len(epochs) == 7
     # Precomputed boolean (the verdict diagnostic rule):
-    # pytest's own explanation for a raw comparison would
-    # re-emit the parsed guest release — the message names
-    # the check without interpolating it. The leased
-    # release on the other side is scrubbed-final.
-    release_bound = exports["kernel_release"] == release
-    assert release_bound, \
+    # the export/probe release check compares RAW
+    # equality — the digest binding ran over the RAW
+    # export bytes before scrubbing, against the RAW
+    # probe binding above (comparing censored
+    # releases would false-pass two kernels
+    # differing only inside a censored span). The
+    # message names the check without
+    # interpolating either side.
+    assert export_matches_probed, \
         "export kernel release disagrees with the probed guest"
     caller = owned_caller(packaged_profile())
     fetched_transport = fetch_transport_bytes(
@@ -4755,6 +5097,14 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     """
     binary = binary_under_test()
     proc = run_ssh(lease, ["uname", "-r"], timeout=60)
+    # RAW release binding BEFORE scrubbing: the
+    # suffix check below compares raw equality via
+    # digests (comparing censored releases would
+    # false-pass two kernels differing only inside
+    # a censored span). Only the digest stays in
+    # this frame — never the raw bytes.
+    raw_release_digest = hashlib.sha256(
+        proc.stdout.strip().encode("utf-8")).hexdigest()
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "guest release unreadable"
     release = proc.stdout.strip()
@@ -4777,6 +5127,10 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
                    timeout=120)
     claimed_attach, claimed_shared = _refusal_stream_markers(
         proc.stdout, proc.stderr)
+    # RAW suffix binding BEFORE scrubbing (same
+    # sanctioned window as the marker scan): the
+    # comparison below is raw equality via digests.
+    raw_suffix_digest = _raw_refusal_kernel_digest(proc.stderr)
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 3, \
         "subfloor journal path did not refuse: exit %d" % proc.returncode
@@ -4786,17 +5140,29 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     # Branch 2: the floor gate refuses before the status gate runs.
     assert FLOOR_FIX in proc.stderr
     # The refusal's `(this kernel: X)` suffix binds to the
-    # probed guest release: a refusal naming any other
-    # kernel (or no kernel — a missing/unparseable suffix
-    # refuses too, since the binary always emits it)
-    # refuses here. Both sides are scrubbed streams, and
-    # both censor again before interpolating.
+    # probed guest release by RAW equality (digest to
+    # digest): a refusal naming any other kernel refuses
+    # here — even one differing from the probe ONLY
+    # inside a censored span (censoring both sides first
+    # would false-pass that shape). The presence refusal
+    # keeps its exact original position and message (a
+    # missing/unparseable suffix refuses here since the
+    # binary always emits it); the raw binding above
+    # agrees with the scrubbed parse whenever the
+    # needles are present (needles and parens pass the
+    # censor byte-identical), so a None binding always
+    # coincides with this refusal. Censored forms appear
+    # ONLY in the failure message (raw guest bytes never
+    # interpolate); the scrubbed-side parse stays as the
+    # display source.
     fix_line = next(line for line in proc.stderr.splitlines()
                     if FLOOR_FIX in line)
     suffix = re.search(r"\(this kernel: ([^()]*)\)", fix_line)
     assert suffix, \
         "subfloor refusal fix line names no guest kernel"
-    assert suffix.group(1) == release, \
+    suffix_matches = raw_suffix_digest is not None and \
+        raw_suffix_digest == raw_release_digest
+    assert suffix_matches, \
         "subfloor refusal names kernel %r, not the probed " \
         "guest %r" % (censor(suffix.group(1)), censor(release))
     # The marker scan ran over the RAW streams above (a
@@ -5002,7 +5368,9 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
         "the vm-journal registration must stream receipts"
 
 
-def _mocked_positive_replies(stdout="", probe_code=0, refusal_err=None):
+def _mocked_positive_replies(stdout="", probe_code=0, refusal_err=None,
+                             probe_release="7.0.0-43-generic",
+                             export_release="7.0.0-43-generic"):
     """Reply script for a mocked eligible-leg run.
 
     Mirrors the live leg's remote-command order: release,
@@ -5020,6 +5388,9 @@ def _mocked_positive_replies(stdout="", probe_code=0, refusal_err=None):
     caller (fetch-level behavior has its own legs). The
     refusal stderr defaults to the clean typed shape;
     callers probing the marker scan pass `refusal_err`.
+    The probe/export releases default to the matching
+    plain pair; callers probing the raw release binding
+    pass hex-suffixed pairs.
     """
     from subprocess import CompletedProcess
 
@@ -5027,11 +5398,11 @@ def _mocked_positive_replies(stdout="", probe_code=0, refusal_err=None):
         return CompletedProcess([], code, out, err)
 
     exports = _sample_exports()
-    exports["kernel_release"] = "7.0.0-43-generic"
+    exports["kernel_release"] = export_release
     if refusal_err is None:
         refusal_err = FROZEN_CODE + "\n" + UNADMITTED_FIX
     return iter([
-        reply(exports["kernel_release"]),
+        reply(probe_release),
         reply("ordinary"),
         reply(_tracer_lock_version()),
         reply("", "", 1),
@@ -5262,6 +5633,81 @@ def test_offline_mocked_entry_refuses_duplicate_export(monkeypatch):
             _positive_owned_cycles(("x", "unused", "1"),
                                    "/tmp/memveil-journal-gate")
     assert "live positive legs: PASS" not in buf.getvalue()
+
+
+@pytest.mark.parametrize("probe, export, verdict", (
+    ("7.0.0-build-0x1234", "7.0.0-build-0x5678", "refuse"),
+    ("7.0.0-build-0x1234", "7.0.0-build-0x1234", "pass"),
+))
+def test_offline_positive_release_binding_compares_raw_kernels(
+        monkeypatch, capsys, probe, export, verdict):
+    """The export/probe release check compares RAW releases.
+
+    The eligible twin of the subfloor raw-kernel leg:
+    an export naming a kernel that differs from the
+    probe ONLY inside a censored span refuses (the old
+    censored comparison passed this shape), while
+    identical hex-suffixed releases pass the binding
+    and the mocked leg completes. Mocked transports,
+    no lease.
+    """
+    import io
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "ship_tree", lambda *a: None)
+    monkeypatch.setattr(module, "verify_exports",
+                        lambda *a: range(7))
+    monkeypatch.setattr(module, "fetch_transport_bytes",
+                        lambda *a: _sample_exports()["transport"])
+    monkeypatch.setattr(module, "fetch_guest_receipt",
+                        lambda *a: {"rows": [["shared", "4", 0],
+                                             ["private", "4", 0]]})
+    monkeypatch.setattr(module, "verify_worker_receipt",
+                        lambda *a: None)
+    monkeypatch.setenv(MODULE_VAR, os.path.abspath(__file__))
+    replies = _mocked_positive_replies(probe_release=probe,
+                                       export_release=export)
+
+    def routed_run_ssh(lease, remote_argv, timeout=120):
+        if len(remote_argv) == 1 and \
+                "rm -rf" in remote_argv[0]:
+            return subprocess.CompletedProcess([], 0, "", "")
+        if len(remote_argv) == 1 and \
+                remote_argv[0].startswith("find "):
+            return subprocess.CompletedProcess([], 0, "", "")
+        if len(remote_argv) == 1 and \
+                remote_argv[0].startswith("sh -c "):
+            return subprocess.CompletedProcess([], 0, "", "")
+        if remote_argv[0] == "cat" and remote_argv[1].endswith(
+                "/" + GATE_SENTINEL_NAME):
+            return subprocess.CompletedProcess(
+                [], 0, module._gate_tokens[
+                    "/tmp/memveil-journal-gate"], "")
+        return next(replies)
+
+    monkeypatch.setattr(module, "run_ssh", routed_run_ssh)
+    # Mocked-receipt rule (see the residue leg): the leg
+    # body runs under a captured stdout, so a production
+    # receipt can never reach real stdout from a mocked
+    # path.
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        if verdict == "pass":
+            _positive_owned_cycles(("x", "unused", "1"),
+                                   "/tmp/memveil-journal-gate")
+        else:
+            with pytest.raises(AssertionError,
+                               match="disagrees with the probed "
+                                     "guest"):
+                _positive_owned_cycles(("x", "unused", "1"),
+                                       "/tmp/memveil-journal-gate")
+    if verdict == "pass":
+        assert buf.getvalue().count(
+            "live positive legs: PASS") == 1
+    else:
+        assert "live positive legs: PASS" not in buf.getvalue()
+    assert capsys.readouterr().out == "", \
+        "a mocked leg must print no production receipt to real stdout"
 
 
 def test_offline_subfloor_residue_covers_stdout(monkeypatch):
@@ -5497,6 +5943,72 @@ def test_offline_subfloor_refusal_binds_probed_kernel(
         assert buf.getvalue().count(
             "live floor-refusal legs: PASS") == 1
     else:
+        assert "live floor-refusal legs: PASS" not in \
+            buf.getvalue()
+    assert capsys.readouterr().out == "", \
+        "a mocked leg must print no production receipt to real stdout"
+
+
+@pytest.mark.parametrize("probe, named, verdict", (
+    ("6.8.0-build-0x1234", "6.8.0-build-0x5678", "refuse"),
+    ("6.8.0-build-0x1234", "6.8.0-build-0x1234", "pass"),
+))
+def test_offline_subfloor_refusal_compares_raw_kernels(
+        monkeypatch, capsys, probe, named, verdict):
+    """The suffix binding compares RAW releases, not censored ones.
+
+    Two kernels differing ONLY inside a censored span
+    (`...-0x1234` vs `...-0x5678`, both censoring to
+    `...-[redacted]`) refuse — the reported shape —
+    while identical hex-suffixed releases pass. The
+    refusal message carries censored forms only: no
+    raw release bytes. Mocked transports, no lease.
+    """
+    import io
+    from subprocess import CompletedProcess
+
+    module = sys.modules[__name__]
+    replies = iter([
+        CompletedProcess([], 0, probe + "\n", ""),
+        CompletedProcess([], 0, "module_a module_b", ""),
+        CompletedProcess([], 3, "",
+                         "%s\n%s (this kernel: %s)"
+                         % (FROZEN_CODE, FLOOR_FIX, named)),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "module_a module_b", ""),
+    ])
+    monkeypatch.setattr(module, "run_ssh",
+                        lambda *args, **kwargs: next(replies))
+    monkeypatch.setattr(module, "binary_under_test",
+                        lambda: "unused")
+    for name in ("require_remote_dir_absent", "ship_tree",
+                 "confirm_remote_dir_adopted"):
+        monkeypatch.setattr(module, name, lambda *args: None)
+    monkeypatch.setattr(module, "claim_remote_dir",
+                        lambda *args: "token")
+    monkeypatch.setattr(module, "_remove_owned_dir",
+                        lambda *args, **kwargs: None)
+    # Mocked-receipt rule (see the positive residue leg):
+    # the leg body runs under a captured stdout, so a
+    # production receipt can never reach real stdout from
+    # a mocked path.
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        if verdict == "pass":
+            module._subfloor_refusal(("x", "unused", "1"),
+                                     "/tmp/memveil-journal-gate")
+        else:
+            with pytest.raises(AssertionError) as excinfo:
+                module._subfloor_refusal(("x", "unused", "1"),
+                                         "/tmp/memveil-journal-gate")
+    if verdict == "pass":
+        assert buf.getvalue().count(
+            "live floor-refusal legs: PASS") == 1
+    else:
+        assert "not the probed guest" in str(excinfo.value)
+        assert "0x1234" not in str(excinfo.value)
+        assert "0x5678" not in str(excinfo.value)
+        assert "[redacted]" in str(excinfo.value)
         assert "live floor-refusal legs: PASS" not in \
             buf.getvalue()
     assert capsys.readouterr().out == "", \
