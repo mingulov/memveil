@@ -517,6 +517,15 @@ _LOOPBACK_NAMES = frozenset({"localhost"})
 def _normalize_lease_endpoint(lease):
     """Endpoint identity for duplicate comparison.
 
+    The check answers "same harness?", and the harness
+    is identified by host+port ONLY: the username plays
+    no role in identity (the same harness under a
+    different user is still one harness). User validation
+    stays as input validation — only well-formed parsed
+    tuples reach here (the lease parser strictly
+    validates every component first) — it just does not
+    enter the comparison.
+
     Ports compare as integers (`02224` and `2224` spell one
     SSH port); hosts normalize as parsed IP addresses when
     they parse — `ipaddress` first, then numeric-only
@@ -525,12 +534,9 @@ def _normalize_lease_endpoint(lease):
     spellings otherwise; the loopback range (`is_loopback`),
     the unspecified addresses (`is_unspecified`, which
     connect() routes to loopback), and the `localhost`
-    name unify into one "local" group. Usernames stay
-    case-sensitive (SSH usernames are). Only well-formed
-    parsed tuples reach here (the lease parser strictly
-    validates every component first).
+    name unify into one "local" group.
     """
-    user, host, port = lease
+    _, host, port = lease
     try:
         addr = ipaddress.ip_address(host)
     except ValueError:
@@ -552,14 +558,16 @@ def _normalize_lease_endpoint(lease):
             or (host_key[0] == "ip" and (host_key[1].is_loopback
                                          or host_key[1].is_unspecified)):
         host_key = "local"
-    return (user, host_key, int(port))
+    return (host_key, int(port))
 
 
 def refuse_duplicate_lease(lease, other_var):
     """Upfront duplicate-endpoint refusal for one live leg.
 
     When the other lease var names the same endpoint, fail
-    loudly: two legs must never share one harness. A missing
+    loudly: two legs must never share one harness. The
+    endpoint key is host+port only — the same harness
+    under a different user still refuses. A missing
     or malformed other lease is not a duplicate (the owning
     leg reports its own BLOCKED receipt).
     """
@@ -3815,6 +3823,157 @@ def test_offline_unexpected_verifier_errors_convert_named(monkeypatch):
     assert "live positive legs: PASS" not in buf.getvalue()
 
 
+def test_offline_transport_failures_keep_identity(monkeypatch):
+    """SSH transport failures keep their identity past the live block.
+
+    A `TimeoutExpired` (hung guest) or `FileNotFoundError`
+    (missing `ssh`) from a mid-leg fetch propagates with its
+    OWN type — never converted to the named shape-bug
+    ValueError (a hung guest is not a guest-data bug). The
+    timeout's partial guest payload (stdout/stderr) still
+    scrubs through the censor; the OS error re-raises
+    byte-identical. The handler order (transport handlers
+    BEFORE the generic catch-all, `BlockedReceipt`
+    passthrough above both) is pinned by parsing this
+    module, so a reorder fails here.
+    """
+    import ast
+    import io
+    from subprocess import CompletedProcess
+
+    module = sys.modules[__name__]
+
+    # Handler order first: the verification block in
+    # `_positive_owned_cycles` must list its handlers
+    # AssertionError, ValueError, BlockedReceipt,
+    # TimeoutExpired, OSError, then the generic
+    # catch-all — transport BEFORE the catch-all, the
+    # BLOCKED passthrough above both.
+    with open(os.path.abspath(__file__), encoding="utf-8") as stream:
+        tree = ast.parse(stream.read())
+    funcs = [node for node in ast.walk(tree)
+             if isinstance(node, ast.FunctionDef)
+             and node.name == "_positive_owned_cycles"]
+    assert len(funcs) == 1
+    blocks = [node for node in ast.walk(funcs[0])
+              if isinstance(node, ast.Try) and len(node.handlers) > 2]
+    assert len(blocks) == 1, \
+        "the verification block must stay one try"
+    kinds = []
+    for handler in blocks[0].handlers:
+        if handler.type is None:
+            kinds.append("Exception")
+        elif isinstance(handler.type, ast.Name):
+            kinds.append(handler.type.id)
+        elif isinstance(handler.type, ast.Attribute) and \
+                isinstance(handler.type.value, ast.Name):
+            kinds.append(handler.type.value.id + "." +
+                         handler.type.attr)
+        else:
+            kinds.append("?")
+    assert kinds == ["AssertionError", "ValueError", "BlockedReceipt",
+                     "subprocess.TimeoutExpired", "OSError",
+                     "Exception"], kinds
+
+    # Mocked eligible run whose exports verify, so the
+    # mid-leg fetches (and their transport failures) are
+    # reached: the sample export's ship digests rebind to
+    # the files the leg hashes, and the transport body
+    # rebinds to its own digest.
+    exports = _sample_exports()
+    transport = exports["transport"]
+    transport["module_sha256"] = _file_sha256(
+        os.path.abspath(__file__))
+    transport["runner_sha256"] = _file_sha256(
+        os.path.join(REPO, "tests", "confidential",
+                     "owned_region.py"))
+    transport["oracle_source_sha256"] = _file_sha256(
+        os.path.join(REPO, "tests", "kernel",
+                     "memveil_region_oracle.c"))
+    tbody = json.dumps(transport).encode()
+    exports["transport_sha256"] = hashlib.sha256(tbody).hexdigest()
+    replies = list(_mocked_positive_replies())
+    for pos, scripted in enumerate(replies):
+        if "journal-gate-export" in scripted.stdout:
+            replies[pos] = CompletedProcess(
+                [], 0, json.dumps(exports), "")
+    scripted = iter(replies)
+    monkeypatch.setattr(module, "ship_tree", lambda *a: None)
+    monkeypatch.setattr(module, "binary_under_test",
+                        lambda: "unused")
+    monkeypatch.setenv(MODULE_VAR, os.path.abspath(__file__))
+
+    def routed(lease, remote_argv, timeout=120):
+        if len(remote_argv) == 1 and \
+                remote_argv[0].startswith(("find ", "sh -c ")):
+            return CompletedProcess([], 0, "", "")
+        if remote_argv[0] == "cat" and remote_argv[1].endswith(
+                "/" + GATE_SENTINEL_NAME):
+            return CompletedProcess(
+                [], 0, module._gate_tokens[
+                    "/tmp/memveil-journal-gate"], "")
+        return next(scripted)
+
+    monkeypatch.setattr(module, "run_ssh", routed)
+
+    def boom_bytes(exc):
+        def raiser(lease, remote_argv, timeout=120):
+            raise exc
+        return raiser
+
+    # A timeout on a cycle-receipt fetch (the transport
+    # fetch succeeds first): the SAME type re-raises,
+    # with the same cmd/args — only the guest payload
+    # attributes scrub.
+    ssh_cmd = ["ssh", "-p", "2224", "mvtest@127.0.0.1",
+               "sudo", "-n", "cat", "receipt"]
+    hung = subprocess.TimeoutExpired(
+        ssh_cmd, 60,
+        output=b"partial guest dump 0xdeadbeef trailing",
+        stderr=b"route via 10.9.8.7 failed")
+
+    def receipt_boom(lease, remote_argv, timeout=120):
+        if remote_argv[-1].endswith("transport.json"):
+            return CompletedProcess(remote_argv, 0, tbody, b"")
+        raise hung
+
+    monkeypatch.setattr(module, "run_ssh_bytes", receipt_boom)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        with pytest.raises(subprocess.TimeoutExpired) as excinfo:
+            _positive_owned_cycles(("x", "unused", "1"),
+                                   "/tmp/memveil-journal-gate")
+    assert "live positive legs: PASS" not in buf.getvalue()
+    assert type(excinfo.value) is subprocess.TimeoutExpired
+    assert excinfo.value.cmd == ssh_cmd
+    assert excinfo.value.timeout == 60
+    assert isinstance(excinfo.value.stdout, bytes)
+    assert b"0xdeadbeef" not in excinfo.value.stdout
+    assert b"[redacted]" in excinfo.value.stdout
+    assert b"partial guest dump" in excinfo.value.stdout
+    assert b"10.9.8.7" not in excinfo.value.stderr
+    assert b"[redacted]" in excinfo.value.stderr
+
+    # A missing `ssh` on the transport fetch propagates
+    # UNCHANGED: same type, same errno/filename/message —
+    # never the named shape-bug ValueError.
+    missing = FileNotFoundError(2, "No such file or directory",
+                                "ssh")
+    monkeypatch.setattr(module, "run_ssh_bytes",
+                        boom_bytes(missing))
+    scripted = iter(list(replies))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        with pytest.raises(FileNotFoundError) as excinfo:
+            _positive_owned_cycles(("x", "unused", "1"),
+                                   "/tmp/memveil-journal-gate")
+    assert "live positive legs: PASS" not in buf.getvalue()
+    assert type(excinfo.value) is FileNotFoundError
+    assert excinfo.value.errno == 2
+    assert excinfo.value.filename == "ssh"
+    assert str(excinfo.value) == str(missing)
+
+
 def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
     """The depth-cap refusal leaves no raw guest bytes in ANY frame.
 
@@ -6586,11 +6745,15 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     # the per-CPU section and its receipt — and re-raises the
     # SAME type/message with `from None`, so `-l --tb=long`
     # prints no raw guest value from this frame. An
-    # unexpected (non-`AssertionError`/`ValueError`)
-    # failure re-raises as a NAMED ValueError instead
-    # (class closure — never the original message, which
-    # can carry guest bytes); `BlockedReceipt` passes
-    # through unconverted (a verdict, never evidence).
+    # unexpected (non-`AssertionError`/`ValueError`,
+    # non-transport) failure re-raises as a NAMED
+    # ValueError instead (class closure — never the
+    # original message, which can carry guest bytes);
+    # `BlockedReceipt` passes through unconverted (a
+    # verdict, never evidence), and SSH transport
+    # failures (`TimeoutExpired`, `OSError`) keep their
+    # own identity below — a hung guest is never a
+    # shape bug.
     # `expected`, `caller`, and the boolean verdicts are
     # lane-owned and stay; `proc` is already scrubbed at
     # every site below and re-scrubs (idempotent) for
@@ -6672,6 +6835,58 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
         # passes through unconverted (no guest data is
         # at stake, and converting it would forge a
         # failure from an unattempted leg).
+        raise
+    except subprocess.TimeoutExpired as exc:
+        # Transport failure, not guest-data handling: a
+        # hung guest (or a wedged SSH) keeps its OWN
+        # identity — converting it to the named
+        # shape-bug ValueError below would make it
+        # indistinguishable from adversarial guest data.
+        # The exception's partial guest payload
+        # (stdout/stderr) scrubs through the censor
+        # first; then the SAME exception re-raises
+        # unchanged (same type, same cmd/args — only the
+        # payload attributes change). This frame's guest
+        # holdings still rebind (the traceback stays
+        # clean) exactly like the other handlers.
+        proc = scrub_guest_proc(proc)
+        exports = {}
+        epochs = []
+        fetched_transport = {}
+        cycle = {}
+        receipt = {}
+        second = {}
+        percpu = {}
+        if exc.stdout is not None:
+            exc.stdout = _scrub_stream(exc.stdout)
+        if exc.stderr is not None:
+            exc.stderr = _scrub_stream(exc.stderr)
+        raise
+    except OSError:
+        # Transport failure, not guest-data handling: a
+        # missing `ssh` binary (or any other local exec
+        # failure) re-raises UNCHANGED — no message
+        # rewrite, no conversion to the shape-bug
+        # ValueError below. No scrubbing is needed: an
+        # OSError from the local exec carries no guest
+        # payload by construction (it names only the
+        # local command that failed to start). That
+        # holds only while the raise site is the local
+        # `subprocess` call itself — were a
+        # guest-derived string ever interpolated into
+        # the failing path or argv, the message would
+        # need censoring here first. This frame's guest
+        # holdings still rebind (the traceback stays
+        # clean) exactly like the other handlers; the
+        # exception itself is untouched.
+        proc = scrub_guest_proc(proc)
+        exports = {}
+        epochs = []
+        fetched_transport = {}
+        cycle = {}
+        receipt = {}
+        second = {}
+        percpu = {}
         raise
     except Exception:
         # Class closure (see `verify_exports`): ANY
@@ -6958,10 +7173,18 @@ def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
     refuse_duplicate_lease(lease, SUBFLOOR_VAR)
     # Normalized duplicates refuse in BOTH the row guard and
     # the live-leg upfront check: leading-zero ports, host
-    # case variants, numeric-IP spellings, and local
-    # spellings (loopback plus unspecified, which
-    # connect() routes to loopback) name one endpoint.
+    # case variants, numeric-IP spellings, local spellings
+    # (loopback plus unspecified, which connect() routes
+    # to loopback), and username variants (the user plays
+    # no role in identity — the same harness under a
+    # different user, alone or combined with a spelling
+    # variant, is still one harness) name one endpoint.
     duplicates = (
+        ("mvtest@127.0.0.1:2224", "root@127.0.0.1:2224"),
+        ("mvtest@127.0.0.1:2224", "MVTEST@127.0.0.1:2224"),
+        ("root@127.0.0.1:2224", "other@127.0.0.1:2224"),
+        ("mvtest@127.0.0.1:2224", "root@localhost:02224"),
+        ("MVTEST@[::1]:2224", "mvtest@127.0.0.1:2224"),
         ("mvtest@127.0.0.1:2224", "mvtest@127.0.0.1:02224"),
         ("mvtest@127.0.0.1:2224", "mvtest@127.0.0.2:2224"),
         ("mvtest@127.0.0.1:2224", "mvtest@127.1:2224"),
@@ -7003,12 +7226,11 @@ def test_offline_duplicate_lease_endpoints_refused(monkeypatch, capsys):
         with pytest.raises(AssertionError, match="same endpoint"):
             refuse_duplicate_lease(_parse_lease_tuple(LEASE_VAR),
                                    SUBFLOOR_VAR)
-    # Distinct endpoints pass: different ports, users (names
-    # stay case-sensitive), and non-loopback hosts.
+    # Distinct endpoints pass: different ports and
+    # non-loopback hosts (usernames alone never
+    # distinguish — those pairs moved to `duplicates`).
     distinct = (
         ("mvtest@127.0.0.1:2224", "mvtest@127.0.0.1:2223"),
-        ("mvtest@127.0.0.1:2224", "other@127.0.0.1:2224"),
-        ("mvtest@127.0.0.1:2224", "MVTEST@127.0.0.1:2224"),
         ("mvtest@host-a.example:2224", "mvtest@host-b.example:2224"),
         ("mvtest@[::1]:2224", "mvtest@[::1]:2223"),
         ("mvtest@[2001:db8::1]:2224", "mvtest@[2001:db8::2]:2224"),
