@@ -655,23 +655,73 @@ def _require_shell_safe_argv(remote_argv):
                 "and send one element)" % (element,))
 
 
-def run_ssh(lease, remote_argv, timeout=120):
-    """One bounded remote command; never provisions, never hangs.
+def _ssh_command_shape(remote_argv):
+    """Lane-owned command word naming the probe in refusals.
 
-    The fail-closed argv rule applies (see above):
-    single pre-built elements pass verbatim, every
-    other argv validates element-wise first.
+    Multi-element argv names its command word
+    directly; a single pre-built element names its
+    first word. Every call site builds argv from
+    lane-owned words (the only guest-derived argv
+    content — receipt names — rides at later
+    positions), and the refusal message censors the
+    label anyway, so zero guest bytes interpolate.
+    Callers validate first (the fail-closed argv
+    rule), so the word always exists.
     """
-    _require_shell_safe_argv(remote_argv)
+    first = remote_argv[0]
+    if len(remote_argv) == 1:
+        first = first.split()[0]
+    return first
+
+
+def _exec_ssh(lease, remote_argv, timeout, text_mode, stdin, shape):
+    """The ONE ssh exec site: argv build, subprocess, clean failures.
+
+    All three ssh call sites (`run_ssh`,
+    `run_ssh_bytes`, `ship_tree`) run through here —
+    no other `subprocess.run(["ssh", ...])` may
+    exist. `stdin` is explicit (bytes, an open file,
+    or DEVNULL): the `run_ssh` pair passes DEVNULL,
+    `ship_tree` streams its open tarball. Bytes
+    stdin travels as `input` (a file slot cannot
+    carry bytes); every other value passes as
+    `stdin` unchanged.
+
+    Timeout: a FRESH scrubbed `TimeoutExpired`
+    raises `from None` (the R30 rule — the original
+    traceback's `subprocess.py` frames hold raw
+    partial guest output as locals). Type, cmd, and
+    timeout are unchanged; only the traceback is
+    clean.
+
+    Decode: guest bytes the gate consumes as text
+    MUST be valid UTF-8 — undecodable bytes are
+    malformed evidence, not data — so a text-mode
+    `UnicodeDecodeError` refuses NAMED `from None`
+    (a static message naming the lane-owned command
+    shape; zero guest bytes interpolated), cutting
+    the stdlib decode frames out of the printed
+    traceback. surrogateescape/replace-and-continue
+    is deliberately NOT used: silent mojibake in
+    release strings, listings, or digests would
+    corrupt verdicts. Bytes mode never decodes, so
+    it never takes this path (its strict
+    `json.loads(bytes)` failures surface through the
+    fetch sanitize wraps instead).
+    """
     user, host, port = lease
+    argv = ["ssh", "-p", port, "-o", "BatchMode=yes",
+           "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
+           "-o", "ForwardX11=no", "%s@%s" % (user, host)] \
+        + list(remote_argv)
+    if isinstance(stdin, (bytes, bytearray)):
+        extra = {"input": bytes(stdin)}
+    else:
+        extra = {"stdin": stdin}
     try:
         return subprocess.run(
-            ["ssh", "-p", port, "-o", "BatchMode=yes",
-             "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
-             "-o", "ForwardX11=no", "%s@%s" % (user, host)]
-            + remote_argv,
-            stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=timeout)
+            argv, capture_output=True, text=text_mode,
+            timeout=timeout, **extra)
     except subprocess.TimeoutExpired as exc:
         # Fresh raise, clean traceback: the original
         # traceback's `subprocess.py` frames hold the raw
@@ -686,7 +736,9 @@ def run_ssh(lease, remote_argv, timeout=120):
         # no stdlib frame left to leak. The TYPE is
         # unchanged, so callers still see
         # `TimeoutExpired` (transport-failure identity
-        # kept); only the traceback is clean.
+        # kept); only the traceback is clean. Partial
+        # output on timeout arrives undecided (bytes or
+        # str) — `_scrub_stream` handles both.
         out = exc.stdout
         err = exc.stderr
         if out is not None:
@@ -696,6 +748,36 @@ def run_ssh(lease, remote_argv, timeout=120):
         raise subprocess.TimeoutExpired(
             exc.cmd, exc.timeout, output=out,
             stderr=err) from None
+    except UnicodeDecodeError:
+        # Named refusal, clean traceback (see the
+        # docstring): the stdlib decode frames hold
+        # the raw guest bytes (`data`, `stdout`,
+        # `stderr`), so the bare `UnicodeDecodeError`
+        # never escapes — a static message naming the
+        # command SHAPE raises `from None` instead.
+        # The shape label is lane-owned and censored;
+        # no guest byte interpolates. Refusing (not
+        # sanitizing-and-continuing) is the verdict
+        # rule: undecodable bytes are malformed
+        # evidence, and mojibake-tolerant decoding
+        # would corrupt release/listing/digest
+        # comparisons silently.
+        raise ValueError(
+            "refusing malformed guest text output from %s: "
+            "not valid UTF-8" % censor(shape)) from None
+
+
+def run_ssh(lease, remote_argv, timeout=120):
+    """One bounded remote command; never provisions, never hangs.
+
+    The fail-closed argv rule applies (see above):
+    single pre-built elements pass verbatim, every
+    other argv validates element-wise first.
+    """
+    _require_shell_safe_argv(remote_argv)
+    return _exec_ssh(lease, remote_argv, timeout, True,
+                     subprocess.DEVNULL,
+                     _ssh_command_shape(remote_argv))
 
 
 def run_ssh_bytes(lease, remote_argv, timeout=120):
@@ -712,34 +794,9 @@ def run_ssh_bytes(lease, remote_argv, timeout=120):
     other argv validates element-wise first.
     """
     _require_shell_safe_argv(remote_argv)
-    user, host, port = lease
-    try:
-        return subprocess.run(
-            ["ssh", "-p", port, "-o", "BatchMode=yes",
-             "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
-             "-o", "ForwardX11=no", "%s@%s" % (user, host)]
-            + remote_argv,
-            stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        # Fresh raise, clean traceback (see `run_ssh`):
-        # the original traceback's `subprocess.py`
-        # frames hold the raw partial guest output as
-        # locals, so the partial byte streams scrub
-        # through the censor and a FRESH
-        # `TimeoutExpired` (same cmd/timeout) raises
-        # `from None` — its traceback starts HERE.
-        # The TYPE is unchanged (transport-failure
-        # identity kept); only the traceback is clean.
-        out = exc.stdout
-        err = exc.stderr
-        if out is not None:
-            out = _scrub_stream(out)
-        if err is not None:
-            err = _scrub_stream(err)
-        raise subprocess.TimeoutExpired(
-            exc.cmd, exc.timeout, output=out,
-            stderr=err) from None
+    return _exec_ssh(lease, remote_argv, timeout, False,
+                     subprocess.DEVNULL,
+                     _ssh_command_shape(remote_argv))
 
 
 def guest_read_argv(path, sudo):
@@ -1287,13 +1344,9 @@ def ship_tree(lease, files, remote_dir, timeout=180):
             for name, path in files:
                 archive.add(_resolve_ship_path(path), arcname=name)
         with open(bundle, "rb") as stream:
-            proc = subprocess.run(
-                ["ssh", "-p", lease[2], "-o", "BatchMode=yes",
-                 "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no",
-                 "-o", "ForwardX11=no", "%s@%s" % (lease[0], lease[1]),
-                 "tar xzf - -C '%s'" % remote_dir],
-                stdin=stream, capture_output=True, text=True,
-                timeout=timeout)
+            proc = _exec_ssh(
+                lease, ["tar xzf - -C '%s'" % remote_dir],
+                timeout, True, stream, "guest shipment")
             proc = scrub_guest_proc(proc)
         if proc.returncode:
             raise ValueError("guest shipment failed: %s"
@@ -4166,6 +4219,444 @@ def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
     for secret in witnessed:
         assert secret not in out, \
             "raw guest value leaked into the failing output"
+
+
+def test_offline_shipment_timeout_scrubs_traceback(tmp_path):
+    """A hung shipment leaks no raw guest bytes on either surface.
+
+    The real-subprocess leg above drives only the two
+    `run_ssh` helpers; `ship_tree` called `ssh`
+    DIRECTLY, so a hung shipment raised the original
+    TimeoutExpired with stdlib frames intact (2 raw
+    hits under `-q -s`, 7 under `-l --tb=long`).
+    This leg times out a REAL shipment subprocess
+    through the shared helper — a fakebin `ssh`
+    first on PATH prints runtime-generated
+    address/IP-like lines, then sleeps past a
+    1-second timeout — and lets it propagate under
+    BOTH surfaces (`-q -s` AND `-l --tb=long`).
+    Each surface requires the failure with
+    `TimeoutExpired` (type preserved, same
+    cmd/timeout, payload scrubbed — asserted inside
+    before the re-raise, which also proves the fake
+    actually ran) and the runtime-generated secrets
+    to appear NOWHERE in the full output. Staging
+    runs once at inner import inside a helper that
+    is deleted afterwards, so no inner frame ever
+    holds a secret local.
+    """
+    scratch = tmp_path / "test_ship_timeout_traceback.py"
+    scratch.write_text(
+        "import os\n"
+        "import secrets\n"
+        "import subprocess\n"
+        "from pathlib import Path\n"
+        "\n"
+        "import pytest\n"
+        "\n"
+        'pytest.register_assert_rewrite("test_journal")\n'
+        "import test_journal as j\n"
+        "\n"
+        "\n"
+        "def _stage_fake_ssh():\n"
+        '    value = "0x" + secrets.token_hex(4)\n'
+        '    ip = "10.%d.%d.%d" % (secrets.randbelow(200) + 1,\n'
+        "                          secrets.randbelow(256),\n"
+        "                          secrets.randbelow(256))\n"
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness_ship_timeout.txt")\n'
+        '    witness.write_text(value + "\\n" + ip + "\\n")\n'
+        '    fakebin = Path(__file__).with_name("fakebin_ship_timeout")\n'
+        "    fakebin.mkdir(exist_ok=True)\n"
+        '    script = fakebin / "ssh"\n'
+        "    lines = [\n"
+        '        "#!/bin/sh",\n'
+        '        "echo \'partial guest dump %s trailing\'" % value,\n'
+        '        "echo \'route via %s failed\' >&2" % ip,\n'
+        '        "exec sleep 30",\n'
+        "    ]\n"
+        '    script.write_text("\\n".join(lines) + "\\n")\n'
+        "    os.chmod(str(script), 0o755)\n"
+        "    os.environ[\"PATH\"] = str(fakebin) + os.pathsep + \\\n"
+        '        os.environ["PATH"]\n'
+        "\n"
+        "\n"
+        "_stage_fake_ssh()\n"
+        "del _stage_fake_ssh\n"
+        "\n"
+        "\n"
+        "def test_ship_tree_timeout_traceback_is_clean(tmp_path):\n"
+        '    target = tmp_path / "a.txt"\n'
+        '    target.write_text("x")\n'
+        "    try:\n"
+        '        j.ship_tree(("x", "unused", "1"),\n'
+        '                      [("a.txt", str(target))],\n'
+        '                      "/tmp/memveil-journal-gate", timeout=1)\n'
+        "    except subprocess.TimeoutExpired as exc:\n"
+        "        Path(__file__).with_name(\n"
+        '            "result_ship_timeout.txt").write_text(\n'
+        "                type(exc).__name__)\n"
+        "        assert type(exc) is subprocess.TimeoutExpired\n"
+        "        assert exc.timeout == 1\n"
+        '        assert exc.cmd[-1].startswith("tar xzf - -C ")\n'
+        '        assert b"[redacted]" in exc.stdout\n'
+        "        raise\n"
+        '    raise AssertionError("a hung shipment must time out")\n')
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for var in (LEASE_VAR, SUBFLOOR_VAR):
+        env.pop(var, None)
+    # The child pytest must not inherit ambient
+    # addopts (see the dispatcher-shape leg): drop
+    # the env var and clear config-file addopts in
+    # the child's own args.
+    env.pop("PYTEST_ADDOPTS", None)
+    for extra, surface in ((["-q", "-s"], "plain"),
+                            (["-q", "-l", "--tb=long"], "long")):
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-o", "addopts="]
+            + extra + ["-p", "no:cacheprovider", str(scratch)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=300, cwd=REPO, env=env)
+        out = proc.stdout + proc.stderr
+        # The inner test must FAIL (the timeout really
+        # fired through the shipment path — a fast
+        # return would fail it with AssertionError
+        # instead, which the result file below would
+        # catch); the result file pins the raised TYPE
+        # (`TimeoutExpired` preserved).
+        assert proc.returncode == 1, \
+            "the inner shipment leg must fail (%s):\n%s" % (
+                surface, out[-2000:])
+        assert "1 failed" in out, \
+            "the inner shipment test must run and fail (%s):\n%s" % (
+                surface, out[-2000:])
+        failed = [line for line in out.splitlines()
+                  if line.startswith("FAILED")]
+        assert len(failed) == 1 and \
+            "test_ship_tree_timeout_traceback_is_clean" in failed[0], \
+            "the inner shipment test must report FAILED " \
+            "(%s):\n%s" % (surface, out[-2000:])
+        assert (tmp_path / "result_ship_timeout.txt").read_text(
+        ).strip() == "TimeoutExpired", surface
+        witnessed = (tmp_path /
+                     "secret_witness_ship_timeout.txt").read_text().split()
+        assert len(witnessed) == 2, \
+            "the inner leg must witness its secrets (%s)" % surface
+        assert witnessed[0].startswith("0x") and \
+            len(witnessed[0]) == 10
+        assert len(witnessed[1].split(".")) == 4
+        for secret in witnessed:
+            assert secret not in out, \
+                "raw guest value leaked into the failing output " \
+                "(%s)" % surface
+
+
+def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
+    """Invalid guest UTF-8 refuses NAMED on either surface, never leaks.
+
+    Text-mode ssh used to let `UnicodeDecodeError`
+    escape from inside `communicate()`, with raw
+    guest bytes in the stdlib frames (1 raw hit
+    under the dispatcher flags, 4 under `-l
+    --tb=long`). The shared exec helper now refuses
+    NAMED instead: guest output the gate consumes as
+    text MUST be valid UTF-8, so undecodable bytes
+    are malformed evidence — never
+    sanitized-and-continued (mojibake-tolerant
+    decoding would corrupt release/listing/digest
+    verdicts silently). This leg drives a fakebin
+    `ssh` emitting invalid UTF-8 (a
+    runtime-generated address/IP line plus a 0xff
+    byte) on stdout ONLY, stderr ONLY, and BOTH —
+    plus a shipment through the same helper — and
+    lets each refusal propagate under BOTH surfaces.
+    Each surface requires all four failures with the
+    NAMED ValueError (the EXACT type asserted inside
+    — no `UnicodeDecodeError` escapes — with the
+    command shape and UTF-8 named, proven by result
+    files before each re-raise) and the
+    runtime-generated secrets NOWHERE in the full
+    output. Staging runs once at inner import inside
+    a helper that is deleted afterwards, so no inner
+    frame ever holds a secret local.
+    """
+    scratch = tmp_path / "test_bad_utf8_traceback.py"
+    scratch.write_text(
+        "import os\n"
+        "import secrets\n"
+        "import subprocess\n"
+        "from pathlib import Path\n"
+        "\n"
+        "import pytest\n"
+        "\n"
+        'pytest.register_assert_rewrite("test_journal")\n'
+        "import test_journal as j\n"
+        "\n"
+        "\n"
+        "def _stage_fake_ssh():\n"
+        '    addr = "0x" + secrets.token_hex(4)\n'
+        '    ip = "10.%d.%d.%d" % (secrets.randbelow(200) + 1,\n'
+        "                          secrets.randbelow(256),\n"
+        "                          secrets.randbelow(256))\n"
+        "    witness = Path(__file__).with_name(\n"
+        '        "secret_witness_bad_utf8.txt")\n'
+        '    witness.write_text(addr + "\\n" + ip + "\\n")\n'
+        '    base = Path(__file__).with_name("fakebin_bad_utf8")\n'
+        "    base.mkdir(exist_ok=True)\n"
+        '    clean_out = "guest dump clean trailing"\n'
+        '    clean_err = "route ok"\n'
+        '    bad_out = "guest dump %s \\\\377 trailing" % addr\n'
+        '    bad_err = "route via %s \\\\377 failed" % ip\n'
+        "    for name, out_line, err_line in (\n"
+        '            ("out", bad_out, clean_err),\n'
+        '            ("err", clean_out, bad_err),\n'
+        '            ("both", bad_out, bad_err)):\n'
+        "        slot = base / name\n"
+        "        slot.mkdir(exist_ok=True)\n"
+        '        script = slot / "ssh"\n'
+        "        script.write_text(\n"
+        "            \"#!/bin/sh\\n\"\n"
+        "            \"printf '%s\\\\n'\\n\" % out_line +\n"
+        "            \"printf '%s\\\\n' >&2\\n\" % err_line +\n"
+        "            \"exit 0\\n\")\n"
+        "        os.chmod(str(script), 0o755)\n"
+        "\n"
+        "\n"
+        "_stage_fake_ssh()\n"
+        "del _stage_fake_ssh\n"
+        "\n"
+        "\n"
+        "def _run_case(which, result):\n"
+        "    saved = os.environ[\"PATH\"]\n"
+        "    os.environ[\"PATH\"] = str(\n"
+        "        Path(__file__).with_name(\"fakebin_bad_utf8\")\n"
+        "        / which) + os.pathsep + saved\n"
+        "    try:\n"
+        "        j.run_ssh((\"x\", \"unused\", \"1\"), [\"uname\", \"-r\"],\n"
+        "                  timeout=5)\n"
+        "    except ValueError as exc:\n"
+        "        assert type(exc) is ValueError\n"
+        "        assert \"uname\" in str(exc)\n"
+        "        assert \"UTF-8\" in str(exc)\n"
+        "        Path(__file__).with_name(result).write_text(\n"
+        "            type(exc).__name__ + \"\\n\" + str(exc))\n"
+        "        raise\n"
+        "    finally:\n"
+        "        os.environ[\"PATH\"] = saved\n"
+        "    raise AssertionError(\n"
+        "        \"invalid guest UTF-8 must refuse named\")\n"
+        "\n"
+        "\n"
+        "def test_bad_utf8_stdout_refuses_named():\n"
+        "    _run_case(\"out\", \"result_bad_utf8_out.txt\")\n"
+        "\n"
+        "\n"
+        "def test_bad_utf8_stderr_refuses_named():\n"
+        "    _run_case(\"err\", \"result_bad_utf8_err.txt\")\n"
+        "\n"
+        "\n"
+        "def test_bad_utf8_both_refuses_named():\n"
+        "    _run_case(\"both\", \"result_bad_utf8_both.txt\")\n"
+        "\n"
+        "\n"
+        "def test_bad_utf8_shipment_refuses_named(tmp_path):\n"
+        "    saved = os.environ[\"PATH\"]\n"
+        "    os.environ[\"PATH\"] = str(\n"
+        "        Path(__file__).with_name(\"fakebin_bad_utf8\")\n"
+        "        / \"both\") + os.pathsep + saved\n"
+        "    try:\n"
+        "        target = tmp_path / \"a.txt\"\n"
+        "        target.write_text(\"x\")\n"
+        "        j.ship_tree((\"x\", \"unused\", \"1\"),\n"
+        "                    [(\"a.txt\", str(target))],\n"
+        "                    \"/tmp/memveil-journal-gate\", timeout=30)\n"
+        "    except ValueError as exc:\n"
+        "        assert type(exc) is ValueError\n"
+        "        assert \"guest shipment\" in str(exc)\n"
+        "        assert \"UTF-8\" in str(exc)\n"
+        "        Path(__file__).with_name(\n"
+        "            \"result_bad_utf8_ship.txt\").write_text(\n"
+        "                type(exc).__name__ + \"\\n\" + str(exc))\n"
+        "        raise\n"
+        "    finally:\n"
+        "        os.environ[\"PATH\"] = saved\n"
+        "    raise AssertionError(\n"
+        "        \"invalid shipment UTF-8 must refuse named\")\n")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for var in (LEASE_VAR, SUBFLOOR_VAR):
+        env.pop(var, None)
+    # The child pytest must not inherit ambient
+    # addopts (see the dispatcher-shape leg): drop
+    # the env var and clear config-file addopts in
+    # the child's own args.
+    env.pop("PYTEST_ADDOPTS", None)
+    for extra, surface in ((["-q", "-s"], "plain"),
+                            (["-q", "-l", "--tb=long"], "long")):
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-o", "addopts="]
+            + extra + ["-p", "no:cacheprovider", str(scratch)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=300, cwd=REPO, env=env)
+        out = proc.stdout + proc.stderr
+        # All four inner tests must FAIL with the
+        # NAMED refusal (a clean passthrough would
+        # fail them with AssertionError instead,
+        # which the per-test result files below
+        # would catch); each result file pins the
+        # raised TYPE (`ValueError`, never the
+        # `UnicodeDecodeError` subtype) and the
+        # shape-naming message.
+        assert proc.returncode == 1, \
+            "the inner bad-UTF-8 leg must fail (%s):\n%s" % (
+                surface, out[-2000:])
+        assert "4 failed" in out, \
+            "all four inner tests must run and fail (%s):\n%s" % (
+                surface, out[-2000:])
+        failed = [line for line in out.splitlines()
+                  if line.startswith("FAILED")]
+        assert len(failed) == 4, \
+            "all four inner tests must report FAILED (%s):\n%s" % (
+                surface, out[-2000:])
+        for short in ("stdout", "stderr", "both"):
+            assert any("test_bad_utf8_%s_refuses_named" % short
+                       in line for line in failed), (surface, short)
+        assert any("test_bad_utf8_shipment_refuses_named" in line
+                   for line in failed), surface
+        for name, shape in (("result_bad_utf8_out.txt", "uname"),
+                            ("result_bad_utf8_err.txt", "uname"),
+                            ("result_bad_utf8_both.txt", "uname"),
+                            ("result_bad_utf8_ship.txt",
+                             "guest shipment")):
+            text = (tmp_path / name).read_text()
+            assert text.startswith("ValueError\n"), (surface, name)
+            assert shape in text and "UTF-8" in text, (surface, name)
+        assert "ValueError: refusing malformed guest text output" \
+            in out, \
+            "the named refusal must surface (%s):\n%s" % (
+                surface, out[-2000:])
+        witnessed = (tmp_path /
+                     "secret_witness_bad_utf8.txt").read_text().split()
+        assert len(witnessed) == 2, \
+            "the inner leg must witness its secrets (%s)" % surface
+        assert witnessed[0].startswith("0x") and \
+            len(witnessed[0]) == 10
+        assert len(witnessed[1].split(".")) == 4
+        for secret in witnessed:
+            assert secret not in out, \
+                "raw guest value leaked into the failing output " \
+                "(%s)" % surface
+
+
+def test_offline_invalid_utf8_bytes_fetch_refuses_sanitized(monkeypatch):
+    """Invalid UTF-8 in bytes fetches refuses as plain ValueError.
+
+    Bytes-mode ssh never decodes, so undecodable
+    guest bytes reach the fetch helpers intact: the
+    digest still binds over the RAW bytes first (a
+    wrong digest refuses with the mismatch, never a
+    parse error), and the strict `json.loads(bytes)`
+    decode failure surfaces through the sanitize
+    wraps as a PLAIN ValueError — `type is
+    ValueError`, the `UnicodeDecodeError` subtype
+    never escapes — with its traceback cut `from
+    None`. Both fetch helpers pin this.
+    """
+    import types
+
+    module = sys.modules[__name__]
+    lease = ("tester", "harness.example", "2222")
+    raw = b'{"rows": [["shared", "4", 0]], "note": "\xff\xfe"}'
+    want = hashlib.sha256(raw).hexdigest()
+
+    def bad_run_ssh_bytes(lease, remote_argv, timeout=120):
+        return types.SimpleNamespace(returncode=0, stdout=raw,
+                                     stderr=b"")
+
+    monkeypatch.setattr(module, "run_ssh_bytes", bad_run_ssh_bytes)
+    with pytest.raises(ValueError) as excinfo:
+        module.fetch_guest_receipt(lease, "/tmp/gate", "cycle-0-0.json",
+                                   want)
+    assert type(excinfo.value) is ValueError
+    assert "decode" in str(excinfo.value)
+    with pytest.raises(ValueError) as excinfo:
+        module.fetch_transport_bytes(lease, "/tmp/gate", want)
+    assert type(excinfo.value) is ValueError
+    assert "decode" in str(excinfo.value)
+    # Digest-before-parse: a wrong digest refuses with
+    # the mismatch, never a parse error.
+    with pytest.raises(AssertionError, match="differs on guest"):
+        module.fetch_guest_receipt(lease, "/tmp/gate", "cycle-0-0.json",
+                                   "00" * 32)
+    with pytest.raises(AssertionError, match="differs on guest"):
+        module.fetch_transport_bytes(lease, "/tmp/gate", "00" * 32)
+
+
+def test_offline_shipment_stdin_streams_exact_bytes(monkeypatch, tmp_path):
+    """The shared ssh helper streams stdin bytes exactly.
+
+    `ship_tree` keeps its stdin-streaming shape
+    through the shared helper: a shipment through a
+    capturing fakebin `ssh` delivers the tarball
+    byte-exact (opened as gzip-tar, the member
+    matches the binary-clean payload —
+    invalid-UTF-8 rich — byte for byte; the checksum
+    phase is scripted as in the checksum leg, since
+    this leg pins stdin plumbing, not hash
+    verification). Bytes stdin travels the `input`
+    path unchanged (a round-trip through the helper
+    returns the blob byte-identical); DEVNULL stays
+    the default (every other leg exercises it).
+    """
+    import tarfile
+    from subprocess import CompletedProcess
+
+    module = sys.modules[__name__]
+    # File-stdin path: a shipment through a capturing
+    # fakebin `ssh` delivers the tarball byte-exact.
+    payload = tmp_path / "payload.bin"
+    data = bytes(range(256)) * 4
+    payload.write_bytes(data)
+    fakebin = tmp_path / "fakebin_ship_capture"
+    fakebin.mkdir()
+    capture = tmp_path / "captured-stdin.tar.gz"
+    script = fakebin / "ssh"
+    script.write_text("#!/bin/sh\ncat > '%s'\nexit 0\n" % capture)
+    os.chmod(str(script), 0o755)
+    monkeypatch.setenv("PATH",
+                       str(fakebin) + os.pathsep + os.environ["PATH"])
+    want = hashlib.sha256(data).hexdigest()
+
+    def scripted_run_ssh(lease, remote_argv, timeout=120):
+        assert remote_argv[0] == "sha256sum"
+        return CompletedProcess(remote_argv, 0,
+                                "%s  payload.bin\n" % want, "")
+
+    monkeypatch.setattr(module, "run_ssh", scripted_run_ssh)
+    module.ship_tree(("tester", "harness.example", "2222"),
+                     [("payload.bin", str(payload))], "/unused",
+                     timeout=60)
+    with tarfile.open(str(capture), "r:gz") as archive:
+        member = archive.getmember("payload.bin")
+        assert member.isreg()
+        assert archive.extractfile(member).read() == data
+    # Bytes-stdin path: the helper feeds bytes via
+    # `input` unchanged.
+    catbin = tmp_path / "fakebin_cat"
+    catbin.mkdir()
+    catscript = catbin / "ssh"
+    catscript.write_text("#!/bin/sh\ncat\nexit 0\n")
+    os.chmod(str(catscript), 0o755)
+    monkeypatch.setenv("PATH",
+                       str(catbin) + os.pathsep + os.environ["PATH"])
+    blob = b"bytes-stdin-round-trip \x00\x01\x02 ok"
+    proc = module._exec_ssh(("x", "unused", "1"), ["cat"], 10, False,
+                            blob, "cat")
+    assert proc.returncode == 0
+    assert proc.stdout == blob
 
 
 def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
