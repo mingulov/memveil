@@ -44,9 +44,9 @@ by exact exit, stderr, and number agreement.
   required, not the bare binary alone (see
   `examples/exposure/pre-attach-baseline/README.md`).
   Below, `<bundle-root>` is that extracted bundle root
-  directory (`/tmp/mv3317-P` in the executed legs);
-  privileged commands use the absolute binary path so
-  each command reproduces regardless of the reader's
+  directory; privileged commands use the absolute binary
+  path so each command reproduces regardless of the
+  reader's
   working directory — relative `sudo bin/memveil …`
   also works when run from the bundle root (both forms
   verified live). The exercise tarball extracts to a

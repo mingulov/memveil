@@ -7,10 +7,10 @@
   Shipped whole (114-file bundle) to the harness; `bin/memveil`
   hash-verified `02ce1ed2…ea0e2` on receipt. Every command below
   ran from the extracted bundle root on the harness. Below,
-  `<bundle-root>` is that extracted bundle root directory
-  (`/tmp/mv3317-P` in the executed legs); privileged commands
-  use the absolute binary path so each command reproduces
-  regardless of the reader's working directory — relative
+  `<bundle-root>` is that extracted bundle root directory;
+  privileged commands use the absolute binary path so each
+  command reproduces regardless of the reader's working
+  directory — relative
   `sudo bin/memveil …` also works when run from the bundle
   root (both forms verified live). The exercise tarball
   extracts to a nested `memveil-0.2.0/` top directory: `cd`
@@ -48,7 +48,7 @@ Carrier record (ran first on the harness, from the bundle
 root):
 
 ```
-sudo /tmp/mv3317-P/bin/memveil record --output <I1dir> --duration 20
+sudo <bundle-root>/bin/memveil record --output <I1dir> --duration 20
 ```
 
 with the 20-ping workload above from a second shell. Record

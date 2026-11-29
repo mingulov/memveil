@@ -52,9 +52,9 @@ root is required, not the bare binary alone (see
 `../pre-attach-baseline/README.md`) — with no `--profile`
 flag (the first validated profile passing full identity
 binding wins). Below, `<bundle-root>` is that extracted
-bundle root directory (`/tmp/mv3317-P` in the executed
-legs); privileged commands use the absolute binary path
-so each command reproduces regardless of the reader's
+bundle root directory; privileged commands use the
+absolute binary path so each command reproduces
+regardless of the reader's
 working directory — relative `sudo bin/memveil …` also
 works when run from the bundle root (both forms verified
 live). The exercise tarball extracts to a nested

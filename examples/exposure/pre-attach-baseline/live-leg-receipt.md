@@ -11,10 +11,10 @@
   with the discovery branch (`candidate profile
   unavailable`, branch 1) instead of the floor branch, so
   the bundle root is required for the floor leg below. Below,
-  `<bundle-root>` is that extracted bundle root directory
-  (`/tmp/mv3317-P` in the executed legs); privileged commands
-  use the absolute binary path so each command reproduces
-  regardless of the reader's working directory — relative
+  `<bundle-root>` is that extracted bundle root directory;
+  privileged commands use the absolute binary path so each
+  command reproduces regardless of the reader's working
+  directory — relative
   `sudo bin/memveil …` also works when run from the bundle
   root (both forms verified live). The exercise tarball
   extracts to a nested `memveil-0.2.0/` top directory: `cd`
@@ -48,7 +48,7 @@ Baseline probe (ran on `journal-harness-611`, from the
 bundle root; capability probes are layout-independent):
 
 ```
-sudo /tmp/mv3317-P/bin/memveil record --capability census --output <B1dir> --duration 10
+sudo <bundle-root>/bin/memveil record --capability census --output <B1dir> --duration 10
 ```
 
 Exit 2 with the exact typed refusal on stderr and no capture
