@@ -3065,17 +3065,21 @@ def test_offline_second_oracle_agrees_and_never_substitutes():
 
 def test_offline_guest_self_check_and_off_harness_refusal():
     guest = os.path.join(REPO, "tests", "vm", "journal_guest.py")
-    # Lane contract: child stdio is UTF-8 even under a
-    # hostile ambient PYTHONIOENCODING.
-    self_check_env = dict(os.environ)
-    self_check_env["PYTHONIOENCODING"] = "utf-8"
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (tracebacks
+    # render UTF-8 regardless of the ambient locale).
+    self_check_env = _child_python_env()
     proc = subprocess.run([sys.executable, guest, "--self-check"],
                           capture_output=True, text=True, encoding="utf-8",
                           cwd=REPO, timeout=120, env=self_check_env)
     assert proc.returncode == 0, proc.stderr[-500:]
-    env = dict(os.environ)
+    env = _child_python_env()
     env.pop(GUEST_ENV, None)
-    env["PYTHONIOENCODING"] = "utf-8"
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (tracebacks
+    # render UTF-8 regardless of the ambient locale).
     proc = subprocess.run(
         [sys.executable, guest, "--collect", "--module", "absent.ko",
          "--output", "absent", "--pages", "4", "--cycles", "3",
@@ -4203,7 +4207,7 @@ def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
         "        raise\n"
         '    raise AssertionError("a hung ssh must time out")\n',
         encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -4213,13 +4217,10 @@ def test_offline_real_subprocess_timeout_scrubs_traceback(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Lane contract: child stdio is UTF-8 even under a
-    # hostile ambient PYTHONIOENCODING.
-    env["PYTHONIOENCODING"] = "utf-8"
     # UTF-8 pair: the child inherits this locale, but its
-    # stdio is pinned to UTF-8 above, so the parent decodes
-    # UTF-8 to match (tracebacks render UTF-8 regardless
-    # of the ambient locale).
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (tracebacks
+    # render UTF-8 regardless of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-l", "--tb=long", "-p", "no:cacheprovider",
@@ -4346,7 +4347,7 @@ def test_offline_shipment_timeout_scrubs_traceback(tmp_path):
         "        raise\n"
         '    raise AssertionError("a hung shipment must time out")\n',
         encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -4356,15 +4357,12 @@ def test_offline_shipment_timeout_scrubs_traceback(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Lane contract: child stdio is UTF-8 even under a
-    # hostile ambient PYTHONIOENCODING.
-    env["PYTHONIOENCODING"] = "utf-8"
     for extra, surface in ((["-q", "-s"], "plain"),
                             (["-q", "-l", "--tb=long"], "long")):
         # UTF-8 pair: the child inherits this locale, but its
-        # stdio is pinned to UTF-8 above, so the parent decodes
-        # UTF-8 to match (tracebacks render UTF-8 regardless
-        # of the ambient locale).
+        # stdio is pinned to UTF-8 by `_child_python_env`,
+        # so the parent decodes UTF-8 to match (tracebacks
+        # render UTF-8 regardless of the ambient locale).
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts="]
             + extra + ["-p", "no:cacheprovider", str(scratch)],
@@ -4540,7 +4538,7 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
         "    raise AssertionError(\n"
         "        \"invalid shipment UTF-8 must refuse named\")\n",
         encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -4550,15 +4548,12 @@ def test_offline_invalid_guest_utf8_refuses_named(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Lane contract: child stdio is UTF-8 even under a
-    # hostile ambient PYTHONIOENCODING.
-    env["PYTHONIOENCODING"] = "utf-8"
     for extra, surface in ((["-q", "-s"], "plain"),
                             (["-q", "-l", "--tb=long"], "long")):
         # UTF-8 pair: the child inherits this locale, but its
-        # stdio is pinned to UTF-8 above, so the parent decodes
-        # UTF-8 to match (tracebacks render UTF-8 regardless
-        # of the ambient locale).
+        # stdio is pinned to UTF-8 by `_child_python_env`,
+        # so the parent decodes UTF-8 to match (tracebacks
+        # render UTF-8 regardless of the ambient locale).
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts="]
             + extra + ["-p", "no:cacheprovider", str(scratch)],
@@ -4642,13 +4637,14 @@ def _latin1_test_locale():
     # latin-9 and other single-byte spellings).
     latin.sort(key=lambda name: "iso885915" in name.lower())
     for name in latin:
-        env = dict(os.environ)
+        env = _child_python_env()
         env["LC_ALL"] = name
         env["PYTHONUTF8"] = "0"
         env["PYTHONCOERCECLOCALE"] = "0"
-        # Lane contract: child stdio is UTF-8 even under a
-        # hostile ambient PYTHONIOENCODING.
-        env["PYTHONIOENCODING"] = "utf-8"
+        # UTF-8 pair: the child inherits this locale, but its
+        # stdio is pinned to UTF-8 by `_child_python_env`,
+        # so the parent decodes UTF-8 to match (the forced
+        # locale still governs the preferred encoding).
         probe = subprocess.run(
             [sys.executable, "-c",
              "import locale,sys;"
@@ -4708,7 +4704,7 @@ def test_offline_invalid_guest_utf8_refuses_named_under_latin1(tmp_path):
         "else:\n"
         "    print(\"NO-REFUSAL: \" + ascii(p.stdout))\n"
         "    raise SystemExit(1)\n")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.pathsep.join(
         (os.path.join(REPO, "tests", "vm"),
          os.path.join(REPO, "tests", "confidential")))
@@ -4717,10 +4713,11 @@ def test_offline_invalid_guest_utf8_refuses_named_under_latin1(tmp_path):
     env["PYTHONCOERCECLOCALE"] = "0"
     env["LC_ALL"] = latin1
     env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
-    # Lane contract: child stdio is UTF-8 even under a
-    # hostile ambient PYTHONIOENCODING (the forced locale
-    # still governs the preferred encoding + utf8_mode).
-    env["PYTHONIOENCODING"] = "utf-8"
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (the forced
+    # locale still governs the preferred encoding +
+    # utf8_mode).
     proc = subprocess.run(
         [sys.executable, "-B", "-c", probe],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -4759,7 +4756,7 @@ def test_offline_valid_guest_utf8_decodes_under_c_locale(tmp_path):
         "assert p.stdout == \"7.0.0-43-g\\u00e9n\\u00e9ric\\n\","
         " ascii(p.stdout)\n"
         "print(\"DECODED-UTF8\")\n")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.pathsep.join(
         (os.path.join(REPO, "tests", "vm"),
          os.path.join(REPO, "tests", "confidential")))
@@ -4768,10 +4765,11 @@ def test_offline_valid_guest_utf8_decodes_under_c_locale(tmp_path):
     env["PYTHONCOERCECLOCALE"] = "0"
     env["LC_ALL"] = "C"
     env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
-    # Lane contract: child stdio is UTF-8 even under a
-    # hostile ambient PYTHONIOENCODING (the forced locale
-    # still governs the preferred encoding + utf8_mode).
-    env["PYTHONIOENCODING"] = "utf-8"
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (the forced
+    # locale still governs the preferred encoding +
+    # utf8_mode).
     proc = subprocess.run(
         [sys.executable, "-B", "-c", probe],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -4949,7 +4947,7 @@ def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
         '        "secret_witness_deep.txt"))\n'
         "    del tb\n",
         encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -4959,14 +4957,16 @@ def test_offline_deep_refusal_retains_no_raw_guest_bytes(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Same-locale pair: the child inherits this locale, so the
-    # default decode matches even locale-encoded tracebacks.
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (tracebacks
+    # render UTF-8 regardless of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
          str(scratch)],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=300, cwd=REPO, env=env)
+        encoding="utf-8", timeout=300, cwd=REPO, env=env)
     assert proc.returncode == 0, \
         "the inner deep-refusal leg must pass:\n%s" % proc.stdout[-2000:]
     value = (tmp_path / "secret_witness_deep.txt").read_text(
@@ -5336,18 +5336,15 @@ def test_offline_epoch_uniqueness_refusals_name_check_and_position():
         "except AssertionError as x:\n"
         "    out.append(str(x))\n"
         'print("\\n".join(out))\n')
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.pathsep.join(
         (os.path.join(REPO, "tests", "vm"),
          os.path.join(REPO, "tests", "confidential")))
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    # Lane contract: child stdio is UTF-8 even under a
-    # hostile ambient PYTHONIOENCODING.
-    env["PYTHONIOENCODING"] = "utf-8"
     # UTF-8 pair: the child inherits this locale, but its
-    # stdio is pinned to UTF-8 above, so the parent decodes
-    # UTF-8 to match (tracebacks render UTF-8 regardless
-    # of the ambient locale).
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (tracebacks
+    # render UTF-8 regardless of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-B", "-c", probe],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -6561,6 +6558,30 @@ def _mock_lease_free_entry(monkeypatch):
     monkeypatch.setattr(module, "binary_under_test", lambda: "unused")
 
 
+def _child_python_env():
+    """UTF-8-stdio env for child-Python spawns.
+
+    Every `sys.executable` child in this module
+    (inner pytest, `-c` probes, `journal_guest.py`)
+    runs with this env: `PYTHONIOENCODING=utf-8`
+    keeps the child's stdio UTF-8 under a hostile
+    ambient `PYTHONIOENCODING`, and the parent
+    decodes `encoding="utf-8"` to match (a UTF-8
+    pair — Python tracebacks render UTF-8 regardless
+    of the ambient locale, so the same-locale
+    exception for LOCALE-encoded tool diagnostics
+    never applies to Python-child stdio). No locale
+    forcing here, by design: the forced-locale legs
+    set `LC_ALL` after this builder to govern the
+    preferred encoding + `utf8_mode`, and only the
+    incidental stdio channel is test-defined. Fresh
+    dict per call, like `_standin_env`.
+    """
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
 def _standin_env():
     """C-locale env for shell stand-ins (real local tools).
 
@@ -6636,6 +6657,133 @@ def test_offline_shell_standins_force_c_locale(monkeypatch, tmp_path):
             "at line %d" % node.lineno
     assert pinned >= 12, \
         "stand-in census collapsed: %d (want >= 12)" % pinned
+
+
+def test_offline_child_python_spawns_pin_utf8_stdio(monkeypatch):
+    """Every child-Python spawn pins UTF-8 stdio via one builder.
+
+    Each `sys.executable` child (inner pytest, `-c`
+    probes, `journal_guest.py`) must run with
+    `_child_python_env()` and be decoded
+    `encoding="utf-8"`: without the pin a hostile
+    ambient `PYTHONIOENCODING` makes the child emit
+    UTF-16, which turns leak-check legs vacuous (the
+    secret can never match) and collapses positive
+    assertions. Three deterministic pins (no hostile
+    ambient needed): the env builder forces
+    `PYTHONIOENCODING=utf-8` over a hostile ambient
+    value; a marker probe through the builder still
+    decodes exactly under that hostile value; and an
+    AST census requires every `sys.executable` spawn
+    in this module to pass that env (the tripwire
+    count guards a silently empty scan).
+    """
+    import ast
+
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-16")
+    monkeypatch.setenv("MV_CHILD_SENTINEL", "flows-through")
+    env = _child_python_env()
+    assert env["PYTHONIOENCODING"] == "utf-8"
+    assert env["MV_CHILD_SENTINEL"] == "flows-through"
+    assert env is not _child_python_env()
+    probe = subprocess.run(
+        [sys.executable, "-c", "print('CHILD-STDIO-MARKER')"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        encoding="utf-8", timeout=60, env=_child_python_env())
+    assert probe.returncode == 0, probe.stderr[-500:]
+    assert probe.stdout.splitlines() == ["CHILD-STDIO-MARKER"], \
+        probe.stdout[:200]
+    with open(os.path.abspath(__file__), encoding="utf-8") as stream:
+        tree = ast.parse(stream.read())
+    # Names bound from the builder (`env =
+    # `_child_python_env()`, possibly mutated
+    # afterwards) still route through it — but only
+    # inside the function that binds them: bare names
+    # are function-scoped, so each spawn is checked
+    # against its OWN function's bindings (a
+    # module-global name set would let one leg's
+    # binding cover another leg's regressed spawn).
+    parents = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+
+    def bound_in(scope):
+        found = set()
+
+        def visit(node):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.FunctionDef,
+                                      ast.AsyncFunctionDef,
+                                      ast.Lambda)):
+                    continue
+                if isinstance(child, ast.Assign) \
+                        and isinstance(child.value, ast.Call) \
+                        and isinstance(child.value.func, ast.Name) \
+                        and child.value.func.id == \
+                        "_child_python_env":
+                    for target in child.targets:
+                        if isinstance(target, ast.Name):
+                            found.add(target.id)
+                visit(child)
+
+        visit(scope)
+        return found
+
+    scopes = {node: bound_in(node)
+              for node in ast.walk(tree)
+              if isinstance(node, (ast.FunctionDef,
+                                   ast.AsyncFunctionDef))}
+    scopes[tree] = bound_in(tree)
+    pinned = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        is_run = (isinstance(func, ast.Attribute)
+                  and func.attr == "run") \
+            or (isinstance(func, ast.Name)
+                and func.id == "run")
+        if not is_run:
+            continue
+        has_child = any(
+            isinstance(child, ast.Attribute)
+            and child.attr == "executable"
+            and isinstance(child.value, ast.Name)
+            and child.value.id == "sys"
+            for child in ast.walk(node))
+        if not has_child:
+            continue
+        pinned += 1
+        keywords = {key.arg: key.value for key in node.keywords
+                    if key.arg is not None}
+        text = keywords.get("text")
+        assert isinstance(text, ast.Constant) \
+            and text.value is True, \
+            "child-Python spawn without text=True " \
+            "at line %d" % node.lineno
+        codec = keywords.get("encoding")
+        assert isinstance(codec, ast.Constant) \
+            and codec.value == "utf-8", \
+            "child-Python spawn without encoding=utf-8 " \
+            "at line %d" % node.lineno
+        holder = keywords.get("env")
+        if isinstance(holder, ast.Call) \
+                and isinstance(holder.func, ast.Name) \
+                and holder.func.id == "_child_python_env":
+            ok = True
+        elif isinstance(holder, ast.Name):
+            scope = node
+            while scope not in scopes:
+                scope = parents[scope]
+            ok = holder.id in scopes[scope]
+        else:
+            ok = False
+        assert ok, \
+            "child-Python spawn without _child_python_env() " \
+            "at line %d" % node.lineno
+    assert pinned >= 18, \
+        "child-Python census collapsed: %d (want >= 18)" % pinned
 
 
 def test_offline_failed_shipment_cleans_adopted_dir(
@@ -8350,15 +8498,12 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
     # variable AND its own args clear config-file
     # addopts — `-o addopts=` alone does NOT clear
     # the env var, hence both halves.
-    env = dict(os.environ)
+    env = _child_python_env()
     env.pop("PYTEST_ADDOPTS", None)
-    # Lane contract: child stdio is UTF-8 even under a
-    # hostile ambient PYTHONIOENCODING.
-    env["PYTHONIOENCODING"] = "utf-8"
     # UTF-8 pair: the child inherits this locale, but its
-    # stdio is pinned to UTF-8 above, so the parent decodes
-    # UTF-8 to match (tracebacks render UTF-8 regardless
-    # of the ambient locale).
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (tracebacks
+    # render UTF-8 regardless of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts="] +
         nodes + ["-q", "-s"],
@@ -9178,7 +9323,7 @@ def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
         '    monkeypatch.setattr(j, "run_ssh", reply)\n'
         '    j._positive_owned_cycles(None, "/unused")\n',
         encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -9188,13 +9333,10 @@ def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Lane contract: child stdio is UTF-8 even under a
-    # hostile ambient PYTHONIOENCODING.
-    env["PYTHONIOENCODING"] = "utf-8"
     # UTF-8 pair: the child inherits this locale, but its
-    # stdio is pinned to UTF-8 above, so the parent decodes
-    # UTF-8 to match (tracebacks render UTF-8 regardless
-    # of the ambient locale).
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (tracebacks
+    # render UTF-8 regardless of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "--tb=long", "-p", "no:cacheprovider",
@@ -9261,7 +9403,7 @@ def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
         '    monkeypatch.setattr(j, "run_ssh", reply)\n'
         '    j._positive_owned_cycles(None, "/unused")\n',
         encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -9271,14 +9413,11 @@ def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Lane contract: child stdio is UTF-8 even under a
-    # hostile ambient PYTHONIOENCODING.
-    env["PYTHONIOENCODING"] = "utf-8"
     for tb_flag in ("--tb=short", "--tb=long"):
         # UTF-8 pair: the child inherits this locale, but its
-        # stdio is pinned to UTF-8 above, so the parent decodes
-        # UTF-8 to match (tracebacks render UTF-8 regardless
-        # of the ambient locale).
+        # stdio is pinned to UTF-8 by `_child_python_env`,
+        # so the parent decodes UTF-8 to match (tracebacks
+        # render UTF-8 regardless of the ambient locale).
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts=",
              "-q", "-s", tb_flag, "-p", "no:cacheprovider",
@@ -9368,7 +9507,7 @@ def test_offline_failed_release_parse_retains_no_raw_guest_bytes(
         '        "secret_witness.txt"))\n'
         "    del tb\n",
         encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -9378,14 +9517,16 @@ def test_offline_failed_release_parse_retains_no_raw_guest_bytes(
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Same-locale pair: the child inherits this locale, so the
-    # default decode matches even locale-encoded tracebacks.
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (tracebacks
+    # render UTF-8 regardless of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
          str(scratch)],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=300, cwd=REPO, env=env)
+        encoding="utf-8", timeout=300, cwd=REPO, env=env)
     assert proc.returncode == 0, \
         "the inner release-parse leg must pass:\n%s" % proc.stdout[-2000:]
     value = (tmp_path / "secret_witness.txt").read_text(
@@ -9481,7 +9622,7 @@ def test_offline_failed_worker_fetch_retains_no_raw_guest_bytes(
         '        "secret_witness_parse.txt"))\n'
         "    del tb\n",
         encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -9491,14 +9632,16 @@ def test_offline_failed_worker_fetch_retains_no_raw_guest_bytes(
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Same-locale pair: the child inherits this locale, so the
-    # default decode matches even locale-encoded tracebacks.
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (tracebacks
+    # render UTF-8 regardless of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
          str(scratch)],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=300, cwd=REPO, env=env)
+        encoding="utf-8", timeout=300, cwd=REPO, env=env)
     assert proc.returncode == 0, \
         "the inner worker-fetch legs must pass:\n%s" % proc.stdout[-2000:]
     for witness in ("secret_witness_digest.txt",
@@ -9597,7 +9740,7 @@ def test_offline_failed_transport_fetch_retains_no_raw_guest_bytes(
         '        "secret_witness_parse.txt"))\n'
         "    del tb\n",
         encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -9607,14 +9750,16 @@ def test_offline_failed_transport_fetch_retains_no_raw_guest_bytes(
     # the env var and clear config-file addopts in
     # the child's own args.
     env.pop("PYTEST_ADDOPTS", None)
-    # Same-locale pair: the child inherits this locale, so the
-    # default decode matches even locale-encoded tracebacks.
+    # UTF-8 pair: the child inherits this locale, but its
+    # stdio is pinned to UTF-8 by `_child_python_env`,
+    # so the parent decodes UTF-8 to match (tracebacks
+    # render UTF-8 regardless of the ambient locale).
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-o", "addopts=",
          "-q", "-s", "-l", "--tb=long", "-p", "no:cacheprovider",
          str(scratch)],
         stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        timeout=300, cwd=REPO, env=env)
+        encoding="utf-8", timeout=300, cwd=REPO, env=env)
     assert proc.returncode == 0, \
         "the inner transport-fetch legs must pass:\n%s" % proc.stdout[-2000:]
     for witness in ("secret_witness_digest.txt",
@@ -9811,7 +9956,7 @@ def test_offline_failed_worker_rows_retain_no_raw_guest_bytes(tmp_path):
         '        "secret_witness_cycles.txt"))\n'
         "    del tb\n",
         encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -9829,14 +9974,16 @@ def test_offline_failed_worker_rows_retain_no_raw_guest_bytes(tmp_path):
                            ("locals-long", ["-l", "--tb=long"]),
                            ("locals-long-vv",
                             ["-l", "--tb=long", "-vv"])):
-        # Same-locale pair: the child inherits this locale, so the
-        # default decode matches even locale-encoded tracebacks.
+        # UTF-8 pair: the child inherits this locale, but its
+        # stdio is pinned to UTF-8 by `_child_python_env`,
+        # so the parent decodes UTF-8 to match (tracebacks
+        # render UTF-8 regardless of the ambient locale).
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts=",
              "-q", "-s"] + extra + ["-p", "no:cacheprovider",
                                     str(scratch)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=300, cwd=REPO, env=env)
+            encoding="utf-8", timeout=300, cwd=REPO, env=env)
         assert proc.returncode == 0, \
             "the inner rows legs must pass (%s):\n%s" % (
                 surface, proc.stdout[-2000:])
@@ -9984,7 +10131,7 @@ def test_offline_nonstr_receipt_refuses_named_with_clean_frames(tmp_path):
         ])
     scratch = tmp_path / "test_nonstr_receipt_frames.py"
     scratch.write_text("\n".join(parts), encoding="utf-8")
-    env = dict(os.environ)
+    env = _child_python_env()
     env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     for var in (LEASE_VAR, SUBFLOOR_VAR):
@@ -10000,14 +10147,16 @@ def test_offline_nonstr_receipt_refuses_named_with_clean_frames(tmp_path):
                            ("locals-long", ["-l", "--tb=long"]),
                            ("locals-long-vv",
                             ["-l", "--tb=long", "-vv"])):
-        # Same-locale pair: the child inherits this locale, so the
-        # default decode matches even locale-encoded tracebacks.
+        # UTF-8 pair: the child inherits this locale, but its
+        # stdio is pinned to UTF-8 by `_child_python_env`,
+        # so the parent decodes UTF-8 to match (tracebacks
+        # render UTF-8 regardless of the ambient locale).
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-o", "addopts=",
              "-q", "-s"] + extra + ["-p", "no:cacheprovider",
                                     str(scratch)],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=300, cwd=REPO, env=env)
+            encoding="utf-8", timeout=300, cwd=REPO, env=env)
         assert proc.returncode == 0, \
             "the inner receipt legs must pass (%s):\n%s" % (
                 surface, proc.stdout[-2000:])
