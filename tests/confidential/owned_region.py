@@ -84,6 +84,33 @@ def digest(path):
     return value.hexdigest()
 
 
+def shipped_file(*parts):
+    """Resolve a repo-relative shipped file nested-first, flat fallback.
+
+    In the host repo tree the files live nested above this helper
+    (tests/confidential/owned_region.py -> tests/<parts...>); the
+    journal gate ships the guest files FLAT beside this script, so
+    fall back to the script's own directory + basename. In-repo
+    callers resolve the nested path exactly as before. The nested
+    path is taken ONLY at the repo shape (tests/confidential/);
+    anywhere else (e.g. a flat stage under a world-writable
+    parent) only the shipped sibling resolves, so a planted
+    parent tree can never win. When both are absent the nested
+    path is returned on the repo shape (else the flat one) so the
+    read fails loudly.
+    """
+    base = Path(__file__).resolve().parent
+    repo_shaped = base.name == "confidential" and \
+        base.parent.name == "tests"
+    nested = base.parent.joinpath(*parts)
+    if repo_shaped and nested.is_file():
+        return nested
+    flat = base / Path(*parts).name
+    if flat.is_file():
+        return flat
+    return nested if repo_shaped else flat
+
+
 def save_new(path, value):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as stream:
@@ -194,7 +221,7 @@ def transport(args):
     if not tracer:
         raise ValueError('bpftrace missing')
     version = subprocess.run([tracer, '--version'], capture_output=True, text=True, check=True).stdout.strip()
-    lock = json.loads((Path(__file__).resolve().parent.parent / 'vm' / 'kernels.lock.json').read_text())
+    lock = json.loads(shipped_file('vm', 'kernels.lock.json').read_text())
     if version != lock['tools']['bpftrace']:
         raise ValueError('tracer version differs from the repository lock')
     args.output.mkdir(mode=0o700, parents=False, exist_ok=False)
@@ -221,7 +248,7 @@ def transport(args):
         'semantics': 'ordinary_noop_transport_only', 'kernel_release': os.uname().release,
         'btf_sha256': digest('/sys/kernel/btf/vmlinux'), 'module_sha256': digest(args.module),
         'runner_sha256': digest(__file__),
-        'oracle_source_sha256': digest(Path(__file__).resolve().parent.parent / 'kernel' / 'memveil_region_oracle.c'), 'pages': str(args.pages), 'cycles': results,
+        'oracle_source_sha256': digest(shipped_file('kernel', 'memveil_region_oracle.c')), 'pages': str(args.pages), 'cycles': results,
         'bpftrace_version': version, 'bpftrace_sha256': digest(tracer),
         'shared_hook_blind_spot': True, 'state_claim': 'unavailable'})
     return 0

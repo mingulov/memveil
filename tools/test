@@ -16,7 +16,7 @@
 # journal-contracts, journal-reports,
 # top, oracle-ledger, vm-oracle,
 # profile-semantics, vm-lifecycle, vm-copy, vm-real-io,
-# vm-topwalk, vm-kernels, vm-scenarios, vm-stop,
+# vm-topwalk, vm-journal, vm-kernels, vm-scenarios, vm-stop,
 # vm-saturation, vm-cleanup, vm-attempts, quality,
 # reader-adversarial, fuzz-smoke, fuzz-campaign,
 # record-failures, output-paths, privacy, render-escaping,
@@ -1589,6 +1589,21 @@ suite_vm_topwalk() {
     python3 -m pytest "$ROOT/tests/vm/test_topwalk.py" -q
 }
 
+suite_vm_journal() {
+    if [ "${MEMVEIL_VM_JOURNAL:-0}" != "1" ]; then
+        echo "vm-journal: SKIP: needs MEMVEIL_VM_JOURNAL=1" >&2
+        return 77
+    fi
+    if ! python3 -m pytest --version >/dev/null 2>&1; then
+        echo "vm-journal: pytest not importable" >&2
+        return 1
+    fi
+    # -s streams the per-leg BLOCKED/PASS receipts: pytest
+    # captures passing tests' stdout, which hid the two
+    # live-leg BLOCKED receipts and the matrix verdicts.
+    python3 -m pytest "$ROOT/tests/vm/test_journal.py" -q -s
+}
+
 
 suite_vm_stop() {
     python3 "$ROOT/tests/vm/test_stop_races.py"
@@ -2578,6 +2593,9 @@ case "$1" in
         ;;
     vm-topwalk)
         suite_vm_topwalk
+        ;;
+    vm-journal)
+        suite_vm_journal
         ;;
     vm-kernels)
         suite_vm_kernels
