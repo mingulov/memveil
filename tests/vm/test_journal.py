@@ -113,15 +113,16 @@ def validate_request(pages, epoch):
 
 
 # Terminal censor patterns: pointers, key material
-# (marker PLUS value), process paths (prefix plus
-# tail — a tail can carry another pid), and IPv4
-# literals never reach gate output. Every pattern
-# consumes its whole forbidden token: a marker that
-# matched while its value survived would print the
-# very material the censor exists to remove.
-FORBIDDEN_PATTERNS = (r"0x[0-9a-fA-F]{4,}",
-                      r"(?i)\bkey\b[:= ]\S*",
-                      r"/proc/[0-9]+/\S*",
+# (marker PLUS value), process-id paths (the pid
+# plus any tail — a tail can carry another pid, so
+# the whole token redacts), and IPv4 literals never
+# reach gate output. Every pattern consumes its
+# whole forbidden token: a marker that matched
+# while its value survived would print the very
+# material the censor exists to remove.
+FORBIDDEN_PATTERNS = (r"0[xX][0-9a-fA-F]{4,}",
+                      r"(?i)\bkey\b\s*(?:[:=]\s*)?\S*",
+                      r"/proc/[0-9]+(?:/\S*)?",
                       r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 _CENSOR_RX = [re.compile(pattern) for pattern in FORBIDDEN_PATTERNS]
 
@@ -131,6 +132,28 @@ def censor(text):
     for found in _CENSOR_RX:
         text = found.sub("[redacted]", text)
     return text
+
+
+def scrub_guest_proc(proc):
+    """Censor-at-receipt: scrub held guest stderr before any assert runs.
+
+    Raw guest bytes must never sit in a pytest-visible
+    variable past the call site: a failing assert prints
+    the held object's repr (and `--tb=long` prints every
+    frame's locals), so every guest call scrubs its
+    result immediately, before any assert that could
+    fail. stderr is diagnostics-only, hence censored;
+    stdout stays byte-exact (digests and parses compare
+    over exact bytes). Bytes-mode stderr round-trips
+    losslessly: only redacted spans change.
+    """
+    if isinstance(proc.stderr, bytes):
+        proc.stderr = censor(proc.stderr.decode(
+            "utf-8", "surrogateescape")).encode(
+                "utf-8", "surrogateescape")
+    else:
+        proc.stderr = censor(proc.stderr)
+    return proc
 
 
 def count_events(records):
@@ -316,8 +339,65 @@ def require_lease(var):
     return lease
 
 
+# Remote-argv fail-closed rule: ssh JOINS argv with
+# spaces for the remote shell, so joining plus
+# re-splitting must be the identity on what is sent
+# — and space-free is NOT enough (glob characters
+# would expand, quotes would regroup words, a regex
+# element would never reach the tool intact). Hence
+# two shapes only: a single-element argv passes
+# VERBATIM (the caller pre-built one shell command
+# with `shell_join`, used ONLY for commands needing
+# shell syntax); any other argv is validated
+# element-wise and REFUSED (a loud ValueError, no
+# SSH call) unless every element is shell-safe: no
+# whitespace, no glob characters (`*?[{`), no
+# quotes, no `` $`!()|&;<> ``. An empty argv, or a
+# non-string or empty element, refuses the same way
+# (joining would drop it silently).
+_SHELL_UNSAFE_RX = re.compile(r"[\s*?\[{'\"`$!()|&;<>]")
+
+
+def shell_join(argv):
+    """One pre-built remote command from words: quote each, join.
+
+    The single-element argv shape (see the rule
+    above): quoting every word makes the joined
+    string re-split into exactly these words on the
+    remote shell.
+    """
+    return " ".join(shlex.quote(word) for word in argv)
+
+
+def _require_shell_safe_argv(remote_argv):
+    """Enforce the fail-closed argv rule; refuse loudly, before any SSH."""
+    if not remote_argv:
+        raise ValueError("refusing empty remote argv: "
+                         "no remote command to run")
+    if len(remote_argv) == 1:
+        element = remote_argv[0]
+        if isinstance(element, str) and element:
+            return
+        raise ValueError(
+            "refusing single-element remote argv that is not a "
+            "nonempty command string: %r" % (element,))
+    for element in remote_argv:
+        if not isinstance(element, str) or not element or \
+                _SHELL_UNSAFE_RX.search(element):
+            raise ValueError(
+                "refusing remote argv with an element needing shell "
+                "quoting: %r (pre-build the command with shell_join "
+                "and send one element)" % (element,))
+
+
 def run_ssh(lease, remote_argv, timeout=120):
-    """One bounded remote command; never provisions, never hangs."""
+    """One bounded remote command; never provisions, never hangs.
+
+    The fail-closed argv rule applies (see above):
+    single pre-built elements pass verbatim, every
+    other argv validates element-wise first.
+    """
+    _require_shell_safe_argv(remote_argv)
     user, host, port = lease
     return subprocess.run(
         ["ssh", "-p", port, "-o", "BatchMode=yes",
@@ -336,7 +416,12 @@ def run_ssh_bytes(lease, remote_argv, timeout=120):
     text-mode stdout proves nothing about the guest bytes. The
     fetch helpers use this bytes mode and hash stdout exactly
     as received, then JSON-decode from those same bytes.
+
+    The fail-closed argv rule applies (see above):
+    single pre-built elements pass verbatim, every
+    other argv validates element-wise first.
     """
+    _require_shell_safe_argv(remote_argv)
     user, host, port = lease
     return subprocess.run(
         ["ssh", "-p", port, "-o", "BatchMode=yes",
@@ -390,10 +475,12 @@ def guest_verified_cleanup_argv(remote_dir, sudo, token):
     unprivileged legs run it plain.
 
     ssh JOINS argv with spaces instead of preserving argument
-    boundaries, so this argv is ONE element — `sh -c` (or
-    `sudo -n sh -c`) plus the shlex-quoted script — which
-    joining leaves intact for the remote shell to parse (the
-    same join-proof shape as the claim-time sentinel write).
+    boundaries, so this argv is ONE `shell_join`-built
+    element (the fail-closed argv rule's verbatim shape):
+    `sh -c` (or `sudo -n sh -c`) plus the quoted script,
+    which joining leaves intact for the remote shell to
+    parse (the same shape as the claim-time sentinel
+    write).
     """
     quoted_dir = shlex.quote(remote_dir)
     claimed = "%s%s%s" % (remote_dir, CLAIMED_DIR_INFIX, token)
@@ -431,8 +518,8 @@ def guest_verified_cleanup_argv(remote_dir, sudo, token):
            quoted_claimed_sentinel, quoted_token,
            quoted_claimed))
     if sudo:
-        return ["sudo -n sh -c " + shlex.quote(script)]
-    return ["sh -c " + shlex.quote(script)]
+        return [shell_join(["sudo", "-n", "sh", "-c", script])]
+    return [shell_join(["sh", "-c", script])]
 
 
 @contextlib.contextmanager
@@ -487,6 +574,7 @@ def require_remote_dir_absent(lease, remote_dir):
     """
     proc = run_ssh(lease, ["test", "-e", remote_dir, "-o", "-L",
                            remote_dir], timeout=60)
+    proc = scrub_guest_proc(proc)
     if proc.returncode == 0:
         raise StaleDirRefusal(
             "remote gate dir already exists on guest; refusing to "
@@ -521,25 +609,27 @@ def gate_sentinel_argv(token, remote_dir):
     boundaries, so a `["sh", "-c", script]` triple arrives as
     `sh -c <script words...>` and `-c` consumes only the first
     word (the live claim then fails with an unwritable
-    sentinel). This argv is therefore ONE element — `sh -c`
-    plus the shlex-quoted script — which joining leaves
-    intact for the remote shell to parse.
+    sentinel). This argv is therefore ONE `shell_join`-built
+    element — `sh -c` plus the quoted script — which joining
+    leaves intact for the remote shell to parse. The token is
+    hex-only (fresh `secrets.token_hex(16)` from the claim),
+    so the script carries no quoting-sensitive bytes beyond
+    the fixed gate path.
     """
     script = ("printf '%%s' '%s' > '%s/%s'"
               % (token, remote_dir, GATE_SENTINEL_NAME))
-    return ["sh -c " + shlex.quote(script)]
+    return [shell_join(["sh", "-c", script])]
 
 
 def orphan_claimed_listing_argv(remote_dir):
     """Remote argv listing exact-shape orphan claimed-dirs.
 
-    ONE pipeline-free find invocation as plain argv — no
-    `sh -c`, no pipeline, no grep. A pipeline would need
+    ONE pipeline-free find invocation as a single
+    `shell_join`-built element — no `sh -c` wrapper,
+    no pipeline, no grep. A pipeline would need
     pipefail/PIPESTATUS to observe find's exit code, and
-    NEITHER exists on the guest dash (the previous
-    `set -o pipefail` script died there with `set:
-    Illegal option -o pipefail`), while NUL bytes cannot
-    live in shell variables either. `find` the parent at
+    NEITHER exists on every guest shell, while NUL bytes
+    cannot live in shell variables either. `find` the parent at
     depth exactly one with `-regextype posix-extended
     -regex <full-path pattern> -print0`, where the
     pattern is the FULL literal path
@@ -549,13 +639,17 @@ def orphan_claimed_listing_argv(remote_dir):
     whole path, so a newline-containing name can never
     match (no `\n` in the pattern); find exits nonzero
     on errors (an unreadable or missing parent is a
-    probe failure, never clean). Every element is
-    space-free for the fixed gate paths, so ssh joining
-    is harmless — join-proof by construction (join +
-    re-split is the identity on space-free words, and
-    the remote shell stripping the `re.escape`
-    backslashes still leaves literal `-`, which needs
-    no escape in ERE outside brackets). Matches stay
+    probe failure, never clean).
+
+    The command goes the pre-built route (not plain
+    multi-element argv) because the pattern element is
+    NOT shell-safe: its brackets would expand as a
+    pathname glob under ssh joining before find ever
+    saw the regex (space-free is not enough — a
+    near-match file in the remote cwd would silently
+    replace the pattern and hide a real orphan).
+    Quoting every word keeps the joined string
+    re-splitting into exactly these words. Matches stay
     hex/ASCII-safe, so non-UTF8 parent bytes never
     reach the wire; the local matcher re-verifies every
     NUL-separated entry as defense in depth. A parent
@@ -570,11 +664,12 @@ def orphan_claimed_listing_argv(remote_dir):
         re.escape(os.path.basename(remote_dir)),
         re.escape(CLAIMED_DIR_INFIX),
         CLAIMED_TOKEN_RE)
-    return ["find", parent,
-            "-mindepth", "1", "-maxdepth", "1",
-            "-regextype", "posix-extended",
-            "-regex", pattern,
-            "-print0"]
+    return [shell_join(
+        ["find", parent,
+         "-mindepth", "1", "-maxdepth", "1",
+         "-regextype", "posix-extended",
+         "-regex", pattern,
+         "-print0"])]
 
 
 def _orphan_claimed_names(listing, basename):
@@ -622,6 +717,7 @@ def refuse_orphan_claimed_dirs(lease, remote_dir):
     parent = os.path.dirname(remote_dir)
     proc = run_ssh(lease, orphan_claimed_listing_argv(remote_dir),
                    timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, \
         "guest gate-dir orphan listing failed: %s" % proc.stderr[-200:]
     orphans = _orphan_claimed_names(proc.stdout,
@@ -658,6 +754,7 @@ def claim_remote_dir(lease, remote_dir):
     """
     refuse_orphan_claimed_dirs(lease, remote_dir)
     proc = run_ssh(lease, ["mkdir", remote_dir], timeout=60)
+    proc = scrub_guest_proc(proc)
     if proc.returncode != 0:
         raise StaleDirRefusal(
             "remote gate dir already exists on guest; refusing to "
@@ -668,6 +765,7 @@ def claim_remote_dir(lease, remote_dir):
     proc = run_ssh(lease,
                    gate_sentinel_argv(token, remote_dir),
                    timeout=60)
+    proc = scrub_guest_proc(proc)
     if proc.returncode != 0:
         _best_effort_cleanup(lease, remote_dir, sudo=False,
                              leg="gate claim", token=token)
@@ -690,8 +788,12 @@ def require_remote_dir_adopted(lease, remote_dir):
     confirmation in `confirm_remote_dir_adopted` binds the
     entry to this leg's claim.
     """
-    proc = run_ssh(lease, ["test", "-d", remote_dir, "-a", "!",
-                           "-L", remote_dir], timeout=60)
+    # The `!` word is not shell-safe, so this probe goes the
+    # pre-built single-element route (fail-closed argv rule).
+    proc = run_ssh(lease, [shell_join(
+        ["test", "-d", remote_dir, "-a", "!",
+         "-L", remote_dir])], timeout=60)
+    proc = scrub_guest_proc(proc)
     if proc.returncode == 1:
         raise StaleDirRefusal(
             "guest gate dir is not an adopted real directory; "
@@ -713,6 +815,7 @@ def _read_gate_token(lease, remote_dir):
     proc = run_ssh(lease, ["cat", "%s/%s" % (remote_dir,
                                              GATE_SENTINEL_NAME)],
                    timeout=60)
+    proc = scrub_guest_proc(proc)
     if proc.returncode != 0:
         return None
     return proc.stdout
@@ -784,6 +887,7 @@ def _best_effort_cleanup(lease, remote_dir, sudo, leg, token):
             lease,
             guest_verified_cleanup_argv(remote_dir, sudo, token),
             timeout=60)
+        proc = scrub_guest_proc(proc)
     except Exception as exc:
         print("vm-journal: %s: WARNING: guest cleanup raised %s; "
               "residue may remain" % (leg, type(exc).__name__))
@@ -815,6 +919,7 @@ def _remove_owned_dir(lease, remote_dir, sudo, token):
     proc = run_ssh(
         lease, guest_verified_cleanup_argv(remote_dir, sudo, token),
         timeout=60)
+    proc = scrub_guest_proc(proc)
     if proc.returncode != 0:
         raise StaleDirRefusal(
             "guest gate dir ownership verification failed "
@@ -864,6 +969,7 @@ def ship_tree(lease, files, remote_dir, timeout=180):
                  "tar xzf - -C '%s'" % remote_dir],
                 stdin=stream, capture_output=True, text=True,
                 timeout=timeout)
+            proc = scrub_guest_proc(proc)
         if proc.returncode:
             raise ValueError("guest shipment failed: %s"
                              % proc.stderr[-300:])
@@ -872,6 +978,7 @@ def ship_tree(lease, files, remote_dir, timeout=180):
             Path(_resolve_ship_path(path)).read_bytes()).hexdigest()
         proc = run_ssh(lease, ["sha256sum", "%s/%s" % (remote_dir, name)],
                        timeout=60)
+        proc = scrub_guest_proc(proc)
         if proc.returncode or proc.stdout.split()[0] != want:
             raise ValueError("shipped file differs on guest: %s" % name)
 
@@ -1120,6 +1227,7 @@ def fetch_guest_receipt(lease, remote_dir, name, want_sha256):
         raise ValueError("refusing unexpected guest receipt name")
     proc = run_ssh_bytes(lease, guest_read_argv(
         "%s/out/%s" % (remote_dir, name), sudo=True), timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "guest receipt unreadable: %s" % name
     assert len(proc.stdout) <= 65536, \
         "guest receipt exceeds bound: %s" % name
@@ -1142,6 +1250,7 @@ def fetch_transport_bytes(lease, remote_dir, want_sha256):
     """
     proc = run_ssh_bytes(lease, guest_read_argv(
         "%s/out/transport.json" % remote_dir, sudo=True), timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "guest transport receipt unreadable"
     assert len(proc.stdout) <= 1048576, \
         "guest transport receipt exceeds bound"
@@ -1379,13 +1488,44 @@ def test_offline_terminal_censoring():
     assert censor("key:TEST_VALUE") == "[redacted]"
     assert censor("key TEST_VALUE") == "[redacted]"
     assert censor("KEY=TEST_VALUE") == "[redacted]"
+    # Spaced separators and the bare marker redact whole too.
+    assert censor("key: TEST_VALUE") == "[redacted]"
+    assert censor("key = TEST_VALUE") == "[redacted]"
+    assert censor("key:  v") == "[redacted]"
+    assert censor("Key :  V") == "[redacted]"
+    assert censor("key") == "[redacted]"
+    # Near-words are not the marker: the leading boundary stays.
+    assert censor("monkey=sekret") == "monkey=sekret"
+    assert censor("keyboard") == "keyboard"
     assert "TEST_VALUE" not in censor("key=TEST_VALUE")
     assert "sekret" not in censor(dirty)
     assert "deadbeef" not in censor(dirty)
     assert "1234" not in censor(dirty)
     assert "10.0.3.2" not in censor(dirty)
-    # A proc tail carrying another pid redacts whole.
+    # A proc tail carrying another pid redacts whole, and a
+    # bare pid path redacts exactly (no surviving pid); a
+    # pid-less proc path carries no pid and stays.
     assert censor("/proc/1234/task/1235/stack") == "[redacted]"
+    assert censor("/proc/1234") == "[redacted]"
+    assert censor("/proc/cpuinfo") == "/proc/cpuinfo"
+    # Adversarial mini-audit pins: uppercase pointer forms
+    # redact; sub-pointer-width tokens are not addresses;
+    # over-wide IPv4 redacts fail-closed; short dotted
+    # forms are not literals; a trailing port is a
+    # separate token and survives.
+    assert censor("0xDEADBEEF") == "[redacted]"
+    assert censor("0XDEADBEEF") == "[redacted]"
+    assert censor("0x12") == "0x12"
+    assert censor("999.999.999.999") == "[redacted]"
+    assert censor("10.1") == "10.1"
+    assert censor("10.0.3.2:80") == "[redacted]:80"
+    assert censor("ip=10.0.0.1") == "ip=[redacted]"
+    # Refusal needles pass through byte-identical:
+    # scrubbing held guest stderr can never flip a
+    # refusal verdict.
+    for needle in (FROZEN_CODE, UNADMITTED_FIX, FLOOR_FIX,
+                   DISCOVERY_FIX, UNKNOWN_FIX):
+        assert censor(needle) == needle, needle
     clean = "epoch=41 pages=16 result=0 caller=owned"
     assert censor(clean) == clean
 
@@ -2273,8 +2413,9 @@ def test_offline_stale_remote_dir_refuses_upfront(monkeypatch):
                         exiting_run_ssh(1))
     with pytest.raises(AssertionError, match="not an adopted real"):
         require_remote_dir_adopted(lease, "/tmp/memveil-journal-gate")
-    assert seen == [["test", "-d", "/tmp/memveil-journal-gate",
-                     "-a", "!", "-L", "/tmp/memveil-journal-gate"]]
+    assert seen == [[shell_join(
+        ["test", "-d", "/tmp/memveil-journal-gate",
+         "-a", "!", "-L", "/tmp/memveil-journal-gate"])]]
     monkeypatch.setattr(sys.modules[__name__], "run_ssh",
                         exiting_run_ssh(0))
     require_remote_dir_adopted(lease, "/tmp/memveil-journal-gate")
@@ -2351,7 +2492,7 @@ def test_offline_absence_probe_treats_symlinks_as_present(
 
     def recording_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        if "-d" in remote_argv:
+        if any("-d" in word for word in remote_argv):
             return types.SimpleNamespace(returncode=0, stdout="",
                                          stderr="")
         return types.SimpleNamespace(returncode=1, stdout="",
@@ -2365,6 +2506,13 @@ def test_offline_absence_probe_treats_symlinks_as_present(
     absence_argv, adoption_argv = seen
 
     def local_exit(argv, path):
+        if len(argv) == 1:
+            # The pre-built single-element shape: joining is
+            # the identity on it, so run it as one shell
+            # command (what the remote shell sees).
+            return subprocess.run(
+                argv[0].replace(remote, str(path)), shell=True,
+                capture_output=True, timeout=60).returncode
         return subprocess.run(
             [word if word != remote else str(path) for word in argv],
             capture_output=True, timeout=60).returncode
@@ -2405,7 +2553,10 @@ def test_offline_adoption_marks_cleanup_after_verify(monkeypatch):
         if remote_argv[0] == "test" and "-o" in remote_argv:
             return types.SimpleNamespace(returncode=1, stdout="",
                                          stderr="")
-        if remote_argv[0] == "test" and "-d" in remote_argv:
+        if len(remote_argv) == 1 and \
+                remote_argv[0].startswith("test ") and \
+                "-d" in remote_argv[0]:
+            # The pre-built adoption probe (single element).
             return types.SimpleNamespace(
                 returncode=adopt_code["code"], stdout="", stderr="")
         if remote_argv[0] == "cat" and remote_argv[1].endswith(
@@ -2646,9 +2797,12 @@ def test_offline_orphan_claimed_dirs_refuse_new_claim(
 
     def listing_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        assert remote_argv[:1] == ["find"] and \
-            "-regextype" in remote_argv, remote_argv
-        return run(list(remote_argv),
+        assert len(remote_argv) == 1 and \
+            remote_argv[0].startswith("find ") and \
+            "-regextype" in remote_argv[0], remote_argv
+        # ssh-style joining is the identity on one
+        # pre-built element: run exactly the joined form.
+        return run(" ".join(remote_argv), shell=True,
                    capture_output=True, text=True,
                    timeout=timeout)
 
@@ -2705,8 +2859,11 @@ def test_offline_claim_ignores_unrelated_parent_entries(
 
     def listing_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        if remote_argv[:1] == ["find"]:
-            return run(list(remote_argv),
+        if len(remote_argv) == 1 and \
+                remote_argv[0].startswith("find "):
+            # ssh-style joining is the identity on one
+            # pre-built element: run exactly the joined form.
+            return run(" ".join(remote_argv), shell=True,
                        capture_output=True, text=True,
                        timeout=timeout)
         return types.SimpleNamespace(returncode=0, stdout="",
@@ -2721,7 +2878,8 @@ def test_offline_claim_ignores_unrelated_parent_entries(
     assert len(second) == 32
     assert first != second, "claim tokens must be unique per claim"
     assert [argv for argv in seen
-            if argv[:1] == ["find"]] != [], \
+            if len(argv) == 1 and
+            argv[0].startswith("find ")] != [], \
         "claim must list the parent first"
     assert ["mkdir", str(gate)] in seen, \
         "clean parents must reach the exclusive mkdir"
@@ -2738,8 +2896,8 @@ def test_offline_orphan_scan_ignores_newline_decoy(monkeypatch):
     the claim proceeds to the exclusive mkdir — while a
     real orphan in the same stream refuses naming ONLY
     it. Near-misses and an empty parent proceed. The
-    listing argv is plain pipeline-free find argv (no
-    shell, no pipeline).
+    listing argv is one pre-built pipeline-free find
+    command (no wrapper shell, no pipeline).
     """
     import types
 
@@ -2755,7 +2913,8 @@ def test_offline_orphan_scan_ignores_newline_decoy(monkeypatch):
 
     def crafted_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        if remote_argv[:1] == ["find"]:
+        if len(remote_argv) == 1 and \
+                remote_argv[0].startswith("find "):
             return types.SimpleNamespace(
                 returncode=0, stdout=listing["out"], stderr="")
         return types.SimpleNamespace(returncode=0, stdout="",
@@ -2765,16 +2924,15 @@ def test_offline_orphan_scan_ignores_newline_decoy(monkeypatch):
 
     def listing_argv():
         found = [argv for argv in seen
-                 if argv[:1] == ["find"]]
+                 if len(argv) == 1 and
+                 argv[0].startswith("find ")]
         assert len(found) == 1, \
             "the claim must list the parent exactly once"
-        assert "sh -c" not in " ".join(found[0]), \
-            "the listing uses no shell"
-        assert "-regextype" in found[0] and \
-            "-regex" in found[0] and "-print0" in found[0], \
+        assert "-regextype" in found[0][0] and \
+            "-regex" in found[0][0] and "-print0" in found[0][0], \
             "the listing stays a null-delimited exact-shape find"
-        assert all(" " not in word for word in found[0]), \
-            "every listing word is space-free, so ssh joining is harmless"
+        assert found[0] == [shell_join(shlex.split(found[0][0]))], \
+            "the listing is one shell_join-built element"
         return found[0]
 
     # Decoy + near-miss only: both ignored, mkdir reached.
@@ -2833,8 +2991,11 @@ def test_offline_orphan_scan_failed_listing_is_a_probe_failure(
 
     def listing_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        assert remote_argv[:1] == ["find"], remote_argv
-        return run(list(remote_argv),
+        assert len(remote_argv) == 1 and \
+            remote_argv[0].startswith("find "), remote_argv
+        # ssh-style joining is the identity on one
+        # pre-built element: run exactly the joined form.
+        return run(" ".join(remote_argv), shell=True,
                    capture_output=True, text=True,
                    timeout=timeout)
 
@@ -2868,8 +3029,11 @@ def test_offline_orphan_scan_missing_parent_is_a_probe_failure(
 
     def listing_run_ssh(lease, remote_argv, timeout=120):
         seen.append(list(remote_argv))
-        assert remote_argv[:1] == ["find"], remote_argv
-        return run(list(remote_argv),
+        assert len(remote_argv) == 1 and \
+            remote_argv[0].startswith("find "), remote_argv
+        # ssh-style joining is the identity on one
+        # pre-built element: run exactly the joined form.
+        return run(" ".join(remote_argv), shell=True,
                    capture_output=True, text=True,
                    timeout=timeout)
 
@@ -2879,6 +3043,50 @@ def test_offline_orphan_scan_missing_parent_is_a_probe_failure(
         module.claim_remote_dir(None, str(gate))
     assert [argv for argv in seen if "mkdir" in argv[0]] == [], \
         "a failed listing must never reach the exclusive mkdir"
+
+
+def test_offline_orphan_find_survives_joining_with_near_match(
+        monkeypatch, tmp_path):
+    """The orphan find survives ssh joining beside a near-match glob file.
+
+    The `-regex` pattern carries brackets, so a sibling
+    named `gate-claimed-a{32}` would replace the UNQUOTED
+    pattern under joining (the remote shell expanding
+    the glob) and hide a real orphan. The pre-built
+    single element quotes the pattern: joined exactly
+    as ssh joins and run through the local shell, the
+    scan still reports ONLY the real orphan, and the
+    claim refuses naming it.
+    """
+    from subprocess import run
+
+    module = sys.modules[__name__]
+    gate = tmp_path / "gate"
+    orphan = "gate-claimed-%s" % ("ab" * 16)
+    (tmp_path / orphan).mkdir()
+    (tmp_path / "gate-claimed-a{32}").mkdir()
+    argv = module.orphan_claimed_listing_argv(str(gate))
+    assert len(argv) == 1, \
+        "the orphan listing is one pre-built element"
+    assert argv == [shell_join(shlex.split(argv[0]))], \
+        "the orphan listing is shell_join-built"
+    proc = run(" ".join(argv), shell=True,
+               capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr[-300:]
+    assert module._orphan_claimed_names(
+        proc.stdout, "gate") == [orphan]
+
+    def joining_run_ssh(lease, remote_argv, timeout=120):
+        return run(" ".join(remote_argv), shell=True,
+                   capture_output=True, text=True,
+                   timeout=timeout)
+
+    monkeypatch.setattr(module, "run_ssh", joining_run_ssh)
+    with pytest.raises(StaleDirRefusal,
+                       match="orphaned claimed gate dirs") as excinfo:
+        module.claim_remote_dir(None, str(gate))
+    assert orphan in str(excinfo.value)
+    assert "a{32}" not in str(excinfo.value)
 
 
 def test_offline_swapped_gate_dir_refuses_and_survives(
@@ -3114,6 +3322,114 @@ def test_offline_sentinel_command_survives_ssh_joining(
         "sentinel write must be one join-proof argv element"
     assert (gate / GATE_SENTINEL_NAME).read_bytes() == \
         token.encode("ascii")
+    # Every pre-built command the claim issues is one
+    # `shell_join`-built element: the canonical join of
+    # its re-split words is itself.
+    for argv in seen:
+        if len(argv) == 1:
+            assert argv == [shell_join(shlex.split(argv[0]))], argv
+
+
+def test_offline_ssh_argv_rule_refuses_unsafe(monkeypatch):
+    """The fail-closed argv rule: unsafe argv never reaches SSH.
+
+    Every multi-element argv carrying whitespace, glob
+    characters, quotes, or shell metacharacters refuses
+    with a loud ValueError BEFORE any subprocess starts
+    (the recorder proves no SSH call happens); empty
+    argv, empty elements, and non-string elements refuse
+    the same way. Safe multi-element argv and single
+    pre-built elements pass through with the ssh prefix
+    intact. Both `run_ssh` variants enforce the rule.
+    """
+    from subprocess import CompletedProcess
+
+    calls = []
+
+    def recording_subprocess_run(argv, **kwargs):
+        calls.append(argv)
+        return CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", recording_subprocess_run)
+    lease = ("tester", "harness.example", "2222")
+    unsafe = ["has space", "has\ttab", "star*", "glob?",
+              "open[", "open{", "it's", 'say"hi', "a`b",
+              "a$b", "a!b", "a(b", "a)b", "a|b", "a&b",
+              "a;b", "a<b", "a>b", "", "[0-9a-f]{32}"]
+    for helper in (run_ssh, run_ssh_bytes):
+        for bad in unsafe:
+            with pytest.raises(ValueError, match="needing shell"):
+                helper(lease, ["echo", bad], timeout=5)
+        with pytest.raises(ValueError, match="empty remote argv"):
+            helper(lease, [], timeout=5)
+        with pytest.raises(ValueError, match="needing shell"):
+            helper(lease, ["echo", 7], timeout=5)
+        with pytest.raises(ValueError, match="not a nonempty"):
+            helper(lease, [""], timeout=5)
+        with pytest.raises(ValueError, match="not a nonempty"):
+            helper(lease, [7], timeout=5)
+    assert calls == [], "refused argv must never reach SSH"
+    # Safe shapes pass with the ssh prefix intact.
+    for helper in (run_ssh, run_ssh_bytes):
+        proc = helper(lease, ["uname", "-r"], timeout=5)
+        assert proc.returncode == 0
+        proc = helper(lease, ["echo", "a=b=c"], timeout=5)
+        assert proc.returncode == 0
+        command = shell_join(
+            ["find", "/tmp/gate", "-regex", "[0-9a-f]{32}"])
+        proc = helper(lease, [command], timeout=5)
+        assert proc.returncode == 0
+    assert len(calls) == 6
+    for argv in calls:
+        assert argv[:12] == ["ssh", "-p", "2222", "-o",
+                             "BatchMode=yes", "-o",
+                             "ConnectTimeout=10", "-o",
+                             "ForwardAgent=no", "-o",
+                             "ForwardX11=no",
+                             "tester@harness.example"]
+    assert calls[0][12:] == ["uname", "-r"]
+    assert calls[2][12:] == [shell_join(
+        ["find", "/tmp/gate", "-regex", "[0-9a-f]{32}"])]
+
+
+def test_offline_shell_join_quotes_and_round_trips(tmp_path):
+    """`shell_join` builds single elements that re-split exactly.
+
+    Words needing quotes (spaces, globs, quotes,
+    metacharacters) round-trip through the shell
+    byte-exact — including the `test ! -e` shape — and
+    every pre-built remote command (sentinel, cleanup
+    in both privilege shapes, orphan find, absence
+    probe) is one canonical `shell_join`-built element.
+    """
+    from subprocess import run
+
+    tricky = "a b*c?d'e\"f$g!h(i)j|k&l;m<n>o\\p"
+    assert shlex.split(shell_join(["printf", "%s", tricky])) == \
+        ["printf", "%s", tricky]
+    proc = run(shell_join(["printf", "%s", tricky]),
+               shell=True, capture_output=True, text=True,
+               timeout=60)
+    assert proc.returncode == 0
+    assert proc.stdout == tricky
+    missing = tmp_path / "missing"
+    present = tmp_path / "present"
+    present.touch()
+    for path, code in ((missing, 0), (present, 1)):
+        proc = run(shell_join(["test", "!", "-e", str(path)]),
+                   shell=True, capture_output=True, text=True,
+                   timeout=60)
+        assert proc.returncode == code, str(path)
+    gate = "/tmp/memveil-journal-gate"
+    token = "ab" * 16
+    for argv in (gate_sentinel_argv(token, gate),
+                guest_verified_cleanup_argv(gate, False, token),
+                guest_verified_cleanup_argv(gate, True, token),
+                orphan_claimed_listing_argv(gate),
+                [shell_join(["test", "!", "-e",
+                             "%s/refused" % gate])]):
+        assert len(argv) == 1
+        assert argv == [shell_join(shlex.split(argv[0]))], argv
 
 
 def test_offline_unparseable_release_refuses_before_floor_verdict():
@@ -3217,14 +3533,17 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     binary = binary_under_test()
     pages = 4
     proc = run_ssh(lease, ["uname", "-r"], timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "guest release unreadable"
     release = proc.stdout.strip()
     check_guest_release(release, want_eligible=True)
     proc = run_ssh(lease, ["cat", "/proc/cpuinfo"], timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0
     assert not {"sev", "sev_snp", "tdx_guest"} & set(proc.stdout.split()), \
         "eligible-harness lease names a confidential guest"
     proc = run_ssh(lease, ["bpftrace", "--version"], timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0
     assert proc.stdout.strip() == _tracer_lock_version(), \
         "guest tracer drifts from the repository lock"
@@ -3237,6 +3556,7 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     ship_tree(lease, _guest_files(binary, module), remote)
     confirm_remote_dir_adopted(lease, remote, adopted)
     proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, \
         "guest module listing failed: %s" % proc.stderr[-200:]
     assert "memveil_region_oracle" not in proc.stdout.split(), \
@@ -3250,10 +3570,12 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
                     "--pages", str(pages), "--cycles", "3",
                     "--retain-seconds", "1"],
                    timeout=600)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, \
         "guest collection failed: %s" % censor(proc.stderr[-500:])
     proc = run_ssh(lease, guest_read_argv(
         "%s/out/journal-gate.json" % remote, sudo=True), timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0 and len(proc.stdout) <= 1048576
     exports = _parse_export_json(proc.stdout)
     expected = {
@@ -3297,6 +3619,7 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
                            "--capability", "conversion-journal",
                            "--profiles-dir", "%s/profiles" % remote],
                    timeout=120)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 3, \
         "harness journal path did not refuse: exit %d" % proc.returncode
     assert proc.stdout == "", \
@@ -3306,10 +3629,15 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     combined = proc.stdout + proc.stderr
     assert "attached" not in combined.lower()
     assert "shared_bytes" not in combined
-    proc = run_ssh(lease, ["test", "!", "-e", "%s/refused" % remote],
-                   timeout=60)
+    # The `!` word is not shell-safe, so this probe goes the
+    # pre-built single-element route (fail-closed argv rule).
+    proc = run_ssh(lease, [shell_join(
+        ["test", "!", "-e", "%s/refused" % remote])],
+        timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "refusal created guest output"
     proc = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, \
         "guest module listing failed: %s" % proc.stderr[-200:]
     assert "memveil_region_oracle" not in proc.stdout.split(), \
@@ -3379,6 +3707,7 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     """
     binary = binary_under_test()
     proc = run_ssh(lease, ["uname", "-r"], timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "guest release unreadable"
     release = proc.stdout.strip()
     check_guest_release(release, want_eligible=False)
@@ -3391,12 +3720,14 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     ship_tree(lease, _guest_files(binary), remote)
     confirm_remote_dir_adopted(lease, remote, adopted)
     before = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    before = scrub_guest_proc(before)
     assert before.returncode == 0
     proc = run_ssh(lease, ["%s/memveil" % remote, "record",
                            "--output", "%s/refused" % remote,
                            "--capability", "conversion-journal",
                            "--profiles-dir", "%s/profiles" % remote],
                    timeout=120)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 3, \
         "subfloor journal path did not refuse: exit %d" % proc.returncode
     assert proc.stdout == "", \
@@ -3407,10 +3738,15 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     combined = proc.stdout + proc.stderr
     assert "attached" not in combined.lower()
     assert "shared_bytes" not in combined
-    proc = run_ssh(lease, ["test", "!", "-e", "%s/refused" % remote],
-                   timeout=60)
+    # The `!` word is not shell-safe, so this probe goes the
+    # pre-built single-element route (fail-closed argv rule).
+    proc = run_ssh(lease, [shell_join(
+        ["test", "!", "-e", "%s/refused" % remote])],
+        timeout=60)
+    proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, "refusal created guest output"
     after = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
+    after = scrub_guest_proc(after)
     assert after.returncode == 0, \
         "guest module listing failed: %s" % after.stderr[-200:]
     assert after.stdout == before.stdout, "guest module set changed"
@@ -3665,7 +4001,8 @@ def test_offline_refusal_residue_covers_stdout_and_probe_rc(
                 # The single verified removal (no scripted
                 # reply): success removes the leg's own dir.
                 return subprocess.CompletedProcess([], 0, "", "")
-            if remote_argv[:1] == ["find"]:
+            if len(remote_argv) == 1 and \
+                    remote_argv[0].startswith("find "):
                 # Orphan claimed-dir listing (no scripted
                 # reply): a clean parent lists nothing.
                 return subprocess.CompletedProcess([], 0, "", "")
@@ -3759,7 +4096,8 @@ def test_offline_mocked_entry_refuses_duplicate_export(monkeypatch):
     scripted = iter(replies)
 
     def routed_run_ssh(lease, remote_argv, timeout=120):
-        if remote_argv[:1] == ["find"]:
+        if len(remote_argv) == 1 and \
+                remote_argv[0].startswith("find "):
             # Orphan claimed-dir listing: a clean parent.
             return subprocess.CompletedProcess([], 0, "", "")
         if len(remote_argv) == 1 and \
@@ -3829,7 +4167,8 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
                 # reply): success removes the leg's own dir.
                 return types.SimpleNamespace(returncode=0, stdout="",
                                              stderr="")
-            if remote_argv[:1] == ["find"]:
+            if len(remote_argv) == 1 and \
+                    remote_argv[0].startswith("find "):
                 # Orphan claimed-dir listing (no scripted
                 # reply): a clean parent lists nothing.
                 return types.SimpleNamespace(returncode=0, stdout="",
@@ -3881,3 +4220,110 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
             token=module._gate_tokens[
                 "/tmp/memveil-journal-gate"])], \
         "successful leg must issue a single removal"
+
+
+def test_offline_collection_failure_scrubs_held_guest_output(monkeypatch):
+    """A failed collection never leaves raw guest bytes pytest-visible.
+
+    The censor-at-receipt rule: the held result is
+    scrubbed right after the guest call, before any
+    assert that could fail and print the object repr —
+    so the raised message AND the held stderr carry no
+    raw value (the inverted near-miss shape: mocked
+    stderr `key=TEST_VALUE`, failing assert, nothing
+    raw surviving anywhere the failure can show).
+    """
+    from subprocess import CompletedProcess
+
+    module = sys.modules[__name__]
+    proc = CompletedProcess([], 1, "", "key=TEST_VALUE")
+    scrub_guest_proc(proc)
+    assert proc.stderr == "[redacted]"
+    assert "TEST_VALUE" not in repr(proc)
+    raw = CompletedProcess([], 1, b"", b"key=TEST_VALUE")
+    scrub_guest_proc(raw)
+    assert raw.stderr == b"[redacted]"
+    monkeypatch.setenv(MODULE_VAR, os.path.abspath(__file__))
+    monkeypatch.setattr(module, "binary_under_test", lambda: "unused")
+    for name in ("require_remote_dir_absent", "ship_tree",
+                 "confirm_remote_dir_adopted"):
+        monkeypatch.setattr(module, name, lambda *args: None)
+    monkeypatch.setattr(module, "claim_remote_dir",
+                        lambda *args: "a" * 32)
+    replies = iter(["7.0.0-43-generic", "ordinary",
+                    _tracer_lock_version(), ""])
+
+    def reply(lease, argv, timeout):
+        if argv[:2] == ["sudo", "-n"]:
+            return CompletedProcess(argv, 1, "", "key=TEST_VALUE")
+        return CompletedProcess(argv, 0, next(replies), "")
+
+    monkeypatch.setattr(module, "run_ssh", reply)
+    with pytest.raises(AssertionError) as excinfo:
+        module._positive_owned_cycles(None, "/unused")
+    assert "guest collection failed" in str(excinfo.value)
+    assert "TEST_VALUE" not in str(excinfo.value)
+
+
+def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
+    """The FULL failing-collection output carries no raw guest value.
+
+    A mocked collection fails with a runtime-generated
+    secret on guest stderr; the inner pytest runs with
+    `-s --tb=long` for maximum leakage surface
+    (assertion rewrites plus every frame's locals, plus
+    echoed test source). The secret is generated at
+    runtime — never a source literal — so echoed source
+    cannot mask a leak: the inner run must fail (the
+    collection did) with the censored receipt, and the
+    secret value nowhere.
+    """
+    scratch = tmp_path / "test_collection_receipt.py"
+    scratch.write_text(
+        "from pathlib import Path\n"
+        "from subprocess import CompletedProcess\n"
+        "import pytest\n"
+        "import secrets\n"
+        "\n"
+        'pytest.register_assert_rewrite("test_journal")\n'
+        "import test_journal as j\n"
+        "\n"
+        "def test_failed_collection(monkeypatch):\n"
+        '    value = "S3CR3T" + secrets.token_hex(8)\n'
+        "    Path(__file__).with_name(\n"
+        '        "secret_witness.txt").write_text(value)\n'
+        "    monkeypatch.setenv(j.MODULE_VAR, __file__)\n"
+        '    monkeypatch.setattr(j, "binary_under_test",\n'
+        '                        lambda: "unused")\n'
+        '    for name in ("require_remote_dir_absent", "ship_tree",\n'
+        '                 "confirm_remote_dir_adopted"):\n'
+        "        monkeypatch.setattr(j, name, lambda *args: None)\n"
+        '    monkeypatch.setattr(j, "claim_remote_dir",\n'
+        '                        lambda *args: "a" * 32)\n'
+        '    replies = iter(["7.0.0-43-generic", "ordinary",\n'
+        '                    j._tracer_lock_version(), ""])\n'
+        "    def reply(lease, argv, timeout):\n"
+        '        if argv[:2] == ["sudo", "-n"]:\n'
+        '            return CompletedProcess(argv, 1, "",\n'
+        '                                    "key=" + value)\n'
+        "        return CompletedProcess(argv, 0,\n"
+        "                                next(replies), \"\")\n"
+        '    monkeypatch.setattr(j, "run_ssh", reply)\n'
+        '    j._positive_owned_cycles(None, "/unused")\n')
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(REPO, "tests", "vm")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for var in (LEASE_VAR, SUBFLOOR_VAR):
+        env.pop(var, None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-s",
+         "--tb=long", "-p", "no:cacheprovider", str(scratch)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=300, cwd=REPO, env=env)
+    assert proc.returncode != 0, \
+        "the inner collection leg must fail"
+    assert "guest collection failed" in proc.stdout
+    value = (tmp_path / "secret_witness.txt").read_text().strip()
+    assert len(value) == 22, "the inner leg must witness its secret"
+    assert value not in proc.stdout + proc.stderr, \
+        "raw guest value leaked into the failing output"
