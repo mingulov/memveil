@@ -1,0 +1,22 @@
+{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "seeded-sharing-strict",
+  "subject_scope": "virtio-queue-requests",
+  "applies_to": {"platform": "ordinary-linux", "profile": "pinned-at-execution"},
+  "required_sources": ["dma-virtio-paths"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "no-unexpected-queue",
+      "selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": [],
+  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "steady traffic plus one seeded burst from an undeclared source (see README)"},
+  "expected_findings": ["On the exercise build the required source is unavailable, so evaluation is inconclusive, never conforming.", "Once the adapter ships: the seeded request outside the allowlist is a violation; nothing else in the window is.", "Shape pinned by golden case-violates-loss and case-unavailable."]
+}

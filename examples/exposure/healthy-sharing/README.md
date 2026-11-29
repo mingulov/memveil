@@ -1,0 +1,97 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Worked example: healthy persistent sharing (ordinary exercise)
+
+> Confusion-risk banner: ordinary exercise on a provisional
+> build. Ordinary evidence never qualifies a
+> confidential-guest claim. No confidential example exists
+> here; every confidential-shaped variant is unattempted
+> (see `live-leg-receipt.md`).
+
+Provenance: provisional 0.2.0 exercise build (tarball sha256
+`ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
+source `79110c0`); designated harness `journal-harness-611`
+(Ubuntu 26.04, kernel 7.0.0-43, eligible: 6.11+); status
+BLOCKED (lease not granted, no capture taken) — see
+`live-leg-receipt.md`; receipt date 2026-11-29.
+
+Steady ordinary traffic with no unexpected sharing: the
+operator records a 20 s window and reports it in three
+formats, then probes the sharing-coverage request the
+exercise build cannot serve yet. On the exercise build the
+correct healthy answer is a finalized ordinary capture with
+counts as observed, detail loss 0, zero violation-like
+output (no finding mechanism ships), and a typed refusal
+for the coverage probe.
+
+## Files
+
+- `policy.json` — authored allowlist policy for the case
+  (`no-unexpected-queue`, allowlisted-only, one bounded
+  exception for the admitted peer). Offline text; nothing
+  on the exercise build evaluates it.
+- `answer-template.md` — blank operator answer sheet (rule,
+  caller, path, evidence, next-action slots).
+- `live-leg-receipt.md` — lease record, exact commands,
+  workload, kernel, profile rule, and the BLOCKED status
+  with its missing prerequisite.
+
+Reviewed before inclusion: procedure and policy text only;
+no capture bytes, no guest identifiers, no payloads, keys,
+raw addresses, full command lines beyond the documented
+exercise commands, or host identifiers.
+
+## Try it
+
+Needs the granted `journal-harness-611` lease; every
+command below is BLOCKED until then (see
+`live-leg-receipt.md`). From the unpacked exercise build
+on the harness, with no `--profile` flag (the first
+validated profile passing full identity binding wins; the
+receipt pins the printed profile decision):
+
+```
+sudo bin/memveil record --output /tmp/exp-healthy --duration 20
+```
+
+During that window, run the steady workload from a second
+shell (bind the gateway address on the harness at
+execution; the receipt pins it):
+
+```
+ping -i 0.2 -c 100 <default-gateway-ip>
+```
+
+Then report the capture in three formats (no root needed):
+
+```
+bin/memveil report --format text /tmp/exp-healthy
+bin/memveil report --format json /tmp/exp-healthy
+bin/memveil report --format markdown /tmp/exp-healthy
+```
+
+Then probe the sharing-coverage request (same harness):
+
+```
+sudo bin/memveil record --capability dma-paths --output /tmp/exp-healthy-x --duration 20
+```
+
+## Expected
+
+Pre-registered (not observed — the live legs are blocked):
+carrier record exit 0 with a finalized capture; each
+report exit 0 with counts as observed and detail loss 0;
+zero violation-like output lines; the coverage probe
+exits 2 with:
+
+```
+memveil record: unknown capability: dma-paths; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
+```
+
+and creates no capture directory. Record the five answer
+slots in `answer-template.md`; the exercise grader holds
+the independent expected answers. A quiet window with
+zero attempts is honest (covered and quiet); only missing
+coverage is unknown.
+
+See also: `../README.md`,
+`../../../docs/security-walkthrough.md`.

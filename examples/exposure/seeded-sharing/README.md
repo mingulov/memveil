@@ -1,0 +1,102 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Worked example: seeded unexpected sharing (ordinary exercise)
+
+> Confusion-risk banner: ordinary exercise on a provisional
+> build. Ordinary evidence never qualifies a
+> confidential-guest claim. No confidential example exists
+> here; every confidential-shaped variant is unattempted
+> (see `live-leg-receipt.md`).
+
+Provenance: provisional 0.2.0 exercise build (tarball sha256
+`ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
+source `79110c0`); designated harness `journal-harness-611`
+(Ubuntu 26.04, kernel 7.0.0-43, eligible: 6.11+); status
+BLOCKED (lease not granted, no capture taken) — see
+`live-leg-receipt.md`; receipt date 2026-11-29.
+
+One unexpected burst inside an otherwise steady window:
+the operator records a 20 s carrier, injects a single
+extra burst from an undeclared source at T+5 s, reports
+the capture, then probes the sharing-coverage request.
+The burst is ordinary traffic; the sharing finding it
+stands in for is unverifiable on the exercise build (no
+sharing adapter and no policy evaluation ship), so the
+correct seeded answer records the refusal plus
+`finding unverifiable` — never an invented violation.
+
+## Files
+
+- `policy.json` — authored strict allowlist for the case
+  (`no-unexpected-queue` with no exception: the seeded
+  burst has no admission). Offline text; nothing on the
+  exercise build evaluates it.
+- `answer-template.md` — blank operator answer sheet (rule,
+  caller, path, evidence, next-action slots).
+- `live-leg-receipt.md` — lease record, exact commands,
+  workload, kernel, profile rule, and the BLOCKED status
+  with its missing prerequisite.
+
+Reviewed before inclusion: procedure and policy text only;
+no capture bytes, no guest identifiers, no payloads, keys,
+raw addresses, full command lines beyond the documented
+exercise commands, or host identifiers.
+
+## Try it
+
+Needs the granted `journal-harness-611` lease; every
+command below is BLOCKED until then (see
+`live-leg-receipt.md`). From the unpacked exercise build
+on the harness, with no `--profile` flag (the first
+validated profile passing full identity binding wins; the
+receipt pins the printed profile decision):
+
+```
+sudo bin/memveil record --output /tmp/exp-seeded --duration 20
+```
+
+Workload from a second shell (bind the gateway address on
+the harness at execution; the receipt pins it): the
+steady base plus exactly one extra burst at T+5 s after
+record start, from the undeclared source:
+
+```
+ping -i 0.2 -c 100 <default-gateway-ip>
+ping -i 0.05 -c 20 <default-gateway-ip>
+```
+
+Then report the capture in three formats (no root needed):
+
+```
+bin/memveil report --format text /tmp/exp-seeded
+bin/memveil report --format json /tmp/exp-seeded
+bin/memveil report --format markdown /tmp/exp-seeded
+```
+
+Then probe the sharing-coverage request (same harness):
+
+```
+sudo bin/memveil record --capability dma-paths --output /tmp/exp-seeded-x --duration 20
+```
+
+## Expected
+
+Pre-registered (not observed — the live legs are blocked):
+carrier record exit 0 with a finalized capture; each
+report exit 0 with counts as observed (the burst appears
+only as ordinary attempts, if the window bounces at
+all); zero violation-like output lines; the coverage
+probe exits 2 with:
+
+```
+memveil record: unknown capability: dma-paths; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
+```
+
+and creates no capture directory. The seeded finding is
+unverifiable on the exercise build: record the five
+answer slots in `answer-template.md` with the refusal
+evidence and `finding unverifiable` as the next-action;
+the exercise grader holds the independent expected
+answers.
+
+See also: `../README.md`,
+`../../../docs/security-walkthrough.md`.

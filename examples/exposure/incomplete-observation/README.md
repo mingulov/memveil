@@ -1,0 +1,102 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Worked example: incomplete observation (ordinary exercise)
+
+> Confusion-risk banner: ordinary exercise on a provisional
+> build. Ordinary evidence never qualifies a
+> confidential-guest claim. No confidential example exists
+> here; every confidential-shaped variant is unattempted
+> (see `live-leg-receipt.md`).
+
+Provenance: provisional 0.2.0 exercise build (tarball sha256
+`ffef51fcd5c8bab766747b33730c91b1021c21d4f30099bd4e80bfaf4fb41cb2`,
+source `79110c0`); designated harness `journal-harness-611`
+(Ubuntu 26.04, kernel 7.0.0-43, eligible: 6.11+); status
+BLOCKED (lease not granted, no capture taken) — see
+`live-leg-receipt.md`; receipt date 2026-11-29.
+
+Missing coverage never conforms: the operator records a
+20 s carrier, reports it normally and under `--strict`,
+and probes the context-coverage request. The normal
+report stays partial by design; the strict report
+refuses to conform; the coverage probe refuses as
+unknown. The strict behavior below is already executed
+offline against the two held captures (see Expected);
+the fresh-capture legs are blocked with the lease.
+
+## Files
+
+- `policy.json` — authored context policy for the case
+  (`no-unexpected-context` over state records, with a
+  second required source that stays missing so the
+  evaluation is inconclusive). Offline text; nothing on
+  the exercise build evaluates it.
+- `answer-template.md` — blank operator answer sheet (rule,
+  caller, path, evidence, next-action slots).
+- `live-leg-receipt.md` — lease record, exact commands,
+  workload, kernel, profile rule, and the BLOCKED status
+  with its missing prerequisite.
+
+Reviewed before inclusion: procedure and policy text only;
+no capture bytes, no guest identifiers, no payloads, keys,
+raw addresses, full command lines beyond the documented
+exercise commands, or host identifiers.
+
+## Try it
+
+Needs the granted `journal-harness-611` lease; every
+command below is BLOCKED until then (see
+`live-leg-receipt.md`). From the unpacked exercise build
+on the harness, with no `--profile` flag (the first
+validated profile passing full identity binding wins; the
+receipt pins the printed profile decision):
+
+```
+sudo bin/memveil record --output /tmp/exp-incomplete --duration 20
+```
+
+Workload from a second shell (bind the gateway address on
+the harness at execution; the receipt pins it):
+
+```
+ping -i 0.2 -c 100 <default-gateway-ip>
+```
+
+Then the normal report plus the strict report (no root
+needed):
+
+```
+bin/memveil report --format text /tmp/exp-incomplete
+bin/memveil report --strict /tmp/exp-incomplete
+```
+
+Then probe the context-coverage request (same harness):
+
+```
+sudo bin/memveil record --capability exposure-context --output /tmp/exp-incomplete-x --duration 20
+```
+
+## Expected
+
+Pre-registered for the blocked fresh-capture legs: record
+exit 0 with a finalized capture; normal report exit 0
+with a partial verdict; strict report exit 4 (incomplete
+evidence never conforms); the coverage probe exits 2
+with:
+
+```
+memveil record: unknown capability: exposure-context; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
+```
+
+and creates no capture directory.
+
+Executed offline (exercise build, unprivileged build-host
+check, not a lease leg): `report --strict` over both
+held captures exits 4 with `partial_unknown_loss`
+verdicts (30 and 208 delivered events); conversion and
+region rows render `unavailable` with reasons, never
+zero. Record the five answer slots in
+`answer-template.md`; the exercise grader holds the
+independent expected answers.
+
+See also: `../README.md`,
+`../../../docs/security-walkthrough.md`.

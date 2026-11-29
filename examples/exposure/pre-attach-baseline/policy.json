@@ -1,0 +1,22 @@
+{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "baseline-declared-scope",
+  "subject_scope": "existing-sharing-baseline",
+  "applies_to": {"platform": "ordinary-linux", "profile": "pinned-at-execution"},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "baseline-declared-scope",
+      "selector": {"capability": "census", "source_id": "sharing-census", "semantics": "inventory"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": [],
+  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "late attach with no prior baseline (see README)"},
+  "expected_findings": ["On the exercise build the required source is unavailable, so evaluation is inconclusive, never conforming.", "Once the adapter ships: sharing outside the declared baseline scope is a violation; a missing baseline stays inconclusive and is never a zero-sharing claim.", "Shape pinned by golden case-conforms and case-unavailable."]
+}
