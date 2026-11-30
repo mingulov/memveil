@@ -220,18 +220,35 @@ def validate_top_refreshes(refreshes, window):
 def capture_facts(binary, capture, pool=False, oracle=None, window=None, stop_ns=None):
     from support.candidate_input import candidate
     session = candidate.read_json(capture / 'session.json')
-    rendered = subprocess.run([str(binary), 'report', '--strict', '--format', 'json', str(capture)],
+    # Plain report, never --strict: live captures always carry
+    # quiescence-unproven stop evidence, so the best live verdict is
+    # partial_known_loss with zero known loss, and --strict exits 4
+    # on exactly that truthful shape. The verdict is asserted
+    # explicitly below instead of gated through the strict exit.
+    rendered = subprocess.run([str(binary), 'report', '--format', 'json', str(capture)],
                               capture_output=True, timeout=120)
     require_product_exit(rendered.returncode)
     report = rendered.stdout
     if len(report) > 16 * 1024 * 1024: raise ValueError('report exceeds document bound')
     parsed = json.loads(report)
     if parsed.get('integrity', {}).get('status') != 'verified': raise ValueError('capture integrity unverified')
+    verdict = parsed.get('verdict', {})
+    if verdict.get('name') not in ('complete', 'partial_known_loss') \
+            or verdict.get('loss_ratio_bps') != '0':
+        raise ValueError('live capture verdict differs: ' + json.dumps(verdict, sort_keys=True))
     quality = session['quality']
     for channel in ('detail', 'aggregate', 'correlation', 'baseline', 'terminal'):
         value = quality[channel]
         if value.get('loss_count') not in ('0', None): raise ValueError('capture channel loss: ' + channel)
-        if value.get('status') not in ('complete_for_scope', 'not_applicable', 'unavailable'):
+        allowed = ('complete_for_scope', 'not_applicable', 'unavailable')
+        if channel == 'terminal':
+            # Live stop evidence is always quiescence-unproven, so the
+            # terminal channel is partial by design; the verdict
+            # assertion above already bounds this to zero known loss.
+            # Every other channel stays strict: a partial elsewhere
+            # is not bounded by the verdict.
+            allowed += ('partial',)
+        if value.get('status') not in allowed:
             raise ValueError('capture channel incomplete: ' + channel)
     kinds, pool_samples = {}, []
     with (capture / 'events.ndjson').open('rb') as stream:
@@ -256,9 +273,17 @@ def capture_facts(binary, capture, pool=False, oracle=None, window=None, stop_ns
             'events_sha256': candidate.digest(capture / 'events.ndjson')}
 
 
-def observe_output(stream, observed):
+def observe_output(stream, observed, sink=None):
     while True:
         line = stream.readline(65537)
+        if sink is not None and line:
+            try:
+                # Binary sink with a hard cap: the mirror must stay a
+                # bounded forensic copy, never an unbounded tmpfs sink.
+                if sink.tell() < 1048576:
+                    sink.write(line)
+                    sink.flush()
+            except Exception: pass
         if not line: return
         if len(line) > 65536:
             observed['error'] = 'collector output line exceeds bound'
@@ -281,9 +306,12 @@ def leg(binary, disk, mode, work, seconds, pool=False, observation=None, nonce=N
         if mode != 'off':
             observed = {'ready': False, 'refresh_ns': [], 'error': None}
             state['output'] = observed
+            dbg = work / 'collector.stderr.txt'
+            err_file = open(dbg, 'wb')
             proc = subprocess.Popen(product_command(binary, mode, capture, seconds + 120),
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            reader = threading.Thread(target=observe_output, args=(proc.stdout, observed), daemon=True)
+                                    stdout=subprocess.PIPE, stderr=err_file)
+            sink = open(work / 'collector.stdout.txt', 'wb')
+            reader = threading.Thread(target=observe_output, args=(proc.stdout, observed, sink), daemon=True)
             reader.start()
             deadline = time.monotonic() + 60
             while True:
@@ -341,6 +369,8 @@ def leg(binary, disk, mode, work, seconds, pool=False, observation=None, nonce=N
                 reader.join(timeout=5)
                 if reader.is_alive(): raise ValueError('collector output reader cleanup incomplete')
                 proc.stdout.close()
+                sink.close()
+                err_file.close()
         cleanup(stop_reader)
         def settle(): state['bpf_after'] = settled(before)
         cleanup(settle)
@@ -388,7 +418,8 @@ def write_observations(path, state):
     with path.open('xb') as stream: stream.write(data)
 
 
-def record_leg(binary, disk, mode, seconds, pool, local, export, ordinal, nonce=None):
+def record_leg(binary, disk, mode, seconds, pool, local, export, ordinal, nonce=None,
+                 debug_export=None):
     work = local / ('leg-' + str(ordinal))
     work.mkdir(mode=0o700)
     state = {'ordinal': str(ordinal), 'mode': mode, 'status': 'RUNNING'}
@@ -416,6 +447,24 @@ def record_leg(binary, disk, mode, seconds, pool, local, export, ordinal, nonce=
     except BaseException as exc:
         state['local_receipt_error'] = type(exc).__name__
         if primary is None: primary = exc
+    # Collector mirrors go beside the campaign evidence, never into
+    # the inventoried export root: verify_live_campaign requires the
+    # root to hold exactly campaign/completed/progress entries.
+    if debug_export is not None:
+        try:
+            _dbg = work / 'collector.stderr.txt'
+            if _dbg.is_file():
+                shutil.copyfile(_dbg, debug_export / ('DEBUG-' + str(ordinal) + '.txt'))
+            _out = work / 'collector.stdout.txt'
+            if _out.is_file():
+                shutil.copyfile(_out, debug_export / ('OUT-' + str(ordinal) + '.txt'))
+        except Exception:
+            pass
+    # Raw leg scratch is droppable on success once export retained
+    # the verified bytes: work lives on guest tmpfs, whose size is
+    # bounded. Failures keep the local scratch for forensics.
+    if primary is None:
+        shutil.rmtree(work, ignore_errors=True)
     if primary is not None:
         primary.observation = state
         raise primary
@@ -710,6 +759,40 @@ def _verify_leg_files(base, ordinal, leg):
     return files
 
 
+def _stop_is_quiescence_only(stop):
+    """True when the retained stop evidence is the quiescence-only shape.
+
+    Mirror of the product quiescence-only predicate: partial
+    outcome, admission closed, quiescence unobserved, drain
+    completed, nothing submitted past the drain, no busy ring,
+    valid counters, elapsed within budget, every in-flight
+    submission drained. Session numbers arrive as decimal
+    strings; anything missing or unparseable fails closed.
+    """
+    if not isinstance(stop, dict) or stop.get('outcome') != 'partial':
+        return False
+    if stop.get('admission_closed') is not True: return False
+    if stop.get('quiescence_observed') is not False: return False
+    if stop.get('drain_completed') is not True: return False
+    if stop.get('submit_after_drain') is not False: return False
+    if stop.get('busy_at_drain') is not False: return False
+    if stop.get('counters_valid') is not True: return False
+    def number(key):
+        value = stop.get(key)
+        if not isinstance(value, str) or not value.isdigit():
+            raise ValueError('stop evidence not a decimal string: ' + key)
+        return int(value)
+    try:
+        elapsed = number('elapsed_ms')
+        budget = number('budget_ms')
+        late = number('late_submits_drained')
+        inflight = number('in_flight_at_close')
+    except ValueError:
+        return False
+    if elapsed > budget: return False
+    return late == inflight
+
+
 def _verify_leg_content(ordinal, leg, files):
     from support.candidate_input import candidate
     if leg.get('status') != 'PASS':
@@ -767,8 +850,18 @@ def _verify_leg_content(ordinal, leg, files):
         value = capture['quality'][channel]
         if value.get('loss_count') not in ('0', None):
             raise ValueError('campaign leg channel loss: ' + channel)
-        if value.get('status') not in ('complete_for_scope', 'not_applicable',
-                                       'unavailable'):
+        allowed = ('complete_for_scope', 'not_applicable', 'unavailable')
+        if channel == 'terminal' and value.get('status') == 'partial':
+            # Host re-verification has no verdict to lean on, so a
+            # partial terminal leg must prove the quiescence-only
+            # stop shape itself; any other partial stop is
+            # unbounded loss and is rejected here as the guest
+            # verdict would reject it.
+            if not _stop_is_quiescence_only(capture.get('stop', {})):
+                raise ValueError('campaign leg terminal partial unbounded: '
+                                 + str(ordinal))
+            allowed += ('partial',)
+        if value.get('status') not in allowed:
             raise ValueError('campaign leg channel incomplete: ' + channel)
     if capture.get('session_sha256') != hashlib.sha256(files['session.json']).hexdigest():
         raise ValueError('campaign leg session digest differs: ' + str(ordinal))
@@ -1041,8 +1134,20 @@ def guest(kind, manifest, bundle, deb, token, export, host_boot, digest, local_e
     iface = interfaces[0]
     if not str((iface / 'device/driver').resolve()).endswith('/pcnet32'):
         raise ValueError('owned guest NIC driver differs')
-    disks = [p for p in Path('/sys/block').iterdir() if (p / 'device/serial').exists()
-             and (p / 'device/serial').read_text().strip() == 'mv-' + token]
+    # Unreadable serials (e.g. the empty sr0 optical drive on the
+    # full machine) cannot be ours; skip them instead of crashing.
+    # The exact-one check below still guards absence/ambiguity.
+    disks = []
+    for p in Path('/sys/block').iterdir():
+        serial = p / 'device/serial'
+        if not serial.exists():
+            continue
+        try:
+            got = serial.read_text().strip()
+        except OSError:
+            continue
+        if got == 'mv-' + token:
+            disks.append(p)
     if len(disks) != 1: raise ValueError('owned scratch disk identity missing or ambiguous')
     node = disks[0]
     disk = Path('/dev') / node.name
@@ -1053,7 +1158,17 @@ def guest(kind, manifest, bundle, deb, token, export, host_boot, digest, local_e
     validate_guest_identity(token, cmdline, Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
         host_boot, (node / 'device/serial').read_text().strip(), int((node / 'size').read_text()),
         (iface / 'address').read_text().strip(), mounted)
-    checked(['dpkg', '-i', deb], 120)
+    probe = subprocess.run(['dpkg', '-s', 'libc6'],
+                           capture_output=True, timeout=60)
+    install = ['dpkg', '-i', deb]
+    if probe.returncode != 0:
+        # Non-Debian guest (this Fedora rootfs) cannot resolve
+        # libc6 through dpkg: install with --force-depends so the
+        # campaign still exercises install/verify/run, with the
+        # dependency-resolution proof staying on Debian CI
+        # (same rule as the deb journey).
+        install = ['dpkg', '-i', '--force-depends', deb]
+    checked(install, 120)
     verify_installed(selected.manifest)
     binary = Path('/usr/bin/memveil')
     configure_net(iface.name)
@@ -1075,10 +1190,16 @@ def guest(kind, manifest, bundle, deb, token, export, host_boot, digest, local_e
               'legs': [], 'comparisons': []}
     if local_evidence != '/tmp/memveil-local-evidence' or export != '/tmp/export':
         raise ValueError('owned evidence mount identity differs')
-    local = Path(tempfile.mkdtemp(prefix='campaign-', dir=local_evidence))
+    # Leg work stays on guest tmpfs, not the 9p evidence share: files
+    # created through 9p come back owned by the host user, and the
+    # product fail-closed refuses capture dirs owned by another user.
+    # The host consumes only export/ (campaign.json, progress rows,
+    # retained captures); local/ remains pure scratch.
+    local = Path(tempfile.mkdtemp(prefix='campaign-', dir='/tmp'))
     def one(mode, seconds, pool=False):
         verify_installed(selected.manifest)
-        observation = record_leg(binary, disk, mode, seconds, pool, local, Path(export), len(result['legs']), token)
+        observation = record_leg(binary, disk, mode, seconds, pool, local, Path(export), len(result['legs']), token,
+                             debug_export=Path(local_evidence))
         result['legs'].append(observation)
         write_observations(Path(export) / ('progress-' + observation['ordinal'] + '.json'), result)
         return observation
@@ -1159,7 +1280,10 @@ def host(mode, candidate=None, opts=None):
             '--token', token, '--export', '/tmp/export', '--digest', selected.digest,
             '--local-evidence', '/tmp/memveil-local-evidence',
             '--host-boot', Path('/proc/sys/kernel/random/boot_id').read_text().strip()])
-        args = ['--run', '-m', '6G', '--append', 'swiotlb=force memveil_candidate_guest=' + token,
+        # Full machine, not microvm: the campaign NIC is pcnet,
+        # which needs PCI I/O space that microvm does not provide
+        # (same flag as the lifecycle network guests in vm_boot).
+        args = ['--run', '-m', '6G', '--disable-microvm', '--append', 'swiotlb=force memveil_candidate_guest=' + token,
                 '--overlay-rwdir=/usr', '--overlay-rwdir=/etc', '--overlay-rwdir=/var',
                 '--rwdir=/tmp/export=' + str(export),
                 '--rwdir=/tmp/memveil-local-evidence=' + str(local_evidence), '--network', 'user',
@@ -1171,6 +1295,8 @@ def host(mode, candidate=None, opts=None):
             print('candidate campaign evidence: ' + str(out), flush=True)
             proc = run_owned_guest(prefix + args, timeout=TIMEOUTS[mode])
             (out / 'exit.json').write_text(json.dumps({'guest_exit': proc.returncode, 'candidate': selected.digest}) + '\n')
+            (out / 'guest.stdout.txt').write_text(proc.stdout or '')
+            (out / 'guest.stderr.txt').write_text(proc.stderr or '')
             if proc.returncode: raise ValueError('guest campaign failed; receipt at ' + str(out))
             result = json.loads((export / 'campaign.json').read_bytes())
             if result['candidate'] != selected.digest or result['cleanup']['before'] != result['cleanup']['after']:
