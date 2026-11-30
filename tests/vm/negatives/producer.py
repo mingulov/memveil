@@ -85,30 +85,30 @@ PINNED_INPUTS = {
 
 # Full sha256 of the committed baseline fixture
 # (`tests/vm/fixtures/aya/swiotlb_copy.bpf.o`): the fixture
-# tracks the sealed bytes (currently the 08bdeaed seal's
+# tracks the sealed bytes (currently the 183254e9 seal's
 # copy object), and the reproduction control pins it to
 # this digest. A fresh base rebuild is compared against the
 # fixture's behavior bytes (see the test), not full bytes:
 # full bytes move with the checkout path (codegen metadata)
 # and with source lines (BTF line info), so byte-identity
 # only binds staged copies of one build. (The previous value
-# bound the superseded 39f4a227 seal's bytes; the candidate
+# bound the superseded 08bdeaed seal's bytes; the candidate
 # record below keeps that qualified history.)
 BASELINE_COPY_SHA256 = (
-    "daacd9950fec82d00c9dde5a33a7398d7e3c708d557455ab"
-    "93b521aa0cf94227"
+    "21a91a9b16f2140c9b2365c6deedf43e4b47aec86132ab82"
+    "29fa23ef7c443a83"
 )
 
 # Full candidate manifest digest (sha256 of the qualified
-# candidate's candidate.json, source commit 1af6cc9): the
+# candidate's candidate.json, source commit 378cdf3): the
 # run-input manifest references this digest to bind the
 # negative bytes to the candidate outside its sealed payload.
 CANDIDATE_MANIFEST_SHA256 = (
-    "ac2503a3ef4269826ae3f9512ca2402d45e767be2601c2893e"
-    "812ebb6df929a7"
+    "183254e91922adba7e7f782bf1089eb8286961ac6919398017"
+    "6926716d097bd5"
 )
 CANDIDATE_SOURCE_COMMIT = (
-    "1af6cc9a912a38c8b2cb61da14749fbf1f628659"
+    "378cdf34a4fd76c5b1ff817fc3b7cb8c45a219f0"
 )
 
 # Retired pre-cutover C objects: the only occupants an output
