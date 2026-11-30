@@ -29,6 +29,22 @@
       "note": "Scan-fixture hook."
     },
     {
+      "name": "fentry:swiotlb_map",
+      "kind": "tracing",
+      "function": "swiotlb_map",
+      "attach": "fentry",
+      "signature": "dma_addr_t swiotlb_map(struct device *dev, phys_addr_t paddr, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+      "note": "Scan-fixture hook."
+    },
+    {
+      "name": "fexit:swiotlb_map",
+      "kind": "tracing",
+      "function": "swiotlb_map",
+      "attach": "fexit",
+      "signature": "dma_addr_t swiotlb_map(struct device *dev, phys_addr_t paddr, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+      "note": "Scan-fixture hook."
+    },
+    {
       "name": "fentry:__swiotlb_tbl_unmap_single",
       "kind": "tracing",
       "function": "__swiotlb_tbl_unmap_single",
@@ -75,6 +91,8 @@
       "status": "candidate",
       "hooks": [
         "fexit:swiotlb_tbl_map_single",
+        "fentry:swiotlb_map",
+        "fexit:swiotlb_map",
         "fentry:__swiotlb_tbl_unmap_single"
       ],
       "reason": "Scan fixture."
@@ -217,33 +235,6 @@
       "struct": "io_tlb_slot",
       "type_kind": "struct",
       "bit_size": 128,
-      "optional": false
-    },
-    {
-      "capability": "mapping-lifecycle",
-      "target": "enumerator",
-      "struct": "dma_data_direction",
-      "field": "DMA_BIDIRECTIONAL",
-      "type_kind": "enum",
-      "bit_size": 32,
-      "optional": false
-    },
-    {
-      "capability": "mapping-lifecycle",
-      "target": "enumerator",
-      "struct": "dma_data_direction",
-      "field": "DMA_FROM_DEVICE",
-      "type_kind": "enum",
-      "bit_size": 32,
-      "optional": false
-    },
-    {
-      "capability": "mapping-lifecycle",
-      "target": "enumerator",
-      "struct": "dma_data_direction",
-      "field": "DMA_TO_DEVICE",
-      "type_kind": "enum",
-      "bit_size": 32,
       "optional": false
     }
   ]

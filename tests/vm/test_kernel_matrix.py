@@ -4378,7 +4378,8 @@ def _busy_miss_snaps_text():
               "fentry_vmlinux___swiotlb_sync_single_for_device_6",
               "interval_ms_500_7"]
     mv = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
-          "mv_bounce", "mv_sync"]
+          "mv_map_outer", "mv_map_enter", "mv_bounce",
+          "mv_sync"]
 
     def progs(names):
         return [{"name": name, "recursion_misses": 0}
@@ -4399,8 +4400,8 @@ def _miss_snaps_text():
               "fentry_vmlinux___swiotlb_sync_single_for_device_6",
               "interval_ms_500_7"]
     mv = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
-          "mv_sync_cpu", "mv_sync_device", "mv_bounce",
-          "mv_bounce_exit"]
+          "mv_map_outer", "mv_map_enter", "mv_sync_cpu",
+          "mv_sync_device", "mv_bounce", "mv_bounce_exit"]
 
     def progs(names, misses):
         out = []
@@ -4942,14 +4943,14 @@ def test_evaluate_bytes_size_omit_covers_shortfall():
 _MV_BY_CHANNEL = {
     "attempt": ["mv_swiotlb_attempt"],
     "map": ["mv_map_result"],
-    "unmap": ["mv_unmap"],
+    "unmap": ["mv_unmap", "mv_map_outer", "mv_map_enter"],
     "sync": ["mv_sync_cpu", "mv_sync_device"],
     "copy": ["mv_bounce", "mv_bounce_exit"],
 }
 
-_MV7 = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
-       "mv_sync_cpu", "mv_sync_device", "mv_bounce",
-       "mv_bounce_exit"]
+_MV9 = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
+       "mv_map_outer", "mv_map_enter", "mv_sync_cpu",
+       "mv_sync_device", "mv_bounce", "mv_bounce_exit"]
 
 _ORACLE7 = ["tracepoint_swiotlb_swiotlb_bounced_7",
             "fexit_vmlinux_swiotlb_tbl_map_single_7",
@@ -4966,7 +4967,7 @@ def _raw_snaps(mv_here=(1, 2), oracle_here=(0, 1, 2, 3)):
         progs = [{"name": name} for name in _ORACLE7
                  if idx in oracle_here]
         if idx in mv_here:
-            progs += [{"name": name} for name in _MV7]
+            progs += [{"name": name} for name in _MV9]
         snaps.append((idx * 100, progs))
     return snaps
 
@@ -5076,7 +5077,7 @@ def test_evaluate_lingering_memveil_programs_fail():
     stamp3, text3 = snaps[3]
     progs3 = json.loads(text3)
     have = {prog["name"] for prog in progs3}
-    for name in _MV7:
+    for name in _MV9:
         if name not in have:
             progs3.append({"name": name, "recursion_misses": 0})
     snaps[3] = (stamp3, json.dumps(progs3))

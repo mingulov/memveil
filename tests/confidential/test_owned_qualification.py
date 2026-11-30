@@ -76,11 +76,12 @@ class QualificationTests(unittest.TestCase):
                 cycles.append({'epoch': str(i+1), 'retained_seconds': str(i%2), 'receipt': name,
                                'receipt_sha256': digest(root/name),
                                'counts': {k: '1' for k in ('shared_entry','private_entry','shared_exit','private_exit')}})
+            lock = json.loads((Path(__file__).resolve().parent.parent / 'vm' / 'kernels.lock.json').read_text())
             transport = {'schema': 'memveil-owned-transport/1', 'status': 'PASS',
                          'semantics': 'ordinary_noop_transport_only', 'state_claim': 'unavailable',
                          'oracle_source_sha256': a['oracle_source_sha256'], 'pages': '3', 'cycles': cycles,
                          'kernel_release': '6.11.0-test', 'btf_sha256': 'a'*64, 'module_sha256': 'b'*64,
-                         'runner_sha256': 'c'*64, 'bpftrace_version': 'bpftrace v0.25.0',
+                         'runner_sha256': 'c'*64, 'bpftrace_version': lock['tools']['bpftrace'],
                          'bpftrace_sha256': 'd'*64, 'shared_hook_blind_spot': True}
             (root/'transport.json').write_text(json.dumps(transport))
             a['transport_sha256'] = digest(root/'transport.json')

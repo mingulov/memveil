@@ -34,7 +34,8 @@ def test_gen_insert_is_exist_only():
     assert re.search(
         r"MV_GEN_TABLE\.insert\(key, gen, BPF_NOEXIST as u64\)",
         src), "gen claim has no exist-only insert"
-    assert "BPF_ANY" not in src, \
+    assert "MV_GEN_TABLE.insert" in src, "gen claim insert not found"
+    assert not re.search(r"MV_GEN_TABLE\.insert\([^)]*BPF_ANY", src), \
         "gen_table takes BPF_ANY; concurrent same-key maps " \
         "would overwrite"
 
@@ -58,6 +59,95 @@ def test_unmap_deletes_own_generation():
         r"fn try_mv_unmap[\s\S]*?"
         r"count_cas\(slot, gen, 0\)", src), \
         "unmap has no compare-and-swap tombstone on its slot"
+
+
+def test_outer_enter_arms_unconditionally():
+    # The arming insert must overwrite: a stuck predecessor is
+    # garbage by definition, and NOEXIST would strand the key.
+    src = read(LIFECYCLE)
+    m = re.search(
+        r"fn try_mv_map_enter[\s\S]*?fn try_mv_map_outer", src)
+    assert m, "outer-enter region not found"
+    assert "BPF_ANY" in m.group(0), \
+        "outer arming is not unconditional-overwrite"
+
+
+def test_outer_reclaims_own_generation():
+    # Like the unmap path, the synthesizer must tombstone only
+    # the generation it verified, never blind-delete the key.
+    # Unlike the unmap path (whose slot the kernel still holds
+    # at fentry), the synth must not delete after the CAS at
+    # all: the kernel has released the slot, so a concurrent
+    # reuser may have reclaimed the tombstone, and deleting
+    # would take its live generation.
+    src = read(LIFECYCLE)
+    m = re.search(
+        r"fn try_mv_map_outer\([\s\S]*", src)
+    assert m, "outer region not found"
+    body = m.group(0)
+    cas = body.find("count_cas(gslot, pending.gen, 0)")
+    assert cas >= 0, "outer reclaim has no compare-and-swap on its slot"
+    emit = body.find("MV_LC_KIND_UNMAP", cas)
+    assert emit > cas, "outer emits before winning the CAS"
+    assert "MV_GEN_TABLE.remove" not in body, \
+        "outer exit deletes from the generation table"
+
+
+def test_outer_gen_miss_needs_unspent_marker():
+    # Without a claimed generation no table state shows a real
+    # unmap ran, so the miss synth must be gated on spending
+    # the cleanup marker the unmap entry point consumes. The
+    # spend is an owner CAS: a blind remove could take a
+    # reuser's fresh mark (the kernel has released the slot by
+    # outer-exit time) and duplicate on hooked kernels.
+    src = read(LIFECYCLE)
+    m = re.search(
+        r"if pending\.gen == 0 \{[\s\S]*?let _ = MV_LC_PENDING\.remove",
+        src)
+    assert m, "gen-0 synth branch not found"
+    body = m.group(0)
+    cas = body.find("count_cas(mslot, me, 0)")
+    assert cas >= 0, "gen-0 synth ignores the cleanup marker"
+    emit = body.find("MV_LC_KIND_UNMAP", cas)
+    assert emit > cas, "gen-0 synth emits before winning the marker CAS"
+    assert "if gen == 0 && me != 0" in src, \
+        "gen-0 mark unguarded against pid_tgid 0"
+    assert re.search(
+        r"fn try_mv_unmap[\s\S]*?"
+        r"MV_LC_UNMAP_SEEN\.remove\(key\)", src), \
+        "unmap does not spend the cleanup marker"
+
+
+def test_outer_skips_foreign_pending():
+    # A foreign entry belongs to its owner: the outer exit
+    # must return without deleting anything (unfilled own
+    # entries are left for the next arming to overwrite).
+    src = read(LIFECYCLE)
+    m = re.search(
+        r"if pending\.pid != me \|\| pending\.filled == 0 \{[\s\S]*?\n    \}",
+        src)
+    assert m, "outer foreign-entry branch not found"
+    assert "MV_LC_PENDING.remove" not in m.group(0), \
+        "outer exit deletes on the fallback path"
+
+
+def test_outer_pid_zero_spends_without_synthesizing():
+    # pid_tgid 0 never synthesizes (the pid gate cannot
+    # separate two idle CPUs arming the same key), but it
+    # must still spend its own entry: a gate before the
+    # success spend would strand every idle-context map.
+    src = read(LIFECYCLE)
+    m = re.search(
+        r"fn try_mv_map_outer\([\s\S]*", src)
+    assert m, "outer region not found"
+    body = m.group(0)
+    gate = re.search(
+        r"if me == 0 \{\s*let _ = MV_LC_PENDING\.remove",
+        body)
+    assert gate, "outer exit has no pid-0 spend-and-return gate"
+    success = body.find("Outer success")
+    assert 0 <= success < gate.start(), \
+        "pid-0 gate sits before the success spend"
 
 
 def test_lost_map_cleans_own_generation():

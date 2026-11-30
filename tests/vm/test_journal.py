@@ -3309,7 +3309,7 @@ def _sample_exports():
         # the verdict binds the two exactly).
         "kernel_release": "7.0.0-43-generic",
         "pages": "4",
-        "bpftrace_version": "bpftrace v0.25.0",
+        "bpftrace_version": _tracer_lock_version(),
         "bpftrace_sha256": "77" * 32,
         "shared_hook_blind_spot": True,
         "btf_sha256": "44" * 32,
@@ -3347,78 +3347,78 @@ def _sample_exports():
 
 def test_offline_export_verdict_accepts_clean_rejects_dirty():
     exports = _sample_exports()
-    epochs = verify_exports(exports, 4, "bpftrace v0.25.0",
+    epochs = verify_exports(exports, 4, _tracer_lock_version(),
                             _sample_digests())
     assert len(epochs) == 7
     dirty = _sample_exports()
     dirty["per_cpu"]["cleanup"] = "quarantined_reboot_required"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", _sample_digests())
+        verify_exports(dirty, 4, _tracer_lock_version(), _sample_digests())
     dirty = _sample_exports()
     dirty["state_claim"] = "shared"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", _sample_digests())
+        verify_exports(dirty, 4, _tracer_lock_version(), _sample_digests())
     dirty = _sample_exports()
     dirty["per_cpu"]["sums"] = {"@journal_req": "3", "@journal_res": "2"}
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", _sample_digests())
+        verify_exports(dirty, 4, _tracer_lock_version(), _sample_digests())
     dirty = _sample_exports()
     dirty["transport"]["cycles"][0]["counts"]["shared_entry"] = "2"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", _sample_digests())
+        verify_exports(dirty, 4, _tracer_lock_version(), _sample_digests())
     dirty = _sample_exports()
     del dirty["transport"]["cycles"][0]
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", _sample_digests())
+        verify_exports(dirty, 4, _tracer_lock_version(), _sample_digests())
 
 
 def test_offline_export_verdict_rejects_wrong_or_missing_digests():
     clean = _sample_exports()
     expected = _sample_digests()
-    assert len(verify_exports(clean, 4, "bpftrace v0.25.0",
+    assert len(verify_exports(clean, 4, _tracer_lock_version(),
                               expected)) == 7
     for field in ("module_sha256", "runner_sha256",
                   "oracle_source_sha256"):
         dirty = _sample_exports()
         dirty["transport"][field] = "ff" * 32
         with pytest.raises(AssertionError):
-            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+            verify_exports(dirty, 4, _tracer_lock_version(), expected)
         dirty = _sample_exports()
         del dirty["transport"][field]
         with pytest.raises(AssertionError):
-            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+            verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["transport"]["btf_sha256"] = "zz" + "00" * 31
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     del dirty["transport"]["btf_sha256"]
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["transport"]["cycles"][2]["receipt_sha256"] = "not-a-digest"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     del dirty["transport"]["cycles"][2]["receipt_sha256"]
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["transport_sha256"] = "invalid"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     del dirty["transport_sha256"]
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["per_cpu"]["receipt_sha256"] = "invalid"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     del dirty["per_cpu"]["receipt_sha256"]
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
 
 
 def test_offline_export_verdict_binds_transport_kernel():
@@ -3434,19 +3434,19 @@ def test_offline_export_verdict_binds_transport_kernel():
     """
     expected = _sample_digests()
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
     dirty = _sample_exports()
     dirty["transport"]["kernel_release"] = "6.8.0-147-generic"
     with pytest.raises(AssertionError,
                        match="transport kernel release disagrees"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     del dirty["transport"]["kernel_release"]
     with pytest.raises(AssertionError,
                        match="transport section is missing "
                              "required key.*kernel_release"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
 
 
 def test_offline_export_verdict_names_malformed_nested_sections():
@@ -3460,26 +3460,26 @@ def test_offline_export_verdict_names_malformed_nested_sections():
     """
     expected = _sample_digests()
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
     dirty = _sample_exports()
     dirty["per_cpu"] = None
     with pytest.raises(AssertionError,
                        match="per-CPU section is not an object"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     del dirty["transport"]["schema"]
     with pytest.raises(AssertionError,
                        match="transport section is missing "
                              "required key.*schema"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["per_cpu"]["tracer_stdout"] = \
         '{"type":"attached_probes","data":null}\n'
     with pytest.raises(ValueError,
                        match="attached_probes row data is not "
                              "an object"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
 
 
 def test_offline_export_verdict_refuses_malformed_receipt_names():
@@ -3498,7 +3498,7 @@ def test_offline_export_verdict_refuses_malformed_receipt_names():
     """
     expected = _sample_digests()
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
     for bad in (None, 0, 1.5, True, ["cycle-1-1.json"],
                 {"name": "cycle-1-1.json"}, "../transport.json",
@@ -3509,21 +3509,21 @@ def test_offline_export_verdict_refuses_malformed_receipt_names():
         with pytest.raises(AssertionError,
                            match="per-cycle receipt name missing "
                                  "or malformed"):
-            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+            verify_exports(dirty, 4, _tracer_lock_version(), expected)
     # The first cycle refuses the same way (position-independent).
     dirty = _sample_exports()
     dirty["transport"]["cycles"][0]["receipt"] = None
     with pytest.raises(AssertionError,
                        match="per-cycle receipt name missing "
                              "or malformed"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     # The fetch's accepted union verifies: the per-CPU
     # producer's well-formed name in a cycle is odd but
     # fetchable, so the verdict (which gates the fetch)
     # accepts it.
     union = _sample_exports()
     union["transport"]["cycles"][1]["receipt"] = "percpu-cycle.json"
-    assert len(verify_exports(union, 4, "bpftrace v0.25.0",
+    assert len(verify_exports(union, 4, _tracer_lock_version(),
                               expected)) == 7
 
 
@@ -3538,7 +3538,7 @@ def test_offline_export_verdict_refuses_malformed_bpftrace_digest():
     """
     expected = _sample_digests()
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
     for bad in (None, 0, True, ["77" * 32], "zz" + "00" * 31,
                 "77" * 31, "77" * 33, "AB" * 32, ""):
@@ -3547,13 +3547,13 @@ def test_offline_export_verdict_refuses_malformed_bpftrace_digest():
         with pytest.raises(AssertionError,
                            match="guest bpftrace digest missing "
                                  "or malformed"):
-            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+            verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     del dirty["transport"]["bpftrace_sha256"]
     with pytest.raises(AssertionError,
                        match="transport section is missing "
                              "required key.*bpftrace_sha256"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
 
 
 def test_offline_export_verdict_refuses_concrete_state_when_unavailable():
@@ -3589,13 +3589,13 @@ def test_offline_export_verdict_refuses_concrete_state_when_unavailable():
             section(dirty, where)[key] = "7"
             with pytest.raises(AssertionError,
                                match="claims state unavailable"):
-                verify_exports(dirty, 4, "bpftrace v0.25.0",
+                verify_exports(dirty, 4, _tracer_lock_version(),
                                expected)
     # The cycle sweep covers every item, not just the first.
     dirty = _sample_exports()
     section(dirty, "cycles", -1)["shared_bytes"] = "7"
     with pytest.raises(AssertionError, match="a transport cycle"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     # Null and empty values refuse too: the model says
     # ABSENT, so explicit null/empty is not absence.
     for value in (None, "", {}, []):
@@ -3604,10 +3604,10 @@ def test_offline_export_verdict_refuses_concrete_state_when_unavailable():
             section(dirty, where)["region_state"] = value
             with pytest.raises(AssertionError,
                                match="claims state unavailable"):
-                verify_exports(dirty, 4, "bpftrace v0.25.0",
+                verify_exports(dirty, 4, _tracer_lock_version(),
                                expected)
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
 
 
@@ -3629,30 +3629,30 @@ def test_offline_export_verdict_refuses_nested_concrete_state():
     dirty["per_cpu"]["details"] = {"region_state": "shared"}
     with pytest.raises(AssertionError,
                        match="claims state unavailable"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["transport"]["extra"] = {"deep": {"shared_bytes": "1"}}
     with pytest.raises(AssertionError,
                        match="claims state unavailable"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["transport"]["cycles"][2]["note"] = {
         "deeper": {"region_identity": None}}
     with pytest.raises(AssertionError,
                        match="claims state unavailable"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["per_cpu"]["details"] = {"unreverted_ranges": []}
     with pytest.raises(AssertionError,
                        match="claims state unavailable"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["details"] = {"note": "no state key here"}
     with pytest.raises(AssertionError,
                        match="unknown top-level section"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
 
 
@@ -3683,11 +3683,11 @@ def test_offline_state_tree_depth_cap_bounds_nesting():
 
     for depth in (3, 10, cap - 1, cap):
         assert len(verify_exports(nested(depth), 4,
-                                  "bpftrace v0.25.0",
+                                  _tracer_lock_version(),
                                   expected)) == 7
     for depth in (cap + 1, 100, 3000):
         with pytest.raises(AssertionError) as excinfo:
-            verify_exports(nested(depth), 4, "bpftrace v0.25.0",
+            verify_exports(nested(depth), 4, _tracer_lock_version(),
                            expected)
         assert "export state tree" in str(excinfo.value)
         assert "exceeds maximum depth" in str(excinfo.value)
@@ -3697,7 +3697,7 @@ def test_offline_state_tree_depth_cap_bounds_nesting():
         '"extra": ' + "[" * 3000 + "]" * 3000 + ', "cycles":', 1)
     with pytest.raises(AssertionError) as excinfo:
         verify_exports(_parse_export_json(wire), 4,
-                       "bpftrace v0.25.0", expected)
+                       _tracer_lock_version(), expected)
     assert "exceeds maximum depth" in str(excinfo.value)
     # A state key just inside the cap still refuses by name.
     dirty = _sample_exports()
@@ -3707,7 +3707,7 @@ def test_offline_state_tree_depth_cap_bounds_nesting():
     dirty["transport"]["extra"] = [nest]
     with pytest.raises(AssertionError,
                        match="claims state unavailable"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
 
 
 def test_offline_overdeep_evidence_refuses_named(monkeypatch):
@@ -4946,28 +4946,28 @@ def test_offline_export_diagnostics_omit_guest_bytes():
         "0x1234", r"\u0030\u00781234")
     with pytest.raises(AssertionError) as excinfo:
         verify_exports(_parse_export_json(censor(wire)), 4,
-                       "bpftrace v0.25.0", expected)
+                       _tracer_lock_version(), expected)
     assert "0x1234" not in str(excinfo.value)
     assert "[redacted]" in str(excinfo.value)
     # Unknown-section names censor too.
     dirty = _sample_exports()
     dirty["0x9999abcd"] = {"note": "no state key here"}
     with pytest.raises(AssertionError) as excinfo:
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     assert "unknown top-level section" in str(excinfo.value)
     assert "0x9999abcd" not in str(excinfo.value)
     # Epoch refusals censor the shown value.
     dirty = _sample_exports()
     dirty["transport"]["cycles"][0]["epoch"] = "0x1234"
     with pytest.raises(AssertionError) as excinfo:
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     assert "0x1234" not in str(excinfo.value)
     # Retention-profile refusals censor the found values.
     dirty = _sample_exports()
     dirty["transport"]["cycles"][1]["retained_seconds"] = \
         "key=sekret"
     with pytest.raises(AssertionError) as excinfo:
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     assert "retention profile" in str(excinfo.value)
     assert "sekret" not in str(excinfo.value)
     # Previously bare comparisons across both verdicts
@@ -4984,7 +4984,7 @@ def test_offline_export_diagnostics_omit_guest_bytes():
         dirty = _sample_exports()
         dirty[field] = poison
         with pytest.raises(AssertionError) as excinfo:
-            verify_exports(dirty, 4, "bpftrace v0.25.0",
+            verify_exports(dirty, 4, _tracer_lock_version(),
                            expected)
         assert fragment in str(excinfo.value)
         assert poison not in str(excinfo.value)
@@ -4998,7 +4998,7 @@ def test_offline_export_diagnostics_omit_guest_bytes():
         dirty = _sample_exports()
         dirty["transport"][field] = poison
         with pytest.raises(AssertionError) as excinfo:
-            verify_exports(dirty, 4, "bpftrace v0.25.0",
+            verify_exports(dirty, 4, _tracer_lock_version(),
                            expected)
         assert fragment in str(excinfo.value)
         assert poison not in str(excinfo.value)
@@ -5006,7 +5006,7 @@ def test_offline_export_diagnostics_omit_guest_bytes():
     dirty["transport"]["cycles"][0]["counts"][
         "shared_entry"] = "0x1"
     with pytest.raises(AssertionError) as excinfo:
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     assert "cycle counts are not the pinned" in str(excinfo.value)
     assert "0x1" not in str(excinfo.value)
     second_cases = (
@@ -5017,7 +5017,7 @@ def test_offline_export_diagnostics_omit_guest_bytes():
         dirty = _sample_exports()
         dirty["per_cpu"][field] = poison
         with pytest.raises(AssertionError) as excinfo:
-            verify_exports(dirty, 4, "bpftrace v0.25.0",
+            verify_exports(dirty, 4, _tracer_lock_version(),
                            expected)
         assert fragment in str(excinfo.value)
         assert poison not in str(excinfo.value)
@@ -5025,7 +5025,7 @@ def test_offline_export_diagnostics_omit_guest_bytes():
     dirty["per_cpu"]["sums"] = {"@journal_req": "0x2",
                                 "@journal_res": "2"}
     with pytest.raises(AssertionError) as excinfo:
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     assert "per-CPU sums are not the pinned" in str(excinfo.value)
     assert "0x2" not in str(excinfo.value)
     worker_cycle = {"epoch": "101", "retained_seconds": "0"}
@@ -5058,7 +5058,7 @@ def test_offline_export_diagnostics_omit_guest_bytes():
         str(excinfo.value)
     assert "0x0" not in str(excinfo.value)
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
 
 
@@ -5079,7 +5079,7 @@ def test_offline_nested_evidence_refusals_name_their_section():
     Clean exports and receipts still verify.
     """
     expected = _sample_digests()
-    tracer = "bpftrace v0.25.0"
+    tracer = _tracer_lock_version()
 
     def refuses_naming(mutate, fragment):
         dirty = _sample_exports()
@@ -5183,7 +5183,7 @@ def test_offline_export_verdict_pins_requested_retention():
             _sample_exports()["transport"]["cycles"]] == \
         ["0", "1", "0", "1", "0", "1"]
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
     # All-zero retention refuses (the reported shape).
     dirty = _sample_exports()
@@ -5191,14 +5191,14 @@ def test_offline_export_verdict_pins_requested_retention():
         cycle["retained_seconds"] = "0"
     with pytest.raises(AssertionError,
                        match="retention profile"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     # A swapped immediate/retained pair refuses (ordered).
     dirty = _sample_exports()
     dirty["transport"]["cycles"][0]["retained_seconds"] = "1"
     dirty["transport"]["cycles"][1]["retained_seconds"] = "0"
     with pytest.raises(AssertionError,
                        match="retention profile"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     # Missing retention refuses NAMED at the
     # per-cycle required-key check (before the
     # profile comparison runs); extra and
@@ -5207,12 +5207,12 @@ def test_offline_export_verdict_pins_requested_retention():
     del dirty["transport"]["cycles"][3]["retained_seconds"]
     with pytest.raises(AssertionError,
                        match="missing required key"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["transport"]["cycles"][0]["retained_seconds"] = 0
     with pytest.raises(AssertionError,
                        match="retention profile"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     extra = dict(dirty["transport"]["cycles"][0])
     extra["epoch"] = "200"
@@ -5221,7 +5221,7 @@ def test_offline_export_verdict_pins_requested_retention():
         dict(extra, epoch="201"))
     with pytest.raises(AssertionError,
                        match="retention profile"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
 
 
 def test_offline_epoch_uniqueness_refusals_name_check_and_position():
@@ -5242,13 +5242,13 @@ def test_offline_epoch_uniqueness_refusals_name_check_and_position():
     dirty = _sample_exports()
     dirty["transport"]["cycles"][1]["epoch"] = "100"
     with pytest.raises(AssertionError) as excinfo:
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     assert "transport cycle 1 repeats an earlier cycle epoch" in \
         str(excinfo.value)
     dirty = _sample_exports()
     dirty["per_cpu"]["epoch"] = "100"
     with pytest.raises(AssertionError) as excinfo:
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     assert "per-CPU epoch repeats a transport cycle epoch" in \
         str(excinfo.value)
     caller = owned_caller(packaged_profile())
@@ -5259,7 +5259,7 @@ def test_offline_epoch_uniqueness_refusals_name_check_and_position():
     assert "fetched worker receipt epoch disagrees with its " \
         "cycle epoch" in str(excinfo.value)
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
     # Plain-script exactness: without pytest's rewriting the
     # three messages are EXACTLY these (never empty).
@@ -5364,13 +5364,13 @@ def test_offline_export_verdict_requires_closed_shape_and_marker():
     """
     expected = _sample_digests()
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
     for key in sorted(EXPORT_TOP_LEVEL_KEYS):
         dirty = _sample_exports()
         del dirty[key]
         with pytest.raises(AssertionError) as excinfo:
-            verify_exports(dirty, 4, "bpftrace v0.25.0",
+            verify_exports(dirty, 4, _tracer_lock_version(),
                            expected)
         assert "missing required top-level key" in \
             str(excinfo.value)
@@ -5380,21 +5380,21 @@ def test_offline_export_verdict_requires_closed_shape_and_marker():
         dirty["test_only"] = bad
         with pytest.raises(AssertionError,
                            match="test_only marker is not exactly true"):
-            verify_exports(dirty, 4, "bpftrace v0.25.0",
+            verify_exports(dirty, 4, _tracer_lock_version(),
                            expected)
     # The marker refusal names the marker without
     # rendering the guest value (boolean shape).
     dirty = _sample_exports()
     dirty["test_only"] = "0x1"
     with pytest.raises(AssertionError) as excinfo:
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     assert "0x1" not in str(excinfo.value)
     for bad in ("", None, 0, False, [], {}):
         dirty = _sample_exports()
         dirty["kernel_release"] = bad
         with pytest.raises(AssertionError,
                            match="kernel_release is missing or empty"):
-            verify_exports(dirty, 4, "bpftrace v0.25.0",
+            verify_exports(dirty, 4, _tracer_lock_version(),
                            expected)
 
 
@@ -5415,13 +5415,13 @@ def test_offline_export_verdict_requires_nested_keys():
     """
     expected = _sample_digests()
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
     for key in sorted(PER_CPU_REQUIRED_KEYS):
         dirty = _sample_exports()
         del dirty["per_cpu"][key]
         with pytest.raises(AssertionError) as excinfo:
-            verify_exports(dirty, 4, "bpftrace v0.25.0",
+            verify_exports(dirty, 4, _tracer_lock_version(),
                            expected)
         assert "missing required key" in str(excinfo.value)
         assert key in str(excinfo.value)
@@ -5429,7 +5429,7 @@ def test_offline_export_verdict_requires_nested_keys():
         dirty = _sample_exports()
         del dirty["transport"]["cycles"][2][key]
         with pytest.raises(AssertionError) as excinfo:
-            verify_exports(dirty, 4, "bpftrace v0.25.0",
+            verify_exports(dirty, 4, _tracer_lock_version(),
                            expected)
         assert "missing required key" in str(excinfo.value)
         assert key in str(excinfo.value)
@@ -5470,7 +5470,7 @@ def test_offline_export_verdict_compares_percpu_counts_to_stream():
     """
     expected = _sample_digests()
     assert len(verify_exports(_sample_exports(), 4,
-                              "bpftrace v0.25.0",
+                              _tracer_lock_version(),
                               expected)) == 7
     # The reported shape: exported counts
     # contradict the reparsed tracer stream.
@@ -5480,7 +5480,7 @@ def test_offline_export_verdict_compares_percpu_counts_to_stream():
     with pytest.raises(AssertionError,
                        match="counts disagree with the host "
                              "reparsed"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     # Same totals, wrong breakdown: sums agree
     # with the stream, counts do not.
     dirty = _sample_exports()
@@ -5490,7 +5490,7 @@ def test_offline_export_verdict_compares_percpu_counts_to_stream():
     with pytest.raises(AssertionError,
                        match="counts disagree with the host "
                              "reparsed"):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     # A foreign map, an aliased bucket, and an
     # unshaped counts value each refuse.
     for counts in ({"@journal_req": {"0": 2},
@@ -5504,35 +5504,35 @@ def test_offline_export_verdict_compares_percpu_counts_to_stream():
         dirty = _sample_exports()
         dirty["per_cpu"]["counts"] = counts
         with pytest.raises(AssertionError):
-            verify_exports(dirty, 4, "bpftrace v0.25.0",
+            verify_exports(dirty, 4, _tracer_lock_version(),
                            expected)
 
 
 def test_offline_export_verdict_rejects_bad_percpu_binding():
     expected = _sample_digests()
     clean = _sample_exports()
-    assert len(verify_exports(clean, 4, "bpftrace v0.25.0",
+    assert len(verify_exports(clean, 4, _tracer_lock_version(),
                               expected)) == 7
     dirty = _sample_exports()
     dirty["per_cpu"]["receipt"] = "cycle-0-0.json"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["per_cpu"]["receipt"] = "../transport.json"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     del dirty["per_cpu"]["receipt"]
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     dirty["per_cpu"]["pages"] = "8"
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
     dirty = _sample_exports()
     del dirty["per_cpu"]["pages"]
     with pytest.raises(AssertionError):
-        verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
 
 
 def test_offline_export_verdict_rejects_noncanonical_epochs():
@@ -5544,22 +5544,22 @@ def test_offline_export_verdict_rejects_noncanonical_epochs():
         dirty = _sample_exports()
         dirty["transport"]["cycles"][0]["epoch"] = bad
         with pytest.raises(AssertionError):
-            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+            verify_exports(dirty, 4, _tracer_lock_version(), expected)
         dirty = _sample_exports()
         dirty["per_cpu"]["epoch"] = bad
         with pytest.raises(AssertionError):
-            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+            verify_exports(dirty, 4, _tracer_lock_version(), expected)
     good = _sample_exports()
     good["transport"]["cycles"][0]["epoch"] = str(2**64 - 1)
     good["per_cpu"]["epoch"] = "1"
-    assert len(verify_exports(good, 4, "bpftrace v0.25.0",
+    assert len(verify_exports(good, 4, _tracer_lock_version(),
                               expected)) == 7
 
 
 def test_offline_per_cpu_parse_refuses_aliased_buckets():
     expected = _sample_digests()
     clean = _sample_exports()
-    assert len(verify_exports(clean, 4, "bpftrace v0.25.0",
+    assert len(verify_exports(clean, 4, _tracer_lock_version(),
                               expected)) == 7
     for stdout in (
             # "0" and "00" alias to one bucket: the later value
@@ -5579,7 +5579,7 @@ def test_offline_per_cpu_parse_refuses_aliased_buckets():
         dirty = _sample_exports()
         dirty["per_cpu"]["tracer_stdout"] = stdout
         with pytest.raises(ValueError):
-            verify_exports(dirty, 4, "bpftrace v0.25.0", expected)
+            verify_exports(dirty, 4, _tracer_lock_version(), expected)
 
 
 def _sample_worker_receipt(pages=4, epoch="101", retained="0"):
@@ -6001,7 +6001,7 @@ def test_offline_outer_export_rejects_duplicate_keys():
     """
     clean = json.dumps(_sample_exports())
     epochs = verify_exports(_parse_export_json(clean), 4,
-                            "bpftrace v0.25.0", _sample_digests())
+                            _tracer_lock_version(), _sample_digests())
     assert len(epochs) == 7
     nested_dup = clean.replace(
         '"cleanup":',

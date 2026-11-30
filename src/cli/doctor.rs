@@ -2707,7 +2707,7 @@ mod tests {
         assert!(js.contains("\"mode\": \"passive\""));
         assert!(js.contains("\"lockdown\": {\"mode\": \"none\", \"src\": \"securityfs\"}"));
         assert!(js.contains(
-            "\"btf\": {\"state\": \"present\", \"bytes\": \"1063\", \
+            "\"btf\": {\"state\": \"present\", \"bytes\": \"1175\", \
              \"config_btf\": \"unknown\", \"config_src\": \"proc\"}"
         ));
     }

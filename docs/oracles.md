@@ -56,7 +56,7 @@ Scope limits:
   The oracle lane compares a synthetic translated report. Neither qualifies
   packaged lifecycle/copy collection or an independent per-device witness.
 - VM tools must match `tests/vm/harness.lock.json` (virtme-ng 1.41,
-  QEMU 10.2.1). Missing prerequisites block armed lanes; unarmed wrappers
+  QEMU 10.2.2). Missing prerequisites block armed lanes; unarmed wrappers
   exit 77. Required CI lanes cannot qualify solely through skips.
   Set `MEMVEIL_VM_KEEP_EXPORTS=1` to retain validated gate exports after
   success for an artifact-specific receipt; raw ftrace stays guest-local.

@@ -38,12 +38,14 @@ Patches (verified structurally after writing):
   dupvar  : synthetic ELF whose .BTF holds two mv_counts VARs
             (duplicate map association refused).
   lc-ok   : unpatched lifecycle object (fexit mv_map_result,
+            fentry mv_map_enter, fexit mv_map_outer,
             fentry mv_unmap, mv_lifecycle ring).
   cp-ok   : unpatched copy object (fentry mv_sync_device,
             mv_sync_cpu, mv_bounce, fexit mv_bounce_exit,
             mv_copies ring).
-  lc-wrongsec: lifecycle object with its only fentry/ section
-            renamed to kprobe/ (tracing admission refused).
+  lc-wrongsec: lifecycle object with the unmap fentry/ section
+            renamed to kprobe/ (program placement refused; the
+            outer-enter fentry section remains).
   cp-wrongsec: copy object with fentry/swiotlb_bounce renamed
             to kprobe/ (program placement refused).
   cp-nonpow2 : mv_copies max_entries 33554432 -> 1000
@@ -512,8 +514,9 @@ def main() -> int:
     (OUT / "lc-ok.o").write_bytes(bytes(lc_base))
     (OUT / "cp-ok.o").write_bytes(bytes(cp_base))
 
-    # Lifecycle object with its only fentry/ section renamed:
-    # tracing admission finds no fentry section at all.
+    # Lifecycle object with the unmap fentry/ section renamed:
+    # tracing admission finds the program outside fentry/ while
+    # the outer-enter fentry section remains.
     lc_wrongsec = bytearray(lc_base)
     lc_sec = find_in_shstrtab(
         lc_wrongsec, b"fentry/__swiotlb_tbl_unmap_single\x00")
@@ -625,8 +628,11 @@ def main() -> int:
     # tracing sections; negatives keep the symbol but lose the
     # section, or keep the shape with a bad ring size.
     for name, syms, secs in [
-        ("lc-ok.o", (b"mv_map_result\x00", b"mv_unmap\x00"),
+        ("lc-ok.o", (b"mv_map_result\x00", b"mv_map_enter\x00",
+                    b"mv_map_outer\x00", b"mv_unmap\x00"),
          (b"fexit/swiotlb_tbl_map_single",
+          b"fentry/swiotlb_map",
+          b"fexit/swiotlb_map",
           b"fentry/__swiotlb_tbl_unmap_single")),
         ("cp-ok.o", (b"mv_sync_device\x00", b"mv_sync_cpu\x00",
                      b"mv_bounce\x00", b"mv_bounce_exit\x00"),

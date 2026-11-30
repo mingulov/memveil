@@ -85,8 +85,8 @@ PROFILE_ID = "linux-x86_64-7.0-reference"
 # Reviewed profile doc pin (checkout bytes, seal-independent
 # owner like the battery's): must equal the seal's profile
 # member, enforced by the pin cross-check test.
-PROFILE_SHA256 = "9cce54cd23d6310bf617cc3689045f134" \
-    "748e9806d9c397cad5c5cc0a2523a27"
+PROFILE_SHA256 = "bd1daaabdb6378abf485df94ffb3645a" \
+    "96febbc0167c78cd75465c53f6b71484"
 PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
                     "live interfaces verified "
                     "(profile unvalidated)")

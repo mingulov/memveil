@@ -72,17 +72,10 @@ EXPECTED_CP = [
      "type_kind": "struct", "bit_size": 128, "optional": False},
 ]
 
-EXPECTED_LC = [
-    {"capability": "mapping-lifecycle", "target": "enumerator",
-     "struct": "dma_data_direction", "field": "DMA_BIDIRECTIONAL",
-     "type_kind": "enum", "bit_size": 32, "optional": False},
-    {"capability": "mapping-lifecycle", "target": "enumerator",
-     "struct": "dma_data_direction", "field": "DMA_FROM_DEVICE",
-     "type_kind": "enum", "bit_size": 32, "optional": False},
-    {"capability": "mapping-lifecycle", "target": "enumerator",
-     "struct": "dma_data_direction", "field": "DMA_TO_DEVICE",
-     "type_kind": "enum", "bit_size": 32, "optional": False},
-]
+# The Aya lifecycle object hardcodes the direction enum (no CO-RE enum
+# relocation exists for it), so extraction yields no lifecycle items;
+# the pre-cutover C object carried the three enumerators below.
+EXPECTED_LC = []
 
 EXPECTED_ALL = EXPECTED_CP + EXPECTED_LC
 

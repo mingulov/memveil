@@ -45,8 +45,8 @@ SEAL_LABEL = CANDIDATE_SHA256
 # Sealed BPF members. Seal verification covers all three;
 # the leg loads the lifecycle/copy pair only (the attempt
 # object is seal-verified, never extracted).
-LC_SHA256 = "0cd5a0c9b961605f0c47fbcf0a5377080e5ca3f6" \
-    "24d6c9860a57e816aff4527f"
+LC_SHA256 = "c7a212f8c402237797d9665166f7741d" \
+    "044ca3571c5744078cbec0f0a9adc0d1"
 CP_SHA256 = "daacd9950fec82d00c9dde5a33a7398d7e3c708d" \
     "557455ab93b521aa0cf94227"
 ATTEMPT_SHA256 = "81ebd35c1450e905de1eaf2d23ea2827328a221a" \

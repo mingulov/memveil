@@ -2,7 +2,7 @@
 
 """VM gate: live attempt capture with an ftrace oracle.
 
-Two boots of the frozen harness (virtme-ng 1.41, qemu 10.2.1,
+Two boots of the frozen harness (virtme-ng 1.41, qemu 10.2.2,
 the gate kernel from gate_kernel.py, 6G, pcnet32 stimulus): a
 correctness run demanding exact cross-equalities with zero
 loss, and a SIGSTOP saturation run demanding exact loss
