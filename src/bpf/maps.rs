@@ -75,6 +75,8 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
             MapSpec::named("mv_lifecycle", BPF_MAP_TYPE_RINGBUF, 0, 0, 33_554_432),
             MapSpec::named("mv_gen_table", BPF_MAP_TYPE_HASH, 16, 8, 32768),
             MapSpec::named("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
+            MapSpec::named("mv_lc_pending", BPF_MAP_TYPE_HASH, 32, 32, 1024),
+            MapSpec::named("mv_lc_unmap_seen", BPF_MAP_TYPE_HASH, 16, 8, 1024),
         ],
         Channel::Copy => vec![
             counts(),

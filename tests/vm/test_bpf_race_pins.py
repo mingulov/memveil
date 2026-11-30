@@ -34,7 +34,8 @@ def test_gen_insert_is_exist_only():
     assert re.search(
         r"MV_GEN_TABLE\.insert\(key, gen, BPF_NOEXIST as u64\)",
         src), "gen claim has no exist-only insert"
-    assert "BPF_ANY" not in src, \
+    assert "MV_GEN_TABLE.insert" in src, "gen claim insert not found"
+    assert not re.search(r"MV_GEN_TABLE\.insert\([^)]*BPF_ANY", src), \
         "gen_table takes BPF_ANY; concurrent same-key maps " \
         "would overwrite"
 
@@ -58,6 +59,58 @@ def test_unmap_deletes_own_generation():
         r"fn try_mv_unmap[\s\S]*?"
         r"count_cas\(slot, gen, 0\)", src), \
         "unmap has no compare-and-swap tombstone on its slot"
+
+
+def test_outer_enter_arms_unconditionally():
+    # The arming insert must overwrite: a stuck predecessor is
+    # garbage by definition, and NOEXIST would strand the key.
+    src = read(LIFECYCLE)
+    m = re.search(
+        r"fn try_mv_map_outer_enter[\s\S]*?fn try_mv_map_outer", src)
+    assert m, "outer-enter region not found"
+    assert "BPF_ANY" in m.group(0), \
+        "outer arming is not unconditional-overwrite"
+
+
+def test_outer_reclaims_own_generation():
+    # Like the unmap path, the synthesizer must tombstone only
+    # the generation it verified, never blind-delete the key.
+    src = read(LIFECYCLE)
+    m = re.search(
+        r"fn try_mv_map_outer\([\s\S]*", src)
+    assert m, "outer region not found"
+    body = m.group(0)
+    cas = body.find("count_cas(gslot, pending.gen, 0)")
+    assert cas >= 0, "outer reclaim has no compare-and-swap on its slot"
+    emit = body.find("MV_LC_KIND_UNMAP", cas)
+    assert emit > cas, "outer emits before winning the CAS"
+
+
+def test_outer_gen_miss_needs_unspent_marker():
+    # Without a claimed generation no table state shows a real
+    # unmap ran, so the miss synth must be gated on spending
+    # the cleanup marker the unmap entry point consumes.
+    src = read(LIFECYCLE)
+    assert re.search(
+        r"if MV_LC_UNMAP_SEEN\.remove\(key\)\.is_ok\(\)",
+        src), "gen-0 synth ignores the cleanup marker"
+    assert re.search(
+        r"fn try_mv_unmap[\s\S]*?"
+        r"MV_LC_UNMAP_SEEN\.remove\(key\)", src), \
+        "unmap does not spend the cleanup marker"
+
+
+def test_outer_skips_foreign_pending():
+    # A foreign entry belongs to its owner: the outer exit
+    # must return without deleting it.
+    src = read(LIFECYCLE)
+    m = re.search(
+        r"if pending\.pid != me \|\| pending\.filled == 0 \{[\s\S]*?\n    \}",
+        src)
+    assert m, "outer foreign-entry branch not found"
+    assert "MV_LC_PENDING.remove" not in m.group(0).split(
+        "if pending.pid == me")[0], \
+        "outer exit deletes foreign entries"
 
 
 def test_lost_map_cleans_own_generation():

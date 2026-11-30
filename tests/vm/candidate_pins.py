@@ -65,8 +65,8 @@ BUNDLE_SHA256 = "1421538887f8fc7673b5edcb55c6633ff6febec6" \
 BUNDLE_SIZE = 1826844
 
 # Sealed BPF members (sha256 of the object bytes).
-LC_SHA256 = "0cd5a0c9b961605f0c47fbcf0a5377080e5ca3f6" \
-    "24d6c9860a57e816aff4527f"
+LC_SHA256 = "c9185ef453765367c3f4b6179b2f91d5" \
+    "386962ed0383b0b1092f262a3fb7efe3"
 CP_SHA256 = "daacd9950fec82d00c9dde5a33a7398d7e3c708d" \
     "557455ab93b521aa0cf94227"
 ATTEMPT_SHA256 = "81ebd35c1450e905de1eaf2d23ea2827328a221a" \
@@ -82,8 +82,8 @@ BINARY_SHA256 = "6fa00bfba2bbff4aecd5b8185a6d736b7170f12f" \
 # to be byte-equal, and the pin cross-check test enforces
 # the equality, so a seal whose profile member differs
 # moves the reviewed doc as a paired edit.
-PROFILE_SHA256 = "9cce54cd23d6310bf617cc3689045f134" \
-    "748e9806d9c397cad5c5cc0a2523a27"
+PROFILE_SHA256 = "bd1daaabdb6378abf485df94ffb3645a" \
+    "96febbc0167c78cd75465c53f6b71484"
 
 # Seal bundle member paths (schema, not pins).
 LC_MEMBER = "bpf/swiotlb_lifecycle.bpf.o"

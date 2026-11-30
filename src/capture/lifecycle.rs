@@ -28,6 +28,13 @@ pub const CP_LEN: usize = 48;
 /// registry admission, and session capabilities: one definition
 /// so admission can never skew from emission.
 pub const HOOK_MAP_RESULT: &str = "fexit:swiotlb_tbl_map_single";
+/// Outer-map entry probe hook identity (session attribution only;
+/// the entry point emits no records).
+pub const HOOK_MAP_OUTER_ENTER: &str = "fentry:swiotlb_map";
+/// Outer-map exit probe hook identity (session attribution only;
+/// synthesized cleanups carry the unmap hook identity so the
+/// wire stays identical on both kernel shapes).
+pub const HOOK_MAP_OUTER: &str = "fexit:swiotlb_map";
 /// Unmap probe hook identity.
 pub const HOOK_UNMAP: &str = "fentry:__swiotlb_tbl_unmap_single";
 /// Sync-for-device probe hook identity.

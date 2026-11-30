@@ -1,5 +1,6 @@
 swiotlb_tbl_map_single.isra.0
 __swiotlb_tbl_unmap_single
+swiotlb_map
 noise_fn
 swiotlb_bounce
 __swiotlb_sync_single_for_cpu

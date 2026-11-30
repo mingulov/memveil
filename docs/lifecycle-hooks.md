@@ -13,7 +13,7 @@ ring sizes) verify in both lanes; anything else refuses.
 
 ## Attach points
 
-All five have a frozen contract, implemented by the
+All seven have a frozen contract, implemented by the
 shipped lifecycle and copy channel objects (embedded in
 the binary; `bpf/*.bpf.o` inspection copies ship
 alongside). The tracing attaches resolve by function
@@ -27,6 +27,8 @@ document whose bindings hold declares them supported.
 | Probe program | Attach | Kernel function |
 | --- | --- | --- |
 | `mv_map_result` | fexit | `swiotlb_tbl_map_single` |
+| `mv_map_outer_enter` | fentry | `swiotlb_map` |
+| `mv_map_outer` | fexit | `swiotlb_map` |
 | `mv_unmap` | fentry | `__swiotlb_tbl_unmap_single` |
 | `mv_sync_device` | fentry | `__swiotlb_sync_single_for_device` |
 | `mv_sync_cpu` | fentry | `__swiotlb_sync_single_for_cpu` |
@@ -75,8 +77,9 @@ run refuses instead of recording an unverified channel.
 Each requested extra capability also binds its hooks
 one by one: every named hook must be a `tracing` hook whose
 (function, attach) pair is a frozen member of that
-capability (`mapping-lifecycle` needs exactly the map fexit
-plus the unmap fentry; `copy-actual` needs exactly the two
+capability (`mapping-lifecycle` needs exactly the map fexit,
+the outer-map fentry and fexit, plus the unmap fentry;
+`copy-actual` needs exactly the two
 sync fentries plus the bounce fentry) with the exact frozen
 signature text, and every frozen member must be named. A
 wrong function, a wrong attach point, a missing or extra
@@ -103,6 +106,9 @@ Any mismatch refuses.
 phys_addr_t swiotlb_tbl_map_single(struct device *dev,
     phys_addr_t orig_addr, size_t mapping_size,
     unsigned int alloc_align_mask, enum dma_data_direction dir,
+    unsigned long attrs);
+dma_addr_t swiotlb_map(struct device *dev, phys_addr_t paddr,
+    size_t size, enum dma_data_direction dir,
     unsigned long attrs);
 void __swiotlb_tbl_unmap_single(struct device *dev,
     phys_addr_t tlb_addr, size_t mapping_size,
@@ -256,9 +262,11 @@ never lose a copy. Raw per-program misses with deferred and
 recovered persist as session evidence; a negative remainder
 contradicts the counters and makes detail loss unknown.
 
-The eight persisted names are `copy.mv_bounce_misses`,
+The ten persisted names are `copy.mv_bounce_misses`,
 `copy.mv_bounce_exit_misses`, `copy.mv_sync_device_misses`,
 `copy.mv_sync_cpu_misses`, `lifecycle.mv_map_result_misses`,
+`lifecycle.mv_map_outer_enter_misses`,
+`lifecycle.mv_map_outer_misses`,
 `lifecycle.mv_unmap_misses`, `copy.deferred` and `copy.recovered`.
 Arming is a capture gate, not evidence: the armed slot is set
 after every copy link attaches and cleared before detach, a
@@ -305,7 +313,26 @@ detail unreadable: ...` without a copy channel).
 - Outer failure: fexit ok means the inner allocator found slots;
   the outer DMA call may still fail afterwards, and its cleanup
   unmap arrives as its own event. Inner success is never a claim
-  of final DMA success.
+  of final DMA success. Newer kernels release the failed outer
+  map with a direct slot release that bypasses the hooked
+  unmap; `mv_map_outer` then synthesizes the wire-identical
+  cleanup record (skip-sync forced) and takes the generation
+  back, so the event stream stays exact on both shapes.
+  Reclamation races the kernel's slot release: on bypassing
+  kernels the slots are already free while the failed map's
+  generation is still claimed, so a concurrent same-device
+  map landing on the same TLB address diverts to
+  `GEN_UNASSIGNED`, and if that reuser's unmap runs before
+  the failed task's fexit it takes the failed map's
+  generation with no `GEN_MISS` (the fexit then stays
+  silent). The stream then holds a clean-looking but
+  mis-paired unmap: the failed map's generation with the
+  reuser's size and direction. The hooked path has no
+  equivalent, because its generation is taken before the
+  slot release. This is still strictly better than the base
+  behavior, where the leaked generation is always stolen on
+  reuse; the window needs a same-slot reuse inside the
+  fexit's nanosecond reclamation delay.
 
 ## Hook liveness check
 

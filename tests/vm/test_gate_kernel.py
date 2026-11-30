@@ -282,7 +282,10 @@ def test_built_objects_contain_no_checkout_path():
         dirs = comp_dirs(REPO / "build" / "bpf" / name)
         assert dirs, name
         for value in dirs:
-            assert value == ".", (name, value)
+            # Prefix-mapped (remap scheme) or legacy dot-relative:
+            # either reproduces across checkouts.
+            assert value == "." or value.startswith(
+                ("/build-root", "/build-prefix")), (name, value)
 
 
 @needs_build

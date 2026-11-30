@@ -1376,6 +1376,22 @@ pub fn lc_trace() -> Vec<TraceWant> {
              enum dma_data_direction dir, unsigned long attrs)",
         ),
         TraceWant::of(
+            "fentry:swiotlb_map",
+            "swiotlb_map",
+            "fentry",
+            "dma_addr_t swiotlb_map(struct device *dev, \
+             phys_addr_t paddr, size_t size, \
+             enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fexit:swiotlb_map",
+            "swiotlb_map",
+            "fexit",
+            "dma_addr_t swiotlb_map(struct device *dev, \
+             phys_addr_t paddr, size_t size, \
+             enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
             "fentry:__swiotlb_tbl_unmap_single",
             "__swiotlb_tbl_unmap_single",
             "fentry",
@@ -3945,7 +3961,7 @@ mod tests {
         assert_eq!(ps.len(), 2);
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
-        assert_eq!(ps[0].hooks.len(), 6);
+        assert_eq!(ps[0].hooks.len(), 8);
         assert_eq!(ps[0].caps.len(), 3);
         assert_eq!(ps[0].notes.len(), 3);
         assert_eq!(ps[0].layouts.len(), 17);
@@ -3956,7 +3972,7 @@ mod tests {
         assert_eq!(ps[1].profile_id, "linux-x86_64-6plus-reference");
         assert_eq!(ps[1].status, "reference-unvalidated");
         assert_eq!(ps[1].identity.min_kernel, "6.0");
-        assert_eq!(ps[1].hooks.len(), 6);
+        assert_eq!(ps[1].hooks.len(), 8);
         assert_eq!(ps[1].layouts.len(), 17);
         assert_eq!(ps[1].hooks[1].signature_alt.len(), 1);
     }
@@ -3973,7 +3989,7 @@ mod tests {
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[1].profile_id, "test-narrow-validated");
         assert_eq!(ps[1].status, "validated");
-        assert_eq!(ps[1].hooks.len(), 6);
+        assert_eq!(ps[1].hooks.len(), 8);
         assert!(ps[1].hooks[0].format_has);
         assert_eq!(ps[1].caps.len(), 3);
         assert_eq!(ps[1].layouts.len(), 17);
@@ -3990,6 +4006,8 @@ mod tests {
         assert_eq!(ps[1].profile_id, "test-narrow-validated");
         let want = [
             "fexit:swiotlb_tbl_map_single",
+            "fentry:swiotlb_map",
+            "fexit:swiotlb_map",
             "fentry:__swiotlb_tbl_unmap_single",
             "fentry:__swiotlb_sync_single_for_device",
             "fentry:__swiotlb_sync_single_for_cpu",
@@ -4006,15 +4024,17 @@ mod tests {
                 assert_eq!(c.hooks.len(), 1);
             } else if c.id == "mapping-lifecycle" {
                 assert_eq!(c.status, "supported");
-                assert_eq!(c.hooks.len(), 2);
+                assert_eq!(c.hooks.len(), 4);
                 assert_eq!(c.hooks[0], want[0]);
                 assert_eq!(c.hooks[1], want[1]);
+                assert_eq!(c.hooks[2], want[2]);
+                assert_eq!(c.hooks[3], want[3]);
             } else if c.id == "copy-actual" {
                 assert_eq!(c.status, "supported");
                 assert_eq!(c.hooks.len(), 3);
-                assert_eq!(c.hooks[0], want[2]);
-                assert_eq!(c.hooks[1], want[3]);
-                assert_eq!(c.hooks[2], want[4]);
+                assert_eq!(c.hooks[0], want[4]);
+                assert_eq!(c.hooks[1], want[5]);
+                assert_eq!(c.hooks[2], want[6]);
             } else {
                 panic!("unexpected capability {}", c.id);
             }
@@ -5583,13 +5603,13 @@ mod tests {
 
     #[test]
     fn verify_live_unattachable() {
-        // swiotlb_map is present in the fixture BTF (with the
-        // bounce prototype, so the signature matches) but
+        // swiotlb_map_shadow is present in the fixture BTF (with
+        // the bounce prototype, so the signature matches) but
         // absent from the fixture filter-function list.
         let doc = parse_profile_bytes(
             live_ref_doc()
-                .replace("swiotlb_bounce\"", "swiotlb_map\"")
-                .replace("swiotlb_bounce(", "swiotlb_map(")
+                .replace("swiotlb_bounce\"", "swiotlb_map_shadow\"")
+                .replace("swiotlb_bounce(", "swiotlb_map_shadow(")
                 .as_bytes(),
         )
         .expect("parses");
@@ -5597,7 +5617,7 @@ mod tests {
         assert!(!v.ok);
         assert_eq!(
             v.reason,
-            "fentry:swiotlb_map: function swiotlb_map not listed in \
+            "fentry:swiotlb_map_shadow: function swiotlb_map_shadow not listed in \
              available_filter_functions",
         );
     }

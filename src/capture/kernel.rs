@@ -528,32 +528,42 @@ pub fn identify_copy_progs(names: &[String], misses: &[u64]) -> CopyProgs {
 /// One lifecycle-channel identification (valid when ok).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LifecycleProgs {
-    /// True when the two programs identified.
+    /// True when the four programs identified.
     pub ok: bool,
     /// Failure detail; empty on success.
     pub message: String,
     /// Map-result misses.
     pub map_misses: u64,
+    /// Outer-map entry misses.
+    pub outer_enter_misses: u64,
+    /// Outer-map misses.
+    pub outer_misses: u64,
     /// Unmap misses.
     pub unmap_misses: u64,
 }
 
-/// Match the two frozen lifecycle programs by kernel name.
+/// Match the four frozen lifecycle programs by kernel name.
 pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecycleProgs {
     let fail = |message: &str| LifecycleProgs {
         ok: false,
         message: message.to_string(),
         map_misses: 0,
+        outer_enter_misses: 0,
+        outer_misses: 0,
         unmap_misses: 0,
     };
-    if names.len() != 2 || misses.len() != 2 {
+    if names.len() != 4 || misses.len() != 4 {
         return fail("lifecycle program count");
     }
     let mut map_misses = 0;
+    let mut outer_enter_misses = 0;
+    let mut outer_misses = 0;
     let mut unmap_misses = 0;
     let mut seen_map = false;
+    let mut seen_outer_enter = false;
+    let mut seen_outer = false;
     let mut seen_unmap = false;
-    for i in 0..2 {
+    for i in 0..4 {
         let n = names[i].as_str();
         if n == "mv_map_result" {
             if seen_map {
@@ -561,6 +571,18 @@ pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecyclePr
             }
             seen_map = true;
             map_misses = misses[i];
+        } else if n == "mv_map_outer_enter" {
+            if seen_outer_enter {
+                return fail("lifecycle program ambiguous");
+            }
+            seen_outer_enter = true;
+            outer_enter_misses = misses[i];
+        } else if n == "mv_map_outer" {
+            if seen_outer {
+                return fail("lifecycle program ambiguous");
+            }
+            seen_outer = true;
+            outer_misses = misses[i];
         } else if n == "mv_unmap" {
             if seen_unmap {
                 return fail("lifecycle program ambiguous");
@@ -571,13 +593,15 @@ pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecyclePr
             return fail("lifecycle program unexpected");
         }
     }
-    if !(seen_map && seen_unmap) {
+    if !(seen_map && seen_outer_enter && seen_outer && seen_unmap) {
         return fail("lifecycle program missing");
     }
     LifecycleProgs {
         ok: true,
         message: String::new(),
         map_misses,
+        outer_enter_misses,
+        outer_misses,
         unmap_misses,
     }
 }
@@ -1048,6 +1072,8 @@ impl ChannelSlot {
                 ok: false,
                 message,
                 map_misses: 0,
+                outer_enter_misses: 0,
+                outer_misses: 0,
                 unmap_misses: 0,
             },
         }
@@ -1839,9 +1865,13 @@ impl KernelSource for AyaKernel {
             };
         }
         let mut lc_map = 0u64;
+        let mut lc_outer_enter = 0u64;
+        let mut lc_outer = 0u64;
         let mut lc_unmap = 0u64;
         if self.ch1.present {
             lc_map = lc.map_misses;
+            lc_outer_enter = lc.outer_enter_misses;
+            lc_outer = lc.outer_misses;
             lc_unmap = lc.unmap_misses;
         }
         let fb = self.ch2.read_fb();
@@ -1873,6 +1903,8 @@ impl KernelSource for AyaKernel {
             sync_device: cp.sync_device,
             sync_cpu: cp.sync_cpu,
             lc_map,
+            lc_outer_enter,
+            lc_outer,
             lc_unmap,
             deferred: fb.vals[0],
             recovered: fb.vals[1],
@@ -2205,9 +2237,19 @@ mod tests {
 
     #[test]
     fn identify_lifecycle_ok() {
-        let got = identify_lifecycle_progs(&names(&["mv_unmap", "mv_map_result"]), &[7, 5]);
+        let got = identify_lifecycle_progs(
+            &names(&[
+                "mv_unmap",
+                "mv_map_result",
+                "mv_map_outer",
+                "mv_map_outer_enter",
+            ]),
+            &[7, 5, 9, 3],
+        );
         assert!(got.ok);
         assert_eq!(got.map_misses, 5);
+        assert_eq!(got.outer_enter_misses, 3);
+        assert_eq!(got.outer_misses, 9);
         assert_eq!(got.unmap_misses, 7);
     }
 
@@ -2220,14 +2262,20 @@ mod tests {
 
     #[test]
     fn identify_lifecycle_ambiguous() {
-        let got = identify_lifecycle_progs(&names(&["mv_unmap", "mv_unmap"]), &[7, 8]);
+        let got = identify_lifecycle_progs(
+            &names(&["mv_unmap", "mv_unmap", "mv_map_result", "mv_map_outer"]),
+            &[7, 8, 5, 9],
+        );
         assert!(!got.ok);
         assert_eq!(got.message, "lifecycle program ambiguous");
     }
 
     #[test]
     fn identify_lifecycle_unexpected() {
-        let got = identify_lifecycle_progs(&names(&["mv_unmap", "mv_nope"]), &[7, 8]);
+        let got = identify_lifecycle_progs(
+            &names(&["mv_unmap", "mv_nope", "mv_map_result", "mv_map_outer"]),
+            &[7, 8, 5, 9],
+        );
         assert!(!got.ok);
         assert_eq!(got.message, "lifecycle program unexpected");
     }

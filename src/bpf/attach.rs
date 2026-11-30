@@ -54,7 +54,8 @@ pub fn attempt_specs(tp_system: &str, tp_event: &str) -> Vec<AttachSpec> {
     )]
 }
 
-/// Lifecycle-channel specs: map-result exit, then unmap entry.
+/// Lifecycle-channel specs: map-result exit, outer-map entry and exit,
+/// then unmap entry.
 pub fn lifecycle_specs() -> Vec<AttachSpec> {
     vec![
         AttachSpec::new(
@@ -63,6 +64,8 @@ pub fn lifecycle_specs() -> Vec<AttachSpec> {
             "swiotlb_tbl_map_single",
             "",
         ),
+        AttachSpec::new("mv_map_outer_enter", AttachKind::FEntry, "swiotlb_map", ""),
+        AttachSpec::new("mv_map_outer", AttachKind::FExit, "swiotlb_map", ""),
         AttachSpec::new(
             "mv_unmap",
             AttachKind::FEntry,

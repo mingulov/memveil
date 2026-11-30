@@ -79,8 +79,8 @@ MODULES_MANIFEST_SHA256 = "921ffc5864bff7d52b128f907d8f439" \
 # record3-ephemeral mint.
 PROFILE_REL = os.path.join(
     "profiles", "linux-x86_64-7.0-reference.json")
-PROFILE_SHA256 = "9cce54cd23d6310bf617cc3689045f134" \
-    "748e9806d9c397cad5c5cc0a2523a27"
+PROFILE_SHA256 = "bd1daaabdb6378abf485df94ffb3645a" \
+    "96febbc0167c78cd75465c53f6b71484"
 PROFILE_ID = "linux-x86_64-7.0-reference"
 PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
                     "live interfaces verified "
@@ -92,8 +92,8 @@ PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
 # with 4 KiB rings, and the saturation guest flow and judges
 # consume them by digest. Only these two constants plus the
 # loader gate name the artifact.
-TEST_LC_SHA256 = "6c340a485951d18b8302703e815df70f" \
-    "41120408c645a1901ab62efa2f6133f9"
+TEST_LC_SHA256 = "b5783fc8831b768658688de84661aaab" \
+    "03b3e205c2bf06adfa247171127c530e"
 TEST_CP_SHA256 = "c5eed61a8632a0df53deee45bd2968b6" \
     "53e2c7f4a162141135e0fa82827080f9"
 TEST_LC_REL = os.path.join(

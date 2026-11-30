@@ -2966,6 +2966,10 @@ mod tests {
         let lc = elf_fixture("lc-ok.o");
         let a = verify_object_program(&lc, "mv_map_result", "fexit/");
         assert!(a.ok);
+        let e = verify_object_program(&lc, "mv_map_outer_enter", "fentry/");
+        assert!(e.ok);
+        let o = verify_object_program(&lc, "mv_map_outer", "fexit/");
+        assert!(o.ok);
         let b = verify_object_program(&lc, "mv_unmap", "fentry/");
         assert!(b.ok);
         let cp = elf_fixture("cp-ok.o");
@@ -2983,7 +2987,10 @@ mod tests {
         let lc = elf_fixture("lc-wrongsec.o");
         let v = verify_object_program(&lc, "mv_unmap", "fentry/");
         assert!(!v.ok);
-        assert_eq!(v.message, "no fentry section");
+        assert_eq!(
+            v.message,
+            "program symbol unusable: program in kprobe/__swiotlb_tbl_unmap_single"
+        );
         let cp = elf_fixture("cp-wrongsec.o");
         let w = verify_object_program(&cp, "mv_bounce", "fentry/");
         assert!(!w.ok);

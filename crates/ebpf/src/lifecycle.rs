@@ -4,7 +4,11 @@
 //! `mv_map_result` (fexit on `swiotlb_tbl_map_single`) reports whether the
 //! inner allocator found slots, with the requested size and direction;
 //! `mv_unmap` (fentry on `__swiotlb_tbl_unmap_single`) reports size,
-//! direction, and the skip-sync bit. Both emit 44-byte MVLC v2 records on
+//! direction, and the skip-sync bit; `mv_map_outer_enter` (fentry on
+//! `swiotlb_map`) arms the outer-map correlation and `mv_map_outer`
+//! (fexit on `swiotlb_map`) synthesizes the cleanup unmap newer
+//! kernels hide by releasing failed outer maps without calling the
+//! hooked unmap. Record emitters write 44-byte MVLC v2 records on
 //! `mv_lifecycle`; all accounting lives in `mv_counts` under the same
 //! conservation rule as the attempt channel (observed == emitted +
 //! submit_fail while no wrap bit is set).
@@ -19,8 +23,8 @@
 //! the consumed fetch-add).
 
 use aya_ebpf::{
-    bindings::{BPF_EXIST, BPF_NOEXIST},
-    helpers::bpf_ktime_get_ns,
+    bindings::{BPF_ANY, BPF_EXIST, BPF_NOEXIST},
+    helpers::{bpf_get_current_pid_tgid, bpf_ktime_get_ns},
     macros::{fentry, fexit, map},
     maps::{Array, HashMap, RingBuf},
     programs::{FEntryContext, FExitContext},
@@ -41,6 +45,8 @@ use crate::common::{count_cas, count_fetch_add, count_or, func_arg_cnt};
 
 /// Expected `swiotlb_tbl_map_single` argument count (verified live, not assumed).
 const MV_ARGS_MAP_SINGLE: i64 = 6;
+/// Expected `swiotlb_map` argument count (verified live, not assumed).
+const MV_ARGS_MAP_OUTER: i64 = 5;
 /// Expected `__swiotlb_tbl_unmap_single` argument count (verified live, not assumed).
 const MV_ARGS_UNMAP: i64 = 6;
 /// `DMA_ATTR_SKIP_CPU_SYNC` is bit 5 (`dma-mapping.h`).
@@ -87,6 +93,68 @@ static MV_GEN_TABLE: HashMap<GenKey, u64> = HashMap::with_max_entries(32768, 0);
 
 #[map(name = "mv_gen_next")]
 static MV_GEN_NEXT: Array<u64> = Array::with_max_entries(1, 0);
+
+/// Outer-map correlation key: the caller-visible arguments shared by the
+/// outer `swiotlb_map` entry, the inner allocator exit, and the outer
+/// exit. All fields are 64-bit so the key carries no padding bytes
+/// (the kernel hashes and compares every byte).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PendKey {
+    dev: u64,
+    paddr: u64,
+    size: u64,
+    dir: u64,
+}
+
+const _: () = assert!(size_of::<PendKey>() == 32);
+
+/// Outer-map correlation value: the arming task, then the inner
+/// result once the inner exit fills it. The pid rejects entries
+/// armed by another task; `filled` separates armed from filled so
+/// an outer exit never synthesizes for an inner that diverted.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PendVal {
+    tlb: u64,
+    gen: u64,
+    pid: u64,
+    filled: u64,
+}
+
+const _: () = assert!(size_of::<PendVal>() == 32);
+
+/// In-flight outer maps, armed at outer entry and spent at outer
+/// exit. Only `swiotlb_map` callers arm, so other inner-map callers
+/// (IOMMU, Xen) leave no stragglers. The arming insert overwrites
+/// unconditionally: a stuck predecessor is garbage by definition
+/// (every live owner spends its entry at outer exit, and a missed
+/// exit strands at most one entry per key until the next same-key
+/// arming overwrites it), and the displaced owner falls back to
+/// today's behavior instead of synthesizing. The pid check and
+/// the spend are not atomic, so a foreign arming landing
+/// between them is lost; that only ever falls back, never
+/// synthesizes wrongly. A full table refuses the arming and
+/// the outer likewise falls back.
+#[map(name = "mv_lc_pending")]
+static MV_LC_PENDING: HashMap<PendKey, PendVal> = HashMap::with_max_entries(1024, 0);
+
+/// Cleanup-observed marker, keyed like the generation table. The
+/// inner exit marks the key when it diverts unassigned (no
+/// generation exists to show a later real unmap ran); the unmap
+/// entry point spends the marker whether or not it finds a
+/// generation; the outer exit synthesizes a `GEN_MISS` cleanup
+/// only for an unspent marker. A slot address is exclusive
+/// while held, so any unmap for a marked key is definitionally
+/// the cleanup's own: exact on kernels that call the hook
+/// (the real record always wins), and one synthesized record
+/// per key on kernels that bypass it. Concurrent duplicate
+/// marks for one key overwrite (last wins); the pathological
+/// remainder may undercount duplicate unassigned cleanups on
+/// bypassing kernels, which stays strictly better than the
+/// base behavior of recording none.
+#[map(name = "mv_lc_unmap_seen")]
+static MV_LC_UNMAP_SEEN: HashMap<GenKey, u64> = HashMap::with_max_entries(1024, 0);
 
 /// Resolve one kernel direction to the wire encoding (TO 1, FROM 2, BIDI 0);
 /// `None` when the value matches nothing (including negatives). Callers
@@ -244,7 +312,9 @@ fn mv_alloc_gen() -> Option<u64> {
 /// fexit on `swiotlb_tbl_map_single`: slots found or not, with the requested
 /// size and direction. An ok record means the inner allocator found slots;
 /// the outer `dma_map_*` call may still fail afterwards (outer-failure
-/// cleanup then runs a real unmap, observed as its own event).
+/// cleanup then runs a real unmap where the kernel calls one, or
+/// `mv_map_outer` synthesizes it where the kernel releases the slots
+/// directly; either way it is observed as its own event).
 #[fexit(function = "swiotlb_tbl_map_single")]
 pub fn mv_map_result(ctx: FExitContext) -> i32 {
     try_mv_map_result(&ctx);
@@ -264,13 +334,31 @@ fn try_mv_map_result(ctx: &FExitContext) {
         }
     };
     let dev: u64 = ctx.arg(0);
+    let paddr: u64 = ctx.arg(1);
     let mapping_size: u64 = ctx.arg(2);
     let dir: i32 = ctx.arg(4);
     let mut wdir: u16 = 3;
     if let Some(resolved) = wire_dir(dir) {
         wdir = resolved;
     }
+    // Full pid_tgid: threads of one process map distinctly.
+    let me = unsafe { bpf_get_current_pid_tgid() };
+    let pkey = PendKey {
+        dev,
+        paddr,
+        size: mapping_size,
+        dir: dir as u64,
+    };
     if ret == MV_INVALID_PHYS {
+        // No outer map can use inner slots that were never
+        // found; drop only our own arming so a later outer
+        // error cannot synthesize against a dead inner
+        // result. A foreign entry belongs to its owner.
+        if let Some(slot) = MV_LC_PENDING.get_ptr_mut(&pkey) {
+            if unsafe { *slot }.pid == me {
+                let _ = MV_LC_PENDING.remove(&pkey);
+            }
+        }
         mv_emit_lc(MV_LC_KIND_MAP, 0, u64::from(wdir), mapping_size, 0);
         return;
     }
@@ -280,13 +368,55 @@ fn try_mv_map_result(ctx: &FExitContext) {
         Some(assigned) if mv_claim_gen(&key, assigned) => (assigned, MV_LC_FLAG_OK),
         _ => (0, MV_LC_FLAG_OK | MV_LC_FLAG_GEN_UNASSIGNED),
     };
+    // Fill our own arming, if it is still ours and unfilled: a
+    // missing entry (outer entry missed or diverted), a foreign
+    // entry, or an already-filled one all mean this inner runs
+    // outside its outer's window, so it leaves the correlation
+    // alone and the outer falls back to today's behavior.
+    if let Some(slot) = MV_LC_PENDING.get_ptr_mut(&pkey) {
+        let armed = unsafe { *slot };
+        if armed.pid == me && armed.filled == 0 {
+            let filled = PendVal {
+                tlb: ret,
+                gen,
+                pid: me,
+                filled: 1,
+            };
+            let _ = MV_LC_PENDING.insert(&pkey, filled, BPF_EXIST as u64);
+            if gen == 0 {
+                // Unassigned: no generation will ever show a real
+                // unmap ran, so mark the key for the outer exit;
+                // the unmap entry point spends the marker.
+                let _ = MV_LC_UNMAP_SEEN.insert(&key, me, BPF_ANY as u64);
+            }
+        }
+    }
     // A lost map record cleans only its own generation: a key another owner
     // holds is none of this record's business, and a tombstone left by a
-    // failed delete stays reclaimable.
-    if !mv_emit_lc(MV_LC_KIND_MAP, flags, u64::from(wdir), mapping_size, gen) && gen != 0 {
-        if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(key) {
-            if unsafe { count_cas(slot, gen, 0) } == gen {
-                let _ = MV_GEN_TABLE.remove(key);
+    // failed delete stays reclaimable. The pending correlation goes too,
+    // but only when it is identifiably ours: without a map record no
+    // outer may synthesize for this inner.
+    if !mv_emit_lc(MV_LC_KIND_MAP, flags, u64::from(wdir), mapping_size, gen) {
+        if gen != 0 {
+            if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(key) {
+                if unsafe { count_cas(slot, gen, 0) } == gen {
+                    let _ = MV_GEN_TABLE.remove(key);
+                }
+            }
+        }
+        if let Some(slot) = MV_LC_PENDING.get_ptr_mut(&pkey) {
+            let pending = unsafe { *slot };
+            if pending.pid == me && pending.tlb == ret && pending.gen == gen {
+                let _ = MV_LC_PENDING.remove(&pkey);
+            }
+        }
+        // The marker goes with it when identifiably ours; anything
+        // else belongs to a live correlation.
+        if gen == 0 {
+            if let Some(mslot) = MV_LC_UNMAP_SEEN.get_ptr_mut(key) {
+                if unsafe { *mslot } == me {
+                    let _ = MV_LC_UNMAP_SEEN.remove(key);
+                }
             }
         }
     }
@@ -319,6 +449,9 @@ fn try_mv_unmap(ctx: &FEntryContext) {
         wdir = resolved;
     }
     let key = GenKey { dev, tlb: tlb_addr };
+    // Spend any cleanup marker: a real unmap ran for this key, so
+    // the outer exit must not synthesize for it.
+    let _ = MV_LC_UNMAP_SEEN.remove(key);
     let mut gen = 0;
     if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(key) {
         let current = unsafe { *slot };
@@ -339,4 +472,162 @@ fn try_mv_unmap(ctx: &FEntryContext) {
         flags |= MV_LC_FLAG_GEN_MISS;
     }
     mv_emit_lc(MV_LC_KIND_UNMAP, flags, u64::from(wdir), mapping_size, gen);
+}
+
+/// fentry on `swiotlb_map`: arm the outer-map correlation. Only
+/// `swiotlb_map` callers arm, so other inner-map callers (IOMMU,
+/// Xen) never occupy the table. The insert overwrites
+/// unconditionally: a stuck predecessor is garbage by
+/// definition (every live owner spends its entry at outer
+/// exit), and the displaced owner falls back to today's
+/// behavior instead of synthesizing. A full table refuses
+/// the arming and the outer likewise falls back.
+#[fentry(function = "swiotlb_map")]
+pub fn mv_map_outer_enter(ctx: FEntryContext) -> i32 {
+    try_mv_map_outer_enter(&ctx);
+    0
+}
+
+fn try_mv_map_outer_enter(ctx: &FEntryContext) {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_MAP_OUTER {
+        mv_raise(MV_FLAG_ARGCNT);
+        return;
+    }
+    let pkey = PendKey {
+        dev: ctx.arg(0),
+        paddr: ctx.arg(1),
+        size: ctx.arg(2),
+        dir: ctx.arg::<i32>(3) as u64,
+    };
+    let armed = PendVal {
+        tlb: 0,
+        gen: 0,
+        pid: unsafe { bpf_get_current_pid_tgid() },
+        filled: 0,
+    };
+    // BPF_ANY: arming overwrites whatever a dead or displaced
+    // predecessor left; the live owner always spends its own
+    // entry, so an overwrite never orphans a live correlation.
+    // (No flag exists for insert failure that would not void the
+    // capture, and a missed arming only costs synthesis under
+    // pathological concurrency — never a wrong record.)
+    let _ = MV_LC_PENDING.insert(&pkey, armed, BPF_ANY as u64);
+}
+
+/// fexit on `swiotlb_map`: synthesize the cleanup unmap the fail path
+/// hides. Newer kernels release the failed outer map with a direct
+/// `swiotlb_release_slots` call, bypassing `__swiotlb_tbl_unmap_single`,
+/// so `mv_unmap` never fires and the claimed generation leaks. When the
+/// outer call fails after a tracked inner success and the generation is
+/// still claimed (no real unmap ran), emit the unmap record the old
+/// kernels produce and take the generation back. The record is
+/// wire-identical to a hooked cleanup (skip-sync forced, as the fail
+/// path always skips the CPU sync), so consumers need no change.
+///
+/// Residual: spending a live correlation needs a missed nested
+/// exit. Strict LIFO same-task nesting always falls back cleanly
+/// (each outer spends exactly its own arming); only when a
+/// nested `mv_map_outer` is lost to the recursion guard does a
+/// stuck filled same-pid entry survive for a later same-key
+/// outer to spend, and that loss is covered by
+/// `lifecycle.mv_map_outer_misses`. Stuck entries persist until
+/// the next same-key arming overwrites them.
+#[fexit(function = "swiotlb_map")]
+pub fn mv_map_outer(ctx: FExitContext) -> i32 {
+    try_mv_map_outer(&ctx);
+    0
+}
+
+fn try_mv_map_outer(ctx: &FExitContext) {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_MAP_OUTER {
+        mv_raise(MV_FLAG_ARGCNT);
+        return;
+    }
+    let ret: u64 = match ctx.ret() {
+        Ok(value) => value,
+        Err(_) => {
+            mv_raise(MV_FLAG_ARGCNT);
+            return;
+        }
+    };
+    let dev: u64 = ctx.arg(0);
+    let paddr: u64 = ctx.arg(1);
+    let mapping_size: u64 = ctx.arg(2);
+    let dir: i32 = ctx.arg(3);
+    let me = unsafe { bpf_get_current_pid_tgid() };
+    let pkey = PendKey {
+        dev,
+        paddr,
+        size: mapping_size,
+        dir: dir as u64,
+    };
+    let Some(slot) = MV_LC_PENDING.get_ptr_mut(&pkey) else {
+        return;
+    };
+    let pending = unsafe { *slot };
+    // A foreign entry belongs to its owner: this snapshot leaves
+    // it alone and falls back (the check and the later remove
+    // are not atomic, so a foreign task arming in between loses
+    // its entry — a benign fallback with no wrong record).
+    // Only the owning task's own filled inner result may
+    // synthesize, and only once.
+    if pending.pid != me || pending.filled == 0 {
+        if pending.pid == me {
+            let _ = MV_LC_PENDING.remove(&pkey);
+        }
+        return;
+    }
+    if ret != MV_INVALID_PHYS {
+        // Outer success: the mapping is live, the generation stays
+        // claimed, and only the correlation is spent.
+        let _ = MV_LC_PENDING.remove(&pkey);
+        return;
+    }
+    let mut wdir: u16 = 3;
+    if let Some(resolved) = wire_dir(dir) {
+        wdir = resolved;
+    }
+    let key = GenKey {
+        dev,
+        tlb: pending.tlb,
+    };
+    if pending.gen == 0 {
+        // The inner diverted unassigned and no generation was
+        // ever claimed: synthesize the miss the hooked cleanup
+        // reports on kernels that call it, but only for an
+        // unspent marker — a spent one means the real unmap
+        // already emitted it.
+        if MV_LC_UNMAP_SEEN.remove(key).is_ok() {
+            mv_emit_lc(
+                MV_LC_KIND_UNMAP,
+                MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC | MV_LC_FLAG_GEN_MISS,
+                u64::from(wdir),
+                mapping_size,
+                0,
+            );
+        }
+        let _ = MV_LC_PENDING.remove(&pkey);
+        return;
+    }
+    // CAS first, emit only on a won CAS: a concurrent unmap for
+    // the same generation must win exactly one record between
+    // the two emitters. A won CAS with a lost record still
+    // frees the generation; a lost CAS stays silent because
+    // the concurrent unmap emitted.
+    if let Some(gslot) = MV_GEN_TABLE.get_ptr_mut(key) {
+        if unsafe { count_cas(gslot, pending.gen, 0) } == pending.gen {
+            // The fail path forces skip-sync; the record matches
+            // what the hooked cleanup emits on kernels that
+            // call it.
+            mv_emit_lc(
+                MV_LC_KIND_UNMAP,
+                MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC,
+                u64::from(wdir),
+                mapping_size,
+                pending.gen,
+            );
+            let _ = MV_GEN_TABLE.remove(key);
+        }
+    }
+    let _ = MV_LC_PENDING.remove(&pkey);
 }

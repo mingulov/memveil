@@ -533,6 +533,14 @@ fn lc_progs() -> Vec<ProgWant> {
             section: "fexit/".to_string(),
         },
         ProgWant {
+            name: "mv_map_outer_enter".to_string(),
+            section: "fentry/".to_string(),
+        },
+        ProgWant {
+            name: "mv_map_outer".to_string(),
+            section: "fexit/".to_string(),
+        },
+        ProgWant {
             name: "mv_unmap".to_string(),
             section: "fentry/".to_string(),
         },

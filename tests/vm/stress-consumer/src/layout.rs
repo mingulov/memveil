@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 
 /// `BPF_MAP_TYPE_HASH` (`linux/bpf.h`).
 pub const MAP_HASH: u32 = 1;
+
 /// `BPF_MAP_TYPE_ARRAY` (`linux/bpf.h`).
 pub const MAP_ARRAY: u32 = 2;
 /// `BPF_MAP_TYPE_RINGBUF` (`linux/bpf.h`).
@@ -181,6 +182,8 @@ pub fn expected_maps(family: Family, ring: &str) -> Option<Vec<MapRow>> {
             MapRow::named(RING_LIFECYCLE, MAP_RINGBUF, 0, 0, RING_BYTES_PROD),
             MapRow::named("mv_gen_table", MAP_HASH, 16, 8, 32768),
             MapRow::named("mv_gen_next", MAP_ARRAY, 4, 8, 1),
+            MapRow::named("mv_lc_pending", MAP_HASH, 32, 32, 1024),
+            MapRow::named("mv_lc_unmap_seen", MAP_HASH, 16, 8, 1024),
         ]),
         (Family::Aya, RING_COPY) => Some(vec![
             counts(),
@@ -210,8 +213,27 @@ pub fn expected_maps(family: Family, ring: &str) -> Option<Vec<MapRow>> {
 /// Expected program set for one ring, in attach order: name plus
 /// section kind. Both families share it.
 pub fn expected_programs(ring: &str) -> Option<Vec<(&'static str, &'static str)>> {
+    expected_programs_for(Family::Aya, ring)
+}
+
+/// Expected program set for one family and ring. The legacy
+/// lifecycle object predates the outer-map program, so only
+/// Aya requires it; copy is identical in both families.
+pub fn expected_programs_for(
+    family: Family,
+    ring: &str,
+) -> Option<Vec<(&'static str, &'static str)>> {
     match ring {
-        RING_LIFECYCLE => Some(vec![("mv_map_result", "fexit"), ("mv_unmap", "fentry")]),
+        RING_LIFECYCLE if family == Family::Legacy => Some(vec![
+            ("mv_map_result", "fexit"),
+            ("mv_unmap", "fentry"),
+        ]),
+        RING_LIFECYCLE => Some(vec![
+            ("mv_map_result", "fexit"),
+            ("mv_map_outer_enter", "fentry"),
+            ("mv_map_outer", "fexit"),
+            ("mv_unmap", "fentry"),
+        ]),
         RING_COPY => Some(vec![
             ("mv_bounce", "fentry"),
             ("mv_bounce_exit", "fexit"),
@@ -305,14 +327,20 @@ pub fn check_layout(layout: &Layout, ring: &str) -> Result<Family, String> {
             ));
         }
     };
-    check_programs(layout, ring)?;
+    check_programs(layout, family, ring)?;
     Ok(family)
 }
 
-/// Pin the exact program set for one ring: every expected program
-/// present in its section kind and non-sleepable, no extras.
-fn check_programs(layout: &Layout, ring: &str) -> Result<(), String> {
-    let expected = expected_programs(ring).expect("ring checked by caller");
+/// Pin the exact program set for one family and ring: every
+/// expected program present in its section kind and
+/// non-sleepable, no extras.
+fn check_programs(
+    layout: &Layout,
+    family: Family,
+    ring: &str,
+) -> Result<(), String> {
+    let expected =
+        expected_programs_for(family, ring).expect("ring checked by caller");
     for (name, kind) in &expected {
         let Some(got) = layout.programs.get(*name) else {
             return Err(format!("missing program {name}"));
@@ -367,6 +395,15 @@ mod tests {
     }
 
     fn lc_programs() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("mv_map_result", "fexit"),
+            ("mv_map_outer_enter", "fentry"),
+            ("mv_map_outer", "fexit"),
+            ("mv_unmap", "fentry"),
+        ]
+    }
+
+    fn lc_programs_legacy() -> Vec<(&'static str, &'static str)> {
         vec![("mv_map_result", "fexit"), ("mv_unmap", "fentry")]
     }
 
@@ -382,7 +419,7 @@ mod tests {
         let rows = expected_maps(Family::Legacy, RING_LIFECYCLE).unwrap();
         assert!(rows.iter().any(|row| row.name == "mv_gen_quarantine"));
         assert!(rows.iter().any(|row| row.name == "mv_gen_dark"));
-        let seen = check_layout(&layout(rows, lc_programs()), RING_LIFECYCLE).unwrap();
+        let seen = check_layout(&layout(rows, lc_programs_legacy()), RING_LIFECYCLE).unwrap();
         assert_eq!(seen, Family::Legacy);
     }
 

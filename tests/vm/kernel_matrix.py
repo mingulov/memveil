@@ -68,7 +68,7 @@ CAP_PROBES = {
 CHAN_MV_PROGS = {
     "attempt": ["mv_swiotlb_attempt"],
     "map": ["mv_map_result"],
-    "unmap": ["mv_unmap"],
+    "unmap": ["mv_unmap", "mv_map_outer", "mv_map_outer_enter"],
     "sync": ["mv_sync_cpu", "mv_sync_device"],
     "copy": ["mv_bounce", "mv_bounce_exit"],
 }
@@ -3973,7 +3973,7 @@ ORACLE_INTERVAL_PROG = "interval_ms_500"
 MEMVEIL_PROGS = {
     "tp": ["mv_swiotlb_attempt"],
     "map": ["mv_map_result"],
-    "unmap": ["mv_unmap"],
+    "unmap": ["mv_unmap", "mv_map_outer", "mv_map_outer_enter"],
     "copy": ["mv_bounce"],
     "sync": ["mv_sync_cpu", "mv_sync_device"],
 }

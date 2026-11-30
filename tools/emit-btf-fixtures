@@ -339,6 +339,7 @@ def _swiotlb_types(b, size_bits=64):
     t_uint = b.t(b.s("unsigned int"), K_INT, 0, 4, int_data(32, 0))
     t_ulong = b.t(b.s("unsigned long"), K_INT, 0, 8, int_data(64, 0))
     t_phys = b.t(b.s("phys_addr_t"), K_TYPEDEF, 0, t_ulong)
+    t_dma = b.t(b.s("dma_addr_t"), K_TYPEDEF, 0, t_ulong)
     t_sizet = t_ulong if size_bits == 64 else t_uint
     t_size = b.t(b.s("size_t"), K_TYPEDEF, 0, t_sizet)
     t_dir = b.t(b.s("dma_data_direction"), K_ENUM, 0, 4)
@@ -357,6 +358,7 @@ def _swiotlb_types(b, size_bits=64):
     t_pool = b.t(b.s("io_tlb_pool"), K_STRUCT, 3, 104, mem)
     return {
         "uint": t_uint, "ulong": t_ulong, "phys": t_phys,
+        "dma": t_dma,
         "size": t_size, "dir": t_dir, "dev": t_dev,
         "pool": t_pool, "slot": t_slot,
     }
@@ -404,17 +406,27 @@ def _swiotlb_funcs(b, ids, map_attrs_ptr, skip_map=False,
     params += struct.pack("<II", b.s("mem"), t_pool_ptr)
     t_proto = b.t(0, K_PROTO, 5, 0, params)
     b.t(b.s("swiotlb_bounce"), K_FUNC, 0, t_proto)
-    # A sixth FUNC present in BTF but absent from the test
-    # filter-function lists: unattachable by fixture design.
-    # It reuses the bounce prototype so doc-rename tests keep
-    # a matching signature; only the name presence is tested.
+    # The outer-map FUNC with its real prototype: dma_addr_t
+    # swiotlb_map(dev, paddr, size, dir, attrs). The frozen
+    # lifecycle hook set binds this signature.
+    params = struct.pack("<II", b.s("dev"), t_dev_ptr)
+    params += struct.pack("<II", b.s("paddr"), ids["phys"])
+    params += struct.pack("<II", b.s("size"), ids["size"])
+    params += struct.pack("<II", b.s("dir"), ids["dir"])
+    params += struct.pack("<II", b.s("attrs"), ids["ulong"])
+    t_proto = b.t(0, K_PROTO, 5, ids["dma"], params)
+    b.t(b.s("swiotlb_map"), K_FUNC, 0, t_proto)
+    # A decoy FUNC present in BTF but absent from every test
+    # filter-function list: unattachable by fixture design for
+    # the attachability refusal tests. It reuses the bounce
+    # prototype; only the name presence is tested.
     params = struct.pack("<II", b.s("dev"), t_dev_ptr)
     params += struct.pack("<II", b.s("tlb_addr"), ids["phys"])
     params += struct.pack("<II", b.s("size"), ids["size"])
     params += struct.pack("<II", b.s("dir"), ids["dir"])
     params += struct.pack("<II", b.s("mem"), t_pool_ptr)
     t_proto = b.t(0, K_PROTO, 5, 0, params)
-    b.t(b.s("swiotlb_map"), K_FUNC, 0, t_proto)
+    b.t(b.s("swiotlb_map_shadow"), K_FUNC, 0, t_proto)
 
 
 def swiotlb_live(map_attrs_ptr):
