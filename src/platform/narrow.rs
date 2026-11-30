@@ -2966,7 +2966,7 @@ mod tests {
         let lc = elf_fixture("lc-ok.o");
         let a = verify_object_program(&lc, "mv_map_result", "fexit/");
         assert!(a.ok);
-        let e = verify_object_program(&lc, "mv_map_outer_enter", "fentry/");
+        let e = verify_object_program(&lc, "mv_map_enter", "fentry/");
         assert!(e.ok);
         let o = verify_object_program(&lc, "mv_map_outer", "fexit/");
         assert!(o.ok);

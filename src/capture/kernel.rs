@@ -571,7 +571,7 @@ pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecyclePr
             }
             seen_map = true;
             map_misses = misses[i];
-        } else if n == "mv_map_outer_enter" {
+        } else if n == "mv_map_enter" {
             if seen_outer_enter {
                 return fail("lifecycle program ambiguous");
             }
@@ -2238,12 +2238,7 @@ mod tests {
     #[test]
     fn identify_lifecycle_ok() {
         let got = identify_lifecycle_progs(
-            &names(&[
-                "mv_unmap",
-                "mv_map_result",
-                "mv_map_outer",
-                "mv_map_outer_enter",
-            ]),
+            &names(&["mv_unmap", "mv_map_result", "mv_map_outer", "mv_map_enter"]),
             &[7, 5, 9, 3],
         );
         assert!(got.ok);

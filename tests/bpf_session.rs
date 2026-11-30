@@ -262,12 +262,7 @@ fn frozen_specs_pinned() {
     let names: Vec<&str> = lifecycle.iter().map(|spec| spec.program.as_str()).collect();
     assert_eq!(
         names,
-        [
-            "mv_map_result",
-            "mv_map_outer_enter",
-            "mv_map_outer",
-            "mv_unmap"
-        ]
+        ["mv_map_result", "mv_map_enter", "mv_map_outer", "mv_unmap"]
     );
     assert!(matches!(lifecycle[0].kind, AttachKind::FExit));
     assert_eq!(lifecycle[0].target_a, "swiotlb_tbl_map_single");

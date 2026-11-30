@@ -64,7 +64,7 @@ pub fn lifecycle_specs() -> Vec<AttachSpec> {
             "swiotlb_tbl_map_single",
             "",
         ),
-        AttachSpec::new("mv_map_outer_enter", AttachKind::FEntry, "swiotlb_map", ""),
+        AttachSpec::new("mv_map_enter", AttachKind::FEntry, "swiotlb_map", ""),
         AttachSpec::new("mv_map_outer", AttachKind::FExit, "swiotlb_map", ""),
         AttachSpec::new(
             "mv_unmap",

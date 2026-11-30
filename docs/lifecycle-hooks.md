@@ -27,7 +27,7 @@ document whose bindings hold declares them supported.
 | Probe program | Attach | Kernel function |
 | --- | --- | --- |
 | `mv_map_result` | fexit | `swiotlb_tbl_map_single` |
-| `mv_map_outer_enter` | fentry | `swiotlb_map` |
+| `mv_map_enter` | fentry | `swiotlb_map` |
 | `mv_map_outer` | fexit | `swiotlb_map` |
 | `mv_unmap` | fentry | `__swiotlb_tbl_unmap_single` |
 | `mv_sync_device` | fentry | `__swiotlb_sync_single_for_device` |
@@ -265,7 +265,7 @@ contradicts the counters and makes detail loss unknown.
 The ten persisted names are `copy.mv_bounce_misses`,
 `copy.mv_bounce_exit_misses`, `copy.mv_sync_device_misses`,
 `copy.mv_sync_cpu_misses`, `lifecycle.mv_map_result_misses`,
-`lifecycle.mv_map_outer_enter_misses`,
+`lifecycle.mv_map_enter_misses`,
 `lifecycle.mv_map_outer_misses`,
 `lifecycle.mv_unmap_misses`, `copy.deferred` and `copy.recovered`.
 Arming is a capture gate, not evidence: the armed slot is set

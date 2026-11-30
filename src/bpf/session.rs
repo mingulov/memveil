@@ -1866,7 +1866,7 @@ mod tests {
         assert_eq!(spec.kind, AttachKind::Tracepoint);
         for (name, kind, target) in [
             ("mv_map_result", AttachKind::FExit, "swiotlb_tbl_map_single"),
-            ("mv_map_outer_enter", AttachKind::FEntry, "swiotlb_map"),
+            ("mv_map_enter", AttachKind::FEntry, "swiotlb_map"),
             ("mv_map_outer", AttachKind::FExit, "swiotlb_map"),
             ("mv_unmap", AttachKind::FEntry, "__swiotlb_tbl_unmap_single"),
             ("mv_bounce", AttachKind::FEntry, "swiotlb_bounce"),

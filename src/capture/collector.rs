@@ -4546,7 +4546,7 @@ impl Collector {
             );
             Self::provenance(
                 &mut out,
-                "lifecycle.mv_map_outer_enter_misses",
+                "lifecycle.mv_map_enter_misses",
                 &format_u64(self.rec_lc_outer_enter),
             );
             Self::provenance(
@@ -11013,7 +11013,7 @@ mod tests {
         let c = one_lc_run(&tmp, misses);
         assert_eq!(c.outcome, "finalized");
         assert!(c.session.contains("recursion_missed=(5)"));
-        assert!(c.session.contains("lifecycle.mv_map_outer_enter_misses"));
+        assert!(c.session.contains("lifecycle.mv_map_enter_misses"));
         assert!(c.session.contains("lifecycle.mv_map_outer_misses"));
     }
 

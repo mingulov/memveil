@@ -183,7 +183,7 @@ pub fn expected_maps(family: Family, ring: &str) -> Option<Vec<MapRow>> {
             MapRow::named("mv_gen_table", MAP_HASH, 16, 8, 32768),
             MapRow::named("mv_gen_next", MAP_ARRAY, 4, 8, 1),
             MapRow::named("mv_lc_pending", MAP_HASH, 32, 32, 1024),
-            MapRow::named("mv_lc_unmap_seen", MAP_HASH, 16, 8, 1024),
+            MapRow::named("mv_unmap_seen", MAP_HASH, 16, 8, 1024),
         ]),
         (Family::Aya, RING_COPY) => Some(vec![
             counts(),
@@ -230,7 +230,7 @@ pub fn expected_programs_for(
         ]),
         RING_LIFECYCLE => Some(vec![
             ("mv_map_result", "fexit"),
-            ("mv_map_outer_enter", "fentry"),
+            ("mv_map_enter", "fentry"),
             ("mv_map_outer", "fexit"),
             ("mv_unmap", "fentry"),
         ]),
@@ -397,7 +397,7 @@ mod tests {
     fn lc_programs() -> Vec<(&'static str, &'static str)> {
         vec![
             ("mv_map_result", "fexit"),
-            ("mv_map_outer_enter", "fentry"),
+            ("mv_map_enter", "fentry"),
             ("mv_map_outer", "fexit"),
             ("mv_unmap", "fentry"),
         ]

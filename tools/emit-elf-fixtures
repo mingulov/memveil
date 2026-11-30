@@ -38,7 +38,7 @@ Patches (verified structurally after writing):
   dupvar  : synthetic ELF whose .BTF holds two mv_counts VARs
             (duplicate map association refused).
   lc-ok   : unpatched lifecycle object (fexit mv_map_result,
-            fentry mv_map_outer_enter, fexit mv_map_outer,
+            fentry mv_map_enter, fexit mv_map_outer,
             fentry mv_unmap, mv_lifecycle ring).
   cp-ok   : unpatched copy object (fentry mv_sync_device,
             mv_sync_cpu, mv_bounce, fexit mv_bounce_exit,
@@ -628,7 +628,7 @@ def main() -> int:
     # tracing sections; negatives keep the symbol but lose the
     # section, or keep the shape with a bad ring size.
     for name, syms, secs in [
-        ("lc-ok.o", (b"mv_map_result\x00", b"mv_map_outer_enter\x00",
+        ("lc-ok.o", (b"mv_map_result\x00", b"mv_map_enter\x00",
                     b"mv_map_outer\x00", b"mv_unmap\x00"),
          (b"fexit/swiotlb_tbl_map_single",
           b"fentry/swiotlb_map",

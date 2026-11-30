@@ -4,7 +4,7 @@
 //! `mv_map_result` (fexit on `swiotlb_tbl_map_single`) reports whether the
 //! inner allocator found slots, with the requested size and direction;
 //! `mv_unmap` (fentry on `__swiotlb_tbl_unmap_single`) reports size,
-//! direction, and the skip-sync bit; `mv_map_outer_enter` (fentry on
+//! direction, and the skip-sync bit; `mv_map_enter` (fentry on
 //! `swiotlb_map`) arms the outer-map correlation and `mv_map_outer`
 //! (fexit on `swiotlb_map`) synthesizes the cleanup unmap newer
 //! kernels hide by releasing failed outer maps without calling the
@@ -153,7 +153,7 @@ static MV_LC_PENDING: HashMap<PendKey, PendVal> = HashMap::with_max_entries(1024
 /// remainder may undercount duplicate unassigned cleanups on
 /// bypassing kernels, which stays strictly better than the
 /// base behavior of recording none.
-#[map(name = "mv_lc_unmap_seen")]
+#[map(name = "mv_unmap_seen")]
 static MV_LC_UNMAP_SEEN: HashMap<GenKey, u64> = HashMap::with_max_entries(1024, 0);
 
 /// Resolve one kernel direction to the wire encoding (TO 1, FROM 2, BIDI 0);
@@ -483,12 +483,12 @@ fn try_mv_unmap(ctx: &FEntryContext) {
 /// behavior instead of synthesizing. A full table refuses
 /// the arming and the outer likewise falls back.
 #[fentry(function = "swiotlb_map")]
-pub fn mv_map_outer_enter(ctx: FEntryContext) -> i32 {
-    try_mv_map_outer_enter(&ctx);
+pub fn mv_map_enter(ctx: FEntryContext) -> i32 {
+    try_mv_map_enter(&ctx);
     0
 }
 
-fn try_mv_map_outer_enter(ctx: &FEntryContext) {
+fn try_mv_map_enter(ctx: &FEntryContext) {
     if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_MAP_OUTER {
         mv_raise(MV_FLAG_ARGCNT);
         return;

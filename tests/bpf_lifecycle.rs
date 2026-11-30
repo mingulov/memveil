@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Lifecycle-channel geometry: the embedded lifecycle-channel BPF object carries
 //! exactly the `mv_map_result` (fexit `swiotlb_tbl_map_single`), `mv_map_outer`
-//! (fexit `swiotlb_map`), `mv_map_outer_enter` (fentry `swiotlb_map`),
+//! (fexit `swiotlb_map`), `mv_map_enter` (fentry `swiotlb_map`),
 //! and `mv_unmap`
 //! (fentry `__swiotlb_tbl_unmap_single`) programs plus exactly the six
 //! lifecycle maps with the exact C geometries. Parse-only via `aya-obj`; it
@@ -32,12 +32,7 @@ fn lifecycle_programs_present_with_tracing_sections() {
     programs.sort_unstable();
     assert_eq!(
         programs,
-        [
-            "mv_map_outer",
-            "mv_map_outer_enter",
-            "mv_map_result",
-            "mv_unmap"
-        ],
+        ["mv_map_enter", "mv_map_outer", "mv_map_result", "mv_unmap"],
         "lifecycle object must carry exactly the 4 ported programs"
     );
     let map_result = object
@@ -54,11 +49,11 @@ fn lifecycle_programs_present_with_tracing_sections() {
     );
     let enter = object
         .programs
-        .get("mv_map_outer_enter")
-        .expect("object must contain the mv_map_outer_enter program");
+        .get("mv_map_enter")
+        .expect("object must contain the mv_map_enter program");
     assert!(
         matches!(enter.section, ProgramSection::FEntry { sleepable: false }),
-        "mv_map_outer_enter must live in an fentry section, got {:?}",
+        "mv_map_enter must live in an fentry section, got {:?}",
         enter.section
     );
     let outer = object
@@ -93,8 +88,8 @@ fn lifecycle_map_geometries_match_c() {
             "mv_gen_next",
             "mv_gen_table",
             "mv_lc_pending",
-            "mv_lc_unmap_seen",
-            "mv_lifecycle"
+            "mv_lifecycle",
+            "mv_unmap_seen"
         ],
         "lifecycle object must carry exactly the 6 C maps"
     );
@@ -134,8 +129,8 @@ fn lifecycle_map_geometries_match_c() {
     assert_eq!(pending.max_entries(), 1024);
     let seen = object
         .maps
-        .get("mv_lc_unmap_seen")
-        .expect("object must contain the mv_lc_unmap_seen map");
+        .get("mv_unmap_seen")
+        .expect("object must contain the mv_unmap_seen map");
     assert_eq!(seen.map_type(), BPF_MAP_TYPE_HASH);
     assert_eq!((seen.key_size(), seen.value_size()), (16, 8));
     assert_eq!(seen.max_entries(), 1024);

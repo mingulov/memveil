@@ -4378,7 +4378,7 @@ def _busy_miss_snaps_text():
               "fentry_vmlinux___swiotlb_sync_single_for_device_6",
               "interval_ms_500_7"]
     mv = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
-          "mv_map_outer", "mv_map_outer_enter", "mv_bounce",
+          "mv_map_outer", "mv_map_enter", "mv_bounce",
           "mv_sync"]
 
     def progs(names):
@@ -4400,7 +4400,7 @@ def _miss_snaps_text():
               "fentry_vmlinux___swiotlb_sync_single_for_device_6",
               "interval_ms_500_7"]
     mv = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
-          "mv_map_outer", "mv_map_outer_enter", "mv_sync_cpu",
+          "mv_map_outer", "mv_map_enter", "mv_sync_cpu",
           "mv_sync_device", "mv_bounce", "mv_bounce_exit"]
 
     def progs(names, misses):
@@ -4943,13 +4943,13 @@ def test_evaluate_bytes_size_omit_covers_shortfall():
 _MV_BY_CHANNEL = {
     "attempt": ["mv_swiotlb_attempt"],
     "map": ["mv_map_result"],
-    "unmap": ["mv_unmap", "mv_map_outer", "mv_map_outer_enter"],
+    "unmap": ["mv_unmap", "mv_map_outer", "mv_map_enter"],
     "sync": ["mv_sync_cpu", "mv_sync_device"],
     "copy": ["mv_bounce", "mv_bounce_exit"],
 }
 
 _MV9 = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
-       "mv_map_outer", "mv_map_outer_enter", "mv_sync_cpu",
+       "mv_map_outer", "mv_map_enter", "mv_sync_cpu",
        "mv_sync_device", "mv_bounce", "mv_bounce_exit"]
 
 _ORACLE7 = ["tracepoint_swiotlb_swiotlb_bounced_7",

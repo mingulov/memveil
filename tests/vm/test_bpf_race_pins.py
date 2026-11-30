@@ -66,7 +66,7 @@ def test_outer_enter_arms_unconditionally():
     # garbage by definition, and NOEXIST would strand the key.
     src = read(LIFECYCLE)
     m = re.search(
-        r"fn try_mv_map_outer_enter[\s\S]*?fn try_mv_map_outer", src)
+        r"fn try_mv_map_enter[\s\S]*?fn try_mv_map_outer", src)
     assert m, "outer-enter region not found"
     assert "BPF_ANY" in m.group(0), \
         "outer arming is not unconditional-overwrite"
