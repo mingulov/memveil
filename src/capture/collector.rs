@@ -205,7 +205,9 @@ pub struct SnapOut {
 pub struct MissOut {
     /// True when the misses read.
     pub ok: bool,
-    /// Summed misses.
+    /// Summed misses of the unconditional emitters (the
+    /// lifecycle-only path excludes the outer programs like
+    /// the copy-detail sum below).
     pub count: u64,
     /// Failure detail; empty on success.
     pub message: String,
@@ -2731,16 +2733,22 @@ impl Collector {
         // do not correspond 1:1 to lost records; counting them
         // overstates loss and trips honest over-report checks
         // (proven: 4/68/28 phantom misses on 6.12-rt/7.1/7.3-rc3).
-        // Fail-path synths lost to exit misses remain a rare
-        // documented residual (nesting coinciding with outer
-        // failure), like the pre-existing bounce_exit exclusion.
+        // The excluded counters bound a conditional residual, not
+        // zero: an exit miss can lose an emitted fail-path synth,
+        // and an enter/inner miss can prevent arming/filling so a
+        // failed outer on a bypassing kernel emits nothing. Each
+        // excluded miss hides at most one synth, and only when the
+        // missed call's outer actually fails on a bypassing kernel;
+        // the raw per-program counters persist in provenance
+        // (lifecycle.mv_map_enter_misses,
+        // lifecycle.mv_map_outer_misses) and bound it. A missed
+        // inner is charged once for its map and can hide one
+        // further synth. Like the pre-existing bounce_exit
+        // exclusion, this bounded conditional residual does not
+        // void completeness; the counted total stays exact for
+        // the unconditional emitters.
         let mut others = m.attempt;
-        let parts = [
-            m.lc_map,
-            m.lc_unmap,
-            m.sync_device,
-            m.sync_cpu,
-        ];
+        let parts = [m.lc_map, m.lc_unmap, m.sync_device, m.sync_cpu];
         for part in parts {
             if others > top - part {
                 self.note_unknown("copy recursion counters overflow".to_string());
