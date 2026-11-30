@@ -160,11 +160,12 @@ static MV_LC_PENDING: HashMap<PendKey, PendVal> = HashMap::with_max_entries(1024
 /// weight (no reclaim path reads a marker tombstone as free),
 /// so the delete-after-CAS is required here while the
 /// generation table deliberately keeps its tombstones.
-/// pid_tgid 0 never marks, and the outer exit never spends
-/// for it (a zero mark would be indistinguishable from a
-/// tombstone, and the pid gate cannot separate two idle
-/// CPUs); the lost-map cleanup still removes tombstones it
-/// finds, which only frees dead weight. Concurrent duplicate
+/// pid_tgid 0 never marks, and the outer exit spends its
+/// pending entry and returns before synthesis (a zero mark
+/// would be indistinguishable from a tombstone, and the pid
+/// gate cannot separate two idle CPUs); the lost-map cleanup
+/// still removes tombstones it finds, which only frees dead
+/// weight. Concurrent duplicate
 /// marks for one key overwrite (last wins); the pathological
 /// remainder may undercount duplicate unassigned cleanups on
 /// bypassing kernels, which stays strictly better than the
@@ -616,25 +617,33 @@ fn try_mv_map_outer(ctx: &FExitContext) {
     let pending = unsafe { *slot };
     // A foreign entry belongs to its owner: this snapshot leaves
     // it alone and falls back. Only the owning task's own filled
-    // inner result may synthesize, and only once. pid_tgid 0
-    // (interrupt context on an idle CPU) never synthesizes: the
-    // pid gate cannot separate two idle CPUs arming the same
-    // key, and the failing one could otherwise spend the live
-    // one's correlation. Unfilled own entries are left in place
-    // deliberately: nothing can spend them (spending requires
-    // filled), the next same-key arming overwrites them, and
-    // removing here could kill a foreign task's entry armed
-    // between the snapshot and the delete. The spend-removes
-    // below take only verified-own entries; their
-    // snapshot/remove window keeps the same benign fallback (a
-    // lost entry falls back to today's behavior, never a wrong
-    // record).
-    if me == 0 || pending.pid != me || pending.filled == 0 {
+    // inner result may synthesize, and only once. Unfilled own
+    // entries are left in place deliberately: nothing can spend
+    // them (spending requires filled), the next same-key arming
+    // overwrites them, and removing here could kill a foreign
+    // task's entry armed between the snapshot and the delete.
+    // The spend-removes below take only verified-own entries;
+    // their snapshot/remove window keeps the same benign
+    // fallback (a lost entry falls back to today's behavior,
+    // never a wrong record).
+    if pending.pid != me || pending.filled == 0 {
         return;
     }
     if ret != MV_INVALID_PHYS {
         // Outer success: the mapping is live, the generation stays
-        // claimed, and only the correlation is spent.
+        // claimed, and only the correlation is spent. Every pid
+        // spends here, including pid_tgid 0: the gate below
+        // covers synthesis only, so successful idle-context maps
+        // never strand entries.
+        let _ = MV_LC_PENDING.remove(&pkey);
+        return;
+    }
+    // pid_tgid 0 (interrupt context on an idle CPU) never
+    // synthesizes: the pid gate cannot separate two idle CPUs
+    // arming the same key, and the failing one could otherwise
+    // spend the live one's correlation. It still spends its own
+    // entry, so nothing strands.
+    if me == 0 {
         let _ = MV_LC_PENDING.remove(&pkey);
         return;
     }
@@ -657,30 +666,29 @@ fn try_mv_map_outer(ctx: &FExitContext) {
         // re-marked the key, and removing its marker would emit
         // a second GEN_MISS on hooked kernels. A won CAS spends
         // exactly our own mark; anything else (absent, foreign,
-        // tombstone) stays silent. pid_tgid 0 never spends (it
-        // never marks): a CAS(0, 0) would win on tombstones.
-        // Residual: an IRQ nested in the owning task shares its
-        // pid_tgid and can still take its mark; that needs the
-        // same unassigned fail-path plus same-slot reuse inside
-        // the release-to-exit window.
-        if me != 0 {
-            if let Some(mslot) = MV_LC_UNMAP_SEEN.get_ptr_mut(key) {
-                if unsafe { count_cas(mslot, me, 0) } == me {
-                    mv_emit_lc(
-                        MV_LC_KIND_UNMAP,
-                        MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC | MV_LC_FLAG_GEN_MISS,
-                        u64::from(wdir),
-                        mapping_size,
-                        0,
-                    );
-                    // Best-effort delete: a zero tombstone left here
-                    // would fill the plain-hash table over time (no
-                    // eviction). A reuser re-marking between the CAS
-                    // and the delete loses its marker and undercounts
-                    // (the documented direction); it can never gain
-                    // a duplicate, because only a won CAS emits.
-                    let _ = MV_LC_UNMAP_SEEN.remove(key);
-                }
+        // tombstone) stays silent. pid_tgid 0 never reaches
+        // here (the gate above returns first): a CAS(0, 0)
+        // would win on tombstones. Residual: an IRQ nested in
+        // the owning task shares its pid_tgid and can still
+        // take its mark; that needs the same unassigned
+        // fail-path plus same-slot reuse inside the
+        // release-to-exit window.
+        if let Some(mslot) = MV_LC_UNMAP_SEEN.get_ptr_mut(key) {
+            if unsafe { count_cas(mslot, me, 0) } == me {
+                mv_emit_lc(
+                    MV_LC_KIND_UNMAP,
+                    MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC | MV_LC_FLAG_GEN_MISS,
+                    u64::from(wdir),
+                    mapping_size,
+                    0,
+                );
+                // Best-effort delete: a zero tombstone left here
+                // would fill the plain-hash table over time (no
+                // eviction). A reuser re-marking between the CAS
+                // and the delete loses its marker and undercounts
+                // (the documented direction); it can never gain
+                // a duplicate, because only a won CAS emits.
+                let _ = MV_LC_UNMAP_SEEN.remove(key);
             }
         }
         let _ = MV_LC_PENDING.remove(&pkey);

@@ -110,9 +110,6 @@ def test_outer_gen_miss_needs_unspent_marker():
     assert cas >= 0, "gen-0 synth ignores the cleanup marker"
     emit = body.find("MV_LC_KIND_UNMAP", cas)
     assert emit > cas, "gen-0 synth emits before winning the marker CAS"
-    assert re.search(
-        r"if me != 0 \{\s*if let Some\(mslot\)",
-        body), "gen-0 spend unguarded against pid_tgid 0"
     assert "if gen == 0 && me != 0" in src, \
         "gen-0 mark unguarded against pid_tgid 0"
     assert re.search(
@@ -125,16 +122,32 @@ def test_outer_skips_foreign_pending():
     # A foreign entry belongs to its owner: the outer exit
     # must return without deleting anything (unfilled own
     # entries are left for the next arming to overwrite).
-    # pid_tgid 0 falls back too: the pid gate cannot separate
-    # two idle CPUs arming the same key.
     src = read(LIFECYCLE)
     m = re.search(
-        r"if me == 0 \|\| pending\.pid != me \|\| "
-        r"pending\.filled == 0 \{[\s\S]*?\n    \}",
+        r"if pending\.pid != me \|\| pending\.filled == 0 \{[\s\S]*?\n    \}",
         src)
     assert m, "outer foreign-entry branch not found"
     assert "MV_LC_PENDING.remove" not in m.group(0), \
         "outer exit deletes on the fallback path"
+
+
+def test_outer_pid_zero_spends_without_synthesizing():
+    # pid_tgid 0 never synthesizes (the pid gate cannot
+    # separate two idle CPUs arming the same key), but it
+    # must still spend its own entry: a gate before the
+    # success spend would strand every idle-context map.
+    src = read(LIFECYCLE)
+    m = re.search(
+        r"fn try_mv_map_outer\([\s\S]*", src)
+    assert m, "outer region not found"
+    body = m.group(0)
+    gate = re.search(
+        r"if me == 0 \{\s*let _ = MV_LC_PENDING\.remove",
+        body)
+    assert gate, "outer exit has no pid-0 spend-and-return gate"
+    success = body.find("Outer success")
+    assert 0 <= success < gate.start(), \
+        "pid-0 gate sits before the success spend"
 
 
 def test_lost_map_cleans_own_generation():

@@ -340,13 +340,15 @@ detail unreadable: ...` without a copy channel).
   spend is an owner CAS (a blind remove could take a
   reuser's fresh mark and duplicate on hooked kernels).
   pid_tgid 0 (interrupt context on an idle CPU) never
-  marks or spends, since a zero mark is indistinguishable
-  from a tombstone, and the outer exit never synthesizes
-  for it either, since the pid gate cannot separate two
-  idle CPUs arming the same key; an IRQ nested in the
-  owning task shares its pid and can still take its mark,
-  needing the same unassigned fail-path plus same-slot
-  reuse inside the release-to-exit window.
+  marks, since a zero mark is indistinguishable from a
+  tombstone, and the outer exit spends its pending entry
+  and returns before synthesis, since the pid gate cannot
+  separate two idle CPUs arming the same key (the lost-map
+  cleanup still removes tombstones it finds, which only
+  frees dead weight); an IRQ nested in the owning task
+  shares its pid and can still take its mark, needing the
+  same unassigned fail-path plus same-slot reuse inside
+  the release-to-exit window.
 - Fallback accounting: when the outer exit cannot
   correlate (a missed inner or enter, a full arming table, a
   same-key overwrite, a snapshot/remove race, or pid_tgid 0,
