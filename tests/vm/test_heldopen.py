@@ -363,13 +363,16 @@ def self_test_red_bridge():
     retired = (REPO / "tests" / "vm" / "guest_lifecycle.py"
                ).read_text()
     start = retired.find("def start_consumer")
-    block = retired[start:retired.find("\n    def ", start)]
+    end = retired.find("\n    def ", start)
+    anchored = start >= 0 and end > start
+    block = retired[start:end] if anchored else ""
     # The spawn no longer carries the retired pair (bridge
     # cutover); the exit2 half below still proves the consumer
-    # rejects it.
+    # rejects it. Anchor loss fails loud, never passes silent.
     ok = check("red-bridge-retired-shape",
-               '"--bridge"' not in block,
-               "bridge still in start_consumer") and ok
+               anchored and '"--bridge"' not in block,
+               "bridge still in start_consumer" if anchored
+               else "start_consumer anchor moved") and ok
     obj = str(REPO / "tests" / "vm" / "fixtures" / "aya" /
               "swiotlb_lifecycle.bpf.o")
     proc = consumer_run(["--bridge", "bridge", obj,
