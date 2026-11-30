@@ -367,7 +367,7 @@ class Gate:
         if os.path.exists(out):
             fail(f"consumer out exists: {out}")
         proc = subprocess.Popen(
-            [self.consume, "--bridge", self.bridge, obj, ring,
+            [self.consume, obj, ring,
              sites, str(seconds), out],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, bufsize=1, start_new_session=True)
@@ -848,7 +848,7 @@ def run_cleanup(gate):
                 gate.rmmod()
                 fail("unarmed insmod unexpectedly loaded")
         elif error == 3:
-            r = sh([gate.consume, "--bridge", gate.bridge,
+            r = sh([gate.consume,
                     "/nonexistent.bpf.o", "mv_lifecycle",
                     LC_SITES, "2",
                     os.path.join(gate.work, "err.txt")])
@@ -856,7 +856,7 @@ def run_cleanup(gate):
             if r.returncode == 0:
                 fail("bad-object consumer exited 0")
         elif error == 5:
-            r = sh([gate.consume, "--bridge", gate.bridge,
+            r = sh([gate.consume,
                     gate.lc_obj, "mv_bogus", LC_SITES, "2",
                     os.path.join(gate.work, "err.txt")])
             row["error"] = {"case": "bad-ring", "rc": r.returncode}
