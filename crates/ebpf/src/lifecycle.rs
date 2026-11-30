@@ -488,21 +488,25 @@ fn try_mv_unmap(ctx: &FEntryContext) {
 /// the arming and the outer likewise falls back.
 ///
 /// Fallback accounting: a skipped synthesis is never a wrong
-/// record, only today's behavior (the map record stands; the
-/// cleanup unmap is missing exactly as on unpatched kernels;
-/// the unpaired generation surfaces as mapping_release-partial
-/// in correlation quality, not in the detail counters, which
-/// count record delivery only). No counter channel exists for
+/// record, only today's behavior. On bypassing kernels the map
+/// record stands while the cleanup unmap is missing exactly as
+/// on unpatched kernels, and the unpaired generation surfaces
+/// as mapping_release-partial in correlation quality rather
+/// than in the detail counters, which count record delivery
+/// only (on hooked kernels the real unmap still fires and the
+/// fallback loses nothing). No counter channel exists for
 /// never-attempted emits: the six counts slots are frozen and
-/// the flags word voids the epoch. Triggers need 1024
-/// simultaneously in-flight outers (table full) or two tasks
-/// mapping the identical buffer with overlapping outers
-/// (overwrite). Each skip self-heals within one same-key
-/// cycle: the stuck generation diverts the next claim
-/// (unassigned once), then the next same-key unmap takes it
-/// back (paired once with the wrong map, then the key is
-/// clean). Unpatched kernels leak every bypassed cleanup the
-/// same way; the lane reduces this to fallback-only cases.
+/// the flags word voids the epoch. Triggers are a missed inner
+/// or enter (recursion guard; counted in the program misses),
+/// 1024 simultaneously in-flight outers (table full), two
+/// tasks mapping the identical buffer with overlapping outers
+/// (overwrite), or a snapshot/remove race. Each skip
+/// self-heals within one same-key cycle: the stuck generation
+/// diverts the next claim (unassigned once), then the next
+/// same-key unmap takes it back (paired once with the wrong
+/// map, then the key is clean). Unpatched kernels leak every
+/// bypassed cleanup the same way; the lane reduces this to
+/// fallback-only cases.
 #[fentry(function = "swiotlb_map")]
 pub fn mv_map_enter(ctx: FEntryContext) -> i32 {
     try_mv_map_enter(&ctx);
@@ -660,9 +664,13 @@ fn try_mv_map_outer(ctx: &FExitContext) {
             // the slot, so a concurrent reuser may reclaim the
             // zero tombstone between the CAS and any remove, and
             // deleting then would take its live generation. The
-            // tombstone is functional (claim reclaims it; unmap
-            // and later exits read it as a miss), exactly like a
-            // failed delete anywhere else.
+            // tombstone is functional (claim reclaims it; gen-path
+            // exits stay silent on it; unmap flags it GEN_MISS),
+            // exactly like a failed delete anywhere else. Every
+            // synth now leaves one (previously deleted), so
+            // distinct-key tombstones accumulate toward the table
+            // bound with reclaim only on same-key reuse, then
+            // honest GEN_UNASSIGNED divert past it.
             mv_emit_lc(
                 MV_LC_KIND_UNMAP,
                 MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC,

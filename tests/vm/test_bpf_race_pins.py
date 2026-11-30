@@ -118,15 +118,15 @@ def test_outer_gen_miss_needs_unspent_marker():
 
 def test_outer_skips_foreign_pending():
     # A foreign entry belongs to its owner: the outer exit
-    # must return without deleting it.
+    # must return without deleting anything (unfilled own
+    # entries are left for the next arming to overwrite).
     src = read(LIFECYCLE)
     m = re.search(
         r"if pending\.pid != me \|\| pending\.filled == 0 \{[\s\S]*?\n    \}",
         src)
     assert m, "outer foreign-entry branch not found"
-    assert "MV_LC_PENDING.remove" not in m.group(0).split(
-        "if pending.pid == me")[0], \
-        "outer exit deletes foreign entries"
+    assert "MV_LC_PENDING.remove" not in m.group(0), \
+        "outer exit deletes on the fallback path"
 
 
 def test_lost_map_cleans_own_generation():
