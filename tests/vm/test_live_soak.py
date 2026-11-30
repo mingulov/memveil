@@ -377,6 +377,67 @@ def test_host_verifier_bounds_terminal_partial():
         m._verify_leg_content(0, leg, decoded)
 
 
+def test_signal_latch_shape_is_exact():
+    m = api()
+    good = {'status': 'partial', 'loss_count': '1', 'reason': m._DETAIL_SIGNAL_LATCH_REASON}
+    assert m._detail_is_single_signal_latch(good) is True
+    dropped = m._DETAIL_SIGNAL_LATCH_REASON.replace('dropped=(0)', 'dropped=(1)').replace(
+        'detail loss 1', 'detail loss 2')
+    for bad in [{'status': 'complete_for_scope', 'loss_count': '1',
+                 'reason': m._DETAIL_SIGNAL_LATCH_REASON},
+                {'status': 'partial', 'loss_count': '2',
+                 'reason': m._DETAIL_SIGNAL_LATCH_REASON.replace('detail loss 1', 'detail loss 2')},
+                {'status': 'partial', 'loss_count': 1,
+                 'reason': m._DETAIL_SIGNAL_LATCH_REASON},
+                {'status': 'partial', 'loss_count': '1', 'reason': dropped},
+                {'status': 'partial', 'loss_count': '1',
+                 'reason': m._DETAIL_SIGNAL_LATCH_REASON + '; extra'},
+                {'status': 'partial', 'loss_count': '1', 'reason': ''},
+                {}, None, 'detail loss 1']:
+        assert m._detail_is_single_signal_latch(bad) is False, bad
+
+
+def test_capture_facts_admits_single_signal_latch(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    m = api()
+    quality = {key: {'status': 'complete_for_scope', 'loss_count': '0'}
+               for key in ('detail', 'aggregate', 'correlation', 'baseline', 'terminal')}
+    quality['terminal'] = {'status': 'partial', 'loss_count': None}
+    quality['detail'] = {'status': 'partial', 'loss_count': '1',
+                         'reason': m._DETAIL_SIGNAL_LATCH_REASON}
+    (tmp_path / 'session.json').write_text(json.dumps(
+        {'quality': quality, 'stop': {'outcome': 'partial', 'reason': 'quiescence unproven'}}))
+    (tmp_path / 'events.ndjson').write_text(json.dumps({'kind': 'bounce_attempt', 'ts_ns': '1'}) + '\n')
+    monkeypatch.setattr(m.subprocess, 'run', lambda *a, **k: SimpleNamespace(
+        returncode=0, stdout=b'{"integrity":{"status":"verified"},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0"}}'))
+    assert m.capture_facts('/unused', tmp_path)['kinds'] == {'bounce_attempt': '1'}
+    quality['detail'] = {'status': 'partial', 'loss_count': '1',
+                         'reason': m._DETAIL_SIGNAL_LATCH_REASON.replace(
+                             'signal_omitted=(1)', 'signal_omitted=(0)').replace(
+                             'dropped=(0)', 'dropped=(1)')}
+    (tmp_path / 'session.json').write_text(json.dumps(
+        {'quality': quality, 'stop': {'outcome': 'partial', 'reason': 'quiescence unproven'}}))
+    with pytest.raises(ValueError, match='channel loss'):
+        m.capture_facts('/unused', tmp_path)
+
+
+def test_host_verifier_admits_single_signal_latch():
+    import json
+    m = api()
+    leg, files = _overhead_product_leg(0, 'attempt-record-summary', 0)
+    quality = dict(leg['capture']['quality'])
+    quality['detail'] = {'status': 'partial', 'loss_count': '1',
+                         'reason': m._DETAIL_SIGNAL_LATCH_REASON}
+    session = {'quality': quality, 'stop': leg['capture']['stop']}
+    session_bytes = json.dumps(session).encode()
+    events_bytes = files['events.ndjson']
+    leg['capture'] = _campaign_capture(session_bytes, events_bytes, {'bounce_attempt': '3'})
+    leg['capture']['quality'] = quality
+    decoded = {'session.json': session_bytes, 'events.ndjson': events_bytes}
+    m._verify_leg_content(0, leg, decoded)
+
+
 def test_live_top_requires_cadence():
     m = api()
     window = measured()['workload']['window']
