@@ -332,7 +332,25 @@ detail unreadable: ...` without a copy channel).
   slot release. This is still strictly better than the base
   behavior, where the leaked generation is always stolen on
   reuse; the window needs a same-slot reuse inside the
-  fexit's nanosecond reclamation delay.
+  fexit's nanosecond reclamation delay. Two sibling races
+  are closed structurally: the synth never deletes after
+  its CAS (deleting could take a reuser's live generation
+  reclaimed from the tombstone; the tombstone is
+  functional), and the unassigned-marker spend is an owner
+  CAS (a blind remove could take a reuser's fresh mark and
+  duplicate on hooked kernels).
+- Fallback accounting: when the outer exit cannot
+  correlate (full arming table, same-key overwrite, or a
+  snapshot/remove race), it falls back to today's behavior
+  instead of synthesizing: the map record stands, the
+  cleanup unmap is missing exactly as on unpatched kernels,
+  and the unpaired generation surfaces as
+  `mapping_release`-partial in correlation quality rather
+  than in the detail counters, which count record delivery
+  only. No counter channel exists for never-attempted
+  emits. Each skip self-heals within one same-key cycle.
+  Unpatched kernels leak every bypassed cleanup the same
+  way; synthesis reduces this to fallback-only cases.
 
 ## Hook liveness check
 

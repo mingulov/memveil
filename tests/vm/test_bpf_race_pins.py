@@ -75,6 +75,11 @@ def test_outer_enter_arms_unconditionally():
 def test_outer_reclaims_own_generation():
     # Like the unmap path, the synthesizer must tombstone only
     # the generation it verified, never blind-delete the key.
+    # Unlike the unmap path (whose slot the kernel still holds
+    # at fentry), the synth must not delete after the CAS at
+    # all: the kernel has released the slot, so a concurrent
+    # reuser may have reclaimed the tombstone, and deleting
+    # would take its live generation.
     src = read(LIFECYCLE)
     m = re.search(
         r"fn try_mv_map_outer\([\s\S]*", src)
@@ -84,16 +89,27 @@ def test_outer_reclaims_own_generation():
     assert cas >= 0, "outer reclaim has no compare-and-swap on its slot"
     emit = body.find("MV_LC_KIND_UNMAP", cas)
     assert emit > cas, "outer emits before winning the CAS"
+    assert "MV_GEN_TABLE.remove" not in body, \
+        "outer exit deletes from the generation table"
 
 
 def test_outer_gen_miss_needs_unspent_marker():
     # Without a claimed generation no table state shows a real
     # unmap ran, so the miss synth must be gated on spending
-    # the cleanup marker the unmap entry point consumes.
+    # the cleanup marker the unmap entry point consumes. The
+    # spend is an owner CAS: a blind remove could take a
+    # reuser's fresh mark (the kernel has released the slot by
+    # outer-exit time) and duplicate on hooked kernels.
     src = read(LIFECYCLE)
-    assert re.search(
-        r"if MV_LC_UNMAP_SEEN\.remove\(key\)\.is_ok\(\)",
-        src), "gen-0 synth ignores the cleanup marker"
+    m = re.search(
+        r"if pending\.gen == 0 \{[\s\S]*?let _ = MV_LC_PENDING\.remove",
+        src)
+    assert m, "gen-0 synth branch not found"
+    body = m.group(0)
+    cas = body.find("count_cas(mslot, me, 0)")
+    assert cas >= 0, "gen-0 synth ignores the cleanup marker"
+    emit = body.find("MV_LC_KIND_UNMAP", cas)
+    assert emit > cas, "gen-0 synth emits before winning the marker CAS"
     assert re.search(
         r"fn try_mv_unmap[\s\S]*?"
         r"MV_LC_UNMAP_SEEN\.remove\(key\)", src), \
