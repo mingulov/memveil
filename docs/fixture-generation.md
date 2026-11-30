@@ -88,8 +88,8 @@ PYTHONPATH=tests/vm python3 -c \
   'from harness_env import check_harness_versions; print(check_harness_versions("vng"))'
 ```
 
-The preflight checks virtme-ng 1.41, QEMU 10.2.1, bpftrace 0.25.0 and
-bpftool 7.7.0. QEMU packaging attribution after the exact generation remains
+The preflight checks virtme-ng 1.41, QEMU 10.2.2, bpftrace 0.24.2 and
+bpftool 7.6.0. QEMU packaging attribution after the exact generation remains
 accepted; the other identities must equal their locked first lines. Missing,
 failing, timed-out or mismatched commands refuse the preflight. This check
 runs before the existing VM boot helpers. The sudo boot path preserves the
