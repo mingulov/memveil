@@ -925,6 +925,9 @@ def _memcg_calibrate(ctx, num):
     r0 = _cg_peak(groups[2])
     for group in groups:
         _cg_rm(group)
+    # Calibration capture is scratch: peaks are recorded in
+    # memcg.json, and the row receipt refuses unlisted files.
+    shutil.rmtree(tmp, ignore_errors=True)
     if p0 is None or p1 is None or r0 is None:
         return None, "peak unreadable"
     return {"p0": p0, "p1": p1, "r0": r0}, None
