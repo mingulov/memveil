@@ -364,9 +364,12 @@ def self_test_red_bridge():
                ).read_text()
     start = retired.find("def start_consumer")
     block = retired[start:retired.find("\n    def ", start)]
+    # The spawn no longer carries the retired pair (bridge
+    # cutover); the exit2 half below still proves the consumer
+    # rejects it.
     ok = check("red-bridge-retired-shape",
-               '"--bridge"' in block,
-               "retired shape moved") and ok
+               '"--bridge"' not in block,
+               "bridge still in start_consumer") and ok
     obj = str(REPO / "tests" / "vm" / "fixtures" / "aya" /
               "swiotlb_lifecycle.bpf.o")
     proc = consumer_run(["--bridge", "bridge", obj,
