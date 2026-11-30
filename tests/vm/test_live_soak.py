@@ -150,7 +150,7 @@ def test_host_overhead_armed_via_perf_flag(sealed, monkeypatch, tmp_path):
     calls = []
     def fake_guest(cmd, timeout):
         calls.append((list(cmd), timeout))
-        return SimpleNamespace(returncode=1)
+        return SimpleNamespace(returncode=1, stdout='', stderr='')
     monkeypatch.setitem(sys.modules, 'test_attempt_capture',
                         SimpleNamespace(gate_prefix=lambda: (['true'], None)))
     monkeypatch.setitem(sys.modules, 'vm_process',
@@ -177,7 +177,7 @@ def test_host_rewritten_out_refused_before_boot(sealed, monkeypatch,
     calls = []
     def fake_guest(cmd, timeout):
         calls.append((list(cmd), timeout))
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
     monkeypatch.setitem(sys.modules, 'test_attempt_capture',
                         SimpleNamespace(gate_prefix=lambda: (['true'], None)))
     monkeypatch.setitem(sys.modules, 'vm_process',
@@ -200,7 +200,7 @@ def test_host_honest_out_reaches_boot(sealed, monkeypatch, tmp_path):
     calls = []
     def fake_guest(cmd, timeout):
         calls.append((list(cmd), timeout))
-        return SimpleNamespace(returncode=1)
+        return SimpleNamespace(returncode=1, stdout='', stderr='')
     monkeypatch.setitem(sys.modules, 'test_attempt_capture',
                         SimpleNamespace(gate_prefix=lambda: (['true'], None)))
     monkeypatch.setitem(sys.modules, 'vm_process',
@@ -224,7 +224,7 @@ def test_host_rewritten_tmpdir_refused_before_boot(sealed, monkeypatch,
     calls = []
     def fake_guest(cmd, timeout):
         calls.append((list(cmd), timeout))
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
     monkeypatch.setitem(sys.modules, 'test_attempt_capture',
                         SimpleNamespace(gate_prefix=lambda: (['true'], None)))
     monkeypatch.setitem(sys.modules, 'vm_process',
@@ -280,14 +280,101 @@ def test_pool_requires_periodic_proof(tmp_path, monkeypatch):
     m = api()
     quality = {key: {'status': 'complete_for_scope', 'loss_count': '0'}
                for key in ('detail', 'aggregate', 'correlation', 'baseline', 'terminal')}
-    (tmp_path / 'session.json').write_text(json.dumps({'quality': quality, 'stop': {}}))
+    quality['terminal'] = {'status': 'partial', 'loss_count': None}
+    (tmp_path / 'session.json').write_text(json.dumps(
+        {'quality': quality, 'stop': {'outcome': 'partial', 'reason': 'quiescence unproven'}}))
     events = [{'kind': 'pool_sample', 'ts_ns': '0'}, {'kind': 'bounce_attempt', 'ts_ns': '1'},
               {'kind': 'pool_sample', 'ts_ns': str(4260 * 10**9)}]
     (tmp_path / 'events.ndjson').write_text(''.join(json.dumps(event) + '\n' for event in events))
-    monkeypatch.setattr(m.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=0, stdout=b'{"integrity":{"status":"verified"}}'))
+    monkeypatch.setattr(m.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=0, stdout=b'{"integrity":{"status":"verified"},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0"}}'))
     with pytest.raises(ValueError, match='pool'):
         m.capture_facts('/unused', tmp_path, True, {'records': [], 'errors': [], 'cleanup': 'detached'},
                         measured(4260)['workload']['window'], str(4261 * 10**9))
+
+
+def test_capture_facts_asserts_live_verdict(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    m = api()
+    quality = {key: {'status': 'complete_for_scope', 'loss_count': '0'}
+               for key in ('detail', 'aggregate', 'correlation', 'baseline', 'terminal')}
+    quality['terminal'] = {'status': 'partial', 'loss_count': None}
+    (tmp_path / 'session.json').write_text(json.dumps(
+        {'quality': quality, 'stop': {'outcome': 'partial', 'reason': 'quiescence unproven'}}))
+    (tmp_path / 'events.ndjson').write_text(json.dumps({'kind': 'bounce_attempt', 'ts_ns': '1'}) + '\n')
+    seen = []
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(
+            {'integrity': {'status': 'verified'},
+             'verdict': {'name': 'partial_known_loss', 'loss_ratio_bps': '0'}}).encode())
+    monkeypatch.setattr(m.subprocess, 'run', fake_run)
+    facts = m.capture_facts('/unused', tmp_path)
+    assert facts['kinds'] == {'bounce_attempt': '1'}
+    assert seen and '--strict' not in seen[0] and 'report' in seen[0]
+    def fake_lossy(cmd, **kwargs):
+        return SimpleNamespace(returncode=0, stdout=json.dumps(
+            {'integrity': {'status': 'verified'},
+             'verdict': {'name': 'partial_unknown_loss', 'loss_ratio_bps': '0'}}).encode())
+    monkeypatch.setattr(m.subprocess, 'run', fake_lossy)
+    with pytest.raises(ValueError, match='verdict differs'):
+        m.capture_facts('/unused', tmp_path)
+    def fake_complete(cmd, **kwargs):
+        return SimpleNamespace(returncode=0, stdout=json.dumps(
+            {'integrity': {'status': 'verified'},
+             'verdict': {'name': 'complete', 'loss_ratio_bps': '0'}}).encode())
+    monkeypatch.setattr(m.subprocess, 'run', fake_complete)
+    assert m.capture_facts('/unused', tmp_path)['kinds'] == {'bounce_attempt': '1'}
+
+
+def test_quiescence_only_bound_accepts_live_stop():
+    m = api()
+    live = {'outcome': 'partial', 'reason': 'quiescence unproven',
+            'admission_closed': True, 'quiescence_observed': False,
+            'drain_completed': True, 'submit_after_drain': False,
+            'busy_at_drain': False, 'counters_valid': True,
+            'elapsed_ms': '101', 'budget_ms': '5000',
+            'late_submits_drained': '0', 'in_flight_at_close': '0'}
+    assert m._stop_is_quiescence_only(live) is True
+    for key, bad in [('outcome', 'complete'), ('admission_closed', False),
+                     ('quiescence_observed', True), ('drain_completed', False),
+                     ('submit_after_drain', True), ('busy_at_drain', True),
+                     ('counters_valid', False), ('elapsed_ms', '5001'),
+                     ('late_submits_drained', '1'), ('budget_ms', 'x'),
+                     ('in_flight_at_close', None)]:
+        tampered = dict(live, **{key: bad})
+        assert m._stop_is_quiescence_only(tampered) is False, key
+    assert m._stop_is_quiescence_only({}) is False
+    assert m._stop_is_quiescence_only(None) is False
+
+
+def test_host_verifier_bounds_terminal_partial():
+    import json
+    m = api()
+    leg, files = _overhead_product_leg(0, 'attempt-record-summary', 0)
+    stop = {'outcome': 'partial', 'reason': 'quiescence unproven',
+            'admission_closed': True, 'quiescence_observed': False,
+            'drain_completed': True, 'submit_after_drain': False,
+            'busy_at_drain': False, 'counters_valid': True,
+            'elapsed_ms': '101', 'budget_ms': '5000',
+            'late_submits_drained': '0', 'in_flight_at_close': '0'}
+    session = {'quality': dict(leg['capture']['quality']), 'stop': stop}
+    session['quality']['terminal'] = {'status': 'partial', 'loss_count': None}
+    session_bytes = json.dumps(session).encode()
+    events_bytes = files['events.ndjson']
+    leg['capture'] = _campaign_capture(session_bytes, events_bytes, {'bounce_attempt': '3'})
+    leg['capture']['quality'] = session['quality']
+    leg['capture']['stop'] = stop
+    decoded = {'session.json': session_bytes, 'events.ndjson': events_bytes}
+    m._verify_leg_content(0, leg, decoded)
+    stop['busy_at_drain'] = True
+    session_bytes = json.dumps(session).encode()
+    leg['capture'] = _campaign_capture(session_bytes, events_bytes, {'bounce_attempt': '3'})
+    leg['capture']['quality'] = session['quality']
+    leg['capture']['stop'] = stop
+    decoded = {'session.json': session_bytes, 'events.ndjson': events_bytes}
+    with pytest.raises(ValueError, match='unbounded'):
+        m._verify_leg_content(0, leg, decoded)
 
 
 def test_live_top_requires_cadence():
@@ -467,7 +554,7 @@ def test_real_leg_applies_measured_top_cadence_guard(tmp_path, monkeypatch, refr
         def send_signal(self, signal): self.returncode = 0
         def wait(self, timeout): return self.returncode
     process = Process()
-    def output(stream, observed):
+    def output(stream, observed, *args):
         observed.update(ready=True, refresh_ns=[str(int(tick * 10**9)) for tick in refreshes])
     monkeypatch.setattr(m, 'inventory', lambda: {})
     monkeypatch.setattr(m, 'settled', lambda before: {})
@@ -1377,7 +1464,7 @@ def test_host_acceptance_reverifies_export(sealed, monkeypatch, tmp_path):
         import shutil
         export = _export_argv_export(cmd)
         shutil.copytree(honest, export, dirs_exist_ok=True)
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
     monkeypatch.setitem(sys.modules, 'test_attempt_capture',
                         SimpleNamespace(gate_prefix=lambda: (['true'], None)))
     monkeypatch.setitem(sys.modules, 'vm_process',
@@ -1410,7 +1497,7 @@ def test_host_acceptance_refuses_tampered_export(sealed, monkeypatch, tmp_path):
     def fake_guest(cmd, timeout):
         export = _export_argv_export(cmd)
         shutil.copytree(tampered, export, dirs_exist_ok=True)
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
     monkeypatch.setitem(sys.modules, 'test_attempt_capture',
                         SimpleNamespace(gate_prefix=lambda: (['true'], None)))
     monkeypatch.setitem(sys.modules, 'vm_process',
