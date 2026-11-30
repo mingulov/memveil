@@ -217,6 +217,23 @@ def validate_top_refreshes(refreshes, window):
         raise ValueError('live top refresh burst or cadence gap')
 
 
+#: Exact session reason for one signal-latched record: stopping by
+#: signal counts the single crossed record as known loss by design.
+#: Byte-exact on purpose: any drift (suffix, other causes, unknown
+#: grammar) must fail the gate, never slide through.
+_DETAIL_SIGNAL_LATCH_REASON = (
+    'detail loss 1 (submit_fail=(0) malformed=(0) dropped=(0) '
+    'recursion_missed=(0) size_omitted=(0) duration_omitted=(0) '
+    'signal_omitted=(1) rejected=(0) write_failed=(0))')
+
+
+def _detail_is_single_signal_latch(value):
+    """True for exactly one signal-latched detail record, else False."""
+    return (isinstance(value, dict) and value.get('status') == 'partial'
+            and value.get('loss_count') == '1'
+            and value.get('reason') == _DETAIL_SIGNAL_LATCH_REASON)
+
+
 def capture_facts(binary, capture, pool=False, oracle=None, window=None, stop_ns=None):
     from support.candidate_input import candidate
     session = candidate.read_json(capture / 'session.json')
@@ -239,6 +256,12 @@ def capture_facts(binary, capture, pool=False, oracle=None, window=None, stop_ns
     quality = session['quality']
     for channel in ('detail', 'aggregate', 'correlation', 'baseline', 'terminal'):
         value = quality[channel]
+        if channel == 'detail' and _detail_is_single_signal_latch(value):
+            # Stopping by signal latches the single crossed record
+            # into the loss count by design; the loss stays
+            # recorded in the verdict and the channel, only the
+            # zero gate admits this exact shape.
+            continue
         if value.get('loss_count') not in ('0', None): raise ValueError('capture channel loss: ' + channel)
         allowed = ('complete_for_scope', 'not_applicable', 'unavailable')
         if channel == 'terminal':
@@ -848,6 +871,8 @@ def _verify_leg_content(ordinal, leg, files):
                          + str(ordinal))
     for channel in ('detail', 'aggregate', 'correlation', 'baseline', 'terminal'):
         value = capture['quality'][channel]
+        if channel == 'detail' and _detail_is_single_signal_latch(value):
+            continue
         if value.get('loss_count') not in ('0', None):
             raise ValueError('campaign leg channel loss: ' + channel)
         allowed = ('complete_for_scope', 'not_applicable', 'unavailable')
