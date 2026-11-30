@@ -2059,6 +2059,18 @@ def test_exit_misses_grant_no_allowance():
                                 0, 0) == 0
 
 
+def test_outer_misses_grant_no_unmap_allowance():
+    miss = km.parse_miss_samples([
+        (500, []), (1200, []), (1800, []),
+        (2200, [{"name": "mv_map_enter",
+                 "recursion_misses": 1687},
+                {"name": "mv_map_outer",
+                 "recursion_misses": 1687}]),
+    ])
+    assert km.channel_allowance(miss, 1000, 2000, "unmap",
+                                0, 0) == 0
+
+
 def test_decide_full_row_short_covered():
     loss = _loss(recursion_missed=6)
     per, overall, failed, info = km.decide_channels(

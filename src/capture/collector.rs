@@ -3776,9 +3776,11 @@ impl Collector {
                 parts.push(self.rec_sync_device);
                 parts.push(self.rec_sync_cpu);
             } else {
+                // Outer entry/exit misses are excluded like the
+                // record-loss sum: neither program emits
+                // unconditionally, so counting their guard hits
+                // would overstate known loss and mask silence.
                 parts.push(self.rec_lc_map);
-                parts.push(self.rec_lc_outer_enter);
-                parts.push(self.rec_lc_outer);
                 parts.push(self.rec_lc_unmap);
             }
             let mut total = 0u64;
