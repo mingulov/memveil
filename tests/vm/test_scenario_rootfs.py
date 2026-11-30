@@ -46,15 +46,15 @@ kmt = _load_tool()
 
 # Documented 4-way equality bytes (deb, manifest, sealed fixture,
 # release set) for the sealed source.
-SEALED_COMMIT = "bdf641c36addc345f3fb6d8bf925059c6f1fa714"
-SEALED_ATTEMPT = "81ebd35c1450e905de1eaf2d23ea2827328a221a" \
-    "a8eabf2b4ca4e2f4daa026b6"
-SEALED_LIFECYCLE = "0cd5a0c9b961605f0c47fbcf0a5377080e5ca3f6" \
-    "24d6c9860a57e816aff4527f"
-SEALED_COPY = "daacd9950fec82d00c9dde5a33a7398d7e3c708d" \
-    "557455ab93b521aa0cf94227"
-SEALED_JOURNAL = "3f12762bf6bb647603918619e6e44183" \
-    "76bb0cf2a3ce3ec016cbe123d768d1d1"
+SEALED_COMMIT = "378cdf34a4fd76c5b1ff817fc3b7cb8c45a219f0"
+SEALED_ATTEMPT = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
+    "f1f9119f9f5ec2c07ad24391"
+SEALED_LIFECYCLE = "a92821e800ad1904b9094ff4d866cb6410056e0e" \
+    "803e9cab984e82d5c33b6d9e"
+SEALED_COPY = "21a91a9b16f2140c9b2365c6deedf43e4b47aec8" \
+    "6132ab8229fa23ef7c443a83"
+SEALED_JOURNAL = "0e59acd8c4aeb97107587f82ed55e03e" \
+    "05266990f12f1bba31d546925a2971ad"
 
 NEG_SHAS = {"renamed_field": "11" * 32,
             "widened_layout": "22" * 32,

@@ -49,32 +49,32 @@ import tomllib
 
 # Retained seal manifest digest (sha256 of the sealed
 # candidate.json bytes) and manifest schema.
-CANDIDATE_SHA256 = "08bdeaed2e8646c28b1a6dda760ae9071f603816" \
-    "ab8e219600cb465749b890c9"
+CANDIDATE_SHA256 = "183254e91922adba7e7f782bf1089eb8286961ac" \
+    "69193980176926716d097bd5"
 CANDIDATE_SCHEMA = "memveil-candidate/2"
 
 # Sealed source identity (manifest "source" section).
-SOURCE_COMMIT = "bdf641c36addc345f3fb6d8bf925059c6f1fa714"
-SOURCE_TREE = "cc4447b939ef5e6ef79637dd675a0a1476f224c0"
+SOURCE_COMMIT = "378cdf34a4fd76c5b1ff817fc3b7cb8c45a219f0"
+SOURCE_TREE = "ab7ebef62faa271c3da0974ae5046e98056a8493"
 
 # Sealed bundle (tarball bytes, size, inner manifest).
-BUNDLE_MANIFEST_SHA256 = "e81f9a5518fb56341ede0526c7bf604ab5214619" \
-    "f0bbd4e55271d6891a808870"
-BUNDLE_SHA256 = "1421538887f8fc7673b5edcb55c6633ff6febec6" \
-    "d21257a181fcab4cd20d863e"
-BUNDLE_SIZE = 1826844
+BUNDLE_MANIFEST_SHA256 = "feb3d942c47e0d41f8794a7e5cc3a19ddda60afe" \
+    "e304e1fb1d8e5acfa0045fa3"
+BUNDLE_SHA256 = "fe0b727685cea5b7d241589628b68c071458478a" \
+    "953855c3d1dff63d70092f23"
+BUNDLE_SIZE = 2141428
 
 # Sealed BPF members (sha256 of the object bytes).
-LC_SHA256 = "c7a212f8c402237797d9665166f7741d" \
-    "044ca3571c5744078cbec0f0a9adc0d1"
-CP_SHA256 = "daacd9950fec82d00c9dde5a33a7398d7e3c708d" \
-    "557455ab93b521aa0cf94227"
-ATTEMPT_SHA256 = "81ebd35c1450e905de1eaf2d23ea2827328a221a" \
-    "a8eabf2b4ca4e2f4daa026b6"
+LC_SHA256 = "a92821e800ad1904b9094ff4d866cb64" \
+    "10056e0e803e9cab984e82d5c33b6d9e"
+CP_SHA256 = "21a91a9b16f2140c9b2365c6deedf43e4b47aec8" \
+    "6132ab8229fa23ef7c443a83"
+ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
+    "f1f9119f9f5ec2c07ad24391"
 
 # Sealed executable member.
-BINARY_SHA256 = "6fa00bfba2bbff4aecd5b8185a6d736b7170f12f" \
-    "be26754fd51b97750395275d"
+BINARY_SHA256 = "7ac1b940bf599a30a4db89233fce08a2d2cd6232" \
+    "cd34aae605e0183addf9d5a4"
 
 # Sealed profile member. The bound profile doc is
 # reviewed separately (battery_core.PROFILE_SHA256 names

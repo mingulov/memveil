@@ -202,8 +202,9 @@ fn main() {
     // spelling when set, else RUSTFLAGS when set (a set-but-empty channel
     // still shadows the rest), else the config layer carried forward so
     // this export shadows nothing. The linker flags extend that set, the
-    // remap pair lands exactly once at the end, and everything leaves
-    // through the encoded channel alone.
+    // remap pair is appended at the end (duplicating any inherited pair,
+    // which rustc normalizes), and everything leaves through the encoded
+    // channel alone.
     let proc_env =
         memveil_remap_flags::process_env().unwrap_or_else(|err| panic!("remap flags: {err}"));
     let effective = memveil_remap_flags::effective_rustflags(&proc_env, &manifest_dir)
