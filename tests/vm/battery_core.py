@@ -92,8 +92,8 @@ PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
 # with 4 KiB rings, and the saturation guest flow and judges
 # consume them by digest. Only these two constants plus the
 # loader gate name the artifact.
-TEST_LC_SHA256 = "e086eb9c766195d997a06af8e9313636" \
-    "6587a30aee520bcc196a335b72cdcf9e"
+TEST_LC_SHA256 = "e0646f3163d198505deb42d4aac58701" \
+    "50c477590ab34ab55e98cd331a327442"
 TEST_CP_SHA256 = "c5eed61a8632a0df53deee45bd2968b6" \
     "53e2c7f4a162141135e0fa82827080f9"
 TEST_LC_REL = os.path.join(

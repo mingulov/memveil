@@ -153,10 +153,16 @@ static MV_LC_PENDING: HashMap<PendKey, PendVal> = HashMap::with_max_entries(1024
 /// and duplicate on hooked kernels); the best-effort delete
 /// after a won CAS can still take a reuser's mark, which
 /// undercounts (same direction as below), never duplicates.
-/// Concurrent duplicate marks for one key overwrite (last
-/// wins); the pathological remainder may undercount duplicate
-/// unassigned cleanups on bypassing kernels, which stays
-/// strictly better than the base behavior of recording none.
+/// Unlike generation-table zeroes, marker zeroes are dead
+/// weight (no reclaim path reads a marker tombstone as free),
+/// so the delete-after-CAS is required here while the
+/// generation table deliberately keeps its tombstones.
+/// pid_tgid 0 never marks or spends (a zero mark would be
+/// indistinguishable from a tombstone). Concurrent duplicate
+/// marks for one key overwrite (last wins); the pathological
+/// remainder may undercount duplicate unassigned cleanups on
+/// bypassing kernels, which stays strictly better than the
+/// base behavior of recording none.
 #[map(name = "mv_unmap_seen")]
 static MV_LC_UNMAP_SEEN: HashMap<GenKey, u64> = HashMap::with_max_entries(1024, 0);
 
@@ -387,10 +393,14 @@ fn try_mv_map_result(ctx: &FExitContext) {
                 filled: 1,
             };
             let _ = MV_LC_PENDING.insert(&pkey, filled, BPF_EXIST as u64);
-            if gen == 0 {
+            if gen == 0 && me != 0 {
                 // Unassigned: no generation will ever show a real
                 // unmap ran, so mark the key for the outer exit;
-                // the unmap entry point spends the marker.
+                // the unmap entry point spends the marker. No
+                // mark for pid_tgid 0 (interrupt context on an
+                // idle CPU): a zero mark is indistinguishable
+                // from a spent tombstone, and the owner CAS
+                // below would spend tombstones.
                 let _ = MV_LC_UNMAP_SEEN.insert(&key, me, BPF_ANY as u64);
             }
         }
@@ -488,25 +498,31 @@ fn try_mv_unmap(ctx: &FEntryContext) {
 /// the arming and the outer likewise falls back.
 ///
 /// Fallback accounting: a skipped synthesis is never a wrong
-/// record, only today's behavior. On bypassing kernels the map
-/// record stands while the cleanup unmap is missing exactly as
-/// on unpatched kernels, and the unpaired generation surfaces
-/// as mapping_release-partial in correlation quality rather
-/// than in the detail counters, which count record delivery
-/// only (on hooked kernels the real unmap still fires and the
-/// fallback loses nothing). No counter channel exists for
-/// never-attempted emits: the six counts slots are frozen and
-/// the flags word voids the epoch. Triggers are a missed inner
-/// or enter (recursion guard; counted in the program misses),
-/// 1024 simultaneously in-flight outers (table full), two
-/// tasks mapping the identical buffer with overlapping outers
-/// (overwrite), or a snapshot/remove race. Each skip
-/// self-heals within one same-key cycle: the stuck generation
-/// diverts the next claim (unassigned once), then the next
-/// same-key unmap takes it back (paired once with the wrong
-/// map, then the key is clean). Unpatched kernels leak every
-/// bypassed cleanup the same way; the lane reduces this to
-/// fallback-only cases.
+/// record, only pre-synth behavior. On bypassing kernels the
+/// map record stands while the cleanup unmap is missing, and
+/// the unpaired generation sits open at the horizon,
+/// indistinguishable from a live mapping: with no same-key
+/// reuse in the window the skip is silent in quality (detail
+/// counters count record delivery only, and correlation sees
+/// an open map, not a gap). Reuse surfaces it: the stuck
+/// generation diverts the next same-key claim (unassigned),
+/// which reports partial; if that cycle ends in a hooked
+/// unmap, the unmap takes the stuck generation back (paired
+/// once with the wrong map, then the key is clean) and the
+/// heal itself looks clean. If the next cycle also fails on
+/// a bypassing kernel, its gen-0 path never touches the
+/// generation table and the stuck generation survives, so
+/// every later map on that key diverts until a hooked unmap
+/// lands. On hooked kernels the real unmap still fires and
+/// the fallback loses nothing. No counter channel exists for
+/// never-attempted emits: the six counts slots are frozen
+/// and the flags word voids the epoch. Triggers are a missed
+/// inner or enter (recursion guard; counted in the program
+/// misses), 1024 simultaneously in-flight outers (table
+/// full), two tasks mapping the identical buffer with
+/// overlapping outers (overwrite), or a snapshot/remove
+/// race. Without the synth, every bypassed cleanup leaks the
+/// same way; the lane reduces this to fallback-only cases.
 #[fentry(function = "swiotlb_map")]
 pub fn mv_map_enter(ctx: FEntryContext) -> i32 {
     try_mv_map_enter(&ctx);
@@ -629,23 +645,30 @@ fn try_mv_map_outer(ctx: &FExitContext) {
         // re-marked the key, and removing its marker would emit
         // a second GEN_MISS on hooked kernels. A won CAS spends
         // exactly our own mark; anything else (absent, foreign,
-        // tombstone) stays silent.
-        if let Some(mslot) = MV_LC_UNMAP_SEEN.get_ptr_mut(key) {
-            if unsafe { count_cas(mslot, me, 0) } == me {
-                mv_emit_lc(
-                    MV_LC_KIND_UNMAP,
-                    MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC | MV_LC_FLAG_GEN_MISS,
-                    u64::from(wdir),
-                    mapping_size,
-                    0,
-                );
-                // Best-effort delete: a zero tombstone left here
-                // would fill the plain-hash table over time (no
-                // eviction). A reuser re-marking between the CAS
-                // and the delete loses its marker and undercounts
-                // (the documented direction); it can never gain
-                // a duplicate, because only a won CAS emits.
-                let _ = MV_LC_UNMAP_SEEN.remove(key);
+        // tombstone) stays silent. pid_tgid 0 never spends (it
+        // never marks): a CAS(0, 0) would win on tombstones.
+        // Residual: an IRQ nested in the owning task shares its
+        // pid_tgid and can still take its mark; that needs the
+        // same unassigned fail-path plus same-slot reuse inside
+        // the release-to-exit window.
+        if me != 0 {
+            if let Some(mslot) = MV_LC_UNMAP_SEEN.get_ptr_mut(key) {
+                if unsafe { count_cas(mslot, me, 0) } == me {
+                    mv_emit_lc(
+                        MV_LC_KIND_UNMAP,
+                        MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC | MV_LC_FLAG_GEN_MISS,
+                        u64::from(wdir),
+                        mapping_size,
+                        0,
+                    );
+                    // Best-effort delete: a zero tombstone left here
+                    // would fill the plain-hash table over time (no
+                    // eviction). A reuser re-marking between the CAS
+                    // and the delete loses its marker and undercounts
+                    // (the documented direction); it can never gain
+                    // a duplicate, because only a won CAS emits.
+                    let _ = MV_LC_UNMAP_SEEN.remove(key);
+                }
             }
         }
         let _ = MV_LC_PENDING.remove(&pkey);
@@ -667,10 +690,14 @@ fn try_mv_map_outer(ctx: &FExitContext) {
             // tombstone is functional (claim reclaims it; gen-path
             // exits stay silent on it; unmap flags it GEN_MISS),
             // exactly like a failed delete anywhere else. Every
-            // synth now leaves one (previously deleted), so
-            // distinct-key tombstones accumulate toward the table
-            // bound with reclaim only on same-key reuse, then
-            // honest GEN_UNASSIGNED divert past it.
+            // synth now leaves one (previously deleted): tombstones
+            // are freed only by a same-key hooked unmap's delete
+            // and reused (not freed) by same-key claims, so past
+            // 32768 distinct keys all new keys divert honest
+            // GEN_UNASSIGNED until reuse relieves the pressure. No
+            // worse than the base (which leaked live generations
+            // that also block reclaim); the alternative (delete
+            // after CAS) would take reusers' live generations.
             mv_emit_lc(
                 MV_LC_KIND_UNMAP,
                 MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC,

@@ -333,26 +333,42 @@ detail unreadable: ...` without a copy channel).
   behavior, where the leaked generation is always stolen on
   reuse; the window needs a same-slot reuse inside the
   fexit's nanosecond reclamation delay. Two sibling races
-  are closed structurally: the synth never deletes after
-  its CAS (deleting could take a reuser's live generation
-  reclaimed from the tombstone; the tombstone is
-  functional), and the unassigned-marker spend is an owner
-  CAS (a blind remove could take a reuser's fresh mark and
-  duplicate on hooked kernels).
+  are closed structurally for nonzero owners: the synth
+  never deletes after its CAS (deleting could take a
+  reuser's live generation reclaimed from the tombstone;
+  the tombstone is functional), and the unassigned-marker
+  spend is an owner CAS (a blind remove could take a
+  reuser's fresh mark and duplicate on hooked kernels).
+  pid_tgid 0 (interrupt context on an idle CPU) never
+  marks or spends, since a zero mark is indistinguishable
+  from a tombstone; an IRQ nested in the owning task
+  shares its pid and can still take its mark, needing the
+  same unassigned fail-path plus same-slot reuse inside
+  the release-to-exit window.
 - Fallback accounting: when the outer exit cannot
   correlate (a missed inner or enter, a full arming table, a
   same-key overwrite, or a snapshot/remove race), it falls
-  back to today's behavior instead of synthesizing. On
+  back to pre-synth behavior instead of synthesizing. On
   bypassing kernels the map record stands while the cleanup
-  unmap is missing exactly as on unpatched kernels, and the
-  unpaired generation surfaces as `mapping_release`-partial
-  in correlation quality rather than in the detail counters,
-  which count record delivery only (on hooked kernels the
-  real unmap still fires and the fallback loses nothing).
-  No counter channel exists for never-attempted emits. Each
-  skip self-heals within one same-key cycle. Unpatched
-  kernels leak every bypassed cleanup the same way;
-  synthesis reduces this to fallback-only cases.
+  unmap is missing, and the unpaired generation sits open
+  at the horizon, indistinguishable from a live mapping:
+  with no same-key reuse in the window the skip is silent
+  in quality (detail counters count record delivery only,
+  and correlation sees an open map, not a gap). Reuse
+  surfaces it: the stuck generation diverts the next
+  same-key claim (unassigned), which reports partial; if
+  that cycle ends in a hooked unmap, the unmap takes the
+  stuck generation back (paired once with the wrong map,
+  then the key is clean) and the heal itself looks clean.
+  If the next cycle also fails on a bypassing kernel, its
+  gen-0 path never touches the generation table and the
+  stuck generation survives, so every later map on that key
+  diverts until a hooked unmap lands. On hooked kernels
+  the real unmap still fires and the fallback loses
+  nothing. No counter channel exists for never-attempted
+  emits. Without the synth, every bypassed cleanup leaks
+  the same way; synthesis reduces this to fallback-only
+  cases.
 
 ## Hook liveness check
 

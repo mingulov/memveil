@@ -110,6 +110,11 @@ def test_outer_gen_miss_needs_unspent_marker():
     assert cas >= 0, "gen-0 synth ignores the cleanup marker"
     emit = body.find("MV_LC_KIND_UNMAP", cas)
     assert emit > cas, "gen-0 synth emits before winning the marker CAS"
+    guard = body.find("me != 0")
+    assert 0 <= guard < cas, \
+        "gen-0 spend unguarded against pid_tgid 0"
+    assert "if gen == 0 && me != 0" in src, \
+        "gen-0 mark unguarded against pid_tgid 0"
     assert re.search(
         r"fn try_mv_unmap[\s\S]*?"
         r"MV_LC_UNMAP_SEEN\.remove\(key\)", src), \

@@ -789,7 +789,7 @@ SEALED_SOURCE_COMMIT = \
     "bdf641c36addc345f3fb6d8bf925059c6f1fa714"
 SEALED_FIXTURE_BLOBS = {
     "attempt": "e8951a35178e9cb01d428455f81c16686c9328cf",
-    "lifecycle": "08c71a4abca420ecead903660074146a5d519247",
+    "lifecycle": "52523694332d6bd8109cc4e9cf41b13708873bd9",
     "copy": "1f4e851ee2d045b67133aad3ed4772666b418d84",
 }
 
