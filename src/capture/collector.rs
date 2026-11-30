@@ -2725,11 +2725,18 @@ impl Collector {
             return;
         }
         let loss_cp = have - m.recovered;
+        // Only programs that emit unconditionally join the record-loss
+        // sum. mv_map_enter emits nothing and mv_map_outer emits only
+        // fail-path synths, so their guard hits (outer-call nesting)
+        // do not correspond 1:1 to lost records; counting them
+        // overstates loss and trips honest over-report checks
+        // (proven: 4/68/28 phantom misses on 6.12-rt/7.1/7.3-rc3).
+        // Fail-path synths lost to exit misses remain a rare
+        // documented residual (nesting coinciding with outer
+        // failure), like the pre-existing bounce_exit exclusion.
         let mut others = m.attempt;
         let parts = [
             m.lc_map,
-            m.lc_outer_enter,
-            m.lc_outer,
             m.lc_unmap,
             m.sync_device,
             m.sync_cpu,
@@ -10999,20 +11006,26 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_outer_misses_join_detail_recursion_loss() {
-        // Outer entry/exit misses lose synthesized unmaps: they join
-        // the detail recursion term and persist as provenance.
+    fn lifecycle_outer_misses_skip_detail_recursion_loss() {
+        // Outer entry/exit misses do not join the detail recursion
+        // term: neither program emits unconditionally (enter emits
+        // nothing; outer emits only fail-path synths), so counting
+        // their nesting-driven guard hits as record loss overstates
+        // it and trips honest over-report checks. They persist as
+        // provenance only.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let misses = MissOut {
             ok: true,
             has_copy_detail: true,
+            lc_map: 7,
             lc_outer_enter: 2,
             lc_outer: 3,
+            lc_unmap: 11,
             ..MissOut::default()
         };
         let c = one_lc_run(&tmp, misses);
         assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("recursion_missed=(5)"));
+        assert!(c.session.contains("recursion_missed=(18)"));
         assert!(c.session.contains("lifecycle.mv_map_enter_misses"));
         assert!(c.session.contains("lifecycle.mv_map_outer_misses"));
     }

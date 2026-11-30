@@ -73,8 +73,16 @@ CHAN_MV_PROGS = {
     "copy": ["mv_bounce", "mv_bounce_exit"],
 }
 
+# Loss attribution counts only unconditional emitters: the outer
+# programs emit only fail-path synths (enter emits nothing), so
+# their nesting-driven guard hits would inflate allowances and
+# the bpftool cross-check past real shortfalls (proven
+# over-report on 6.12-rt/7.1/7.3-rc3), mirroring the
+# record-loss sum. Presence still requires every program above.
+UNMAP_LOSS_PROGS = ["mv_unmap"]
+
 NONCOPY_PROGS = CHAN_MV_PROGS["attempt"] \
-    + CHAN_MV_PROGS["map"] + CHAN_MV_PROGS["unmap"] \
+    + CHAN_MV_PROGS["map"] + UNMAP_LOSS_PROGS \
     + CHAN_MV_PROGS["sync"]
 
 BOUNCE_PROG = CHAN_MV_PROGS["copy"][0]
@@ -637,6 +645,10 @@ def channel_allowance(miss_samples, start_ns, end_ns, chan,
         _, bounce_hi = miss_interval(miss_samples, start_ns,
                                      end_ns, [BOUNCE_PROG])
         return max(0, bounce_hi - recovered) + transport
+    if chan == "unmap":
+        _, mhi = miss_interval(miss_samples, start_ns, end_ns,
+                               UNMAP_LOSS_PROGS)
+        return mhi + transport
     _, mhi = miss_interval(miss_samples, start_ns, end_ns,
                            CHAN_MV_PROGS[chan])
     return mhi + transport

@@ -4975,6 +4975,13 @@ def _raw_snaps(mv_here=(1, 2), oracle_here=(0, 1, 2, 3)):
 def test_memveil_program_table_pins_expected_names():
     assert km.CHAN_MV_PROGS == _MV_BY_CHANNEL
     assert km.BOUNCE_PROG == "mv_bounce"
+    # Loss attribution counts only unconditional emitters: the
+    # outer programs' nesting-driven misses would inflate the
+    # unmap allowance and the bpftool cross-check past real
+    # shortfalls.
+    assert km.UNMAP_LOSS_PROGS == ["mv_unmap"]
+    assert "mv_map_enter" not in km.NONCOPY_PROGS
+    assert "mv_map_outer" not in km.NONCOPY_PROGS
 
 
 def test_prog_presence_bracketed_passes():
