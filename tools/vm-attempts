@@ -3,7 +3,7 @@
 # VM gate: live attempt capture with an ftrace oracle.
 #
 # Runs tests/vm/test_attempt_capture.py (correctness + saturation)
-# under the frozen harness (virtme-ng 1.41, qemu 10.2.1). Exit 77
+# under the frozen harness (virtme-ng 1.41, qemu 10.2.2). Exit 77
 # (SKIP) when vng, qemu, kvm, or the needed privilege is
 # missing; any other non-zero exit is a gate FAIL.
 set -u
