@@ -148,7 +148,10 @@ static MV_LC_PENDING: HashMap<PendKey, PendVal> = HashMap::with_max_entries(1024
 /// while held, so any unmap for a marked key is definitionally
 /// the cleanup's own: exact on kernels that call the hook
 /// (the real record always wins), and one synthesized record
-/// per key on kernels that bypass it. Outer-exit spends are
+/// per key on kernels that bypass it (pid_tgid 0 excepted:
+/// idle-context cleanups are never synthesized, including
+/// softirq/NAPI mapping on an idle CPU — undercount only).
+/// Outer-exit spends are
 /// owner CAS (a blind remove could take a reuser's fresh mark
 /// and duplicate on hooked kernels); the best-effort delete
 /// after a won CAS can still take a reuser's mark, which
@@ -157,8 +160,11 @@ static MV_LC_PENDING: HashMap<PendKey, PendVal> = HashMap::with_max_entries(1024
 /// weight (no reclaim path reads a marker tombstone as free),
 /// so the delete-after-CAS is required here while the
 /// generation table deliberately keeps its tombstones.
-/// pid_tgid 0 never marks or spends (a zero mark would be
-/// indistinguishable from a tombstone). Concurrent duplicate
+/// pid_tgid 0 never marks, and the outer exit never spends
+/// for it (a zero mark would be indistinguishable from a
+/// tombstone, and the pid gate cannot separate two idle
+/// CPUs); the lost-map cleanup still removes tombstones it
+/// finds, which only frees dead weight. Concurrent duplicate
 /// marks for one key overwrite (last wins); the pathological
 /// remainder may undercount duplicate unassigned cleanups on
 /// bypassing kernels, which stays strictly better than the
@@ -520,9 +526,11 @@ fn try_mv_unmap(ctx: &FEntryContext) {
 /// inner or enter (recursion guard; counted in the program
 /// misses), 1024 simultaneously in-flight outers (table
 /// full), two tasks mapping the identical buffer with
-/// overlapping outers (overwrite), or a snapshot/remove
-/// race. Without the synth, every bypassed cleanup leaks the
-/// same way; the lane reduces this to fallback-only cases.
+/// overlapping outers (overwrite), a snapshot/remove race,
+/// or pid_tgid 0 (idle context, including softirq/NAPI
+/// mapping on an idle CPU, never synthesizes). Without the
+/// synth, every bypassed cleanup leaks the same way; the lane
+/// reduces this to fallback-only cases.
 #[fentry(function = "swiotlb_map")]
 pub fn mv_map_enter(ctx: FEntryContext) -> i32 {
     try_mv_map_enter(&ctx);
@@ -608,16 +616,20 @@ fn try_mv_map_outer(ctx: &FExitContext) {
     let pending = unsafe { *slot };
     // A foreign entry belongs to its owner: this snapshot leaves
     // it alone and falls back. Only the owning task's own filled
-    // inner result may synthesize, and only once. Unfilled own
-    // entries are left in place deliberately: nothing can spend
-    // them (spending requires filled), the next same-key arming
-    // overwrites them, and removing here could kill a foreign
-    // task's entry armed between the snapshot and the delete.
-    // The spend-removes below take only verified-own entries;
-    // their snapshot/remove window keeps the same benign
-    // fallback (a lost entry falls back to today's behavior,
-    // never a wrong record).
-    if pending.pid != me || pending.filled == 0 {
+    // inner result may synthesize, and only once. pid_tgid 0
+    // (interrupt context on an idle CPU) never synthesizes: the
+    // pid gate cannot separate two idle CPUs arming the same
+    // key, and the failing one could otherwise spend the live
+    // one's correlation. Unfilled own entries are left in place
+    // deliberately: nothing can spend them (spending requires
+    // filled), the next same-key arming overwrites them, and
+    // removing here could kill a foreign task's entry armed
+    // between the snapshot and the delete. The spend-removes
+    // below take only verified-own entries; their
+    // snapshot/remove window keeps the same benign fallback (a
+    // lost entry falls back to today's behavior, never a wrong
+    // record).
+    if me == 0 || pending.pid != me || pending.filled == 0 {
         return;
     }
     if ret != MV_INVALID_PHYS {
@@ -691,13 +703,17 @@ fn try_mv_map_outer(ctx: &FExitContext) {
             // exits stay silent on it; unmap flags it GEN_MISS),
             // exactly like a failed delete anywhere else. Every
             // synth now leaves one (previously deleted): tombstones
-            // are freed only by a same-key hooked unmap's delete
-            // and reused (not freed) by same-key claims, so past
-            // 32768 distinct keys all new keys divert honest
-            // GEN_UNASSIGNED until reuse relieves the pressure. No
-            // worse than the base (which leaked live generations
-            // that also block reclaim); the alternative (delete
-            // after CAS) would take reusers' live generations.
+            // are reused (not freed) by same-key claims, and slots
+            // return to absent only through a same-key unmap's
+            // delete after it takes a live generation, or the
+            // lost-map cleanup's CAS-and-delete (an unmap landing
+            // directly on a tombstone flags GEN_MISS without
+            // deleting). Past 32768 distinct keys all new keys
+            // divert honest GEN_UNASSIGNED until reuse relieves
+            // the pressure. No worse than the base (which leaked
+            // live generations that also block reclaim); the
+            // alternative (delete after CAS) would take reusers'
+            // live generations.
             mv_emit_lc(
                 MV_LC_KIND_UNMAP,
                 MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC,

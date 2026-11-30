@@ -110,9 +110,9 @@ def test_outer_gen_miss_needs_unspent_marker():
     assert cas >= 0, "gen-0 synth ignores the cleanup marker"
     emit = body.find("MV_LC_KIND_UNMAP", cas)
     assert emit > cas, "gen-0 synth emits before winning the marker CAS"
-    guard = body.find("me != 0")
-    assert 0 <= guard < cas, \
-        "gen-0 spend unguarded against pid_tgid 0"
+    assert re.search(
+        r"if me != 0 \{\s*if let Some\(mslot\)",
+        body), "gen-0 spend unguarded against pid_tgid 0"
     assert "if gen == 0 && me != 0" in src, \
         "gen-0 mark unguarded against pid_tgid 0"
     assert re.search(
@@ -125,9 +125,12 @@ def test_outer_skips_foreign_pending():
     # A foreign entry belongs to its owner: the outer exit
     # must return without deleting anything (unfilled own
     # entries are left for the next arming to overwrite).
+    # pid_tgid 0 falls back too: the pid gate cannot separate
+    # two idle CPUs arming the same key.
     src = read(LIFECYCLE)
     m = re.search(
-        r"if pending\.pid != me \|\| pending\.filled == 0 \{[\s\S]*?\n    \}",
+        r"if me == 0 \|\| pending\.pid != me \|\| "
+        r"pending\.filled == 0 \{[\s\S]*?\n    \}",
         src)
     assert m, "outer foreign-entry branch not found"
     assert "MV_LC_PENDING.remove" not in m.group(0), \

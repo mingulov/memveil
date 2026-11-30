@@ -341,13 +341,16 @@ detail unreadable: ...` without a copy channel).
   reuser's fresh mark and duplicate on hooked kernels).
   pid_tgid 0 (interrupt context on an idle CPU) never
   marks or spends, since a zero mark is indistinguishable
-  from a tombstone; an IRQ nested in the owning task
-  shares its pid and can still take its mark, needing the
-  same unassigned fail-path plus same-slot reuse inside
-  the release-to-exit window.
+  from a tombstone, and the outer exit never synthesizes
+  for it either, since the pid gate cannot separate two
+  idle CPUs arming the same key; an IRQ nested in the
+  owning task shares its pid and can still take its mark,
+  needing the same unassigned fail-path plus same-slot
+  reuse inside the release-to-exit window.
 - Fallback accounting: when the outer exit cannot
   correlate (a missed inner or enter, a full arming table, a
-  same-key overwrite, or a snapshot/remove race), it falls
+  same-key overwrite, a snapshot/remove race, or pid_tgid 0,
+  including softirq/NAPI mapping on an idle CPU), it falls
   back to pre-synth behavior instead of synthesizing. On
   bypassing kernels the map record stands while the cleanup
   unmap is missing, and the unpaired generation sits open
