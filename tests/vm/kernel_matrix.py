@@ -6504,7 +6504,11 @@ def verify_tested_rows(out_dir, lock, manifest):
     have tested these exact bytes (pinned lock entry, receipt
     kernel source, full-run non-smoke mode, source,
     toolchain, executable, selected artifact, BPF objects,
-    runtime closure). Returns the {row
+    runtime closure). The receipt's expected oracle tools must
+    also equal the lock's effective tools for the row's
+    selector, so a receipt recorded under the wrong oracle
+    generation refuses even when internally consistent.
+    Returns the {row
     id: checks} map; raises ValueError and writes nothing
     otherwise.
 
@@ -6553,6 +6557,11 @@ def verify_tested_rows(out_dir, lock, manifest):
         candidate.require(
             inputs.get("entry") == entry,
             "matrix expectations differ from "
+            "pinned lock")
+        candidate.require(
+            receipt["kernel"]["tools_expected"]
+            == effective_row_tools(lock["tools"], entry),
+            "matrix oracle tools differ from "
             "pinned lock")
         candidate.require(
             receipt["kernel"]["lock_source"]

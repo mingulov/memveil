@@ -391,6 +391,12 @@ Environment:
 - `MV_HOST_CPUS`: host CPU set for the guest
   processes through `taskset` (for example `0-7`);
   unset runs without `taskset`.
+- `MV_BPFTRACE_NOBTF`: absolute path to the pinned
+  bpftrace 0.25 oracle binary, needed only when a
+  selected row selects the `bpftrace_nobtf` lock pin
+  (today just `6.12.114-nobtf`); other rows never
+  read it, and a missing or drifting binary refuses
+  before booting.
 
 `tools/kernel-matrix --scenarios --kernels 7.0 --out DIR`
 runs the detection-scenario lane on the 7.0 row: twelve

@@ -7883,8 +7883,11 @@ def test_run_one_receipt_binds_row_oracle_version(tmp_path,
                      timeout, cache_dir):
         assert tools == {"bpftrace": "bpftrace v0.25.0-18a5ccb",
                          "bpftool": "bpftool v7.6.0"}
+        artifacts = _row_artifacts()
+        artifacts["bpftrace"] = tools["bpftrace"]
+        artifacts["bpftool"] = tools["bpftool"]
         files = {
-            "artifacts.json": json.dumps(_row_artifacts()),
+            "artifacts.json": json.dumps(artifacts),
             "configid.txt": "1" * 64 + "\n",
             "btf-sha.txt": "2" * 64 + "\n",
             "uname.txt": "Linux guest 5.15.0\n",

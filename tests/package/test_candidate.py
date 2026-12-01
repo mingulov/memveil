@@ -2471,6 +2471,30 @@ def test_qualify_rejects_mismatched_recorded_checks(workshop,
                                source_tree=str(ctx["root"]))
 
 
+def test_qualify_rejects_receipt_tools_drift(workshop,
+                                             tmp_path):
+    m, ctx, evidence, q_path, _ = _matrix_qualified(
+        workshop, tmp_path)
+    row = evidence / "matrix" / MATRIX_ROW
+    receipt_path = row / "receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    # The attack: an internally consistent receipt recorded
+    # under the wrong oracle generation (shape-valid
+    # versions the row re-derivation accepts). The lock
+    # binding refuses: expected tools must equal the lock's
+    # effective tools for the row's selector.
+    receipt["kernel"]["tools_expected"]["bpftrace"] = \
+        "bpftrace v0.25.0-18a5ccb"
+    receipt_path.write_bytes(m.canonical(receipt))
+    _resign_matrix_inputs(m, ctx, evidence, q_path)
+    with pytest.raises(ValueError,
+                       match="matrix oracle tools differ from "
+                             "pinned lock"):
+        m.verify_qualification(ctx["manifest_path"], q_path,
+                               ctx["policy_path"], evidence,
+                               source_tree=str(ctx["root"]))
+
+
 def test_qualify_rejects_receipt_files_drift(workshop,
                                              tmp_path):
     m, ctx, evidence, q_path, _ = _matrix_qualified(
