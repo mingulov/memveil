@@ -215,6 +215,10 @@ pub struct MissOut {
     pub attempt: u64,
     /// True when the exact copy detail below is valid.
     pub has_copy_detail: bool,
+    /// True when the lifecycle program detail below is valid
+    /// (lifecycle channel present and identified; independent
+    /// of the copy channel).
+    pub has_lc_detail: bool,
     /// Bounce-entry misses.
     pub bounce: u64,
     /// Bounce-exit misses.
@@ -788,6 +792,7 @@ pub struct Collector {
     attempt_void_cause: String,
     has_recursion: bool,
     rec_has_detail: bool,
+    rec_has_lc_detail: bool,
     rec_bounce: u64,
     rec_exit: u64,
     rec_sync_device: u64,
@@ -917,6 +922,7 @@ impl Collector {
             attempt_void_cause: String::new(),
             has_recursion: false,
             rec_has_detail: false,
+            rec_has_lc_detail: false,
             rec_bounce: 0,
             rec_exit: 0,
             rec_sync_device: 0,
@@ -2698,6 +2704,13 @@ impl Collector {
             self.has_recursion = true;
             self.rec_deferred = m.deferred;
             self.rec_recovered = m.recovered;
+            if m.has_lc_detail {
+                self.rec_has_lc_detail = true;
+                self.rec_lc_map = m.lc_map;
+                self.rec_lc_outer_enter = m.lc_outer_enter;
+                self.rec_lc_outer = m.lc_outer;
+                self.rec_lc_unmap = m.lc_unmap;
+            }
             return;
         }
         self.rec_has_detail = true;
@@ -2705,10 +2718,13 @@ impl Collector {
         self.rec_exit = m.exit_misses;
         self.rec_sync_device = m.sync_device;
         self.rec_sync_cpu = m.sync_cpu;
-        self.rec_lc_map = m.lc_map;
-        self.rec_lc_outer_enter = m.lc_outer_enter;
-        self.rec_lc_outer = m.lc_outer;
-        self.rec_lc_unmap = m.lc_unmap;
+        if m.has_lc_detail {
+            self.rec_has_lc_detail = true;
+            self.rec_lc_map = m.lc_map;
+            self.rec_lc_outer_enter = m.lc_outer_enter;
+            self.rec_lc_outer = m.lc_outer;
+            self.rec_lc_unmap = m.lc_unmap;
+        }
         self.rec_deferred = m.deferred;
         self.rec_recovered = m.recovered;
         let top = u64::MAX;
@@ -2802,6 +2818,10 @@ impl Collector {
             self.note_unknown("post-snapshot activity".to_string());
             return;
         }
+        if self.rec_has_lc_detail != m.has_lc_detail {
+            self.note_unknown("post-snapshot activity".to_string());
+            return;
+        }
         if self.rec_has_detail {
             if attempt_moved
                 || m.bounce != self.rec_bounce
@@ -2814,6 +2834,18 @@ impl Collector {
                 || m.lc_unmap != self.rec_lc_unmap
                 || m.deferred != self.rec_deferred
                 || m.recovered != self.rec_recovered
+            {
+                self.note_unknown("post-snapshot activity".to_string());
+            }
+            return;
+        }
+        if self.rec_has_lc_detail {
+            if attempt_moved
+                || m.count != self.recursion_missed
+                || m.lc_map != self.rec_lc_map
+                || m.lc_outer_enter != self.rec_lc_outer_enter
+                || m.lc_outer != self.rec_lc_outer
+                || m.lc_unmap != self.rec_lc_unmap
             {
                 self.note_unknown("post-snapshot activity".to_string());
             }
@@ -3727,6 +3759,26 @@ impl Collector {
         true
     }
 
+    /// Concealment triggers for fail-path synths: map, outer
+    /// entry/exit misses plus lifecycle submit failures. Each
+    /// trigger can hide at most one synth (its own call's
+    /// cleanup on a failed outer over a bypassing kernel),
+    /// so the sum bounds the hidden loss above the measured
+    /// total. Saturates rather than wraps (saturation still
+    /// labels, which is the correct direction). Zero only
+    /// when every counted concealment channel is quiet.
+    fn concealment_triggers(&self) -> u64 {
+        let submit = if self.cfg.has_lifecycle && self.has_end_cut_lc {
+            self.end_vals_lc[CNT_SUBMIT_FAIL]
+        } else {
+            0
+        };
+        self.rec_lc_map
+            .saturating_add(self.rec_lc_outer_enter)
+            .saturating_add(self.rec_lc_outer)
+            .saturating_add(submit)
+    }
+
     /// Summed submit_fail over enabled channels' end cuts, or
     /// `None` on overflow. Mojo traps on this sum; a wrapped
     /// release total would be silently wrong, so callers void to
@@ -4354,6 +4406,22 @@ impl Collector {
             out.q_detail.status = "partial".to_string();
             out.q_detail.reason += "; attempt loss counts are a lower bound before 6.7";
         }
+        if known_loss.is_some()
+            && out.q_detail.has_loss_count
+            && self.cfg.has_lifecycle
+            && self.concealment_triggers() > 0
+        {
+            // A measured lifecycle total with live concealment
+            // triggers is a lower bound: each trigger can hide
+            // one fail-path synth on a failed outer over a
+            // bypassing kernel, so the true loss meets or
+            // exceeds the count and detail never claims
+            // complete here either. The text is pinned by the
+            // matrix grammar (kernel_matrix.CONCEAL_LABEL);
+            // change both together.
+            out.q_detail.status = "partial".to_string();
+            out.q_detail.reason += "; lifecycle loss counts are a lower bound (hidden fail-path synths bounded by map/enter/outer misses plus lifecycle submit failures)";
+        }
         out.q_detail.scope = scope;
         if self.snapshots_present && !self.attempt_interval_known() {
             // Both attached-interval stamps must be present and ordered.
@@ -4556,6 +4624,11 @@ impl Collector {
                 "copy.mv_sync_cpu_misses",
                 &format_u64(self.rec_sync_cpu),
             );
+        }
+        // Lifecycle detail persists independently of the copy
+        // channel (lifecycle-only runs carry it too); the block
+        // keeps its historical position after the copy misses.
+        if self.rec_has_lc_detail {
             Self::provenance(
                 &mut out,
                 "lifecycle.mv_map_result_misses",
@@ -4576,6 +4649,8 @@ impl Collector {
                 "lifecycle.mv_unmap_misses",
                 &format_u64(self.rec_lc_unmap),
             );
+        }
+        if self.rec_has_detail {
             Self::provenance(&mut out, "copy.deferred", &format_u64(self.rec_deferred));
             Self::provenance(&mut out, "copy.recovered", &format_u64(self.rec_recovered));
         }
@@ -9385,6 +9460,7 @@ mod tests {
             count: 0,
             attempt,
             has_copy_detail: true,
+            has_lc_detail: true,
             bounce,
             exit_misses,
             sync_device,
@@ -11027,6 +11103,7 @@ mod tests {
         let misses = MissOut {
             ok: true,
             has_copy_detail: true,
+            has_lc_detail: true,
             lc_map: 7,
             lc_outer_enter: 2,
             lc_outer: 3,
@@ -11038,6 +11115,197 @@ mod tests {
         assert!(c.session.contains("recursion_missed=(18)"));
         assert!(c.session.contains("lifecycle.mv_map_enter_misses"));
         assert!(c.session.contains("lifecycle.mv_map_outer_misses"));
+    }
+
+    #[test]
+    fn concealment_label_fires_on_outer_triggers() {
+        // Outer-only triggers still label: a zero measured total
+        // with live concealment is a lower bound, so detail
+        // reports partial with a numeric zero instead of
+        // complete_for_scope.
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let misses = MissOut {
+            ok: true,
+            has_copy_detail: true,
+            has_lc_detail: true,
+            lc_outer_enter: 2,
+            lc_outer: 3,
+            ..MissOut::default()
+        };
+        let c = one_lc_run(&tmp, misses);
+        assert_eq!(c.outcome, "finalized");
+        assert!(
+            c.session.contains(
+                "lifecycle loss counts are a lower bound (hidden fail-path synths bounded by map/enter/outer misses plus lifecycle submit failures)"
+            )
+        );
+        assert!(
+            c.session
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+        );
+    }
+
+    #[test]
+    fn concealment_label_absent_when_triggers_zero() {
+        // Quiet concealment channels keep the exact claim: zero
+        // triggers and zero loss still finalize complete.
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let misses = MissOut {
+            ok: true,
+            has_copy_detail: true,
+            has_lc_detail: true,
+            ..MissOut::default()
+        };
+        let c = one_lc_run(&tmp, misses);
+        assert_eq!(c.outcome, "finalized");
+        assert!(
+            c.session
+                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
+        );
+        assert!(
+            !c.session
+                .contains("lifecycle loss counts are a lower bound")
+        );
+    }
+
+    #[test]
+    fn concealment_label_fires_on_map_trigger_alone() {
+        // A lone map trigger labels: the charged map is exact
+        // but the suppressed synth it can hide is not.
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let misses = MissOut {
+            ok: true,
+            has_copy_detail: true,
+            has_lc_detail: true,
+            lc_map: 7,
+            ..MissOut::default()
+        };
+        let c = one_lc_run(&tmp, misses);
+        assert_eq!(c.outcome, "finalized");
+        assert!(
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
+        );
+        assert!(
+            c.session
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"7\",")
+        );
+    }
+
+    #[test]
+    fn concealment_label_fires_on_lifecycle_submit() {
+        // A lifecycle submit failure triggers the label without
+        // any miss: the cleaned correlation can hide the
+        // failed outer's cleanup.
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let misses = MissOut {
+            ok: true,
+            has_copy_detail: true,
+            has_lc_detail: true,
+            ..MissOut::default()
+        };
+        let opts = RunOpts {
+            misses,
+            misses2: MissOut::default(),
+            use_misses2: false,
+            channels: 2,
+            ..RunOpts::default()
+        };
+        let c = run_case(
+            tmp.as_str(),
+            vec![lc_raw(1, 1, 1, 121, 1021, 4096, 41)],
+            zero_cut(),
+            cut5(4, 16384, 1, 4096, 3),
+            1,
+            zero_cut(),
+            0,
+            &opts,
+        );
+        assert_eq!(c.outcome, "finalized");
+        assert!(
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
+        );
+        assert!(
+            c.session
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"3\",")
+        );
+    }
+
+    #[test]
+    fn lifecycle_only_persists_lc_provenance() {
+        // Lifecycle-only runs persist per-program detail: the
+        // adapter's identified counts reach provenance and the
+        // concealment label reads them too.
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let misses = MissOut {
+            ok: true,
+            count: 18,
+            has_lc_detail: true,
+            lc_map: 7,
+            lc_outer_enter: 2,
+            lc_outer: 3,
+            lc_unmap: 11,
+            ..MissOut::default()
+        };
+        let c = one_lc_run(&tmp, misses);
+        assert_eq!(c.outcome, "finalized");
+        assert!(c.session.contains("lifecycle.mv_map_result_misses"));
+        assert!(c.session.contains("lifecycle.mv_map_enter_misses"));
+        assert!(c.session.contains("lifecycle.mv_map_outer_misses"));
+        assert!(c.session.contains("lifecycle.mv_unmap_misses"));
+        assert!(
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
+        );
+        assert!(
+            c.session
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"18\",")
+        );
+    }
+
+    #[test]
+    fn lifecycle_only_lc_move_goes_unknown() {
+        // A moved lifecycle counter past the first read voids
+        // the capture like any post-snapshot activity.
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let misses = MissOut {
+            ok: true,
+            count: 18,
+            has_lc_detail: true,
+            lc_map: 7,
+            lc_outer_enter: 2,
+            lc_outer: 3,
+            lc_unmap: 11,
+            ..MissOut::default()
+        };
+        let misses2 = MissOut {
+            lc_map: 9,
+            ..misses.clone()
+        };
+        let c = one_lc_run_opts(&tmp, misses, misses2, true);
+        assert_eq!(c.outcome, "finalized");
+        assert!(c.session.contains("post-snapshot activity"));
+    }
+
+    #[test]
+    fn lifecycle_only_lc_shape_change_goes_unknown() {
+        // Lifecycle detail that vanishes past the first read
+        // voids the capture: the evidence shape moved.
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let misses = MissOut {
+            ok: true,
+            count: 18,
+            has_lc_detail: true,
+            lc_map: 7,
+            lc_outer_enter: 2,
+            lc_outer: 3,
+            lc_unmap: 11,
+            ..MissOut::default()
+        };
+        let c = one_lc_run_opts(&tmp, misses, misses_of(18, 0), true);
+        assert_eq!(c.outcome, "finalized");
+        assert!(c.session.contains("post-snapshot activity"));
     }
 
     #[test]

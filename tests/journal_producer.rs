@@ -191,6 +191,7 @@ impl KernelSource for ScriptKernel {
             message: String::new(),
             attempt: 0,
             has_copy_detail: false,
+            has_lc_detail: false,
             bounce: 0,
             exit_misses: 0,
             sync_device: 0,

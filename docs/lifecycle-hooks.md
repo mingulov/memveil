@@ -268,6 +268,30 @@ with deferred and recovered persist as session evidence; a
 negative remainder contradicts the counters and makes detail
 loss unknown.
 
+Whenever concealment triggers are nonzero (map, outer
+entry/exit misses, or lifecycle submit failures), the
+measured total is a lower bound and detail says so: status
+`partial` with the reason suffix `lifecycle loss counts are
+a lower bound (hidden fail-path synths bounded by
+map/enter/outer misses plus lifecycle submit failures)`.
+Each trigger hides at most one synth, so the true loss
+meets or exceeds the count and the trigger sum bounds the
+gap; the qualification harness checks the label both ways
+(triggers without it, and it without triggers, both fail
+the row). Null stays reserved for unmeasurable loss
+(unreadable counters, post-snapshot activity), where even
+the measured total is unknown. Triggers at zero keep the
+exact claim, including `complete_for_scope` at zero loss.
+
+Outside the trigger bound sit the accepted rare residuals:
+idle-context (`pid_tgid` 0) cleanups are never synthesized,
+duplicate unassigned-cleanup marks can undercount on
+bypassing kernels, and foreign fills or a full pending
+table fall back without a miss. Each undercounts only, so
+the lower-bound direction still holds; recovering exactness
+there needs an end-state generation audit or a BPF
+concealment counter, both follow-up work.
+
 The ten persisted names are `copy.mv_bounce_misses`,
 `copy.mv_bounce_exit_misses`, `copy.mv_sync_device_misses`,
 `copy.mv_sync_cpu_misses`, `lifecycle.mv_map_result_misses`,
@@ -400,7 +424,11 @@ entries for copy, so ring-full drops, skipped runs,
 drain-stranded, and rejected records are absorbed, never
 silent. The term is known only when the miss and fallback
 counters are readable; otherwise its equations stay
-unverified.
+unverified. A hidden synth shrinks the measured effect and
+loss terms together, so a held inequality stays sound; the
+unmap->copy equation is the exception, where hidden unmaps
+can mask silent copies up to the trigger bound, which the
+lower-bound label above discloses.
 
 Per equation, an empty window or a zero left-hand side is
 not exercised; unknown loss or a saturated counter is

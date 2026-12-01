@@ -1846,6 +1846,123 @@ def test_parse_detail_loss_accepts_channels():
     assert km.parse_detail_loss(reason)["channels"] is None
 
 
+def _lc_channels(submit=0):
+    return ("; channels attempt:(submit_fail=0 malformed=0 dropped=0) "
+            "lifecycle:(submit_fail=%d malformed=0 dropped=0)" % submit)
+
+
+def _prov_session(reason, status, loss, prov):
+    return {
+        "quality": {"detail": {"status": status, "loss_count": loss,
+                               "reason": reason}},
+        "environment": {"evidence": [
+            {"source": name, "interpretation": str(val)}
+            for name, val in prov.items()]},
+    }
+
+
+def _zero_triggers():
+    return {"lifecycle.mv_map_result_misses": 0,
+            "lifecycle.mv_map_enter_misses": 0,
+            "lifecycle.mv_map_outer_misses": 0}
+
+
+def test_parse_detail_loss_accepts_conceal_label():
+    reason = _loss_text() + _lc_channels() + "; " + km.CONCEAL_LABEL
+    parsed = km.parse_detail_loss(reason)
+    assert parsed["conceal"] is True
+    assert parsed["lower_bound"] is False
+    assert km.parse_detail_loss(_loss_text())["conceal"] is False
+
+
+def test_parse_detail_loss_rejects_misordered_conceal_label():
+    reason = _loss_text() + "; " + km.CONCEAL_LABEL + _lc_channels()
+    with pytest.raises(ValueError):
+        km.parse_detail_loss(reason)
+
+
+def test_check_conceal_label_triggers_require_label():
+    reason = _loss_text(recursion_missed=7) + _lc_channels()
+    loss = km.parse_detail_loss(reason)
+    prov = dict(_zero_triggers())
+    prov["lifecycle.mv_map_result_misses"] = 7
+    session = _prov_session(reason, "partial", "7", prov)
+    fails = km.check_conceal_label(session, loss)
+    assert len(fails) == 1
+    assert "without the lower-bound label" in fails[0]
+
+
+def test_check_conceal_label_passes_labeled_triggers():
+    reason = _loss_text(recursion_missed=7) + _lc_channels() + \
+        "; " + km.CONCEAL_LABEL
+    loss = km.parse_detail_loss(reason)
+    prov = dict(_zero_triggers())
+    prov["lifecycle.mv_map_result_misses"] = 7
+    session = _prov_session(reason, "partial", "7", prov)
+    assert km.check_conceal_label(session, loss) == []
+
+
+def test_check_conceal_label_rejects_label_without_triggers():
+    reason = _loss_text() + _lc_channels() + "; " + km.CONCEAL_LABEL
+    loss = km.parse_detail_loss(reason)
+    session = _prov_session(reason, "partial", "0", _zero_triggers())
+    fails = km.check_conceal_label(session, loss)
+    assert len(fails) == 1
+    assert "without concealment triggers" in fails[0]
+
+
+def test_check_conceal_label_rejects_complete_with_label():
+    reason = _loss_text() + _lc_channels() + "; " + km.CONCEAL_LABEL
+    loss = km.parse_detail_loss(reason)
+    prov = dict(_zero_triggers())
+    prov["lifecycle.mv_map_enter_misses"] = 2
+    session = _prov_session(reason, "complete_for_scope", "0", prov)
+    fails = km.check_conceal_label(session, loss)
+    assert len(fails) == 1
+    assert "without partial status" in fails[0]
+
+
+def test_check_conceal_label_submit_trigger_counts():
+    reason = _loss_text(submit_fail=3) + _lc_channels(submit=3) + \
+        "; " + km.CONCEAL_LABEL
+    loss = km.parse_detail_loss(reason)
+    session = _prov_session(reason, "partial", "3", _zero_triggers())
+    assert km.check_conceal_label(session, loss) == []
+    bare = _loss_text(submit_fail=3) + _lc_channels(submit=3)
+    session = _prov_session(bare, "partial", "3", _zero_triggers())
+    fails = km.check_conceal_label(
+        session, km.parse_detail_loss(bare))
+    assert len(fails) == 1
+    assert "triggers 3 without" in fails[0]
+
+
+def test_check_conceal_label_skips_without_lifecycle():
+    reason = _loss_text()
+    loss = km.parse_detail_loss(reason)
+    session = {"quality": {"detail": {"status": "complete_for_scope",
+                                      "loss_count": "0",
+                                      "reason": reason}}}
+    assert km.check_conceal_label(session, loss) == []
+
+
+def test_check_conceal_label_skips_null_loss():
+    session = {"quality": {"detail": {"status": "partial",
+                                      "loss_count": None,
+                                      "reason": "Detail loss unknown"}}}
+    assert km.check_conceal_label(session, None) == []
+
+
+def test_check_conceal_label_missing_provenance_fails():
+    reason = _loss_text() + _lc_channels() + "; " + km.CONCEAL_LABEL
+    loss = km.parse_detail_loss(reason)
+    prov = {"lifecycle.mv_map_result_misses": 0,
+            "lifecycle.mv_map_enter_misses": 0}
+    session = _prov_session(reason, "partial", "0", prov)
+    fails = km.check_conceal_label(session, loss)
+    assert len(fails) == 1
+    assert "unverifiable" in fails[0]
+
+
 def test_parse_detail_loss_accepts_matrix_shapes():
     numeric = ("detail loss 0 (submit_fail=(0) malformed=(0) "
                "dropped=(0) recursion_missed=(0) "
@@ -4561,6 +4678,42 @@ def test_evaluate_full_row_passes():
     assert _check(rec, "floors")["ok"]
     assert _check(rec, "invariants")["ok"]
     assert _check(rec, "capture_valid")["ok"]
+
+
+def _ev_labeled_triggers(labeled):
+    ev = _ev_pass()
+    session = json.loads(ev["session_text"])
+    reason = _loss_text(recursion_missed=12) + _lc_channels()
+    if labeled:
+        reason += "; " + km.CONCEAL_LABEL
+    session["quality"]["detail"]["reason"] = reason
+    session["environment"]["evidence"] += [
+        {"type": "provenance",
+         "source": "lifecycle.mv_map_result_misses",
+         "interpretation": "12"},
+        {"type": "provenance",
+         "source": "lifecycle.mv_map_enter_misses",
+         "interpretation": "0"},
+        {"type": "provenance",
+         "source": "lifecycle.mv_map_outer_misses",
+         "interpretation": "0"},
+    ]
+    ev["session_text"] = json.dumps(session)
+    return ev
+
+
+def test_evaluate_labeled_triggers_row_passes():
+    rec = km.evaluate_row(_ev_labeled_triggers(True))
+    assert rec["ok"], rec["detail"]
+    assert _check(rec, "conceal_label")["ok"]
+
+
+def test_evaluate_unlabeled_triggers_row_fails():
+    rec = km.evaluate_row(_ev_labeled_triggers(False))
+    assert not rec["ok"]
+    assert not _check(rec, "conceal_label")["ok"]
+    assert "without the lower-bound label" in \
+        _check(rec, "conceal_label")["detail"]
 
 
 def test_evaluate_covered_row_stands_with_liveness_suffix():

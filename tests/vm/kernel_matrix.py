@@ -93,6 +93,16 @@ POST_LATCH_KEYS = ("size_omitted", "duration_omitted",
                    "signal_omitted")
 LOWER_BOUND_LABEL = \
     "attempt loss counts are a lower bound before 6.7"
+# Wire text of the collector's concealment label
+# (src/capture/collector.rs detail finalization); the
+# reason grammar pins it byte for byte. Change both
+# together.
+CONCEAL_LABEL = "lifecycle loss counts are a lower bound " \
+    "(hidden fail-path synths bounded by map/enter/outer " \
+    "misses plus lifecycle submit failures)"
+CONCEAL_PROGS = ("lifecycle.mv_map_result_misses",
+                 "lifecycle.mv_map_enter_misses",
+                 "lifecycle.mv_map_outer_misses")
 
 MAX_EDGE_GAP_NS = 10 ** 9
 BUSY_MAX_EDGE_GAP_NS = 2 * 10 ** 9
@@ -678,6 +688,9 @@ _DETAIL_SUFFIX_RE = (
     r"|; copy liveness unverified: lifecycle not captured))?"
     r"(?P<lower>; attempt loss counts are a lower bound "
     r"before 6\.7)?"
+    r"(?P<conceal>; lifecycle loss counts are a lower bound "
+    r"\(hidden fail-path synths bounded by map/enter/outer "
+    r"misses plus lifecycle submit failures\))?"
 )
 
 
@@ -710,11 +723,13 @@ def parse_detail_loss(reason):
     per-channel breakdown, an optional first unknown copy
     name plus at most one hook-liveness form (hooks silent,
     an equation unverified, or copy without lifecycle) plus
-    the optional pre-6.7 lower-bound label. Anything else is
+    the optional pre-6.7 lower-bound label plus the
+    optional lifecycle concealment label. Anything else is
     a grammar mismatch. The result carries channels
     (per-channel triples, None values for unavailable, None
     when the breakdown is absent), first_unknown_copy and
     liveness_suffix (each None when absent) and lower_bound
+    and conceal (each True when its label is present)
     beside the counters.
     """
     match = re.fullmatch(
@@ -737,6 +752,7 @@ def parse_detail_loss(reason):
     parsed["first_unknown_copy"] = match.group("first_name")
     parsed["liveness_suffix"] = match.group("live")
     parsed["lower_bound"] = match.group("lower") is not None
+    parsed["conceal"] = match.group("conceal") is not None
     expect = sum(parsed[k] for k in TRANSPORT_KEYS) \
         + parsed["recursion_missed"] \
         + sum(parsed[k] for k in POST_LATCH_KEYS)
@@ -876,6 +892,71 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
     if total_short == 0:
         return per, "EXACT", False, info
     return per, "SHORT-COVERED", False, info
+
+
+def check_conceal_label(session, loss):
+    """Biconditional concealment label check.
+
+    A numeric detail claim carries the lifecycle
+    lower-bound label exactly when concealment triggers
+    are nonzero: map/enter/outer misses from provenance
+    plus the lifecycle submit_fail from the channels
+    breakdown. Each trigger can hide one fail-path
+    synth, so triggers without the label understate loss
+    while the label without triggers over-voids it; a
+    labeled claim is always partial, never complete.
+    Runs without a lifecycle breakdown, and void
+    (null-loss) sessions, need no label. Returns fails.
+    """
+    if not isinstance(session, dict):
+        return ["conceal label needs session detail"]
+    try:
+        detail = session["quality"]["detail"]
+    except (KeyError, TypeError):
+        return ["conceal label needs session detail"]
+    if not isinstance(detail, dict) \
+            or detail.get("loss_count") is None:
+        return []
+    if not isinstance(loss, dict):
+        return ["conceal label needs session detail"]
+    channels = loss.get("channels") or {}
+    labeled = bool(loss.get("conceal"))
+    if labeled and detail.get("status") != "partial":
+        return ["concealment label without partial status"]
+    if "lifecycle" not in channels:
+        if labeled:
+            return ["concealment label without a "
+                    "lifecycle channel"]
+        return []
+    submit = channels["lifecycle"].get("submit_fail")
+    if submit is None:
+        return ["concealment triggers unverifiable "
+                "(lifecycle submit unavailable)"]
+    try:
+        evidence = session["environment"]["evidence"]
+        got = {item.get("source"): item.get("interpretation")
+               for item in evidence if isinstance(item, dict)}
+    except (KeyError, TypeError):
+        return ["concealment triggers unverifiable "
+                "(session lacks environment evidence)"]
+    triggers = submit
+    for name in CONCEAL_PROGS:
+        raw = got.get(name)
+        if raw is None:
+            return ["concealment triggers unverifiable "
+                    "(%s missing from provenance)" % name]
+        try:
+            triggers += int(raw)
+        except (TypeError, ValueError):
+            return ["concealment triggers unverifiable "
+                    "(%s unparseable)" % name]
+    if triggers > 0 and not labeled:
+        return ["concealment triggers %d without the "
+                "lower-bound label" % triggers]
+    if triggers == 0 and labeled:
+        return ["lower-bound label without concealment "
+                "triggers"]
+    return []
 
 
 def check_recursion_reported(miss_samples, start_ns, end_ns,
@@ -3573,6 +3654,13 @@ def evaluate_row(ev):
     else:
         add("recursion_reported", False,
             "misses need progs/session")
+    if session is not None and loss is not None:
+        fails = check_conceal_label(session, loss)
+        add("conceal_label", not fails,
+            "; ".join(fails) or "concealment label matches triggers")
+    else:
+        add("conceal_label", False,
+            "concealment needs session")
     per = {}
     overall = None
     attributed = {}
@@ -3859,6 +3947,25 @@ def evaluate_row(ev):
                     "busy oracle comparison failed")
             else:
                 add("busy_bounds", True, overall)
+        if busy_ok:
+            try:
+                busy_loss = parse_detail_loss(
+                    busy_session["quality"]["detail"].get("reason"))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                busy_loss = None
+            try:
+                busy_null = busy_session["quality"]["detail"].get(
+                    "loss_count") is None
+            except (KeyError, TypeError, AttributeError):
+                busy_null = False
+            if busy_null:
+                add("busy_conceal_label", True,
+                    "void busy session needs no label")
+            else:
+                fails = check_conceal_label(busy_session, busy_loss)
+                add("busy_conceal_label", not fails,
+                    "; ".join(fails)
+                    or "concealment label matches triggers")
     if ev.get("busy_validate_rc") == 0:
         add("busy_valid", True,
             (ev.get("busy_validate_out") or "").strip()[:120])

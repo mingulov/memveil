@@ -1853,6 +1853,11 @@ impl KernelSource for AyaKernel {
                 count,
                 message: String::new(),
                 attempt: m0.count,
+                has_lc_detail: true,
+                lc_map: lc.map_misses,
+                lc_outer_enter: lc.outer_enter_misses,
+                lc_outer: lc.outer_misses,
+                lc_unmap: lc.unmap_misses,
                 ..Default::default()
             };
         }
@@ -1910,6 +1915,7 @@ impl KernelSource for AyaKernel {
             message: String::new(),
             attempt: m0.count,
             has_copy_detail: true,
+            has_lc_detail: self.ch1.present,
             bounce: cp.bounce,
             exit_misses: cp.exit_misses,
             sync_device: cp.sync_device,
