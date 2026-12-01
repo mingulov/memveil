@@ -117,7 +117,8 @@ def _lock_doc(entries=None):
         "archive": "https://kernel.ubuntu.com/mainline",
         "archive_queried": "2026-10-22",
         "tools": {"bpftrace": "bpftrace v0.25.0",
-                  "bpftool": "bpftool v7.7.0"},
+                  "bpftool": "bpftool v7.7.0",
+                  "bpftrace_nobtf": "bpftrace v0.25.0-18a5ccb"},
         "kernels": entries,
     }
 
@@ -794,6 +795,63 @@ def test_parse_rejects_bad_tools(tmp_path):
     path.write_text(json.dumps(doc))
     with pytest.raises(km.LockError):
         km.parse_lock(str(path))
+
+
+def _write_lock(tmp_path, doc):
+    path = tmp_path / "kernels.lock.json"
+    path.write_text(json.dumps(doc))
+    return str(path)
+
+
+def test_parse_accepts_missing_nobtf_pin(tmp_path):
+    doc = _lock_doc()
+    del doc["tools"]["bpftrace_nobtf"]
+    got = km.parse_lock(_write_lock(tmp_path, doc))
+    assert "bpftrace_nobtf" not in got["tools"]
+
+
+def test_parse_rejects_selector_without_pin(tmp_path):
+    doc = _lock_doc()
+    del doc["tools"]["bpftrace_nobtf"]
+    doc["kernels"][0]["oracle"]["bpftrace"] = "bpftrace_nobtf"
+    with pytest.raises(km.LockError):
+        km.parse_lock(_write_lock(tmp_path, doc))
+
+
+def test_parse_rejects_bad_nobtf_value(tmp_path):
+    doc = _lock_doc()
+    doc["tools"]["bpftrace_nobtf"] = "bpftool v7.7.0"
+    with pytest.raises(km.LockError):
+        km.parse_lock(_write_lock(tmp_path, doc))
+
+
+def test_parse_accepts_oracle_bpftrace_selector(tmp_path):
+    entry = _lock_entry()
+    entry["oracle"]["bpftrace"] = "bpftrace_nobtf"
+    got = km.parse_lock(_write_lock(tmp_path, _lock_doc([entry])))
+    assert got["kernels"][0]["oracle"]["bpftrace"] == \
+        "bpftrace_nobtf"
+
+
+def test_parse_rejects_unknown_oracle_bpftrace(tmp_path):
+    entry = _lock_entry()
+    entry["oracle"]["bpftrace"] = "bpftrace_future"
+    with pytest.raises(km.LockError):
+        km.parse_lock(_write_lock(tmp_path, _lock_doc([entry])))
+
+
+def test_parse_rejects_non_bpftrace_oracle_key(tmp_path):
+    entry = _lock_entry()
+    entry["oracle"]["bpftrace"] = "bpftool"
+    with pytest.raises(km.LockError):
+        km.parse_lock(_write_lock(tmp_path, _lock_doc([entry])))
+
+
+def test_parse_rejects_nonstring_oracle_bpftrace(tmp_path):
+    entry = _lock_entry()
+    entry["oracle"]["bpftrace"] = ["bpftrace_nobtf"]
+    with pytest.raises(km.LockError):
+        km.parse_lock(_write_lock(tmp_path, _lock_doc([entry])))
 
 
 def test_release_agrees_with_upstream():
@@ -6437,6 +6495,61 @@ def test_ids_selection_repeats_rejected():
                               "7.0,6.0,7.0")
 
 
+def _row_tools():
+    return {"bpftrace": "bpftrace v0.24.2",
+            "bpftool": "bpftool v7.6.0",
+            "bpftrace_nobtf": "bpftrace v0.25.0-18a5ccb"}
+
+
+def test_oracle_bpftrace_key_defaults():
+    assert km.oracle_bpftrace_key(_lock_entry()) == "bpftrace"
+    assert km.oracle_bpftrace_key({"id": "x"}) == "bpftrace"
+
+
+def test_oracle_bpftrace_key_selects():
+    entry = _lock_entry()
+    entry["oracle"]["bpftrace"] = "bpftrace_nobtf"
+    assert km.oracle_bpftrace_key(entry) == "bpftrace_nobtf"
+
+
+def test_oracle_bpftrace_key_malformed():
+    with pytest.raises(ValueError):
+        km.oracle_bpftrace_key([])
+    with pytest.raises(ValueError):
+        km.oracle_bpftrace_key({"oracle": []})
+    with pytest.raises(ValueError):
+        km.oracle_bpftrace_key({"oracle": {"bpftrace": ""}})
+
+
+def test_effective_row_tools_default():
+    got = km.effective_row_tools(_row_tools(), _lock_entry())
+    assert got == {"bpftrace": "bpftrace v0.24.2",
+                   "bpftool": "bpftool v7.6.0"}
+
+
+def test_effective_row_tools_override():
+    entry = _lock_entry()
+    entry["oracle"]["bpftrace"] = "bpftrace_nobtf"
+    got = km.effective_row_tools(_row_tools(), entry)
+    assert got == {"bpftrace": "bpftrace v0.25.0-18a5ccb",
+                   "bpftool": "bpftool v7.6.0"}
+
+
+def test_effective_row_tools_refuses():
+    entry = _lock_entry()
+    entry["oracle"]["bpftrace"] = "bpftrace_nobtf"
+    with pytest.raises(ValueError):
+        km.effective_row_tools({"bpftrace": "bpftrace v0.24.2",
+                                "bpftool": "bpftool v7.6.0"},
+                               entry)
+    with pytest.raises(ValueError):
+        km.effective_row_tools([], _lock_entry())
+    tools = _row_tools()
+    del tools["bpftool"]
+    with pytest.raises(ValueError):
+        km.effective_row_tools(tools, _lock_entry())
+
+
 # Cutover: the workflow-subset test retired with the Mojo CI
 # workflows (no kernels.yml selects ids anymore); lock parsing
 # and kernel selection stay pinned by the fixture tests.
@@ -7616,6 +7729,76 @@ def test_run_one_cache_failure_writes_receipt(tmp_path,
     assert detail
 
 
+def _nobtf_entry():
+    entry = _lock_entry()
+    entry["oracle"]["bpftrace"] = "bpftrace_nobtf"
+    return entry
+
+
+def test_run_one_nobtf_row_stages_override_binary(tmp_path,
+                                                  monkeypatch):
+    tool = _tool_module()
+    monkeypatch.setattr(
+        tool, "verify_cache",
+        lambda entry: (False, "vmlinuz sha drift", None,
+                        None))
+    rec = tool.run_one(
+        _nobtf_entry(), _row_args(tmp_path), "deb",
+        "dummy.deb", str(tmp_path / "disk.img"),
+        _row_tools(), "20261030T000000Z", ["vng"],
+        _row_ctx(), nobtf_bpftrace="/opt/bpftrace-0.25")
+    assert rec["ok"] is False
+    assert rec["checks"][0]["name"] == "cache"
+    job = json.loads((tmp_path / "6.6" / "job.json").read_text())
+    assert job["bpftrace"] == "/opt/bpftrace-0.25"
+
+
+def test_run_one_default_row_ignores_override_binary(tmp_path,
+                                                     monkeypatch):
+    import shutil
+    tool = _tool_module()
+    monkeypatch.setattr(
+        tool, "verify_cache",
+        lambda entry: (False, "vmlinuz sha drift", None,
+                        None))
+    rec = tool.run_one(
+        _lock_entry(), _row_args(tmp_path), "deb",
+        "dummy.deb", str(tmp_path / "disk.img"),
+        _row_tools(), "20261030T000000Z", ["vng"],
+        _row_ctx(), nobtf_bpftrace="/opt/bpftrace-0.25")
+    assert rec["ok"] is False
+    job = json.loads((tmp_path / "6.6" / "job.json").read_text())
+    assert job["bpftrace"] == shutil.which("bpftrace")
+
+
+def test_run_one_nobtf_row_without_binary_refuses(tmp_path,
+                                                  monkeypatch):
+    tool = _tool_module()
+    rec = tool.run_one(
+        _nobtf_entry(), _row_args(tmp_path), "deb",
+        "dummy.deb", str(tmp_path / "disk.img"),
+        _row_tools(), "20261030T000000Z", ["vng"],
+        _row_ctx())
+    assert rec["ok"] is False
+    assert not (tmp_path / "6.6" / "job.json").exists()
+
+
+def test_run_one_unknown_oracle_key_refuses(tmp_path,
+                                            monkeypatch):
+    tool = _tool_module()
+    entry = _lock_entry()
+    entry["oracle"]["bpftrace"] = "bpftrace_x"
+    tools = _row_tools()
+    tools["bpftrace_x"] = "bpftrace v9.9.9"
+    rec = tool.run_one(
+        entry, _row_args(tmp_path), "deb", "dummy.deb",
+        str(tmp_path / "disk.img"), tools,
+        "20261030T000000Z", ["vng"], _row_ctx(),
+        nobtf_bpftrace="/opt/bpftrace-0.25")
+    assert rec["ok"] is False
+    assert not (tmp_path / "6.6" / "job.json").exists()
+
+
 def test_run_one_collect_path_writes_receipt(tmp_path,
                                              monkeypatch):
     tool = _tool_module()
@@ -7675,6 +7858,67 @@ def test_run_one_collect_path_writes_receipt(tmp_path,
         json.loads((row / "receipt.json").read_text()))
     ok, detail = km.rederive_row(row, rec)
     assert ok, detail
+
+
+def test_run_one_receipt_binds_row_oracle_version(tmp_path,
+                                                  monkeypatch):
+    tool = _tool_module()
+    verdicts = {
+        cap: {"verdict": "refused", "reason_class": "floor-6.0"}
+        for cap in km.CAPS}
+    entry = _lock_entry(verdicts=verdicts)
+    entry["oracle"]["bpftrace"] = "bpftrace_nobtf"
+    monkeypatch.setattr(
+        tool, "verify_cache",
+        lambda entry: (True, "cache holds", "/cache",
+                        "tgt"))
+    proc = SimpleNamespace(returncode=0, stdout="",
+                           stderr="")
+    monkeypatch.setitem(sys.modules, "vm_process",
+                        SimpleNamespace(
+                            run_owned_guest=lambda *a,
+                            **k: proc))
+
+    def fake_collect(entry, export, tools, elapsed, run_id,
+                     timeout, cache_dir):
+        assert tools == {"bpftrace": "bpftrace v0.25.0-18a5ccb",
+                         "bpftool": "bpftool v7.6.0"}
+        files = {
+            "artifacts.json": json.dumps(_row_artifacts()),
+            "configid.txt": "1" * 64 + "\n",
+            "btf-sha.txt": "2" * 64 + "\n",
+            "uname.txt": "Linux guest 5.15.0\n",
+            "mods.txt": "5.15.0\nguest\n",
+            "version.txt": "#1 SMP\n",
+            "lockdown.txt": "none\n",
+            "hooks.json": json.dumps({"present": {"tp": False},
+                                      "omitted": ["tp"],
+                                      "btf": True}),
+        }
+        for name, text in files.items():
+            (tmp_path / "6.6" / name).write_text(text)
+        return _row_rec(
+            losses={"main": None, "busy": None},
+            checks=[{"name": "vng_exit", "ok": True,
+                     "detail": "vng exit 0",
+                     "skipped": False}],
+            channels=None)
+
+    monkeypatch.setattr(tool.km, "build_vng_cmd",
+                        lambda *a, **k: ["true"])
+    rec = tool.run_one(
+        entry, _row_args(tmp_path), "deb", "dummy.deb",
+        str(tmp_path / "disk.img"), _row_tools(),
+        "20261030T000000Z", ["vng"], _row_ctx(),
+        collect=fake_collect,
+        nobtf_bpftrace="/opt/bpftrace-0.25")
+    assert rec["ok"] is True
+    doc = json.loads((tmp_path / "6.6" / "receipt.json")
+                     .read_text())
+    km.validate_row_receipt(doc)
+    assert doc["kernel"]["tools_expected"] == {
+        "bpftrace": "bpftrace v0.25.0-18a5ccb",
+        "bpftool": "bpftool v7.6.0"}
 
 
 def _matrix_out(tmp_path, rec=None, entry=None, ctx=None):

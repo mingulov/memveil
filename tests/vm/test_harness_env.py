@@ -14,7 +14,8 @@ HERE = Path(__file__).resolve().parent
 def commands(tmp_path, monkeypatch):
     expected = json.loads((HERE / 'harness.lock.json').read_text())
     expected = {k: expected[k] for k in ('vng', 'qemu')}
-    expected.update(json.loads((HERE / 'kernels.lock.json').read_text())['tools'])
+    tools = json.loads((HERE / 'kernels.lock.json').read_text())['tools']
+    expected.update({k: tools[k] for k in ('bpftrace', 'bpftool')})
     names = {'vng': 'vng', 'qemu': 'qemu-system-x86_64',
              'bpftrace': 'bpftrace', 'bpftool': 'bpftool'}
     paths = {}
@@ -89,3 +90,54 @@ def test_sudo_keeps_preflight_tool_selection_with_separate_vng_prefix(
                         capture_output=True, text=True)
         assert proc.returncode == 0
         assert proc.stdout.splitlines()[0] == expected[name]
+
+
+def _nobtf_pin():
+    tools = json.loads((HERE / 'kernels.lock.json').read_text())['tools']
+    return tools['bpftrace_nobtf']
+
+
+def _version_script(path, line):
+    path.write_text('#!/bin/sh\nprintf "%s\\n" "' + line + '"\n')
+    path.chmod(0o755)
+
+
+def test_nobtf_oracle_resolves_exact_pin(tmp_path, monkeypatch):
+    binary = tmp_path / 'bpftrace-0.25'
+    _version_script(binary, _nobtf_pin())
+    monkeypatch.setenv('MV_BPFTRACE_NOBTF', str(binary))
+    assert harness_env.check_nobtf_oracle(_nobtf_pin()) == str(binary)
+
+
+def test_nobtf_oracle_unset_refuses(monkeypatch):
+    monkeypatch.delenv('MV_BPFTRACE_NOBTF', raising=False)
+    with pytest.raises(ValueError, match='needs MV_BPFTRACE_NOBTF'):
+        harness_env.check_nobtf_oracle(_nobtf_pin())
+
+
+def test_nobtf_oracle_relative_path_refuses(tmp_path, monkeypatch):
+    monkeypatch.setenv('MV_BPFTRACE_NOBTF', 'bpftrace-0.25')
+    with pytest.raises(ValueError, match='not absolute'):
+        harness_env.check_nobtf_oracle(_nobtf_pin())
+
+
+def test_nobtf_oracle_missing_binary_refuses(tmp_path, monkeypatch):
+    monkeypatch.setenv('MV_BPFTRACE_NOBTF', str(tmp_path / 'absent'))
+    with pytest.raises(ValueError, match='not executable'):
+        harness_env.check_nobtf_oracle(_nobtf_pin())
+
+
+def test_nobtf_oracle_version_drift_refuses(tmp_path, monkeypatch):
+    binary = tmp_path / 'bpftrace-0.25'
+    _version_script(binary, 'bpftrace v0.24.2')
+    monkeypatch.setenv('MV_BPFTRACE_NOBTF', str(binary))
+    with pytest.raises(ValueError, match='drift'):
+        harness_env.check_nobtf_oracle(_nobtf_pin())
+
+
+def test_nobtf_oracle_missing_pin_refuses(tmp_path, monkeypatch):
+    binary = tmp_path / 'bpftrace-0.25'
+    _version_script(binary, _nobtf_pin())
+    monkeypatch.setenv('MV_BPFTRACE_NOBTF', str(binary))
+    with pytest.raises(ValueError, match='pin is missing'):
+        harness_env.check_nobtf_oracle('')

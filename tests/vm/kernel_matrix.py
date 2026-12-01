@@ -362,11 +362,17 @@ def parse_lock_bytes(data):
           and doc["archive_queried"], "bad archive_queried")
     tools = doc.get("tools")
     _need(isinstance(tools, dict), "bad tools")
-    _no_extra(tools, frozenset({"bpftrace", "bpftool"}), "tools")
+    _no_extra(tools, frozenset({"bpftrace", "bpftool",
+                                "bpftrace_nobtf"}), "tools")
     for key in ("bpftrace", "bpftool"):
         _need(isinstance(tools.get(key), str)
               and tools[key].startswith(key + " v"),
               "bad tools %s" % key)
+    if "bpftrace_nobtf" in tools:
+        _need(isinstance(tools["bpftrace_nobtf"], str)
+              and tools["bpftrace_nobtf"].startswith(
+                  "bpftrace v"),
+              "bad tools bpftrace_nobtf")
     kernels = doc.get("kernels")
     _need(isinstance(kernels, list) and kernels, "bad kernels")
     seen = set()
@@ -423,11 +429,17 @@ def parse_lock_bytes(data):
                       "bad reason_class for %s/%s" % (ident, cap))
         oracle = entry.get("oracle")
         _need(isinstance(oracle, dict), "bad oracle for " + ident)
-        _no_extra(oracle, frozenset({"omitted"}), "oracle")
+        _no_extra(oracle, frozenset({"omitted", "bpftrace"}), "oracle")
         omitted = oracle.get("omitted")
         _need(isinstance(omitted, list), "bad omitted for " + ident)
         for probe in omitted:
             _need(probe in PROBES, "bad omitted probe for " + ident)
+        if "bpftrace" in oracle:
+            _need(isinstance(oracle["bpftrace"], str)
+                  and oracle["bpftrace"] in tools
+                  and tools[oracle["bpftrace"]].startswith(
+                      "bpftrace v"),
+                  "bad oracle bpftrace for " + ident)
     return doc
 
 
@@ -2943,6 +2955,49 @@ def select_kernel_ids(entries, text):
         seen.add(ident)
         picked.append(by_id[ident])
     return picked
+
+
+def oracle_bpftrace_key(entry):
+    """Lock tools key naming one row's oracle bpftrace.
+
+    Entries without an oracle bpftrace selector use the
+    default "bpftrace" pin (PATH-resolved); entries naming
+    another tools key (today only the nobtf row names
+    "bpftrace_nobtf") resolve that binary instead. Raises
+    ValueError on a malformed entry.
+    """
+    if not isinstance(entry, dict):
+        raise ValueError("row entry is not an object")
+    oracle = entry.get("oracle", {})
+    if not isinstance(oracle, dict):
+        raise ValueError("row oracle section is not an object")
+    key = oracle.get("bpftrace", "bpftrace")
+    if not isinstance(key, str) or not key:
+        raise ValueError("row oracle bpftrace names nothing")
+    return key
+
+
+def effective_row_tools(lock_tools, entry):
+    """Two-key tool versions one row actually binds.
+
+    The lock carries every pinned tool generation; the row
+    binds bpftrace (default or the entry's oracle selector)
+    plus bpftool. Raises ValueError unless the selector
+    names a "bpftrace v" pin present in the lock tools.
+    """
+    if not isinstance(lock_tools, dict):
+        raise ValueError("lock tools are not an object")
+    key = oracle_bpftrace_key(entry)
+    if key not in lock_tools \
+            or not isinstance(lock_tools[key], str) \
+            or not lock_tools[key].startswith("bpftrace v"):
+        raise ValueError("row oracle bpftrace %r is not a "
+                         "pinned bpftrace generation" % key)
+    if not isinstance(lock_tools.get("bpftool"), str) \
+            or not lock_tools["bpftool"]:
+        raise ValueError("lock bpftool pin is missing")
+    return {"bpftrace": lock_tools[key],
+            "bpftool": lock_tools["bpftool"]}
 
 
 # Cutover: workflow_subset_ids retired with the Mojo CI workflows

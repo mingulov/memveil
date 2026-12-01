@@ -675,6 +675,11 @@ def _run_entry():
     }
 
 
+def _run_tools():
+    return {"bpftrace": "bpftrace v0.24.2",
+            "bpftool": "bpftool v7.6.0"}
+
+
 def _receipt_base():
     return {"mode": "matrix", "kind": "bundle",
             "source_sha256": "ss" * 32,
@@ -747,7 +752,7 @@ def test_matrix_argv_exact(tmp_path, monkeypatch):
     disk = str(tmp_path / "disk.img")
     args = _run_args(out)
     kmt.run_one(_run_entry(), args, "bundle", "b",
-                disk, {}, "t", ["/abs/vng"], _receipt_base())
+                disk, _run_tools(), "t", ["/abs/vng"], _receipt_base())
     export = os.path.join(str(out), "7.0")
     script = str(kmt.ROOT / "tests" / "vm"
                  / "kernel_matrix_guest.py")
@@ -767,7 +772,7 @@ def test_run_one_rejects_rewritten_boot_target(tmp_path,
     out = tmp_path / "out"
     disk = str(tmp_path / "disk.img")
     rec = kmt.run_one(_run_entry(), _run_args(out), "bundle",
-                      "b", disk, {}, "t", ["/abs/vng"],
+                      "b", disk, _run_tools(), "t", ["/abs/vng"],
                       _receipt_base())
     assert rec["ok"] is False
     assert rec["checks"][0]["name"] == "boot_target"
@@ -785,7 +790,7 @@ def test_run_one_rejects_rewritten_scratch(tmp_path, monkeypatch):
     out = tmp_path / "out"
     disk = str(tmp_path / "disk.img")
     rec = kmt.run_one(_run_entry(), _run_args(out), "bundle",
-                      "b", disk, {}, "t", ["/abs/vng"],
+                      "b", disk, _run_tools(), "t", ["/abs/vng"],
                       _receipt_base())
     assert rec["ok"] is False
     assert rec["checks"][0]["name"] == "scratch"
@@ -803,7 +808,7 @@ def test_matrix_ignores_scenario_flags(tmp_path, monkeypatch):
     args.scenario_rootfs_sha256 = "ab" * 32
     args.scenario_bpf_set = "bpf"
     kmt.run_one(_run_entry(), args, "bundle", "b",
-                disk, {}, "t", ["/abs/vng"], _receipt_base())
+                disk, _run_tools(), "t", ["/abs/vng"], _receipt_base())
     export = os.path.join(str(out), "7.0")
     script = str(kmt.ROOT / "tests" / "vm"
                  / "kernel_matrix_guest.py")
@@ -820,7 +825,7 @@ def test_scenario_legacy_argv(tmp_path, monkeypatch):
     args = _run_args(out, scenarios=True)
     staged = {}
     kmt.run_one(_run_entry(), args, "deb", "d.deb",
-                disk, {}, "t", ["/abs/vng"], _receipt_base(),
+                disk, _run_tools(), "t", ["/abs/vng"], _receipt_base(),
                 guest_script=str(
                     kmt.ROOT / "tests" / "vm"
                     / "kernel_scenarios_guest.py"),
@@ -845,7 +850,7 @@ def test_scenario_rootfs_argv(tmp_path, monkeypatch):
     mnt.mkdir()
     args = _run_args(out, scenarios=True)
     kmt.run_one(_run_entry(), args, "deb", "d.deb",
-                disk, {}, "t", ["/abs/vng"], _receipt_base(),
+                disk, _run_tools(), "t", ["/abs/vng"], _receipt_base(),
                 guest_script="unused",
                 collect=kmt.collect_scenarios,
                 stage=lambda export, job: None,
@@ -884,7 +889,7 @@ def test_matrix_never_chdirs(tmp_path, monkeypatch):
     out = tmp_path / "out"
     rec = kmt.run_one(
         _run_entry(), _run_args(out), "bundle", "b",
-        str(tmp_path / "disk.img"), {}, "t",
+        str(tmp_path / "disk.img"), _run_tools(), "t",
         ["/abs/vng"], _receipt_base(),
         collect=lambda *args: {"id": "7.0", "ok": True,
                                "detail": "mocked",
@@ -907,7 +912,7 @@ def test_rootfs_spawns_inside_mount_and_restores(
     mnt.mkdir()
     rec = kmt.run_one(
         _run_entry(), _run_args(out, scenarios=True),
-        "deb", "d.deb", str(tmp_path / "disk.img"), {},
+        "deb", "d.deb", str(tmp_path / "disk.img"), _run_tools(),
         "t", ["/abs/vng"], _receipt_base(),
         guest_script="unused",
         collect=lambda *args: {"id": "7.0", "ok": True,
@@ -934,7 +939,7 @@ def test_rootfs_chdir_failure_refuses(tmp_path, monkeypatch):
     out = tmp_path / "out"
     rec = kmt.run_one(
         _run_entry(), _run_args(out, scenarios=True),
-        "deb", "d.deb", str(tmp_path / "disk.img"), {},
+        "deb", "d.deb", str(tmp_path / "disk.img"), _run_tools(),
         "t", ["/abs/vng"], _receipt_base(),
         guest_script="unused",
         collect=kmt.collect_scenarios,
@@ -962,7 +967,7 @@ def test_rootfs_relative_vng_resolved(tmp_path, monkeypatch):
     mnt.mkdir()
     kmt.run_one(_run_entry(), _run_args(out, scenarios=True),
                 "deb", "d.deb", str(tmp_path / "disk.img"),
-                {}, "t", ["relvng"], _receipt_base(),
+                _run_tools(), "t", ["relvng"], _receipt_base(),
                 guest_script="unused",
                 collect=kmt.collect_scenarios,
                 stage=lambda export, job: None,
@@ -989,7 +994,7 @@ def test_rootfs_relative_vng_unresolved(tmp_path,
     mnt.mkdir()
     rec = kmt.run_one(
         _run_entry(), _run_args(out, scenarios=True),
-        "deb", "d.deb", str(tmp_path / "disk.img"), {},
+        "deb", "d.deb", str(tmp_path / "disk.img"), _run_tools(),
         "t", ["relvng"], _receipt_base(),
         guest_script="unused",
         collect=kmt.collect_scenarios,
