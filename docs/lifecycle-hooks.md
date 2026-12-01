@@ -424,14 +424,13 @@ loss, since loss on the cause side can only hide silence
 up to the absorbed terms: attempt->map absorbs
 attempt-side loss (transport plus attempt misses),
 map->copy absorbs the lifecycle base plus map misses, and
-unmap->copy absorbs the base plus unmap misses plus the
-trigger bound. A held inequality stays sound; copy-only
-runs judge the sync-only terms with the lifecycle terms
-vacuous. Submit failures legitimately appear in both the
-base (their lost record) and the triggers (their
-possibly-concealed cleanup): the base cannot split by
-kind, so the overlap is inherent, and each side covers
-real masking the other cannot see.
+unmap->copy absorbs the base plus unmap misses. A held
+inequality stays sound; copy-only runs judge the sync-only
+terms with the lifecycle terms vacuous. Hidden fail-path
+synths need no liveness term: every synth ships skip-sync
+forced and the tally excludes skip-sync unmaps, so
+concealed synths never enter an equation side. The
+trigger bound constrains the loss total only.
 
 Per equation, an empty window or a zero left-hand side is
 not exercised; unknown loss or a saturated counter is

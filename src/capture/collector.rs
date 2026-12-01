@@ -3763,26 +3763,6 @@ impl Collector {
         true
     }
 
-    /// Concealment triggers for fail-path synths: map, outer
-    /// entry/exit misses plus lifecycle submit failures. Each
-    /// trigger can hide at most one synth (its own call's
-    /// cleanup on a failed outer over a bypassing kernel),
-    /// so the sum bounds the hidden loss above the measured
-    /// total. None on overflow (callers treat it unknown).
-    /// Zero only when every counted concealment channel is
-    /// quiet.
-    fn concealment_triggers(&self) -> Option<u64> {
-        let submit = if self.cfg.has_lifecycle && self.has_end_cut_lc {
-            self.end_vals_lc[CNT_SUBMIT_FAIL]
-        } else {
-            0
-        };
-        self.rec_lc_map
-            .checked_add(self.rec_lc_outer_enter)?
-            .checked_add(self.rec_lc_outer)?
-            .checked_add(submit)
-    }
-
     /// Summed submit_fail over enabled channels' end cuts, or
     /// `None` on overflow. Mojo traps on this sum; a wrapped
     /// release total would be silently wrong, so callers void to
@@ -3987,11 +3967,6 @@ impl Collector {
                 (0, 0, 0, false)
             };
         let (attempt_side, known_attempt) = self.liveness_attempt_side();
-        let triggers = self.concealment_triggers();
-        let triggers_known = self.rec_has_lc_detail
-            && self.has_end_cut_lc
-            && submit_valid(&self.end_vals_lc)
-            && triggers.is_some();
         let loss = LivenessLoss {
             lc: loss_lc.0,
             cp: loss_cp.0,
@@ -4001,10 +3976,8 @@ impl Collector {
             lc_map: split_map,
             lc_unmap: split_unmap,
             attempt_side,
-            triggers: triggers.unwrap_or(0),
             known_lc_detail: split_known,
             known_attempt,
-            known_triggers: triggers_known,
         };
         evaluate_liveness(
             &self.live,

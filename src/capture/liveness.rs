@@ -385,14 +385,10 @@ pub struct LivenessLoss {
     pub lc_unmap: u64,
     /// Attempt transport loss plus attempt misses.
     pub attempt_side: u64,
-    /// Fail-path synth concealment triggers.
-    pub triggers: u64,
     /// Lifecycle split values (base/map/unmap) are measured.
     pub known_lc_detail: bool,
     /// Attempt-side loss is measured.
     pub known_attempt: bool,
-    /// Concealment triggers are measured.
-    pub known_triggers: bool,
 }
 
 /// state in hooks_silent/unverified/verified/not_exercised.
@@ -570,29 +566,21 @@ pub fn evaluate_liveness(
     lhs_s.push(lhs);
     rhs_s.push(rhs);
     // E3f unmap->copy; copy-only runs judge the sync-only terms.
-    // Lifecycle unmap-side loss plus hidden-synth triggers
-    // remove effects, so the base, unmap misses and triggers
-    // join the bound (vacuous without lifecycle). Submit
-    // failures appear in both the base and the triggers by
-    // construction: the lost record sits in the base while
-    // its possibly-concealed cleanup sits in the bound --
-    // two units for two distinct missing records, not a
-    // double count. The base is unsplittable by kind, so
-    // the overlap is inherent; dropping either side would
-    // uncover real masking (submit-failed unmaps on one
-    // side, failed-map cleanups on the other).
+    // Lifecycle unmap-side loss removes effects, so the base
+    // and unmap misses join the bound (vacuous without
+    // lifecycle). Hidden fail-path synths do not join it:
+    // every synth ships skip-sync forced, and the tally
+    // excludes skip-sync unmaps, so concealed synths never
+    // enter this left-hand side and cannot mask it.
     let lhs = sat_sum2(win_f.unmaps_from, win_f.syncc_from);
-    let rhs = sat_sum2(
-        tally.all.copies_from,
-        sat_sum4(loss.cp, loss.lc_base, loss.lc_unmap, loss.triggers),
-    );
+    let rhs = sat_sum4(tally.all.copies_from, loss.cp, loss.lc_base, loss.lc_unmap);
     names.push("unmap->copy");
     states.push(judge(
         has_copy,
         f_empty,
         lhs,
         rhs,
-        loss.known_cp && lc_known && (!has_lifecycle || loss.known_triggers),
+        loss.known_cp && lc_known,
         sat_f,
     ));
     lhs_s.push(lhs);
@@ -686,10 +674,8 @@ mod tests {
             lc_map: 0,
             lc_unmap: 0,
             attempt_side: 0,
-            triggers: 0,
             known_lc_detail: true,
             known_attempt: true,
-            known_triggers: true,
         }
     }
 
@@ -703,10 +689,8 @@ mod tests {
             lc_map: 0,
             lc_unmap: 0,
             attempt_side: 0,
-            triggers: 0,
             known_lc_detail: true,
             known_attempt: true,
-            known_triggers: true,
         }
     }
 
@@ -817,10 +801,8 @@ mod tests {
                 lc_map: 0,
                 lc_unmap: 0,
                 attempt_side: 0,
-                triggers: 0,
                 known_lc_detail: true,
                 known_attempt: true,
-                known_triggers: true,
             },
         );
         assert_eq!(v.state, "unverified");
@@ -1036,10 +1018,12 @@ mod tests {
     }
 
     #[test]
-    fn e3f_absorbs_triggers() {
-        // Hidden synths remove effects: 100 unmaps with 80
-        // copies verify when the trigger bound absorbs the
-        // gap.
+    fn e3f_absorbs_unmap_side() {
+        // Lifecycle unmap-side loss removes effects: 100
+        // unmaps with 80 copies verify when base plus
+        // unmap misses absorb the gap. Hidden synths need
+        // no term: they ship skip-sync and never enter the
+        // left-hand side.
         let mut t = tally();
         for _ in 0..100 {
             t.note_unmap(4_000_000_000, 2, false);
@@ -1054,7 +1038,8 @@ mod tests {
             true,
             true,
             &LivenessLoss {
-                triggers: 20,
+                lc_base: 10,
+                lc_unmap: 10,
                 ..loss(0, 0)
             },
         );
@@ -1069,8 +1054,9 @@ mod tests {
             true,
             true,
             &LivenessLoss {
-                triggers: 20,
-                known_triggers: false,
+                lc_base: 10,
+                lc_unmap: 10,
+                known_lc_detail: false,
                 ..loss(0, 0)
             },
         );
@@ -1098,7 +1084,6 @@ mod tests {
             &LivenessLoss {
                 known_lc: false,
                 known_lc_detail: false,
-                known_triggers: false,
                 ..loss(0, 0)
             },
         );
@@ -1123,7 +1108,6 @@ mod tests {
             &LivenessLoss {
                 known_lc: false,
                 known_lc_detail: false,
-                known_triggers: false,
                 ..loss(0, 0)
             },
         );

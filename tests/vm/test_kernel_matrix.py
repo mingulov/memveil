@@ -2071,6 +2071,42 @@ def test_check_conceal_label_unmap_only_is_lifecycle_evidence():
     assert "lacks the lower-bound label" in fails[0]
 
 
+def test_check_conceal_label_provenance_covers_bpftool():
+    # Provenance at the bpftool high (map 6 over
+    # [1000,2000)) passes the cross-check.
+    reason = _labeled(_loss_text() + _lc_channels())
+    loss = km.parse_detail_loss(reason)
+    prov = dict(_zero_triggers())
+    prov["lifecycle.mv_map_result_misses"] = 6
+    session = _prov_session(reason, "partial", "0", prov)
+    assert km.check_conceal_label(
+        session, loss, True, _miss_snaps(), 1000, 2000) == []
+
+
+def test_check_conceal_label_provenance_below_bpftool_fails():
+    # Provenance below the bpftool high understates real
+    # misses and fails.
+    reason = _labeled(_loss_text() + _lc_channels())
+    loss = km.parse_detail_loss(reason)
+    prov = dict(_zero_triggers())
+    prov["lifecycle.mv_map_result_misses"] = 5
+    session = _prov_session(reason, "partial", "0", prov)
+    fails = km.check_conceal_label(
+        session, loss, True, _miss_snaps(), 1000, 2000)
+    assert len(fails) == 1
+    assert "below bpftool 6" in fails[0]
+
+
+def test_check_conceal_label_skips_without_miss_samples():
+    # Without bpftool samples the cross-check stays out
+    # (other checks fail those rows).
+    reason = _labeled(_loss_text() + _lc_channels())
+    loss = km.parse_detail_loss(reason)
+    session = _prov_session(reason, "partial", "0",
+                            _zero_triggers())
+    assert km.check_conceal_label(session, loss, True) == []
+
+
 def test_check_conceal_label_skips_unadmitted():
     reason = _loss_text()
     loss = km.parse_detail_loss(reason)
@@ -4734,7 +4770,7 @@ def _session_text(recovered=0):
              "interpretation": "0"},
             {"type": "provenance", "source": "copy.recovered",
              "interpretation": str(recovered)}]
-            + _lc_provenance()},
+            + _lc_provenance(map_misses=6)},
     })
 
 
@@ -4858,17 +4894,12 @@ def _ev_labeled_triggers(labeled):
     if labeled:
         reason += "; " + km.CONCEAL_LABEL
     session["quality"]["detail"]["reason"] = reason
-    session["environment"]["evidence"] += [
-        {"type": "provenance",
-         "source": "lifecycle.mv_map_result_misses",
-         "interpretation": "12"},
-        {"type": "provenance",
-         "source": "lifecycle.mv_map_enter_misses",
-         "interpretation": "0"},
-        {"type": "provenance",
-         "source": "lifecycle.mv_map_outer_misses",
-         "interpretation": "0"},
-    ]
+    session["environment"]["evidence"][:] = [
+        item for item in session["environment"]["evidence"]
+        if not (isinstance(item, dict)
+                and item.get("source", "").startswith("lifecycle.mv_"))]
+    session["environment"]["evidence"] += _lc_provenance(
+        map_misses=12)
     ev["session_text"] = json.dumps(session)
     return ev
 
@@ -5217,6 +5248,11 @@ def test_evaluate_lockdown_row_passes_with_codes():
                             "exists": "no"},
         "combined": {"exit": "3", "out": out, "exists": "no"},
     }
+    # Refused captures produce no sessions: drop the
+    # admitted-shaped fixtures rather than passing
+    # vacuously with them.
+    ev["session_text"] = None
+    ev["busy_session_text"] = None
     rec = km.evaluate_row(ev)
     assert rec["ok"], json.dumps(rec["checks"], indent=1)
     assert _check(rec, "lockdown_effective")["ok"]

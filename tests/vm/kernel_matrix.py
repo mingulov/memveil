@@ -103,6 +103,10 @@ CONCEAL_PROGS = ("lifecycle.mv_map_result_misses",
                  "lifecycle.mv_map_enter_misses",
                  "lifecycle.mv_map_outer_misses")
 LC_DETAIL_PROGS = CONCEAL_PROGS + ("lifecycle.mv_unmap_misses",)
+PROVENANCE_PROGS = {"lifecycle.mv_map_result_misses": "mv_map_result",
+                    "lifecycle.mv_map_enter_misses": "mv_map_enter",
+                    "lifecycle.mv_map_outer_misses": "mv_map_outer",
+                    "lifecycle.mv_unmap_misses": "mv_unmap"}
 
 
 def canonical_u64(raw):
@@ -911,7 +915,9 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
     return per, "SHORT-COVERED", False, info
 
 
-def check_conceal_label(session, loss, expect_lc):
+def check_conceal_label(session, loss, expect_lc,
+                        miss_samples=None, start_ns=None,
+                        end_ns=None):
     """Concealment label check against admitted lifecycle.
 
     A numeric detail claim on an admitted lifecycle run
@@ -925,7 +931,11 @@ def check_conceal_label(session, loss, expect_lc):
     (null-loss) sessions skip. There is no fully-dark
     exception: admitted lifecycle without the label
     fails even with no other lifecycle evidence, since
-    records can exist without it. Returns fails.
+    records can exist without it. When bpftool samples
+    are given, each provenance counter must also cover
+    its independently sampled interval high: the
+    product window covers the capture window, so a
+    short count understates real misses. Returns fails.
     """
     if not isinstance(session, dict):
         return ["conceal label needs session detail"]
@@ -971,10 +981,24 @@ def check_conceal_label(session, loss, expect_lc):
     if submit is None:
         return ["concealment triggers unverifiable "
                 "(lifecycle submit unavailable)"]
-    for name in CONCEAL_PROGS:
+    for name in LC_DETAIL_PROGS:
         if canonical_u64(got[name]) is None:
             return ["concealment triggers unverifiable "
                     "(%s unparseable)" % name]
+    if miss_samples is None or start_ns is None \
+            or end_ns is None:
+        return []
+    for name in LC_DETAIL_PROGS:
+        try:
+            _, hi = miss_interval(
+                miss_samples, start_ns, end_ns,
+                [PROVENANCE_PROGS[name]])
+        except OracleError as exc:
+            return ["concealment triggers unverifiable "
+                    "(%s)" % exc]
+        if int(got[name]) < hi:
+            return ["lifecycle provenance %s=%s below "
+                    "bpftool %d" % (name, got[name], hi)]
     return []
 
 
@@ -3677,7 +3701,8 @@ def evaluate_row(ev):
             "misses need progs/session")
     if session is not None and loss is not None:
         fails = check_conceal_label(
-            session, loss, "mapping-lifecycle" in admitted)
+            session, loss, "mapping-lifecycle" in admitted,
+            miss_samples, start, end)
         add("conceal_label", not fails,
             "; ".join(fails) or "concealment label matches admission")
     else:
@@ -3986,7 +4011,8 @@ def evaluate_row(ev):
             else:
                 fails = check_conceal_label(
                     busy_session, busy_loss,
-                    "mapping-lifecycle" in admitted)
+                    "mapping-lifecycle" in admitted,
+                    busy_miss, busy_start, busy_end)
                 add("busy_conceal_label", not fails,
                     "; ".join(fails)
                     or "concealment label matches admission")
