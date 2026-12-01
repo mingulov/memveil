@@ -528,8 +528,14 @@ def shipped_id(entry):
 
 def run_one(entry, args, kind, source, disk_img, tools, run_id,
             prefix, receipt_base, guest_script=None,
-            collect=None, stage=None, rootfs=None):
+            collect=None, stage=None, rootfs=None,
+            nobtf_bpftrace=None):
     ident = entry["id"]
+    try:
+        row_tools = km.effective_row_tools(tools, entry)
+    except ValueError as exc:
+        return {"id": ident, "ok": False, "run_id": run_id,
+                "detail": "row tools refused: %s" % exc}
     export = os.path.join(args.out, ident)
     if rootfs is not None:
         # The guest spawn runs with the host cwd inside the
@@ -546,6 +552,7 @@ def run_one(entry, args, kind, source, disk_img, tools, run_id,
         ctx = dict(receipt_base)
         ctx["timeout"] = bool(timeout)
         ctx["shipped_profile_id"] = shipped_id(entry)
+        ctx["lock_tools"] = dict(row_tools)
         try:
             km.write_row_receipt(export, rec, entry, ctx)
         except (ValueError, OSError) as exc:
@@ -587,12 +594,27 @@ def run_one(entry, args, kind, source, disk_img, tools, run_id,
         job["bundle"] = source
     job["repo"] = str(ROOT)
     t0 = time.monotonic()
+    oracle_key = km.oracle_bpftrace_key(entry)
+    if oracle_key not in ("bpftrace", "bpftrace_nobtf"):
+        return stage_fail("tools", "tool-unresolved",
+                          "no oracle binary for %s" % oracle_key,
+                          t0)
+    use_nobtf = oracle_key == "bpftrace_nobtf"
     for tool in ("bpftrace", "bpftool"):
         # vng passes no PATH into the guest, so the guest
         # cannot resolve the pinned tools by name: hand it
         # the host-resolved absolute paths (the shared
         # rootfs makes them valid in-guest). Host preflight
         # already verified these versions against the lock.
+        # Rows selecting the nobtf oracle ride the
+        # pre-resolved MV_BPFTRACE_NOBTF binary instead.
+        if tool == "bpftrace" and use_nobtf:
+            if not nobtf_bpftrace:
+                return stage_fail("tools", "tool-unresolved",
+                                  "nobtf oracle not staged",
+                                  t0)
+            job[tool] = nobtf_bpftrace
+            continue
         path = shutil.which(tool)
         if not path or not os.path.isabs(path):
             return stage_fail("tools", "tool-unresolved",
@@ -721,11 +743,11 @@ def run_one(entry, args, kind, source, disk_img, tools, run_id,
             os.chdir(old_cwd)
     elapsed = time.monotonic() - t0
     if collect is None:
-        return finish(collect_one(entry, export, tools,
+        return finish(collect_one(entry, export, row_tools,
                                   args.dd_count, elapsed,
                                   run_id, timeout, cache_dir,
                                   args.duration), timeout)
-    return finish(collect(entry, export, tools, elapsed,
+    return finish(collect(entry, export, row_tools, elapsed,
                           run_id, timeout, cache_dir),
                   timeout)
 
@@ -1625,7 +1647,9 @@ def build_parser():
                     "through taskset; unset runs without taskset. "
                     "Qualification runs need both MV_BUNDLE_TARBALL "
                     "and MV_CANDIDATE_MANIFEST set; either one "
-                    "alone refuses before booting.")
+                    "alone refuses before booting. Rows selecting "
+                    "the nobtf oracle pin need MV_BPFTRACE_NOBTF "
+                    "naming that binary; other rows never read it.")
     parser.add_argument("--out", required=True,
                         help="evidence parent dir (per-kernel subdirs)")
     group = parser.add_mutually_exclusive_group(required=True)
@@ -1879,6 +1903,21 @@ def main(argv=None):
             harness[tool] = first[0].strip() if first else ""
         except (OSError, subprocess.TimeoutExpired):
             harness[tool] = ""
+    nobtf_bpftrace = ""
+    if any(km.oracle_bpftrace_key(e) == "bpftrace_nobtf"
+           for e in entries):
+        try:
+            nobtf_bpftrace = \
+                harness_env.check_nobtf_oracle(
+                    lock["tools"]["bpftrace_nobtf"])
+        except ValueError as exc:
+            print("kernel-matrix: nobtf oracle refused: %s"
+                  % exc, file=sys.stderr)
+            return 1
+        harness["bpftrace_nobtf"] = lock["tools"][
+            "bpftrace_nobtf"]
+    else:
+        harness["bpftrace_nobtf"] = ""
     harness["run_id"] = datetime.now(timezone.utc).strftime(
         "%Y%m%dT%H%M%SZ")
     try:
@@ -1972,11 +2011,13 @@ def main(argv=None):
                     stage_scenario_files(
                         export, job, shas, deb=source,
                         rootfs=rootfs, staging=staging),
-                    rootfs=rootfs)
+                    rootfs=rootfs,
+                    nobtf_bpftrace=nobtf_bpftrace)
             else:
                 rec = run_one(entry, args, kind, source,
                               disk_img, lock["tools"], run_id,
-                              prefix, receipt_base)
+                              prefix, receipt_base,
+                              nobtf_bpftrace=nobtf_bpftrace)
             results.append(rec)
             Path(args.out, entry["id"] + ".json").write_text(
                 json.dumps(rec, indent=2, sort_keys=True) + "\n")
