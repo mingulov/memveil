@@ -4,8 +4,8 @@
     "copy_source_sha256": "6c7998afb28959dbfa6db59dabb049a96b7005bf91c24fb9057f70a765edcfdd"
   },
   "candidate": {
-    "manifest_sha256": "183254e91922adba7e7f782bf1089eb8286961ac69193980176926716d097bd5",
-    "source_commit": "378cdf34a4fd76c5b1ff817fc3b7cb8c45a219f0"
+    "manifest_sha256": "b2ff1361d62ba0513ff02100ee809a9287d7e6aae819b43d1367f44a99b625dd",
+    "source_commit": "b4d6e75e38c12d67721959468064a81ca211abe7"
   },
   "objects": {
     "renamed_field": {
