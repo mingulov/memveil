@@ -377,6 +377,14 @@ pub struct LivenessLoss {
     pub known_lc: bool,
     /// Copy loss is known.
     pub known_cp: bool,
+    /// Lifecycle unmap misses (E3f voids on these).
+    pub lc_unmap: u64,
+    /// Channel-0 transport loss (E1 voids on this).
+    pub attempt_transport: u64,
+    /// Unmap misses are measured.
+    pub known_lc_detail: bool,
+    /// Attempt transport is measured.
+    pub known_attempt_transport: bool,
 }
 
 /// state in hooks_silent/unverified/verified/not_exercised.
@@ -412,10 +420,6 @@ pub struct LivenessVerdict {
 /// equation unverified, never silent.
 fn sat_sum2(a: u64, b: u64) -> u64 {
     sat_add_u64(a, b).0
-}
-
-fn sat_sum4(a: u64, b: u64, c: u64, d: u64) -> u64 {
-    sat_add_u64(sat_add_u64(a, b).0, sat_add_u64(c, d).0).0
 }
 
 /// Fold whole ring buckets into copies of win_f/win_r.
@@ -506,30 +510,58 @@ pub fn evaluate_liveness(
     let mut states: Vec<&str> = Vec::new();
     let mut lhs_s: Vec<u64> = Vec::new();
     let mut rhs_s: Vec<u64> = Vec::new();
-    // E1 attempt->map.
+    // E1 attempt->map. Cause-side loss is tolerated, never
+    // absorbed (absorbing it would double-count the masking
+    // already missing from the left-hand side), except
+    // attempt transport loss, which voids: it is precise
+    // (channel-0 exact) and rare, while attempt misses are
+    // routine nesting noise.
     let lhs = win_f.attempts;
     let rhs = sat_sum2(tally.all.maps_all, loss.lc);
     names.push("attempt->map");
+    let e1_active = has_attempt && has_lifecycle && !f_empty && lhs > 0;
+    let e1_void = e1_active && loss.known_attempt_transport && loss.attempt_transport > 0;
+    states.push(if e1_void {
+        "unverified"
+    } else {
+        judge(
+            has_attempt && has_lifecycle,
+            f_empty,
+            lhs,
+            rhs,
+            loss.known_lc && loss.known_attempt_transport,
+            sat_f,
+        )
+    });
+    lhs_s.push(lhs);
+    rhs_s.push(rhs);
+    // E2f map->copy; copy-only runs judge the sync-only terms.
+    // Lifecycle map-side loss is tolerated, never absorbed
+    // (absorbing cause-side loss would double-count it) and
+    // never voids (map misses are routine nesting noise and
+    // the base cannot split map from unmap transport, so
+    // voiding would collapse or false-fire). The tolerance
+    // stays bounded by the persisted masking counters.
+    let lhs = sat_sum2(win_f.maps_ok, win_f.syncd_to);
+    let rhs = sat_sum2(tally.all.copies_to, loss.cp);
+    names.push("map->copy");
+    let lc_known = !has_lifecycle || loss.known_lc;
     states.push(judge(
-        has_attempt && has_lifecycle,
+        has_copy,
         f_empty,
         lhs,
         rhs,
-        loss.known_lc,
+        loss.known_cp && lc_known,
         sat_f,
     ));
     lhs_s.push(lhs);
     rhs_s.push(rhs);
-    // E2f map->copy; copy-only runs judge the sync-only terms.
-    let lhs = sat_sum2(win_f.maps_ok, win_f.syncd_to);
-    let rhs = sat_sum2(tally.all.copies_to, loss.cp);
-    names.push("map->copy");
-    states.push(judge(has_copy, f_empty, lhs, rhs, loss.known_cp, sat_f));
-    lhs_s.push(lhs);
-    rhs_s.push(rhs);
-    // E2r copy->map.
+    // E2r copy->map. Copy-side loss is tolerated, never
+    // absorbed: it sits on the cause side here, so absorbing
+    // it would double-count the masking already missing
+    // from the left-hand side.
     let lhs = win_r.copies_to;
-    let rhs = sat_sum4(tally.all.maps_ok, tally.all.syncd_to, loss.lc, loss.cp);
+    let rhs = sat_sum2(tally.all.maps_ok, sat_sum2(tally.all.syncd_to, loss.lc));
     names.push("copy->map");
     states.push(judge(
         has_lifecycle && has_copy,
@@ -542,19 +574,34 @@ pub fn evaluate_liveness(
     lhs_s.push(lhs);
     rhs_s.push(rhs);
     // E3f unmap->copy; copy-only runs judge the sync-only terms.
+    // Lifecycle unmap-side loss is tolerated, never absorbed
+    // (absorbing cause-side loss would double-count it), but
+    // unmap misses void: the counter is exact and quiet, so
+    // voiding is precise and never collapses. The base stays
+    // tolerated (it cannot split map from unmap transport).
+    // Hidden fail-path synths need nothing: every synth
+    // ships skip-sync forced, and the tally excludes
+    // skip-sync unmaps, so concealed synths never enter
+    // this left-hand side.
     let lhs = sat_sum2(win_f.unmaps_from, win_f.syncc_from);
     let rhs = sat_sum2(tally.all.copies_from, loss.cp);
     names.push("unmap->copy");
-    states.push(judge(has_copy, f_empty, lhs, rhs, loss.known_cp, sat_f));
+    let e3f_active = has_copy && !f_empty && lhs > 0;
+    let e3f_known = loss.known_cp && (!has_lifecycle || (loss.known_lc && loss.known_lc_detail));
+    let e3f_void = e3f_active && has_lifecycle && e3f_known && loss.lc_unmap > 0;
+    states.push(if e3f_void {
+        "unverified"
+    } else {
+        judge(has_copy, f_empty, lhs, rhs, e3f_known, sat_f)
+    });
     lhs_s.push(lhs);
     rhs_s.push(rhs);
-    // E3r copy->unmap.
+    // E3r copy->unmap. Copy-side loss is tolerated, never
+    // absorbed: it sits on the cause side here.
     let lhs = win_r.copies_from;
-    let rhs = sat_sum4(
+    let rhs = sat_sum2(
         tally.all.unmaps_from,
-        tally.all.syncc_from,
-        loss.lc,
-        loss.cp,
+        sat_sum2(tally.all.syncc_from, loss.lc),
     );
     names.push("copy->unmap");
     states.push(judge(
@@ -633,6 +680,10 @@ mod tests {
             cp,
             known_lc: true,
             known_cp: true,
+            lc_unmap: 0,
+            attempt_transport: 0,
+            known_lc_detail: true,
+            known_attempt_transport: true,
         }
     }
 
@@ -642,6 +693,10 @@ mod tests {
             cp,
             known_lc,
             known_cp,
+            lc_unmap: 0,
+            attempt_transport: 0,
+            known_lc_detail: true,
+            known_attempt_transport: true,
         }
     }
 
@@ -748,6 +803,10 @@ mod tests {
                 cp: 10,
                 known_lc: false,
                 known_cp: false,
+                lc_unmap: 0,
+                attempt_transport: 0,
+                known_lc_detail: true,
+                known_attempt_transport: true,
             },
         );
         assert_eq!(v.state, "unverified");
@@ -871,6 +930,216 @@ mod tests {
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "unmap->copy");
         assert_eq!(v.detail, "20 > 0");
+    }
+
+    #[test]
+    fn e1_ignores_attempt_side_voids_on_transport() {
+        // Cause-side loss is tolerated, never absorbed: 100
+        // attempts with 80 maps stay silent when only
+        // misses explain the gap (absorbing it would
+        // double-count the masking already missing from
+        // the causes). Measured transport voids instead.
+        let mut t = tally();
+        for _ in 0..100 {
+            t.note_attempt(4_000_000_000);
+        }
+        for _ in 0..80 {
+            t.note_map(4_000_000_000, true);
+        }
+        let v = evaluate_liveness(&t, td(), true, true, false, &loss(0, 0));
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "attempt->map");
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            false,
+            &LivenessLoss {
+                attempt_transport: 20,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "unverified");
+        assert_eq!(v.equation, "attempt->map");
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            false,
+            &LivenessLoss {
+                known_attempt_transport: false,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "unverified");
+        assert_eq!(v.equation, "attempt->map");
+    }
+
+    #[test]
+    fn e2f_absorbs_effects_tolerates_causes() {
+        // Only effects-side loss joins the bound: 100 maps
+        // with 80 copies verify on copy loss (effects) but
+        // stay silent on lifecycle cause-side loss, which
+        // has no term here at all.
+        let mut t = tally();
+        for _ in 0..100 {
+            t.note_map(4_000_000_000, true);
+        }
+        for _ in 0..80 {
+            t.note_copy(4_000_000_000, 1);
+        }
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            true,
+            &LivenessLoss {
+                cp: 20,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "verified");
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "map->copy");
+    }
+
+    #[test]
+    fn e3f_voids_on_unmap_misses() {
+        // Unmap misses void: the counter is exact and quiet,
+        // so voiding is precise and never collapses. 100
+        // unmaps with 80 copies stay silent with no misses
+        // (nothing absorbed) and go unverified on 20.
+        let mut t = tally();
+        for _ in 0..100 {
+            t.note_unmap(4_000_000_000, 2, false);
+        }
+        for _ in 0..80 {
+            t.note_copy(4_000_000_000, 2);
+        }
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "unmap->copy");
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            true,
+            &LivenessLoss {
+                lc_unmap: 20,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "unverified");
+        assert_eq!(v.equation, "unmap->copy");
+    }
+
+    #[test]
+    fn e2f_silent_without_lifecycle_despite_unknown_lc() {
+        // Copy-only silence still fires with lifecycle
+        // unknown: vacuous knowns keep the sync-only
+        // equations judging instead of auto-unverifying
+        // them (which would mask the silence behind the
+        // copy-needs-lifecycle verdict).
+        let mut t = tally();
+        for _ in 0..30 {
+            t.note_sync(4_000_000_000, true, 1);
+        }
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            false,
+            true,
+            &LivenessLoss {
+                known_lc: false,
+                known_lc_detail: false,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "map->copy");
+        assert_eq!(v.detail, "30 > 0");
+    }
+
+    #[test]
+    fn e3f_silent_without_lifecycle_despite_unknown_lc() {
+        // Same vacuous pin for the unmap->copy equation.
+        let mut t = tally();
+        for _ in 0..20 {
+            t.note_sync(4_000_000_000, false, 2);
+        }
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            false,
+            true,
+            &LivenessLoss {
+                known_lc: false,
+                known_lc_detail: false,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "unmap->copy");
+        assert_eq!(v.detail, "20 > 0");
+    }
+
+    #[test]
+    fn e2r_ignores_copy_side() {
+        // Copy-side loss sits on this cause side, so it is
+        // tolerated, never absorbed: 100 reverse copies with
+        // 80 maps stay silent with copy loss present.
+        let mut t = tally();
+        for _ in 0..80 {
+            t.note_map(4_000_000_000, true);
+        }
+        for _ in 0..100 {
+            t.note_copy(4_000_000_000, 1);
+        }
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            true,
+            &LivenessLoss {
+                cp: 50,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "copy->map");
+    }
+
+    #[test]
+    fn e3r_ignores_copy_side() {
+        // Same non-absorption pin for copy->unmap.
+        let mut t = tally();
+        for _ in 0..80 {
+            t.note_unmap(4_000_000_000, 2, false);
+        }
+        for _ in 0..100 {
+            t.note_copy(4_000_000_000, 2);
+        }
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            true,
+            &LivenessLoss {
+                cp: 50,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "copy->unmap");
     }
 
     #[test]

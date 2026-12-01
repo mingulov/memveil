@@ -73,8 +73,16 @@ CHAN_MV_PROGS = {
     "copy": ["mv_bounce", "mv_bounce_exit"],
 }
 
+# Loss attribution counts only unconditional emitters: the outer
+# programs emit only fail-path synths (enter emits nothing), so
+# their nesting-driven guard hits would inflate allowances and
+# the bpftool cross-check past real shortfalls (proven
+# over-report on 6.12-rt/7.1/7.3-rc3), mirroring the
+# record-loss sum. Presence still requires every program above.
+UNMAP_LOSS_PROGS = ["mv_unmap"]
+
 NONCOPY_PROGS = CHAN_MV_PROGS["attempt"] \
-    + CHAN_MV_PROGS["map"] + CHAN_MV_PROGS["unmap"] \
+    + CHAN_MV_PROGS["map"] + UNMAP_LOSS_PROGS \
     + CHAN_MV_PROGS["sync"]
 
 BOUNCE_PROG = CHAN_MV_PROGS["copy"][0]
@@ -85,6 +93,39 @@ POST_LATCH_KEYS = ("size_omitted", "duration_omitted",
                    "signal_omitted")
 LOWER_BOUND_LABEL = \
     "attempt loss counts are a lower bound before 6.7"
+# Wire text of the collector's concealment label
+# (src/capture/collector.rs detail finalization); the
+# reason grammar pins it byte for byte. Change both
+# together. Deliberately short: the detail reason has a
+# 512-char cap and the bound lives in provenance.
+CONCEAL_LABEL = "lifecycle loss counts are a lower bound"
+CONCEAL_PROGS = ("lifecycle.mv_map_result_misses",
+                 "lifecycle.mv_map_enter_misses",
+                 "lifecycle.mv_map_outer_misses")
+LC_DETAIL_PROGS = CONCEAL_PROGS + ("lifecycle.mv_unmap_misses",)
+PROVENANCE_PROGS = {"lifecycle.mv_map_result_misses": "mv_map_result",
+                    "lifecycle.mv_map_enter_misses": "mv_map_enter",
+                    "lifecycle.mv_map_outer_misses": "mv_map_outer",
+                    "lifecycle.mv_unmap_misses": "mv_unmap"}
+
+
+def canonical_u64(raw):
+    """Canonical unsigned-64 text or None.
+
+    The collectors emit plain decimal with no sign,
+    padding or leading zeros; anything else (including
+    values past 2**64-1) is not their output.
+    """
+    if not isinstance(raw, str):
+        return None
+    if not raw or (len(raw) > 1 and raw[0] == "0"):
+        return None
+    if any(ch < "0" or ch > "9" for ch in raw):
+        return None
+    if len(raw) > 20:
+        return None
+    val = int(raw)
+    return val if val <= 2 ** 64 - 1 else None
 
 MAX_EDGE_GAP_NS = 10 ** 9
 BUSY_MAX_EDGE_GAP_NS = 2 * 10 ** 9
@@ -637,6 +678,10 @@ def channel_allowance(miss_samples, start_ns, end_ns, chan,
         _, bounce_hi = miss_interval(miss_samples, start_ns,
                                      end_ns, [BOUNCE_PROG])
         return max(0, bounce_hi - recovered) + transport
+    if chan == "unmap":
+        _, mhi = miss_interval(miss_samples, start_ns, end_ns,
+                               UNMAP_LOSS_PROGS)
+        return mhi + transport
     _, mhi = miss_interval(miss_samples, start_ns, end_ns,
                            CHAN_MV_PROGS[chan])
     return mhi + transport
@@ -666,6 +711,7 @@ _DETAIL_SUFFIX_RE = (
     r"|; copy liveness unverified: lifecycle not captured))?"
     r"(?P<lower>; attempt loss counts are a lower bound "
     r"before 6\.7)?"
+    r"(?P<conceal>; lifecycle loss counts are a lower bound)?"
 )
 
 
@@ -698,11 +744,13 @@ def parse_detail_loss(reason):
     per-channel breakdown, an optional first unknown copy
     name plus at most one hook-liveness form (hooks silent,
     an equation unverified, or copy without lifecycle) plus
-    the optional pre-6.7 lower-bound label. Anything else is
+    the optional pre-6.7 lower-bound label plus the
+    optional lifecycle concealment label. Anything else is
     a grammar mismatch. The result carries channels
     (per-channel triples, None values for unavailable, None
     when the breakdown is absent), first_unknown_copy and
     liveness_suffix (each None when absent) and lower_bound
+    and conceal (each True when its label is present)
     beside the counters.
     """
     match = re.fullmatch(
@@ -725,6 +773,7 @@ def parse_detail_loss(reason):
     parsed["first_unknown_copy"] = match.group("first_name")
     parsed["liveness_suffix"] = match.group("live")
     parsed["lower_bound"] = match.group("lower") is not None
+    parsed["conceal"] = match.group("conceal") is not None
     expect = sum(parsed[k] for k in TRANSPORT_KEYS) \
         + parsed["recursion_missed"] \
         + sum(parsed[k] for k in POST_LATCH_KEYS)
@@ -864,6 +913,93 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
     if total_short == 0:
         return per, "EXACT", False, info
     return per, "SHORT-COVERED", False, info
+
+
+def check_conceal_label(session, loss, expect_lc,
+                        miss_samples=None, start_ns=None,
+                        end_ns=None):
+    """Concealment label check against admitted lifecycle.
+
+    A numeric detail claim on an admitted lifecycle run
+    always carries the lower-bound label: counter-free
+    fallbacks can hide cleanups with zero triggers, so
+    no unlabeled exact lifecycle claim stands. The label
+    needs the full evidence pair (channels breakdown
+    plus complete miss provenance) and partial status,
+    and the trigger bound must parse. Runs without
+    admitted lifecycle need none of it, and void
+    (null-loss) sessions skip. There is no fully-dark
+    exception: admitted lifecycle without the label
+    fails even with no other lifecycle evidence, since
+    records can exist without it. When bpftool samples
+    are given, each provenance counter must also cover
+    its independently sampled interval high: the
+    product window covers the capture window, so a
+    short count understates real misses. Returns fails.
+    """
+    if not isinstance(session, dict):
+        return ["conceal label needs session detail"]
+    try:
+        detail = session["quality"]["detail"]
+    except (KeyError, TypeError):
+        return ["conceal label needs session detail"]
+    if not isinstance(detail, dict) \
+            or detail.get("loss_count") is None:
+        return []
+    if not isinstance(loss, dict):
+        return ["conceal label needs session detail"]
+    labeled = bool(loss.get("conceal"))
+    if labeled and detail.get("status") != "partial":
+        return ["concealment label without partial status"]
+    channels = loss.get("channels") or {}
+    has_breakdown = "lifecycle" in channels
+    try:
+        evidence = session["environment"]["evidence"]
+        got = {item.get("source"): item.get("interpretation")
+               for item in evidence if isinstance(item, dict)}
+    except (KeyError, TypeError):
+        got = {}
+    complete = all(got.get(name) is not None
+                   for name in LC_DETAIL_PROGS)
+    any_evidence = has_breakdown or labeled or any(
+        got.get(name) is not None for name in LC_DETAIL_PROGS)
+    if not expect_lc:
+        if any_evidence:
+            return ["lifecycle evidence without admitted "
+                    "lifecycle"]
+        return []
+    if not labeled:
+        return ["admitted lifecycle lacks the lower-bound "
+                "label"]
+    if not has_breakdown:
+        return ["concealment label without lifecycle "
+                "breakdown"]
+    if not complete:
+        return ["concealment label without lifecycle "
+                "provenance"]
+    submit = channels["lifecycle"].get("submit_fail")
+    if submit is None:
+        return ["concealment triggers unverifiable "
+                "(lifecycle submit unavailable)"]
+    for name in LC_DETAIL_PROGS:
+        if canonical_u64(got[name]) is None:
+            return ["concealment triggers unverifiable "
+                    "(%s unparseable)" % name]
+    if miss_samples is None or start_ns is None \
+            or end_ns is None:
+        return []
+    for name in LC_DETAIL_PROGS:
+        try:
+            _, hi = miss_interval(
+                miss_samples, start_ns, end_ns,
+                [PROVENANCE_PROGS[name]])
+        except OracleError as exc:
+            return ["concealment triggers unverifiable "
+                    "(%s)" % exc]
+        if int(got[name]) < hi:
+            return ["lifecycle provenance %s=%s below "
+                    "bpftool %d" % (name, got[name], hi)]
+    return []
 
 
 def check_recursion_reported(miss_samples, start_ns, end_ns,
@@ -3361,11 +3497,13 @@ def evaluate_row(ev):
                      "workload", "aggregate_quality",
                      "aggregate_bounds", "floors",
                      "ceiling", "recursion_reported",
+                     "conceal_label",
                      "channels", "invariants", "bytes",
                      "oracle_bytes", "sectors", "sectors_idle",
                      "oracle_health", "capture_valid",
                      "busy_finalized", "busy_stop_reason",
-                     "busy_span", "busy_bounds", "busy_valid",
+                     "busy_span", "busy_bounds",
+                     "busy_conceal_label", "busy_valid",
                      "busy_report"):
             add(name, True, "no admitted caps", skipped=True)
         rec["ok"] = all(c["ok"] for c in rec["checks"])
@@ -3561,6 +3699,15 @@ def evaluate_row(ev):
     else:
         add("recursion_reported", False,
             "misses need progs/session")
+    if session is not None and loss is not None:
+        fails = check_conceal_label(
+            session, loss, "mapping-lifecycle" in admitted,
+            miss_samples, start, end)
+        add("conceal_label", not fails,
+            "; ".join(fails) or "concealment label matches admission")
+    else:
+        add("conceal_label", False,
+            "concealment needs session")
     per = {}
     overall = None
     attributed = {}
@@ -3847,6 +3994,28 @@ def evaluate_row(ev):
                     "busy oracle comparison failed")
             else:
                 add("busy_bounds", True, overall)
+        if busy_ok:
+            try:
+                busy_loss = parse_detail_loss(
+                    busy_session["quality"]["detail"].get("reason"))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                busy_loss = None
+            try:
+                busy_null = busy_session["quality"]["detail"].get(
+                    "loss_count") is None
+            except (KeyError, TypeError, AttributeError):
+                busy_null = False
+            if busy_null:
+                add("busy_conceal_label", True,
+                    "void busy session needs no label")
+            else:
+                fails = check_conceal_label(
+                    busy_session, busy_loss,
+                    "mapping-lifecycle" in admitted,
+                    busy_miss, busy_start, busy_end)
+                add("busy_conceal_label", not fails,
+                    "; ".join(fails)
+                    or "concealment label matches admission")
     if ev.get("busy_validate_rc") == 0:
         add("busy_valid", True,
             (ev.get("busy_validate_out") or "").strip()[:120])

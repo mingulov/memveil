@@ -255,12 +255,37 @@ leaves the copy to `mv_bounce_exit` and counts deferred in
 `mv_copy_fb`; a call neither program can match counts as
 `submit_fail`.
 
-`recursion_missed` charges exact copy loss: misses of every
-program except `mv_bounce` and `mv_bounce_exit`, plus
+`recursion_missed` charges exact loss for the unconditional
+emitters: misses of every program except `mv_bounce` and
+`mv_bounce_exit`, `mv_map_enter` and `mv_map_outer`, plus
 misses(`mv_bounce`) + deferred - recovered. Exit-only misses
-never lose a copy. Raw per-program misses with deferred and
-recovered persist as session evidence; a negative remainder
-contradicts the counters and makes detail loss unknown.
+never lose a copy. The outer programs emit only fail-path
+synths (enter emits nothing), so their nesting-driven guard
+hits would overstate loss; each excluded miss bounds at most
+one hidden synth, and only when the missed call's outer
+actually fails on a bypassing kernel. Raw per-program misses
+with deferred and recovered persist as session evidence; a
+negative remainder contradicts the counters and makes detail
+loss unknown.
+
+A measured lifecycle total is always a lower bound and
+detail says so: status `partial` with the reason suffix
+`lifecycle loss counts are a lower bound`. Map, outer
+entry/exit misses and lifecycle submit failures bound the
+counted concealment classes (one hidden synth each); the
+trigger sum in provenance bounds that gap. Outside it sit
+accepted rare residuals: idle-context (`pid_tgid` 0)
+cleanups are never synthesized, duplicate
+unassigned-cleanup marks can undercount on bypassing
+kernels, and foreign fills or a full pending table fall
+back without a miss. Each undercounts only, so the
+lower-bound direction always holds; recovering exactness
+needs an end-state generation audit or a BPF concealment
+counter, both follow-up work. The qualification harness
+checks label presence against admitted lifecycle captures
+both ways. Null stays reserved for unmeasurable loss
+(unreadable counters, post-snapshot activity), where even
+the measured total is unknown.
 
 The ten persisted names are `copy.mv_bounce_misses`,
 `copy.mv_bounce_exit_misses`, `copy.mv_sync_device_misses`,
@@ -385,12 +410,37 @@ equations count causes in F and effects over the whole run;
 reverse equations count effects in R and causes over the
 whole run. The five are attempt->map, map->copy, copy->map,
 unmap->copy, and copy->unmap. Each channel carries its own
-loss term of observed-minus-read records plus its program
-recursion misses, with deferred-minus-recovered entries for
-copy, so ring-full drops, skipped runs, drain-stranded, and
-rejected records are absorbed, never silent. The term is
-known only when the miss and fallback counters are
-readable; otherwise its equations stay unverified.
+loss term of observed-minus-read records plus the recursion
+misses of its unconditionally-emitting programs (the outer
+lifecycle programs are excluded like the record-loss sum;
+their raw counters persist in provenance and bound the
+conditional synth residual), with deferred-minus-recovered
+entries for copy, so ring-full drops, skipped runs,
+drain-stranded, and rejected records are absorbed, never
+silent. The term is known only when the miss and fallback
+counters are readable; otherwise its equations stay
+unverified. Only effects-side loss joins a bound
+(absorbing cause-side loss would double-count the
+masking already missing from the causes). Cause-side
+loss is tolerated within measured bounds instead: the
+provenance counters `liveness.attempt_masking`,
+`lifecycle.mv_map_result_misses`,
+`lifecycle.mv_unmap_misses`, `liveness.lc_base_masking`
+and `liveness.cp_base_masking` state exactly how much
+silence each equation could hide; absence means
+unknown, never zero. Two precise rare cases void
+rather than tolerate: attempt transport loss voids
+attempt->map, and unmap misses void unmap->copy. Map
+misses stay tolerated (routine nesting noise would
+collapse the gate), as does the aggregate base (it
+cannot split map from unmap transport, so voiding on
+it would false-fire). Copy-only runs judge the
+sync-only terms with the lifecycle terms vacuous.
+Hidden fail-path synths need no liveness term: every
+synth ships skip-sync forced and the tally excludes
+skip-sync unmaps, so concealed synths never enter an
+equation side. The trigger bound constrains the loss
+total only.
 
 Per equation, an empty window or a zero left-hand side is
 not exercised; unknown loss or a saturated counter is

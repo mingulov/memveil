@@ -606,6 +606,18 @@ pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecyclePr
     }
 }
 
+/// Lifecycle-only record-loss count: attempt plus the map-result
+/// and unmap misses. The outer entry/exit guard hits are
+/// excluded like the copy-detail sum: neither program emits
+/// unconditionally (enter emits nothing, outer only fail-path
+/// synths), so counting their nesting-driven guard hits would
+/// overstate known loss. None on wrap.
+pub fn lifecycle_only_loss_count(attempt: u64, lc: &LifecycleProgs) -> Option<u64> {
+    attempt
+        .checked_add(lc.map_misses)?
+        .checked_add(lc.unmap_misses)
+}
+
 /// One program identity read (name/misses valid when ok).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgInfo {
@@ -1816,8 +1828,8 @@ impl KernelSource for AyaKernel {
                     ..Default::default()
                 };
             }
-            let m1 = self.ch1.misses();
-            if !m1.ok {
+            let lc = self.ch1.misses_lifecycle();
+            if !lc.ok {
                 // Detail failures keep ok:true: the attempt count
                 // stays known and the collector voids only the
                 // detail side (Mojo parity).
@@ -1825,22 +1837,27 @@ impl KernelSource for AyaKernel {
                     ok: true,
                     message: String::new(),
                     attempt: m0.count,
-                    detail_error: format!("ch1 {}", m1.message),
+                    detail_error: format!("ch1 {}", lc.message),
                     ..Default::default()
                 };
             }
-            if m0.count > u64::MAX - m1.count {
+            let Some(count) = lifecycle_only_loss_count(m0.count, &lc) else {
                 return MissOut {
                     ok: false,
                     message: "recursion misses wrap".to_string(),
                     ..Default::default()
                 };
-            }
+            };
             return MissOut {
                 ok: true,
-                count: m0.count + m1.count,
+                count,
                 message: String::new(),
                 attempt: m0.count,
+                has_lc_detail: true,
+                lc_map: lc.map_misses,
+                lc_outer_enter: lc.outer_enter_misses,
+                lc_outer: lc.outer_misses,
+                lc_unmap: lc.unmap_misses,
                 ..Default::default()
             };
         }
@@ -1898,6 +1915,7 @@ impl KernelSource for AyaKernel {
             message: String::new(),
             attempt: m0.count,
             has_copy_detail: true,
+            has_lc_detail: self.ch1.present,
             bounce: cp.bounce,
             exit_misses: cp.exit_misses,
             sync_device: cp.sync_device,
@@ -1933,10 +1951,11 @@ mod tests {
         AyaKernel, ChannelPoller, ChannelSlot, PollRotation, added_fds, channel_attach_order,
         channel_detach_order, encode_frame, fb_flag_reason, fb_invalid_detail, fb_read_detail,
         fb_valid, fdinfo_u64, identify_copy_progs, identify_lifecycle_progs, join_op_message,
-        load_errno, os_errno, parse_prog_misses, parse_prog_name, poll_advance, prog_fds,
-        prog_info, rollback_order, rollback_piece, rotate_poll, session_message,
+        lifecycle_only_loss_count, load_errno, os_errno, parse_prog_misses, parse_prog_name,
+        poll_advance, prog_fds, prog_info, rollback_order, rollback_piece, rotate_poll,
+        session_message,
     };
-    use super::{KernelSource, PollOut};
+    use super::{KernelSource, LifecycleProgs, PollOut};
     use crate::bpf::{Channel, Frame, SessionError};
 
     struct ScriptPoller {
@@ -2145,6 +2164,40 @@ mod tests {
             ),
             Some(u64::MAX)
         );
+    }
+
+    fn lc_progs(map: u64, enter: u64, outer: u64, unmap: u64) -> LifecycleProgs {
+        LifecycleProgs {
+            ok: true,
+            message: String::new(),
+            map_misses: map,
+            outer_enter_misses: enter,
+            outer_misses: outer,
+            unmap_misses: unmap,
+        }
+    }
+
+    #[test]
+    fn lifecycle_only_count_excludes_outer_programs() {
+        // Lifecycle-only collection charges the same
+        // unconditional emitters as the copy-detail sum:
+        // nonzero outer guard hits must not move the count.
+        let lc = lc_progs(7, 1687, 3374, 11);
+        assert_eq!(lifecycle_only_loss_count(5, &lc), Some(5 + 7 + 11));
+        let quiet = lc_progs(7, 0, 0, 11);
+        assert_eq!(lifecycle_only_loss_count(5, &lc), Some(5 + 7 + 11));
+        assert_eq!(
+            lifecycle_only_loss_count(5, &quiet),
+            lifecycle_only_loss_count(5, &lc)
+        );
+    }
+
+    #[test]
+    fn lifecycle_only_count_wrap_is_none() {
+        let lc = lc_progs(1, u64::MAX, u64::MAX, 0);
+        assert_eq!(lifecycle_only_loss_count(u64::MAX, &lc), None);
+        let lc = lc_progs(0, 0, 0, 1);
+        assert_eq!(lifecycle_only_loss_count(u64::MAX, &lc), None);
     }
 
     #[test]
