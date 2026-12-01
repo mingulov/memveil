@@ -419,18 +419,28 @@ entries for copy, so ring-full drops, skipped runs,
 drain-stranded, and rejected records are absorbed, never
 silent. The term is known only when the miss and fallback
 counters are readable; otherwise its equations stay
-unverified. The cause-side equations absorb their masking
-loss, since loss on the cause side can only hide silence
-up to the absorbed terms: attempt->map absorbs
-attempt-side loss (transport plus attempt misses),
-map->copy absorbs the lifecycle base plus map misses, and
-unmap->copy absorbs the base plus unmap misses. A held
-inequality stays sound; copy-only runs judge the sync-only
-terms with the lifecycle terms vacuous. Hidden fail-path
-synths need no liveness term: every synth ships skip-sync
-forced and the tally excludes skip-sync unmaps, so
-concealed synths never enter an equation side. The
-trigger bound constrains the loss total only.
+unverified. Only effects-side loss joins a bound
+(absorbing cause-side loss would double-count the
+masking already missing from the causes). Cause-side
+loss is tolerated within measured bounds instead: the
+provenance counters `liveness.attempt_masking`,
+`lifecycle.mv_map_result_misses`,
+`lifecycle.mv_unmap_misses`, `liveness.lc_base_masking`
+and `liveness.cp_base_masking` state exactly how much
+silence each equation could hide; absence means
+unknown, never zero. Two precise rare cases void
+rather than tolerate: attempt transport loss voids
+attempt->map, and unmap misses void unmap->copy. Map
+misses stay tolerated (routine nesting noise would
+collapse the gate), as does the aggregate base (it
+cannot split map from unmap transport, so voiding on
+it would false-fire). Copy-only runs judge the
+sync-only terms with the lifecycle terms vacuous.
+Hidden fail-path synths need no liveness term: every
+synth ships skip-sync forced and the tally excludes
+skip-sync unmaps, so concealed synths never enter an
+equation side. The trigger bound constrains the loss
+total only.
 
 Per equation, an empty window or a zero left-hand side is
 not exercised; unknown loss or a saturated counter is

@@ -3805,15 +3805,7 @@ impl Collector {
     /// Per-channel program misses; unknown unless exactly provable.
     fn liveness_misses(&self, is_copy: bool) -> (u64, bool) {
         let top = u64::MAX;
-        let detail = if is_copy {
-            self.rec_has_detail
-        } else {
-            // Lifecycle-only runs carry lifecycle detail
-            // without copy detail; the combined term equals
-            // the aggregate fallback exactly there.
-            self.rec_has_detail || self.rec_has_lc_detail
-        };
-        if detail {
+        if self.rec_has_detail {
             let mut parts: Vec<u64> = Vec::new();
             if is_copy {
                 // Entry misses and deferrals lose a record unless the exit recovered it.
@@ -3875,14 +3867,10 @@ impl Collector {
     /// never observe, so per-channel misses join the loss;
     /// the copy channel nets entry misses plus deferrals
     /// minus exit recoveries, which neither path observed.
-    fn liveness_channel_loss(
-        &self,
-        start: &[u64],
-        end: &[u64],
-        has_cut: bool,
-        seen: u64,
-        is_copy: bool,
-    ) -> (u64, bool) {
+    /// One channel's transport/stranded base (observed minus
+    /// seen) with its checks. Shared by the loss term and
+    /// the persisted masking bound (single source).
+    fn liveness_channel_base(start: &[u64], end: &[u64], has_cut: bool, seen: u64) -> (u64, bool) {
         if !has_cut {
             return (0, false);
         }
@@ -3911,12 +3899,26 @@ impl Collector {
         if seen > delta {
             return (0, false);
         }
+        (delta - seen, true)
+    }
+
+    fn liveness_channel_loss(
+        &self,
+        start: &[u64],
+        end: &[u64],
+        has_cut: bool,
+        seen: u64,
+        is_copy: bool,
+    ) -> (u64, bool) {
+        let (base, ok) = Self::liveness_channel_base(start, end, has_cut, seen);
+        if !ok {
+            return (0, false);
+        }
         let misses = self.liveness_misses(is_copy);
         if !misses.1 {
             return (0, false);
         }
         let top = u64::MAX;
-        let base = delta - seen;
         if base > top - misses.0 {
             return (0, false);
         }
@@ -3945,39 +3947,24 @@ impl Collector {
                 true,
             );
         }
-        // Split terms for the cause-side equations. The base is
-        // the combined term minus the detail misses (exact
-        // inverse: the combined term adds them checked, and the
-        // fallback path never serves split detail). Known
-        // exactly when the values are valid.
-        let (split_base, split_map, split_unmap, split_known) =
-            if self.rec_has_lc_detail && loss_lc.1 {
-                let misses = self.liveness_misses(false);
-                if misses.1 && misses.0 <= loss_lc.0 {
-                    (
-                        loss_lc.0 - misses.0,
-                        self.rec_lc_map,
-                        self.rec_lc_unmap,
-                        true,
-                    )
-                } else {
-                    (0, 0, 0, false)
-                }
-            } else {
-                (0, 0, 0, false)
-            };
-        let (attempt_side, known_attempt) = self.liveness_attempt_side();
+        // Void terms: attempt transport for E1, unmap misses
+        // for E3f. Both are precise and rare, so voiding is
+        // exact and never collapses; everything else
+        // cause-side is tolerated (bounded, documented).
+        let (attempt_transport, known_attempt_transport) = self.liveness_attempt_transport();
         let loss = LivenessLoss {
             lc: loss_lc.0,
             cp: loss_cp.0,
             known_lc: loss_lc.1,
             known_cp: loss_cp.1,
-            lc_base: split_base,
-            lc_map: split_map,
-            lc_unmap: split_unmap,
-            attempt_side,
-            known_lc_detail: split_known,
-            known_attempt,
+            lc_unmap: if self.rec_has_lc_detail {
+                self.rec_lc_unmap
+            } else {
+                0
+            },
+            attempt_transport,
+            known_lc_detail: self.rec_has_lc_detail,
+            known_attempt_transport,
         };
         evaluate_liveness(
             &self.live,
@@ -3989,30 +3976,29 @@ impl Collector {
         )
     }
 
-    /// Attempt-side masking for E1: channel-0 transport loss
-    /// plus attempt recursion misses. Channel-0 stats only:
-    /// the pooled counters would double-count lifecycle
-    /// transport (already inside the lifecycle base) and
-    /// over-bound with copy transport outside E1's masking
-    /// class. Unknown unless the attempt cut, stats and miss
-    /// count all read.
-    fn liveness_attempt_side(&self) -> (u64, bool) {
+    /// Attempt transport loss for E1's void: channel-0
+    /// submit/malformed/dropped, no misses (misses are
+    /// routine nesting noise and stay tolerated). Channel-0
+    /// stats only, so other channels' transport never leaks
+    /// in; on single-channel runs the pooled counters are
+    /// channel-0 exactly (per-channel reads exist only
+    /// with extra channels). Unknown unless the attempt
+    /// cut and stats both read.
+    fn liveness_attempt_transport(&self) -> (u64, bool) {
         if !self.has_end_cut || !submit_valid(&self.end_vals) {
             return (0, false);
         }
-        if !self.stats_start_ch0.ok || !self.stats_final_ch0.ok {
-            return (0, false);
-        }
-        if !self.attempt_known {
+        let (start, end) = if self.extra_channels() {
+            (&self.stats_start_ch0, &self.stats_final_ch0)
+        } else {
+            (&self.stats_start, &self.stats_final)
+        };
+        if !start.ok || !end.ok {
             return (0, false);
         }
         let top = u64::MAX;
         let mut total = self.end_vals[CNT_SUBMIT_FAIL];
-        for part in [
-            self.stats_final_ch0.malformed - self.stats_start_ch0.malformed,
-            self.stats_final_ch0.dropped - self.stats_start_ch0.dropped,
-            self.attempt_missed,
-        ] {
+        for part in [end.malformed - start.malformed, end.dropped - start.dropped] {
             if total > top - part {
                 return (0, false);
             }
@@ -4726,6 +4712,35 @@ impl Collector {
         if self.rec_has_detail {
             Self::provenance(&mut out, "copy.deferred", &format_u64(self.rec_deferred));
             Self::provenance(&mut out, "copy.recovered", &format_u64(self.rec_recovered));
+        }
+        // Tolerated masking bounds (auditability for the
+        // cause-side tolerance in the liveness equations).
+        // Each emits only when measured; absence means
+        // unknown, never zero.
+        let (attempt_transport, transport_known) = self.liveness_attempt_transport();
+        if transport_known
+            && self.attempt_known
+            && let Some(bound) = attempt_transport.checked_add(self.attempt_missed)
+        {
+            Self::provenance(&mut out, "liveness.attempt_masking", &format_u64(bound));
+        }
+        let (lc_base, lc_base_known) = Self::liveness_channel_base(
+            &self.start_vals_lc,
+            &self.end_vals_lc,
+            self.has_end_cut_lc,
+            self.live.seen_lc,
+        );
+        if lc_base_known {
+            Self::provenance(&mut out, "liveness.lc_base_masking", &format_u64(lc_base));
+        }
+        let (cp_base, cp_base_known) = Self::liveness_channel_base(
+            &self.start_vals_cp,
+            &self.end_vals_cp,
+            self.has_end_cut_cp,
+            self.live.seen_cp,
+        );
+        if cp_base_known {
+            Self::provenance(&mut out, "liveness.cp_base_masking", &format_u64(cp_base));
         }
         if self.unknown_copy_slot_read != 0 {
             Self::provenance(
@@ -8051,13 +8066,14 @@ mod tests {
     }
 
     #[test]
-    fn liveness_attempt_side_ignores_other_channels() {
-        // E1 absorbs channel-0 transport only: pooled
+    fn liveness_attempt_transport_ignores_other_channels() {
+        // E1 voids on channel-0 transport only: pooled
         // malformed/dropped from other channels must not
-        // move its bound (lifecycle transport already sits
-        // inside the lifecycle base; copy transport is
-        // outside E1's masking class entirely).
+        // move it, and misses stay out (routine nesting
+        // noise, tolerated). On single-channel runs the
+        // pooled counters are channel-0 exactly.
         let mut collector = Collector::new(CollectorConfig::default());
+        collector.cfg.has_lifecycle = true;
         collector.has_end_cut = true;
         collector.end_vals = cut(1, 0, 1, 0);
         collector.stats_start_ch0 = super::stats_out_blank(true);
@@ -8066,12 +8082,98 @@ mod tests {
         collector.stats_final = super::stats_out_blank(true);
         collector.stats_final.malformed = 100;
         collector.stats_final.dropped = 100;
-        collector.attempt_known = true;
-        assert_eq!(collector.liveness_attempt_side(), (0, true));
+        collector.attempt_missed = 50;
+        assert_eq!(collector.liveness_attempt_transport(), (0, true));
         collector.stats_final_ch0.malformed = 7;
         collector.stats_final_ch0.dropped = 3;
-        collector.attempt_missed = 5;
-        assert_eq!(collector.liveness_attempt_side(), (15, true));
+        assert_eq!(collector.liveness_attempt_transport(), (10, true));
+        collector.has_end_cut = false;
+        assert_eq!(collector.liveness_attempt_transport(), (0, false));
+        let mut solo = Collector::new(CollectorConfig::default());
+        solo.has_end_cut = true;
+        solo.end_vals = cut(1, 0, 1, 0);
+        solo.stats_start = super::stats_out_blank(true);
+        solo.stats_final = super::stats_out_blank(true);
+        solo.stats_final.malformed = 4;
+        solo.stats_final.dropped = 6;
+        assert_eq!(solo.liveness_attempt_transport(), (10, true));
+    }
+
+    #[test]
+    fn liveness_channel_base_checks_cuts() {
+        // The base needs valid cuts, identity, flags and
+        // seen within delta; anything else is unknown, not
+        // zero.
+        assert_eq!(
+            Collector::liveness_channel_base(&zero_cut(), &cut5(4, 0, 1, 0, 3), true, 1),
+            (3, true)
+        );
+        assert_eq!(
+            Collector::liveness_channel_base(&zero_cut(), &cut5(4, 0, 1, 0, 3), false, 1),
+            (0, false)
+        );
+        assert_eq!(
+            Collector::liveness_channel_base(&zero_cut(), &cut5(4, 0, 1, 0, 3), true, 5),
+            (0, false)
+        );
+        assert_eq!(
+            Collector::liveness_channel_base(&[], &cut5(4, 0, 1, 0, 3), true, 1),
+            (0, false)
+        );
+    }
+
+    #[test]
+    fn masking_bounds_persist_when_measured() {
+        // Lifecycle transport lands in provenance as the
+        // tolerated-masking bound: observed 4 with 1 seen
+        // persists base 3. Copy has no channel here, so its
+        // bound stays absent (unknown, never zero).
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let misses = MissOut {
+            ok: true,
+            has_copy_detail: true,
+            has_lc_detail: true,
+            ..MissOut::default()
+        };
+        let opts = RunOpts {
+            misses,
+            misses2: MissOut::default(),
+            use_misses2: false,
+            channels: 2,
+            ..RunOpts::default()
+        };
+        let c = run_case(
+            tmp.as_str(),
+            vec![lc_raw(1, 1, 1, 121, 1021, 4096, 41)],
+            zero_cut(),
+            cut5(4, 16384, 1, 4096, 3),
+            1,
+            zero_cut(),
+            0,
+            &opts,
+        );
+        assert_eq!(c.outcome, "finalized");
+        assert!(
+            c.session
+                .contains("\"source\":\"liveness.lc_base_masking\",\"interpretation\":\"3\"")
+        );
+        assert!(!c.session.contains("liveness.cp_base_masking"));
+    }
+
+    #[test]
+    fn masking_bounds_absent_without_channels() {
+        // Attempt-only runs persist the attempt bound and
+        // nothing else: absent channels emit no masking
+        // evidence at all.
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let c = one_attempt_run_opts(&tmp, misses_of(0, 0), MissOut::default(), false);
+        assert_eq!(c.outcome, "finalized");
+        assert!(
+            c.session
+                .contains("\"source\":\"liveness.attempt_masking\",\"interpretation\":\"0\"")
+        );
+        assert!(!c.session.contains("liveness.lc_base_masking"));
+        assert!(!c.session.contains("liveness.cp_base_masking"));
     }
 
     #[test]
@@ -12278,7 +12380,8 @@ mod tests {
         assert_eq!(c.end_reason, "error");
         assert_eq!(c.outcome, "error");
         assert!(!c.session.contains("hooks silent"));
-        assert!(!c.session.contains("liveness"));
+        assert!(!c.session.contains("liveness verified"));
+        assert!(!c.session.contains("liveness unverified"));
     }
 
     #[test]
@@ -12541,7 +12644,7 @@ mod tests {
 {"schema_version":"0.1.1","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","profile_id":"test-profile-1","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{"profile_id":"test-profile-1"},"value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"algorithm":"sha256","events_bytes":"2168","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"7e4f612a4f54e91938d3e5850d243a8ab40945a88ab0deb283b82c8257d3a24e","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","marker":"0","counter_snapshot":"4"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No observer context in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without pending operation)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without pending operation","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0","delivered":"0"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No observer context in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without pending operation)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without pending operation","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0","delivered":"0"}}"#;
     // Slow identity-budget crossing (~3 min in debug builds): run explicitly with
     // -- --ignored. The boundary is proven; the cost is per-line SHA-256 + encode.
     #[test]
