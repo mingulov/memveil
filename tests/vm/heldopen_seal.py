@@ -24,17 +24,17 @@ and the attach grammar (heldopen_guest LC_SITES/CP_SITES,
 AST-equal to the battery's).
 """
 
-# Retained seal roots (dist/retained-183254e9.../).
-CANDIDATE_SHA256 = "183254e91922adba7e7f782bf1089eb8286961ac" \
-    "69193980176926716d097bd5"
+# Retained seal roots (dist/retained-b2ff1361.../).
+CANDIDATE_SHA256 = "b2ff1361d62ba0513ff02100ee809a9287d7e6aa" \
+    "e819b43d1367f44a99b625dd"
 CANDIDATE_SCHEMA = "memveil-candidate/2"
-SOURCE_COMMIT = "378cdf34a4fd76c5b1ff817fc3b7cb8c45a219f0"
-SOURCE_TREE = "ab7ebef62faa271c3da0974ae5046e98056a8493"
-BUNDLE_MANIFEST_SHA256 = "feb3d942c47e0d41f8794a7e5cc3a19ddda60afe" \
-    "e304e1fb1d8e5acfa0045fa3"
-BUNDLE_SHA256 = "fe0b727685cea5b7d241589628b68c071458478a" \
-    "953855c3d1dff63d70092f23"
-BUNDLE_SIZE = 2141428
+SOURCE_COMMIT = "b4d6e75e38c12d67721959468064a81ca211abe7"
+SOURCE_TREE = "b5ad79d16085409f5b024bcc85f4da53cf84300d"
+BUNDLE_MANIFEST_SHA256 = "f4d8740b5d9d4c1d863a9d377e7294dcfdde07e3" \
+    "07c1ea506ff91ef2bf4c0564"
+BUNDLE_SHA256 = "b467f6527979401cad174e7141591b32c1f72bdd" \
+    "6efee1648aaa794da5df8f0c"
+BUNDLE_SIZE = 2143220
 
 # Human label for receipts and probe output: the retained
 # seal's candidate ID, single-sourced with the manifest

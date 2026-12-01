@@ -786,7 +786,7 @@ MANIFEST_BPF_ENTRY = "bpf/swiotlb_%s.bpf.o"
 # worktree bytes before trusting them; dirt fails the pin
 # exactly as a missing object would.
 SEALED_SOURCE_COMMIT = \
-    "378cdf34a4fd76c5b1ff817fc3b7cb8c45a219f0"
+    "b4d6e75e38c12d67721959468064a81ca211abe7"
 SEALED_FIXTURE_BLOBS = {
     "attempt": "27f0ad3896a83bd3fdba34e4bffb5e553cba2a8a",
     "lifecycle": "ac3fbc92255c70e85abb06c9a049f202977d32ae",

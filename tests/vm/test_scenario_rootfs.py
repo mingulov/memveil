@@ -46,7 +46,7 @@ kmt = _load_tool()
 
 # Documented 4-way equality bytes (deb, manifest, sealed fixture,
 # release set) for the sealed source.
-SEALED_COMMIT = "378cdf34a4fd76c5b1ff817fc3b7cb8c45a219f0"
+SEALED_COMMIT = "b4d6e75e38c12d67721959468064a81ca211abe7"
 SEALED_ATTEMPT = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
     "f1f9119f9f5ec2c07ad24391"
 SEALED_LIFECYCLE = "a92821e800ad1904b9094ff4d866cb6410056e0e" \
