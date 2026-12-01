@@ -49,20 +49,20 @@ import tomllib
 
 # Retained seal manifest digest (sha256 of the sealed
 # candidate.json bytes) and manifest schema.
-CANDIDATE_SHA256 = "b2ff1361d62ba0513ff02100ee809a9287d7e6aa" \
-    "e819b43d1367f44a99b625dd"
+CANDIDATE_SHA256 = "f38d5bf5e9360527685b90e865854ed9bd95a61e" \
+    "213916f0215c1aee39118178"
 CANDIDATE_SCHEMA = "memveil-candidate/2"
 
 # Sealed source identity (manifest "source" section).
-SOURCE_COMMIT = "b4d6e75e38c12d67721959468064a81ca211abe7"
-SOURCE_TREE = "b5ad79d16085409f5b024bcc85f4da53cf84300d"
+SOURCE_COMMIT = "6524853d6200183369db1aaf01bc9780edcf1bd1"
+SOURCE_TREE = "9688da6ab714a5ec633fb11fb9a2817f4e4952e8"
 
 # Sealed bundle (tarball bytes, size, inner manifest).
-BUNDLE_MANIFEST_SHA256 = "f4d8740b5d9d4c1d863a9d377e7294dcfdde07e3" \
-    "07c1ea506ff91ef2bf4c0564"
-BUNDLE_SHA256 = "b467f6527979401cad174e7141591b32c1f72bdd" \
-    "6efee1648aaa794da5df8f0c"
-BUNDLE_SIZE = 2143220
+BUNDLE_MANIFEST_SHA256 = "a320630f3845b5fbbd7a3f4482c78ef554a99292" \
+    "8d19147990bfac190de5c728"
+BUNDLE_SHA256 = "62bcb1349c55d932d1ac45dcb20f1cc86a920987" \
+    "1328fbd4e1ebc40ad4995827"
+BUNDLE_SIZE = 2143341
 
 # Sealed BPF members (sha256 of the object bytes).
 LC_SHA256 = "a92821e800ad1904b9094ff4d866cb64" \
