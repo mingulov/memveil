@@ -1710,12 +1710,29 @@ def _loss_text(**over):
     return "detail loss %d (%s)" % (total, parts)
 
 
+def _lc_admitted(ev):
+    return (ev.get("entry", {}).get("expected", {}).get(
+        "mapping-lifecycle", {}).get("verdict") == "admitted")
+
+
 def _set_session_loss(ev, **over):
     session = json.loads(ev["session_text"])
     vals = {key: over.get(key, 0) for key in _LOSS_KEYS}
-    session["quality"]["detail"]["reason"] = _loss_text(**over)
+    base = _loss_text(**over)
+    if _lc_admitted(ev):
+        session["quality"]["detail"]["reason"] = _honest_lc_reason(
+            base)
+    else:
+        session["quality"]["detail"]["reason"] = base
     session["quality"]["detail"]["loss_count"] = str(
         sum(vals.values()))
+    evidence = session["environment"]["evidence"]
+    evidence[:] = [item for item in evidence
+                   if not (isinstance(item, dict)
+                           and item.get("source", "").startswith(
+                               "lifecycle.mv_"))]
+    if _lc_admitted(ev):
+        evidence += _lc_provenance()
     ev["session_text"] = json.dumps(session)
 
 
@@ -1864,7 +1881,8 @@ def _prov_session(reason, status, loss, prov):
 def _zero_triggers():
     return {"lifecycle.mv_map_result_misses": 0,
             "lifecycle.mv_map_enter_misses": 0,
-            "lifecycle.mv_map_outer_misses": 0}
+            "lifecycle.mv_map_outer_misses": 0,
+            "lifecycle.mv_unmap_misses": 0}
 
 
 def test_parse_detail_loss_accepts_conceal_label():
@@ -1977,14 +1995,16 @@ def test_check_conceal_label_provenance_needs_label():
     assert "lacks the lower-bound label" in fails[0]
 
 
-def test_check_conceal_label_skips_fully_dark_admitted():
-    # No breakdown, no provenance, no label: the row's
-    # channels gate it (they cannot pass without
-    # records), so the check stays out.
+def test_check_conceal_label_fails_fully_dark_admitted():
+    # No breakdown, no provenance, no label on an
+    # admitted run fails: records can exist without any
+    # of it, so there is no fully-dark exception.
     reason = _loss_text()
     loss = km.parse_detail_loss(reason)
     session = _prov_session(reason, "partial", "0", {})
-    assert km.check_conceal_label(session, loss, True) == []
+    fails = km.check_conceal_label(session, loss, True)
+    assert len(fails) == 1
+    assert "lacks the lower-bound label" in fails[0]
 
 
 def test_check_conceal_label_submit_unavailable_fails():
@@ -2009,6 +2029,46 @@ def test_check_conceal_label_unparseable_provenance_fails():
     fails = km.check_conceal_label(session, loss, True)
     assert len(fails) == 1
     assert "unparseable" in fails[0]
+
+
+def test_canonical_u64_accepts_plain_decimal():
+    assert km.canonical_u64("0") == 0
+    assert km.canonical_u64("7") == 7
+    assert km.canonical_u64("18446744073709551615") == 2 ** 64 - 1
+
+
+def test_canonical_u64_rejects_noncanonical():
+    for raw in ("", " 12", "12 ", "+12", "-1", "007", "0x10",
+                "1_000", "18446744073709551616", "99999999999999999999",
+                "12.0", "nan", None, 12, 12.0, True, b"12"):
+        assert km.canonical_u64(raw) is None, repr(raw)
+
+
+def test_check_conceal_label_rejects_padded_trigger():
+    reason = _labeled(_loss_text() + _lc_channels())
+    loss = km.parse_detail_loss(reason)
+    prov = dict(_zero_triggers())
+    prov["lifecycle.mv_map_enter_misses"] = " 2"
+    session = _prov_session(reason, "partial", "0", prov)
+    fails = km.check_conceal_label(session, loss, True)
+    assert len(fails) == 1
+    assert "unparseable" in fails[0]
+
+
+def test_check_conceal_label_unmap_only_is_lifecycle_evidence():
+    # Unmap provenance alone counts as lifecycle
+    # evidence: without admission it fails, and with
+    # admission but nothing else it needs the label.
+    reason = _loss_text()
+    loss = km.parse_detail_loss(reason)
+    prov = {"lifecycle.mv_unmap_misses": 0}
+    session = _prov_session(reason, "partial", "0", prov)
+    fails = km.check_conceal_label(session, loss, False)
+    assert len(fails) == 1
+    assert "without admitted lifecycle" in fails[0]
+    fails = km.check_conceal_label(session, loss, True)
+    assert len(fails) == 1
+    assert "lacks the lower-bound label" in fails[0]
 
 
 def test_check_conceal_label_skips_unadmitted():
@@ -4631,6 +4691,30 @@ def _miss_snaps_text():
     return [(t, json.dumps(p)) for t, p in snaps]
 
 
+def _lc_provenance(map_misses=0, enter_misses=0, outer_misses=0,
+                   unmap_misses=0):
+    return [
+        {"type": "provenance",
+         "source": "lifecycle.mv_map_result_misses",
+         "interpretation": str(map_misses)},
+        {"type": "provenance",
+         "source": "lifecycle.mv_map_enter_misses",
+         "interpretation": str(enter_misses)},
+        {"type": "provenance",
+         "source": "lifecycle.mv_map_outer_misses",
+         "interpretation": str(outer_misses)},
+        {"type": "provenance",
+         "source": "lifecycle.mv_unmap_misses",
+         "interpretation": str(unmap_misses)},
+    ]
+
+
+def _honest_lc_reason(base):
+    # Admitted lifecycle always carries the breakdown and
+    # the lower-bound label, in grammar order.
+    return base + _lc_channels() + "; " + km.CONCEAL_LABEL
+
+
 def _session_text(recovered=0):
     return json.dumps({
         "product": {"name": "memveil", "version": "memveil-0.1.1"},
@@ -4638,8 +4722,9 @@ def _session_text(recovered=0):
                                "end_ns": "2000"}},
         "quality": {"detail": {"status": "partial",
                                "loss_count": "12",
-                               "reason": _loss_text(
-                                   recursion_missed=12)},
+                               "reason": _honest_lc_reason(
+                                   _loss_text(
+                                       recursion_missed=12))},
                     "aggregate": {"status": "complete_for_scope",
                                   "loss_count": "0",
                                   "scope": "counter snapshots "
@@ -4648,7 +4733,8 @@ def _session_text(recovered=0):
             {"type": "provenance", "source": "copy.deferred",
              "interpretation": "0"},
             {"type": "provenance", "source": "copy.recovered",
-             "interpretation": str(recovered)}]},
+             "interpretation": str(recovered)}]
+            + _lc_provenance()},
     })
 
 
@@ -4716,7 +4802,7 @@ def _ev_pass():
         "busy_out_text": "phase busy start_ns 2500000000 "
                          "end_ns 25500000000 bytes 104857600 "
                          "ios 100\nbuf busy mod4096=0\n",
-        "busy_session_text": json.dumps(_busy2_session()),
+        "busy_session_text": json.dumps(_honest_busy_session()),
         "busy_miss_snaps": _busy_miss_snaps_text(),
         "busy_counters": {"swiotlb.bounce_attempts": 2500,
                           "swiotlb.requested_bytes":
@@ -4752,6 +4838,17 @@ def test_evaluate_full_row_passes():
     assert _check(rec, "floors")["ok"]
     assert _check(rec, "invariants")["ok"]
     assert _check(rec, "capture_valid")["ok"]
+
+
+def _honest_busy_session(**over):
+    # _ev_pass busy leg with honest lifecycle evidence:
+    # breakdown, provenance and the lower-bound label.
+    session = _busy2_session(**over)
+    session["quality"]["detail"]["reason"] = _honest_lc_reason(
+        session["quality"]["detail"]["reason"])
+    session["quality"]["detail"]["status"] = "partial"
+    session["environment"]["evidence"] += _lc_provenance()
+    return session
 
 
 def _ev_labeled_triggers(labeled):
@@ -4790,10 +4887,19 @@ def test_evaluate_unlabeled_triggers_row_fails():
         _check(rec, "conceal_label")["detail"]
 
 
+def _insert_before_label(reason, suffix):
+    # Liveness/first-unknown suffixes precede the
+    # concealment label in grammar order.
+    tail = "; " + km.CONCEAL_LABEL
+    assert reason.endswith(tail), reason[-60:]
+    return reason[:len(reason) - len(tail)] + suffix + tail
+
+
 def test_evaluate_covered_row_stands_with_liveness_suffix():
     ev = _ev_pass()
     session = json.loads(ev["session_text"])
-    session["quality"]["detail"]["reason"] += _SUFFIX_UNVERIFIED
+    session["quality"]["detail"]["reason"] = _insert_before_label(
+        session["quality"]["detail"]["reason"], _SUFFIX_UNVERIFIED)
     ev["session_text"] = json.dumps(session)
     rec = km.evaluate_row(ev)
     assert not rec["ok"], rec["detail"]
@@ -5019,6 +5125,7 @@ def _btf_refused_caps(status_available):
 
 def test_evaluate_nobtf_row_passes_with_codes():
     ev = _ev_pass()
+    ev["busy_session_text"] = json.dumps(_busy2_session())
     entry = _admitted_entry()
     entry["expected"] = {
         "attempt-trace": {"verdict": "admitted",

@@ -427,7 +427,11 @@ map->copy absorbs the lifecycle base plus map misses, and
 unmap->copy absorbs the base plus unmap misses plus the
 trigger bound. A held inequality stays sound; copy-only
 runs judge the sync-only terms with the lifecycle terms
-vacuous.
+vacuous. Submit failures legitimately appear in both the
+base (their lost record) and the triggers (their
+possibly-concealed cleanup): the base cannot split by
+kind, so the overlap is inherent, and each side covers
+real masking the other cannot see.
 
 Per equation, an empty window or a zero left-hand side is
 not exercised; unknown loss or a saturated counter is

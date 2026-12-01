@@ -102,6 +102,26 @@ CONCEAL_LABEL = "lifecycle loss counts are a lower bound"
 CONCEAL_PROGS = ("lifecycle.mv_map_result_misses",
                  "lifecycle.mv_map_enter_misses",
                  "lifecycle.mv_map_outer_misses")
+LC_DETAIL_PROGS = CONCEAL_PROGS + ("lifecycle.mv_unmap_misses",)
+
+
+def canonical_u64(raw):
+    """Canonical unsigned-64 text or None.
+
+    The collectors emit plain decimal with no sign,
+    padding or leading zeros; anything else (including
+    values past 2**64-1) is not their output.
+    """
+    if not isinstance(raw, str):
+        return None
+    if not raw or (len(raw) > 1 and raw[0] == "0"):
+        return None
+    if any(ch < "0" or ch > "9" for ch in raw):
+        return None
+    if len(raw) > 20:
+        return None
+    val = int(raw)
+    return val if val <= 2 ** 64 - 1 else None
 
 MAX_EDGE_GAP_NS = 10 ** 9
 BUSY_MAX_EDGE_GAP_NS = 2 * 10 ** 9
@@ -902,10 +922,10 @@ def check_conceal_label(session, loss, expect_lc):
     plus complete miss provenance) and partial status,
     and the trigger bound must parse. Runs without
     admitted lifecycle need none of it, and void
-    (null-loss) sessions skip. A fully dark admitted
-    run (no breakdown, no provenance, no label) also
-    skips: its channels cannot pass without records, so
-    they gate the row. Returns fails.
+    (null-loss) sessions skip. There is no fully-dark
+    exception: admitted lifecycle without the label
+    fails even with no other lifecycle evidence, since
+    records can exist without it. Returns fails.
     """
     if not isinstance(session, dict):
         return ["conceal label needs session detail"]
@@ -930,19 +950,15 @@ def check_conceal_label(session, loss, expect_lc):
     except (KeyError, TypeError):
         got = {}
     complete = all(got.get(name) is not None
-                   for name in CONCEAL_PROGS)
+                   for name in LC_DETAIL_PROGS)
     any_evidence = has_breakdown or labeled or any(
-        got.get(name) is not None for name in CONCEAL_PROGS)
+        got.get(name) is not None for name in LC_DETAIL_PROGS)
     if not expect_lc:
         if any_evidence:
             return ["lifecycle evidence without admitted "
                     "lifecycle"]
         return []
     if not labeled:
-        if not has_breakdown and not any(
-                got.get(name) is not None
-                for name in CONCEAL_PROGS):
-            return []
         return ["admitted lifecycle lacks the lower-bound "
                 "label"]
     if not has_breakdown:
@@ -956,9 +972,7 @@ def check_conceal_label(session, loss, expect_lc):
         return ["concealment triggers unverifiable "
                 "(lifecycle submit unavailable)"]
     for name in CONCEAL_PROGS:
-        try:
-            int(got[name])
-        except (TypeError, ValueError):
+        if canonical_u64(got[name]) is None:
             return ["concealment triggers unverifiable "
                     "(%s unparseable)" % name]
     return []
@@ -3459,11 +3473,13 @@ def evaluate_row(ev):
                      "workload", "aggregate_quality",
                      "aggregate_bounds", "floors",
                      "ceiling", "recursion_reported",
+                     "conceal_label",
                      "channels", "invariants", "bytes",
                      "oracle_bytes", "sectors", "sectors_idle",
                      "oracle_health", "capture_valid",
                      "busy_finalized", "busy_stop_reason",
-                     "busy_span", "busy_bounds", "busy_valid",
+                     "busy_span", "busy_bounds",
+                     "busy_conceal_label", "busy_valid",
                      "busy_report"):
             add(name, True, "no admitted caps", skipped=True)
         rec["ok"] = all(c["ok"] for c in rec["checks"])

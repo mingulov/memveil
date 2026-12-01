@@ -572,7 +572,15 @@ pub fn evaluate_liveness(
     // E3f unmap->copy; copy-only runs judge the sync-only terms.
     // Lifecycle unmap-side loss plus hidden-synth triggers
     // remove effects, so the base, unmap misses and triggers
-    // join the bound (vacuous without lifecycle).
+    // join the bound (vacuous without lifecycle). Submit
+    // failures appear in both the base and the triggers by
+    // construction: the lost record sits in the base while
+    // its possibly-concealed cleanup sits in the bound --
+    // two units for two distinct missing records, not a
+    // double count. The base is unsplittable by kind, so
+    // the overlap is inherent; dropping either side would
+    // uncover real masking (submit-failed unmaps on one
+    // side, failed-map cleanups on the other).
     let lhs = sat_sum2(win_f.unmaps_from, win_f.syncc_from);
     let rhs = sat_sum2(
         tally.all.copies_from,

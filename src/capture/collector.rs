@@ -105,6 +105,8 @@ pub const CNT_EMITTED_BYTES: usize = 3;
 pub const CNT_SUBMIT_FAIL: usize = 4;
 /// Counter slot: wrap/coverage flags.
 pub const CNT_FLAGS: usize = 5;
+/// Detail reason cap in chars (session schema maxLength).
+pub const DETAIL_REASON_MAX_CHARS: usize = 512;
 
 /// Flag: observed count wrapped.
 pub const FLAG_OBSERVED_WRAP: u64 = 1;
@@ -3766,19 +3768,19 @@ impl Collector {
     /// trigger can hide at most one synth (its own call's
     /// cleanup on a failed outer over a bypassing kernel),
     /// so the sum bounds the hidden loss above the measured
-    /// total. Saturates rather than wraps (saturation still
-    /// labels, which is the correct direction). Zero only
-    /// when every counted concealment channel is quiet.
-    fn concealment_triggers(&self) -> u64 {
+    /// total. None on overflow (callers treat it unknown).
+    /// Zero only when every counted concealment channel is
+    /// quiet.
+    fn concealment_triggers(&self) -> Option<u64> {
         let submit = if self.cfg.has_lifecycle && self.has_end_cut_lc {
             self.end_vals_lc[CNT_SUBMIT_FAIL]
         } else {
             0
         };
         self.rec_lc_map
-            .saturating_add(self.rec_lc_outer_enter)
-            .saturating_add(self.rec_lc_outer)
-            .saturating_add(submit)
+            .checked_add(self.rec_lc_outer_enter)?
+            .checked_add(self.rec_lc_outer)?
+            .checked_add(submit)
     }
 
     /// Summed submit_fail over enabled channels' end cuts, or
@@ -3985,8 +3987,11 @@ impl Collector {
                 (0, 0, 0, false)
             };
         let (attempt_side, known_attempt) = self.liveness_attempt_side();
-        let triggers_known =
-            self.rec_has_lc_detail && self.has_end_cut_lc && submit_valid(&self.end_vals_lc);
+        let triggers = self.concealment_triggers();
+        let triggers_known = self.rec_has_lc_detail
+            && self.has_end_cut_lc
+            && submit_valid(&self.end_vals_lc)
+            && triggers.is_some();
         let loss = LivenessLoss {
             lc: loss_lc.0,
             cp: loss_cp.0,
@@ -3996,7 +4001,7 @@ impl Collector {
             lc_map: split_map,
             lc_unmap: split_unmap,
             attempt_side,
-            triggers: self.concealment_triggers(),
+            triggers: triggers.unwrap_or(0),
             known_lc_detail: split_known,
             known_attempt,
             known_triggers: triggers_known,
@@ -4012,13 +4017,17 @@ impl Collector {
     }
 
     /// Attempt-side masking for E1: channel-0 transport loss
-    /// plus attempt recursion misses. Unknown unless the
-    /// attempt cut, stats and miss count all read.
+    /// plus attempt recursion misses. Channel-0 stats only:
+    /// the pooled counters would double-count lifecycle
+    /// transport (already inside the lifecycle base) and
+    /// over-bound with copy transport outside E1's masking
+    /// class. Unknown unless the attempt cut, stats and miss
+    /// count all read.
     fn liveness_attempt_side(&self) -> (u64, bool) {
         if !self.has_end_cut || !submit_valid(&self.end_vals) {
             return (0, false);
         }
-        if !self.stats_start.ok || !self.stats_final.ok {
+        if !self.stats_start_ch0.ok || !self.stats_final_ch0.ok {
             return (0, false);
         }
         if !self.attempt_known {
@@ -4027,8 +4036,8 @@ impl Collector {
         let top = u64::MAX;
         let mut total = self.end_vals[CNT_SUBMIT_FAIL];
         for part in [
-            self.stats_final.malformed - self.stats_start.malformed,
-            self.stats_final.dropped - self.stats_start.dropped,
+            self.stats_final_ch0.malformed - self.stats_start_ch0.malformed,
+            self.stats_final_ch0.dropped - self.stats_start_ch0.dropped,
             self.attempt_missed,
         ] {
             if total > top - part {
@@ -4489,6 +4498,29 @@ impl Collector {
             // together.
             out.q_detail.status = "partial".to_string();
             out.q_detail.reason += "; lifecycle loss counts are a lower bound";
+        }
+        if out.q_detail.reason.chars().count() > DETAIL_REASON_MAX_CHARS {
+            // Absurd loss magnitudes can overflow the schema
+            // cap; void to a short unknown instead of emitting
+            // invalid bytes. The fallback carries the real
+            // counters with a fixed cause and no suffixes, so
+            // it always fits.
+            self.note_unknown("Detail loss exceeds 512-char reason cap".to_string());
+            out.q_detail.status = "partial".to_string();
+            out.q_detail.has_loss_count = false;
+            out.q_detail.loss_count = 0;
+            out.q_detail.reason = detail_reason_unknown(
+                "reason too long",
+                &pairs[0],
+                &pairs[1],
+                &pairs[2],
+                &pairs[3],
+                self.size_omitted,
+                self.duration_omitted,
+                self.signal_omitted,
+                self.rejected,
+                self.write_failed,
+            );
         }
         out.q_detail.scope = scope;
         if self.snapshots_present && !self.attempt_interval_known() {
@@ -8008,6 +8040,68 @@ mod tests {
     }
 
     #[test]
+    fn detail_reason_cap_matches_schema() {
+        // The guard voids over-long reasons to unknown
+        // instead of emitting schema-invalid bytes; the cap
+        // is the schema maxLength, in chars.
+        assert_eq!(super::DETAIL_REASON_MAX_CHARS, 512);
+        let worst = "x".repeat(512);
+        assert!(worst.chars().count() <= super::DETAIL_REASON_MAX_CHARS);
+        let over = "x".repeat(513);
+        assert!(over.chars().count() > super::DETAIL_REASON_MAX_CHARS);
+        // Multibyte chars count once, like the schema.
+        assert_eq!("é".repeat(512).chars().count(), 512);
+    }
+
+    #[test]
+    fn detail_reason_overflow_fallback_always_fits() {
+        // The over-long fallback carries real counters with
+        // a fixed cause and no suffixes: even u64::MAX
+        // everywhere stays under the cap, and the shape
+        // parses as unknown.
+        let big = super::format_u64(u64::MAX);
+        let reason = super::detail_reason_unknown(
+            "reason too long",
+            &big,
+            &big,
+            &big,
+            &big,
+            u64::MAX,
+            u64::MAX,
+            u64::MAX,
+            u64::MAX,
+            u64::MAX,
+        );
+        assert!(reason.chars().count() <= super::DETAIL_REASON_MAX_CHARS);
+        assert!(reason.starts_with("detail loss unknown (reason too long; known: "));
+        assert!(reason.ends_with(')'));
+    }
+
+    #[test]
+    fn liveness_attempt_side_ignores_other_channels() {
+        // E1 absorbs channel-0 transport only: pooled
+        // malformed/dropped from other channels must not
+        // move its bound (lifecycle transport already sits
+        // inside the lifecycle base; copy transport is
+        // outside E1's masking class entirely).
+        let mut collector = Collector::new(CollectorConfig::default());
+        collector.has_end_cut = true;
+        collector.end_vals = cut(1, 0, 1, 0);
+        collector.stats_start_ch0 = super::stats_out_blank(true);
+        collector.stats_final_ch0 = super::stats_out_blank(true);
+        collector.stats_start = super::stats_out_blank(true);
+        collector.stats_final = super::stats_out_blank(true);
+        collector.stats_final.malformed = 100;
+        collector.stats_final.dropped = 100;
+        collector.attempt_known = true;
+        assert_eq!(collector.liveness_attempt_side(), (0, true));
+        collector.stats_final_ch0.malformed = 7;
+        collector.stats_final_ch0.dropped = 3;
+        collector.attempt_missed = 5;
+        assert_eq!(collector.liveness_attempt_side(), (15, true));
+    }
+
+    #[test]
     fn checked_detail_loss_overflows() {
         // The detail loss total is checked leg by leg: a
         // recursion count that overflows the submit sum voids
@@ -10920,7 +11014,7 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_only_stable_second_read_keeps_exact_loss() {
+    fn lifecycle_only_stable_second_read_keeps_known_loss() {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_lc_run_opts(&tmp, misses_of(0, 0), misses_of(0, 0), true);
         assert_eq!(c.outcome, "finalized");
