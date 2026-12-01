@@ -2526,7 +2526,8 @@ def test_qualify_rejects_receipt_files_drift(workshop,
      ("source", "matrix product source differs"),
      ("toolchain", "matrix toolchain differs"),
      ("entry", "pinned lock"),
-     ("closure", "runtime/profile closure differs")])
+     ("closure", "runtime/profile closure differs"),
+     ("tools", "matrix cached tools differ")])
 def test_qualify_refuses_foreign_tested_bytes(
         workshop, tmp_path, damage, blame):
     m, ctx, evidence, q_path, _ = _matrix_qualified(
@@ -2552,6 +2553,23 @@ def test_qualify_refuses_foreign_tested_bytes(
         (row / "artifacts.json").write_text(
             json.dumps(measured))
         ev["artifacts_text"] = json.dumps(measured)
+        cached_path.write_text(json.dumps(ev))
+        receipt["files"] = km.row_receipt_files(row)
+    elif damage == "tools":
+        # The attack: the row ran under a different oracle
+        # generation, kept consistent across the retained
+        # artifacts file, the cached transcription, the
+        # cached tools, and the receipt, so only the
+        # row-to-lock tools binding can refuse.
+        measured = json.loads((row / "artifacts.json")
+                              .read_text())
+        measured["bpftrace"] = "bpftrace v0.25.0-18a5ccb"
+        receipt["artifacts"]["bpftrace"] = \
+            "bpftrace v0.25.0-18a5ccb"
+        (row / "artifacts.json").write_text(
+            json.dumps(measured))
+        ev["artifacts_text"] = json.dumps(measured)
+        ev["tools"]["bpftrace"] = "bpftrace v0.25.0-18a5ccb"
         cached_path.write_text(json.dumps(ev))
         receipt["files"] = km.row_receipt_files(row)
     elif damage == "smoke":
