@@ -2759,10 +2759,12 @@ impl Collector {
         // (lifecycle.mv_map_enter_misses,
         // lifecycle.mv_map_outer_misses) and bound it. A missed
         // inner is charged once for its map and can hide one
-        // further synth. Like the pre-existing bounce_exit
-        // exclusion, this bounded conditional residual does not
-        // void completeness; the counted total stays exact for
-        // the unconditional emitters.
+        // further synth. Unlike the bounce_exit exclusion
+        // (exit-only misses cannot hide a copy), this residual
+        // is real, so lifecycle detail always ships the
+        // lower-bound label and never claims complete; the
+        // counted total stays exact for the unconditional
+        // emitters.
         let mut others = m.attempt;
         let parts = [m.lc_map, m.lc_unmap, m.sync_device, m.sync_cpu];
         for part in parts {
@@ -3821,7 +3823,15 @@ impl Collector {
     /// Per-channel program misses; unknown unless exactly provable.
     fn liveness_misses(&self, is_copy: bool) -> (u64, bool) {
         let top = u64::MAX;
-        if self.rec_has_detail {
+        let detail = if is_copy {
+            self.rec_has_detail
+        } else {
+            // Lifecycle-only runs carry lifecycle detail
+            // without copy detail; the combined term equals
+            // the aggregate fallback exactly there.
+            self.rec_has_detail || self.rec_has_lc_detail
+        };
+        if detail {
             let mut parts: Vec<u64> = Vec::new();
             if is_copy {
                 // Entry misses and deferrals lose a record unless the exit recovered it.
@@ -3953,11 +3963,43 @@ impl Collector {
                 true,
             );
         }
+        // Split terms for the cause-side equations. The base is
+        // the combined term minus the detail misses (exact
+        // inverse: the combined term adds them checked, and the
+        // fallback path never serves split detail). Known
+        // exactly when the values are valid.
+        let (split_base, split_map, split_unmap, split_known) =
+            if self.rec_has_lc_detail && loss_lc.1 {
+                let misses = self.liveness_misses(false);
+                if misses.1 && misses.0 <= loss_lc.0 {
+                    (
+                        loss_lc.0 - misses.0,
+                        self.rec_lc_map,
+                        self.rec_lc_unmap,
+                        true,
+                    )
+                } else {
+                    (0, 0, 0, false)
+                }
+            } else {
+                (0, 0, 0, false)
+            };
+        let (attempt_side, known_attempt) = self.liveness_attempt_side();
+        let triggers_known =
+            self.rec_has_lc_detail && self.has_end_cut_lc && submit_valid(&self.end_vals_lc);
         let loss = LivenessLoss {
             lc: loss_lc.0,
             cp: loss_cp.0,
             known_lc: loss_lc.1,
             known_cp: loss_cp.1,
+            lc_base: split_base,
+            lc_map: split_map,
+            lc_unmap: split_unmap,
+            attempt_side,
+            triggers: self.concealment_triggers(),
+            known_lc_detail: split_known,
+            known_attempt,
+            known_triggers: triggers_known,
         };
         evaluate_liveness(
             &self.live,
@@ -3967,6 +4009,34 @@ impl Collector {
             self.cfg.has_copy,
             &loss,
         )
+    }
+
+    /// Attempt-side masking for E1: channel-0 transport loss
+    /// plus attempt recursion misses. Unknown unless the
+    /// attempt cut, stats and miss count all read.
+    fn liveness_attempt_side(&self) -> (u64, bool) {
+        if !self.has_end_cut || !submit_valid(&self.end_vals) {
+            return (0, false);
+        }
+        if !self.stats_start.ok || !self.stats_final.ok {
+            return (0, false);
+        }
+        if !self.attempt_known {
+            return (0, false);
+        }
+        let top = u64::MAX;
+        let mut total = self.end_vals[CNT_SUBMIT_FAIL];
+        for part in [
+            self.stats_final.malformed - self.stats_start.malformed,
+            self.stats_final.dropped - self.stats_start.dropped,
+            self.attempt_missed,
+        ] {
+            if total > top - part {
+                return (0, false);
+            }
+            total += part;
+        }
+        (total, true)
     }
 
     /// One channel's transport triple, decimal-or-unavailable.
@@ -4406,21 +4476,19 @@ impl Collector {
             out.q_detail.status = "partial".to_string();
             out.q_detail.reason += "; attempt loss counts are a lower bound before 6.7";
         }
-        if known_loss.is_some()
-            && out.q_detail.has_loss_count
-            && self.cfg.has_lifecycle
-            && self.concealment_triggers() > 0
-        {
-            // A measured lifecycle total with live concealment
-            // triggers is a lower bound: each trigger can hide
-            // one fail-path synth on a failed outer over a
-            // bypassing kernel, so the true loss meets or
-            // exceeds the count and detail never claims
-            // complete here either. The text is pinned by the
-            // matrix grammar (kernel_matrix.CONCEAL_LABEL);
-            // change both together.
+        if known_loss.is_some() && out.q_detail.has_loss_count && self.cfg.has_lifecycle {
+            // A measured lifecycle total is always a lower
+            // bound: triggers bound the counted concealment
+            // classes (one hidden synth each), while
+            // idle-context, marker and contention fallbacks
+            // suppress cleanups without any counter, so the
+            // true loss meets or exceeds the count and detail
+            // never claims complete here. The text is pinned
+            // by the matrix grammar
+            // (kernel_matrix.CONCEAL_LABEL); change both
+            // together.
             out.q_detail.status = "partial".to_string();
-            out.q_detail.reason += "; lifecycle loss counts are a lower bound (hidden fail-path synths bounded by map/enter/outer misses plus lifecycle submit failures)";
+            out.q_detail.reason += "; lifecycle loss counts are a lower bound";
         }
         out.q_detail.scope = scope;
         if self.snapshots_present && !self.attempt_interval_known() {
@@ -6573,10 +6641,14 @@ pub(crate) mod script {
                 timeouts: 103,
                 misses: MissOut {
                     ok: true,
+                    has_copy_detail: true,
+                    has_lc_detail: true,
                     ..Default::default()
                 },
                 misses2: MissOut {
                     ok: true,
+                    has_copy_detail: true,
+                    has_lc_detail: true,
                     ..Default::default()
                 },
                 use_misses2: false,
@@ -10033,7 +10105,11 @@ mod tests {
         assert!(c.session.contains("detail loss 0 (submit_fail=(0)"));
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+        );
+        assert!(
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
         );
     }
 
@@ -10329,7 +10405,11 @@ mod tests {
         assert!(c.session.contains("detail loss 0 (submit_fail=(0)"));
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+        );
+        assert!(
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
         );
         assert!(c.session.contains("copy.mv_bounce_misses"));
         assert!(c.session.contains("copy.deferred"));
@@ -10663,7 +10743,11 @@ mod tests {
         assert!(c.session.contains("detail loss 0 (submit_fail=(0)"));
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+        );
+        assert!(
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
         );
         assert!(!c.session.contains("post-snapshot activity"));
     }
@@ -10842,7 +10926,11 @@ mod tests {
         assert_eq!(c.outcome, "finalized");
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+        );
+        assert!(
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
         );
         assert!(!c.session.contains("post-snapshot activity"));
     }
@@ -11135,9 +11223,8 @@ mod tests {
         let c = one_lc_run(&tmp, misses);
         assert_eq!(c.outcome, "finalized");
         assert!(
-            c.session.contains(
-                "lifecycle loss counts are a lower bound (hidden fail-path synths bounded by map/enter/outer misses plus lifecycle submit failures)"
-            )
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
         );
         assert!(
             c.session
@@ -11146,9 +11233,11 @@ mod tests {
     }
 
     #[test]
-    fn concealment_label_absent_when_triggers_zero() {
-        // Quiet concealment channels keep the exact claim: zero
-        // triggers and zero loss still finalize complete.
+    fn concealment_label_present_when_triggers_zero() {
+        // Lifecycle loss is always a lower bound: even zero
+        // triggers and zero loss finalize partial with the
+        // label, since counter-free fallbacks can still hide
+        // a cleanup.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let misses = MissOut {
             ok: true,
@@ -11160,10 +11249,10 @@ mod tests {
         assert_eq!(c.outcome, "finalized");
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
         );
         assert!(
-            !c.session
+            c.session
                 .contains("lifecycle loss counts are a lower bound")
         );
     }
@@ -11522,7 +11611,11 @@ mod tests {
         assert_eq!(c.exit_code, 0);
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+        );
+        assert!(
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
         );
         assert!(c.session.contains("; liveness verified"));
     }
@@ -11890,7 +11983,11 @@ mod tests {
         assert_eq!(c.exit_code, 0);
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+        );
+        assert!(
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
         );
         assert!(c.session.contains("; liveness verified"));
         assert!(!c.session.contains("liveness unverified"));
@@ -12196,7 +12293,11 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+        );
+        assert!(
+            c.session
+                .contains("lifecycle loss counts are a lower bound")
         );
         assert!(!c.session.contains("hooks silent"));
         assert!(c.session.contains("; liveness verified"));
@@ -12373,7 +12474,7 @@ mod tests {
 {"schema_version":"0.1.1","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","profile_id":"test-profile-1","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{"profile_id":"test-profile-1"},"value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"algorithm":"sha256","events_bytes":"2168","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"7e4f612a4f54e91938d3e5850d243a8ab40945a88ab0deb283b82c8257d3a24e","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","marker":"0","counter_snapshot":"4"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No observer context in this capture.","hooks":[]}},"quality":{"detail":{"status":"complete_for_scope","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0)","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without pending operation)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without pending operation","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0","delivered":"0"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No observer context in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without pending operation)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without pending operation","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0","delivered":"0"}}"#;
     // Slow identity-budget crossing (~3 min in debug builds): run explicitly with
     // -- --ignored. The boundary is proven; the cost is per-line SHA-256 + encode.
     #[test]

@@ -377,6 +377,22 @@ pub struct LivenessLoss {
     pub known_lc: bool,
     /// Copy loss is known.
     pub known_cp: bool,
+    /// Lifecycle transport/stranded base (observed minus seen).
+    pub lc_base: u64,
+    /// Lifecycle map-result misses.
+    pub lc_map: u64,
+    /// Lifecycle unmap misses.
+    pub lc_unmap: u64,
+    /// Attempt transport loss plus attempt misses.
+    pub attempt_side: u64,
+    /// Fail-path synth concealment triggers.
+    pub triggers: u64,
+    /// Lifecycle split values (base/map/unmap) are measured.
+    pub known_lc_detail: bool,
+    /// Attempt-side loss is measured.
+    pub known_attempt: bool,
+    /// Concealment triggers are measured.
+    pub known_triggers: bool,
 }
 
 /// state in hooks_silent/unverified/verified/not_exercised.
@@ -506,25 +522,37 @@ pub fn evaluate_liveness(
     let mut states: Vec<&str> = Vec::new();
     let mut lhs_s: Vec<u64> = Vec::new();
     let mut rhs_s: Vec<u64> = Vec::new();
-    // E1 attempt->map.
+    // E1 attempt->map. Attempt-side loss removes causes from
+    // the left-hand side, so it joins the bound; without it a
+    // quiet attempt ring would mask silent map hooks.
     let lhs = win_f.attempts;
-    let rhs = sat_sum2(tally.all.maps_all, loss.lc);
+    let rhs = sat_sum2(tally.all.maps_all, sat_sum2(loss.lc, loss.attempt_side));
     names.push("attempt->map");
     states.push(judge(
         has_attempt && has_lifecycle,
         f_empty,
         lhs,
         rhs,
-        loss.known_lc,
+        loss.known_lc && loss.known_attempt,
         sat_f,
     ));
     lhs_s.push(lhs);
     rhs_s.push(rhs);
     // E2f map->copy; copy-only runs judge the sync-only terms.
+    // Lifecycle map-side loss removes causes, so the base and
+    // map misses join the bound (vacuous without lifecycle).
     let lhs = sat_sum2(win_f.maps_ok, win_f.syncd_to);
-    let rhs = sat_sum2(tally.all.copies_to, loss.cp);
+    let rhs = sat_sum4(tally.all.copies_to, loss.cp, loss.lc_base, loss.lc_map);
     names.push("map->copy");
-    states.push(judge(has_copy, f_empty, lhs, rhs, loss.known_cp, sat_f));
+    let lc_known = !has_lifecycle || (loss.known_lc && loss.known_lc_detail);
+    states.push(judge(
+        has_copy,
+        f_empty,
+        lhs,
+        rhs,
+        loss.known_cp && lc_known,
+        sat_f,
+    ));
     lhs_s.push(lhs);
     rhs_s.push(rhs);
     // E2r copy->map.
@@ -542,10 +570,23 @@ pub fn evaluate_liveness(
     lhs_s.push(lhs);
     rhs_s.push(rhs);
     // E3f unmap->copy; copy-only runs judge the sync-only terms.
+    // Lifecycle unmap-side loss plus hidden-synth triggers
+    // remove effects, so the base, unmap misses and triggers
+    // join the bound (vacuous without lifecycle).
     let lhs = sat_sum2(win_f.unmaps_from, win_f.syncc_from);
-    let rhs = sat_sum2(tally.all.copies_from, loss.cp);
+    let rhs = sat_sum2(
+        tally.all.copies_from,
+        sat_sum4(loss.cp, loss.lc_base, loss.lc_unmap, loss.triggers),
+    );
     names.push("unmap->copy");
-    states.push(judge(has_copy, f_empty, lhs, rhs, loss.known_cp, sat_f));
+    states.push(judge(
+        has_copy,
+        f_empty,
+        lhs,
+        rhs,
+        loss.known_cp && lc_known && (!has_lifecycle || loss.known_triggers),
+        sat_f,
+    ));
     lhs_s.push(lhs);
     rhs_s.push(rhs);
     // E3r copy->unmap.
@@ -633,6 +674,14 @@ mod tests {
             cp,
             known_lc: true,
             known_cp: true,
+            lc_base: 0,
+            lc_map: 0,
+            lc_unmap: 0,
+            attempt_side: 0,
+            triggers: 0,
+            known_lc_detail: true,
+            known_attempt: true,
+            known_triggers: true,
         }
     }
 
@@ -642,6 +691,14 @@ mod tests {
             cp,
             known_lc,
             known_cp,
+            lc_base: 0,
+            lc_map: 0,
+            lc_unmap: 0,
+            attempt_side: 0,
+            triggers: 0,
+            known_lc_detail: true,
+            known_attempt: true,
+            known_triggers: true,
         }
     }
 
@@ -748,6 +805,14 @@ mod tests {
                 cp: 10,
                 known_lc: false,
                 known_cp: false,
+                lc_base: 0,
+                lc_map: 0,
+                lc_unmap: 0,
+                attempt_side: 0,
+                triggers: 0,
+                known_lc_detail: true,
+                known_attempt: true,
+                known_triggers: true,
             },
         );
         assert_eq!(v.state, "unverified");
@@ -868,6 +933,192 @@ mod tests {
             t.note_sync(4_000_000_000, false, 2);
         }
         let v = evaluate_liveness(&t, td(), true, false, true, &loss(0, 0));
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "unmap->copy");
+        assert_eq!(v.detail, "20 > 0");
+    }
+
+    #[test]
+    fn e1_absorbs_attempt_side() {
+        // Attempt-side loss removes causes: 100 attempts with
+        // 80 maps verify when the 20 gap is absorbed, stay
+        // silent without it, and go unverified when the
+        // attempt side is unknown.
+        let mut t = tally();
+        for _ in 0..100 {
+            t.note_attempt(4_000_000_000);
+        }
+        for _ in 0..80 {
+            t.note_map(4_000_000_000, true);
+        }
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            false,
+            &LivenessLoss {
+                attempt_side: 20,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "verified");
+        let v = evaluate_liveness(&t, td(), true, true, false, &loss(0, 0));
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "attempt->map");
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            false,
+            &LivenessLoss {
+                attempt_side: 20,
+                known_attempt: false,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "unverified");
+        assert_eq!(v.equation, "attempt->map");
+    }
+
+    #[test]
+    fn e2f_absorbs_lc_map_side() {
+        // Lifecycle map-side loss removes causes: 100 maps
+        // with 80 copies verify when base plus map misses
+        // absorb the gap.
+        let mut t = tally();
+        for _ in 0..100 {
+            t.note_map(4_000_000_000, true);
+        }
+        for _ in 0..80 {
+            t.note_copy(4_000_000_000, 1);
+        }
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            true,
+            &LivenessLoss {
+                lc_base: 10,
+                lc_map: 10,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "verified");
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "map->copy");
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            true,
+            &LivenessLoss {
+                lc_base: 10,
+                lc_map: 10,
+                known_lc_detail: false,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "unverified");
+        assert_eq!(v.equation, "map->copy");
+    }
+
+    #[test]
+    fn e3f_absorbs_triggers() {
+        // Hidden synths remove effects: 100 unmaps with 80
+        // copies verify when the trigger bound absorbs the
+        // gap.
+        let mut t = tally();
+        for _ in 0..100 {
+            t.note_unmap(4_000_000_000, 2, false);
+        }
+        for _ in 0..80 {
+            t.note_copy(4_000_000_000, 2);
+        }
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            true,
+            &LivenessLoss {
+                triggers: 20,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "verified");
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "unmap->copy");
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            true,
+            &LivenessLoss {
+                triggers: 20,
+                known_triggers: false,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "unverified");
+        assert_eq!(v.equation, "unmap->copy");
+    }
+
+    #[test]
+    fn e2f_silent_without_lifecycle_despite_unknown_lc() {
+        // Copy-only silence still fires with lifecycle
+        // unknown: vacuous knowns keep the sync-only
+        // equations judging instead of auto-unverifying
+        // them (which would mask the silence behind the
+        // copy-needs-lifecycle verdict).
+        let mut t = tally();
+        for _ in 0..30 {
+            t.note_sync(4_000_000_000, true, 1);
+        }
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            false,
+            true,
+            &LivenessLoss {
+                known_lc: false,
+                known_lc_detail: false,
+                known_triggers: false,
+                ..loss(0, 0)
+            },
+        );
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "map->copy");
+        assert_eq!(v.detail, "30 > 0");
+    }
+
+    #[test]
+    fn e3f_silent_without_lifecycle_despite_unknown_lc() {
+        // Same vacuous pin for the unmap->copy equation.
+        let mut t = tally();
+        for _ in 0..20 {
+            t.note_sync(4_000_000_000, false, 2);
+        }
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            false,
+            true,
+            &LivenessLoss {
+                known_lc: false,
+                known_lc_detail: false,
+                known_triggers: false,
+                ..loss(0, 0)
+            },
+        );
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "unmap->copy");
         assert_eq!(v.detail, "20 > 0");

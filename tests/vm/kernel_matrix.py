@@ -96,10 +96,9 @@ LOWER_BOUND_LABEL = \
 # Wire text of the collector's concealment label
 # (src/capture/collector.rs detail finalization); the
 # reason grammar pins it byte for byte. Change both
-# together.
-CONCEAL_LABEL = "lifecycle loss counts are a lower bound " \
-    "(hidden fail-path synths bounded by map/enter/outer " \
-    "misses plus lifecycle submit failures)"
+# together. Deliberately short: the detail reason has a
+# 512-char cap and the bound lives in provenance.
+CONCEAL_LABEL = "lifecycle loss counts are a lower bound"
 CONCEAL_PROGS = ("lifecycle.mv_map_result_misses",
                  "lifecycle.mv_map_enter_misses",
                  "lifecycle.mv_map_outer_misses")
@@ -688,9 +687,7 @@ _DETAIL_SUFFIX_RE = (
     r"|; copy liveness unverified: lifecycle not captured))?"
     r"(?P<lower>; attempt loss counts are a lower bound "
     r"before 6\.7)?"
-    r"(?P<conceal>; lifecycle loss counts are a lower bound "
-    r"\(hidden fail-path synths bounded by map/enter/outer "
-    r"misses plus lifecycle submit failures\))?"
+    r"(?P<conceal>; lifecycle loss counts are a lower bound)?"
 )
 
 
@@ -894,19 +891,21 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
     return per, "SHORT-COVERED", False, info
 
 
-def check_conceal_label(session, loss):
-    """Biconditional concealment label check.
+def check_conceal_label(session, loss, expect_lc):
+    """Concealment label check against admitted lifecycle.
 
-    A numeric detail claim carries the lifecycle
-    lower-bound label exactly when concealment triggers
-    are nonzero: map/enter/outer misses from provenance
-    plus the lifecycle submit_fail from the channels
-    breakdown. Each trigger can hide one fail-path
-    synth, so triggers without the label understate loss
-    while the label without triggers over-voids it; a
-    labeled claim is always partial, never complete.
-    Runs without a lifecycle breakdown, and void
-    (null-loss) sessions, need no label. Returns fails.
+    A numeric detail claim on an admitted lifecycle run
+    always carries the lower-bound label: counter-free
+    fallbacks can hide cleanups with zero triggers, so
+    no unlabeled exact lifecycle claim stands. The label
+    needs the full evidence pair (channels breakdown
+    plus complete miss provenance) and partial status,
+    and the trigger bound must parse. Runs without
+    admitted lifecycle need none of it, and void
+    (null-loss) sessions skip. A fully dark admitted
+    run (no breakdown, no provenance, no label) also
+    skips: its channels cannot pass without records, so
+    they gate the row. Returns fails.
     """
     if not isinstance(session, dict):
         return ["conceal label needs session detail"]
@@ -919,43 +918,49 @@ def check_conceal_label(session, loss):
         return []
     if not isinstance(loss, dict):
         return ["conceal label needs session detail"]
-    channels = loss.get("channels") or {}
     labeled = bool(loss.get("conceal"))
     if labeled and detail.get("status") != "partial":
         return ["concealment label without partial status"]
-    if "lifecycle" not in channels:
-        if labeled:
-            return ["concealment label without a "
-                    "lifecycle channel"]
-        return []
-    submit = channels["lifecycle"].get("submit_fail")
-    if submit is None:
-        return ["concealment triggers unverifiable "
-                "(lifecycle submit unavailable)"]
+    channels = loss.get("channels") or {}
+    has_breakdown = "lifecycle" in channels
     try:
         evidence = session["environment"]["evidence"]
         got = {item.get("source"): item.get("interpretation")
                for item in evidence if isinstance(item, dict)}
     except (KeyError, TypeError):
+        got = {}
+    complete = all(got.get(name) is not None
+                   for name in CONCEAL_PROGS)
+    any_evidence = has_breakdown or labeled or any(
+        got.get(name) is not None for name in CONCEAL_PROGS)
+    if not expect_lc:
+        if any_evidence:
+            return ["lifecycle evidence without admitted "
+                    "lifecycle"]
+        return []
+    if not labeled:
+        if not has_breakdown and not any(
+                got.get(name) is not None
+                for name in CONCEAL_PROGS):
+            return []
+        return ["admitted lifecycle lacks the lower-bound "
+                "label"]
+    if not has_breakdown:
+        return ["concealment label without lifecycle "
+                "breakdown"]
+    if not complete:
+        return ["concealment label without lifecycle "
+                "provenance"]
+    submit = channels["lifecycle"].get("submit_fail")
+    if submit is None:
         return ["concealment triggers unverifiable "
-                "(session lacks environment evidence)"]
-    triggers = submit
+                "(lifecycle submit unavailable)"]
     for name in CONCEAL_PROGS:
-        raw = got.get(name)
-        if raw is None:
-            return ["concealment triggers unverifiable "
-                    "(%s missing from provenance)" % name]
         try:
-            triggers += int(raw)
+            int(got[name])
         except (TypeError, ValueError):
             return ["concealment triggers unverifiable "
                     "(%s unparseable)" % name]
-    if triggers > 0 and not labeled:
-        return ["concealment triggers %d without the "
-                "lower-bound label" % triggers]
-    if triggers == 0 and labeled:
-        return ["lower-bound label without concealment "
-                "triggers"]
     return []
 
 
@@ -3655,9 +3660,10 @@ def evaluate_row(ev):
         add("recursion_reported", False,
             "misses need progs/session")
     if session is not None and loss is not None:
-        fails = check_conceal_label(session, loss)
+        fails = check_conceal_label(
+            session, loss, "mapping-lifecycle" in admitted)
         add("conceal_label", not fails,
-            "; ".join(fails) or "concealment label matches triggers")
+            "; ".join(fails) or "concealment label matches admission")
     else:
         add("conceal_label", False,
             "concealment needs session")
@@ -3962,10 +3968,12 @@ def evaluate_row(ev):
                 add("busy_conceal_label", True,
                     "void busy session needs no label")
             else:
-                fails = check_conceal_label(busy_session, busy_loss)
+                fails = check_conceal_label(
+                    busy_session, busy_loss,
+                    "mapping-lifecycle" in admitted)
                 add("busy_conceal_label", not fails,
                     "; ".join(fails)
-                    or "concealment label matches triggers")
+                    or "concealment label matches admission")
     if ev.get("busy_validate_rc") == 0:
         add("busy_valid", True,
             (ev.get("busy_validate_out") or "").strip()[:120])
