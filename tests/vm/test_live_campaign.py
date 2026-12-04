@@ -1258,3 +1258,50 @@ def test_guest_refuses_without_owned_identity():
         m.guest('pool', '/unused.deb', '0123456789abcdef',
                 '/tmp/export', 'host-boot-id',
                 '/tmp/memveil-local-evidence', build)
+
+
+def _hermetic_repo(tmp_path, tag, dirty=False):
+    """Fresh git checkout; dirty adds an uncommitted edit."""
+    import subprocess
+    root = tmp_path / tag
+    root.mkdir()
+    home = tmp_path / ("home-" + tag)
+    home.mkdir()
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1",
+               HOME=str(home))
+
+    def git(*args):
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True, timeout=30, env=env)
+        assert proc.returncode == 0, (args, proc.stderr[-200:])
+        return proc.stdout.decode().strip()
+
+    git("init", "-q")
+    git("-c", "user.email=t@t", "-c", "user.name=t",
+        "commit", "-q", "--allow-empty", "-m", "base")
+    if dirty:
+        (root / "edit.txt").write_text("uncommitted\n")
+    return str(root)
+
+
+def test_launch_build_clean_tree_hermetic(tmp_path):
+    """Clean-tree gate: record on clean, refuse dirty or absent.
+
+    Hermetic tmp checkouts (depth-1 safe): this is the
+    CI-executed proof for the shared gate every armed
+    runner refuses through.
+    """
+    import subprocess
+    m = api()
+    clean = _hermetic_repo(tmp_path, "clean-tree")
+    head = subprocess.run(
+        ["git", "-C", clean, "rev-parse", "HEAD"],
+        capture_output=True, timeout=30).stdout.decode().strip()
+    assert m.launch_build(clean) == {"source_commit": head,
+                                     "tree_clean": True}
+    dirty = _hermetic_repo(tmp_path, "dirty-tree", dirty=True)
+    with pytest.raises(ValueError, match="dirty tree"):
+        m.launch_build(dirty)
+    with pytest.raises(ValueError):
+        m.launch_build(str(tmp_path / "no-repo"))

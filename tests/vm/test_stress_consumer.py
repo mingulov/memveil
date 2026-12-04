@@ -142,21 +142,6 @@ def consumer_run(args, timeout=120):
                     timeout=timeout)
 
 
-class _stubbed_launch_build:
-    """Swap launch_build for a fixed record within one test."""
-
-    def __init__(self, build):
-        self.build = build
-
-    def __enter__(self):
-        self.saved = core.launch_build
-        core.launch_build = lambda repo: dict(self.build)
-
-    def __exit__(self, *exc):
-        core.launch_build = self.saved
-        return False
-
-
 def _hermetic_repo(tmp, tag, dirty=False):
     """Fresh git checkout under tmp; dirty adds an uncommitted edit."""
     import subprocess
