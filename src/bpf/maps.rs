@@ -17,6 +17,8 @@ pub const BPF_MAP_TYPE_HASH: u32 = 1;
 pub const BPF_MAP_TYPE_ARRAY: u32 = 2;
 /// `BPF_MAP_TYPE_RINGBUF` (`linux/bpf.h`).
 pub const BPF_MAP_TYPE_RINGBUF: u32 = 27;
+/// `BPF_MAP_TYPE_LRU_HASH` (`linux/bpf.h`).
+pub const BPF_MAP_TYPE_LRU_HASH: u32 = 9;
 
 /// Live geometry of one map, as the kernel reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +78,7 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
             MapSpec::named("mv_gen_table", BPF_MAP_TYPE_HASH, 16, 8, 32768),
             MapSpec::named("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
             MapSpec::named("mv_lc_pending", BPF_MAP_TYPE_HASH, 32, 32, 1024),
-            MapSpec::named("mv_lc_retired", BPF_MAP_TYPE_HASH, 16, 8, 1024),
+            MapSpec::named("mv_lc_retired", BPF_MAP_TYPE_LRU_HASH, 16, 8, 1024),
         ],
         Channel::Copy => vec![
             counts(),

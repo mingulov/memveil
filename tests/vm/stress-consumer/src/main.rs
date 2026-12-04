@@ -1081,9 +1081,10 @@ mod tests {
 
     #[test]
     fn sites_must_name_the_channel_set() {
-        let full =
-            parse_sites("mv_map_result:x,mv_map_enter:y,mv_map_outer:z,mv_unmap:w")
-                .unwrap();
+        let full = parse_sites(
+            "mv_map_result:x,mv_map_enter:y,mv_map_outer:z,mv_unmap:w,mv_release:v",
+        )
+        .unwrap();
         assert!(check_sites(&full, RING_LIFECYCLE).is_ok());
         let short = parse_sites("mv_map_result:x,mv_map_outer:y,mv_unmap:z").unwrap();
         assert!(check_sites(&short, RING_LIFECYCLE).is_err());

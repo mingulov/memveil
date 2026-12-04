@@ -296,6 +296,8 @@ LAYOUT_WANT = {
             "mv_gen_next": {"type": 2, "key": 4, "value": 8, "entries": 1},
             "mv_lc_pending": {"type": 1, "key": 32, "value": 32,
                             "entries": 1024},
+            "mv_lc_retired": {"type": 9, "key": 16, "value": 8,
+                            "entries": 1024},
         },
         "programs": {"mv_map_result": "fexit", "mv_map_enter": "fentry",
                      "mv_map_outer": "fexit", "mv_unmap": "fentry",

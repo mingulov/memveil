@@ -1662,6 +1662,12 @@ def _restore_or_raise(live, trash):
                 "restore %s failed: %s" % (live, exc))
 
 
+def _drop_path_checked(path):
+    """Drop one scratch path; True when it is gone."""
+    _drop_path(path)
+    return not os.path.lexists(path)
+
+
 def _publish_swap(staged, tmptar, final, tarball, trash,
                   trashtar, marker):
     """Validated staging becomes the live tag outputs.
@@ -1726,11 +1732,14 @@ def _read_marker(marker):
             content = handle.read()
     except OSError:
         return None
-    if content in (b"swap\n", b"rollback-dir\n", b"kept\n") \
+    if content in (b"swap\n", b"kept\n", b"restoring\n") \
             or (content.startswith(b"rollback:")
                 and content[9:10] in (b"0", b"1")
                 and content[10:11] in (b"0", b"1")
-                and content[11:] == b"\n"):
+                and content[11:] == b"\n") \
+            or (content.startswith(b"rollback-dir:")
+                and content[13:14] in (b"0", b"1")
+                and content[14:] == b"\n"):
         return content
     return None
 
@@ -1754,8 +1763,9 @@ def _rollback_publish(final, tarball, trash, trashtar,
             ("rollback:%d%d\n" % (have_trash,
                                  have_trashtar)).encode()):
         raise _RestoreFailed("cannot record rollback phase")
-    _drop_path(final)
-    _drop_path(tarball)
+    if not _drop_path_checked(final) \
+            or not _drop_path_checked(tarball):
+        raise _RestoreFailed("cannot drop swapped finals")
     _restore_or_raise(final, trash)
     _restore_or_raise(tarball, trashtar)
     _drop_path(marker)
@@ -1770,10 +1780,14 @@ def _rollback_dir_only(final, trash, marker):
     rollback. Raises _RestoreFailed with state kept when
     the restore fails.
     """
-    if not _write_marker(marker, b"rollback-dir\n"):
+    t0 = os.path.lexists(trash)
+    if not _write_marker(
+            marker, ("rollback-dir:%d\n" % t0).encode()):
         raise _RestoreFailed("cannot record rollback phase")
-    _drop_path(final)
-    _restore_or_raise(final, trash)
+    if not _drop_path_checked(final):
+        raise _RestoreFailed("cannot drop swapped dir")
+    if t0:
+        _restore_or_raise(final, trash)
     _drop_path(marker)
 
 
@@ -1809,18 +1823,23 @@ def _recover_crashed_swap(staged, tmptar, final, tarball,
     (pre-drop means NEW), keeps when the bit is set but the
     trash is consumed (already restored means OLD), and
     drops unconditionally when the bit is clear (no priors
-    ever existed), then restores and cleans. `rollback-dir`:
-    same for the directory side only; the tarball always
-    stays (its backup is what failed). `swap` with staged
-    present: the directory rename never ran (restore a
-    moved-aside trash, drop the rest). `swap` with staged
-    absent: it ran; drop the new dir unless trash-absent
-    plus trashtar-present proves a failed-restore keep,
-    drop the tarball unless tarball-present without
-    trashtar and with tmptar proves it is still OLD, then
-    restore. Unknown marker content with staged present
-    takes the staged path (finals untouched); without
-    staged it refuses like `kept`.
+    ever existed), then restores and cleans.
+    `rollback-dir:T0`: same for the directory side only;
+    the tarball always stays (its backup is what failed).
+    `restoring`: drops already ran; restores only, so a
+    retry can never delete a restored final. `swap` with
+    staged present: the directory rename never ran (restore
+    a moved-aside trash, drop the marker first, then the
+    rest). `swap` with staged absent: it ran; drop the new
+    dir unless trash-absent plus trashtar-present proves a
+    failed-restore keep, drop the tarball unless
+    tarball-present without trashtar and with tmptar proves
+    it is still OLD, record `restoring`, then restore.
+    Unknown marker content with staged present takes the
+    staged path (finals untouched); without staged it
+    refuses like `kept`. Every drop that gates a state
+    transition is checked; a stuck drop refuses loudly
+    instead of continuing into an inconsistent state.
     """
     if not os.path.lexists(marker):
         _drop_path(tmptar)
@@ -1832,22 +1851,39 @@ def _recover_crashed_swap(staged, tmptar, final, tarball,
             content is None and not os.path.lexists(staged)):
         fail("previous run left unrestorable state; inspect "
              "trash in %s" % os.path.dirname(marker))
-    if content == b"rollback-dir\n":
-        if os.path.lexists(trash):
-            _drop_path(final)
-        _restore_single(final, trash)
+    if content is not None \
+            and content.startswith(b"rollback-dir:"):
+        t0 = content[13:14] == b"1"
+        if (t0 and os.path.lexists(trash)) or not t0:
+            if not _drop_path_checked(final):
+                fail("crashed-swap rollback failed: "
+                     "cannot drop swapped dir")
+        if t0:
+            _restore_single(final, trash)
         _drop_path(tmptar)
         _drop_path(marker)
         return
     if content is not None and content.startswith(b"rollback:"):
         entry_trash = content[9:10] == b"1"
         entry_trashtar = content[10:11] == b"1"
-        if (entry_trash and os.path.lexists(trash)) \
-                or not entry_trash:
-            _drop_path(final)
-        if (entry_trashtar and os.path.lexists(trashtar)) \
-                or not entry_trashtar:
-            _drop_path(tarball)
+        if ((entry_trash and os.path.lexists(trash))
+                or not entry_trash) \
+                and not _drop_path_checked(final):
+            fail("crashed-swap rollback failed: "
+                 "cannot drop swapped dir")
+        if ((entry_trashtar and os.path.lexists(trashtar))
+                or not entry_trashtar) \
+                and not _drop_path_checked(tarball):
+            fail("crashed-swap rollback failed: "
+                 "cannot drop swapped tarball")
+        _restore_pair(final, trash, tarball, trashtar)
+        _drop_path(tmptar)
+        _drop_path(marker)
+        return
+    if content == b"restoring\n":
+        # Restores only: the drops that selected them already
+        # ran, so repeating any drop could delete a restored
+        # final. Conditional renames make retries idempotent.
         _restore_pair(final, trash, tarball, trashtar)
         _drop_path(tmptar)
         _drop_path(marker)
@@ -1859,17 +1895,30 @@ def _recover_crashed_swap(staged, tmptar, final, tarball,
                 os.rename(trash, final)
             except OSError as exc:
                 fail("crashed-swap rollback failed: %s" % exc)
+        # Marker first: a crash hereafter retries the
+        # idempotent stale-clean (which keeps finals) instead
+        # of re-entering this branch with consumed evidence.
+        # Refuse without touching anything when it sticks.
+        if not _drop_path_checked(marker):
+            fail("crashed-swap rollback failed: "
+                 "cannot clear swap marker")
         _drop_path(staged)
         _drop_path(tmptar)
-        _drop_path(marker)
         return
     have_trash = os.path.lexists(trash)
     have_trashtar = os.path.lexists(trashtar)
     have_tmptar = os.path.lexists(tmptar)
     if not (not have_trash and have_trashtar):
-        _drop_path(final)
+        if not _drop_path_checked(final):
+            fail("crashed-swap rollback failed: "
+                 "cannot drop swapped dir")
     if have_trashtar or not have_tmptar:
-        _drop_path(tarball)
+        if not _drop_path_checked(tarball):
+            fail("crashed-swap rollback failed: "
+                 "cannot drop swapped tarball")
+    if not _write_marker(marker, b"restoring\n"):
+        fail("crashed-swap rollback failed: "
+             "cannot record restore phase")
     _restore_pair(final, trash, tarball, trashtar)
     _drop_path(tmptar)
     _drop_path(marker)
@@ -2815,10 +2864,13 @@ def main(argv):
                     final, tarball, trash, trashtar, marker):
                 preserve_trash = True
             fail("published tarball changed during publication")
-        # Marker first: a crash here rolls back to priors
-        # (safe direction) instead of cementing or erasing a
-        # verified publish.
-        _drop_path(marker)
+        # Marker first, checked: a crash here rolls back
+        # to priors (safe direction) instead of cementing or
+        # erasing a verified publish. Refuse without touching
+        # the backups when it sticks.
+        if not _drop_path_checked(marker):
+            fail("cannot clear swap marker; rolling back to "
+                 "priors")
         _drop_path(trashtar)
         _drop_path(trash)
         print("package-tarball: %s" % tarball)

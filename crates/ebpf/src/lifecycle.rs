@@ -37,7 +37,7 @@ use aya_ebpf::{
     bindings::{BPF_ANY, BPF_EXIST, BPF_NOEXIST},
     helpers::{bpf_get_current_pid_tgid, bpf_ktime_get_ns},
     macros::{fentry, fexit, map},
-    maps::{Array, HashMap, RingBuf},
+    maps::{Array, HashMap, LruHashMap, RingBuf},
     programs::{FEntryContext, FExitContext},
     EbpfContext as _,
 };
@@ -167,10 +167,13 @@ static MV_LC_PENDING: HashMap<PendKey, PendVal> = HashMap::with_max_entries(1024
 /// nothing, so a hooked unmap's prior take suppresses any later
 /// synth for the same inner. Stale entries (overwritten
 /// pendings, missed fexits) carry old gens that never match a
-/// live pending; a full table refuses the write and the fexit
-/// stays silent. Same 1024-slot accepted pattern as pending.
+/// live pending. LRU_HASH so stranded proofs (a bypassing
+/// release whose fexit runs idle-context or is missed) are
+/// reclaimed by later writes instead of pinning the table
+/// forever; an evicted live proof only ever silences one
+/// synth, never a wrong record.
 #[map(name = "mv_lc_retired")]
-static MV_LC_RETIRED: HashMap<GenKey, u64> = HashMap::with_max_entries(1024, 0);
+static MV_LC_RETIRED: LruHashMap<GenKey, u64> = LruHashMap::with_max_entries(1024, 0);
 
 /// Resolve one kernel direction to the wire encoding (TO 1, FROM 2, BIDI 0);
 /// `None` when the value matches nothing (including negatives). Callers
@@ -526,8 +529,8 @@ fn try_mv_release(ctx: &FEntryContext) {
 /// map record stands while an unassigned cleanup unmap is
 /// missing (gen-0 never synthesizes); assigned cleanups emit
 /// only with retired proof from the release hook, so a
-/// missed release (or a full retired table) also falls back
-/// silently. A stranded generation no longer diverts later
+/// missed release (or an LRU-evicted proof under extreme
+/// pressure) also falls back silently. A stranded generation no longer diverts later
 /// claims into wrong pairings: the release hook retires it at
 /// the kernel's own release, so a later reuse claims fresh or
 /// reports an honest GEN_MISS. On hooked kernels the real

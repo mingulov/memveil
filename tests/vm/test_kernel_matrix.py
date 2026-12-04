@@ -9119,10 +9119,14 @@ def test_row_receipt_distro_bound_readback_refuses_swap(
     pinned["release"] = entry["release"]
     pinned["upstream"] = entry["upstream"]
     pinned["source"] = json.loads(json.dumps(entry["source"]))
-    row = _distro_admitted_row(tmp_path)
+    job = _distro_row_job()
+    job["admitted"] = ["attempt-trace"]
+    row = _distro_admitted_row(
+        tmp_path, **{"job.json": json.dumps(job)})
     rec = _distro_row_rec()
-    doc = km.write_row_receipt(row, rec, entry,
-                               _distro_row_ctx())
+    doc = km.write_row_receipt(
+        row, rec, json.loads(json.dumps(pinned)),
+        _distro_row_ctx())
     km.validate_row_receipt(doc, pinned)
     ok, detail = km.rederive_row(row, rec, pinned)
     assert ok, detail
@@ -9312,6 +9316,66 @@ def test_verify_matrix_out_refuses_channel_drift(tmp_path):
                for row in report["rows"])
 
 
+def _refused_entry():
+    verdicts = {
+        cap: {"verdict": "refused",
+              "reason_class": "live-refused"}
+        for cap in km.CAPS}
+    return _lock_entry(verdicts=verdicts)
+
+
+def test_rederive_refuses_receipt_admission_drift(tmp_path):
+    # Round 4: an all-refused receipt with a matching job
+    # cannot skip the evidence check when the bound lock
+    # admits work.
+    refused = _refused_entry()
+    job = dict(_row_job(), admitted=[])
+    row = _admitted_row(
+        tmp_path, **{"job.json": json.dumps(job)})
+    rec = _row_rec()
+    doc = km.write_row_receipt(row, rec, refused,
+                               _row_ctx())
+    km.validate_row_receipt(doc)
+    ok, detail = km.rederive_row(row, rec, _lock_entry())
+    assert ok is False
+    assert "receipt admissions drift from the lock" in detail
+
+
+def test_rederive_refuses_busy_files_without_leg(tmp_path):
+    # Round 4: busy evidence files without a receipt busy
+    # leg refuse; the leg cannot be dropped to dodge the
+    # busy checks.
+    row = _admitted_pass_row(
+        tmp_path,
+        **{"busy/cap/session.json": _row_session_text()})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "busy evidence without a receipt leg" in detail
+
+
+def test_rederive_refuses_hooks_omission_drift(tmp_path):
+    # Round 4: hook omissions bind to the lock; a receipt
+    # waiving the release oracle against a lock that
+    # requires it refuses.
+    hooks = {"present": {"tp": True, "map": True,
+                         "unmap": True, "rel": False,
+                         "copy": True, "syncc": True,
+                         "syncd": True},
+             "omitted": ["rel"], "btf": True}
+    job = dict(_row_job(), admitted=["attempt-trace"])
+    row = _admitted_row(
+        tmp_path, **{"hooks.json": json.dumps(hooks),
+                     "job.json": json.dumps(job)})
+    rec = _row_rec()
+    entry = _attempt_only_entry()
+    doc = km.write_row_receipt(row, rec, entry,
+                               _row_ctx())
+    km.validate_row_receipt(doc, entry)
+    ok, detail = km.rederive_row(row, rec, entry)
+    assert ok is False
+    assert "hooks omissions drift from the lock" in detail
+
+
 def _verify_lock(tmp_path):
     # The verify rows evaluate the attempt channel only, so
     # the binding lock admits exactly it.
@@ -9320,9 +9384,15 @@ def _verify_lock(tmp_path):
     return str(path)
 
 
+def _verify_out(tmp_path):
+    entry = _attempt_only_entry()
+    job = dict(_row_job(), admitted=["attempt-trace"])
+    return _matrix_out(tmp_path, entry=entry, job=job)
+
+
 def test_verify_out_main_pass(tmp_path, capsys):
     tool = _tool_module()
-    out = _matrix_out(tmp_path)
+    out = _verify_out(tmp_path)
     assert tool.main(["--out", str(out),
                       "--verify-out",
                       "--lock", _verify_lock(tmp_path)]) == 0
@@ -9331,7 +9401,7 @@ def test_verify_out_main_pass(tmp_path, capsys):
 
 def test_verify_out_main_fail(tmp_path):
     tool = _tool_module()
-    out = _matrix_out(tmp_path)
+    out = _verify_out(tmp_path)
     (out / "6.6" / "uname.txt").write_text("forged\n")
     assert tool.main(["--out", str(out),
                       "--verify-out",
@@ -9354,8 +9424,8 @@ def test_verify_out_main_lock_source_mismatch(tmp_path):
     # F10: the lock entry binds the receipt's kernel
     # source; a row from another source fails.
     tool = _tool_module()
-    out = _matrix_out(tmp_path)
-    other = _lock_entry()
+    out = _verify_out(tmp_path)
+    other = _attempt_only_entry()
     other["source"] = dict(
         other["source"], vmlinuz_sha256="f" * 64)
     path = tmp_path / "kernels.lock.json"

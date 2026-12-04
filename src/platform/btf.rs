@@ -39,6 +39,7 @@ pub const MAX_KERNEL_BTF_BYTES: usize = 67_108_864;
 const MAP_ARRAY: i64 = 2;
 const MAP_RINGBUF: i64 = 27;
 const MAP_HASH: i64 = 1;
+const MAP_LRU_HASH: i64 = 9;
 /// Flat Aya definition entry bytes: seven u32 words.
 const AYA_MAP_DEF_BYTES: i64 = 28;
 const MAX_INT: i64 = 9_223_372_036_854_775_807;
@@ -1399,7 +1400,7 @@ fn read_aya_map_bytes(data: &[u8], walk: &BtfWalk, sec: usize) -> ObjectMapBytes
                 return refuse_map_bytes(format!("{name} size overflows"));
             }
             out.bytes = total;
-        } else if map_n == MAP_HASH {
+        } else if map_n == MAP_HASH || map_n == MAP_LRU_HASH {
             let each = checked_add(round8(entry[1]), round8(entry[2]));
             if each < 0 {
                 return refuse_map_bytes(format!("{name} size overflows"));
@@ -1545,7 +1546,7 @@ pub fn read_object_map_bytes(data: &[u8]) -> ObjectMapBytes {
                 return refuse_map_bytes(format!("{name} size overflows"));
             }
             out.bytes = total;
-        } else if map_n == MAP_HASH {
+        } else if map_n == MAP_HASH || map_n == MAP_LRU_HASH {
             let key_tid = walk.member_type(data, srec, "key");
             if key_tid == -1 {
                 return refuse_map_bytes(format!("{name} missing key"));
@@ -4348,9 +4349,7 @@ mod tests {
         // libbpf fixtures: attempt 8388608 ring + 6*8
         // counts + 1*24 offsets; lifecycle 33554432 ring +
         // 6*8 counts + 32768*24 gen_table + 8 gen_next +
-        // 1024*64 pending + 1024*24 retired (the unmap-seen
-        // marker table is gone; retired proof replaced
-        // blind CAS-spend);
+        // 1024*64 pending + 1024*24 retired;
         // copy 33554432 ring + 6*8 counts + 4096*16
         // claims + 4*8 copy_fb + 1*112 copy_offs (the
         // checked-in libbpf cp-ok.o fixture predates

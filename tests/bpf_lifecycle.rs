@@ -15,6 +15,8 @@ const BPF_MAP_TYPE_HASH: u32 = 1;
 const BPF_MAP_TYPE_ARRAY: u32 = 2;
 /// `BPF_MAP_TYPE_RINGBUF` (`linux/bpf.h`).
 const BPF_MAP_TYPE_RINGBUF: u32 = 27;
+/// `BPF_MAP_TYPE_LRU_HASH` (`linux/bpf.h`).
+const BPF_MAP_TYPE_LRU_HASH: u32 = 9;
 
 /// Lifecycle ring capacity in bytes (32 MiB, the C `MV_RING_BYTES`).
 const MV_RING_BYTES: u32 = 33_554_432;
@@ -146,7 +148,7 @@ fn lifecycle_map_geometries_match_c() {
         .maps
         .get("mv_lc_retired")
         .expect("object must contain the mv_lc_retired map");
-    assert_eq!(retired.map_type(), BPF_MAP_TYPE_HASH);
+    assert_eq!(retired.map_type(), BPF_MAP_TYPE_LRU_HASH);
     assert_eq!((retired.key_size(), retired.value_size()), (16, 8));
     assert_eq!(retired.max_entries(), 1024);
 }

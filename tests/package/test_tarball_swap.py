@@ -400,7 +400,7 @@ def test_recover_rollback_dir_keeps_tarball(tmp_path):
     _touch(os.path.join(n["trash"], "old"), b"old")
     _touch(n["tarball"], b"old-tar")
     _touch(n["tmptar"], b"new-tar")
-    _touch(n["marker"], b"rollback-dir\n")
+    _touch(n["marker"], b"rollback-dir:1\n")
     pkg._recover_crashed_swap(
         n["staged"], n["tmptar"], n["final"], n["tarball"],
         n["trash"], n["trashtar"], n["marker"])
@@ -410,6 +410,54 @@ def test_recover_rollback_dir_keeps_tarball(tmp_path):
         os.path.join(n["final"], "new"))
     assert not os.path.lexists(n["trash"])
     assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_recover_rollback_dir_first_publish_drops(tmp_path):
+    # Dir-only rollback with no entry trash: no priors ever
+    # existed, so the live dir is NEW and drops.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "new"), b"new")
+    _touch(n["tarball"], b"old-tar")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"rollback-dir:0\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert not os.path.lexists(n["final"])
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_recover_restoring_completes_restores(tmp_path):
+    # The restoring phase never drops: drops already ran,
+    # so repeating one could delete a restored final.
+    # Conditional renames make retries idempotent.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["trash"], "old"), b"old")
+    _touch(n["trashtar"], b"old-tar")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"restoring\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["trashtar"])
+    assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["marker"])
+    # Idempotent: a second run over restored finals keeps
+    # them (trashes consumed, renames skipped).
+    _touch(n["marker"], b"restoring\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
     assert not os.path.lexists(n["marker"])
 
 

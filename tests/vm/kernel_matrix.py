@@ -6211,6 +6211,13 @@ def _rederive_pass_evidence(row, doc, entry=None):
     omitted = (hooks or {}).get("omitted")
     if not isinstance(omitted, list):
         return "hooks.json cannot support the verdict"
+    if entry is not None:
+        try:
+            lock_omitted = entry["oracle"]["omitted"]
+        except (KeyError, TypeError):
+            return "lock entry cannot support the verdict"
+        if sorted(omitted) != sorted(lock_omitted):
+            return "hooks omissions drift from the lock"
     kept = kept_oracle_probes(admitted, omitted)
     try:
         fails = check_prog_presence(snap_lists, channels, kept)
@@ -6271,6 +6278,11 @@ def _rederive_pass_evidence(row, doc, entry=None):
                     "outside record" % prog
         if _row_text(row, "busy/times.json") is None:
             return "busy/times.json missing for the verdict"
+    elif _row_text(row, "busy/cap/session.json") is not None:
+        # Busy evidence without a receipt leg: the row ran
+        # busy but the receipt drops it to dodge the busy
+        # checks.
+        return "busy evidence without a receipt leg"
     return None
 
 
@@ -6283,6 +6295,16 @@ def _rederive_cross_check(row, doc, entry=None):
         else doc["expected"]["caps"]
     admitted = [cap for cap in CAPS
                 if expected[cap]["verdict"] == "admitted"]
+    if mode == "matrix" and entry is not None:
+        try:
+            lock_admitted = [
+                cap for cap in CAPS
+                if entry["expected"][cap]["verdict"]
+                == "admitted"]
+        except (KeyError, TypeError):
+            return "lock entry cannot support the verdict"
+        if sorted(admitted) != sorted(lock_admitted):
+            return "receipt admissions drift from the lock"
     job = _row_json(row, "job.json")
     if not isinstance(job, dict):
         return "job.json unreadable"

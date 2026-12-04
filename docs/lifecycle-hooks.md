@@ -260,8 +260,9 @@ leaves the copy to `mv_bounce_exit` and counts deferred in
 
 `recursion_missed` charges exact loss for the unconditional
 emitters: misses of every program except `mv_bounce` and
-`mv_bounce_exit`, `mv_map_enter` and `mv_map_outer`, and
-`mv_unmap`, plus misses(`mv_bounce`) + deferred - recovered.
+`mv_bounce_exit`, `mv_map_enter` and `mv_map_outer`,
+`mv_unmap`, and `mv_release`, plus misses(`mv_bounce`) +
+deferred - recovered.
 Exit-only misses never lose a copy. The outer programs emit
 only fail-path synths (enter emits nothing), so their
 nesting-driven guard hits would overstate loss; each
@@ -369,7 +370,10 @@ detail unreadable: ...` without a copy channel).
   proof. Both are kernel-observed facts about the same
   inner, so the record is tied to the invocation that
   released it: no phantoms, no blind spend against a nested
-  live map. pid_tgid 0 (interrupt context on an idle CPU)
+  live map. The proof table is LRU_HASH, so stranded proofs
+  are reclaimed by later writes instead of pinning the
+  table; an evicted live proof only ever silences one
+  synth. pid_tgid 0 (interrupt context on an idle CPU)
   never synthesizes, since the pid gate cannot separate two
   idle CPUs arming the same key, and the outer exit spends
   its pending entry and returns before synthesis.

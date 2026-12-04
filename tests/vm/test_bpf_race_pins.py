@@ -120,6 +120,17 @@ def test_outer_gen_zero_never_synthesizes():
         "gen-0 branch still emits a phantom cleanup"
 
 
+def test_retired_proof_map_is_lru():
+    # Stranded proofs (bypass release + idle/missed fexit)
+    # must be reclaimed by later writes, never pin the
+    # table: the retired map is LRU_HASH, not HASH.
+    src = read(LIFECYCLE)
+    assert "LruHashMap<GenKey, u64>" in src, \
+        "retired proof map is not LRU"
+    assert "static MV_LC_RETIRED: LruHashMap" in src, \
+        "MV_LC_RETIRED is not an LruHashMap"
+
+
 def test_release_retires_silently():
     # The release hook retires stranded generations before a
     # reuse can consume them. It guards the frozen argument
