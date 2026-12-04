@@ -1432,7 +1432,9 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
     partial "Detail loss N" with a matching count) gets
     strict per-channel lower bounds with that channel
     transport loss plus declared post-latch omits plus
-    bpftool misses, never pooled. An unknown
+    bpftool misses, plus a pooled total rule: the summed
+    shortfall must fit transport plus recursion plus
+    omits, since one loss cannot cover two channels. An unknown
     partial, or a numeric partial whose aggregate says
     attempt loss is a lower bound, gets honesty only:
     not complete, each channel inside its oracle upper.
@@ -1515,6 +1517,7 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
     else:
         recovered = 0
     per = {}
+    shortfalls = {}
     transport = transport_loss(known)
     omits = post_latch_loss(known)
     known_total = _busy_known_loss(known)
@@ -1535,13 +1538,16 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
         got = persisted.get(kind, 0)
         if got == 0:
             per[chan] = "EMPTY (empty in busy capture)"
+            shortfalls[chan] = 0
             continue
         if got > hi:
             per[chan] = "MORE THAN ORACLE (%d > %d..%d)" \
                 % (got, lo, hi)
+            shortfalls[chan] = 0
             continue
         if strict:
             short = lo - got if got < lo else 0
+            shortfalls[chan] = short
             if short > allowance:
                 per[chan] = "SHORT-UNCOVERED " \
                     "(%d < %d..%d)" % (got, lo, hi)
@@ -1569,6 +1575,10 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
     if any(v.startswith("EXACT-UNPROVEN")
            for v in per.values()):
         return per, "LIVENESS-UNPROVEN", True, {}
+    total_short = sum(shortfalls.values())
+    allowed_total = known_total + omits
+    if total_short > allowed_total:
+        return per, "SHORT-UNCOVERED", True, {}
     sum_got = sum(persisted.get(KINDS[c][0], 0)
                   for c in channels)
     sum_hi = 0

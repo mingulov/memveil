@@ -3318,7 +3318,11 @@ def test_decide_busy_unknown_omits_stay_honest():
     assert not failed, per
 
 
-def test_decide_busy_allowance_not_pooled():
+def test_decide_busy_allowance_pooled():
+    # Each channel is 10 below its oracle floor but only
+    # 10 submit failures exist: the pooled deficit is 20
+    # against an allowance of 10, so the verdict must fail
+    # instead of spending the same loss twice.
     persisted = _busy2_persisted()
     persisted["map_result"] = 2490
     persisted["bounce_attempt"] = 2490
@@ -3327,8 +3331,8 @@ def test_decide_busy_allowance_not_pooled():
         reason=_loss_text(submit_fail=10))
     per, overall, failed, _ = _busy2_decide(
         persisted, session)
-    assert not failed, per
-    assert overall == "SHORT-COVERED"
+    assert failed, per
+    assert overall == "SHORT-UNCOVERED"
 
 
 def test_decide_busy_claim_unproven_fails():
