@@ -355,21 +355,61 @@ def test_recover_first_publish_crash_leaves_clean(tmp_path):
 
 
 def test_recover_mid_rollback_keeps_restored(tmp_path):
-    # Crash inside rollback after the dir restore: the
-    # rollback marker plus trash-absent proves the live dir
-    # is restored-OLD, so it stays while the tarball side
-    # completes.
+    # Crash inside rollback after the dir restore: entry
+    # trash consumed plus live dir proves restored-OLD, so
+    # it stays while the tarball side completes.
     out = str(tmp_path)
     n = _names(out)
     _touch(os.path.join(n["final"], "old"), b"old")
     _touch(n["trashtar"], b"old-tar")
-    _touch(n["marker"], b"rollback\n")
+    _touch(n["marker"], b"rollback:11\n")
     pkg._recover_crashed_swap(
         n["staged"], n["tmptar"], n["final"], n["tarball"],
         n["trash"], n["trashtar"], n["marker"])
     assert _read(os.path.join(n["final"], "old")) == b"old"
     assert _read(n["tarball"]) == b"old-tar"
     assert not os.path.lexists(n["trashtar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_recover_rollback_first_publish_drops(tmp_path):
+    # First-publish rollback records no entry trashes, so
+    # live names are always NEW and drop unconditionally;
+    # nothing OLD can exist to keep.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "new"), b"new")
+    _touch(n["tarball"], b"new-tar")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"rollback:00\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert not os.path.lexists(n["final"])
+    assert not os.path.lexists(n["tarball"])
+    assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_recover_rollback_dir_keeps_tarball(tmp_path):
+    # A dir-only rollback never touches the tarball: it was
+    # never moved (its backup is what failed).
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "new"), b"new")
+    _touch(os.path.join(n["trash"], "old"), b"old")
+    _touch(n["tarball"], b"old-tar")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"rollback-dir\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(
+        os.path.join(n["final"], "new"))
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["tmptar"])
     assert not os.path.lexists(n["marker"])
 
 
