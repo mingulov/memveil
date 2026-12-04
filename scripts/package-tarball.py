@@ -1735,10 +1735,15 @@ def main(argv):
     staged = None
     provider_work = None
     fresh_target = None
+    tag_armed = False
     # A failed run leaves no staging directory and no
-    # apparently successful final candidate: every failure
-    # below drops this run's tag candidates (once the tag
-    # is known) and the staging directory.
+    # apparently successful final candidate: once this run
+    # drops the previous tag candidates and may have
+    # created its own, every failure below drops the tag
+    # candidates again plus the staging directory. Failures
+    # before that point (input resolution) leave a previous
+    # valid bundle untouched: it is not this run's
+    # candidate.
     try:
         memveil_rev = git_rev_or_none(root)
         if memveil_rev is not None:
@@ -1813,11 +1818,31 @@ def main(argv):
         print("package-tarball: BPF inspection digests match "
               "the embedded manifest")
 
+        # The tag is fixed before any staging directory exists so
+        # staging is tag-scoped: parallel runs for separate tags
+        # never share a staging directory. A derived tag comes
+        # from the validated input binary here; the staged copy
+        # must report the same version below, or the run refuses.
+        tag_derived = tag is None
+        input_version = None
+        if tag_derived:
+            proc = run([binary_input, "version"])
+            if proc.returncode != 0 \
+                    or not proc.stdout.startswith("memveil-"):
+                fail("bundle binary version check failed: %r"
+                     % proc.stdout)
+            input_version = proc.stdout.strip().split("-", 1)[1]
+            tag = "memveil-" + input_version
+            try:
+                validate_tag(tag)
+            except ValueError as err:
+                fail(str(err))
+
         # Pinned closure provider: verify and extract the vendored
         # libgcc before the closure walk consumes it, and prove it
         # satisfies the binary's unwinder needs (a toolchain bump
         # that widens the need refuses here).
-        provider_work = os.path.join(out_dir, ".libgcc")
+        provider_work = os.path.join(out_dir, ".libgcc-" + tag)
         shutil.rmtree(provider_work, ignore_errors=True)
         try:
             os.makedirs(provider_work)
@@ -1851,7 +1876,7 @@ def main(argv):
                      % (key[0], key[1], roots[key], ebpf_root))
             roots[key] = ebpf_root
 
-        staged = os.path.join(out_dir, ".stage")
+        staged = os.path.join(out_dir, ".stage-" + tag)
         bindir = os.path.join(staged, "bin")
         libdir = os.path.join(staged, "lib")
         shutil.rmtree(staged, ignore_errors=True)
@@ -1908,29 +1933,31 @@ def main(argv):
         # Bundle version comes from the engine itself, never from
         # a duplicated string here. The staged libdir on the
         # loader path proves the staged lib loads; the rerun
-        # after normalization (below) proves the RUNPATH.
+        # after normalization (below) proves the RUNPATH. A
+        # derived tag came from the input binary above, so the
+        # staged copy must agree with it here.
         env = dict(os.environ)
         env["LD_LIBRARY_PATH"] = libdir
         proc = run([binary, "version"], env=env)
         if proc.returncode != 0 or not proc.stdout.startswith("memveil-"):
             fail("bundle binary version check failed: %r" % proc.stdout)
         version = proc.stdout.strip().split("-", 1)[1]
-        if tag is None:
-            tag = "memveil-" + version
-        try:
-            validate_tag(tag)
-        except ValueError as err:
-            fail(str(err))
+        if tag_derived and version != input_version:
+            fail("staged binary version %r differs from the input "
+                 "version %r that named the tag"
+                 % (version, input_version))
 
         # A failed run must leave no apparently successful final
         # candidate: drop any previous bundle and tarball for this
-        # tag now, before staging produces a new one.
+        # tag now, before staging produces a new one. This run
+        # owns the tag outputs from here on.
         final = os.path.join(out_dir, tag)
         tarball = os.path.join(out_dir, tag + ".tar.gz")
         if not contained(final, out_dir) \
                 or os.path.realpath(final) == os.path.realpath(out_dir):
             fail("bundle target escapes output dir: %s" % tag)
         _drop_candidates(out_dir, tag)
+        tag_armed = True
 
         for sub in ("bpf", "profiles", "docs", "examples"):
             os.makedirs(os.path.join(staged, sub))
@@ -2531,7 +2558,7 @@ def main(argv):
               len(manifest["files"]))
         return 0
     except BaseException:
-        if tag is not None:
+        if tag_armed:
             _drop_candidates(out_dir, tag)
         raise
     finally:

@@ -1773,14 +1773,17 @@ fn staged_binary_mismatch_skips_probe() {
     // exactly as the script's abspath spells the staged path
     // it opens. Marker spelling: canonical, exactly as
     // /proc/self/exe spells the staged path at exec time.
-    let mut target = dest.join(".stage").join("bin").join("memveil");
+    // Staging is tag-scoped; this run derives its tag from
+    // the engine version.
+    let stage = format!(".stage-memveil-{}", h::engine_version());
+    let mut target = dest.join(&stage).join("bin").join("memveil");
     if !target.is_absolute() {
         target = std::env::current_dir().unwrap().join(&target);
     }
     let staged_exe = dest
         .canonicalize()
         .unwrap()
-        .join(".stage")
+        .join(&stage)
         .join("bin")
         .join("memveil");
     let mark = tmp.join("probe-marker.txt");
@@ -1873,6 +1876,118 @@ fn staged_binary_mismatch_skips_probe() {
             .exists(),
         "mismatch refusal left a tarball"
     );
+}
+
+#[test]
+fn failed_rebuild_keeps_prior_bundle() {
+    // A run that fails before staging (missing --binary) must
+    // not delete the previous valid bundle for its tag: only
+    // runs that reach staging own the tag outputs.
+    for tool in ["patchelf", "strip", "readelf"] {
+        if !h::tool_present(tool) {
+            eprintln!("skip: {tool} absent on this host");
+            return;
+        }
+    }
+    let root = h::pristine_root();
+    let tmp = h::scratch("rebuild-keeps");
+    let dest = tmp.join("out");
+    fs::create_dir_all(&dest).unwrap();
+    let tag = "memveil-0.0.0-prior";
+    let bundle = dest.join(tag);
+    let tarball = dest.join(format!("{tag}.tar.gz"));
+    fs::create_dir_all(bundle.join("bin")).unwrap();
+    fs::write(bundle.join("bin").join("memveil"), b"prior-bytes").unwrap();
+    fs::write(&tarball, b"prior-tarball").unwrap();
+    let missing = tmp.join("no-such-binary");
+    let script = h::scripts_dir().join("package-tarball.py");
+    let proc = std::process::Command::new("python3")
+        .arg(script.to_str().unwrap())
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--binary",
+            missing.to_str().unwrap(),
+            "--out",
+            dest.to_str().unwrap(),
+            "--tag",
+            tag,
+        ])
+        .output()
+        .expect("cannot run package-tarball.py");
+    assert!(!proc.status.success(), "missing binary packaged");
+    let stderr = String::from_utf8_lossy(&proc.stderr);
+    assert!(stderr.contains("release binary missing"), "{stderr}");
+    assert_eq!(
+        fs::read(bundle.join("bin").join("memveil")).unwrap(),
+        b"prior-bytes",
+        "failed rebuild deleted the prior bundle"
+    );
+    assert_eq!(
+        fs::read(&tarball).unwrap(),
+        b"prior-tarball",
+        "failed rebuild deleted the prior tarball"
+    );
+}
+
+#[test]
+fn explicit_tag_staging_is_tag_scoped() {
+    // A run for one tag must not touch bare .stage: parallel
+    // runs for separate tags share the output directory, so
+    // each run stages under its own tag-scoped directory.
+    for tool in ["patchelf", "strip", "readelf"] {
+        if !h::tool_present(tool) {
+            eprintln!("skip: {tool} absent on this host");
+            return;
+        }
+    }
+    let root = h::pristine_root();
+    let binary = h::ensure_release_binary();
+    let tmp = h::scratch("tag-staging");
+    let dest = tmp.join("out");
+    fs::create_dir_all(&dest).unwrap();
+    let decoy = dest.join(".stage").join("bin").join("memveil");
+    fs::create_dir_all(decoy.parent().unwrap()).unwrap();
+    fs::write(&decoy, b"decoy").unwrap();
+    let tag = "memveil-scope-probe";
+    let script = h::scripts_dir().join("package-tarball.py");
+    let bpf_dir = h::bpf_out_dir();
+    let proc = std::process::Command::new("python3")
+        .arg(script.to_str().unwrap())
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "--binary",
+            binary.to_str().unwrap(),
+            "--bpf-dir",
+            bpf_dir.to_str().unwrap(),
+            "--out",
+            dest.to_str().unwrap(),
+            "--tag",
+            tag,
+        ])
+        .output()
+        .expect("cannot run package-tarball.py");
+    assert!(
+        proc.status.success(),
+        "tag-scoped packaging failed: {}",
+        String::from_utf8_lossy(&proc.stderr)
+    );
+    assert_eq!(
+        fs::read(&decoy).unwrap(),
+        b"decoy",
+        "packaging touched bare .stage"
+    );
+    assert!(
+        !dest.join(".stage-memveil-scope-probe").exists(),
+        "tag staging survived the run"
+    );
+    assert!(
+        !dest.join(".libgcc-memveil-scope-probe").exists(),
+        "tag provider work survived the run"
+    );
+    assert!(dest.join(tag).join("MANIFEST.json").is_file());
+    assert!(dest.join(format!("{tag}.tar.gz")).is_file());
 }
 
 #[test]
