@@ -20,6 +20,19 @@ pub const BPF_MAP_TYPE_RINGBUF: u32 = 27;
 /// `BPF_MAP_TYPE_LRU_HASH` (`linux/bpf.h`).
 pub const BPF_MAP_TYPE_LRU_HASH: u32 = 9;
 
+/// BPF map types the session info gate accepts. `array_data` in
+/// `session.rs` admits exactly these variants; keep the two lists
+/// in sync (a frozen map whose type leaves this list loads in the
+/// kernel and then fails the post-load geometry walk live). The
+/// offline regression test is the only consumer.
+#[allow(dead_code)]
+pub(crate) const INFO_SUPPORTED_MAP_TYPES: &[u32] = &[
+    BPF_MAP_TYPE_ARRAY,
+    BPF_MAP_TYPE_HASH,
+    BPF_MAP_TYPE_LRU_HASH,
+    BPF_MAP_TYPE_RINGBUF,
+];
+
 /// Live geometry of one map, as the kernel reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MapGeometry {
