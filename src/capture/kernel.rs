@@ -2972,11 +2972,19 @@ mod tests {
         // only the detail side (ok:true + detail_error), so the
         // collector keeps the exact attempt aggregate instead of
         // voiding it with an empty reason (Mojo parity).
+        // Fresh embedded lifecycle bytes: the checked-in
+        // lc-ok.o predates the release probe and correctly
+        // refuses open under the exact section gate.
+        let lc = crate::platform::runtime::embedded_object(
+            "lifecycle",
+        )
+        .expect("embedded lifecycle")
+        .to_vec();
         let mut kernel = AyaKernel::with_channels(
             elf_fixture("ok.o"),
             "swiotlb",
             "swiotlb_bounced",
-            elf_fixture("lc-ok.o"),
+            lc,
             true,
             Vec::new(),
             false,
@@ -2997,11 +3005,19 @@ mod tests {
         // Same ladder through misses_lifecycle: unidentifiable
         // programs (here: zero known fds) report the detail
         // cause with ok:true.
+        // Fresh embedded lifecycle bytes: the checked-in
+        // lc-ok.o predates the release probe and correctly
+        // refuses open under the exact section gate.
+        let lc = crate::platform::runtime::embedded_object(
+            "lifecycle",
+        )
+        .expect("embedded lifecycle")
+        .to_vec();
         let mut kernel = AyaKernel::with_channels(
             elf_fixture("ok.o"),
             "swiotlb",
             "swiotlb_bounced",
-            elf_fixture("lc-ok.o"),
+            lc,
             true,
             elf_fixture("cp-ok.o"),
             true,
