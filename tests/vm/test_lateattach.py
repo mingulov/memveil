@@ -523,6 +523,8 @@ LAYOUT_WANT = {
                             "entries": 1},
             "mv_lc_pending": {"type": 1, "key": 32, "value": 32,
                             "entries": 1024},
+            "mv_lc_retired": {"type": 1, "key": 16, "value": 8,
+                            "entries": 1024},
         },
         "programs": {"mv_map_result": "fexit",
                      "mv_map_enter": "fentry",
