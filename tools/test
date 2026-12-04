@@ -695,14 +695,32 @@ PYEOF
         >"$TMP/sel-un.txt" 2>"$TMP/err"
     if [ "$?" -ne 0 ]; then
         report_bad "selection-unmatched-text: want exit 0"
-    elif ! grep -q "recorded devices (filter: never-seen)" "$TMP/sel-un.txt"; then
-        report_bad "selection-unmatched-text: filter literal missing from scope"
+    elif ! grep -q "recorded devices (filter matched no devices)" "$TMP/sel-un.txt"; then
+        report_bad "selection-unmatched-text: unmatched scope missing"
+    elif grep -q "never-seen" "$TMP/sel-un.txt"; then
+        report_bad "selection-unmatched-text: unmatched literal leaked"
     elif grep -q "{device=" "$TMP/sel-un.txt"; then
         report_bad "selection-unmatched-text: device rows without a match"
     elif ! grep -q "devices (0):" "$TMP/sel-un.txt"; then
         report_bad "selection-unmatched-text: empty catalog not shown"
     else
-        report_ok "selection-unmatched-text (unavailable name finalizes empty)"
+        report_ok "selection-unmatched-text (unmatched filter finalizes empty)"
+    fi
+    "$BIN" report --format json \
+        "$ROOT/tests/fixtures/reader/selection-unmatched" \
+        >"$TMP/sel-un.json" 2>"$TMP/err"
+    if [ "$?" -ne 0 ]; then
+        report_bad "selection-unmatched-json: want exit 0"
+    elif ! python3 - "$TMP/sel-un.json" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert any("matched no devices" in lim for lim in d["limitations"]), "limitation lost"
+assert "never-seen" not in json.dumps(d), "unmatched literal leaked"
+PYEOF
+    then
+        report_bad "selection-unmatched-json: limitation or literal check failed"
+    else
+        report_ok "selection-unmatched-json (limitation kept, literal withheld)"
     fi
     "$BIN" report "$ROOT/tests/fixtures/reader/selection-long" \
         >"$TMP/sel-long.txt" 2>"$TMP/err"

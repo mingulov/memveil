@@ -214,6 +214,14 @@ pub struct Session {
     pub has_filter_device: bool,
     /// Device filter; empty unless `has_filter_device`.
     pub filter_device: String,
+    /// True when the reported selector matched a device.
+    ///
+    /// Meaningless unless `has_filter_device`. The literal
+    /// persists only for a matched PCI-scope name; an
+    /// unmatched selector, or a matched non-PCI one, keeps
+    /// no literal (arbitrary text, including address-shaped
+    /// input, never reaches the session).
+    pub filter_matched: bool,
     /// True when the capture finalized.
     pub finalized: bool,
     /// Checkpoint generation; zero unless `has_checkpoint_generation`.
@@ -291,6 +299,7 @@ struct Capture {
     baseline_start_ns: u64,
     has_filter_device: bool,
     filter_device: String,
+    filter_matched: bool,
     finalized: bool,
     checkpoint_generation: u64,
     has_checkpoint_generation: bool,
@@ -1130,10 +1139,12 @@ fn parse_window(scan: &mut Scanner) -> Result<Capture, ValidationError> {
     Ok(out)
 }
 
-fn parse_filters(scan: &mut Scanner) -> Result<Option<String>, ValidationError> {
+fn parse_filters(scan: &mut Scanner) -> Result<(Option<String>, Option<bool>), ValidationError> {
     scan.begin_object("filters")?;
     let mut out: Option<String> = None;
+    let mut matched: Option<bool> = None;
     let mut has_device = false;
+    let mut has_matched = false;
     if !object_is_empty(scan, "filters")? {
         loop {
             scan.skip_ws();
@@ -1149,6 +1160,13 @@ fn parse_filters(scan: &mut Scanner) -> Result<Option<String>, ValidationError> 
                     out = Some(v);
                 }
                 has_device = true;
+            } else if key == "matched" {
+                if has_matched {
+                    return Err(ValidationError::new("filters.matched", "duplicate"));
+                }
+                scan.skip_ws();
+                matched = Some(scan.parse_bool("filters")?);
+                has_matched = true;
             } else {
                 return Err(ValidationError::new("filters", "unknown filters field"));
             }
@@ -1158,7 +1176,13 @@ fn parse_filters(scan: &mut Scanner) -> Result<Option<String>, ValidationError> 
         }
     }
     scan.end_object("filters")?;
-    Ok(out)
+    if out.is_some() && matched == Some(false) {
+        return Err(ValidationError::new(
+            "filters.matched",
+            "contradicts device",
+        ));
+    }
+    Ok((out, matched))
 }
 
 fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
@@ -1196,10 +1220,18 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                 if has_filters {
                     return Err(ValidationError::new("capture.filters", "duplicate"));
                 }
-                let m = parse_filters(scan)?;
-                if let Some(v) = m {
-                    out.filter_device = v;
-                    out.has_filter_device = true;
+                let (device, matched) = parse_filters(scan)?;
+                match (device, matched) {
+                    (Some(v), _) => {
+                        out.filter_device = v;
+                        out.has_filter_device = true;
+                        out.filter_matched = true;
+                    }
+                    (None, Some(m)) => {
+                        out.has_filter_device = true;
+                        out.filter_matched = m;
+                    }
+                    (None, None) => {}
                 }
                 has_filters = true;
             } else if key == "finalized" {
@@ -1822,6 +1854,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 out.baseline_start_ns = c.baseline_start_ns;
                 out.has_filter_device = c.has_filter_device;
                 out.filter_device = c.filter_device;
+                out.filter_matched = c.filter_matched;
                 out.finalized = c.finalized;
                 out.checkpoint_generation = c.checkpoint_generation;
                 out.has_checkpoint_generation = c.has_checkpoint_generation;
@@ -2829,6 +2862,46 @@ mod tests {
         assert_eq!(
             err_of(&boot.replace("\"boot_id\": \"b1\"", "\"boot_id\": \"bad id\"")).0,
             "boot_id".to_string()
+        );
+    }
+
+    #[test]
+    fn filters_matched_tracks_selector_outcome() {
+        let matched = EV012.replace("\"device\": null", "\"device\": \"dev-9\"");
+        let s = parse(&matched).unwrap();
+        assert!(s.has_filter_device);
+        assert_eq!(s.filter_device, "dev-9");
+        assert!(s.filter_matched);
+        let explicit = EV012.replace(
+            "\"device\": null",
+            "\"device\": \"dev-9\", \"matched\": true",
+        );
+        let s = parse(&explicit).unwrap();
+        assert!(s.has_filter_device);
+        assert!(s.filter_matched);
+        let unmatched = EV012.replace("\"device\": null", "\"matched\": false");
+        let s = parse(&unmatched).unwrap();
+        assert!(s.has_filter_device);
+        assert!(s.filter_device.is_empty());
+        assert!(!s.filter_matched);
+        let nameless = EV012.replace("\"device\": null", "\"matched\": true");
+        let s = parse(&nameless).unwrap();
+        assert!(s.has_filter_device);
+        assert!(s.filter_device.is_empty());
+        assert!(s.filter_matched);
+        assert_eq!(
+            err_of(&EV012.replace(
+                "\"device\": null",
+                "\"device\": \"dev-9\", \"matched\": false"
+            )),
+            (
+                "filters.matched".to_string(),
+                "contradicts device".to_string()
+            )
+        );
+        assert_eq!(
+            err_of(&EV012.replace("\"device\": null", "\"matched\": false, \"matched\": false")).0,
+            "filters.matched".to_string()
         );
     }
 

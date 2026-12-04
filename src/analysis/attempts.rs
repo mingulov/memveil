@@ -472,12 +472,20 @@ impl AttemptAnalyzer {
         // Without a capture filter the totals cover every recorded
         // device; with one, only the filtered subset was recorded, so
         // the literal filter stays in the scope instead of claiming
-        // all devices. The literal is named only when the complete
-        // scope fits the report bound; otherwise the scope elides to
-        // `recorded devices (filtered)` and the flag preserves the
-        // exact selector in the report limitations.
+        // all devices. A matched literal is named only when the
+        // complete scope fits the report bound; otherwise the scope
+        // elides to `recorded devices (filtered)` and the flag
+        // preserves the exact selector in the report limitations.
+        // An unmatched filter, or a matched non-PCI one, names no
+        // literal (none persisted).
         let phrase = if self.session.has_filter_device {
-            format!("recorded devices (filter: {})", self.session.filter_device)
+            if !self.session.filter_device.is_empty() {
+                format!("recorded devices (filter: {})", self.session.filter_device)
+            } else if self.session.filter_matched {
+                "recorded devices (filtered)".to_string()
+            } else {
+                "recorded devices (filter matched no devices)".to_string()
+            }
         } else {
             "all devices".to_string()
         };
@@ -1801,7 +1809,7 @@ impl AttemptAnalyzer {
                     .to_string(),
             });
         }
-        if self.scope_elided {
+        if self.scope_elided && !self.session.filter_device.is_empty() {
             // The reader bounds the recorded selector to 256
             // characters, so this limitation always fits the
             // 1024-character report budget. Fixed notes always
@@ -1810,6 +1818,22 @@ impl AttemptAnalyzer {
                 "Device scope elided to fit the 256-character report bound; capture recorded devices (filter: {}).",
                 self.session.filter_device
             ));
+        }
+        if self.session.has_filter_device && !self.session.filter_matched {
+            // Unmatched selectors persist no literal (arbitrary
+            // untrusted text), so the scope fact stands alone.
+            self.note_fixed("Capture device selector matched no devices.".to_string());
+        }
+        if self.session.has_filter_device
+            && self.session.filter_matched
+            && self.session.filter_device.is_empty()
+        {
+            // A matched non-PCI selector withholds its literal
+            // like the catalog; only PCI scope names verbatim.
+            self.note_fixed(
+                "Capture device selector matched outside PCI name scope; the literal is not retained."
+                    .to_string(),
+            );
         }
         self.merge_limitations(&mut out);
         out
@@ -3063,6 +3087,7 @@ mod tests {
         let mut s = r.session.clone();
         s.has_filter_device = true;
         s.filter_device = selector.to_string();
+        s.filter_matched = true;
         let mut a = AttemptAnalyzer::new(s);
         let mut r2 = read_capture(&fixture(dir), false, default_limits()).expect("read");
         while r2.has_more().expect("has_more") {
@@ -3107,6 +3132,49 @@ mod tests {
         assert!(ohead.scope.chars().count() <= 256);
         assert!(ohead.scope.contains("recorded devices (filtered)"));
         assert!(has_limitation(&over, &past));
+    }
+
+    fn analyze_with_matched_nameless(dir: &str) -> Report {
+        let r = read_capture(&fixture(dir), false, default_limits()).expect("read");
+        let mut s = r.session.clone();
+        s.has_filter_device = true;
+        s.filter_matched = true;
+        s.filter_device.clear();
+        let mut a = AttemptAnalyzer::new(s);
+        let mut r2 = read_capture(&fixture(dir), false, default_limits()).expect("read");
+        while r2.has_more().expect("has_more") {
+            a.consume(&r2.next_event().expect("next"));
+        }
+        a.finish(r.session.window_end_ns, r.partial, false, false)
+            .expect("finish")
+    }
+
+    #[test]
+    fn unmatched_filter_names_no_literal() {
+        // The fixture's own unmatched filter renders without
+        // any literal: scope and limitation carry the fact.
+        let rep = analyze("tests/fixtures/reader/selection-unmatched", false);
+        let head = metric_by_name(&rep, "bounce_attempts", "");
+        assert!(
+            head.scope
+                .contains("recorded devices (filter matched no devices)"),
+            "{}",
+            head.scope
+        );
+        assert!(!head.scope.contains("filter:"), "{}", head.scope);
+        assert!(has_limitation(&rep, "matched no devices"));
+    }
+
+    #[test]
+    fn matched_nonpci_filter_withholds_literal() {
+        let rep = analyze_with_matched_nameless("tests/fixtures/reader/selection-unmatched");
+        let head = metric_by_name(&rep, "bounce_attempts", "");
+        assert!(
+            head.scope.contains("recorded devices (filtered)"),
+            "{}",
+            head.scope
+        );
+        assert!(has_limitation(&rep, "outside PCI name scope"));
     }
 
     #[test]

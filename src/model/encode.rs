@@ -783,8 +783,13 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     put_key(&mut buf, "filters")?;
     buf.push(b'{');
     if s.has_filter_device {
-        put_key(&mut buf, "device")?;
-        put_str(&mut buf, &s.filter_device)?;
+        if s.filter_matched && !s.filter_device.is_empty() {
+            put_key(&mut buf, "device")?;
+            put_str(&mut buf, &s.filter_device)?;
+        } else {
+            put_key(&mut buf, "matched")?;
+            put_bool(&mut buf, s.filter_matched);
+        }
     }
     buf.extend_from_slice(b"}");
     buf.push(b',');
@@ -1436,6 +1441,7 @@ mod tests {
         s.baseline_start_ns = 5;
         s.has_filter_device = true;
         s.filter_device = "dev-1".to_string();
+        s.filter_matched = true;
         // A checkpoint session: unfinalized with integrity, so the
         // generation key survives the reparse validity rules.
         s.finalized = false;
@@ -1502,6 +1508,36 @@ mod tests {
             sat += pos + key.len();
         }
         let back = parse_session(text.as_bytes()).unwrap();
+        assert_eq!(encode_session(&back).unwrap(), text);
+    }
+
+    #[test]
+    fn unmatched_filter_keeps_no_literal() {
+        let mut s = base_session();
+        s.has_filter_device = true;
+        s.filter_matched = false;
+        let text = encode_session(&s).unwrap();
+        assert!(text.contains("\"filters\":{\"matched\":false}"), "{text}");
+        assert!(!text.contains("\"device\":"), "{text}");
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert!(back.has_filter_device);
+        assert!(!back.filter_matched);
+        assert!(back.filter_device.is_empty());
+        assert_eq!(encode_session(&back).unwrap(), text);
+    }
+
+    #[test]
+    fn matched_nonpci_filter_keeps_no_literal() {
+        let mut s = base_session();
+        s.has_filter_device = true;
+        s.filter_matched = true;
+        let text = encode_session(&s).unwrap();
+        assert!(text.contains("\"filters\":{\"matched\":true}"), "{text}");
+        assert!(!text.contains("\"device\":"), "{text}");
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert!(back.has_filter_device);
+        assert!(back.filter_matched);
+        assert!(back.filter_device.is_empty());
         assert_eq!(encode_session(&back).unwrap(), text);
     }
 

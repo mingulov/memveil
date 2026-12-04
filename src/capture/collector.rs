@@ -36,8 +36,8 @@ use super::liveness::{
     LIVENESS_GUARD_NS, LivenessLoss, LivenessTally, LivenessVerdict, evaluate_liveness, sat_add_u64,
 };
 use super::normalize::{
-    DecodedAttempt, DeviceTable, NormalizedAttempt, PAYLOAD_LEN, decode_payload, normalize_attempt,
-    selection_matches,
+    DecodedAttempt, DeviceTable, NormalizedAttempt, PAYLOAD_LEN, decode_payload, is_pci_scope,
+    normalize_attempt, selection_matches,
 };
 use super::pools::{
     NormalizedPoolSample, POOL_SWIOTLB_ALLOCATOR, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT,
@@ -758,6 +758,7 @@ pub struct Collector {
     unknown_copy_layout: u64,
     unknown_copy_shift: u64,
     filtered: u64,
+    filter_matched: bool,
     write_failed: u64,
     max_persisted_ts: u64,
     start_ns: u64,
@@ -891,6 +892,7 @@ impl Collector {
             unknown_copy_layout: 0,
             unknown_copy_shift: 0,
             filtered: 0,
+            filter_matched: false,
             write_failed: 0,
             max_persisted_ts: 0,
             start_ns: 0,
@@ -2366,6 +2368,9 @@ impl Collector {
         {
             self.filtered += 1;
             return String::new();
+        }
+        if self.cfg.has_device_filter {
+            self.filter_matched = true;
         }
         let normalized: NormalizedAttempt = match normalize_attempt(&attempt, &mut self.table) {
             Ok(n) => n,
@@ -4209,7 +4214,11 @@ impl Collector {
         out.has_baseline_start_ns = true;
         out.baseline_start_ns = self.start_pair_ts;
         out.has_filter_device = self.cfg.has_device_filter;
-        if self.cfg.has_device_filter {
+        out.filter_matched = self.filter_matched;
+        if self.cfg.has_device_filter
+            && self.filter_matched
+            && is_pci_scope(&self.cfg.device_filter)
+        {
             out.filter_device = self.cfg.device_filter.clone();
         }
         out.finalized = true;
@@ -4432,15 +4441,31 @@ impl Collector {
         if self.cfg.has_device_filter {
             // Deliberate narrowing is recorded scope, never
             // loss: the dropped count stays out of the loss
-            // total below.
-            let phrase = format!(
-                "; device selection {} dropped {} non-matching attempts",
-                self.cfg.device_filter,
-                format_u64(self.filtered),
-            );
+            // total below. The literal is named only for a
+            // matched PCI-scope selector (the only admittable
+            // verbatim scope); an unmatched selector, or a
+            // matched non-PCI one, names no literal.
+            let named = self.filter_matched && is_pci_scope(&self.cfg.device_filter);
+            let phrase = if named {
+                format!(
+                    "; device selection {} dropped {} non-matching attempts",
+                    self.cfg.device_filter,
+                    format_u64(self.filtered),
+                )
+            } else if self.filter_matched {
+                format!(
+                    "; device selection matched 1 device, dropped {} non-matching attempts",
+                    format_u64(self.filtered),
+                )
+            } else {
+                format!(
+                    "; device selection matched no devices, dropped {} non-matching attempts",
+                    format_u64(self.filtered),
+                )
+            };
             // The selector alone may span the whole scope
             // bound, so it is named only when the phrase
-            // fits: the exact selector always stays in
+            // fits: a named selector always stays in
             // capture.filters.device, and the elided form
             // still records the dropped count.
             let candidate = scope.clone() + &phrase;
@@ -8399,6 +8424,34 @@ mod tests {
         }
     }
 
+    fn run_probe_filter(
+        tmp: &TestDir,
+        kernel: &mut ScriptKernel,
+        clock: ScriptClock,
+        signal: ScriptSignal,
+        budget: u64,
+        selector: &str,
+    ) -> ProbeOut {
+        let dir = format!("{}/cap", tmp.as_str());
+        let mut writer = ScriptWriter::new();
+        let mut cfg = base_config(&dir, budget);
+        cfg.has_device_filter = true;
+        cfg.device_filter = selector.to_string();
+        let mut collector = Collector::new(cfg);
+        let mut clock = clock;
+        let mut signal = signal;
+        let result = collector.run(kernel, &mut clock, &mut signal, &mut writer);
+        ProbeOut {
+            exit_code: result.exit_code,
+            end_reason: result.end_reason,
+            outcome: result.outcome,
+            diagnostic: result.diagnostic,
+            events: read_text(&format!("{dir}/events.ndjson")),
+            session: read_text(&format!("{dir}/session.json")),
+            polls_done: kernel.polls_done,
+        }
+    }
+
     fn run_probe_dur(
         tmp: &TestDir,
         kernel: &mut ScriptKernel,
@@ -8504,6 +8557,103 @@ mod tests {
         assert!(!p.session.contains("canary-alice"));
         assert!(!p.events.contains("ffff888012345000"));
         assert!(!p.session.contains("ffff888012345000"));
+        check_integrity(&p.events, &p.session);
+    }
+
+    fn canary_kernel() -> (TestDir, ScriptKernel) {
+        let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
+        let mut kernel = ScriptKernel::new();
+        let base = 1000000000u64;
+        kernel.add_poll(
+            batch_poll(attempt_payload(0, base + 10, 64, "0000:00:0c.0")),
+            1,
+        );
+        kernel.add_poll(
+            batch_poll(attempt_payload(1, base + 11, 64, "ffff888012345000")),
+            1,
+        );
+        kernel.add_poll(
+            batch_poll(attempt_payload(
+                2,
+                base + 12,
+                64,
+                "../../home/canary-alice/x",
+            )),
+            1,
+        );
+        let long_name = "A".repeat(70);
+        kernel.add_poll(batch_poll(attempt_payload(3, base + 13, 64, &long_name)), 1);
+        kernel.add_poll(batch_poll(attempt_payload(4, base + 14, 64, "eth0")), 1);
+        kernel.add_poll(timeout_poll(), 110);
+        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        for _ in 0..4 {
+            kernel.add_stats(stats_ok(5, 5, 0, 0, 0));
+        }
+        cuts(&mut kernel, 5, 320, 5, 320, 0, 0);
+        (tmp, kernel)
+    }
+
+    #[test]
+    fn probe_unmatched_selector_keeps_no_literal() {
+        // Address-shaped selector, nothing matching: the
+        // session keeps matched:false and no literal anywhere.
+        let (tmp, mut kernel) = canary_kernel();
+        let p = run_probe_filter(
+            &tmp,
+            &mut kernel,
+            std_clock(12),
+            ScriptSignal::new(),
+            134217728,
+            "0xffff888012345678",
+        );
+        assert_eq!(p.exit_code, 0);
+        assert_eq!(p.outcome, "finalized");
+        assert!(p.session.contains("\"matched\":false"));
+        assert!(!p.session.contains("ffff888012345678"));
+        assert!(!p.events.contains("ffff888012345678"));
+        assert!(p.session.contains("matched no devices"));
+        check_integrity(&p.events, &p.session);
+    }
+
+    #[test]
+    fn probe_matched_pci_selector_keeps_literal() {
+        let (tmp, mut kernel) = canary_kernel();
+        let p = run_probe_filter(
+            &tmp,
+            &mut kernel,
+            std_clock(12),
+            ScriptSignal::new(),
+            134217728,
+            "0000:00:0c.0",
+        );
+        assert_eq!(p.exit_code, 0);
+        assert_eq!(p.outcome, "finalized");
+        assert!(p.session.contains("\"device\":\"0000:00:0c.0\""));
+        assert!(
+            p.session
+                .contains("device selection 0000:00:0c.0 dropped 4")
+        );
+        check_integrity(&p.events, &p.session);
+    }
+
+    #[test]
+    fn probe_matched_nonpci_selector_withholds_literal() {
+        // "eth0" matches one observed device, but only PCI
+        // scope names verbatim: matched with no literal.
+        let (tmp, mut kernel) = canary_kernel();
+        let p = run_probe_filter(
+            &tmp,
+            &mut kernel,
+            std_clock(12),
+            ScriptSignal::new(),
+            134217728,
+            "eth0",
+        );
+        assert_eq!(p.exit_code, 0);
+        assert_eq!(p.outcome, "finalized");
+        assert!(p.session.contains("\"matched\":true"));
+        assert!(!p.session.contains("\"device\":\"eth0\""));
+        assert!(p.session.contains("matched 1 device"));
         check_integrity(&p.events, &p.session);
     }
 
