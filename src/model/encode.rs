@@ -703,6 +703,17 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     buf.push(b'{');
     put_key(&mut buf, "schema_version")?;
     if s.has_journal {
+        if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
+            // Journal 0.2.0 has no matched key (frozen
+            // contract): a nameless filter cannot encode
+            // there. Refuse instead of emitting output the
+            // reader must reject; journal admission will
+            // version this properly.
+            return Err(EncodeError::new(
+                "filters",
+                "journal admits no nameless filter",
+            ));
+        }
         put_str(&mut buf, JOURNAL_SCHEMA_VERSION)?;
     } else if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
         // Same nameless-emission condition as the filters
@@ -1530,6 +1541,19 @@ mod tests {
         assert!(!back.filter_matched);
         assert!(back.filter_device.is_empty());
         assert_eq!(encode_session(&back).unwrap(), text);
+    }
+
+    #[test]
+    fn journal_nameless_filter_refuses_to_encode() {
+        // Journal 0.2.0 has no matched key: encoding a
+        // nameless filter there must refuse, never emit
+        // output the reader rejects.
+        let mut s = base_session();
+        s.has_journal = true;
+        s.has_filter_device = true;
+        s.filter_matched = false;
+        let err = encode_session(&s).expect_err("journal nameless encodes");
+        assert_eq!(err.what, "filters");
     }
 
     #[test]

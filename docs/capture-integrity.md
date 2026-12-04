@@ -13,8 +13,9 @@ Checkpoint recovery and finalization reserves are implemented. Legacy session
 `legacy_unverified`, withhold completeness, and return 4 under `--strict`.
 Event 0.1.2 is unchanged. See the [current release limitations](release-notes.md#known-issues).
 
-The later session/event/report 0.2.0 journal must preserve these guarantees.
-Legacy session 0.1.1/0.1.2/0.1.3 and event 0.1.1/0.1.2 remain accepted, without
+The session/event/report 0.2.0 journal preserves these guarantees
+(integrity required there). Legacy session 0.1.1/0.1.2/0.1.3
+and event 0.1.1/0.1.2 remain accepted, without
 inventing integrity evidence. Versions are independent of the product,
 BPF wire and bridge ABI; see [format compatibility](format-compatibility.md).
 
@@ -63,7 +64,7 @@ A finalized capture is not an ongoing producer stream. The performance harness's
 former FIFO pacing transport is replaced by bounded, test-only regular-file read
 pacing; see [the performance protocol](performance.md#replay-protocol-and-targets).
 
-Verify streams incrementally with bounded memory. A finalized 0.1.4 byte,
+Verify streams incrementally with bounded memory. A finalized 0.1.4/0.1.5 byte,
 line, sequence, kind count or digest mismatch is `READ_INVALID` (exit 2),
 with the discrepancy named. `--allow-partial` never repairs, bypasses or
 falls back from a corrupt finalized session. A valid final session takes
@@ -117,7 +118,7 @@ unchanged. Never seal observed data to manufacture qualification evidence.
 
 Before readiness, durably publish a zero-or-more-event checkpoint. Publish
 another every 10 seconds or 1,000 committed events of a progressing poll loop. A checkpoint is a
-session-shaped 0.1.4 snapshot with `finalized=false`,
+session-shaped 0.1.4 snapshot (0.1.5 with a nameless filter) with `finalized=false`,
 `end_reason="checkpoint"`, prefix integrity, a monotonic checkpoint
 generation and partial quality. It does not claim a closed measurement
 window. A stalled loop does not promise at most ten seconds of loss.

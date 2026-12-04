@@ -224,8 +224,9 @@ READABLE_SCHEMAS = {
 }
 
 # Current pins the newest emitted version; retained pins every other
-# accepted version, including 0.1.4, which remains the common write
-# format (0.1.5 emits only with a nameless device filter).
+# accepted ordinary version, including 0.1.4, which remains the common
+# write format (0.1.5 emits only with a nameless device filter).
+# The readable 0.2.0 journal line is pinned separately below.
 SCHEMA_CONTRACTS = {
     "schema_version": "0.1.5",
     "event_schema_version": "0.1.2",

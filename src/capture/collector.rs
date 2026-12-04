@@ -2723,13 +2723,16 @@ impl Collector {
     /// unmaps and primary fail-path synths only loosen the
     /// bound further, never below actual loss.
     ///
-    /// Residual: a recovery whose synth is itself ring-lost
-    /// double-charges one logical cleanup (the miss term keeps
-    /// 1 since nothing delivered, plus submit_fail 1 for the
-    /// lost synth submit). submit_fail cannot attribute
-    /// synths, so no cheap accounting closes it; the
-    /// overstatement is bounded by submit_fail (stated minus
-    /// submit_fail stays a strict lower bound).
+    /// Residual: when recovery credit is saturated (more
+    /// unmap misses than delivered gen-0 unmaps), a recovery
+    /// whose synth is itself ring-lost double-charges one
+    /// logical cleanup (the netted miss term keeps 1 while
+    /// submit_fail charges the lost synth submit). With
+    /// credit slack, other delivered gen-0 unmaps absorb the
+    /// miss term instead. submit_fail cannot attribute
+    /// synths, so no cheap accounting closes the saturated
+    /// case; the overstatement is bounded by submit_fail
+    /// (stated minus submit_fail stays a lower bound).
     fn unmap_recovery_credit(unmap_misses: u64, gen0_unmaps: u64) -> u64 {
         gen0_unmaps.min(unmap_misses)
     }
