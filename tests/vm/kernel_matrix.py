@@ -4359,7 +4359,11 @@ def evaluate_row(ev):
                 add("busy_conceal_label", not fails,
                     "; ".join(fails)
                     or "concealment label matches admission")
-            if busy_loss is None:
+            if busy_null:
+                add("busy_recursion_reported", True,
+                    "void busy session needs no recursion sum",
+                    skipped=True)
+            elif busy_loss is None:
                 add("busy_recursion_reported", False,
                     "busy recursion needs session loss")
             else:

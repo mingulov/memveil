@@ -4846,6 +4846,12 @@ def test_persisted_counts_strict():
                              "not json\n"])
     with pytest.raises(ValueError):
         km.persisted_counts(['{"nkind": 1}\n'])
+    # Round 3: valid-JSON scalars refuse as malformed lines,
+    # never AttributeError.
+    for scalar in ("null\n", "[]\n", '"s"\n', "4\n"):
+        with pytest.raises(ValueError):
+            km.persisted_counts(
+                ['{"kind": "bounce_attempt"}\n', scalar])
 
 
 def _event_line(kind, data):
@@ -5065,6 +5071,20 @@ def test_check_loaded_objects_extra_hash_ignored():
     # the row, but they do not fail it either.
     assert km.check_loaded_objects(
         _artifacts(), _loaded_session(), ["attempt"]) == []
+
+
+def test_check_loaded_objects_trailing_newline_refused():
+    # Round 3: 64 hex digits plus a newline are not a
+    # canonical hash, even when session and sidecar match.
+    session = _loaded_session()
+    for item in session["environment"]["evidence"]:
+        if item["source"] == "object.sha256":
+            item["interpretation"] = "b" * 64 + "\n"
+    arts = _artifacts()
+    arts["bpf"]["attempt"] = "b" * 64 + "\n"
+    fails = km.check_loaded_objects(
+        arts, session, ["attempt"])
+    assert len(fails) == 1 and "attempt" in fails[0]
 
 
 def _rewrite_loaded(ev, key, source, sha):
@@ -7032,6 +7052,41 @@ def test_evaluate_busy_bounds_unknown_overreport_fails():
     assert not rec["ok"], json.dumps(rec["checks"],
                                      indent=1)
     assert not _check(rec, "busy_bounds")["ok"]
+
+
+def test_evaluate_busy_recursion_underreport_fails():
+    # Round 3: the busy leg cross-checks its reported
+    # recursion sum net of unmap like the main leg. Five
+    # attempt misses with zero reported fail.
+    ev = _ev_pass()
+    snaps = []
+    for nsecs, text in ev["busy_miss_snaps"]:
+        progs = json.loads(text)
+        if nsecs == 6000000000:
+            for prog in progs:
+                if prog["name"].startswith(
+                        "mv_swiotlb_attempt"):
+                    prog["recursion_misses"] = 5
+        snaps.append((nsecs, json.dumps(progs)))
+    ev["busy_miss_snaps"] = snaps
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    check = _check(rec, "busy_recursion_reported")
+    assert not check["ok"] and "5" in check["detail"]
+
+
+def test_evaluate_busy_recursion_void_skips():
+    # Round 3: a void busy loss claims honesty only, so the
+    # recursion cross-check skips instead of failing.
+    ev = _ev_pass()
+    ev["busy_session_text"] = json.dumps(_busy2_session(
+        status="partial", loss_count=None,
+        reason=_unknown_text(submit_fail=10),
+        agg=("partial", None)))
+    ev["busy_counters"] = None
+    rec = km.evaluate_row(ev)
+    check = _check(rec, "busy_recursion_reported")
+    assert check["ok"] and check["skipped"]
 
 
 def _ids_entries():
