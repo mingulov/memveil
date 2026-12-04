@@ -73,8 +73,8 @@ MODULES_MANIFEST_SHA256 = "921ffc5864bff7d52b128f907d8f439" \
 # digest-pinned here for the synthetic judgments. The
 # live legs measure the dev-tree build instead; the
 # fixtures only ever feed offline self-tests.
-FIXTURE_LC_SHA256 = "a92821e800ad1904b9094ff4d866cb64" \
-    "10056e0e803e9cab984e82d5c33b6d9e"
+FIXTURE_LC_SHA256 = "2aeab90e7ec20cf9c2f7631677d130dd" \
+    "c800c4cb7903542d66208682e6cbea5c"
 FIXTURE_CP_SHA256 = "21a91a9b16f2140c9b2365c6deedf43e4b47aec8" \
     "6132ab8229fa23ef7c443a83"
 FIXTURE_ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
@@ -88,8 +88,8 @@ FIXTURE_ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
 # record3-ephemeral mint.
 PROFILE_REL = os.path.join(
     "profiles", "linux-x86_64-7.0-reference.json")
-PROFILE_SHA256 = "bd1daaabdb6378abf485df94ffb3645a" \
-    "96febbc0167c78cd75465c53f6b71484"
+PROFILE_SHA256 = "36644864c3aabf82220ca08aedd7537f" \
+    "00a4f464a3acb6ef6354797d48b7d0ee"
 PROFILE_ID = "linux-x86_64-7.0-reference"
 PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
                     "live interfaces verified "
@@ -101,8 +101,8 @@ PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
 # with 4 KiB rings, and the saturation guest flow and judges
 # consume them by digest. Only these two constants plus the
 # loader gate name the artifact.
-TEST_LC_SHA256 = "1bf6dcbc52fcb3bb5a0acc5e44a8f1d4" \
-    "a082d6056b742ddfb952feabaf35037e"
+TEST_LC_SHA256 = "9631c15cce8f016366bf16c65f3bfdca" \
+    "c6395153b29d492d29c13524da7f51b4"
 TEST_CP_SHA256 = "c5eed61a8632a0df53deee45bd2968b6" \
     "53e2c7f4a162141135e0fa82827080f9"
 TEST_LC_REL = os.path.join(

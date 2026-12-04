@@ -93,29 +93,45 @@ def test_outer_reclaims_own_generation():
         "outer exit deletes from the generation table"
 
 
-def test_outer_gen_miss_needs_unspent_marker():
-    # Without a claimed generation no table state shows a real
-    # unmap ran, so the miss synth must be gated on spending
-    # the cleanup marker the unmap entry point consumes. The
-    # spend is an owner CAS: a blind remove could take a
-    # reuser's fresh mark (the kernel has released the slot by
-    # outer-exit time) and duplicate on hooked kernels.
+def test_outer_gen_zero_never_synthesizes():
+    # A diverted inner has no claimed generation, and no mark
+    # can attribute its cleanup: a same-task IRQ reusing the
+    # slot shares pid_tgid and could take any mark, emitting
+    # a phantom duplicate with no kernel event behind it. The
+    # gen-0 branch must spend its pending entry and return
+    # with no marker table, no CAS, and no emit.
     src = read(LIFECYCLE)
+    assert "MV_LC_UNMAP_SEEN" not in src, \
+        "cleanup marker table resurrected"
     m = re.search(
         r"if pending\.gen == 0 \{[\s\S]*?let _ = MV_LC_PENDING\.remove",
         src)
-    assert m, "gen-0 synth branch not found"
+    assert m, "gen-0 branch not found"
     body = m.group(0)
-    cas = body.find("count_cas(mslot, me, 0)")
-    assert cas >= 0, "gen-0 synth ignores the cleanup marker"
-    emit = body.find("MV_LC_KIND_UNMAP", cas)
-    assert emit > cas, "gen-0 synth emits before winning the marker CAS"
-    assert "if gen == 0 && me != 0" in src, \
-        "gen-0 mark unguarded against pid_tgid 0"
-    assert re.search(
-        r"fn try_mv_unmap[\s\S]*?"
-        r"MV_LC_UNMAP_SEEN\.remove\(key\)", src), \
-        "unmap does not spend the cleanup marker"
+    assert "count_cas" not in body, \
+        "gen-0 branch still CASes"
+    assert "MV_LC_KIND_UNMAP" not in body, \
+        "gen-0 branch still emits a phantom cleanup"
+
+
+def test_release_retires_silently():
+    # The release hook retires stranded generations before a
+    # reuse can consume them. It guards the frozen argument
+    # layout, takes a live generation by CAS, never emits,
+    # and never deletes (a reuser may reclaim the tombstone
+    # between the CAS and any remove).
+    src = read(LIFECYCLE)
+    body = _probe_body(src, "try_mv_release")
+    assert "func_arg_cnt" in body, \
+        "release has no argument-count guard"
+    assert "MV_FLAG_ARGCNT" in body, \
+        "release never raises ARGCNT"
+    assert "count_cas(slot, current, 0)" in body, \
+        "release takes no generation by CAS"
+    assert "mv_emit_lc" not in body, \
+        "release hook emits (must stay silent)"
+    assert "MV_GEN_TABLE.remove" not in body, \
+        "release hook deletes (must leave tombstones)"
 
 
 def test_outer_skips_foreign_pending():

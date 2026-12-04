@@ -84,8 +84,8 @@ PROFILE_ID = "linux-x86_64-7.0-reference"
 # Reviewed profile doc pin (checkout bytes, owned like
 # the battery's): the guest loads this exact doc,
 # enforced by the pin cross-check test.
-PROFILE_SHA256 = "bd1daaabdb6378abf485df94ffb3645a" \
-    "96febbc0167c78cd75465c53f6b71484"
+PROFILE_SHA256 = "36644864c3aabf82220ca08aedd7537f" \
+    "00a4f464a3acb6ef6354797d48b7d0ee"
 PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
                     "live interfaces verified "
                     "(profile unvalidated)")

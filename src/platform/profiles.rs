@@ -1429,6 +1429,13 @@ pub fn lc_trace() -> Vec<TraceWant> {
              enum dma_data_direction dir, unsigned long attrs, \
              struct io_tlb_pool *pool)",
         ),
+        TraceWant::of(
+            "fentry:swiotlb_release_slots",
+            "swiotlb_release_slots",
+            "fentry",
+            "void swiotlb_release_slots(struct device *dev, \
+             phys_addr_t tlb_addr, struct io_tlb_pool *pool)",
+        ),
     ]
 }
 
@@ -4004,7 +4011,7 @@ mod tests {
         assert_eq!(ps.len(), 2);
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
-        assert_eq!(ps[0].hooks.len(), 8);
+        assert_eq!(ps[0].hooks.len(), 9);
         assert_eq!(ps[0].caps.len(), 3);
         assert_eq!(ps[0].notes.len(), 3);
         assert_eq!(ps[0].layouts.len(), 17);
@@ -4015,7 +4022,7 @@ mod tests {
         assert_eq!(ps[1].profile_id, "linux-x86_64-6plus-reference");
         assert_eq!(ps[1].status, "reference-unvalidated");
         assert_eq!(ps[1].identity.min_kernel, "6.0");
-        assert_eq!(ps[1].hooks.len(), 8);
+        assert_eq!(ps[1].hooks.len(), 9);
         assert_eq!(ps[1].layouts.len(), 17);
         assert_eq!(ps[1].hooks[1].signature_alt.len(), 1);
     }
@@ -4032,7 +4039,7 @@ mod tests {
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[1].profile_id, "test-narrow-validated");
         assert_eq!(ps[1].status, "validated");
-        assert_eq!(ps[1].hooks.len(), 8);
+        assert_eq!(ps[1].hooks.len(), 9);
         assert!(ps[1].hooks[0].format_has);
         assert_eq!(ps[1].caps.len(), 3);
         assert_eq!(ps[1].layouts.len(), 17);
@@ -4052,6 +4059,7 @@ mod tests {
             "fentry:swiotlb_map",
             "fexit:swiotlb_map",
             "fentry:__swiotlb_tbl_unmap_single",
+            "fentry:swiotlb_release_slots",
             "fentry:__swiotlb_sync_single_for_device",
             "fentry:__swiotlb_sync_single_for_cpu",
             "fentry:swiotlb_bounce",
@@ -4067,17 +4075,18 @@ mod tests {
                 assert_eq!(c.hooks.len(), 1);
             } else if c.id == "mapping-lifecycle" {
                 assert_eq!(c.status, "supported");
-                assert_eq!(c.hooks.len(), 4);
+                assert_eq!(c.hooks.len(), 5);
                 assert_eq!(c.hooks[0], want[0]);
                 assert_eq!(c.hooks[1], want[1]);
                 assert_eq!(c.hooks[2], want[2]);
                 assert_eq!(c.hooks[3], want[3]);
+                assert_eq!(c.hooks[4], want[4]);
             } else if c.id == "copy-actual" {
                 assert_eq!(c.status, "supported");
                 assert_eq!(c.hooks.len(), 3);
-                assert_eq!(c.hooks[0], want[4]);
-                assert_eq!(c.hooks[1], want[5]);
-                assert_eq!(c.hooks[2], want[6]);
+                assert_eq!(c.hooks[0], want[5]);
+                assert_eq!(c.hooks[1], want[6]);
+                assert_eq!(c.hooks[2], want[7]);
             } else {
                 panic!("unexpected capability {}", c.id);
             }

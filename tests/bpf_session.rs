@@ -262,7 +262,13 @@ fn frozen_specs_pinned() {
     let names: Vec<&str> = lifecycle.iter().map(|spec| spec.program.as_str()).collect();
     assert_eq!(
         names,
-        ["mv_map_result", "mv_map_enter", "mv_map_outer", "mv_unmap"]
+        [
+            "mv_map_result",
+            "mv_map_enter",
+            "mv_map_outer",
+            "mv_unmap",
+            "mv_release"
+        ]
     );
     assert!(matches!(lifecycle[0].kind, AttachKind::FExit));
     assert_eq!(lifecycle[0].target_a, "swiotlb_tbl_map_single");
@@ -272,6 +278,8 @@ fn frozen_specs_pinned() {
     assert_eq!(lifecycle[2].target_a, "swiotlb_map");
     assert!(matches!(lifecycle[3].kind, AttachKind::FEntry));
     assert_eq!(lifecycle[3].target_a, "__swiotlb_tbl_unmap_single");
+    assert!(matches!(lifecycle[4].kind, AttachKind::FEntry));
+    assert_eq!(lifecycle[4].target_a, "swiotlb_release_slots");
     let copy = copy_specs();
     let names: Vec<&str> = copy.iter().map(|spec| spec.program.as_str()).collect();
     assert_eq!(

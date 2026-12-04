@@ -4348,7 +4348,8 @@ mod tests {
         // libbpf fixtures: attempt 8388608 ring + 6*8
         // counts + 1*24 offsets; lifecycle 33554432 ring +
         // 6*8 counts + 32768*24 gen_table + 8 gen_next +
-        // 1024*64 pending + 1024*24 unmap-seen;
+        // 1024*64 pending (the unmap-seen marker table is
+        // gone; the release oracle replaced phantoms);
         // copy 33554432 ring + 6*8 counts + 4096*16
         // claims + 4*8 copy_fb + 1*112 copy_offs (the
         // checked-in libbpf cp-ok.o fixture predates
@@ -4358,7 +4359,7 @@ mod tests {
         assert_eq!(attempt.bytes, 8_388_680);
         let lc = read_object_map_bytes(&aya_bytes("lifecycle"));
         assert!(lc.ok, "lifecycle: {}", lc.message);
-        assert_eq!(lc.bytes, 34_431_032);
+        assert_eq!(lc.bytes, 34_406_456);
         let cp = read_object_map_bytes(&aya_bytes("copy"));
         assert!(cp.ok, "copy: {}", cp.message);
         assert_eq!(cp.bytes, 33_620_160);

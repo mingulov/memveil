@@ -528,7 +528,7 @@ pub fn identify_copy_progs(names: &[String], misses: &[u64]) -> CopyProgs {
 /// One lifecycle-channel identification (valid when ok).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LifecycleProgs {
-    /// True when the four programs identified.
+    /// True when the five programs identified.
     pub ok: bool,
     /// Failure detail; empty on success.
     pub message: String,
@@ -540,9 +540,11 @@ pub struct LifecycleProgs {
     pub outer_misses: u64,
     /// Unmap misses.
     pub unmap_misses: u64,
+    /// Release-hook misses (silent probe; excluded from loss sums).
+    pub release_misses: u64,
 }
 
-/// Match the four frozen lifecycle programs by kernel name.
+/// Match the five frozen lifecycle programs by kernel name.
 pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecycleProgs {
     let fail = |message: &str| LifecycleProgs {
         ok: false,
@@ -551,19 +553,22 @@ pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecyclePr
         outer_enter_misses: 0,
         outer_misses: 0,
         unmap_misses: 0,
+        release_misses: 0,
     };
-    if names.len() != 4 || misses.len() != 4 {
+    if names.len() != 5 || misses.len() != 5 {
         return fail("lifecycle program count");
     }
     let mut map_misses = 0;
     let mut outer_enter_misses = 0;
     let mut outer_misses = 0;
     let mut unmap_misses = 0;
+    let mut release_misses = 0;
     let mut seen_map = false;
     let mut seen_outer_enter = false;
     let mut seen_outer = false;
     let mut seen_unmap = false;
-    for i in 0..4 {
+    let mut seen_release = false;
+    for i in 0..5 {
         let n = names[i].as_str();
         if n == "mv_map_result" {
             if seen_map {
@@ -589,11 +594,17 @@ pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecyclePr
             }
             seen_unmap = true;
             unmap_misses = misses[i];
+        } else if n == "mv_release" {
+            if seen_release {
+                return fail("lifecycle program ambiguous");
+            }
+            seen_release = true;
+            release_misses = misses[i];
         } else {
             return fail("lifecycle program unexpected");
         }
     }
-    if !(seen_map && seen_outer_enter && seen_outer && seen_unmap) {
+    if !(seen_map && seen_outer_enter && seen_outer && seen_unmap && seen_release) {
         return fail("lifecycle program missing");
     }
     LifecycleProgs {
@@ -603,17 +614,19 @@ pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecyclePr
         outer_enter_misses,
         outer_misses,
         unmap_misses,
+        release_misses,
     }
 }
 
 /// Lifecycle-only record-loss count: attempt plus the map-result
-/// and unmap misses. The outer entry/exit guard hits are
-/// excluded like the copy-detail sum: neither program emits
-/// unconditionally (enter emits nothing, outer only fail-path
-/// synths), so counting their nesting-driven guard hits would
-/// overstate known loss. None on wrap. The collector
-/// credits observed outer-synthesized recoveries against
-/// the unmap portion before stating the lower bound.
+/// and unmap misses. The outer entry/exit guard hits and the
+/// release-hook guard hits are excluded like the copy-detail
+/// sum: none of those programs emits unconditionally (enter
+/// and release emit nothing, outer only fail-path synths), so
+/// counting their nesting-driven guard hits would overstate
+/// known loss. None on wrap. The collector nets the whole
+/// unmap portion before stating the lower bound (no delivered
+/// shape can credit an assigned-synth repair).
 pub fn lifecycle_only_loss_count(attempt: u64, lc: &LifecycleProgs) -> Option<u64> {
     attempt
         .checked_add(lc.map_misses)?
@@ -1089,6 +1102,7 @@ impl ChannelSlot {
                 outer_enter_misses: 0,
                 outer_misses: 0,
                 unmap_misses: 0,
+                release_misses: 0,
             },
         }
     }
@@ -1860,6 +1874,7 @@ impl KernelSource for AyaKernel {
                 lc_outer_enter: lc.outer_enter_misses,
                 lc_outer: lc.outer_misses,
                 lc_unmap: lc.unmap_misses,
+                lc_release: lc.release_misses,
                 ..Default::default()
             };
         }
@@ -1887,11 +1902,13 @@ impl KernelSource for AyaKernel {
         let mut lc_outer_enter = 0u64;
         let mut lc_outer = 0u64;
         let mut lc_unmap = 0u64;
+        let mut lc_release = 0u64;
         if self.ch1.present {
             lc_map = lc.map_misses;
             lc_outer_enter = lc.outer_enter_misses;
             lc_outer = lc.outer_misses;
             lc_unmap = lc.unmap_misses;
+            lc_release = lc.release_misses;
         }
         let fb = self.ch2.read_fb();
         if !fb.ok {
@@ -1926,6 +1943,7 @@ impl KernelSource for AyaKernel {
             lc_outer_enter,
             lc_outer,
             lc_unmap,
+            lc_release,
             deferred: fb.vals[0],
             recovered: fb.vals[1],
             ..Default::default()
@@ -2168,7 +2186,7 @@ mod tests {
         );
     }
 
-    fn lc_progs(map: u64, enter: u64, outer: u64, unmap: u64) -> LifecycleProgs {
+    fn lc_progs(map: u64, enter: u64, outer: u64, unmap: u64, release: u64) -> LifecycleProgs {
         LifecycleProgs {
             ok: true,
             message: String::new(),
@@ -2176,6 +2194,7 @@ mod tests {
             outer_enter_misses: enter,
             outer_misses: outer,
             unmap_misses: unmap,
+            release_misses: release,
         }
     }
 
@@ -2183,10 +2202,11 @@ mod tests {
     fn lifecycle_only_count_excludes_outer_programs() {
         // Lifecycle-only collection charges the same
         // unconditional emitters as the copy-detail sum:
-        // nonzero outer guard hits must not move the count.
-        let lc = lc_progs(7, 1687, 3374, 11);
+        // nonzero outer and release guard hits must not move
+        // the count.
+        let lc = lc_progs(7, 1687, 3374, 11, 5150);
         assert_eq!(lifecycle_only_loss_count(5, &lc), Some(5 + 7 + 11));
-        let quiet = lc_progs(7, 0, 0, 11);
+        let quiet = lc_progs(7, 0, 0, 11, 0);
         assert_eq!(lifecycle_only_loss_count(5, &lc), Some(5 + 7 + 11));
         assert_eq!(
             lifecycle_only_loss_count(5, &quiet),
@@ -2196,9 +2216,9 @@ mod tests {
 
     #[test]
     fn lifecycle_only_count_wrap_is_none() {
-        let lc = lc_progs(1, u64::MAX, u64::MAX, 0);
+        let lc = lc_progs(1, u64::MAX, u64::MAX, 0, 0);
         assert_eq!(lifecycle_only_loss_count(u64::MAX, &lc), None);
-        let lc = lc_progs(0, 0, 0, 1);
+        let lc = lc_progs(0, 0, 0, 1, 0);
         assert_eq!(lifecycle_only_loss_count(u64::MAX, &lc), None);
     }
 
@@ -2293,14 +2313,21 @@ mod tests {
     #[test]
     fn identify_lifecycle_ok() {
         let got = identify_lifecycle_progs(
-            &names(&["mv_unmap", "mv_map_result", "mv_map_outer", "mv_map_enter"]),
-            &[7, 5, 9, 3],
+            &names(&[
+                "mv_unmap",
+                "mv_map_result",
+                "mv_map_outer",
+                "mv_map_enter",
+                "mv_release",
+            ]),
+            &[7, 5, 9, 3, 11],
         );
         assert!(got.ok);
         assert_eq!(got.map_misses, 5);
         assert_eq!(got.outer_enter_misses, 3);
         assert_eq!(got.outer_misses, 9);
         assert_eq!(got.unmap_misses, 7);
+        assert_eq!(got.release_misses, 11);
     }
 
     #[test]
@@ -2313,8 +2340,14 @@ mod tests {
     #[test]
     fn identify_lifecycle_ambiguous() {
         let got = identify_lifecycle_progs(
-            &names(&["mv_unmap", "mv_unmap", "mv_map_result", "mv_map_outer"]),
-            &[7, 8, 5, 9],
+            &names(&[
+                "mv_unmap",
+                "mv_unmap",
+                "mv_map_result",
+                "mv_map_outer",
+                "mv_release",
+            ]),
+            &[7, 8, 5, 9, 11],
         );
         assert!(!got.ok);
         assert_eq!(got.message, "lifecycle program ambiguous");
@@ -2323,11 +2356,29 @@ mod tests {
     #[test]
     fn identify_lifecycle_unexpected() {
         let got = identify_lifecycle_progs(
-            &names(&["mv_unmap", "mv_nope", "mv_map_result", "mv_map_outer"]),
-            &[7, 8, 5, 9],
+            &names(&[
+                "mv_unmap",
+                "mv_nope",
+                "mv_map_result",
+                "mv_map_outer",
+                "mv_release",
+            ]),
+            &[7, 8, 5, 9, 11],
         );
         assert!(!got.ok);
         assert_eq!(got.message, "lifecycle program unexpected");
+    }
+
+    #[test]
+    fn identify_lifecycle_missing_release() {
+        // The old four-program set no longer identifies: the
+        // release hook is required.
+        let got = identify_lifecycle_progs(
+            &names(&["mv_unmap", "mv_map_result", "mv_map_outer", "mv_map_enter"]),
+            &[7, 5, 9, 3],
+        );
+        assert!(!got.ok);
+        assert_eq!(got.message, "lifecycle program count");
     }
 
     #[test]
