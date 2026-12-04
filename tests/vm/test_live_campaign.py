@@ -9,13 +9,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tests/support'))
-from test_candidate_input import sealed  # noqa: E402,F401
 
 
 def api():
-    assert importlib.util.find_spec('candidate_live'), 'installed live campaign runner missing'
-    import candidate_live
-    return candidate_live
+    assert importlib.util.find_spec('live_campaign'), 'live campaign runner missing'
+    import live_campaign
+    return live_campaign
 
 
 def measured(seconds=60, start=0):
@@ -36,117 +35,83 @@ def test_top_and_record_are_separate_and_paired():
     for mode in ('attempt-record-summary', 'live-top-1s', 'journal-summary', 'journal-callers-detail'):
         pairs = [pair for pair in schedule if pair[0] == mode]
         assert len(pairs) >= 5
-    top = m.product_command('/candidate/bin/memveil', 'live-top-1s', '/tmp/owned', 60)
+    top = m.product_command('/usr/bin/memveil', 'live-top-1s', '/tmp/owned', 60)
     assert top[1] == 'top' and top[top.index('--interval') + 1] == '1s'
-    plain = m.product_command('/candidate/bin/memveil', 'journal-summary', '/tmp/owned', 60)
-    detail = m.product_command('/candidate/bin/memveil', 'journal-callers-detail', '/tmp/owned', 60)
+    plain = m.product_command('/usr/bin/memveil', 'journal-summary', '/tmp/owned', 60)
+    detail = m.product_command('/usr/bin/memveil', 'journal-callers-detail', '/tmp/owned', 60)
     assert '--journal-callers' not in plain and '--journal-callers' in detail
 
 
 @pytest.mark.parametrize('mode', ['overhead', 'soak', 'pool'])
-def test_host_without_candidate_env_refuses(monkeypatch, mode):
+def test_host_without_deb_refuses(monkeypatch, mode):
     m = api()
     monkeypatch.setenv('MEMVEIL_VM_LIVE_SOAK', '1')
-    monkeypatch.delenv('MV_BUNDLE_TARBALL', raising=False)
-    monkeypatch.delenv('MV_CANDIDATE_MANIFEST', raising=False)
-    monkeypatch.delenv('MV_CANDIDATE_DIGEST', raising=False)
+    monkeypatch.setenv('MEMVEIL_VM_PERF', '1')
+    monkeypatch.delenv('MV_DEB', raising=False)
     def no_spawn(*args, **kwargs): raise AssertionError('host refused before spawning')
     monkeypatch.setattr(m.subprocess, 'run', no_spawn)
     monkeypatch.setattr(m.subprocess, 'Popen', no_spawn)
-    with pytest.raises(ValueError, match='both'):
+    with pytest.raises(ValueError, match='need --deb/MV_DEB'):
         m.host(mode)
-    from types import SimpleNamespace
-    with pytest.raises(ValueError, match='both'):
-        m.host(mode, candidate=SimpleNamespace(digest='f' * 64), opts={})
+    with pytest.raises(ValueError, match='need --deb/MV_DEB'):
+        m.host(mode, deb=None, opts={})
 
 
-def test_host_rejects_unknown_mode(sealed, monkeypatch):
-    from support import candidate_input
-    m = api()
-    for key in list(os.environ):
-        if key in candidate_input.OVERRIDES or key.startswith('MEMVEIL_TEST_'):
-            monkeypatch.delenv(key, raising=False)
-    for key, value in sealed.items():
-        monkeypatch.setenv(key, value)
-    previous, candidate_input._cached = candidate_input._cached, None
-    try:
-        with pytest.raises(ValueError, match='unknown'):
-            m.host('nope')
-    finally:
-        if candidate_input._cached is not None:
-            candidate_input._cached.close()
-        candidate_input._cached = previous
+def test_host_rejects_unknown_mode():
+    with pytest.raises(ValueError, match='unknown'):
+        api().host('nope')
 
 
-def test_unarmed_soak_77(sealed, monkeypatch):
-    from support import candidate_input
-    m = api()
-    for key in list(os.environ):
-        if key in candidate_input.OVERRIDES or key.startswith('MEMVEIL_TEST_'):
-            monkeypatch.delenv(key, raising=False)
-    for key, value in sealed.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.delenv('MEMVEIL_VM_LIVE_SOAK', raising=False)
-    previous, candidate_input._cached = candidate_input._cached, None
-    try:
-        with pytest.raises(SystemExit) as caught:
-            m.host('soak')
-        assert caught.value.code == 77
-    finally:
-        if candidate_input._cached is not None:
-            candidate_input._cached.close()
-        candidate_input._cached = previous
-
-
-def _sealed_arming_env(monkeypatch, sealed):
-    from support import candidate_input
-    for key in list(os.environ):
-        if key in candidate_input.OVERRIDES or key.startswith('MEMVEIL_TEST_'):
-            monkeypatch.delenv(key, raising=False)
-    for key, value in sealed.items():
-        monkeypatch.setenv(key, value)
+def test_unarmed_soak_77(monkeypatch):
     monkeypatch.delenv('MEMVEIL_VM_LIVE_SOAK', raising=False)
     monkeypatch.delenv('MEMVEIL_VM_PERF', raising=False)
-    previous, candidate_input._cached = candidate_input._cached, None
-    return previous
+    with pytest.raises(SystemExit) as caught:
+        api().host('soak')
+    assert caught.value.code == 77
 
 
-def _restore_sealed(previous):
-    from support import candidate_input
-    if candidate_input._cached is not None:
-        candidate_input._cached.close()
-    candidate_input._cached = previous
+def _dev_arming_env(monkeypatch):
+    monkeypatch.delenv('MEMVEIL_VM_LIVE_SOAK', raising=False)
+    monkeypatch.delenv('MEMVEIL_VM_PERF', raising=False)
 
 
-def test_host_arming_is_per_mode(sealed, monkeypatch):
+def test_guest_marker_single_sourced():
+    import pool_read_oracle
+    m = api()
+    assert m.GUEST_MARKER == pool_read_oracle.GUEST_MARKER
+    assert m.GUEST_MARKER == 'memveil_live_guest'
+
+
+def test_host_arming_is_per_mode(monkeypatch):
     m = api()
     assert m.ARMED_VARS == {'overhead': 'MEMVEIL_VM_PERF',
                             'soak': 'MEMVEIL_VM_LIVE_SOAK',
                             'pool': 'MEMVEIL_VM_LIVE_SOAK'}
-    previous = _sealed_arming_env(monkeypatch, sealed)
-    try:
-        monkeypatch.setenv('MEMVEIL_VM_LIVE_SOAK', '1')
-        with pytest.raises(SystemExit) as caught:
-            m.host('overhead')
-        assert caught.value.code == 77
-        monkeypatch.delenv('MEMVEIL_VM_LIVE_SOAK')
-        monkeypatch.setenv('MEMVEIL_VM_PERF', '1')
-        with pytest.raises(SystemExit) as caught:
-            m.host('soak')
-        assert caught.value.code == 77
-        with pytest.raises(SystemExit) as caught:
-            m.host('pool')
-        assert caught.value.code == 77
-    finally:
-        _restore_sealed(previous)
+    _dev_arming_env(monkeypatch)
+    monkeypatch.setenv('MEMVEIL_VM_LIVE_SOAK', '1')
+    with pytest.raises(SystemExit) as caught:
+        m.host('overhead')
+    assert caught.value.code == 77
+    monkeypatch.delenv('MEMVEIL_VM_LIVE_SOAK')
+    monkeypatch.setenv('MEMVEIL_VM_PERF', '1')
+    with pytest.raises(SystemExit) as caught:
+        m.host('soak')
+    assert caught.value.code == 77
+    with pytest.raises(SystemExit) as caught:
+        m.host('pool')
+    assert caught.value.code == 77
 
 
-def test_host_overhead_armed_via_perf_flag(sealed, monkeypatch, tmp_path):
+def _dev_host_env(monkeypatch, tmp_path, armed='MEMVEIL_VM_PERF'):
+    """Armed host env with a stubbed build record and guest spawn."""
     from types import SimpleNamespace
     m = api()
-    previous = _sealed_arming_env(monkeypatch, sealed)
-    monkeypatch.setenv('MEMVEIL_VM_PERF', '1')
+    _dev_arming_env(monkeypatch)
+    monkeypatch.setenv(armed, '1')
     monkeypatch.setattr(m, 'ROOT', tmp_path)
+    build = {'source_commit': 'a' * 40, 'tree_clean': True,
+             'deb_sha256': 'b' * 64}
+    monkeypatch.setattr(m, 'campaign_build', lambda deb: build)
     calls = []
     def fake_guest(cmd, timeout):
         calls.append((list(cmd), timeout))
@@ -155,89 +120,49 @@ def test_host_overhead_armed_via_perf_flag(sealed, monkeypatch, tmp_path):
                         SimpleNamespace(gate_prefix=lambda: (['true'], None)))
     monkeypatch.setitem(sys.modules, 'vm_process',
                         SimpleNamespace(run_owned_guest=fake_guest))
-    try:
-        with pytest.raises(ValueError, match='guest campaign failed'):
-            m.host('overhead')
-    finally:
-        _restore_sealed(previous)
+    return m, build, calls
+
+
+def test_host_overhead_armed_via_perf_flag(monkeypatch, tmp_path):
+    m, build, calls = _dev_host_env(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match='guest campaign failed'):
+        m.host('overhead', deb='dev.deb')
     assert len(calls) == 1
     assert calls[0][1] == m.TIMEOUTS['overhead']
     assert 'overhead' in calls[0][0][-1]
+    assert '--build' in calls[0][0][-1]
 
 
 @pytest.mark.parametrize('evil', ['x"y', 'o$(touch_x)', 'x;y',
                                  'x y'])
-def test_host_rewritten_out_refused_before_boot(sealed, monkeypatch,
+def test_host_rewritten_out_refused_before_boot(monkeypatch,
                                                 tmp_path, evil):
-    from types import SimpleNamespace
-    m = api()
-    previous = _sealed_arming_env(monkeypatch, sealed)
-    monkeypatch.setenv('MEMVEIL_VM_PERF', '1')
-    monkeypatch.setattr(m, 'ROOT', tmp_path)
-    calls = []
-    def fake_guest(cmd, timeout):
-        calls.append((list(cmd), timeout))
-        return SimpleNamespace(returncode=0, stdout='', stderr='')
-    monkeypatch.setitem(sys.modules, 'test_attempt_capture',
-                        SimpleNamespace(gate_prefix=lambda: (['true'], None)))
-    monkeypatch.setitem(sys.modules, 'vm_process',
-                        SimpleNamespace(run_owned_guest=fake_guest))
-    try:
-        with pytest.raises(ValueError, match='launcher shell'):
-            m.host('overhead', opts={'out': str(tmp_path / evil)})
-    finally:
-        _restore_sealed(previous)
+    m, build, calls = _dev_host_env(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match='launcher shell'):
+        m.host('overhead', deb='dev.deb',
+               opts={'out': str(tmp_path / evil)})
     assert calls == []
     assert not (tmp_path / evil).exists()
 
 
-def test_host_honest_out_reaches_boot(sealed, monkeypatch, tmp_path):
-    from types import SimpleNamespace
-    m = api()
-    previous = _sealed_arming_env(monkeypatch, sealed)
-    monkeypatch.setenv('MEMVEIL_VM_PERF', '1')
-    monkeypatch.setattr(m, 'ROOT', tmp_path)
-    calls = []
-    def fake_guest(cmd, timeout):
-        calls.append((list(cmd), timeout))
-        return SimpleNamespace(returncode=1, stdout='', stderr='')
-    monkeypatch.setitem(sys.modules, 'test_attempt_capture',
-                        SimpleNamespace(gate_prefix=lambda: (['true'], None)))
-    monkeypatch.setitem(sys.modules, 'vm_process',
-                        SimpleNamespace(run_owned_guest=fake_guest))
-    try:
-        with pytest.raises(ValueError, match='guest campaign failed'):
-            m.host('overhead', opts={'out': str(tmp_path / 'ev')})
-    finally:
-        _restore_sealed(previous)
+def test_host_honest_out_reaches_boot(monkeypatch, tmp_path):
+    m, build, calls = _dev_host_env(monkeypatch, tmp_path)
+    with pytest.raises(ValueError, match='guest campaign failed'):
+        m.host('overhead', deb='dev.deb',
+               opts={'out': str(tmp_path / 'ev')})
     assert len(calls) == 1
 
 
-def test_host_rewritten_tmpdir_refused_before_boot(sealed, monkeypatch,
+def test_host_rewritten_tmpdir_refused_before_boot(monkeypatch,
                                                    tmp_path):
     import tempfile
-    from types import SimpleNamespace
-    m = api()
-    previous = _sealed_arming_env(monkeypatch, sealed)
-    monkeypatch.setenv('MEMVEIL_VM_PERF', '1')
-    monkeypatch.setattr(m, 'ROOT', tmp_path)
-    calls = []
-    def fake_guest(cmd, timeout):
-        calls.append((list(cmd), timeout))
-        return SimpleNamespace(returncode=0, stdout='', stderr='')
-    monkeypatch.setitem(sys.modules, 'test_attempt_capture',
-                        SimpleNamespace(gate_prefix=lambda: (['true'], None)))
-    monkeypatch.setitem(sys.modules, 'vm_process',
-                        SimpleNamespace(run_owned_guest=fake_guest))
+    m, build, calls = _dev_host_env(monkeypatch, tmp_path)
     hostile = tmp_path / 't"mp'
     hostile.mkdir()
     monkeypatch.setenv('TMPDIR', str(hostile))
     monkeypatch.setattr(tempfile, 'tempdir', None)
-    try:
-        with pytest.raises(ValueError, match='launcher shell'):
-            m.host('overhead')
-    finally:
-        _restore_sealed(previous)
+    with pytest.raises(ValueError, match='launcher shell'):
+        m.host('overhead', deb='dev.deb')
     assert calls == []
 
 
@@ -643,60 +568,12 @@ def test_workload_oracle_rejects_short_io_and_packet_loss():
     ('serial', 'foreign'), ('sectors', 1), ('mac', '52:54:00:00:00:00'), ('mounted', True),
     ('cmdline', [])])
 def test_guest_ownership_is_required_before_mutation(field, value):
-    values = dict(token='0123456789abcdef', cmdline=['swiotlb=force', 'memveil_candidate_guest=0123456789abcdef'],
+    values = dict(token='0123456789abcdef', cmdline=['swiotlb=force', 'memveil_live_guest=0123456789abcdef'],
                   guest_boot='guest', host_boot='host', serial='mv-0123456789abcdef', sectors=131072,
                   mac='52:54:00:ab:cd:ef', mounted=False)
     api().validate_guest_identity(**values)
     values[field] = value
     with pytest.raises(ValueError): api().validate_guest_identity(**values)
-
-
-def test_installed_verification_ignores_unrelated_system_binaries(tmp_path):
-    import hashlib
-    root = tmp_path / 'system'
-    files = {'bin/memveil': b'candidate', 'lib/memveil/libx.so.1': b'library',
-             'bpf/probe.bpf.o': b'probe', 'profiles/test.json': b'profile'}
-    mapping = {'bin/memveil': 'usr/bin/memveil', 'lib/memveil/libx.so.1': 'usr/lib/memveil/libx.so.1',
-               'bpf/probe.bpf.o': 'usr/lib/memveil/probe.bpf.o', 'profiles/test.json': 'usr/share/memveil/profiles/test.json'}
-    entries = {}
-    for name, value in files.items():
-        path = root / mapping[name]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(value)
-        entries[name] = hashlib.sha256(value).hexdigest()
-    (root / 'usr/bin/unrelated').write_bytes(b'unrelated system binary')
-    api().verify_installed({'files': entries}, root)
-    (root / 'usr/lib/memveil/foreign.so').write_bytes(b'wrong')
-    with pytest.raises(ValueError): api().verify_installed({'files': entries}, root)
-
-
-@pytest.mark.parametrize('prefix', ['usr/lib/memveil', 'usr/share/memveil', 'usr/share/doc/memveil'])
-def test_private_extra_files_never_hide_in_installed_snapshot(tmp_path, prefix):
-    root = tmp_path / 'system'
-    path = root / prefix / 'foreign.so'
-    path.parent.mkdir(parents=True)
-    path.write_bytes(b'extra')
-    with pytest.raises(ValueError, match='extra'):
-        api().verify_installed({'files': {}}, root)
-
-
-@pytest.mark.parametrize('parent', [False, True])
-def test_installed_leaf_and_parent_aliases_refuse_without_touching_foreign_files(tmp_path, parent):
-    import hashlib
-    root = tmp_path / 'system'
-    foreign = tmp_path / 'foreign'
-    foreign.mkdir()
-    (foreign / 'memveil').write_bytes(b'unchanged')
-    if parent:
-        (root / 'usr').mkdir(parents=True)
-        (root / 'usr/bin').symlink_to(foreign, target_is_directory=True)
-    else:
-        (root / 'usr/bin').mkdir(parents=True)
-        (root / 'usr/bin/memveil').symlink_to(foreign / 'memveil')
-    doc = {'files': {'bin/memveil': hashlib.sha256(b'unchanged').hexdigest()}}
-    with pytest.raises(ValueError, match='alias'):
-        api().verify_installed(doc, root)
-    assert (foreign / 'memveil').read_bytes() == b'unchanged'
 
 
 def _campaign_metric(units, seconds):
@@ -779,18 +656,13 @@ def _write_export_leg(export, ordinal, leg, files):
     api().write_observations(slot / 'observations.json', leg)
 
 
-def _write_campaign(export, manifest, mode, legs, comparisons, extra=None):
+def _write_campaign(export, build, mode, legs, comparisons, extra=None):
     import json
     m = api()
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    result = {'schema': 'memveil-installed-campaign/1',
-              'candidate': c.digest_bytes(c.canonical(manifest)),
+    result = {'schema': 'memveil-live-campaign/1',
+              'build': build,
               'mode': mode, 'environment': 'ordinary-linux', 'kernel': 'test-kernel',
               'btf_sha256': 'ab' * 32, 'config_sha256': 'cd' * 32,
-              'source': manifest['source'], 'toolchain': manifest['toolchain'],
-              'build_receipt_sha256': manifest['build_receipt_sha256'],
-              'runtime_files': manifest['files'],
               'helpers': {}, 'legs': legs, 'comparisons': comparisons,
               'cleanup': {'before': {}, 'after': {}}}
     if extra:
@@ -800,15 +672,15 @@ def _write_campaign(export, manifest, mode, legs, comparisons, extra=None):
         json.dump(result, stream, sort_keys=True)
     for ordinal in range(len(legs)):
         m.write_observations(export / ('progress-' + str(ordinal) + '.json'),
-                             {'schema': result['schema'], 'candidate': result['candidate'],
+                             {'schema': result['schema'], 'build': result['build'],
                               'mode': mode, 'legs': legs[:ordinal + 1]})
     return result
 
 
-def _pool_export(export, manifest):
+def _pool_export(export, build):
     leg, files = _pool_leg()
     _write_export_leg(export, 0, leg, files)
-    return _write_campaign(export, manifest, 'pool', [leg], [],
+    return _write_campaign(export, build, 'pool', [leg], [],
                            {'pool': {'legs': 1, 'observation': leg}})
 
 
@@ -842,7 +714,7 @@ def _overhead_off_leg(ordinal, start_ns):
             'retained_verification': 'verified-capture'}, {}
 
 
-def _overhead_export(export, manifest):
+def _overhead_export(export, build):
     m = api()
     skipped = {'journal-summary', 'journal-callers-detail'}
     legs, files = [], []
@@ -888,10 +760,10 @@ def _overhead_export(export, manifest):
                                 'target_required': True})
     for number, (leg, leg_files) in enumerate(zip(legs, files)):
         _write_export_leg(export, number, leg, leg_files)
-    return _write_campaign(export, manifest, 'overhead', legs, comparisons)
+    return _write_campaign(export, build, 'overhead', legs, comparisons)
 
 
-def _soak_export(export, manifest, mixed_legs=30):
+def _soak_export(export, build, mixed_legs=30):
     # Honest soak schedule: mixed attempt legs, then one pool
     # leg last. The pool leg reuses the honest pool-leg
     # fixture verbatim (window 0..4261s); mixed windows start
@@ -912,310 +784,66 @@ def _soak_export(export, manifest, mixed_legs=30):
         _write_export_leg(export, number, leg, leg_files)
     measured = float(mixed_legs * 60)
     return _write_campaign(
-        export, manifest, 'soak', legs, [],
+        export, build, 'soak', legs, [],
         {'mixed_seconds': measured,
          'campaign_seconds_before_pool': measured + 100.0})
 
 
-def _live_manifest():
-    return {'schema': 'test-manifest/1',
-            'source': {'commit': 'a' * 40, 'tree': 'b' * 40,
-                       'inventory_sha256': 'c' * 64},
-            'toolchain': {'cargo_lock_sha256': 'd' * 64,
-                          'ebpf_lock_sha256': 'e' * 64},
-            'build_receipt_sha256': 'ef' * 32,
-            'files': {'bin/memveil': 'ab' * 32}}
+def _live_build():
+    return {'source_commit': 'a' * 40, 'tree_clean': True,
+            'deb_sha256': 'b' * 64}
 
 
-def _verify(m, export, manifest, mode):
+def _verify(m, export, build, mode):
     """Verify one fixture export through resolved campaign bytes."""
     return m.verify_live_campaign(
-        export, manifest, mode,
-        (export / 'campaign.json').read_bytes())
-
-
-def live_gate_evidence(tmp_path, manifest):
-    """Evidence dir with both campaigns, exit oracles, and inputs doc.
-
-    Returns (evidence, inputs doc): live/overhead and
-    live/soak hold complete exports, live/<mode>-exit.json
-    the host oracles, and live-inputs.json binds all eight
-    per-campaign totals on both sides. Shared with the
-    qualification-path tests, which seal their own manifest.
-    """
-    import json
-    m = api()
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    evidence = tmp_path / 'evidence'
-    live = evidence / 'live'
-    builders = {'overhead': _overhead_export, 'soak': _soak_export}
-    product, oracle, sources = {}, {}, {'product': {}, 'oracle': {}}
-    for mode, build in builders.items():
-        slot = live / mode
-        slot.mkdir(parents=True)
-        build(slot, manifest)
-        campaign = json.loads((slot / 'campaign.json').read_bytes())
-        totals = _verify(m, slot, manifest, mode)
-        assert campaign['totals'] == totals
-        exit_doc = {'guest_exit': 0, 'candidate': campaign['candidate'],
-                    'totals': totals}
-        exit_name = mode + '-exit.json'
-        (live / exit_name).write_bytes(
-            json.dumps(exit_doc, sort_keys=True).encode())
-        for key, value in totals.items():
-            prefixed = '%s_%s' % (mode, key)
-            product[prefixed] = value
-            oracle[prefixed] = value
-            sources['product'][prefixed] = {
-                'file': 'live/%s/campaign.json' % mode,
-                'sha256': c.digest(slot / 'campaign.json'),
-                'path': ['totals', key], 'encoding': 'u64'}
-            sources['oracle'][prefixed] = {
-                'file': 'live/' + exit_name,
-                'sha256': c.digest(live / exit_name),
-                'path': ['totals', key], 'encoding': 'u64'}
-    doc = {'schema': 'memveil-gate-input/1', 'environment': 'ordinary-linux',
-           'product': product, 'oracle': oracle, 'sources': sources}
-    (evidence / 'live-inputs.json').write_bytes(c.canonical(doc))
-    return evidence, doc
-
-
-def test_live_gate_inputs_verify_through_qualify_path(tmp_path):
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    assert c.validate_inputs_doc(doc) == 'gate'
-    policy, _ = c.validate_policy(ROOT / 'packaging/candidate-policy.json')
-    requirement = policy['required_gates']['live-campaign/1']
-    retained = c.read_json(evidence / 'live-inputs.json', sealed=True)
-    c.verify_measurement_sources(retained, evidence)
-    assert c.rederive_measurements(retained, requirement) is True
-    c.verify_live_campaigns(retained, evidence, manifest)
-
-
-def test_live_gate_refuses_overhead_only(tmp_path):
-    import shutil
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    shutil.rmtree(evidence / 'live/soak')
-    with pytest.raises(ValueError):
-        c.verify_live_campaigns(doc, evidence, manifest)
-
-
-def test_live_gate_refuses_soak_only(tmp_path):
-    import shutil
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    shutil.rmtree(evidence / 'live/overhead')
-    with pytest.raises(ValueError):
-        c.verify_live_campaigns(doc, evidence, manifest)
-
-
-def test_live_gate_refuses_pool_in_campaign_slot(tmp_path):
-    import shutil
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    slot = evidence / 'live/soak'
-    shutil.rmtree(slot)
-    slot.mkdir()
-    _pool_export(slot, manifest)
-    # Re-bind the substituted file so the refusal comes
-    # from the mode check, not the digest check.
-    fresh = c.digest(slot / 'campaign.json')
-    for key, binding in doc['sources']['product'].items():
-        if key.startswith('soak_'):
-            binding['sha256'] = fresh
-    with pytest.raises(ValueError, match='differs from requested'):
-        c.verify_live_campaigns(doc, evidence, manifest)
-
-
-def test_live_gate_refuses_scalar_drift(tmp_path):
-    import json
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    doc['product']['soak_legs'] = '32'
-    (evidence / 'live-inputs.json').write_bytes(c.canonical(doc))
-    retained = c.read_json(evidence / 'live-inputs.json', sealed=True)
-    with pytest.raises(ValueError, match='retained bytes'):
-        c.verify_live_campaigns(retained, evidence, manifest)
-
-
-def test_live_gate_refuses_wrong_file_replay(tmp_path):
-    import json
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    # Substitute unsigned bytes at the replay path: the
-    # totals still match the bound scalars, but the file no
-    # longer matches its signed digest.
-    campaign_path = evidence / 'live/overhead/campaign.json'
-    campaign = json.loads(campaign_path.read_bytes())
-    campaign['kernel'] = 'wrong-file-replay'
-    campaign_path.write_bytes(
-        json.dumps(campaign, sort_keys=True).encode())
-    with pytest.raises(ValueError, match='file changed'):
-        c.verify_live_campaigns(doc, evidence, manifest)
-
-
-def test_live_gate_refuses_identity_mismatch(tmp_path):
-    import json
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    # A campaign run against another candidate: re-bind the
-    # signed digests to the substituted bytes (as a confused
-    # signer would), keeping every scalar intact. The
-    # manifest identity check must still refuse.
-    campaign_path = evidence / 'live/soak/campaign.json'
-    campaign = json.loads(campaign_path.read_bytes())
-    campaign['source'] = {'commit': 'f' * 40, 'tree': 'e' * 40,
-                          'inventory_sha256': 'd' * 64}
-    campaign_path.write_bytes(
-        json.dumps(campaign, sort_keys=True).encode())
-    fresh = c.digest(campaign_path)
-    for key, binding in doc['sources']['product'].items():
-        if key.startswith('soak_'):
-            binding['sha256'] = fresh
-    (evidence / 'live-inputs.json').write_bytes(c.canonical(doc))
-    retained = c.read_json(evidence / 'live-inputs.json', sealed=True)
-    with pytest.raises(ValueError, match='candidate manifest'):
-        c.verify_live_campaigns(retained, evidence, manifest)
-
-
-def _rebind_exit_oracle(c, evidence, doc, mode):
-    fresh = c.digest(evidence / ('live/%s-exit.json' % mode))
-    for key, binding in doc['sources']['oracle'].items():
-        if key.startswith(mode + '_'):
-            binding['sha256'] = fresh
-    (evidence / 'live-inputs.json').write_bytes(c.canonical(doc))
-    return c.read_json(evidence / 'live-inputs.json', sealed=True)
-
-
-def test_live_gate_refuses_nonzero_guest_exit(tmp_path):
-    import json
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    exit_path = evidence / 'live/soak-exit.json'
-    exit_doc = json.loads(exit_path.read_bytes())
-    exit_doc['guest_exit'] = 1
-    exit_path.write_bytes(
-        json.dumps(exit_doc, sort_keys=True).encode())
-    retained = _rebind_exit_oracle(c, evidence, doc, 'soak')
-    with pytest.raises(ValueError, match='guest exit'):
-        c.verify_live_campaigns(retained, evidence, manifest)
-
-
-@pytest.mark.parametrize('bad_exit', ['0', True, 0.0, None])
-def test_live_gate_refuses_non_integer_guest_exit(
-        tmp_path, bad_exit):
-    import json
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    exit_path = evidence / 'live/overhead-exit.json'
-    exit_doc = json.loads(exit_path.read_bytes())
-    exit_doc['guest_exit'] = bad_exit
-    exit_path.write_bytes(
-        json.dumps(exit_doc, sort_keys=True).encode())
-    retained = _rebind_exit_oracle(c, evidence, doc, 'overhead')
-    with pytest.raises(ValueError, match='guest exit'):
-        c.verify_live_campaigns(retained, evidence, manifest)
-
-
-def test_live_gate_refuses_huge_guest_exit(tmp_path):
-    import json
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    exit_path = evidence / 'live/soak-exit.json'
-    exit_doc = json.loads(exit_path.read_bytes())
-    # int() of infinity raises OverflowError, not
-    # TypeError/ValueError: the gate must still refuse
-    # cleanly instead of propagating a traceback.
-    exit_doc['guest_exit'] = float('inf')
-    exit_path.write_bytes(
-        json.dumps(exit_doc, sort_keys=True).encode())
-    retained = _rebind_exit_oracle(c, evidence, doc, 'soak')
-    with pytest.raises(ValueError, match='guest exit'):
-        c.verify_live_campaigns(retained, evidence, manifest)
-
-
-def test_live_gate_refuses_host_totals_mismatch(tmp_path):
-    import json
-    sys.path.insert(0, str(ROOT / 'tools'))
-    import candidate as c
-    manifest = _live_manifest()
-    evidence, doc = live_gate_evidence(tmp_path, manifest)
-    exit_path = evidence / 'live/soak-exit.json'
-    exit_doc = json.loads(exit_path.read_bytes())
-    exit_doc['totals'] = dict(exit_doc['totals'])
-    exit_doc['totals']['legs'] = '999'
-    exit_path.write_bytes(
-        json.dumps(exit_doc, sort_keys=True).encode())
-    retained = _rebind_exit_oracle(c, evidence, doc, 'soak')
-    with pytest.raises(ValueError, match='host totals'):
-        c.verify_live_campaigns(retained, evidence, manifest)
+        export, mode,
+        (export / 'campaign.json').read_bytes(), build)
 
 
 def test_verify_live_campaign_accepts_honest_pool(tmp_path):
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _pool_export(export, manifest)
-    assert _verify(m, export, manifest, 'pool') == {
+    _pool_export(export, build)
+    assert _verify(m, export, build, 'pool') == {
         'legs': '1', 'failed_legs': '0', 'target_failures': '0',
         'cleanup_mismatches': '0'}
 
 
 def test_verify_live_campaign_refuses_tampered_leg(tmp_path):
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _pool_export(export, manifest)
+    _pool_export(export, build)
     target = export / 'completed-0/capture/events.ndjson'
     target.write_bytes(b'x' + target.read_bytes()[1:])
     with pytest.raises(ValueError, match='changed'):
-        _verify(m, export, manifest, 'pool')
+        _verify(m, export, build, 'pool')
 
 
 def test_verify_live_campaign_refuses_missing_leg(tmp_path):
     import shutil
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _pool_export(export, manifest)
+    _pool_export(export, build)
     shutil.rmtree(export / 'completed-0')
     with pytest.raises(ValueError, match='inventory'):
-        _verify(m, export, manifest, 'pool')
+        _verify(m, export, build, 'pool')
 
 
 def test_verify_live_campaign_refuses_predicate_mismatch(tmp_path):
     import hashlib
     import json
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _pool_export(export, manifest)
+    _pool_export(export, build)
     session_path = export / 'completed-0/capture/session.json'
     session = json.loads(session_path.read_bytes())
     session['quality']['detail']['loss_count'] = '5'
@@ -1235,16 +863,16 @@ def test_verify_live_campaign_refuses_predicate_mismatch(tmp_path):
         else:
             path.write_bytes((json.dumps(doc, sort_keys=True) + '\n').encode())
     with pytest.raises(ValueError, match='loss'):
-        _verify(m, export, manifest, 'pool')
+        _verify(m, export, build, 'pool')
 
 
 def test_verify_live_campaign_accepts_honest_overhead(tmp_path):
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _overhead_export(export, manifest)
-    assert _verify(m, export, manifest, 'overhead') == {
+    _overhead_export(export, build)
+    assert _verify(m, export, build, 'overhead') == {
         'legs': '20', 'failed_legs': '0', 'target_failures': '0',
         'cleanup_mismatches': '0'}
 
@@ -1252,10 +880,10 @@ def test_verify_live_campaign_accepts_honest_overhead(tmp_path):
 def test_verify_live_campaign_refuses_workload_tamper(tmp_path):
     import json
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _overhead_export(export, manifest)
+    _overhead_export(export, build)
     for path, nested in ((export / 'campaign.json', True),
                          (export / 'completed-1/observations.json', False)):
         doc = json.loads(path.read_bytes())
@@ -1269,14 +897,14 @@ def test_verify_live_campaign_refuses_workload_tamper(tmp_path):
     # A bare cached-value tamper refuses at re-derivation,
     # before the comparison replay runs.
     with pytest.raises(ValueError, match='retained operations'):
-        _verify(m, export, manifest, 'overhead')
+        _verify(m, export, build, 'overhead')
     # A derivation-consistent tamper (latencies and cache
     # moved together) still refuses at the comparison
     # replay: the re-derived verdict differs from the
     # claimed measurement.
     export = tmp_path / 'consistent'
     export.mkdir()
-    _overhead_export(export, manifest)
+    _overhead_export(export, build)
     for path, nested in ((export / 'campaign.json', True),
                          (export / 'completed-1/observations.json', False)):
         doc = json.loads(path.read_bytes())
@@ -1289,16 +917,16 @@ def test_verify_live_campaign_refuses_workload_tamper(tmp_path):
         else:
             path.write_bytes((json.dumps(doc, sort_keys=True) + '\n').encode())
     with pytest.raises(ValueError, match='retained workloads'):
-        _verify(m, export, manifest, 'overhead')
+        _verify(m, export, build, 'overhead')
 
 
 def test_verify_live_campaign_refuses_lying_comparison(tmp_path):
     import json
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _overhead_export(export, manifest)
+    _overhead_export(export, build)
     # Lie only in the recorded comparison outcome: the legs
     # (and every cached value) stay honest, so the refusal
     # must come from the re-derived comparison replay, not
@@ -1319,16 +947,16 @@ def test_verify_live_campaign_refuses_lying_comparison(tmp_path):
                              'cleanup_mismatches': '0'}
     m.require_campaign_targets(doc['comparisons'])
     with pytest.raises(ValueError, match='retained workloads'):
-        _verify(m, export, manifest, 'overhead')
+        _verify(m, export, build, 'overhead')
 
 
 def test_verify_live_campaign_refuses_nonzero_leg(tmp_path):
     import json
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _pool_export(export, manifest)
+    _pool_export(export, build)
     for path, nested in ((export / 'campaign.json', True),
                          (export / 'completed-0/observations.json', False)):
         doc = json.loads(path.read_bytes())
@@ -1340,17 +968,17 @@ def test_verify_live_campaign_refuses_nonzero_leg(tmp_path):
         else:
             path.write_bytes((json.dumps(doc, sort_keys=True) + '\n').encode())
     with pytest.raises(ValueError, match='exit differs'):
-        _verify(m, export, manifest, 'pool')
+        _verify(m, export, build, 'pool')
 
 
 def test_verify_live_campaign_refuses_tampered_cached_metric(
         tmp_path):
     import json
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _overhead_export(export, manifest)
+    _overhead_export(export, build)
     # Scale every cached throughput together: the pairwise
     # ratios (and the claimed measurements) are unchanged,
     # so a cached-value compare would still accept while the
@@ -1372,17 +1000,17 @@ def test_verify_live_campaign_refuses_tampered_cached_metric(
     campaign_path.write_bytes(
         json.dumps(doc, sort_keys=True).encode())
     with pytest.raises(ValueError, match='retained operations'):
-        _verify(m, export, manifest, 'overhead')
+        _verify(m, export, build, 'overhead')
 
 
 def test_verify_live_campaign_refuses_overlapping_soak_windows(
         tmp_path):
     import json
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _soak_export(export, manifest, mixed_legs=30)
+    _soak_export(export, build, mixed_legs=30)
     # Slide leg 1's workload window back over leg 0,
     # keeping its duration (and every derived metric)
     # intact: overlap alone must refuse.
@@ -1400,35 +1028,35 @@ def test_verify_live_campaign_refuses_overlapping_soak_windows(
         else:
             path.write_bytes((json.dumps(doc, sort_keys=True) + '\n').encode())
     with pytest.raises(ValueError, match='windows overlap'):
-        _verify(m, export, manifest, 'soak')
+        _verify(m, export, build, 'soak')
 
 
 def test_verify_live_campaign_refuses_mode_mismatch(tmp_path):
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _pool_export(export, manifest)
+    _pool_export(export, build)
     with pytest.raises(ValueError, match='differs from requested'):
-        _verify(m, export, manifest, 'soak')
+        _verify(m, export, build, 'soak')
     with pytest.raises(ValueError, match='requested'):
-        _verify(m, export, manifest, 'nope')
+        _verify(m, export, build, 'nope')
     other = tmp_path / 'other'
     other.mkdir()
-    _overhead_export(other, manifest)
+    _overhead_export(other, build)
     with pytest.raises(ValueError, match='differs from requested'):
-        _verify(m, other, manifest, 'pool')
+        _verify(m, other, build, 'pool')
     assert _verify(
-        m, other, manifest, 'overhead')['legs'] == '20'
+        m, other, build, 'overhead')['legs'] == '20'
 
 
 def test_verify_live_campaign_accepts_honest_soak(tmp_path):
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _soak_export(export, manifest)
-    assert _verify(m, export, manifest, 'soak') == {
+    _soak_export(export, build)
+    assert _verify(m, export, build, 'soak') == {
         'legs': '31', 'failed_legs': '0', 'target_failures': '0',
         'cleanup_mismatches': '0'}
 
@@ -1437,10 +1065,10 @@ def test_verify_live_campaign_excludes_off_legs_from_soak_time(
         tmp_path):
     import json
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _soak_export(export, manifest, mixed_legs=30)
+    _soak_export(export, build, mixed_legs=30)
     doc = json.loads((export / 'campaign.json').read_bytes())
     assert doc['mixed_seconds'] == 1800.0
     # Slip an off leg before the pool leg, keeping ordinals
@@ -1462,11 +1090,11 @@ def test_verify_live_campaign_excludes_off_legs_from_soak_time(
             files = {name: (source / name).read_bytes()
                      for name in os.listdir(source)}
         _write_export_leg(shifted, ordinal, leg, files)
-    _write_campaign(shifted, manifest, 'soak', legs, [],
+    _write_campaign(shifted, build, 'soak', legs, [],
                     {'mixed_seconds': 1800.0,
                      'campaign_seconds_before_pool': 1900.0})
     assert _verify(
-        m, shifted, manifest, 'soak')['legs'] == '32'
+        m, shifted, build, 'soak')['legs'] == '32'
     # The same export claiming the off window counted
     # refuses: mixed time excludes off legs.
     tampered = json.loads(
@@ -1475,17 +1103,17 @@ def test_verify_live_campaign_excludes_off_legs_from_soak_time(
     (shifted / 'campaign.json').write_text(
         json.dumps(tampered, sort_keys=True))
     with pytest.raises(ValueError, match='soak measurement'):
-        _verify(m, shifted, manifest, 'soak')
+        _verify(m, shifted, build, 'soak')
 
 
 def test_verify_live_campaign_refuses_soak_schedule_drift(
         tmp_path):
     import json
     m = api()
-    manifest = _live_manifest()
+    build = _live_build()
     export = tmp_path / 'export'
     export.mkdir()
-    _soak_export(export, manifest, mixed_legs=30)
+    _soak_export(export, build, mixed_legs=30)
     for path, nested in ((export / 'campaign.json', True),
                          (export / 'completed-0/observations.json', False)):
         doc = json.loads(path.read_bytes())
@@ -1497,7 +1125,7 @@ def test_verify_live_campaign_refuses_soak_schedule_drift(
         else:
             path.write_bytes((json.dumps(doc, sort_keys=True) + '\n').encode())
     with pytest.raises(ValueError, match='schedule differs'):
-        _verify(m, export, manifest, 'soak')
+        _verify(m, export, build, 'soak')
 
 
 def _export_argv_export(cmd):
@@ -1507,64 +1135,173 @@ def _export_argv_export(cmd):
     raise AssertionError('guest argv lacks the export mount')
 
 
-def test_host_acceptance_reverifies_export(sealed, monkeypatch, tmp_path):
+def test_host_acceptance_reverifies_export(monkeypatch, tmp_path):
     import json
     from types import SimpleNamespace
-    m = api()
-    previous = _sealed_arming_env(monkeypatch, sealed)
-    monkeypatch.setenv('MEMVEIL_VM_LIVE_SOAK', '1')
-    monkeypatch.setattr(m, 'ROOT', tmp_path)
-    from support.candidate_input import load
-    probe = load(env=dict(sealed))
-    manifest, digest = probe.manifest, probe.digest
-    probe.close()
+    m, build, _ = _dev_host_env(monkeypatch, tmp_path,
+                                armed='MEMVEIL_VM_LIVE_SOAK')
     honest = tmp_path / 'honest'
     honest.mkdir()
-    _pool_export(honest, manifest)
+    _pool_export(honest, build)
     def fake_guest(cmd, timeout):
         import shutil
         export = _export_argv_export(cmd)
         shutil.copytree(honest, export, dirs_exist_ok=True)
         return SimpleNamespace(returncode=0, stdout='', stderr='')
-    monkeypatch.setitem(sys.modules, 'test_attempt_capture',
-                        SimpleNamespace(gate_prefix=lambda: (['true'], None)))
     monkeypatch.setitem(sys.modules, 'vm_process',
                         SimpleNamespace(run_owned_guest=fake_guest))
-    try:
-        receipt = m.host('pool', opts={'out': str(tmp_path)})
-    finally:
-        _restore_sealed(previous)
-    assert receipt['mode'] == 'pool' and receipt['candidate'] == digest
+    receipt = m.host('pool', deb='dev.deb',
+                     opts={'out': str(tmp_path)})
+    assert receipt['mode'] == 'pool' and receipt['build'] == build
     exit_doc = json.loads((Path(receipt['evidence']) / 'exit.json').read_text())
     assert exit_doc['totals'] == {'legs': '1', 'failed_legs': '0',
                                   'target_failures': '0', 'cleanup_mismatches': '0'}
+    assert exit_doc['build'] == build
 
 
-def test_host_acceptance_refuses_tampered_export(sealed, monkeypatch, tmp_path):
+def test_host_acceptance_refuses_tampered_export(monkeypatch, tmp_path):
     import shutil
     from types import SimpleNamespace
-    m = api()
-    previous = _sealed_arming_env(monkeypatch, sealed)
-    monkeypatch.setenv('MEMVEIL_VM_LIVE_SOAK', '1')
-    monkeypatch.setattr(m, 'ROOT', tmp_path)
-    from support.candidate_input import load
-    probe = load(env=dict(sealed))
-    manifest = probe.manifest
-    probe.close()
+    m, build, _ = _dev_host_env(monkeypatch, tmp_path,
+                                armed='MEMVEIL_VM_LIVE_SOAK')
     tampered = tmp_path / 'tampered'
     tampered.mkdir()
-    _pool_export(tampered, manifest)
+    _pool_export(tampered, build)
     shutil.rmtree(tampered / 'completed-0')
     def fake_guest(cmd, timeout):
         export = _export_argv_export(cmd)
         shutil.copytree(tampered, export, dirs_exist_ok=True)
         return SimpleNamespace(returncode=0, stdout='', stderr='')
+    monkeypatch.setitem(sys.modules, 'vm_process',
+                        SimpleNamespace(run_owned_guest=fake_guest))
+    with pytest.raises(ValueError, match='inventory'):
+        m.host('pool', deb='dev.deb', opts={'out': str(tmp_path)})
+
+
+def test_campaign_build_records_clean_commit_and_deb(tmp_path, monkeypatch):
+    import hashlib
+    m = api()
+    deb = tmp_path / 'dev.deb'
+    deb.write_bytes(b'development bytes')
+    seen = []
+    def fake_launch(repo):
+        seen.append(repo)
+        return {'source_commit': 'a' * 40, 'tree_clean': True}
+    monkeypatch.setattr(m, 'launch_build', fake_launch)
+    build = m.campaign_build(str(deb))
+    assert seen == [str(m.ROOT)]
+    assert build['source_commit'] == 'a' * 40
+    assert build['tree_clean'] is True
+    assert build['deb_sha256'] == hashlib.sha256(b'development bytes').hexdigest()
+
+
+def test_campaign_build_refuses_without_deb(tmp_path, monkeypatch):
+    m = api()
+    with pytest.raises(ValueError, match='need --deb/MV_DEB'):
+        m.campaign_build(None)
+    with pytest.raises(ValueError, match='need --deb/MV_DEB'):
+        m.campaign_build(str(tmp_path / 'absent.deb'))
+    deb = tmp_path / 'env.deb'
+    deb.write_bytes(b'development bytes')
+    monkeypatch.setenv('MV_DEB', str(deb))
+    seen = []
+    monkeypatch.setattr(m, 'campaign_build', lambda arg: seen.append(arg) or _live_build())
+    monkeypatch.setenv('MEMVEIL_VM_PERF', '1')
+    monkeypatch.setattr(m, 'ROOT', tmp_path)
+    from types import SimpleNamespace
     monkeypatch.setitem(sys.modules, 'test_attempt_capture',
                         SimpleNamespace(gate_prefix=lambda: (['true'], None)))
     monkeypatch.setitem(sys.modules, 'vm_process',
-                        SimpleNamespace(run_owned_guest=fake_guest))
-    try:
-        with pytest.raises(ValueError, match='inventory'):
-            m.host('pool', opts={'out': str(tmp_path)})
-    finally:
-        _restore_sealed(previous)
+                        SimpleNamespace(run_owned_guest=lambda *a, **k: (_ for _ in ()).throw(
+                            ValueError('reached boot'))))
+    with pytest.raises(ValueError, match='reached boot'):
+        m.host('overhead')
+    assert seen == [str(deb)]
+
+
+def test_verify_live_campaign_refuses_build_mismatch(tmp_path):
+    import json
+    m = api()
+    build = _live_build()
+    export = tmp_path / 'export'
+    export.mkdir()
+    _pool_export(export, build)
+    other = dict(build, deb_sha256='c' * 64)
+    with pytest.raises(ValueError, match='launched build'):
+        _verify(m, export, other, 'pool')
+
+
+def test_verify_live_campaign_refuses_malformed_build(tmp_path):
+    import json
+    m = api()
+    build = _live_build()
+    export = tmp_path / 'export'
+    export.mkdir()
+    _pool_export(export, build)
+    path = export / 'campaign.json'
+    doc = json.loads(path.read_bytes())
+    doc['build'] = dict(build, source_commit='zz')
+    path.write_bytes(json.dumps(doc, sort_keys=True).encode())
+    with pytest.raises(ValueError, match='build commit'):
+        _verify(m, export, build, 'pool')
+    doc['build'] = dict(build, tree_clean='yes')
+    path.write_bytes(json.dumps(doc, sort_keys=True).encode())
+    with pytest.raises(ValueError, match='cleanliness'):
+        _verify(m, export, build, 'pool')
+
+
+def test_guest_refuses_without_owned_identity():
+    import json
+    m = api()
+    build = json.dumps(_live_build(), sort_keys=True)
+    with pytest.raises(ValueError, match='owned isolated guest'):
+        m.guest('pool', '/unused.deb', '0123456789abcdef',
+                '/tmp/export', 'host-boot-id',
+                '/tmp/memveil-local-evidence', build)
+
+
+def _hermetic_repo(tmp_path, tag, dirty=False):
+    """Fresh git checkout; dirty adds an uncommitted edit."""
+    import subprocess
+    root = tmp_path / tag
+    root.mkdir()
+    home = tmp_path / ("home-" + tag)
+    home.mkdir()
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1",
+               HOME=str(home))
+
+    def git(*args):
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True, timeout=30, env=env)
+        assert proc.returncode == 0, (args, proc.stderr[-200:])
+        return proc.stdout.decode().strip()
+
+    git("init", "-q")
+    git("-c", "user.email=t@t", "-c", "user.name=t",
+        "commit", "-q", "--allow-empty", "-m", "base")
+    if dirty:
+        (root / "edit.txt").write_text("uncommitted\n")
+    return str(root)
+
+
+def test_launch_build_clean_tree_hermetic(tmp_path):
+    """Clean-tree gate: record on clean, refuse dirty or absent.
+
+    Hermetic tmp checkouts (depth-1 safe): this is the
+    CI-executed proof for the shared gate every armed
+    runner refuses through.
+    """
+    import subprocess
+    m = api()
+    clean = _hermetic_repo(tmp_path, "clean-tree")
+    head = subprocess.run(
+        ["git", "-C", clean, "rev-parse", "HEAD"],
+        capture_output=True, timeout=30).stdout.decode().strip()
+    assert m.launch_build(clean) == {"source_commit": head,
+                                     "tree_clean": True}
+    dirty = _hermetic_repo(tmp_path, "dirty-tree", dirty=True)
+    with pytest.raises(ValueError, match="dirty tree"):
+        m.launch_build(dirty)
+    with pytest.raises(ValueError):
+        m.launch_build(str(tmp_path / "no-repo"))

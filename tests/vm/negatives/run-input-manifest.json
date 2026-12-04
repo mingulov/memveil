@@ -3,9 +3,9 @@
     "copy_sha256": "21a91a9b16f2140c9b2365c6deedf43e4b47aec86132ab8229fa23ef7c443a83",
     "copy_source_sha256": "6c7998afb28959dbfa6db59dabb049a96b7005bf91c24fb9057f70a765edcfdd"
   },
-  "candidate": {
-    "manifest_sha256": "f38d5bf5e9360527685b90e865854ed9bd95a61e213916f0215c1aee39118178",
-    "source_commit": "6524853d6200183369db1aaf01bc9780edcf1bd1"
+  "fixture": {
+    "path": "tests/vm/fixtures/aya/swiotlb_copy.bpf.o",
+    "sha256": "21a91a9b16f2140c9b2365c6deedf43e4b47aec86132ab8229fa23ef7c443a83"
   },
   "objects": {
     "renamed_field": {
@@ -51,5 +51,5 @@
     "source_sha256": "99ad3dfbfb20aaa06d6507a9dad992b179ee9d6c66eb444c3085df9b083683d8",
     "tree_clean": false
   },
-  "schema": "memveil-negative-run-input/1"
+  "schema": "memveil-negative-run-input/2"
 }

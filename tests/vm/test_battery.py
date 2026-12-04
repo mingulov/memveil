@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Scenario-battery runner for the blocked legs, case-selectable.
 
-Unarmed (default) the runner self-tests offline: pinned-seal
+Unarmed (default) the runner self-tests offline: pinned-byte
 verification, consumer build plus decoder vectors,
-candidate layouts, wrong-pair and malformed-wire
+current layouts, wrong-pair and malformed-wire
 refusals, manifest
 checks, per-leg judge preservation on synthetic logs built
 through the real consumer replay path, and refusal paths
@@ -16,9 +16,8 @@ Armed (MEMVEIL_VM_BATTERY=1 with --case/--out, requiring a
 live-VM lease) the runner boots the pinned guest once per
 case, runs that case's choreography, re-derives every
 verdict host-side from the exported observations, and
-writes stamped receipts. --bundle/--candidate name the
-retained seal explicitly and are required for every armed
-run; --expect-release refuses when it conflicts with the
+writes stamped receipts. --expect-release refuses when it
+conflicts with the
 pinned guest release. The `saturation` case runs on the
 bound 4 KiB test pair the armed run stages, and refuses
 without it. The guest command line carries only the staged
@@ -48,7 +47,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "stress-consumer"))
 import battery_core as core
 import battery_guest
-import candidate_pins as pins
 import guest_oracle
 import stress_core as score
 from capture_durability import check_shell_inert_path
@@ -455,7 +453,7 @@ def judge_identity(ident, manifest, case):
     expectations, and every measured input digest must
     equal the manifest-bound bytes, independent of the
     guest's own gate. The saturation case measures the
-    bound test objects instead of the sealed pair.
+    bound test objects instead of the fixture pair.
     """
     bad = []
     if ident.get("release") != core.EXPECT_RELEASE:
@@ -486,7 +484,7 @@ def judge_identity(ident, manifest, case):
         if digests.get(channel) != objects.get(
                 channel, {}).get("sha256"):
             bad.append("guest measured %s bytes differ from "
-                       "the seal" % channel)
+                       "the boot binding" % channel)
     return bad
 
 
@@ -497,11 +495,11 @@ def judge_record_identity(ident, manifest, files):
     if digests.get("attempt") != manifest.get(
             "objects", {}).get("attempt", {}).get("sha256"):
         bad.append("guest measured attempt bytes differ "
-                   "from the seal")
+                   "from the boot binding")
     if digests.get("binary") != manifest.get(
             "binary", {}).get("sha256"):
         bad.append("guest measured binary bytes differ from "
-                   "the seal")
+                   "the boot binding")
     profile = manifest.get("profile", {})
     if digests.get("profile") != profile.get("sha256"):
         bad.append("guest measured profile bytes differ "
@@ -727,11 +725,11 @@ def self_test_pins():
     ok = True
     for rel, want in [
             ("tests/vm/fixtures/aya/swiotlb_lifecycle.bpf.o",
-             pins.LC_SHA256),
+             core.FIXTURE_LC_SHA256),
             ("tests/vm/fixtures/aya/swiotlb_copy.bpf.o",
-             pins.CP_SHA256),
+             core.FIXTURE_CP_SHA256),
             ("tests/vm/fixtures/aya/swiotlb_attempt.bpf.o",
-             pins.ATTEMPT_SHA256),
+             core.FIXTURE_ATTEMPT_SHA256),
             ("tests/vm/fixtures/aya-test/"
              "swiotlb_lifecycle-test.bpf.o",
              core.TEST_LC_SHA256),
@@ -762,24 +760,9 @@ def self_test_pins():
                    prof["sha256"][:16]) and ok
     except (ValueError, OSError) as exc:
         ok = check("pins-profile", False, str(exc)) and ok
-    seal = [REPO / "dist" / "candidate.json",
-            Path(pins.dist_bundle_tarball(REPO))]
-    if not all(p.is_file() for p in seal):
-        print("ok pins-candidate SKIP (no dist/ seal in tree)")
-    else:
-        try:
-            binding = score.load_candidate_binding(str(REPO))
-            ok = check(
-                "pins-candidate",
-                binding["bundle"]["sha256"]
-                == pins.BUNDLE_SHA256
-                and binding["source"]["commit"]
-                == pins.SOURCE_COMMIT
-                and binding["source"]["tree"]
-                == pins.SOURCE_TREE) and ok
-        except (ValueError, OSError, KeyError) as exc:
-            ok = check("pins-candidate", False,
-                       str(exc)) and ok
+    # The shared clean-tree gate (score.launch_build) owns its
+    # hermetic proof in the stress suite; this suite stubs it
+    # where manifests need a record.
     return ok
 
 
@@ -953,7 +936,7 @@ def self_test_consumer_build():
                parsed["sha256"] == sha_file(
                    str(REPO / "tests/vm/fixtures/aya/"
                              "swiotlb_lifecycle.bpf.o"))
-               == pins.LC_SHA256) and ok
+               == core.FIXTURE_LC_SHA256) and ok
     return ok
 
 
@@ -1042,7 +1025,7 @@ LAYOUT_WANT = {
 
 
 def self_test_layouts(tmp, pairs):
-    """Candidate and test layouts verified against pinned bytes, offline."""
+    """Fixture and test layouts verified against pinned bytes, offline."""
     rings = {"lc": "mv_lifecycle", "cp": "mv_copies"}
     ok = True
     for (name, channel), want in sorted(LAYOUT_WANT.items()):
@@ -1112,7 +1095,7 @@ def self_test_wrong_pair(pairs):
           core.LC_SITES, "1", never],
          "digest mismatch"),
         ("digest-test-as-c9",
-         ["--expect-sha256", pins.LC_SHA256, test_lc,
+         ["--expect-sha256", core.FIXTURE_LC_SHA256, test_lc,
           "mv_lifecycle", core.LC_SITES, "1", never],
          "digest mismatch"),
         ("digest-c9-as-test",
@@ -1221,9 +1204,9 @@ def synth_manifest():
     manifest = {
         "oracle": {"ko_sha256": guest_oracle.KO_SHA256},
         "objects": {
-            "lc": {"sha256": pins.LC_SHA256},
-            "cp": {"sha256": pins.CP_SHA256},
-            "attempt": {"sha256": pins.ATTEMPT_SHA256},
+            "lc": {"sha256": core.FIXTURE_LC_SHA256},
+            "cp": {"sha256": core.FIXTURE_CP_SHA256},
+            "attempt": {"sha256": core.FIXTURE_ATTEMPT_SHA256},
         },
         "binary": {"sha256": "syn-binary"},
         "profile": {"sha256": core.PROFILE_SHA256,
@@ -1236,10 +1219,10 @@ def synth_manifest():
 def synth_identity(record=False):
     """Self-consistent guest identity for synthetic judgments."""
     digests = {"ko": guest_oracle.KO_SHA256,
-               "lc": pins.LC_SHA256,
-               "cp": pins.CP_SHA256}
+               "lc": core.FIXTURE_LC_SHA256,
+               "cp": core.FIXTURE_CP_SHA256}
     if record:
-        digests["attempt"] = pins.ATTEMPT_SHA256
+        digests["attempt"] = core.FIXTURE_ATTEMPT_SHA256
         digests["binary"] = "syn-binary"
         digests["profile"] = core.PROFILE_SHA256
     return {"release": core.EXPECT_RELEASE,
@@ -2805,23 +2788,32 @@ def self_test_f4_judge(tmp):
 
 def self_test_manifest(tmp):
     """Input manifest round-trip plus tamper refusals."""
-    seal = [REPO / "dist" / "candidate.json",
-            Path(pins.dist_bundle_tarball(REPO))]
-    if not all(p.is_file() for p in seal):
-        print("ok manifest SKIP (no dist/ seal in tree)")
+    dev = [REPO / "build" / "memveil",
+           REPO / "build" / "bpf" / "swiotlb_attempt.bpf.o",
+           REPO / "build" / "bpf" / "swiotlb_lifecycle.bpf.o",
+           REPO / "build" / "bpf" / "swiotlb_copy.bpf.o"]
+    if not all(p.is_file() for p in dev):
+        print("ok manifest SKIP (no dev build in tree)")
         return True
     ok = True
+    # Synthetic build record: the clean-tree gate owns its
+    # hermetic proof in the stress suite.
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
     try:
         inputs = core.materialize(
-            str(REPO), os.path.join(tmp, "inputs"),
-            str(seal[0]), str(seal[1]))
+            str(REPO), os.path.join(tmp, "inputs"))
     except (ValueError, OSError) as exc:
         return check("manifest-materialize", False,
                      str(exc)[:200])
+    finally:
+        score.launch_build = saved
     ok = check("manifest-materialize",
                inputs["binary"]["sha256"]
-               == inputs["candidate"]["files"][
-                   "bin/memveil"]) and ok
+               == sha_file(inputs["binary"]["path"])
+               and inputs["lc"]["sha256"]
+               == sha_file(inputs["lc"]["path"])) and ok
     prof_dir = os.path.dirname(inputs["profile"]["path"])
     try:
         listed = open(os.path.join(
@@ -2906,9 +2898,9 @@ def self_test_manifest(tmp):
     tampers.append(("guest",
                     tampered(["guest", "vmlinuz_sha256"],
                              "0" * 64)))
-    tampers.append(("candidate",
-                    tampered(["candidate", "source",
-                              "commit"], "0" * 64)))
+    tampers.append(("build",
+                    tampered(["build", "source_commit"],
+                             "not-a-commit")))
     tampers.append(("guest-inputs",
                     tampered(["guest_inputs", "matrix",
                               "sha256"], "0" * 64)))
@@ -2938,7 +2930,7 @@ def self_test_manifest(tmp):
     # manifest all bind the pinned test digests.
     try:
         real_pair = core.materialize_test_objects(
-            str(REPO), os.path.join(tmp, "seal-test-objects"))
+            str(REPO), os.path.join(tmp, "dev-test-objects"))
     except (ValueError, OSError) as exc:
         return check("manifest-saturation-stage", False,
                      str(exc)[:200])
@@ -3153,10 +3145,10 @@ def self_test_guest_argv(tmp):
 def synth_inputs():
     """Self-consistent inputs dict for offline doc tests."""
     return {
-        "lc": {"path": "/w/lc.o", "sha256": pins.LC_SHA256},
-        "cp": {"path": "/w/cp.o", "sha256": pins.CP_SHA256},
+        "lc": {"path": "/w/lc.o", "sha256": core.FIXTURE_LC_SHA256},
+        "cp": {"path": "/w/cp.o", "sha256": core.FIXTURE_CP_SHA256},
         "attempt": {"path": "/w/at.o",
-                    "sha256": pins.ATTEMPT_SHA256},
+                    "sha256": core.FIXTURE_ATTEMPT_SHA256},
         "binary": {"path": "/w/memveil", "sha256": "b" * 64},
         "profile": {"path": "/w/prof.json",
                     "sha256": core.PROFILE_SHA256},
@@ -3229,7 +3221,7 @@ def self_test_guest_inputs(tmp):
                    == core.GUEST_INPUTS_SCHEMA
                    and doc["case"] == "matrix"
                    and doc["lc"]["sha256"]
-                   == pins.LC_SHA256
+                   == core.FIXTURE_LC_SHA256
                    and doc["ko"]["sha256"]
                    == guest_oracle.KO_SHA256
                    and doc["test_lc"] == {"path": "",
@@ -3290,7 +3282,7 @@ def self_test_guest_inputs(tmp):
             export, core.GUEST_INPUTS_FILE)
         ok = check("inputs-parse",
                    fields["case"] == "matrix"
-                   and fields["lc_sha"] == pins.LC_SHA256
+                   and fields["lc_sha"] == core.FIXTURE_LC_SHA256
                    and fields["manifest"] == manifest_path
                    and observed == sha_file(staged_copy),
                    observed[:16]) and ok
@@ -3586,7 +3578,7 @@ def self_test_receipt_drift(tmp):
                 {"runner_commit": "self-test",
                  "consumer": {"binary_sha256":
                               "self-test"},
-                 "candidate": {}, "oracle": {},
+                 "build": {}, "oracle": {},
                  "guest": {}, "profile": {}},
                 [], {}, held)
             kept = (held_out / "inputs.json").read_bytes()
@@ -3632,8 +3624,8 @@ def self_test_receipt_drift(tmp):
             digests["test-lc"] = core.TEST_LC_SHA256
             digests["test-cp"] = core.TEST_CP_SHA256
         else:
-            digests["lc"] = pins.LC_SHA256
-            digests["cp"] = pins.CP_SHA256
+            digests["lc"] = core.FIXTURE_LC_SHA256
+            digests["cp"] = core.FIXTURE_CP_SHA256
         blob["identity.json"] = (json.dumps(
             {"release": core.EXPECT_RELEASE,
              "btf_sha256": guest_oracle.GUEST_BTF_SHA256,
@@ -3647,7 +3639,7 @@ def self_test_receipt_drift(tmp):
         judged.update({
             "runner_commit": "self-test",
             "consumer": {"binary_sha256": "self-test"},
-            "candidate": {},
+            "build": {},
             "guest": {},
             "guest_inputs": {
                 case: {"file": core.GUEST_INPUTS_FILE,
@@ -3897,7 +3889,7 @@ def self_test_receipt_drift(tmp):
 
 
 def self_test_inputs_manifest(tmp):
-    """Manifest guest-inputs round-trip without the dist seal."""
+    """Manifest guest-inputs round-trip over synthetic inputs."""
     ok = True
     consumer_path = os.path.join(tmp, "consumer")
     with open(consumer_path, "wb") as handle:
@@ -3913,30 +3905,18 @@ def self_test_inputs_manifest(tmp):
                    "sha256": binary_sha},
         "attempt": {"path": str(
             aya / "swiotlb_attempt.bpf.o"),
-            "sha256": pins.ATTEMPT_SHA256},
+            "sha256": core.FIXTURE_ATTEMPT_SHA256},
         "lc": {"path": str(
             aya / "swiotlb_lifecycle.bpf.o"),
-            "sha256": pins.LC_SHA256},
+            "sha256": core.FIXTURE_LC_SHA256},
         "cp": {"path": str(
             aya / "swiotlb_copy.bpf.o"),
-            "sha256": pins.CP_SHA256},
+            "sha256": core.FIXTURE_CP_SHA256},
         "profile": {"path": str(REPO / core.PROFILE_REL),
                     "sha256": core.PROFILE_SHA256,
                     "profile_id": core.PROFILE_ID},
-        "candidate": {
-            "source": {"commit": pins.SOURCE_COMMIT},
-            "bundle_manifest_sha256":
-                pins.BUNDLE_MANIFEST_SHA256,
-            "bundle": {"sha256": pins.BUNDLE_SHA256},
-            "files": {
-                "bin/memveil": binary_sha,
-                "bpf/swiotlb_attempt.bpf.o":
-                    pins.ATTEMPT_SHA256,
-                "bpf/swiotlb_lifecycle.bpf.o":
-                    pins.LC_SHA256,
-                "bpf/swiotlb_copy.bpf.o": pins.CP_SHA256,
-            },
-        },
+        "build": {"source_commit": "a" * 40,
+                  "tree_clean": True},
         "oracle": {
             "ko": guest_oracle.FIXTURE_KO,
             "ko_sha256": guest_oracle.KO_SHA256,
@@ -4116,7 +4096,7 @@ def self_test_console_capture(tmp):
     with open(manifest_path, "w") as handle:
         handle.write("{}\n")
     manifest = {"runner_commit": "mock",
-                "consumer": {}, "candidate": {},
+                "consumer": {}, "build": {},
                 "oracle": {}, "guest": {}, "profile": {}}
     out = Path(tmp) / "receipt" / "matrix"
     try:
@@ -4160,11 +4140,11 @@ def run_self_test(work=None):
             "lc": {"path": str(
                 REPO / "tests/vm/fixtures/aya/"
                        "swiotlb_lifecycle.bpf.o"),
-                "sha256": pins.LC_SHA256},
+                "sha256": core.FIXTURE_LC_SHA256},
             "cp": {"path": str(
                 REPO / "tests/vm/fixtures/aya/"
                        "swiotlb_copy.bpf.o"),
-                "sha256": pins.CP_SHA256}},
+                "sha256": core.FIXTURE_CP_SHA256}},
             "test": {
                 "lc": {"path": str(
                     REPO / "tests/vm/fixtures/aya-test/"
@@ -4449,7 +4429,7 @@ def save_case_receipts(out, case, tmp, export, files, names,
          "console_transcript": "host-guest.stderr",
          "runner_commit": manifest["runner_commit"],
          "consumer": manifest["consumer"],
-         "candidate": manifest["candidate"],
+         "build": manifest["build"],
          "oracle": manifest["oracle"],
          "guest": manifest["guest"],
          "profile": manifest["profile"]},
@@ -4572,11 +4552,6 @@ def armed_run(args):
     if not args.out:
         print("FAIL vm-battery: armed needs --out")
         return 2
-    if not getattr(args, "bundle", "") or not getattr(
-            args, "candidate", ""):
-        print("FAIL vm-battery: armed needs --bundle and "
-              "--candidate")
-        return 2
     if getattr(args, "expect_release", "") not in (
             "", core.EXPECT_RELEASE):
         print("FAIL vm-battery: conflicting --expect-release %r"
@@ -4608,8 +4583,7 @@ def armed_run(args):
                                  dir=str(lock_dir)))
     try:
         inputs = core.materialize(
-            str(REPO), str(work / "inputs"), args.candidate,
-            args.bundle)
+            str(REPO), str(work / "inputs"))
         built = score.build_consumer()
         commit = core.git_head(str(REPO))
     except (ValueError, OSError) as exc:
@@ -4713,8 +4687,6 @@ def test_armed_battery():
         "MV_BATTERY_OUT",
         str(REPO / "build" / "vm" / "battery"))
     args.keep = os.environ.get("MV_BATTERY_KEEP", "") == "1"
-    args.bundle = os.environ.get("MV_BATTERY_BUNDLE", "")
-    args.candidate = os.environ.get("MV_BATTERY_CANDIDATE", "")
     args.expect_release = os.environ.get(
         "MV_BATTERY_EXPECT_RELEASE", "")
     assert armed_run(args) == 0
@@ -4726,12 +4698,6 @@ def main(argv):
     parser.add_argument("--case", action="append", default=[])
     parser.add_argument("--out", default="")
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--bundle", default="",
-                        help="retained bundle tarball path "
-                             "(required when armed)")
-    parser.add_argument("--candidate", default="",
-                        help="retained candidate.json path "
-                             "(required when armed)")
     parser.add_argument("--expect-release", default="",
                         help="refuse unless the guest release "
                              "matches (must equal the pin)")

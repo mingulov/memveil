@@ -51,8 +51,7 @@ RUSTC_COMMIT = "e50aa6fba4e63ab34c72bf9acfd2c307c1155d1a"
 BPF_LINKER_VERSION = "0.10.4"
 
 # Pinned probe inputs: every file the copy object builds from,
-# as committed for the qualified candidate (byte-identical in
-# the candidate tree and this checkout).
+# as committed in this checkout.
 PINNED_INPUTS = {
     "crates/ebpf/src/copy.rs":
         "6c7998afb28959dbfa6db59dabb049a96b7005bf91c24fb9"
@@ -84,32 +83,21 @@ PINNED_INPUTS = {
 }
 
 # Full sha256 of the committed baseline fixture
-# (`tests/vm/fixtures/aya/swiotlb_copy.bpf.o`): the fixture
-# tracks the sealed bytes (currently the f38d5bf5 seal's
-# copy object), and the reproduction control pins it to
-# this digest. A fresh base rebuild is compared against the
-# fixture's behavior bytes (see the test), not full bytes:
-# full bytes move with the checkout path (codegen metadata)
-# and with source lines (BTF line info), so byte-identity
-# only binds staged copies of one build. (The previous value
-# bound the superseded 08bdeaed seal's bytes; the candidate
-# record below keeps that qualified history.)
+# (`tests/vm/fixtures/aya/swiotlb_copy.bpf.o`): the
+# reproduction control pins the fixture to this digest. A
+# fresh base rebuild is compared against the fixture's
+# behavior bytes (see the test), not full bytes: full
+# bytes move with the checkout path (codegen metadata) and
+# with source lines (BTF line info), so byte-identity only
+# binds staged copies of one build.
 BASELINE_COPY_SHA256 = (
     "21a91a9b16f2140c9b2365c6deedf43e4b47aec86132ab82"
     "29fa23ef7c443a83"
 )
 
-# Full candidate manifest digest (sha256 of the qualified
-# candidate's candidate.json, source commit 6524853): the
-# run-input manifest references this digest to bind the
-# negative bytes to the candidate outside its sealed payload.
-CANDIDATE_MANIFEST_SHA256 = (
-    "f38d5bf5e9360527685b90e865854ed9bd95a61e213916f021"
-    "5c1aee39118178"
-)
-CANDIDATE_SOURCE_COMMIT = (
-    "6524853d6200183369db1aaf01bc9780edcf1bd1"
-)
+# Committed baseline fixture the run-input manifest binds
+# the negative bytes to (outside the staged payload).
+FIXTURE_PATH = "tests/vm/fixtures/aya/swiotlb_copy.bpf.o"
 
 # Retired pre-cutover C objects: the only occupants an output
 # path may hold before a build (moved aside, never deleted).
@@ -512,7 +500,7 @@ def write_manifest(root, versions, shas, mutant_src, path=None):
     """Write the run-input manifest; return its path."""
     head, clean = git_revision(root)
     manifest = {
-        "schema": "memveil-negative-run-input/1",
+        "schema": "memveil-negative-run-input/2",
         "objects": {
             name: {
                 "file": "swiotlb_copy-%s.bpf.o" % name,
@@ -543,9 +531,9 @@ def write_manifest(root, versions, shas, mutant_src, path=None):
             "copy_source_sha256": PINNED_INPUTS[
                 "crates/ebpf/src/copy.rs"],
         },
-        "candidate": {
-            "manifest_sha256": CANDIDATE_MANIFEST_SHA256,
-            "source_commit": CANDIDATE_SOURCE_COMMIT,
+        "fixture": {
+            "path": FIXTURE_PATH,
+            "sha256": BASELINE_COPY_SHA256,
         },
     }
     path = path or manifest_path()
@@ -560,7 +548,7 @@ def verify_manifest(root, path, for_fresh_rebuild=False):
 
     Returns a list of problems (empty when it verifies):
     every name present with the staged sha256 and
-    loader_sha256, pins current, baseline and candidate
+    loader_sha256, pins current, baseline and fixture
     references exact. When for_fresh_rebuild is true, only
     the full-file sha256 is not compared: its DWARF sections
     embed checkout-derived codegen metadata, so full bytes
@@ -581,7 +569,7 @@ def verify_manifest(root, path, for_fresh_rebuild=False):
     except (OSError, ValueError) as exc:
         return ["unreadable manifest %s: %s" % (path, exc)]
     problems = []
-    if manifest.get("schema") != "memveil-negative-run-input/1":
+    if manifest.get("schema") != "memveil-negative-run-input/2":
         problems.append("schema %r"
                         % manifest.get("schema"))
     objects = manifest.get("objects", {})
@@ -658,13 +646,11 @@ def verify_manifest(root, path, for_fresh_rebuild=False):
     if baseline.get("copy_source_sha256") != PINNED_INPUTS[
             "crates/ebpf/src/copy.rs"]:
         problems.append("baseline copy source wrong")
-    candidate = manifest.get("candidate", {})
-    if candidate.get("manifest_sha256") != \
-            CANDIDATE_MANIFEST_SHA256:
-        problems.append("candidate manifest digest wrong")
-    if candidate.get("source_commit") != \
-            CANDIDATE_SOURCE_COMMIT:
-        problems.append("candidate source commit wrong")
+    fixture = manifest.get("fixture", {})
+    if fixture.get("path") != FIXTURE_PATH:
+        problems.append("fixture path wrong")
+    if fixture.get("sha256") != BASELINE_COPY_SHA256:
+        problems.append("fixture digest wrong")
     return problems
 
 

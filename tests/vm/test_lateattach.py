@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Ported late-attach gate on the sealed consumer inputs.
+"""Ported late-attach gate on the staged consumer inputs.
 
 The retired late-attach harness (tests/vm/test_late_attach.py)
 drove a consumer contract with no surviving producer
-(--bridge argv the sealed consumer rejects, an ASCII bridge
+(--bridge argv the staged consumer rejects, an ASCII bridge
 fixture, unstaged build inputs) and booted the host kernel
 instead of the pinned guest. This runner ports the gate to
 the battery precedent: a new guest flow
 (tests/vm/lateattach_guest.py) drives the test-only Rust
 consumer with its real CLI (--expect-family aya plus the
-pinned digest, no bridge) over digest-pinned sealed
+pinned digest, no bridge) over digest-pinned fixture
 objects, the oracle fixture supplies the scripted
 traffic, and the boot pins the locked 7.0.14 row through
 the vng version token with cache verification.
 
 Unarmed (default, no lease): the offline self-test —
-pinned-byte verification, consumer build, both candidate layouts,
+pinned-byte verification, consumer build, both fixture layouts,
 wrong-pair refusals, the kept judges over the retired mock
 pair plus its five mutations, manifest round-trips, and
 the staged-inputs wiring. Armed
-(MEMVEIL_VM_LATEATTACH=1 with --bundle/--candidate/--out
+(MEMVEIL_VM_LATEATTACH=1 with --out
 plus the live-VM lease): one pinned boot runs both phases
 in-guest, and the host re-derives the verdict from the
 exports through the kept judges.
@@ -49,7 +49,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.join(_HERE, "stress-consumer"))
 
-import candidate_pins as pins  # noqa: E402
 import guest_oracle  # noqa: E402
 import lateattach_core as core  # noqa: E402
 import lateattach_guest  # noqa: E402
@@ -123,7 +122,7 @@ def judge_identity(ident, manifest):
         if digests.get(channel) != objects.get(
                 channel, {}).get("sha256"):
             bad.append("guest measured %s bytes differ from "
-                       "the seal" % channel)
+                       "the boot binding" % channel)
     return bad
 
 
@@ -165,8 +164,8 @@ def synth_manifest():
         "schema": core.SCHEMA,
         "runner_commit": "self-test",
         "objects": {
-            "lc": {"sha256": pins.LC_SHA256},
-            "cp": {"sha256": pins.CP_SHA256},
+            "lc": {"sha256": core.FIXTURE_LC_SHA256},
+            "cp": {"sha256": core.FIXTURE_CP_SHA256},
         },
         "oracle": {
             "ko_sha256": guest_oracle.KO_SHA256,
@@ -182,8 +181,8 @@ def synth_identity():
         "btf_sha256": guest_oracle.GUEST_BTF_SHA256,
         "digests": {
             "consumer": "c" * 64,
-            "lc": pins.LC_SHA256,
-            "cp": pins.CP_SHA256,
+            "lc": core.FIXTURE_LC_SHA256,
+            "cp": core.FIXTURE_CP_SHA256,
             "ko": guest_oracle.KO_SHA256,
         },
     }
@@ -195,11 +194,11 @@ def synth_inputs():
         "binary": {"path": "/w/memveil",
                    "sha256": "b" * 64},
         "attempt": {"path": "/w/attempt.bpf.o",
-                    "sha256": pins.ATTEMPT_SHA256},
+                    "sha256": core.FIXTURE_ATTEMPT_SHA256},
         "lc": {"path": "/w/lifecycle.bpf.o",
-               "sha256": pins.LC_SHA256},
+               "sha256": core.FIXTURE_LC_SHA256},
         "cp": {"path": "/w/copy.bpf.o",
-               "sha256": pins.CP_SHA256},
+               "sha256": core.FIXTURE_CP_SHA256},
         "profile": {"path": "/w/profiles/lateattach.json",
                     "sha256": "9" * 64,
                     "profile_id": "synth"},
@@ -213,11 +212,11 @@ def self_test_pins():
     ok = True
     for rel, want in [
             ("tests/vm/fixtures/aya/swiotlb_lifecycle.bpf.o",
-             pins.LC_SHA256),
+             core.FIXTURE_LC_SHA256),
             ("tests/vm/fixtures/aya/swiotlb_copy.bpf.o",
-             pins.CP_SHA256),
+             core.FIXTURE_CP_SHA256),
             ("tests/vm/fixtures/aya/swiotlb_attempt.bpf.o",
-             pins.ATTEMPT_SHA256)]:
+             core.FIXTURE_ATTEMPT_SHA256)]:
         got = sha_file(str(REPO / rel))
         ok = check("pins-%s" % rel.rsplit("/", 1)[1].split(
             ".")[0], got == want, got[:16]) and ok
@@ -244,24 +243,9 @@ def self_test_pins():
                    prof["sha256"][:16]) and ok
     except (ValueError, OSError) as exc:
         ok = check("pins-profile", False, str(exc)) and ok
-    seal = [REPO / "dist" / "candidate.json",
-            Path(pins.dist_bundle_tarball(REPO))]
-    if not all(p.is_file() for p in seal):
-        print("ok pins-candidate SKIP (no dist/ seal in tree)")
-    else:
-        try:
-            binding = score.load_candidate_binding(str(REPO))
-            ok = check(
-                "pins-candidate",
-                binding["bundle"]["sha256"]
-                == pins.BUNDLE_SHA256
-                and binding["source"]["commit"]
-                == pins.SOURCE_COMMIT
-                and binding["source"]["tree"]
-                == pins.SOURCE_TREE) and ok
-        except (ValueError, OSError, KeyError) as exc:
-            ok = check("pins-candidate", False,
-                       str(exc)) and ok
+    # The shared clean-tree gate (score.launch_build) owns its
+    # hermetic proof in the stress suite; this suite stubs it
+    # where manifests need a record.
     return ok
 
 
@@ -511,7 +495,7 @@ def self_test_consumer_build():
                parsed["sha256"] == sha_file(
                    str(REPO / "tests/vm/fixtures/aya/"
                              "swiotlb_lifecycle.bpf.o"))
-               == pins.LC_SHA256) and ok
+               == core.FIXTURE_LC_SHA256) and ok
     # The retired --bridge contract stays refused: the Gate
     # argv shape exits 2 with the usage text, exactly the
     # blocker the port removes from the guest path.
@@ -648,7 +632,7 @@ def self_test_wrong_pair(pairs):
           core.LC_SITES, "1", never],
          "digest mismatch"),
         ("digest-swapped-channels",
-         ["--expect-sha256", pins.LC_SHA256, c9_cp,
+         ["--expect-sha256", core.FIXTURE_LC_SHA256, c9_cp,
           "mv_copies", core.CP_SITES, "1", never],
          "digest mismatch"),
         ("sites-short",
@@ -776,16 +760,14 @@ def build_guest_argv():
 
 # -- Unarmed self-test: manifest and wiring -----------------
 
-def sealed_inputs_for_manifest(tmp):
-    """Inputs dict over committed candidate bytes (no dist/ seal).
+def dev_inputs_for_manifest(tmp):
+    """Inputs dict over committed bytes plus a stand-in binary.
 
-    The committed Aya fixtures ARE the sealed candidate object
-    bytes, the bound profile is committed, and the oracle
-    fixture carries its own binding: only the sealed binary
-    has no committed bytes, so a scratch stand-in fills its
-    slot with its measured digest. The writer/verifier
-    round-trip below therefore runs identically with and
-    without a dist/ seal in the tree.
+    The committed Aya fixtures are the object bytes, the
+    bound profile is committed, and the oracle fixture
+    carries its own binding: only the binary has no
+    committed bytes, so a scratch stand-in fills its slot
+    with its measured digest.
     """
     binary = os.path.join(tmp, "standin-memveil")
     with open(binary, "wb") as handle:
@@ -804,33 +786,18 @@ def sealed_inputs_for_manifest(tmp):
         "attempt": {
             "path": str(REPO / "tests/vm/fixtures/aya/"
                               "swiotlb_attempt.bpf.o"),
-            "sha256": pins.ATTEMPT_SHA256},
+            "sha256": core.FIXTURE_ATTEMPT_SHA256},
         "lc": {"path": str(REPO / "tests/vm/fixtures/aya/"
                                    "swiotlb_lifecycle.bpf.o"),
-               "sha256": pins.LC_SHA256},
+               "sha256": core.FIXTURE_LC_SHA256},
         "cp": {"path": str(REPO / "tests/vm/fixtures/aya/"
                                   "swiotlb_copy.bpf.o"),
-               "sha256": pins.CP_SHA256},
+               "sha256": core.FIXTURE_CP_SHA256},
         "profile": {"path": prof_dst,
                     "sha256": prof["sha256"],
                     "profile_id": prof["profile_id"]},
-        "candidate": {
-            "schema": "memveil-candidate/2",
-            "source": {"commit": pins.SOURCE_COMMIT,
-                       "tree": pins.SOURCE_TREE},
-            "bundle_manifest_sha256":
-                pins.BUNDLE_MANIFEST_SHA256,
-            "files": {
-                "bin/memveil": sha_file(binary),
-                "bpf/swiotlb_attempt.bpf.o":
-                    pins.ATTEMPT_SHA256,
-                "bpf/swiotlb_lifecycle.bpf.o":
-                    pins.LC_SHA256,
-                "bpf/swiotlb_copy.bpf.o": pins.CP_SHA256,
-            },
-            "bundle": {"sha256": pins.BUNDLE_SHA256,
-                       "size": pins.BUNDLE_SIZE},
-        },
+        "build": {"source_commit": "a" * 40,
+                  "tree_clean": True},
         "oracle": {
             "ko": guest_oracle.FIXTURE_KO,
             "ko_sha256": guest_oracle.KO_SHA256,
@@ -852,11 +819,11 @@ def self_test_manifest(tmp):
                      str(exc)[:200])
     try:
         staged = core.stage_consumer(
-            os.path.join(tmp, "seal-stage"), built)
+            os.path.join(tmp, "dev-stage"), built)
     except (ValueError, OSError) as exc:
         return check("manifest-stage", False,
                      str(exc)[:200])
-    inputs = sealed_inputs_for_manifest(tmp)
+    inputs = dev_inputs_for_manifest(tmp)
     commit = core.git_head(str(REPO))
     manifest_path = os.path.join(tmp, "inputs.json")
     try:
@@ -928,9 +895,9 @@ def self_test_manifest(tmp):
     tampers.append(("guest",
                     tampered(["guest", "vmlinuz_sha256"],
                              "0" * 64)))
-    tampers.append(("candidate",
-                    tampered(["candidate", "source",
-                              "commit"], "0" * 64)))
+    tampers.append(("build",
+                    tampered(["build", "source_commit"],
+                             "not-a-commit")))
     tampers.append(("guest-inputs",
                     tampered(["guest_inputs", "lateattach",
                               "sha256"], "0" * 64)))
@@ -959,29 +926,40 @@ def self_test_manifest(tmp):
     return ok
 
 
-def self_test_manifest_seal(tmp):
-    """Full seal materialize when a dist/ seal is present."""
-    seal = [REPO / "dist" / "candidate.json",
-            Path(pins.dist_bundle_tarball(REPO))]
-    if not all(p.is_file() for p in seal):
-        print("ok manifest-seal SKIP (no dist/ seal in tree)")
+def self_test_manifest_dev(tmp):
+    """Full dev materialize when a dev build is present."""
+    dev = [REPO / "build" / "memveil",
+           REPO / "build" / "bpf" / "swiotlb_attempt.bpf.o",
+           REPO / "build" / "bpf" / "swiotlb_lifecycle.bpf.o",
+           REPO / "build" / "bpf" / "swiotlb_copy.bpf.o"]
+    if not all(p.is_file() for p in dev):
+        print("ok manifest-dev SKIP (no dev build in tree)")
         return True
     ok = True
+    # Synthetic build record: the clean-tree gate owns its
+    # hermetic proof in the stress suite.
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
     try:
         inputs = core.materialize(
-            str(REPO), os.path.join(tmp, "seal-inputs"),
-            str(seal[0]), str(seal[1]))
+            str(REPO), os.path.join(tmp, "dev-inputs"))
     except (ValueError, OSError) as exc:
-        return check("manifest-seal-materialize", False,
+        return check("manifest-dev-materialize", False,
                      str(exc)[:200])
-    ok = check("manifest-seal-materialize",
+    finally:
+        score.launch_build = saved
+    ok = check("manifest-dev-materialize",
                inputs["binary"]["sha256"]
-               == inputs["candidate"]["files"][
-                   "bin/memveil"]
-               and inputs["lc"]["sha256"] == pins.LC_SHA256
-               and inputs["cp"]["sha256"] == pins.CP_SHA256
+               == sha_file(inputs["binary"]["path"])
+               and inputs["lc"]["sha256"]
+               == sha_file(inputs["lc"]["path"])
+               and inputs["cp"]["sha256"]
+               == sha_file(inputs["cp"]["path"])
                and inputs["attempt"]["sha256"]
-               == pins.ATTEMPT_SHA256) and ok
+               == sha_file(inputs["attempt"]["path"])
+               and inputs["profile"]["sha256"]
+               == sha_file(inputs["profile"]["path"])) and ok
     return ok
 
 
@@ -1060,7 +1038,7 @@ def self_test_guest_inputs(tmp):
                    and doc["consumer"]["path"]
                    == "/w/build/vm/mv_consume"
                    and doc["lc"]["sha256"]
-                   == pins.LC_SHA256
+                   == core.FIXTURE_LC_SHA256
                    and doc["ko"]["sha256"]
                    == guest_oracle.KO_SHA256,
                    blob[:120].decode("utf-8",
@@ -1094,7 +1072,7 @@ def self_test_guest_inputs(tmp):
                 export, core.GUEST_INPUTS_FILE)
         ok = check("inputs-parse",
                    fields["case"] == "lateattach"
-                   and fields["lc_sha"] == pins.LC_SHA256
+                   and fields["lc_sha"] == core.FIXTURE_LC_SHA256
                    and fields["consumer"]
                    == "/w/build/vm/mv_consume"
                    and fields["manifest"] == manifest_path
@@ -1397,17 +1375,17 @@ def run_self_test(work=None):
             "lc": {"path": str(
                 REPO / "tests/vm/fixtures/aya/"
                        "swiotlb_lifecycle.bpf.o"),
-                "sha256": pins.LC_SHA256},
+                "sha256": core.FIXTURE_LC_SHA256},
             "cp": {"path": str(
                 REPO / "tests/vm/fixtures/aya/"
                        "swiotlb_copy.bpf.o"),
-                "sha256": pins.CP_SHA256}}}
+                "sha256": core.FIXTURE_CP_SHA256}}}
         ok = self_test_layouts(tmp, pairs) and ok
         ok = self_test_wrong_pair(pairs) and ok
         ok = self_test_stage(tmp) and ok
         ok = self_test_judges(tmp) and ok
         ok = self_test_manifest(tmp) and ok
-        ok = self_test_manifest_seal(tmp) and ok
+        ok = self_test_manifest_dev(tmp) and ok
         ok = self_test_guest_argv(tmp) and ok
         ok = self_test_cmdline_budget(tmp) and ok
         ok = self_test_guest_inputs(tmp) and ok
@@ -1660,7 +1638,7 @@ def save_case_receipts(out, tmp, export, files, names,
          "console_transcript": "host-guest.stderr",
          "runner_commit": manifest["runner_commit"],
          "consumer": manifest["consumer"],
-         "candidate": manifest["candidate"],
+         "build": manifest["build"],
          "oracle": manifest["oracle"],
          "guest": manifest["guest"],
          "profile": manifest["profile"]},
@@ -1802,11 +1780,6 @@ def armed_run(args):
     if not args.out:
         print("FAIL vm-lateattach: armed needs --out")
         return 2
-    if not getattr(args, "bundle", "") or not getattr(
-            args, "candidate", ""):
-        print("FAIL vm-lateattach: armed needs --bundle and "
-              "--candidate")
-        return 2
     if getattr(args, "expect_release", "") not in (
             "", core.EXPECT_RELEASE):
         print("FAIL vm-lateattach: conflicting --expect-release %r"
@@ -1833,8 +1806,7 @@ def armed_run(args):
                                  dir=str(lock_dir)))
     try:
         inputs = core.materialize(
-            str(REPO), str(work / "inputs"), args.candidate,
-            args.bundle)
+            str(REPO), str(work / "inputs"))
         built = score.build_consumer()
         commit = core.git_head(str(REPO))
     except (ValueError, OSError) as exc:
@@ -1916,9 +1888,6 @@ def test_armed_lateattach():
         "MV_LATEATTACH_OUT",
         str(REPO / "build" / "vm" / "lateattach"))
     args.keep = os.environ.get("MV_LATEATTACH_KEEP", "") == "1"
-    args.bundle = os.environ.get("MV_LATEATTACH_BUNDLE", "")
-    args.candidate = os.environ.get(
-        "MV_LATEATTACH_CANDIDATE", "")
     args.expect_release = os.environ.get(
         "MV_LATEATTACH_EXPECT_RELEASE", "")
     assert armed_run(args) == 0
@@ -1929,12 +1898,6 @@ def main(argv):
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--out", default="")
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--bundle", default="",
-                        help="retained bundle tarball path "
-                             "(required when armed)")
-    parser.add_argument("--candidate", default="",
-                        help="retained candidate.json path "
-                             "(required when armed)")
     parser.add_argument("--expect-release", default="",
                         help="refuse unless the guest release "
                              "matches (must equal the pin)")

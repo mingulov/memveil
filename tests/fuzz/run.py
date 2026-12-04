@@ -139,7 +139,7 @@ def main():
     ap.add_argument("--receipt", type=Path)
     args = ap.parse_args()
     sys.path.insert(0, os.path.join(REPO, "tests"))
-    from support.candidate_input import binary
+    from support.dev_input import binary
     args.binary = binary(os.path.join(REPO, "build", "memveil"), args.binary)
     if args.seeds is None or args.seeds <= 0:
         print("FAIL fuzz: --seeds must be positive, got %r"

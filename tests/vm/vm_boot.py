@@ -29,39 +29,17 @@ GUEST_FLOW = REPO / "tests" / "vm" / "guest_lifecycle.py"
 TESTS = Path(__file__).resolve().parent.parent
 
 
-def guest_exec_command(sub, work, repo, selected=None):
-    """Guest --exec string, with the candidate env when selected.
-
-    Candidate mode prepends the manifest, tarball, and
-    expected digest so the guest re-verifies the same
-    candidate before any guest work.
-    """
-    if selected is None:
-        return f"python3 {GUEST_FLOW} {sub} {work} /tmp/export {repo}"
-    guest = ["python3", str(GUEST_FLOW), sub, work,
-             "/tmp/export", str(repo)]
-    return shlex.join(
-        ["env",
-         "MV_CANDIDATE_MANIFEST=" + str(selected.manifest_path),
-         "MV_BUNDLE_TARBALL=" + str(selected.bundle),
-         "MV_CANDIDATE_DIGEST=" + selected.digest,
-         *guest])
+def guest_exec_command(sub, work, repo):
+    """Guest --exec string for one lifecycle subcommand."""
+    return f"python3 {GUEST_FLOW} {sub} {work} /tmp/export {repo}"
 
 
-def guest_artifact_paths(sub, repo, selected=None):
+def guest_artifact_paths(sub, repo):
     """Host-side expected paths for guest identity hashes.
 
-    Candidate mode resolves the lifecycle/copy objects
-    under the verified root for every subcommand; a
-    saturation guest still runs the dev test objects, so
-    its identity refuses here instead of passing mixed
-    bytes as qualified. The bundle leg runs the packaged
-    record, never the dev consumer, so its table carries
-    no consumer entry. Otherwise consume keeps its dev
-    path (a fixture the candidate never carries); bridge
-    keeps its dev path too, except the sealed bundle leg,
-    which loads no bridge and pins the candidate runtime
-    member under the verified root instead.
+    All paths resolve under the repo build tree. The bundle
+    leg runs the packaged record, never the dev consumer, so
+    its table carries no consumer entry.
     """
     repo = str(repo)
     table = {
@@ -79,25 +57,13 @@ def guest_artifact_paths(sub, repo, selected=None):
     if sub != "bundle":
         table["consume_sha"] = os.path.join(
             repo, "build", "vm", "mv_consume")
-    if selected is not None:
-        table["lc_sha"] = str(selected.path(
-            "bpf/swiotlb_lifecycle.bpf.o"))
-        table["cp_sha"] = str(selected.path(
-            "bpf/swiotlb_copy.bpf.o"))
-        if sub == "bundle":
-            table["bridge_sha"] = str(selected.path(
-                "lib/memveil/libgcc_s.so.1"))
     return table
 
 
 def run_guest(sub, timeout=900, network=False):
     """Boot the guest, run one lifecycle subcommand, return dir+proc."""
-    sys.path.insert(0, str(TESTS))
-    from support.candidate_input import load
-    selected = load()
     prefix, env = gate_prefix()
-    from lifecycle_env import (ensure_oracle_module,
-                               sealed_profiles_dir)
+    from lifecycle_env import ensure_oracle_module
     from harness_env import check_harness_versions
     harness = check_harness_versions(prefix[-1])
     lock_dir = REPO / "build" / "vm"
@@ -109,11 +75,7 @@ def run_guest(sub, timeout=900, network=False):
         lease.close()
         raise ValueError("VM suite lease already owned")
     try:
-        if selected is None:
-            ensure_oracle_module()
-        else:
-            ensure_oracle_module(
-                profiles=sealed_profiles_dir(selected))
+        ensure_oracle_module()
     except BaseException:
         lease.close()
         raise
@@ -145,7 +107,7 @@ def run_guest(sub, timeout=900, network=False):
     cmd += [
         f"--rwdir=/tmp/export={export}",
         "--exec",
-        guest_exec_command(sub, work, REPO, selected),
+        guest_exec_command(sub, work, REPO),
     ]
     try:
         from vm_process import run_owned_guest
@@ -180,20 +142,12 @@ def verify_exports(tmp, sub, names):
     from export_validation import validate_lifecycle_exports
     validate_lifecycle_exports(got, sub)
     if "identity.json" in got:
-        sys.path.insert(0, str(TESTS))
-        from support.candidate_input import load
-        selected = load()
-        from lifecycle_env import (ORACLE_KO, module_build_identity,
-                                   sealed_profiles_dir)
-        if selected is None:
-            expected = module_build_identity()
-        else:
-            expected = module_build_identity(
-                profiles_dir=sealed_profiles_dir(selected))
+        from lifecycle_env import (ORACLE_KO, module_build_identity)
+        expected = module_build_identity()
         identity = json.loads(got["identity.json"].read_text())
         for key in ("release", "config_sha", "btf_sha"):
             assert identity[key] == expected[key], "guest kernel identity drift: " + key
-        paths = guest_artifact_paths(sub, REPO, selected)
+        paths = guest_artifact_paths(sub, REPO)
         checks = dict(paths)
         checks["ko_sha"] = Path(ORACLE_KO)
         for key, path in checks.items():

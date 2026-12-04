@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """L6 held-open runner: the live held-open leg on the battery shape.
 
-Unarmed (default) the runner self-tests offline: seal-pin
+Unarmed (default) the runner self-tests offline: fixture-pin
 derivation, the consumer build plus layout and gate
 vectors, the retired-shape RED refusals (the --bridge
 usage exit, build-tree inputs absent with no producer,
@@ -15,20 +15,18 @@ on synthetic windows built through the real consumer
 replay path. No boot, no privileges. Standalone:
 `python3 tests/vm/test_heldopen.py [--self-test]`.
 
-Probe-seal (--probe-seal with --bundle/--candidate)
-re-runs the seal-dependent checks against explicit seal
-bytes with no boot: full materialize, the manifest
-round-trip, the complete preserved judge with the staged
-sealed executable, and the kernel-selector dry-run
-comparison.
+Probe-inputs (--probe-inputs) re-runs the
+input-dependent checks against dev-tree bytes with no
+boot: full materialize, the manifest round-trip, the
+complete preserved judge with the staged dev executable,
+and the kernel-selector dry-run comparison.
 
 Armed (MEMVEIL_VM_HELDOPEN=1 with --out, requiring a
 live-VM lease) the runner boots the pinned guest once,
 runs the held-open choreography, re-derives the verdict
 host-side from the exported observations, and writes a
-stamped receipt. --bundle/--candidate name the retained
-seal explicitly and are required for every armed run;
---expect-release refuses when it conflicts with the pinned
+stamped receipt. --expect-release refuses when it
+conflicts with the pinned
 guest release.
 """
 
@@ -53,7 +51,6 @@ import battery_core as battery  # noqa: E402
 import guest_oracle  # noqa: E402
 import heldopen_core as core  # noqa: E402
 import heldopen_guest  # noqa: E402
-import heldopen_seal as seal  # noqa: E402
 import stress_core as score  # noqa: E402
 from capture_durability import check_shell_inert_path  # noqa: E402
 from consume import (check_conservation, check_oracle_script,  # noqa: E402
@@ -163,7 +160,7 @@ def judge_identity(ident, manifest):
         if digests.get(channel) != objects.get(
                 channel, {}).get("sha256"):
             bad.append("guest measured %s bytes differ from "
-                       "the seal" % channel)
+                       "the boot binding" % channel)
     return bad
 
 
@@ -194,44 +191,6 @@ def judge_case(files, manifest, work_dir):
 
 
 # -- Offline self-test --------------------------------------
-
-def self_test_seal_pins():
-    """Seal pins are well-shaped; logic never branches on them."""
-    ok = True
-    pins = seal.candidate_pins()
-    ok = check("pins-keys",
-               sorted(pins) == ["bundle_manifest_sha256",
-                                "bundle_sha256", "bundle_size",
-                                "candidate_sha256", "files",
-                                "schema", "source_commit",
-                                "source_tree"],
-               "%r" % (sorted(pins),)) and ok
-    sha256 = [pins["candidate_sha256"],
-              pins["bundle_manifest_sha256"],
-              pins["bundle_sha256"]]
-    sha256 += [pins["files"][member] for member in (
-        "bpf/swiotlb_lifecycle.bpf.o",
-        "bpf/swiotlb_copy.bpf.o",
-        "bpf/swiotlb_attempt.bpf.o")]
-    sha1 = [pins["source_commit"], pins["source_tree"]]
-
-    def hexed(digests, size):
-        return all(len(digest) == size and all(
-            char in "0123456789abcdef" for char in digest)
-            for digest in digests)
-    ok = check("pins-hex",
-               hexed(sha256, 64) and hexed(sha1, 40)) and ok
-    ok = check("pins-size",
-               type(pins["bundle_size"]) is int
-               and pins["bundle_size"] > 0,
-               "%r" % (pins["bundle_size"],)) and ok
-    ok = check("pins-label",
-               isinstance(seal.SEAL_LABEL, str)
-               and seal.SEAL_LABEL.strip()
-               == seal.SEAL_LABEL != "",
-               "%r" % (seal.SEAL_LABEL,)) and ok
-    return ok
-
 
 def self_test_derived_pins():
     """Guest/oracle pins derive from their owners, not copies."""
@@ -267,11 +226,6 @@ def self_test_derived_pins():
                and "guest_oracle.GUEST_BTF_SHA256" in text
                and "guest_oracle.GUEST_RELEASE" in text,
                "oracle pins copied, not referenced") and ok
-    ok = check("derived-seal-refs",
-               "seal.candidate_pins()" in text
-               and "seal.LC_SHA256" in text
-               and "seal.CP_SHA256" in text,
-               "seal pins copied, not referenced") and ok
     return ok
 
 
@@ -301,13 +255,13 @@ def self_test_consumer_build():
     parsed = score.parse_verify_layout(proc.stdout)
     ok = check("build-sha-agrees",
                parsed["sha256"] == sha_file(fixture)
-               == seal.LC_SHA256,
+               == core.FIXTURE_LC_SHA256,
                "%r" % (parsed.get("sha256"),)) and ok
     return ok
 
 
 def self_test_layouts():
-    """Sealed-pair layouts verified against pinned bytes, offline."""
+    """Fixture-pair layouts verified against pinned bytes, offline."""
     rings = {"lc": "mv_lifecycle", "cp": "mv_copies"}
     paths = {
         "lc": str(REPO / "tests" / "vm" / "fixtures" / "aya" /
@@ -322,7 +276,7 @@ def self_test_layouts():
                              paths[channel],
                              rings[channel]])
         parsed = score.parse_verify_layout(proc.stdout)
-        tag = "layout-sealed-%s" % channel
+        tag = "layout-%s" % channel
         good = proc.returncode == 0 \
             and parsed["verdict"] == "PASS"
         ok = check(tag, good, proc.stdout.strip().split(
@@ -346,8 +300,8 @@ def self_test_layouts():
         ok = check(tag + "-sha",
                    parsed["sha256"]
                    == sha_file(paths[channel])
-                   == {"lc": seal.LC_SHA256,
-                       "cp": seal.CP_SHA256}[channel]) and ok
+                   == {"lc": core.FIXTURE_LC_SHA256,
+                       "cp": core.FIXTURE_CP_SHA256}[channel]) and ok
     proc = consumer_run(["--verify-layout", paths["cp"],
                          "mv_lifecycle"])
     ok = check("layout-cross-channel",
@@ -459,25 +413,25 @@ def self_test_red_buildtree():
     ok = check("red-refusal-kept",
                "armed but missing" in retired,
                "retired refusal moved") and ok
-    for name in ("heldopen_guest.py", "heldopen_core.py",
-                 "heldopen_seal.py"):
-        text = (REPO / "tests" / "vm" / name).read_text()
-        ok = check("green-nobuild-%s" % name,
-                   "build/" not in text,
-                   "build-tree reference") and ok
+    # The guest flow sees staged inputs only, never the
+    # dev build tree; the host stager (heldopen_core)
+    # legitimately stages from it, so only the guest is
+    # checked here.
+    text = (REPO / "tests" / "vm" / "heldopen_guest.py"
+            ).read_text()
+    ok = check("green-nobuild-heldopen_guest.py",
+               "build/" not in text,
+               "build-tree reference") and ok
     # The RED checks above necessarily name the retired
     # paths, so this runner is excluded here; the port's
     # freedom from them is proven behaviorally (every GREEN
     # check passes with the retired paths absent).
-    for name in ("heldopen_guest.py", "heldopen_core.py",
-                 "heldopen_seal.py"):
-        text = (REPO / "tests" / "vm" / name).read_text()
-        ok = check("green-noretired-inputs-%s" % name,
-                   "LIFECYCLE_PROBE" not in text
-                   and "COPY_PROBE" not in text
-                   and "mv_consume" not in text
-                   and "build/memveil" not in text,
-                   "retired input reference") and ok
+    ok = check("green-noretired-inputs-heldopen_guest.py",
+               "LIFECYCLE_PROBE" not in text
+               and "COPY_PROBE" not in text
+               and "mv_consume" not in text
+               and "build/memveil" not in text,
+               "retired input reference") and ok
     return ok
 
 
@@ -634,9 +588,9 @@ def synth_inputs():
     """Self-consistent inputs dict for offline doc tests."""
     return {
         "lc": {"path": "/w/lc.o",
-               "sha256": seal.LC_SHA256},
+               "sha256": core.FIXTURE_LC_SHA256},
         "cp": {"path": "/w/cp.o",
-               "sha256": seal.CP_SHA256},
+               "sha256": core.FIXTURE_CP_SHA256},
     }
 
 
@@ -691,8 +645,8 @@ class _FakeGate:
         self.work = "/w"
         self.lc_obj = "/w/lc.o"
         self.cp_obj = "/w/cp.o"
-        self.lc_sha = seal.LC_SHA256
-        self.cp_sha = seal.CP_SHA256
+        self.lc_sha = core.FIXTURE_LC_SHA256
+        self.cp_sha = core.FIXTURE_CP_SHA256
 
     def write_json(self, name, doc):
         self.calls.append(("write_json", name))
@@ -787,10 +741,10 @@ def self_test_choreography():
                starts[0][1:] == ("/w/lc.o", "mv_lifecycle",
                                  core.LC_SITES, 25,
                                  "/w/cmp-lc.txt",
-                                 seal.LC_SHA256)
+                                 core.FIXTURE_LC_SHA256)
                and starts[1][1:] == (
                    "/w/cp.o", "mv_copies", core.CP_SITES,
-                   25, "/w/cmp-cp.txt", seal.CP_SHA256),
+                   25, "/w/cmp-cp.txt", core.FIXTURE_CP_SHA256),
                "%r" % (starts,)) and ok
     ok = check("choreo-insmod",
                ("insmod", ["mv_oracle_delay_ms=100"])
@@ -880,8 +834,8 @@ def self_test_guest_inputs(tmp):
     ok = check("inputs-doc",
                doc["schema"] == core.GUEST_INPUTS_SCHEMA
                and doc["case"] == core.CASE
-               and doc["lc"]["sha256"] == seal.LC_SHA256
-               and doc["cp"]["sha256"] == seal.CP_SHA256
+               and doc["lc"]["sha256"] == core.FIXTURE_LC_SHA256
+               and doc["cp"]["sha256"] == core.FIXTURE_CP_SHA256
                and doc["ko"]["sha256"]
                == guest_oracle.KO_SHA256
                and doc["consumer"]["sha256"] == "c" * 64,
@@ -917,7 +871,7 @@ def self_test_guest_inputs(tmp):
             export, core.GUEST_INPUTS_FILE)
         ok = check("inputs-parse",
                    fields["case"] == core.CASE
-                   and fields["lc_sha"] == seal.LC_SHA256
+                   and fields["lc_sha"] == core.FIXTURE_LC_SHA256
                    and fields["manifest"] == manifest_path
                    and observed == sha_file(staged_copy),
                    observed[:16]) and ok
@@ -986,15 +940,13 @@ def self_test_guest_inputs(tmp):
 
 
 def synth_full_inputs(tmp):
-    """Hermetic inputs binding real tree bytes, no seal needed.
+    """Hermetic inputs binding real tree bytes.
 
     The lifecycle/copy objects are the committed Aya
-    fixtures (which hash to the seal pins); the binary and
-    profile are synthetic temp files whose measured shas
-    the synthetic candidate binding carries. Everything
-    the manifest binds is re-hashed from these bytes, so
-    the round-trip and the tamper matrix run fully
-    offline, including in CI.
+    fixtures; the binary and profile are synthetic temp
+    files. Everything the manifest binds is re-hashed
+    from these bytes, so the round-trip and the tamper
+    matrix run fully offline, including in CI.
     """
     binary_path = os.path.join(tmp, "syn-memveil")
     with open(binary_path, "wb") as handle:
@@ -1004,38 +956,22 @@ def synth_full_inputs(tmp):
     with open(profile_path, "w") as handle:
         handle.write(json.dumps(
             {"profile_id": "syn-profile"}) + "\n")
-    candidate = {
-        "schema": seal.CANDIDATE_SCHEMA,
-        "source": {"commit": seal.SOURCE_COMMIT,
-                   "tree": seal.SOURCE_TREE},
-        "bundle_manifest_sha256":
-            seal.BUNDLE_MANIFEST_SHA256,
-        "files": {
-            "bpf/swiotlb_lifecycle.bpf.o": seal.LC_SHA256,
-            "bpf/swiotlb_copy.bpf.o": seal.CP_SHA256,
-            "bpf/swiotlb_attempt.bpf.o":
-                seal.ATTEMPT_SHA256,
-            seal.BINARY_MEMBER: sha_file(binary_path),
-            seal.PROFILE_MEMBER: sha_file(profile_path),
-        },
-        "bundle": {"sha256": seal.BUNDLE_SHA256,
-                   "size": seal.BUNDLE_SIZE},
-    }
     return {
         "binary": {"path": binary_path,
                    "sha256": sha_file(binary_path)},
         "lc": {"path": str(REPO / "tests" / "vm"
                             / "fixtures" / "aya"
                             / "swiotlb_lifecycle.bpf.o"),
-               "sha256": seal.LC_SHA256},
+               "sha256": core.FIXTURE_LC_SHA256},
         "cp": {"path": str(REPO / "tests" / "vm"
                             / "fixtures" / "aya"
                             / "swiotlb_copy.bpf.o"),
-               "sha256": seal.CP_SHA256},
+               "sha256": core.FIXTURE_CP_SHA256},
         "profile": {"path": profile_path,
                     "sha256": sha_file(profile_path),
                     "profile_id": "syn-profile"},
-        "candidate": candidate,
+        "build": {"source_commit": "a" * 40,
+                  "tree_clean": True},
         "oracle": {
             "ko": guest_oracle.FIXTURE_KO,
             "ko_sha256": guest_oracle.KO_SHA256,
@@ -1084,7 +1020,6 @@ def self_test_manifest(tmp):
                "; ".join(reasons[:2])) and ok
     ok = check("manifest-identity",
                manifest["schema"] == core.SCHEMA
-               and manifest["seal"] == seal.SEAL_LABEL
                and manifest["cases"] == [core.CASE]
                and manifest["runner_commit"] == commit
                and manifest["guest_inputs"][core.CASE][
@@ -1100,8 +1035,6 @@ def self_test_manifest(tmp):
             node = node[key]
         node[path[-1]] = value
         return other
-    tampers.append(("seal",
-                    tampered(["seal"], "bogus")))
     tampers.append(("schema",
                     tampered(["schema"], "bogus/0")))
     tampers.append(("cases",
@@ -1127,22 +1060,9 @@ def self_test_manifest(tmp):
     tampers.append(("guest",
                     tampered(["guest", "vmlinuz_sha256"],
                              "0" * 64)))
-    tampers.append(("candidate-source",
-                    tampered(["candidate", "source",
-                              "commit"], "0" * 64)))
-    tampers.append(("candidate-tree",
-                    tampered(["candidate", "source",
-                              "tree"], "0" * 40)))
-    tampers.append(("bundle-manifest",
-                    tampered(["candidate",
-                              "bundle_manifest_sha256"],
-                             "0" * 64)))
-    tampers.append(("bundle",
-                    tampered(["candidate", "bundle",
-                              "sha256"], "0" * 64)))
-    tampers.append(("bundle-size",
-                    tampered(["candidate", "bundle",
-                              "size"], 1)))
+    tampers.append(("build",
+                    tampered(["build", "source_commit"],
+                             "not-a-commit")))
     tampers.append(("guest-inputs",
                     tampered(["guest_inputs", core.CASE,
                               "sha256"], "0" * 64)))
@@ -1176,8 +1096,8 @@ def synth_manifest():
     return {
         "oracle": {"ko_sha256": guest_oracle.KO_SHA256},
         "objects": {
-            "lc": {"sha256": seal.LC_SHA256},
-            "cp": {"sha256": seal.CP_SHA256},
+            "lc": {"sha256": core.FIXTURE_LC_SHA256},
+            "cp": {"sha256": core.FIXTURE_CP_SHA256},
         },
     }
 
@@ -1187,8 +1107,8 @@ def synth_identity():
     return {"release": core.EXPECT_RELEASE,
             "btf_sha256": guest_oracle.GUEST_BTF_SHA256,
             "digests": {"ko": guest_oracle.KO_SHA256,
-                        "lc": seal.LC_SHA256,
-                        "cp": seal.CP_SHA256}}
+                        "lc": core.FIXTURE_LC_SHA256,
+                        "cp": core.FIXTURE_CP_SHA256}}
 
 
 def self_test_guest_identity_gate():
@@ -1411,7 +1331,7 @@ def self_test_judge_report(tmp):
     """Full judge with a real binary when one is staged.
 
     The report-vs-ledger leg needs an executable: the
-    probe-seal mode runs it with the staged sealed binary,
+    probe-inputs mode runs it with the staged dev binary,
     while the self-test runs it with the built binary when
     CI has one and skips loudly otherwise.
     """
@@ -1521,7 +1441,6 @@ def run_self_test(work=None):
     keep = work is not None
     ok = True
     try:
-        ok = self_test_seal_pins() and ok
         ok = self_test_derived_pins() and ok
         ok = self_test_consumer_build() and ok
         ok = self_test_layouts() and ok
@@ -1764,10 +1683,9 @@ def save_case_receipts(out, tmp, export, files, names,
         {"verdict": "PASS" if not bad else "FAIL",
          "case": core.CASE, "reasons": bad, "metrics": metrics,
          "console_transcript": "host-guest.stderr",
-         "seal": manifest["seal"],
          "runner_commit": manifest["runner_commit"],
          "consumer": manifest["consumer"],
-         "candidate": manifest["candidate"],
+         "build": manifest["build"],
          "oracle": manifest["oracle"],
          "guest": manifest["guest"],
          "profile": manifest["profile"]},
@@ -1887,11 +1805,6 @@ def armed_run(args):
     if not args.out:
         print("FAIL vm-heldopen: armed needs --out")
         return 2
-    if not getattr(args, "bundle", "") or not getattr(
-            args, "candidate", ""):
-        print("FAIL vm-heldopen: armed needs --bundle and "
-              "--candidate")
-        return 2
     if getattr(args, "expect_release", "") not in (
             "", core.EXPECT_RELEASE):
         print("FAIL vm-heldopen: conflicting --expect-release %r"
@@ -1918,8 +1831,7 @@ def armed_run(args):
                                  dir=str(lock_dir)))
     try:
         inputs = core.materialize(
-            str(REPO), str(work / "inputs"), args.candidate,
-            args.bundle)
+            str(REPO), str(work / "inputs"))
         built = score.build_consumer()
         commit = core.git_head(str(REPO))
     except (ValueError, OSError) as exc:
@@ -1975,28 +1887,23 @@ def armed_run(args):
             print("vm-heldopen: work kept at %s" % (work,))
 
 
-# -- Offline seal probe (no boot) -------------------------------
+# -- Offline inputs probe (no boot) -----------------------------
 
-def probe_seal(args):
-    """Offline proof against explicit seal bytes. No boot, no root."""
-    if not getattr(args, "bundle", "") or not getattr(
-            args, "candidate", ""):
-        print("FAIL vm-heldopen probe: needs --bundle and "
-              "--candidate")
-        return 2
+def probe_inputs(args):
+    """Offline proof against dev-tree bytes. No boot, no root."""
     work = Path(tempfile.mkdtemp(prefix="heldopen-probe-"))
     try:
         try:
             inputs = core.materialize(
-                str(REPO), str(work / "inputs"),
-                args.candidate, args.bundle)
+                str(REPO), str(work / "inputs"))
             built = score.build_consumer()
             commit = core.git_head(str(REPO))
         except (ValueError, OSError) as exc:
             print("FAIL vm-heldopen probe: %s" % exc)
             return 1
-        print("probe seal %s binary %s" % (
-            seal.SEAL_LABEL, inputs["binary"]["sha256"][:16]))
+        print("probe build %s binary %s" % (
+            inputs["build"]["source_commit"][:16],
+            inputs["binary"]["sha256"][:16]))
         print("probe objects lc %s cp %s" % (
             inputs["lc"]["sha256"][:16],
             inputs["cp"]["sha256"][:16]))
@@ -2026,7 +1933,7 @@ def probe_seal(args):
         print("probe manifest verifies []")
         # The complete preserved judge on a synthetic
         # held-open window through the real consumer
-        # replay path, rendered by the staged sealed
+        # replay path, rendered by the staged dev
         # executable.
         lc_wire, lc_counts, cp_wire, cp_counts = \
             scripted_wire()
@@ -2064,9 +1971,9 @@ def probe_seal(args):
             print("FAIL vm-heldopen probe: judge: %s"
                   % "; ".join(bad))
             return 1
-        print("probe judge PASS with staged sealed binary "
+        print("probe judge PASS with staged dev binary "
               "%s" % inputs["binary"]["sha256"][:16])
-        # A wrong seal member refuses: the staged binary
+        # A wrong staged member refuses: the staged binary
         # swapped for foreign bytes fails the manifest.
         import copy
         other = copy.deepcopy(manifest)
@@ -2077,7 +1984,7 @@ def probe_seal(args):
                   "passed")
             return 1
         print("probe binary tamper refused")
-        # The staged sealed objects load under the ported
+        # The staged dev objects load under the ported
         # CLI shape; the retired shape still exits 2.
         for channel, ring in (("lc", "mv_lifecycle"),
                               ("cp", "mv_copies")):
@@ -2169,8 +2076,6 @@ def test_armed_heldopen():
         "MV_HELDOPEN_OUT",
         str(REPO / "build" / "vm" / "heldopen"))
     args.keep = os.environ.get("MV_HELDOPEN_KEEP", "") == "1"
-    args.bundle = os.environ.get("MV_HELDOPEN_BUNDLE", "")
-    args.candidate = os.environ.get("MV_HELDOPEN_CANDIDATE", "")
     args.expect_release = os.environ.get(
         "MV_HELDOPEN_EXPECT_RELEASE", "")
     assert armed_run(args) == 0
@@ -2179,26 +2084,19 @@ def test_armed_heldopen():
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--self-test", action="store_true")
-    parser.add_argument("--probe-seal", action="store_true",
-                        help="offline proof against explicit "
-                             "seal bytes (needs --bundle and "
-                             "--candidate; no boot)")
+    parser.add_argument("--probe-inputs", action="store_true",
+                        help="offline proof against dev-tree "
+                             "bytes (no boot)")
     parser.add_argument("--out", default="")
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--bundle", default="",
-                        help="retained bundle tarball path "
-                             "(required when armed or probing)")
-    parser.add_argument("--candidate", default="",
-                        help="retained candidate.json path "
-                             "(required when armed or probing)")
     parser.add_argument("--expect-release", default="",
                         help="refuse unless the guest release "
                              "matches (must equal the pin)")
     args = parser.parse_args(argv)
-    if args.self_test or (not args.probe_seal and not args.out):
+    if args.self_test or (not args.probe_inputs and not args.out):
         return 0 if run_self_test() else 1
-    if args.probe_seal:
-        return probe_seal(args)
+    if args.probe_inputs:
+        return probe_inputs(args)
     return armed_run(args)
 
 

@@ -18,13 +18,11 @@ directory and proves, from outside the source checkout, that:
 - denied recordings (bad object, unprivileged live attempt)
   exit 3 and create no capture directory.
 
-Environment: MV_BUNDLE_TARBALL plus MV_CANDIDATE_MANIFEST
-(candidate mode: the verified root replaces the tarball),
+Environment: MV_BUNDLE_TARBALL (optional explicit tarball),
 MV_VALID_EMPTY (optional, defaults to the in-repo fixture).
-Without candidate inputs the bundle tests use the newest
-tarball the packaging suites built (run the cargo
-package_tarball suite first); a missing tarball fails closed
-with the remedy.
+The behavioral tests use the newest tarball
+the packaging suites built (run the cargo package_tarball
+suite first); a missing tarball fails closed with the remedy.
 
 Requires strace on PATH for the syscall audit; fails
 otherwise (the audit is the proof, not an optional extra).
@@ -51,11 +49,9 @@ import tarfile
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from support.candidate_input import load
 
 from cleanroom import audit_trace
-from sealed_fixture import (candidate_env, dev_tarball,
-                            seal_candidate)
+from dev_fixture import dev_tarball
 
 ROOT = Path(__file__).resolve().parents[2]
 VALID_EMPTY = os.environ.get(
@@ -105,11 +101,6 @@ def sha_file(path):
 
 @pytest.fixture(scope="module")
 def bundle(tmp_path_factory):
-    selected = load()
-    if selected:
-        root = selected.root
-        return root, json.loads(
-            (root / "MANIFEST.json").read_text())
     tarball = dev_tarball()
     dest = tmp_path_factory.mktemp("bundle")
     with tarfile.open(tarball, "r:gz") as tar:
@@ -138,7 +129,6 @@ def run(*argv, **kwargs):
     )
 
 
-@pytest.mark.qualification
 def test_manifest_hashes(bundle):
     root, manifest = bundle
     assert manifest["bundle"] == root.name
@@ -163,7 +153,6 @@ def test_manifest_hashes(bundle):
             "hash mismatch on %s" % rel
 
 
-@pytest.mark.qualification
 def test_license_first_party(bundle):
     root, manifest = bundle
     first = manifest.get("first_party", {})
@@ -181,7 +170,6 @@ def test_license_first_party(bundle):
         assert (root / rel).is_file(), "staged text lacks %s" % rel
 
 
-@pytest.mark.qualification
 def test_help_version(bundle):
     root, manifest = bundle
     binary = str(root / "bin" / "memveil")
@@ -196,7 +184,6 @@ def test_help_version(bundle):
         "memveil-" + manifest["engine_version"]
 
 
-@pytest.mark.qualification
 def test_doctor_exit_verdict_consistent(bundle):
     root, _ = bundle
     binary = str(root / "bin" / "memveil")
@@ -219,7 +206,6 @@ def metric(report, name):
     return hits[0]
 
 
-@pytest.mark.qualification
 def test_report_example_all_formats(bundle):
     root, _ = bundle
     binary = str(root / "bin" / "memveil")
@@ -241,7 +227,6 @@ def test_report_example_all_formats(bundle):
     assert "| detail | partial | 0 |" in md.stdout
 
 
-@pytest.mark.qualification
 def test_valid_empty_replays_zero(bundle):
     root, _ = bundle
     binary = str(root / "bin" / "memveil")
@@ -259,7 +244,6 @@ def test_valid_empty_replays_zero(bundle):
         "value"] is None
 
 
-@pytest.mark.qualification
 def test_cleanroom_no_pixi():
     # The clean room admits an environment where development
     # libraries are already absent: nothing in this file
@@ -296,22 +280,6 @@ def test_cleanroom_no_pixi():
         checkout, "/", "/repo")), "checkout open accepted"
 
 
-@pytest.mark.dev_fixture
-def test_cleanroom_sealed_fixture_loads(tmp_path):
-    # Development machinery the audit legs never need: a
-    # synthetic seal loads through the candidate loader with
-    # its manifest readable. Sealing builds, so this leg
-    # stays out of dispatched qualification.
-    sealed = seal_candidate(tmp_path, "nopixi")
-    selected = load(env=candidate_env(sealed),
-                    required=True)
-    try:
-        assert (selected.root / "MANIFEST.json").is_file()
-    finally:
-        selected.close()
-
-
-@pytest.mark.qualification
 def test_replay_audited_cleanroom(bundle, tmp_path):
     if not shutil.which("strace"):
         pytest.fail("strace is required for the syscall audit")
@@ -341,12 +309,10 @@ def test_replay_audited_cleanroom(bundle, tmp_path):
     assert metric(report, "bounce_attempts")["value"] == "30"
     text = open(trace, encoding="utf-8",
                 errors="replace").read()
-    if load():
-        assert ".pixi" not in text, \
-            "candidate replay attempted a development " \
-            "runtime path"
-        assert os.path.realpath(ROOT) not in text, \
-            "candidate replay attempted a checkout path"
+    assert ".pixi" not in text, \
+        "replay attempted a development runtime path"
+    assert os.path.realpath(ROOT) not in text, \
+        "replay attempted a checkout path"
     violations = audit_trace(
         text, "/", os.path.realpath(ROOT))
     assert violations == [], violations
@@ -359,7 +325,6 @@ BAD_OBJECT_DIAG = \
     "memveil record: object refused: object too small\n"
 
 
-@pytest.mark.qualification
 def test_denied_bad_object(bundle, tmp_path):
     root, _ = bundle
     binary = str(root / "bin" / "memveil")
@@ -375,7 +340,6 @@ def test_denied_bad_object(bundle, tmp_path):
     assert not out.exists(), "denied run must create no capture"
 
 
-@pytest.mark.qualification
 def test_denied_unprivileged_live(bundle, tmp_path):
     if os.geteuid() == 0:
         pytest.skip("live denial needs an unprivileged caller")

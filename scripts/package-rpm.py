@@ -19,7 +19,7 @@ Usage: scripts/package-rpm.py --work DIR --out DIR [--bundle DIR]
 
 Exit 0 on success; exit 1 when the build fails. One action per
 invocation; extra arguments are rejected. The input tree must
-be clean (a dirty tree cannot produce a candidate Source0).
+be clean (a dirty tree cannot produce a Source0).
 """
 
 import gzip
@@ -341,7 +341,7 @@ def main(argv):
 
     # The Source0 tree: explicit --root or the running checkout,
     # always a clean owning checkout (dirty trees cannot
-    # produce a candidate Source0).
+    # produce a Source0).
     if root_opt is not None:
         root = os.path.abspath(root_opt)
     else:
@@ -420,7 +420,7 @@ def main(argv):
          "--define", "_topdir %s" % rtop,
          "--define", "debug_package %{nil}",
          # Pin the buildtime header to SOURCE_DATE_EPOCH
-         # (the seal pins it to C) instead of wall clock.
+         # (pinned to the source commit) instead of wall clock.
          "--define", "use_source_date_epoch_as_buildtime 1",
          # Pin the build-host header to a fixed placeholder
          # instead of the builder's hostname. That is the

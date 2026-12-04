@@ -327,7 +327,6 @@ def _vm_boot_seams(monkeypatch,tmp_path):
     monkeypatch.setattr(vm_boot,'gate_prefix',lambda:(['vng'],{}))
     monkeypatch.setattr('harness_env.check_harness_versions',lambda vng:{})
     monkeypatch.setattr('lifecycle_env.ensure_oracle_module',lambda **kw:None)
-    monkeypatch.setattr('support.candidate_input.load',lambda:None)
     return vm_boot
 
 

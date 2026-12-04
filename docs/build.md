@@ -152,14 +152,14 @@ from the build host. The packager refuses on any pin
 mismatch. See the root `THIRD-PARTY-NOTICES.md` for the
 full third-party inventory.
 
-## Source sealing
+## Staged verification
 
-The packagers seal what they consume: every staged file
+The packagers verify what they consume: every staged file
 is read through a verified digest, the staged tree is
 compared byte-for-byte against those digests (missing
 and extra files fail as well as differing bytes), and a
 failed run leaves no staging directory and no final
-candidate. The release binary embeds its three channel
+bundle. The release binary embeds its three channel
 objects at build time; the packager binds the staged
 objects to the exact bytes the binary embeds
 (`--embedded-manifest`) and refuses a mix of builds.
@@ -236,9 +236,9 @@ python3 scripts/package-rpm.py --work build/rpm --out dist \
 ```
 
 These commands prepare local, unqualified artifacts and
-do not publish them. Missing qualification still blocks
-release. Candidate custody and release promotion require
-their separately documented evidence.
+do not publish them. Release runs the same commands fresh
+from a version tag (see `RELEASING.md`) and publishes the
+result as a GitHub Release with stock SLSA provenance.
 
 The runtime uses `bin/memveil`, `lib/memveil/*.so*`,
 `bpf/`, and `profiles/`. The executable RUNPATH is
@@ -289,11 +289,11 @@ does not satisfy those live gates.
 
 The source-export gate archives the tree Git-free and
 runs the provenance gate from the export itself, then
-packages from the export to prove the release candidate
+packages from the export to prove the release
 needs no repository metadata.
 
 RPM assembly compares the current source inventory
-(content, membership and modes) with the sealed build
+(content, membership and modes) with the recorded build
 inputs before constructing Source0 or invoking rpmbuild.
 File timestamps may differ across identical exports.
 Foreign or changed source inputs refuse; no build

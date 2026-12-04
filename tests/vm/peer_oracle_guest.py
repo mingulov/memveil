@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Peer-leg guest flow: owned NIC, tracefs oracle, sealed-candidate
+"""Peer-leg guest flow: owned NIC, tracefs oracle, product
 capture, export.
 
 Runs as root inside the virtme-ng guest (one boot for the
@@ -294,32 +294,24 @@ def setup_tracefs(args):
             "buffer_kb": actual_kb, "trace_clock": clock}
 
 
-def sealed_record_binary():
-    """Resolve the sealed record binary in-guest.
+def peer_record_binary():
+    """Resolve the record binary in-guest.
 
-    The host passes MV_CANDIDATE_MANIFEST/MV_BUNDLE_TARBALL/
-    MV_CANDIDATE_DIGEST; the guest re-verifies the same
-    candidate and resolves bin/memveil under the verified
-    root, exactly like the host. No dev fallback: the leg
-    only ever measures sealed bytes.
+    The host passes MV_PEER_BINARY (an absolute host-visible
+    path on the shared rootfs). The guest refuses a missing
+    or non-executable binary.
     """
-    repo = os.path.dirname(os.path.dirname(
-        os.path.dirname(os.path.abspath(__file__))))
-    sys.path.insert(0, os.path.join(repo, "tests"))
-    try:
-        from support.candidate_input import load
-        selected = load(required=True)
-        binary = str(selected.path("bin/memveil"))
-    except ValueError as exc:
-        fail("the sealed candidate unusable in-guest: %s" % (exc,))
+    binary = os.environ.get("MV_PEER_BINARY", "")
+    if not binary:
+        fail("MV_PEER_BINARY unset in-guest")
     if not os.access(binary, os.X_OK):
-        fail("sealed record binary not executable")
+        fail("peer record binary not executable: %s" % binary)
     return binary
 
 
 def start_record(args, work):
     """Start the product capture spanning the oracle window."""
-    memveil = sealed_record_binary()
+    memveil = peer_record_binary()
     binary_sha = oracle.sha_file(memveil)
     dest = os.path.join(work, "cap")
     argv = record_argv(memveil, args, dest)
@@ -477,7 +469,7 @@ def parse_window(text, device, what):
 
 
 def run_traffic(args, nic, trace):
-    """Oracle window around peer traffic (the sealed candidate spans it)."""
+    """Oracle window around peer traffic (the product capture spans it)."""
     iface = nic["iface"]
     drops_before = open_window(trace)
     mono_open = mono_ns()

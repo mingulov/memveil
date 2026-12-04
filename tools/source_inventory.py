@@ -49,7 +49,7 @@ EXCLUDED_TOP = frozenset((
 
 # Names excluded at any depth: interpreter and tool caches
 # (importing tools modules writes __pycache__ mid-flow,
-# which must not trip the seal).
+# which must not trip the inventory).
 EXCLUDED_ANY = frozenset((
     "__pycache__",
     ".pytest_cache",
@@ -132,12 +132,6 @@ def take_inventory(root, dirs=TREE_DIRS, files=TREE_FILES,
     entries = {}
 
     def record(rel):
-        if dirs != TREE_DIRS:
-            # Only the finite versioned evidence names can
-            # vary after a build.
-            from candidate import evidence_only_path
-            if evidence_only_path(rel.replace(os.sep, "/")):
-                return None
         entry = describe(
             root, rel, exclude_top=exclude_top,
             exclude_any=exclude_any,

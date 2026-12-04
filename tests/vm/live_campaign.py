@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Installed candidate campaigns in an owned, ephemeral ordinary Linux guest."""
+"""Live product campaigns in an owned, ephemeral ordinary Linux guest.
+
+A campaign installs a development deb in the guest, runs the
+product through soak/pool/overhead leg schedules under an
+independent mixed workload, and re-verifies the export from
+retained bytes on the host. The campaign records which
+development build it ran (source commit, tree cleanliness,
+deb digest) but binds no sealed identity: this is R&D
+measurement, not release qualification.
+"""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
@@ -25,9 +34,88 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tests/perf'))
 sys.path.insert(0, str(ROOT / 'tests/confidential/spikes'))
 sys.path.insert(0, str(ROOT / 'tests/confidential'))
-from support.candidate_input import CandidateInput, load
+sys.path.insert(0, str(ROOT / 'tests/vm/stress-consumer'))
 from compare import assess, compare
-from pool_read_oracle import PoolReadOracle, validate_pool
+from pool_read_oracle import GUEST_MARKER, PoolReadOracle, validate_pool
+from stress_core import launch_build
+
+DOCUMENT_LIMIT = 16 * 1024 * 1024
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def exact(value, keys, label):
+    require(isinstance(value, dict) and set(value) == set(keys),
+            label + " has invalid fields")
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate JSON key: " + key)
+        result[key] = value
+    return result
+
+
+def hexid(value, width=64):
+    require(isinstance(value, str)
+            and re.fullmatch("[0-9a-f]{%d}" % width, value)
+            and value != "0" * width, "invalid or placeholder identity")
+    return value
+
+
+def parse_size(value):
+    require(isinstance(value, str) and len(value) <= 20
+            and re.fullmatch(r"0|[1-9][0-9]*", value),
+            "size must be a canonical unsigned decimal string")
+    size = int(value)
+    require(size <= 18446744073709551615,
+            "size exceeds unsigned 64-bit range")
+    return size
+
+
+def read_regular(path, limit=DOCUMENT_LIMIT):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_size <= limit,
+                "invalid or oversized regular file")
+        value = stream.read(limit + 1)
+    require(len(value) <= limit, "oversized document")
+    return value
+
+
+def read_json(path):
+    """Strict-parse document bytes; duplicate keys fail closed."""
+    try:
+        value = json.loads(
+            read_regular(path), object_pairs_hook=unique,
+            parse_constant=lambda x: (_ for _ in ()).throw(
+                ValueError(x)))
+    except (RecursionError, UnicodeError) as error:
+        raise ValueError("invalid JSON document") from error
+
+    def depth(item, level=0):
+        require(level <= 64, "document nesting exceeds limit")
+        if isinstance(item, dict):
+            for child in item.values():
+                depth(child, level + 1)
+        elif isinstance(item, list):
+            for child in item:
+                depth(child, level + 1)
+    depth(value)
+    return value
+
+
+def digest(path):
+    found = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1048576), b""):
+            found.update(chunk)
+    return found.hexdigest()
 
 SOAK_SECONDS = 1800
 POOL_SECONDS = 4260
@@ -235,8 +323,7 @@ def _detail_is_single_signal_latch(value):
 
 
 def capture_facts(binary, capture, pool=False, oracle=None, window=None, stop_ns=None):
-    from support.candidate_input import candidate
-    session = candidate.read_json(capture / 'session.json')
+    session = read_json(capture / 'session.json')
     # Plain report, never --strict: live captures always carry
     # quiescence-unproven stop evidence, so the best live verdict is
     # partial_known_loss with zero known loss, and --strict exits 4
@@ -292,8 +379,8 @@ def capture_facts(binary, capture, pool=False, oracle=None, window=None, stop_ns
         if window is None or stop_ns is None: raise ValueError('pool measurement boundaries absent')
         validate_pool(pool_samples, window, oracle, stop_ns)
     return {'quality': quality, 'stop': session['stop'], 'kinds': {k: str(v) for k,v in kinds.items()},
-            'session_sha256': candidate.digest(capture / 'session.json'),
-            'events_sha256': candidate.digest(capture / 'events.ndjson')}
+            'session_sha256': digest(capture / 'session.json'),
+            'events_sha256': digest(capture / 'events.ndjson')}
 
 
 def observe_output(stream, observed, sink=None):
@@ -500,43 +587,10 @@ def guest_mac(token):
 
 def validate_guest_identity(token, cmdline, guest_boot, host_boot, serial, sectors, mac, mounted):
     if (not re.fullmatch('[0-9a-f]{16}', token or '') or
-            'memveil_candidate_guest=' + token not in cmdline or 'swiotlb=force' not in cmdline or
+            GUEST_MARKER + '=' + token not in cmdline or 'swiotlb=force' not in cmdline or
             not guest_boot or not host_boot or guest_boot == host_boot or serial != 'mv-' + token or
             sectors != 131072 or mac.lower() != guest_mac(token) or mounted):
         raise ValueError('owned isolated guest scratch/network identity unproved')
-
-
-def verify_installed(manifest, root=Path('/')):
-    """Refuse unless the installed tree matches the candidate closure.
-
-    Every manifest file must exist at its installed destination
-    with the pinned bytes, reached without aliases; memveil
-    prefixes must carry no extra runtime files. Unrelated
-    system paths are ignored.
-    """
-    from support.candidate_input import candidate
-    if root.is_symlink(): raise ValueError('installed root is an alias')
-    expected = {}
-    for name, pinned in manifest['files'].items():
-        relative = candidate.installed_file_path(name)
-        expected[relative] = pinned
-        source = root / relative
-        for parent in (source, *source.parents):
-            if parent == root: break
-            if parent.is_symlink(): raise ValueError('installed candidate contains an alias')
-        if source.is_symlink(): raise ValueError('installed candidate contains an alias')
-        if not source.is_file(): raise ValueError('installed candidate file absent')
-        if candidate.digest(source) != pinned:
-            raise ValueError('installed candidate file differs: ' + name)
-    generated = {'usr/share/doc/memveil/copyright', 'usr/share/doc/memveil/changelog.Debian.gz'}
-    for prefix in ('usr/lib/memveil', 'usr/share/memveil', 'usr/share/doc/memveil'):
-        if (root / prefix).is_symlink(): raise ValueError('installed prefix is an alias')
-        for source in (root / prefix).rglob('*'):
-            if source.is_symlink(): raise ValueError('installed candidate contains an alias')
-            if not source.is_file(): continue
-            if source.relative_to(root).as_posix() not in expected \
-                    and source.relative_to(root).as_posix() not in generated:
-                raise ValueError('extra installed candidate runtime file')
 
 
 def journal_admission(binary, capability=JOURNAL_CAPABILITY):
@@ -667,15 +721,14 @@ def rederived_metric(window, metric):
 
 
 def _verify_workload_window(observation, required_seconds):
-    from support.candidate_input import candidate
-    candidate.exact(observation, {'elapsed_seconds', 'window', 'metrics', 'samples'},
+    exact(observation, {'elapsed_seconds', 'window', 'metrics', 'samples'},
                     'campaign workload')
     window = observation['window']
-    candidate.exact(window, {'start_ns', 'end_ns'}, 'campaign window')
+    exact(window, {'start_ns', 'end_ns'}, 'campaign window')
     metrics = observation['metrics']
-    candidate.exact(metrics, {'block', 'network'}, 'campaign metrics')
+    exact(metrics, {'block', 'network'}, 'campaign metrics')
     for kind in ('block', 'network'):
-        candidate.exact(metrics[kind], {'valid', 'counts_ok', 'throughput', 'p99',
+        exact(metrics[kind], {'valid', 'counts_ok', 'throughput', 'p99',
                                        'completed_units', 'operation_seconds'},
                         'campaign metric')
         if metrics[kind].get('valid') is not True \
@@ -691,7 +744,7 @@ def _verify_workload_window(observation, required_seconds):
     if not isinstance(observation['samples'], list):
         raise ValueError('campaign workload samples differ')
     for sample in observation['samples']:
-        candidate.exact(sample, {'elapsed_monotonic_ns', 'rss_kib', 'fd_count',
+        exact(sample, {'elapsed_monotonic_ns', 'rss_kib', 'fd_count',
                                  'map_memlock_bytes'}, 'campaign sample')
         if int(sample['rss_kib']) > 256 * 1024:
             raise ValueError('campaign userspace RSS exceeded 256 MiB')
@@ -727,7 +780,6 @@ def _verify_leg_events(data):
 
 
 def _verify_leg_files(base, ordinal, leg):
-    from support.candidate_input import candidate
     slot = base / ('completed-' + str(ordinal))
     if not slot.is_dir() or slot.is_symlink():
         raise ValueError('campaign leg inventory differs: ' + str(ordinal))
@@ -742,8 +794,8 @@ def _verify_leg_files(base, ordinal, leg):
             or not (slot / 'observations.json').is_file():
         raise ValueError('campaign leg inventory differs: ' + str(ordinal))
     try:
-        recorded = json.loads(candidate.read_regular(slot / 'observations.json'),
-                              object_pairs_hook=candidate.unique)
+        recorded = json.loads(read_regular(slot / 'observations.json'),
+                              object_pairs_hook=unique)
     except OSError:
         raise ValueError('campaign leg observations unreadable: ' + str(ordinal))
     if recorded != leg:
@@ -764,8 +816,8 @@ def _verify_leg_files(base, ordinal, leg):
     for name, record in retained.items():
         if name not in CAPTURE_LIMITS:
             raise ValueError('campaign capture refuses unknown file: ' + name)
-        candidate.exact(record, {'bytes', 'sha256', 'truncated'}, 'retained capture')
-        candidate.hexid(record['sha256'])
+        exact(record, {'bytes', 'sha256', 'truncated'}, 'retained capture')
+        hexid(record['sha256'])
         if not isinstance(record.get('truncated'), bool):
             raise ValueError('campaign capture truncation differs: ' + name)
         path = capture / name
@@ -775,7 +827,7 @@ def _verify_leg_files(base, ordinal, leg):
         if info.st_size > CAPTURE_LIMITS[name]:
             raise ValueError('campaign capture exceeds evidence bound: ' + name)
         data = path.read_bytes()
-        if len(data) != candidate.parse_size(record['bytes']) \
+        if len(data) != parse_size(record['bytes']) \
                 or hashlib.sha256(data).hexdigest() != record['sha256']:
             raise ValueError('campaign capture file changed: ' + name)
         files[name] = data
@@ -817,7 +869,6 @@ def _stop_is_quiescence_only(stop):
 
 
 def _verify_leg_content(ordinal, leg, files):
-    from support.candidate_input import candidate
     if leg.get('status') != 'PASS':
         raise ValueError('campaign leg did not pass: ' + str(ordinal))
     if leg.get('mode') != 'off' and leg.get('product_exit') != 0:
@@ -837,7 +888,7 @@ def _verify_leg_content(ordinal, leg, files):
         keys |= {'output', 'stop_signal_ns'}
     if pooled:
         keys |= {'pool_oracle'}
-    candidate.exact(leg, keys, 'campaign leg')
+    exact(leg, keys, 'campaign leg')
     _verify_workload_window(leg['warmup'], 10)
     _verify_workload_window(leg['workload'], POOL_SECONDS if pooled else 60)
     if mode == 'off':
@@ -847,7 +898,7 @@ def _verify_leg_content(ordinal, leg, files):
             raise ValueError('campaign off leg carries a pool oracle: ' + str(ordinal))
         return
     output = leg['output']
-    candidate.exact(output, {'ready', 'refresh_ns', 'error'}, 'campaign leg output')
+    exact(output, {'ready', 'refresh_ns', 'error'}, 'campaign leg output')
     if output.get('error'):
         raise ValueError('campaign leg output incomplete: ' + str(ordinal))
     if output.get('ready') is not True:
@@ -857,14 +908,14 @@ def _verify_leg_content(ordinal, leg, files):
     if mode == 'live-top-1s':
         validate_top_refreshes(output['refresh_ns'], leg['workload']['window'])
     capture = leg['capture']
-    candidate.exact(capture, {'quality', 'stop', 'kinds', 'session_sha256',
+    exact(capture, {'quality', 'stop', 'kinds', 'session_sha256',
                               'events_sha256'}, 'campaign leg capture')
     if 'session.json' not in files or 'events.ndjson' not in files:
         raise ValueError('campaign leg capture files absent: ' + str(ordinal))
     if set(capture.get('quality', {})) != {'detail', 'aggregate', 'correlation',
                                            'baseline', 'terminal'}:
         raise ValueError('campaign leg quality inventory differs: ' + str(ordinal))
-    session = json.loads(files['session.json'], object_pairs_hook=candidate.unique)
+    session = json.loads(files['session.json'], object_pairs_hook=unique)
     if session.get('quality') != capture.get('quality') \
             or session.get('stop') != capture.get('stop'):
         raise ValueError('campaign leg capture differs from retained session: '
@@ -904,12 +955,11 @@ def _verify_leg_content(ordinal, leg, files):
 
 
 def _verify_overhead_targets(legs, comparisons):
-    from support.candidate_input import candidate
     for row in comparisons:
         keys = {'mode', 'metric', 'status', 'reason', 'target_required'}
         if row.get('status') != 'SKIP':
             keys |= {'measurement'}
-        candidate.exact(row, keys, 'campaign comparison')
+        exact(row, keys, 'campaign comparison')
     cells = {(row.get('mode'), row.get('metric')) for row in comparisons}
     expected = {(mode, metric) for mode in MODES for metric in ('block', 'network')}
     if cells != expected:
@@ -963,11 +1013,11 @@ def _verify_overhead_targets(legs, comparisons):
             raise ValueError('campaign comparison differs from retained workloads')
 
 
-def verify_live_campaign(evidence_dir, manifest, requested_mode,
-                         campaign_data):
+def verify_live_campaign(evidence_dir, requested_mode,
+                         campaign_data, want_build):
     """Re-verify one exported campaign from retained bytes; return totals.
 
-    Checks the campaign schema and candidate binding, the exact
+    Checks the campaign schema and build record, the exact
     export inventory (leg inventory present, no extras, no
     aliases), per-leg observations against the campaign copy,
     per-file hashes against the retained digests, and the
@@ -981,27 +1031,24 @@ def verify_live_campaign(evidence_dir, manifest, requested_mode,
     verified totals dict (canonical decimal strings) for the
     host exit.json oracle.
 
-    campaign_data carries the campaign.json bytes resolved
-    through the caller's trust anchor (the signed source
-    digests at qualification time, the fresh export at
-    campaign time): the verifier opens no campaign file by
+    campaign_data carries the campaign.json bytes of the
+    fresh export: the verifier opens no campaign file by
     bare path. Every other compared byte chains to those
     bytes: leg observations must equal the campaign copy,
     capture files must match the retained digests, event
     inventories must match the retained counts, and the
     progress chain fields must match the campaign header.
     The export mode must equal the requested mode: the
-    export is attacker-influenced, so the caller binds what
+    export is guest-influenced, so the caller binds what
     it asked for and a mismatch refuses. The campaign's
-    source, toolchain, build receipt, and runtime files must
-    equal the manifest under qualification, so a campaign
-    run against another candidate refuses. Soak mixed time
-    covers mixed legs only (off legs are excluded, never
-    counted), every mixed leg must run the soak schedule
-    (attempt-record-summary), and overlapping workload
-    windows refuse (overlap would double-count time).
+    build record must equal the build the host launched,
+    so a campaign run against other bytes refuses. Soak
+    mixed time covers mixed legs only (off legs are
+    excluded, never counted), every mixed leg must run
+    the soak schedule (attempt-record-summary), and
+    overlapping workload windows refuse (overlap would
+    double-count time).
     """
-    from support.candidate_input import candidate
     base = Path(evidence_dir)
     if base.is_symlink() or not base.is_dir():
         raise ValueError('campaign evidence root differs')
@@ -1010,7 +1057,7 @@ def verify_live_campaign(evidence_dir, manifest, requested_mode,
             or len(campaign_data) > CAMPAIGN_JSON_LIMIT:
         raise ValueError('campaign evidence incomplete: campaign.json')
     result = json.loads(bytes(campaign_data),
-                        object_pairs_hook=candidate.unique)
+                        object_pairs_hook=unique)
     if not isinstance(result, dict):
         raise ValueError('campaign evidence incomplete: campaign.json')
     mode = result.get('mode')
@@ -1023,41 +1070,33 @@ def verify_live_campaign(evidence_dir, manifest, requested_mode,
         raise ValueError(
             'campaign mode %s differs from requested %s'
             % (mode, requested_mode))
-    expected_top = {'schema', 'candidate', 'mode', 'environment', 'kernel',
-                    'btf_sha256', 'config_sha256', 'source', 'toolchain',
-                    'build_receipt_sha256', 'runtime_files', 'helpers',
+    expected_top = {'schema', 'build', 'mode', 'environment', 'kernel',
+                    'btf_sha256', 'config_sha256', 'helpers',
                     'legs', 'comparisons', 'cleanup', 'totals'}
     if mode == 'soak':
         expected_top |= {'mixed_seconds', 'campaign_seconds_before_pool'}
     elif mode == 'pool':
         expected_top |= {'pool'}
-    candidate.exact(result, expected_top, 'campaign')
-    if result['schema'] != 'memveil-installed-campaign/1':
+    exact(result, expected_top, 'campaign')
+    if result['schema'] != 'memveil-live-campaign/1':
         raise ValueError('campaign schema differs')
     if result['environment'] != 'ordinary-linux':
         raise ValueError('campaign environment differs')
-    candidate_id = candidate.digest_bytes(candidate.canonical(manifest))
-    if result['candidate'] != candidate_id:
-        raise ValueError('campaign candidate differs')
-    if result['source'] != manifest.get('source'):
-        raise ValueError(
-            'campaign source differs from the candidate manifest')
-    if result['toolchain'] != manifest.get('toolchain'):
-        raise ValueError(
-            'campaign toolchain differs from the candidate manifest')
-    if result['build_receipt_sha256'] != manifest.get('build_receipt_sha256'):
-        raise ValueError(
-            'campaign build receipt differs from the candidate manifest')
-    if result['runtime_files'] != manifest.get('files'):
-        raise ValueError(
-            'campaign runtime files differ from the candidate manifest')
-    candidate.hexid(result['btf_sha256'])
-    candidate.hexid(result['config_sha256'])
-    candidate.hexid(result['build_receipt_sha256'])
-    candidate.exact(result['totals'], {'legs', 'failed_legs', 'target_failures',
+    exact(result['build'], {'source_commit', 'tree_clean', 'deb_sha256'},
+          'campaign build')
+    if not re.fullmatch('[0-9a-f]{40}', result['build']['source_commit'] or ''):
+        raise ValueError('campaign build commit differs')
+    if result['build']['tree_clean'] not in (True, False):
+        raise ValueError('campaign build cleanliness differs')
+    hexid(result['build']['deb_sha256'])
+    if result['build'] != want_build:
+        raise ValueError('campaign build differs from the launched build')
+    hexid(result['btf_sha256'])
+    hexid(result['config_sha256'])
+    exact(result['totals'], {'legs', 'failed_legs', 'target_failures',
                                       'cleanup_mismatches'}, 'campaign totals')
     for key in result['totals']:
-        candidate.parse_size(result['totals'][key])
+        parse_size(result['totals'][key])
     legs = result['legs']
     if not isinstance(legs, list) or not legs \
             or any(not isinstance(leg, dict) for leg in legs):
@@ -1082,16 +1121,16 @@ def verify_live_campaign(evidence_dir, manifest, requested_mode,
             raise ValueError('campaign leg inventory differs: ' + str(ordinal))
         files = _verify_leg_files(base, ordinal, leg)
         _verify_leg_content(ordinal, leg, files)
-        progress = json.loads(candidate.read_regular(
+        progress = json.loads(read_regular(
             base / ('progress-' + str(ordinal) + '.json')),
-            object_pairs_hook=candidate.unique)
+            object_pairs_hook=unique)
         if progress.get('schema') != result['schema'] \
-                or progress.get('candidate') != result['candidate'] \
+                or progress.get('build') != result['build'] \
                 or progress.get('mode') != mode \
                 or len(progress.get('legs', [])) != ordinal + 1:
             raise ValueError('campaign progress chain differs')
     cleanup = result['cleanup']
-    candidate.exact(cleanup, {'before', 'after'}, 'campaign cleanup')
+    exact(cleanup, {'before', 'after'}, 'campaign cleanup')
     if cleanup['before'] != cleanup['after']:
         raise ValueError('campaign cleanup differs')
     if mode == 'overhead':
@@ -1103,7 +1142,7 @@ def verify_live_campaign(evidence_dir, manifest, requested_mode,
         if mode == 'pool':
             if len(legs) != 1 or len(pooled) != 1:
                 raise ValueError('campaign pool shape differs')
-            candidate.exact(result['pool'], {'legs', 'observation'}, 'campaign pool')
+            exact(result['pool'], {'legs', 'observation'}, 'campaign pool')
             if result['pool'].get('legs') != 1 \
                     or result['pool'].get('observation') != legs[0]:
                 raise ValueError('campaign pool shape differs')
@@ -1143,16 +1182,16 @@ def verify_live_campaign(evidence_dir, manifest, requested_mode,
     return recomputed
 
 
-def guest(kind, manifest, bundle, deb, token, export, host_boot, digest, local_evidence):
+def guest(kind, deb, token, export, host_boot, local_evidence, build):
     cmdline = Path('/proc/cmdline').read_text().split()
-    if os.geteuid() != 0 or 'memveil_candidate_guest=' + token not in cmdline or 'swiotlb=force' not in cmdline:
+    if os.geteuid() != 0 or GUEST_MARKER + '=' + token not in cmdline or 'swiotlb=force' not in cmdline:
         raise ValueError('owned isolated guest identity missing')
-    selected = CandidateInput(dict(os.environ, MV_CANDIDATE_MANIFEST=manifest,
-                                   MV_BUNDLE_TARBALL=bundle, MV_CANDIDATE_DIGEST=digest))
-    from support.candidate_input import candidate
-    try: entry = candidate.artifact(selected.manifest, 'deb')
-    except StopIteration: raise ValueError('candidate has no deb artifact')
-    candidate.verify_file(deb, entry)
+    if not deb or not Path(deb).is_file():
+        raise ValueError('campaign deb missing: %r' % (deb,))
+    build = json.loads(build)
+    exact(build, {'source_commit', 'tree_clean', 'deb_sha256'}, 'campaign build')
+    if digest(deb) != build['deb_sha256']:
+        raise ValueError('campaign deb bytes differ from the launched build')
     from guest_lifecycle import configure_net
     interfaces = [p for p in Path('/sys/class/net').iterdir() if (p / 'address').read_text().strip() == guest_mac(token)]
     if len(interfaces) != 1: raise ValueError('owned guest network identity missing or ambiguous')
@@ -1194,21 +1233,20 @@ def guest(kind, manifest, bundle, deb, token, export, host_boot, digest, local_e
         # (same rule as the deb journey).
         install = ['dpkg', '-i', '--force-depends', deb]
     checked(install, 120)
-    verify_installed(selected.manifest)
     binary = Path('/usr/bin/memveil')
+    if not binary.is_file():
+        raise ValueError('installed product binary absent')
+    installed_sha = digest(binary)
     configure_net(iface.name)
     before = inventory()
     config = Path('/proc/config.gz')
     if not config.is_file(): config = Path('/boot') / ('config-' + os.uname().release)
     if not config.is_file(): raise ValueError('guest kernel config identity unavailable')
-    result = {'schema': 'memveil-installed-campaign/1', 'candidate': selected.digest,
+    result = {'schema': 'memveil-live-campaign/1', 'build': build,
               'mode': kind, 'environment': 'ordinary-linux', 'kernel': os.uname().release,
-              'btf_sha256': candidate.digest('/sys/kernel/btf/vmlinux'),
-              'config_sha256': candidate.digest(config),
-              'source': selected.manifest['source'], 'toolchain': selected.manifest['toolchain'],
-              'build_receipt_sha256': selected.manifest['build_receipt_sha256'],
-              'runtime_files': selected.manifest['files'],
-              'helpers': {name: candidate.digest(path) for name, path in {
+              'btf_sha256': digest('/sys/kernel/btf/vmlinux'),
+              'config_sha256': digest(config),
+              'helpers': {name: digest(path) for name, path in {
                   'campaign_source': Path(__file__),
                   'inventory_source': ROOT / 'tests/confidential/spikes/journal_spike.py',
                   'dd': Path(shutil.which('dd')), 'ping': Path(shutil.which('ping'))}.items()},
@@ -1222,7 +1260,8 @@ def guest(kind, manifest, bundle, deb, token, export, host_boot, digest, local_e
     # retained captures); local/ remains pure scratch.
     local = Path(tempfile.mkdtemp(prefix='campaign-', dir='/tmp'))
     def one(mode, seconds, pool=False):
-        verify_installed(selected.manifest)
+        if digest(binary) != installed_sha:
+            raise ValueError('installed product changed mid-campaign')
         observation = record_leg(binary, disk, mode, seconds, pool, local, Path(export), len(result['legs']), token,
                              debug_export=Path(local_evidence))
         result['legs'].append(observation)
@@ -1236,29 +1275,39 @@ def guest(kind, manifest, bundle, deb, token, export, host_boot, digest, local_e
         run_overhead(one, result, admit=lambda mode: journal_admission(binary))
     result['cleanup'] = {'before': before, 'after': settled(before)}
     result['totals'] = campaign_totals(result)
-    verify_installed(selected.manifest)
+    if digest(binary) != installed_sha:
+        raise ValueError('installed product changed mid-campaign')
     with (Path(export) / 'campaign.json').open('x') as stream: json.dump(result, stream, sort_keys=True)
     require_campaign_targets(result['comparisons'])
-    selected.close()
 
 
-def host(mode, candidate=None, opts=None):
-    """Run one installed-candidate campaign; return its receipt.
+def campaign_build(deb):
+    """Build record for one campaign: clean commit plus deb digest.
 
-    The verified candidate inputs load first: without them the
-    campaign refuses instead of running development bytes. A
-    caller-held selection may pin the run but never replaces
-    the environment inputs. The campaign runs only when armed
-    for its mode (overhead needs MEMVEIL_VM_PERF=1, soak and
-    pool need MEMVEIL_VM_LIVE_SOAK=1); unarmed exits 77.
+    The deb must exist; the commit comes from the checkout
+    via the shared clean-tree gate, so a dirty tree
+    refuses instead of mislabeling the measured bytes.
+    """
+    if not deb or not Path(deb).is_file():
+        raise ValueError('need --deb/MV_DEB')
+    build = launch_build(str(ROOT))
+    build['deb_sha256'] = digest(deb)
+    return build
+
+
+def host(mode, deb=None, opts=None):
+    """Run one live campaign; return its receipt.
+
+    The development deb installs in the guest: explicit
+    --deb wins, else MV_DEB, else the run refuses. The
+    campaign runs only when armed for its mode (overhead
+    needs MEMVEIL_VM_PERF=1, soak and pool need
+    MEMVEIL_VM_LIVE_SOAK=1); unarmed exits 77.
     Acceptance re-verifies the export from retained bytes
     and records the verified totals in exit.json.
     Recognized options: out, the evidence parent (a fresh
     temporary directory by default).
     """
-    selected = load(required=True)
-    if candidate is not None and getattr(candidate, 'digest', None) != selected.digest:
-        raise ValueError('candidate selection mismatch')
     if mode not in CAMPAIGN_MODES:
         raise ValueError('unknown live campaign mode: ' + str(mode))
     options = dict(opts) if opts else {}
@@ -1269,8 +1318,8 @@ def host(mode, candidate=None, opts=None):
     if os.environ.get(armed_var) != '1':
         print('SKIP: needs ' + armed_var + '=1')
         raise SystemExit(77)
-    try: deb = selected.artifact('deb')
-    except StopIteration: raise ValueError('candidate has no deb artifact')
+    resolved = deb or os.environ.get('MV_DEB')
+    build = campaign_build(resolved)
     from test_attempt_capture import gate_prefix
     from vm_process import run_owned_guest
     from capture_durability import check_shell_inert_path
@@ -1289,7 +1338,7 @@ def host(mode, candidate=None, opts=None):
             # raw, so the parent spelling must be shell-inert.
             check_shell_inert_path(parent, 'evidence path')
             parent.mkdir(parents=True, exist_ok=True)
-        out = Path(tempfile.mkdtemp(prefix='memveil-candidate-live-', dir=str(parent) if parent else None))
+        out = Path(tempfile.mkdtemp(prefix='memveil-live-', dir=str(parent) if parent else None))
         # Without --out the run dir inherits TMPDIR, which the
         # caller check above never saw; one gate covers both.
         check_shell_inert_path(out, 'evidence path')
@@ -1301,14 +1350,14 @@ def host(mode, candidate=None, opts=None):
         with disk.open('xb') as stream: stream.truncate(64 * 1024 * 1024)
         token = os.urandom(8).hex()
         guest_command = shlex.join([sys.executable, str(Path(__file__).resolve()), mode, '--guest',
-            '--manifest', str(selected.manifest_path), '--bundle', str(selected.bundle), '--deb', str(deb),
-            '--token', token, '--export', '/tmp/export', '--digest', selected.digest,
+            '--deb', str(resolved), '--token', token, '--export', '/tmp/export',
             '--local-evidence', '/tmp/memveil-local-evidence',
+            '--build', json.dumps(build, sort_keys=True),
             '--host-boot', Path('/proc/sys/kernel/random/boot_id').read_text().strip()])
         # Full machine, not microvm: the campaign NIC is pcnet,
         # which needs PCI I/O space that microvm does not provide
         # (same flag as the lifecycle network guests in vm_boot).
-        args = ['--run', '-m', '6G', '--disable-microvm', '--append', 'swiotlb=force memveil_candidate_guest=' + token,
+        args = ['--run', '-m', '6G', '--disable-microvm', '--append', 'swiotlb=force ' + GUEST_MARKER + '=' + token,
                 '--overlay-rwdir=/usr', '--overlay-rwdir=/etc', '--overlay-rwdir=/var',
                 '--rwdir=/tmp/export=' + str(export),
                 '--rwdir=/tmp/memveil-local-evidence=' + str(local_evidence), '--network', 'user',
@@ -1317,28 +1366,26 @@ def host(mode, candidate=None, opts=None):
                 '-device nvme,drive=mvowned,serial=mv-' + token,
                 '--exec', guest_command]
         try:
-            print('candidate campaign evidence: ' + str(out), flush=True)
+            print('live campaign evidence: ' + str(out), flush=True)
             proc = run_owned_guest(prefix + args, timeout=TIMEOUTS[mode])
-            (out / 'exit.json').write_text(json.dumps({'guest_exit': proc.returncode, 'candidate': selected.digest}) + '\n')
+            (out / 'exit.json').write_text(json.dumps({'guest_exit': proc.returncode, 'build': build}) + '\n')
             (out / 'guest.stdout.txt').write_text(proc.stdout or '')
             (out / 'guest.stderr.txt').write_text(proc.stderr or '')
             if proc.returncode: raise ValueError('guest campaign failed; receipt at ' + str(out))
             result = json.loads((export / 'campaign.json').read_bytes())
-            if result['candidate'] != selected.digest or result['cleanup']['before'] != result['cleanup']['after']:
-                raise ValueError('candidate receipt identity or cleanup mismatch')
+            if result['build'] != build or result['cleanup']['before'] != result['cleanup']['after']:
+                raise ValueError('campaign receipt build or cleanup mismatch')
             # The host anchors to its fresh export: these bytes
             # were just written by this run in this process, so
-            # reading them here crosses no trust boundary. The
-            # qualification path instead resolves the same bytes
-            # through the signed source digests.
+            # reading them here crosses no trust boundary.
             totals = verify_live_campaign(
-                export, selected.manifest, mode,
-                (export / 'campaign.json').read_bytes())
+                export, mode,
+                (export / 'campaign.json').read_bytes(), build)
             (out / 'exit.json').write_text(json.dumps(
-                {'guest_exit': proc.returncode, 'candidate': selected.digest,
+                {'guest_exit': proc.returncode, 'build': build,
                  'totals': totals}) + '\n')
-            print('candidate campaign receipt: ' + str(out))
-            return {'mode': mode, 'candidate': selected.digest, 'evidence': str(out), 'campaign': result}
+            print('live campaign receipt: ' + str(out))
+            return {'mode': mode, 'build': build, 'evidence': str(out), 'campaign': result}
         finally:
             disk.unlink()
 
@@ -1348,16 +1395,16 @@ def main():
     parser.add_argument('kind', choices=CAMPAIGN_MODES)
     parser.add_argument('--guest', action='store_true')
     parser.add_argument('--out', default=None)
-    for key in ('manifest', 'bundle', 'deb', 'token', 'export', 'host-boot', 'digest', 'local-evidence'): parser.add_argument('--' + key)
+    for key in ('deb', 'token', 'export', 'host-boot', 'local-evidence', 'build'): parser.add_argument('--' + key)
     args = parser.parse_args()
     try:
         if args.guest:
-            guest(args.kind, args.manifest, args.bundle, args.deb, args.token, args.export, args.host_boot, args.digest, args.local_evidence)
+            guest(args.kind, args.deb, args.token, args.export, args.host_boot, args.local_evidence, args.build)
             return 0
-        host(args.kind, None, {'out': args.out} if args.out else None)
+        host(args.kind, args.deb, {'out': args.out} if args.out else None)
         return 0
     except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
-        print('FAIL candidate live campaign: ' + str(exc), file=sys.stderr)
+        print('FAIL live campaign: ' + str(exc), file=sys.stderr)
         return 1
 
 

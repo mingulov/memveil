@@ -479,7 +479,7 @@ def _refuse_alias_chain(root, rel):
         node = os.path.join(root, *parts[:stop])
         if os.path.islink(node):
             raise ValueError(
-                "installed candidate contains an alias: "
+                "installed tree contains an alias: "
                 + "/".join(parts[:stop]))
 
 

@@ -75,9 +75,10 @@ full confidential first-release gates remain open.
 >   namespace (BPF load + tracefs); there is no supported
 >   capabilities-only mode. Replay (`report`, `top DIR`) and
 >   passive `doctor` are unprivileged and make no network
->   connections. This is an RnD prerelease: verify downloads with
->   the signed `SHA256SUMS.txt`; build from source if you need a
->   stronger chain — signed release custody returns at 1.x.
+>   connections. This is an RnD prerelease: verify downloads
+>   (signed `SHA256SUMS.txt` for 0.2.0, `SHA256SUMS` plus
+>   `gh attestation verify` after); build from source if you
+>   need a stronger chain.
 
 The [support table](docs/support.md#capabilities-by-mode) defines the
 capabilities by mode. Two reference profiles ship; kernels are
@@ -95,14 +96,18 @@ One canonical binary: the bundle, `.deb`, and `.rpm`
 binaries are byte-identical; matrix ran bundle mode of
 it, byte-identical to the `.deb` install (see [Known
 issues](docs/release-notes.md#known-issues) and [installed
-packages](docs/install.md)). Verify the download first:
+packages](docs/install.md)). Verify the download first.
+For 0.2.0 (signed checksums):
 
     sha256sum -c SHA256SUMS.txt
     (echo -n "qualifier " && cat signer.pub) > allowed-signers
     ssh-keygen -Y verify -f allowed-signers -I qualifier -n memveil-candidate -s SHA256SUMS.txt.sig < SHA256SUMS.txt
 
 Expected: every file `OK`, then `Good "memveil-candidate"
-signature for qualifier`. Then install and run:
+signature for qualifier`. Releases after 0.2.0 ship
+`SHA256SUMS` plus stock SLSA provenance instead — verify
+with `sha256sum -c SHA256SUMS` plus `gh attestation verify
+<file> --repo mingulov/memveil`. Then install and run:
 
     sudo dpkg -i memveil_0.2.0-1_amd64.deb
     memveil doctor                            # passive host check

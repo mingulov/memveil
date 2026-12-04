@@ -6,14 +6,13 @@ Ports the blocked scenario-battery legs onto the reviewed
 test-only Rust consumer (tests/vm/stress-consumer/) and the
 guest-targeted oracle fixture: the consumer legs
 (matrix/copy/canonical/saturation/stop/skipsync) drive the
-same consumer binary with digest-pinned candidate
-objects, while the record legs (faults/record3) run the
-sealed candidate record directly with the bound
-reference profile and no bridge.
+same consumer binary with measured dev-tree objects,
+while the record legs (faults/record3) run the dev-tree
+record directly with the bound reference profile and no
+bridge.
 
-This module binds every executed byte (candidate seal
-and objects, oracle fixture, pinned guest kernel,
-profile), writes and
+This module binds every executed byte (dev inputs,
+oracle fixture, pinned guest kernel, profile), writes and
 re-verifies the battery input manifest, and judges battery
 legs with the existing battery predicates plus the two
 battery-only additions: per-channel loss reconcile for the
@@ -26,23 +25,22 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
-import tarfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "stress-consumer"))
 
 import battery_guest  # noqa: E402
-import candidate_pins as pins  # noqa: E402
 from consume import (check_conservation, check_oracle_script,  # noqa: E402
                      compare_scripted, parse_consume_file,
                      parse_oracle_log)
 import guest_oracle  # noqa: E402
 import stress_core as core  # noqa: E402
 
-SCHEMA = "memveil-battery-inputs/1"
+SCHEMA = "memveil-battery-inputs/2"
 
 # Guest-inputs delivery: the full guest argv no longer
 # fits the kernel command line once vng base64-encodes the
@@ -70,6 +68,17 @@ VMLINUZ_SHA256 = "3d3d50d77364ff616ddeae0508c68f74501afdee9" \
     "679682ce3bf59edba5b4aca"
 MODULES_MANIFEST_SHA256 = "921ffc5864bff7d52b128f907d8f439" \
     "9e422f773f4f66e7798297b6f9bf5ffdb"
+
+# Staged current objects: the committed Aya fixtures,
+# digest-pinned here for the synthetic judgments. The
+# live legs measure the dev-tree build instead; the
+# fixtures only ever feed offline self-tests.
+FIXTURE_LC_SHA256 = "a92821e800ad1904b9094ff4d866cb64" \
+    "10056e0e803e9cab984e82d5c33b6d9e"
+FIXTURE_CP_SHA256 = "21a91a9b16f2140c9b2365c6deedf43e4b47aec8" \
+    "6132ab8229fa23ef7c443a83"
+FIXTURE_ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
+    "f1f9119f9f5ec2c07ad24391"
 
 # Bound test profile for the record legs: the shipped
 # 7.0-reference doc, digest-pinned. Record admits all three
@@ -235,109 +244,34 @@ def guest_binding(repo):
     return binding
 
 
-def materialize(repo, work, candidate_path, bundle_path):
-    """Write the sealed candidate bytes under work, verified.
+def materialize(repo, work):
+    """Stage the dev-tree run inputs under work, measured.
 
-    Verifies the explicit candidate seal (manifest digest,
-    source, bundle bytes, inner manifest, all three BPF
-    member hashes), then extracts the sealed binary plus
-    the three objects and the bound profile into the run
-    work dir. The objects are cross-checked byte-equal
-    with the committed Aya fixtures. Returns the input
-    dict the manifest carries. Any drift refuses.
+    Copies the dev record binary plus the three channel
+    objects and the bound profile into the run work dir,
+    hashing every byte. The objects are measured, not
+    pinned: they are the bytes under test. Returns the
+    input dict the manifest carries. Any absence refuses.
     """
     os.makedirs(work, exist_ok=True)
-    candidate = core.verify_candidate_binding(
-        candidate_path, bundle_path)
-    # The binary sha rides in the verified manifest next to
-    # the object pins; re-hash after reading so a swapped
-    # file refuses instead of rebinding silently.
-    try:
-        with open(candidate_path) as handle:
-            manifest_doc = json.load(handle)
-    except (OSError, ValueError) as exc:
-        raise ValueError("candidate manifest unreadable: %s"
-                         % exc)
-    if sha_file(candidate_path) != pins.CANDIDATE_SHA256:
-        raise ValueError("candidate manifest drift on reread")
-    try:
-        binary_sha = manifest_doc["files"]["bin/memveil"]
-    except KeyError:
-        raise ValueError("candidate seal lacks bin/memveil")
-    candidate["files"]["bin/memveil"] = binary_sha
-    files = candidate["files"]
-    member_shas = {
-        "bin/memveil": files["bin/memveil"],
-        "bpf/swiotlb_attempt.bpf.o":
-            files["bpf/swiotlb_attempt.bpf.o"],
-        "bpf/swiotlb_lifecycle.bpf.o":
-            files["bpf/swiotlb_lifecycle.bpf.o"],
-        "bpf/swiotlb_copy.bpf.o":
-            files["bpf/swiotlb_copy.bpf.o"],
+    staged = {
+        "memveil": os.path.join(repo, "build", "memveil"),
+        "attempt.bpf.o": os.path.join(
+            repo, "build", "bpf", "swiotlb_attempt.bpf.o"),
+        "lifecycle.bpf.o": os.path.join(
+            repo, "build", "bpf", "swiotlb_lifecycle.bpf.o"),
+        "copy.bpf.o": os.path.join(
+            repo, "build", "bpf", "swiotlb_copy.bpf.o"),
     }
-    try:
-        archive = tarfile.open(bundle_path, "r:gz")
-    except (tarfile.TarError, OSError) as exc:
-        raise ValueError("candidate bundle unreadable: %s" % exc)
-    try:
-        entries = archive.getmembers()
-        members = {m.name: m for m in entries if m.isfile()}
-        # The tarball bytes are already digest-bound by the
-        # binding check above, so the top dir is
-        # authenticated: read it from the members instead
-        # of pinning one seal's tag.
-        tops = {m.name.rstrip("/").split("/")[0]
-                for m in entries}
-        if len(tops) != 1:
-            raise ValueError(
-                "candidate bundle has no single top dir")
-        root = tops.pop() + "/"
-        out = {}
-        for member, want in sorted(member_shas.items()):
-            entry = members.get(root + member)
-            if entry is None:
-                raise ValueError(
-                    "candidate bundle lacks %s" % member)
-            handle = archive.extractfile(entry)
-            if handle is None:
-                raise ValueError(
-                    "candidate bundle lacks %s" % member)
-            blob = handle.read()
-            got = hashlib.sha256(blob).hexdigest()
-            if got != want:
-                raise ValueError(
-                    "sealed member drift on extract: %s" % member)
-            name = {"bin/memveil": "memveil",
-                    "bpf/swiotlb_attempt.bpf.o": "attempt.bpf.o",
-                    "bpf/swiotlb_lifecycle.bpf.o":
-                        "lifecycle.bpf.o",
-                    "bpf/swiotlb_copy.bpf.o": "copy.bpf.o"}[member]
-            dst = os.path.join(work, name)
-            with open(dst, "wb") as out_handle:
-                out_handle.write(blob)
-            os.chmod(dst, 0o755 if name == "memveil" else 0o644)
-            out[name] = {"path": dst, "sha256": got}
-    finally:
-        archive.close()
-    # The committed Aya fixtures must name the same object
-    # bytes the seal carries; either side drifting refuses.
-    for channel, fixture in (
-            ("lifecycle", "swiotlb_lifecycle.bpf.o"),
-            ("copy", "swiotlb_copy.bpf.o"),
-            ("attempt", "swiotlb_attempt.bpf.o")):
-        path = os.path.join(repo, "tests", "vm", "fixtures",
-                            "aya", fixture)
-        try:
-            blob = open(path, "rb").read()
-        except OSError as exc:
-            raise ValueError("aya fixture unreadable %s: %s"
-                             % (fixture, exc))
-        if hashlib.sha256(blob).hexdigest() != out[
-                {"lifecycle": "lifecycle.bpf.o",
-                 "copy": "copy.bpf.o",
-                 "attempt": "attempt.bpf.o"}[channel]][
-                "sha256"]:
-            raise ValueError("aya fixture drift: %s" % fixture)
+    out = {}
+    for name, src in sorted(staged.items()):
+        if not os.path.isfile(src):
+            raise ValueError("dev battery input missing: %s"
+                             % src)
+        dst = os.path.join(work, name)
+        shutil.copyfile(src, dst)
+        os.chmod(dst, 0o755 if name == "memveil" else 0o644)
+        out[name] = {"path": dst, "sha256": sha_file(dst)}
     prof = profile_pins(repo)
     prof_dir = os.path.join(work, "profiles")
     os.makedirs(prof_dir, exist_ok=True)
@@ -359,7 +293,7 @@ def materialize(repo, work, candidate_path, bundle_path):
         "profile": {"path": prof_dst,
                     "sha256": prof["sha256"],
                     "profile_id": prof["profile_id"]},
-        "candidate": candidate,
+        "build": core.launch_build(repo),
         "oracle": {
             "ko": guest_oracle.FIXTURE_KO,
             "ko_sha256": guest_oracle.KO_SHA256,
@@ -464,7 +398,7 @@ def write_input_manifest(path, inputs, consumer, cases, argv,
                     "sha256": inputs["profile"]["sha256"],
                     "profile_id":
                         inputs["profile"]["profile_id"]},
-        "candidate": inputs["candidate"],
+        "build": inputs["build"],
         "oracle": dict(inputs["oracle"],
                        ko_provenance_sha256=sha_file(
                            guest_oracle.FIXTURE_PROVENANCE)),
@@ -489,14 +423,14 @@ def verify_input_manifest(manifest, consumer_path=None):
     for field in ("runner_commit", "runner_argv", "cases",
                   "consumer", "binary", "objects",
                   "test_objects", "guest_inputs", "profile",
-                  "candidate", "oracle", "guest"):
+                  "build", "oracle", "guest"):
         if field not in manifest:
             bad.append("manifest lacks %s" % field)
     if bad:
         return sorted(bad)
     for field in ("consumer", "binary", "objects",
                   "test_objects", "guest_inputs", "profile",
-                  "candidate", "oracle", "guest"):
+                  "build", "oracle", "guest"):
         if not isinstance(manifest.get(field), dict):
             bad.append("manifest %s is not a mapping" % field)
     if not isinstance(manifest.get("cases"), list):
@@ -529,35 +463,12 @@ def verify_input_manifest(manifest, consumer_path=None):
             continue
         if got != entry.get("sha256"):
             bad.append("%s bytes differ from manifest" % label)
-    want = {"attempt": pins.ATTEMPT_SHA256,
-            "lc": pins.LC_SHA256, "cp": pins.CP_SHA256}
-    for channel, digest in want.items():
-        if manifest["objects"].get(channel, {}).get("sha256") \
-                != digest:
-            bad.append("%s object is not the sealed candidate bytes"
-                       % channel)
-    candidate = manifest.get("candidate", {})
-    files = candidate.get("files", {})
-    if manifest["binary"].get("sha256") != files.get(
-            "bin/memveil"):
-        bad.append("binary is not the sealed candidate bytes")
-    for member, channel in (
-            ("bpf/swiotlb_attempt.bpf.o", "attempt"),
-            ("bpf/swiotlb_lifecycle.bpf.o", "lc"),
-            ("bpf/swiotlb_copy.bpf.o", "cp")):
-        if manifest["objects"].get(channel, {}).get("sha256") \
-                != files.get(member):
-            bad.append("%s object differs from the seal"
-                       % channel)
-    if candidate.get("source", {}).get("commit") \
-            != pins.SOURCE_COMMIT:
-        bad.append("candidate source drift")
-    if candidate.get("bundle_manifest_sha256") \
-            != pins.BUNDLE_MANIFEST_SHA256:
-        bad.append("candidate bundle manifest drift")
-    if candidate.get("bundle", {}).get("sha256") \
-            != pins.BUNDLE_SHA256:
-        bad.append("candidate bundle drift")
+    build = manifest.get("build", {})
+    if not re.fullmatch("[0-9a-f]{40}",
+                        build.get("source_commit") or ""):
+        bad.append("build commit differs")
+    if build.get("tree_clean") not in (True, False):
+        bad.append("build cleanliness differs")
     if manifest["profile"].get("profile_id") != PROFILE_ID:
         bad.append("profile id drift")
     if manifest["profile"].get("sha256") != PROFILE_SHA256:

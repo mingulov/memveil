@@ -192,6 +192,9 @@ fn preview_docs_claim_audit() {
                     .collect();
                 assert!(bad.is_empty(), "claim-{rel}-always-on: {bad:?}");
             } else if claim == "attestation" {
+                // Product attestation claims stay forbidden; the
+                // `gh attestation` release-provenance command is the
+                // documented release trust root.
                 let bad: Vec<&str> = text
                     .lines()
                     .filter(|l| {
@@ -203,6 +206,7 @@ fn preview_docs_claim_audit() {
                                 " no ",
                                 " not ",
                                 "unsupported",
+                                "gh attestation",
                             ]
                             .iter()
                             .any(|neg| l.to_lowercase().contains(neg))

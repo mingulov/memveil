@@ -97,20 +97,6 @@ def prepare_gate_kernel(memveil=None, objects=None, profiles=None,
         pytest.fail("armed but %s" % exc)
 
 
-def sealed_profiles_dir(selected):
-    """Verified shipped-profile dir under the verified root.
-
-    Every listed member is hash-checked through the
-    candidate before the caller reads the dir, so a sealed
-    consumer binds exactly the sealed profiles. A tampered
-    or unlisted member raises instead of resolving.
-    """
-    manifest = selected.path("profiles/manifest.txt")
-    for name in manifest.read_text().split():
-        selected.path("profiles/" + name)
-    return manifest.parent
-
-
 def profile_btf_pin(note):
     """BTF pin from a narrow identity note, or None when absent."""
     for field in (note or "").split():

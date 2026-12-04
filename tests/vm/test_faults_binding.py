@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unarmed proofs for the sealed faults gate.
+"""Unarmed proofs for the faults gate.
 
 No boot, no privileges: pin cross-checks against committed
 sources, the consumer/bridge removal proof from the guest
-flow, binding accept/refuse per field on synthetic and
-retained pairs, oracle digest/vermagic gates, kernel-lock
-gates, identity rechecks, the f3a/f3b judge on synthetic
-logs, and the full host flow against a mocked guest export
-tree. Tests needing the retained dist/ seal skip cleanly
-when it is absent; every other proof runs anywhere.
+flow, dev-input measurement, oracle digest/vermagic
+gates, kernel-lock gates, identity rechecks, the f3a/f3b
+judge on synthetic logs, and the full host flow against a
+mocked guest export tree. The shipped-binary proof needs
+the CI-built bundle tarball and fails closed without it;
+every other proof runs anywhere.
 """
 
 import ast
@@ -29,7 +29,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "stress-consumer"))
 
-import candidate_pins as pins  # noqa: E402
 from consume import parse_oracle_log  # noqa: E402
 import guest_lifecycle  # noqa: E402
 import guest_oracle  # noqa: E402
@@ -38,16 +37,31 @@ import test_faults as faults  # noqa: E402
 from test_record3 import _events  # noqa: E402
 
 REPO = faults.REPO
-DIST_MANIFEST = os.path.join(REPO, "dist", "candidate.json")
-DIST_BUNDLE = pins.dist_bundle_tarball(REPO)
-SEAL_FILES = ("bin/memveil", "bpf/swiotlb_attempt.bpf.o",
-              "bpf/swiotlb_copy.bpf.o", "bpf/swiotlb_lifecycle.bpf.o",
-              "profiles/linux-x86_64-7.0-reference.json")
 
-needs_seal = pytest.mark.skipif(
-    not (os.path.isfile(DIST_MANIFEST)
-         and os.path.isfile(DIST_BUNDLE)),
-    reason="no dist/ seal in tree")
+
+def dist_tarball():
+    """Bundle tarball under test: CI-built, else dist/.
+
+    The CI pytest job builds the tarball via
+    `cargo test --test package_tarball` before running;
+    a dist/ tarball from a local package run works too.
+    Fails closed when neither exists.
+    """
+    haystack = os.path.join(
+        REPO, "target", "package-test", "tarball")
+    found = sorted(
+        Path(haystack).glob("memveil-*.tar.gz"),
+        key=lambda path: (path.stat().st_mtime, path.name)) \
+        if os.path.isdir(haystack) else []
+    if found:
+        return str(found[-1])
+    fallback = os.path.join(
+        REPO, "dist",
+        "memveil-%s.tar.gz" % guest_lifecycle.BUNDLE_VERSION)
+    assert os.path.isfile(fallback), \
+        "no bundle tarball: run cargo test --locked " \
+        "--test package_tarball first"
+    return fallback
 
 
 def sha_bytes(data):
@@ -56,24 +70,71 @@ def sha_bytes(data):
 
 # -- Pins vs committed sources ------------------------------
 
-def test_seal_objects_match_committed_fixtures():
-    for rel, key in (
-            ("tests/vm/fixtures/aya/swiotlb_attempt.bpf.o",
-             "bpf/swiotlb_attempt.bpf.o"),
-            ("tests/vm/fixtures/aya/swiotlb_copy.bpf.o",
-             "bpf/swiotlb_copy.bpf.o"),
-            ("tests/vm/fixtures/aya/swiotlb_lifecycle.bpf.o",
-             "bpf/swiotlb_lifecycle.bpf.o")):
-        assert faults.sha_file(os.path.join(REPO, rel)) == \
-            pins.seal_files()[key], rel
-
-
 def test_profile_pin_matches_checkout_doc():
     doc_path = os.path.join(REPO, faults.PROFILE_REL)
     with open(doc_path) as handle:
         doc = json.load(handle)
     assert doc["profile_id"] == faults.PROFILE_ID
     assert faults.sha_file(doc_path) == faults.PROFILE_SHA256
+
+
+def test_verify_profile_accepts_reviewed_doc():
+    binding = faults.verify_profile(REPO)
+    assert binding == {"sha256": faults.PROFILE_SHA256,
+                       "profile_id": faults.PROFILE_ID}
+
+
+def _profile_repo(tmp, tag, doc_bytes):
+    root = os.path.join(tmp, "repo-%s" % tag)
+    path = os.path.join(root, faults.PROFILE_REL)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(doc_bytes)
+    return root
+
+
+def test_verify_profile_refuses_doc_flaws(tmp_path):
+    tmp = str(tmp_path)
+    with open(os.path.join(REPO, faults.PROFILE_REL),
+              "rb") as handle:
+        good = handle.read()
+    with pytest.raises(ValueError, match="unreadable"):
+        faults.verify_profile(os.path.join(tmp, "absent"))
+    with pytest.raises(ValueError, match="unreadable"):
+        faults.verify_profile(_profile_repo(tmp, "raw", b"{nope"))
+    other = json.loads(good.decode("utf-8"))
+    other["profile_id"] = "bogus"
+    with pytest.raises(ValueError, match="id drift"):
+        faults.verify_profile(_profile_repo(
+            tmp, "id", json.dumps(other).encode()))
+    tampered = good + b" "
+    with pytest.raises(ValueError, match="digest drift"):
+        faults.verify_profile(_profile_repo(
+            tmp, "digest", tampered))
+
+
+def test_measure_dev_inputs_honest_and_absent(tmp_path):
+    repo = str(tmp_path / "repo")
+    os.makedirs(os.path.join(repo, "build", "bpf"))
+    binary = os.path.join(repo, "build", "memveil")
+    with open(binary, "wb") as handle:
+        handle.write(b"dev-binary")
+    objects = {}
+    for name in ("swiotlb_lifecycle.bpf.o",
+                 "swiotlb_copy.bpf.o",
+                 "swiotlb_attempt.bpf.o"):
+        path = os.path.join(repo, "build", "bpf", name)
+        with open(path, "wb") as handle:
+            handle.write(name.encode())
+        objects[name] = path
+    measured = faults.measure_dev_inputs(repo)
+    assert measured["binary"]["sha256"] == \
+        faults.sha_file(binary)
+    assert measured["lc"]["sha256"] == faults.sha_file(
+        objects["swiotlb_lifecycle.bpf.o"])
+    os.unlink(objects["swiotlb_copy.bpf.o"])
+    with pytest.raises(ValueError, match="input missing"):
+        faults.measure_dev_inputs(repo)
 
 
 def test_kernel_lock_pins_match():
@@ -120,21 +181,6 @@ def test_release_single_sourced_across_runners():
         battery_tests.core.VMLINUZ_SHA256
     assert faults.MODULES_MANIFEST_SHA256 == \
         battery_tests.core.MODULES_MANIFEST_SHA256
-    assert pins.seal_files()["bpf/swiotlb_lifecycle.bpf.o"] == \
-        pins.LC_SHA256
-    assert pins.seal_files()["bpf/swiotlb_copy.bpf.o"] == \
-        pins.CP_SHA256
-    assert pins.seal_files()["bpf/swiotlb_attempt.bpf.o"] == \
-        pins.ATTEMPT_SHA256
-    assert pins.seal_files()["bin/memveil"] == pins.BINARY_SHA256
-    assert pins.seal_files()[
-        "profiles/linux-x86_64-7.0-reference.json"] == \
-        pins.PROFILE_SHA256
-    assert pins.PROFILE_SHA256 == \
-        battery_tests.core.PROFILE_SHA256
-    assert faults.seal_pins() == pins.seal_pins()
-    assert battery_tests.score.candidate_pins() == \
-        pins.candidate_pins()
 
 
 def test_decision_shape_matches_product():
@@ -196,34 +242,16 @@ def test_faults_flow_invokes_record_directly():
     assert "--force" not in ast.get_source_segment(source, insmod)
 
 
-def test_seal_members_carry_no_bridge():
-    for name in pins.seal_files():
-        assert "mojo" not in name, name
-        assert not name.endswith(".so"), name
-        assert ".so." not in name, name
-
-
-@needs_seal
-def test_retained_closure_carries_no_bridge():
-    with open(DIST_MANIFEST) as handle:
-        manifest = json.load(handle)
-    shared = [name for name in manifest["files"]
-              if name.endswith(".so") or ".so." in name
-              or "mojo" in name.lower()]
-    assert shared == ["lib/memveil/libgcc_s.so.1"], shared
-
-
-@needs_seal
 def test_shipped_binary_needs_no_bridge_lib(tmp_path):
-    """The sealed binary loads with no bridge library.
+    """The shipped binary loads with no bridge library.
 
     Its bytes never name one (a dynamic dependency would
     embed the name verbatim), and its own record help
     declares the statically linked loader for bridgeless
     runs.
     """
-    root = tmp_path / "seal"
-    with tarfile.open(DIST_BUNDLE, "r:gz") as archive:
+    root = tmp_path / "bundle"
+    with tarfile.open(dist_tarball(), "r:gz") as archive:
         tops = {entry.name.split("/")[0]
                 for entry in archive.getmembers()
                 if "/" in entry.name}
@@ -241,359 +269,6 @@ def test_shipped_binary_needs_no_bridge_lib(tmp_path):
     assert "Without --bridge, the statically linked loader runs" \
         in proc.stdout
 
-
-# -- Synthetic seal pairs -----------------------------------
-
-SYNTH_MEMBERS = {
-    "bin/memveil": b"synthetic-record-binary",
-    "bpf/swiotlb_attempt.bpf.o": b"synthetic-attempt-object",
-    "bpf/swiotlb_copy.bpf.o": b"synthetic-copy-object",
-    "bpf/swiotlb_lifecycle.bpf.o": b"synthetic-lifecycle-object",
-    "profiles/linux-x86_64-7.0-reference.json":
-        b'{"profile_id": "linux-x86_64-7.0-reference"}',
-}
-SYNTH_INNER = b'{"bundle": "synthetic"}'
-
-
-def make_seal_pair(tmp, tag="pair", member_over=None, omit=(),
-                   inner=SYNTH_INNER, manifest_files=None,
-                   manifest_over=None, bundle_sha=None,
-                   bundle_size=None, raw_manifest=None,
-                   entry_name="bundle.tar.gz", root="bundle"):
-    """Craft a seal pair plus pins for the pristine bytes.
-
-    Pins always describe the unflawed pair, so each flaw
-    refuses at its own check with its own reason; the
-    manifest digest pin follows the crafted manifest bytes
-    so manifest-level flaws reach their own checks instead
-    of stopping at the digest. entry_name/root spell the
-    artifact name and tarball top dir (legacy defaults;
-    versioned seals pass their own tag).
-    """
-    members = dict(SYNTH_MEMBERS)
-    if member_over:
-        members.update(member_over)
-    for gone in omit:
-        members.pop(gone, None)
-    bundle_path = os.path.join(tmp, "%s-%s" % (tag, entry_name))
-    with tarfile.open(bundle_path, "w:gz") as archive:
-        if inner is not None:
-            info = tarfile.TarInfo(root + "/MANIFEST.json")
-            info.size = len(inner)
-            archive.addfile(info, io.BytesIO(inner))
-        for name in sorted(members):
-            info = tarfile.TarInfo(root + "/" + name)
-            info.size = len(members[name])
-            archive.addfile(info, io.BytesIO(members[name]))
-    manifest_path = os.path.join(tmp, "%s-candidate.json" % tag)
-    if raw_manifest is not None:
-        with open(manifest_path, "wb") as handle:
-            handle.write(raw_manifest)
-    else:
-        files = manifest_files if manifest_files is not None \
-            else {name: sha_bytes(data)
-                  for name, data in members.items()}
-        manifest = {
-            "schema": "memveil-candidate/2",
-            "source": {"commit": "c" * 40, "tree": "t" * 40},
-            "bundle_manifest_sha256": sha_bytes(inner)
-            if inner is not None else "0" * 64,
-            "files": files,
-            "artifacts": [{"name": entry_name,
-                           "sha256": bundle_sha or faults.sha_file(
-                               bundle_path),
-                           "size": bundle_size if bundle_size
-                           is not None else os.path.getsize(
-                               bundle_path)}],
-        }
-        if manifest_over:
-            manifest.update(manifest_over)
-        with open(manifest_path, "w") as handle:
-            json.dump(manifest, handle, sort_keys=True)
-    pins = {
-        "candidate_sha256": faults.sha_file(manifest_path),
-        "schema": "memveil-candidate/2",
-        "source_commit": "c" * 40,
-        "source_tree": "t" * 40,
-        "bundle_manifest_sha256": sha_bytes(SYNTH_INNER),
-        "files": {name: sha_bytes(data)
-                  for name, data in SYNTH_MEMBERS.items()},
-        "bundle_sha256": faults.sha_file(bundle_path),
-        "bundle_size": os.path.getsize(bundle_path),
-    }
-    return manifest_path, bundle_path, pins
-
-
-@needs_seal
-def test_seal_accepts_retained_pair():
-    binding = faults.verify_seal(DIST_MANIFEST, DIST_BUNDLE)
-    assert binding["files"] == pins.seal_files()
-    assert binding["bundle"]["sha256"] == pins.BUNDLE_SHA256
-    assert binding["source"]["commit"] == pins.SOURCE_COMMIT
-
-
-def test_seal_accepts_synthetic_pair(tmp_path):
-    manifest_path, bundle_path, pins = make_seal_pair(
-        str(tmp_path))
-    binding = faults.verify_seal(
-        manifest_path, bundle_path, pins)
-    assert binding["files"] == pins["files"]
-
-
-def test_seal_refuses_manifest_flaws(tmp_path):
-    tmp = str(tmp_path)
-    manifest_path, bundle_path, pins = make_seal_pair(
-        tmp, tag="clean")
-    with pytest.raises(ValueError, match="manifest missing"):
-        faults.verify_seal(
-            os.path.join(tmp, "absent.json"), bundle_path, pins)
-    with open(manifest_path, "ab") as handle:
-        handle.write(b" ")
-    with pytest.raises(ValueError, match="manifest digest drift"):
-        faults.verify_seal(manifest_path, bundle_path, pins)
-    raw, _, pins = make_seal_pair(
-        tmp, tag="raw", raw_manifest=b"{nope")
-    with pytest.raises(ValueError, match="unparsable"):
-        faults.verify_seal(raw, bundle_path, pins)
-    flawed, _, pins = make_seal_pair(
-        tmp, tag="schema", manifest_over={"schema": "bogus"})
-    with pytest.raises(ValueError, match="schema drift"):
-        faults.verify_seal(flawed, bundle_path, pins)
-    flawed, _, pins = make_seal_pair(
-        tmp, tag="commit",
-        manifest_over={"source": {"commit": "x" * 40,
-                                  "tree": "t" * 40}})
-    with pytest.raises(ValueError, match="source drift"):
-        faults.verify_seal(flawed, bundle_path, pins)
-    flawed, _, pins = make_seal_pair(
-        tmp, tag="tree",
-        manifest_over={"source": {"commit": "c" * 40,
-                                  "tree": "x" * 40}})
-    with pytest.raises(ValueError, match="source drift"):
-        faults.verify_seal(flawed, bundle_path, pins)
-    flawed, _, pins = make_seal_pair(
-        tmp, tag="innerpin",
-        manifest_over={"bundle_manifest_sha256": "0" * 64})
-    with pytest.raises(ValueError,
-                       match="bundle manifest drift"):
-        faults.verify_seal(flawed, bundle_path, pins)
-
-
-def test_seal_refuses_file_entry_flaws(tmp_path):
-    tmp = str(tmp_path)
-    _, bundle_path, _ = make_seal_pair(tmp, tag="clean")
-    for nth, name in enumerate(SEAL_FILES):
-        files = {key: sha_bytes(data)
-                 for key, data in SYNTH_MEMBERS.items()}
-        files[name] = "0" * 64
-        flawed, _, pins = make_seal_pair(
-            tmp, tag="file%d" % nth, manifest_files=files)
-        with pytest.raises(ValueError, match="file drift"):
-            faults.verify_seal(flawed, bundle_path, pins)
-    gone = {key: sha_bytes(data)
-            for key, data in SYNTH_MEMBERS.items()
-            if key != "bin/memveil"}
-    flawed, _, pins = make_seal_pair(
-        tmp, tag="nobin", manifest_files=gone)
-    with pytest.raises(ValueError, match="file drift"):
-        faults.verify_seal(flawed, bundle_path, pins)
-
-
-def test_seal_refuses_bundle_entry_flaws(tmp_path):
-    tmp = str(tmp_path)
-    _, bundle_path, _ = make_seal_pair(tmp, tag="clean")
-    flawed, _, pins = make_seal_pair(
-        tmp, tag="noentry", manifest_over={"artifacts": []})
-    with pytest.raises(ValueError, match="bundle entry missing"):
-        faults.verify_seal(flawed, bundle_path, pins)
-    # The entry lookup is by pinned bytes, not by name, so
-    # an entry carrying the wrong bytes is the same refusal
-    # as no entry: the pinned bundle entry is missing.
-    flawed, _, pins = make_seal_pair(
-        tmp, tag="entrysha", bundle_sha="0" * 64)
-    with pytest.raises(ValueError, match="bundle entry missing"):
-        faults.verify_seal(flawed, bundle_path, pins)
-    flawed, _, pins = make_seal_pair(
-        tmp, tag="entrysize", bundle_size=-1)
-    with pytest.raises(ValueError, match="bundle entry missing"):
-        faults.verify_seal(flawed, bundle_path, pins)
-
-
-def test_seal_accepts_versioned_name_and_root(tmp_path):
-    tmp = str(tmp_path)
-    manifest_path, bundle_path, pins = make_seal_pair(
-        tmp, tag="versioned", entry_name="memveil-0.2.0.tar.gz",
-        root="memveil-0.2.0")
-    binding = faults.verify_seal(manifest_path, bundle_path, pins)
-    assert binding["files"] == pins["files"]
-    assert binding["bundle"]["sha256"] == pins["bundle_sha256"]
-    assert binding["bundle"]["size"] == pins["bundle_size"]
-
-
-def test_seal_refuses_multi_root_tarball(tmp_path):
-    tmp = str(tmp_path)
-    members = dict(SYNTH_MEMBERS)
-    bundle_path = os.path.join(tmp, "split-bundle.tar.gz")
-    with tarfile.open(bundle_path, "w:gz") as archive:
-        info = tarfile.TarInfo("bundle/MANIFEST.json")
-        info.size = len(SYNTH_INNER)
-        archive.addfile(info, io.BytesIO(SYNTH_INNER))
-        for nth, name in enumerate(sorted(members)):
-            top = "bundle" if nth % 2 == 0 else "other"
-            info = tarfile.TarInfo(top + "/" + name)
-            info.size = len(members[name])
-            archive.addfile(info, io.BytesIO(members[name]))
-    manifest = {
-        "schema": "memveil-candidate/2",
-        "source": {"commit": "c" * 40, "tree": "t" * 40},
-        "bundle_manifest_sha256": sha_bytes(SYNTH_INNER),
-        "files": {name: sha_bytes(data)
-                  for name, data in members.items()},
-        "artifacts": [{"name": "split-bundle.tar.gz",
-                       "sha256": faults.sha_file(bundle_path),
-                       "size": os.path.getsize(bundle_path)}],
-    }
-    manifest_path = os.path.join(tmp, "split-candidate.json")
-    with open(manifest_path, "w") as handle:
-        json.dump(manifest, handle, sort_keys=True)
-    pins = {
-        "candidate_sha256": faults.sha_file(manifest_path),
-        "schema": "memveil-candidate/2",
-        "source_commit": "c" * 40,
-        "source_tree": "t" * 40,
-        "bundle_manifest_sha256": sha_bytes(SYNTH_INNER),
-        "files": {name: sha_bytes(data)
-                  for name, data in members.items()},
-        "bundle_sha256": faults.sha_file(bundle_path),
-        "bundle_size": os.path.getsize(bundle_path),
-    }
-    with pytest.raises(ValueError, match="no single top dir"):
-        faults.verify_seal(manifest_path, bundle_path, pins)
-
-
-def test_seal_refuses_bundle_byte_flaws(tmp_path):
-    tmp = str(tmp_path)
-    manifest_path, bundle_path, pins = make_seal_pair(
-        tmp, tag="clean")
-    with pytest.raises(ValueError, match="bundle missing"):
-        faults.verify_seal(
-            manifest_path, os.path.join(tmp, "absent.tgz"), pins)
-    with open(bundle_path, "r+b") as handle:
-        handle.seek(10)
-        byte = handle.read(1)
-        handle.seek(10)
-        handle.write(bytes([byte[0] ^ 0xff]))
-    with pytest.raises(ValueError, match="bundle bytes drift"):
-        faults.verify_seal(manifest_path, bundle_path, pins)
-    manifest_path, bundle_path, pins = make_seal_pair(
-        tmp, tag="size")
-    size = os.path.getsize(bundle_path)
-    with open(manifest_path) as handle:
-        grown_manifest = json.load(handle)
-    grown_manifest["artifacts"][0]["size"] = size + 1
-    with open(manifest_path, "w") as handle:
-        json.dump(grown_manifest, handle, sort_keys=True)
-    grown = dict(pins, bundle_size=size + 1,
-                 candidate_sha256=faults.sha_file(manifest_path))
-    with pytest.raises(ValueError, match="bundle size drift"):
-        faults.verify_seal(manifest_path, bundle_path, grown)
-    garbage = os.path.join(tmp, "garbage.tgz")
-    with open(garbage, "wb") as handle:
-        handle.write(b"not a tarball")
-    pins = dict(pins, bundle_sha256=faults.sha_file(garbage),
-                bundle_size=os.path.getsize(garbage))
-    manifest = {
-        "schema": "memveil-candidate/2",
-        "source": {"commit": "c" * 40, "tree": "t" * 40},
-        "bundle_manifest_sha256": sha_bytes(SYNTH_INNER),
-        "files": {name: sha_bytes(data)
-                  for name, data in SYNTH_MEMBERS.items()},
-        "artifacts": [{"name": "bundle.tar.gz",
-                       "sha256": pins["bundle_sha256"],
-                       "size": pins["bundle_size"]}],
-    }
-    manifest_copy = os.path.join(tmp, "garbage.json")
-    with open(manifest_copy, "w") as handle:
-        json.dump(manifest, handle, sort_keys=True)
-    pins = dict(pins,
-                candidate_sha256=faults.sha_file(manifest_copy))
-    with pytest.raises(ValueError, match="bundle unreadable"):
-        faults.verify_seal(manifest_copy, garbage, pins)
-
-
-def test_seal_refuses_member_flaws(tmp_path):
-    tmp = str(tmp_path)
-    pristine_files = {name: sha_bytes(data)
-                     for name, data in SYNTH_MEMBERS.items()}
-    flawed, flawed_bundle, pins = make_seal_pair(
-        tmp, tag="noinner", inner=None,
-        manifest_over={
-            "bundle_manifest_sha256": sha_bytes(SYNTH_INNER)})
-    with pytest.raises(ValueError, match="lacks inner manifest"):
-        faults.verify_seal(flawed, flawed_bundle, pins)
-    flawed, flawed_bundle, pins = make_seal_pair(
-        tmp, tag="innerdrift", inner=b"tampered-inner",
-        manifest_over={
-            "bundle_manifest_sha256": sha_bytes(SYNTH_INNER)})
-    with pytest.raises(ValueError,
-                       match="inner manifest drift"):
-        faults.verify_seal(flawed, flawed_bundle, pins)
-    for nth, name in enumerate(SEAL_FILES):
-        flawed, flawed_bundle, pins = make_seal_pair(
-            tmp, tag="drift%d" % nth,
-            member_over={name: b"tampered-member-bytes"},
-            manifest_files=dict(pristine_files))
-        with pytest.raises(ValueError, match="member drift"):
-            faults.verify_seal(flawed, flawed_bundle, pins)
-        flawed, flawed_bundle, pins = make_seal_pair(
-            tmp, tag="omit%d" % nth, omit=(name,),
-            manifest_files=dict(pristine_files))
-        with pytest.raises(ValueError,
-                           match="bundle lacks"):
-            faults.verify_seal(flawed, flawed_bundle, pins)
-
-
-# -- Bound profile --------------------------------------------
-
-@needs_seal
-def test_profile_member_matches_reviewed_doc():
-    binding = faults.verify_profile(REPO, DIST_BUNDLE)
-    assert binding == {"sha256": faults.PROFILE_SHA256,
-                       "profile_id": faults.PROFILE_ID}
-
-
-def _profile_tarball(tmp, tag, member_bytes):
-    members = dict(SYNTH_MEMBERS)
-    members["profiles/linux-x86_64-7.0-reference.json"] = \
-        member_bytes
-    path = os.path.join(tmp, "%s-prof.tar.gz" % tag)
-    with tarfile.open(path, "w:gz") as archive:
-        for name in sorted(members):
-            info = tarfile.TarInfo("bundle/" + name)
-            info.size = len(members[name])
-            archive.addfile(info, io.BytesIO(members[name]))
-    return path
-
-
-def test_profile_refuses_member_flaws(tmp_path):
-    tmp = str(tmp_path)
-    other = _profile_tarball(tmp, "other", b'{"profile_id": "x"}')
-    with pytest.raises(ValueError, match="member id drift"):
-        faults.verify_profile(REPO, other)
-    broken = _profile_tarball(tmp, "broken", b"{nope")
-    with pytest.raises(ValueError, match="member unparsable"):
-        faults.verify_profile(REPO, broken)
-    renamed = dict(SYNTH_MEMBERS)
-    renamed["profiles/linux-x86_64-7.0-reference.json"] = \
-        b'{"profile_id": "linux-x86_64-7.0-reference", "x": 1}'
-    coherent = _profile_tarball(
-        tmp, "coherent",
-        renamed["profiles/linux-x86_64-7.0-reference.json"])
-    with pytest.raises(ValueError, match="differs from the reviewed"):
-        faults.verify_profile(REPO, coherent)
-
-
-# -- Pinned-guest oracle --------------------------------------
 
 def test_oracle_fixture_accepts():
     binding = faults.verify_oracle()
@@ -715,19 +390,28 @@ def test_kernel_lock_refuses_per_field(tmp_path):
 
 # -- Guest identity recheck -----------------------------------
 
+def fixture_object_sha(name):
+    """Committed-fixture digest for one channel object."""
+    return faults.sha_file(os.path.join(
+        REPO, "tests", "vm", "fixtures", "aya", name))
+
+
 def real_binding():
-    """Binding from the pins, without the dist/ seal."""
-    files = pins.seal_files()
+    """Self-consistent binding, without a boot.
+
+    Objects hash the committed fixtures; the binary is a
+    synthetic digest (the dev binary is measured at boot).
+    """
     return {
         "objects": {
-            "lc": {"sha256": files[
-                "bpf/swiotlb_lifecycle.bpf.o"]},
-            "cp": {"sha256": files[
-                "bpf/swiotlb_copy.bpf.o"]},
-            "attempt": {"sha256": files[
-                "bpf/swiotlb_attempt.bpf.o"]},
+            "lc": {"sha256": fixture_object_sha(
+                "swiotlb_lifecycle.bpf.o")},
+            "cp": {"sha256": fixture_object_sha(
+                "swiotlb_copy.bpf.o")},
+            "attempt": {"sha256": fixture_object_sha(
+                "swiotlb_attempt.bpf.o")},
         },
-        "binary": {"sha256": files["bin/memveil"]},
+        "binary": {"sha256": "ab" * 32},
         "profile": {"sha256": faults.PROFILE_SHA256,
                     "profile_id": faults.PROFILE_ID},
         "oracle": {"ko_sha256": guest_oracle.KO_SHA256,

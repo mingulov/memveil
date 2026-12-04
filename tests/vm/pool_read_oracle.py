@@ -11,6 +11,10 @@ import time
 
 PATHS = {'/sys/kernel/debug/swiotlb/io_tlb_used': 'used',
          '/sys/kernel/debug/swiotlb/io_tlb_nslabs': 'capacity'}
+#: Guest cmdline marker binding a campaign guest to its nonce;
+#: single-sourced here, consumed by the campaign launcher,
+#: guest entry, and this oracle, so the three can never drift.
+GUEST_MARKER = 'memveil_live_guest'
 GAP_NS = 3 * 10**9
 DELIVERY_NS = 250000000
 MAX_RECORDS = 20000
@@ -87,7 +91,7 @@ class PoolReadOracle:
         if product.poll() is not None: raise ValueError('pool oracle target exited')
         if not re.fullmatch('[0-9a-f]{16}', nonce or ''):
             raise ValueError('pool oracle nonce absent')
-        if 'memveil_candidate_guest=' + nonce not in Path('/proc/cmdline').read_text().split():
+        if GUEST_MARKER + '=' + nonce not in Path('/proc/cmdline').read_text().split():
             raise ValueError('pool oracle guest nonce differs')
         self.product = product
         self.identity = process_identity(product.pid)

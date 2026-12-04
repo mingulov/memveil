@@ -5,8 +5,8 @@
 Offline: the characterisation tests prove the oracle
 reader, pairing, and judge against recorded tracefs oracle
 bytes plus synthetic edge traces. The live leg runs only
-when explicitly armed (``MEMVEIL_VM_PEER=1`` with sealed-candidate
-inputs); anything else skips fast without booting. An
+when explicitly armed (``MEMVEIL_VM_PEER=1`` with a peer
+binary); anything else skips fast without booting. An
 armed leg with missing pieces fails instead of skipping.
 
 Battery adoption contract: this module is case ``peer``
@@ -1005,7 +1005,7 @@ def test_wiring_chain_blocks_only_on_provenance(tmp_path):
     verdict, findings, agreement = peer_oracle.judge_peer_leg(
         doc, fold, summary, declared)
     assert verdict is False
-    assert findings == ["the sealed candidate capture is not live"]
+    assert findings == ["the product recording is not live"]
     assert agreement["gap"] == 0
     assert agreement["attempt_events"] == 1
 
@@ -1036,7 +1036,7 @@ def test_judge_failure_classes():
         ({"workload": {"nic_rx_after": 2}}, {}, {},
          "NIC corroboration"),
         ({"c9": {"mono_open_ns": 1}}, {}, {},
-         "escapes the sealed candidate window"),
+         "escapes the product capture window"),
         ({"traffic": {"pairs": 0}}, {}, {},
          "traffic pairs"),
     ]
@@ -1054,18 +1054,18 @@ def test_judge_failure_classes():
         assert verdict is False
         assert any(needle in finding for finding in findings), \
             (needle, findings)
-    # Failure classes on the sealed-candidate side.
+    # Failure classes on the product side.
     doc = peer_doc(traffic_fixture_doc(), bracket_fixture_doc())
     summary = live_summary()
     summary["synthetic"] = True
     _, findings, _ = peer_oracle.judge_peer_leg(
         doc, base_fold, summary, zero_loss())
-    assert findings == ["the sealed candidate capture is not live"]
+    assert findings == ["the product recording is not live"]
     summary = live_summary()
     summary["finalized"] = False
     _, findings, _ = peer_oracle.judge_peer_leg(
         doc, base_fold, summary, zero_loss())
-    assert findings == ["the sealed candidate capture not finalized"]
+    assert findings == ["the product recording not finalized"]
     summary = live_summary()
     summary["end_reason"] = "signal"
     _, findings, _ = peer_oracle.judge_peer_leg(
@@ -1273,8 +1273,8 @@ def test_attempts_excluded_from_bounced_subset():
                 "buckets": dict(zero_loss()["buckets"])}
     bad, report = peer_oracle.agree_oracle_c9(
         proven, attempt_only, declared)
-    assert bad == ["no exercised bounce coverage in the sealed "
-                   "candidate copies"]
+    assert bad == ["no exercised bounce coverage in the product "
+                   "copies"]
     assert report["gap"] == 2
 
 
@@ -1407,35 +1407,23 @@ def guest_hidden(path):
         GUEST_HIDDEN_PREFIXES)
 
 
-def resolve_sealed_c9():
-    """Sealed-candidate binary, seal digests, and guest env triple.
+def resolve_peer_binary():
+    """Development record binary path for the peer leg.
 
-    Fails closed without qualification inputs, and when the
-    tarball or manifest lives under a guest-namespaced
+    Explicit MEMVEIL_BIN wins, else the repo dev build. Fails
+    closed when the binary lives under a guest-namespaced
     prefix (/tmp is a private overlay in-guest): the guest
-    re-verifies the same files, so they must be visible
-    there.
+    executes this path, so it must be visible there.
     """
     sys.path.insert(0, str(REPO / "tests"))
-    from support.candidate_input import load
-    try:
-        selected = load(required=True)
-    except ValueError as exc:
-        pytest.fail("peer leg needs sealed-candidate inputs: %s"
-                    % (exc,))
-    manifest = str(selected.manifest_path)
-    bundle = str(selected.bundle)
-    for path in (manifest, bundle):
-        if guest_hidden(path):
-            pytest.fail("sealed input not guest-visible: %s"
-                        % (path,))
-    binary = str(selected.path("bin/memveil"))
-    seal = {"manifest_sha": peer_oracle.sha_file(manifest),
-            "bundle_sha": peer_oracle.sha_file(bundle),
-            "manifest_digest": selected.digest}
-    env = {"manifest": manifest, "bundle": bundle,
-           "digest": selected.digest}
-    return binary, seal, env
+    from support.dev_input import binary
+    path = binary(REPO / "build" / "memveil")
+    if guest_hidden(path):
+        pytest.fail("peer binary not guest-visible: %s"
+                    % (path,))
+    if not os.access(path, os.X_OK):
+        pytest.fail("peer binary not executable: %s" % (path,))
+    return path
 
 
 def harness_identity():
@@ -1471,7 +1459,7 @@ def stash_record_log_note(tmp, note):
         return None
 
 
-def run_peer_guest(kver, release, pci, cand_env):
+def run_peer_guest(kver, release, pci, binary):
     """Boot the pinned guest and run the peer guest flow."""
     import fcntl
     import shlex
@@ -1497,9 +1485,7 @@ def run_peer_guest(kver, release, pci, cand_env):
         "%s %s\n" % (kver, release))
     guest = shlex.join(
         ["env",
-         "MV_CANDIDATE_MANIFEST=" + cand_env["manifest"],
-         "MV_BUNDLE_TARBALL=" + cand_env["bundle"],
-         "MV_CANDIDATE_DIGEST=" + cand_env["digest"],
+         "MV_PEER_BINARY=" + binary,
          "python3", str(GUEST_FLOW), "/tmp/vmgate-work",
          "/tmp/export", "--release", release, "--pci", pci])
     cmd = prefix + [
@@ -1541,13 +1527,10 @@ def test_run_peer_guest_rewritten_tmpdir_refused(tmp_path,
     hostile.mkdir()
     monkeypatch.setenv("TMPDIR", str(hostile))
     monkeypatch.setattr(tempfile, "tempdir", None)
-    cand_env = {"manifest": str(tmp_path / "m.json"),
-                "bundle": str(tmp_path / "b.tar.gz"),
-                "digest": "d" * 64}
     with mock.patch("vm_process.run_owned_guest") as spawned:
         with pytest.raises(ValueError, match="launcher shell"):
             run_peer_guest("v7.0.14", "7.0.14-test",
-                           "0000:00:1f.0", cand_env)
+                           "0000:00:1f.0", "/bin/memveil")
     assert spawned.call_count == 0
 
 
@@ -1555,15 +1538,12 @@ def test_run_peer_guest_honest_tmpdir_reaches_boot(tmp_path,
                                                    monkeypatch):
     from unittest import mock
     _peer_boot_seams(monkeypatch, tmp_path)
-    cand_env = {"manifest": str(tmp_path / "m.json"),
-                "bundle": str(tmp_path / "b.tar.gz"),
-                "digest": "d" * 64}
     with mock.patch("vm_process.run_owned_guest") as spawned:
         spawned.side_effect = ValueError("sentinel-reached-boot")
         with pytest.raises(ValueError,
                            match="sentinel-reached-boot"):
             run_peer_guest("v7.0.14", "7.0.14-test",
-                           "0000:00:1f.0", cand_env)
+                           "0000:00:1f.0", "/bin/memveil")
     assert spawned.call_count == 1
 
 
@@ -1573,7 +1553,7 @@ def test_peer_leg():
     Boots the pinned guest with the owned pcnet NIC on the
     lease peer path (no host bridge changes), runs the
     tracefs oracle around peer traffic plus the down/up
-    bracket under a sealed-candidate capture, and judges the full
+    bracket under a product capture, and judges the full
     leg. Executor duties (lease idle check, warm vng cache
     with no downloads) follow the standard live procedure.
     """
@@ -1593,10 +1573,11 @@ def test_peer_leg():
     pci = os.environ.get("MEMVEIL_PEER_PCI", BDF)
     if not peer_oracle.BDF_RE.fullmatch(pci):
         pytest.fail("bad MEMVEIL_PEER_PCI %r" % (pci,))
-    binary, seal, cand_env = resolve_sealed_c9()
+    binary = resolve_peer_binary()
+    preflight = peer_oracle.sha_file(binary)
     tmp = None
     try:
-        tmp, proc = run_peer_guest(kver, release, pci, cand_env)
+        tmp, proc = run_peer_guest(kver, release, pci, binary)
         assert proc.returncode == 0, \
             "guest failed: %s" % (proc.stderr[-2000:],)
         got = peer_oracle.verify_peer_exports(
@@ -1606,6 +1587,11 @@ def test_peer_leg():
                  got.verified_hashes["peer-record.stderr"]))
         expected = expected_from_verified(got, "peer")
         peer = peer_oracle.validate_peer_exports(got)
+        # The guest measured the executed bytes at record
+        # start; they must equal the preflight digest, or a
+        # mid-run rebuild silently measured other bytes.
+        assert peer["c9"]["binary_sha"] == preflight, \
+            "peer binary changed mid-run"
         validator = peer_oracle.load_schema_validator()
         summary, fold, declared, _ = \
             peer_oracle.validate_c9_capture(
@@ -1615,8 +1601,7 @@ def test_peer_leg():
             peer_oracle.judge_peer_leg(peer, fold, summary,
                                        declared)
         harness = harness_identity()
-        harness["c9_binary_sha"] = peer_oracle.sha_file(binary)
-        harness["c9_seal"] = seal
+        harness["c9_binary_sha"] = preflight
         receipt = peer_oracle.emit_receipt(
             peer, fold, summary, declared, agreement, verdict,
             findings, harness,

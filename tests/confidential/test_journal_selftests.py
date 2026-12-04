@@ -38,8 +38,8 @@ CONFIDENTIAL = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(CONFIDENTIAL))
 sys.path.insert(0, os.path.join(REPO, "tools"))
 
-from candidate import canonical as candidate_canonical  # noqa: E402
-from candidate import load_manifest as candidate_load_manifest  # noqa: E402
+from manifest import canonical as candidate_canonical  # noqa: E402
+from manifest import load_manifest as candidate_load_manifest  # noqa: E402
 CALLER = "owned-selftest"
 SHA = "ab" * 32
 

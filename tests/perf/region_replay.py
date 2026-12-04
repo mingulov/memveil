@@ -48,7 +48,7 @@ import time
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(REPO, "tests"))
-from support.candidate_input import binary
+from support.dev_input import binary
 BIN = binary(os.path.join(REPO, "build", "memveil"))
 
 # Declared workload: doubling hole counts up to the admitted

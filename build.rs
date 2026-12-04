@@ -80,14 +80,12 @@ fn main() {
     if env::var("TARGET").as_deref() == Ok("x86_64-unknown-linux-gnu") {
         println!("cargo::rustc-link-arg=-Wl,-z,x86-64-v3");
     }
-    // NOTE (candidate qualification): this child eBPF build runs in the
-    // fixture-prep phase only (tests/support/journey_prep.py builds the
-    // journey executables once and records them). Qualification itself
-    // launches those recorded executables directly and never invokes
-    // cargo, so no product build runs behind a sealed verdict. The
-    // library embeds the objects via include_bytes!(env!(
-    // DEP_MEMVEIL_EBPF_*)), which is why the prep build must exist
-    // before qualification, not why qualification would rebuild.
+    // NOTE: this child eBPF build runs in the fixture-prep
+    // phase only. Live suites stage their inputs once from the
+    // build tree and run those staged bytes; no product build
+    // runs behind a measurement verdict. The library embeds
+    // the objects via include_bytes!(env!(DEP_MEMVEIL_EBPF_*)),
+    // which is why the prep build must exist before a run.
     println!("cargo::rerun-if-changed=crates/ebpf/src");
     println!("cargo::rerun-if-changed=crates/ebpf/src/bin");
     println!("cargo::rerun-if-changed=crates/ebpf/src/common.rs");

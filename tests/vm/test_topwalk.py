@@ -12,6 +12,7 @@ corroborates the captured pool values, BPF inventory settled
 back to baseline, and honest unknowns stay explicit.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -41,6 +42,15 @@ def _events(path):
     with open(path) as handle:
         return [json.loads(line) for line in handle
                 if line.strip()]
+
+
+def _sha_file(path):
+    """SHA-256 of a file, streamed."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1048576), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _blocks(text):
@@ -83,8 +93,12 @@ def test_topwalk_live_top_walkthrough():
         assert ident["release"] == gate_kernel.selected().release, ident
         ledger = json.loads(got["walk.json"].read_text())
         assert ledger["memveil_rc"] == 0, ledger
-        memveil, selected = guest_lifecycle.topwalk_replay_binary(REPO)
-        guest_lifecycle.assert_topwalk_memveil_binding(ledger, selected)
+        memveil = guest_lifecycle.topwalk_replay_binary(REPO)
+        # The replay must run the exact bytes the guest ran:
+        # a mid-run rebuild would otherwise replay silently
+        # different bytes than walk.json measured.
+        assert _sha_file(memveil) == ledger["memveil_sha"], \
+            "replay binary differs from the guest run"
         assert ledger["end_reason"] == "duration", ledger
         for cap in ("bounce_attempts", "mapping_lifecycle",
                     "copy_bytes"):

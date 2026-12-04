@@ -3,7 +3,7 @@
 """Late-attach VM gate: a held mapping across attach, plus control.
 
 SUPERSEDED by tests/vm/test_lateattach.py (ported late-attach
-gate on the sealed consumer inputs). The judges below stay the
+gate on the staged consumer inputs). The judges below stay the
 verdict source of record and are imported verbatim by the port;
 only the retired armed path (token-less boot, --bridge guest
 contract) is superseded.
@@ -432,8 +432,6 @@ def selftest_boot_tmpdir_guard(tmp):
          mock.patch('harness_env.check_harness_versions',
                     return_value={}), \
          mock.patch('lifecycle_env.ensure_oracle_module',
-                    return_value=None), \
-         mock.patch('support.candidate_input.load',
                     return_value=None):
         with mock.patch('vm_process.run_owned_guest') as spawned, \
              mock.patch.dict(os.environ,
@@ -571,31 +569,19 @@ def armed_preflight():
     return ok
 
 
-def guest_exec_command(work, repo, selected=None):
+def guest_exec_command(work, repo):
     guest = ["python3", GUEST_FLOW, SUB, work, "/tmp/export",
              str(repo)]
-    if selected is None:
-        return " ".join(guest)
-    import shlex
-    return shlex.join(
-        ["env",
-         "MV_CANDIDATE_MANIFEST=" + str(selected.manifest_path),
-         "MV_BUNDLE_TARBALL=" + str(selected.bundle),
-         "MV_CANDIDATE_DIGEST=" + selected.digest,
-         *guest])
+    return " ".join(guest)
 
 
 def boot_lateattach(timeout=900):
     """Boot one guest and run the late-attach flow."""
     import fcntl
-    sys.path.insert(0, ROOT)
-    from support.candidate_input import load
     from test_attempt_capture import gate_prefix
-    from lifecycle_env import (ensure_oracle_module,
-                               sealed_profiles_dir)
+    from lifecycle_env import ensure_oracle_module
     from harness_env import check_harness_versions
     from vm_process import run_owned_guest
-    selected = load()
     prefix, _env = gate_prefix()
     harness = check_harness_versions(prefix[-1])
     repo = Path(REPO)
@@ -608,11 +594,7 @@ def boot_lateattach(timeout=900):
         lease.close()
         raise ValueError("VM suite lease already owned")
     try:
-        if selected is None:
-            ensure_oracle_module()
-        else:
-            ensure_oracle_module(
-                profiles=sealed_profiles_dir(selected))
+        ensure_oracle_module()
     except BaseException:
         lease.close()
         raise
@@ -628,8 +610,7 @@ def boot_lateattach(timeout=900):
         "--append", "swiotlb=force",
         "--rwdir=/tmp/export=%s" % export,
         "--exec",
-        guest_exec_command("/tmp/vmgate-work", repo,
-                           selected),
+        guest_exec_command("/tmp/vmgate-work", repo),
     ]
     try:
         proc = run_owned_guest(cmd, timeout=timeout)
@@ -685,22 +666,14 @@ def verify_lateattach_exports(tmp):
     attach = json.loads(got["attach.json"].read_text())
     found = judge_attach_doc(attach)
     assert not found, "; ".join(found)
-    sys.path.insert(0, ROOT)
-    from support.candidate_input import load
-    from lifecycle_env import (ORACLE_KO, module_build_identity,
-                               sealed_profiles_dir)
+    from lifecycle_env import (ORACLE_KO, module_build_identity)
     from vm_boot import guest_artifact_paths
-    selected = load()
-    if selected is None:
-        expected = module_build_identity()
-    else:
-        expected = module_build_identity(
-            profiles_dir=sealed_profiles_dir(selected))
+    expected = module_build_identity()
     identity = json.loads(got["identity.json"].read_text())
     for key in ("release", "config_sha", "btf_sha"):
         assert identity[key] == expected[key], \
             "guest kernel identity drift: " + key
-    paths = guest_artifact_paths(SUB, REPO, selected)
+    paths = guest_artifact_paths(SUB, REPO)
     checks = dict(paths)
     checks["ko_sha"] = Path(ORACLE_KO)
     for key, path in checks.items():

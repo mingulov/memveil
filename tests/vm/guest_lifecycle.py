@@ -127,102 +127,37 @@ def dmesg_after_marker(text, marker):
     return lines[hits[0] + 1:]
 
 
-def load_guest_candidate(repo):
-    """Verified candidate for this guest, or None in dev.
-
-    The propagated MV_CANDIDATE_DIGEST must match the
-    manifest bytes; any mismatch refuses here, before the
-    guest touches hardware or starts work.
-    """
-    sys.path.insert(0, os.path.join(repo, "tests"))
-    from support.candidate_input import load
-    return load()
-
-
-def guest_bpf_objects(repo, candidate=None):
-    """Lifecycle/copy BPF objects: verified Aya or dev tree.
-
-    Candidate mode resolves the verified Aya objects under
-    the verified root; the candidate carries no bridge.
-    """
-    if candidate is not None:
-        return {"lc_obj": str(candidate.path(
-                    "bpf/swiotlb_lifecycle.bpf.o")),
-                "cp_obj": str(candidate.path(
-                    "bpf/swiotlb_copy.bpf.o"))}
+def guest_bpf_objects(repo):
+    """Lifecycle/copy BPF objects from the dev build tree."""
     return {"lc_obj": os.path.join(
                 repo, "build", "bpf", "swiotlb_lifecycle.bpf.o"),
             "cp_obj": os.path.join(
                 repo, "build", "bpf", "swiotlb_copy.bpf.o")}
 
 
-def guest_bridge_input(repo, sub, candidate):
-    """Bridge-path input for guest setup.
-
-    The bundle leg loads no bridge, so its sealed run pins
-    the candidate runtime member the sealed engine loads
-    instead of the dev bridge fixture; every other leg
-    keeps the dev bridge its consumers load.
-    """
-    if sub == "bundle" and candidate is not None:
-        return str(candidate.path(
-            "lib/memveil/libgcc_s.so.1"))
+def guest_bridge_input(repo):
+    """Bridge-path input for guest setup: the dev bridge fixture."""
     return os.path.join(
         repo, "build", "deps", "lmb", "lib", "libbpf_mojo.so.1")
 
 
-def topwalk_product_paths(repo, candidate=None):
-    """(memveil, attempt object) for a topwalk leg.
-
-    Candidate mode resolves the verified packaged bytes
-    under the verified root; dev resolves the build tree.
-    """
-    if candidate is not None:
-        return (str(candidate.path("bin/memveil")),
-                str(candidate.path(
-                    "bpf/swiotlb_attempt.bpf.o")))
+def topwalk_product_paths(repo):
+    """(memveil, attempt object) for a topwalk leg."""
     return (os.path.join(repo, "build", "memveil"),
             os.path.join(
                 repo, "build", "bpf", "swiotlb_attempt.bpf.o"))
 
 
 def topwalk_replay_binary(repo):
-    """(replay binary, selection-or-None) for host top replay.
-
-    Candidate inputs select the verified packaged bytes via
-    load()/binary(); without them the dev tree binary runs.
-    """
-    sys.path.insert(0, os.path.join(repo, "tests"))
-    from support.candidate_input import binary, load
-    development = os.path.join(repo, "build", "memveil")
-    selected = load()
-    if selected is None:
-        return development, None
-    return binary(development), selected
+    """Replay binary for host top replay: the dev tree binary."""
+    return os.path.join(repo, "build", "memveil")
 
 
-def assert_topwalk_memveil_binding(ledger, selected):
-    """Refuse unless walk.json names the verified binary.
-
-    A selected candidate pins bin/memveil bytes; the guest
-    records the executed binary's sha in walk.json, so a
-    mismatch proves the leg ran foreign bytes. Dev runs
-    (no selection) record without asserting.
-    """
-    if selected is None:
-        return
-    pinned = selected.manifest["files"]["bin/memveil"]
-    if ledger.get("memveil_sha") != pinned:
-        raise ValueError(
-            "walk.json memveil_sha differs from the verified "
-            "candidate binary")
-
-
-# Sealed faults binding: the only guest release, oracle
-# bytes, live BTF, and profile the faults flow admits.
-# The host re-hashes every pin against its source before
-# boot; this guest re-hashes the bytes it actually loads
-# before use, so only the exact qualified guest reaches
+# Faults binding: the only guest release, oracle bytes,
+# live BTF, and profile the faults flow admits. The host
+# re-hashes every pin against its source before boot;
+# this guest re-hashes the bytes it actually loads
+# before use, so only the exact bound guest reaches
 # the first scenario.
 FAULTS_RELEASE = "7.0.14-070014-generic"
 FAULTS_KO_SHA256 = "923c708278a8dc0ad96a897bb2d3ed75ef35a521" \
@@ -239,7 +174,6 @@ class Gate:
     """One subcommand run: paths, checks, consumer control."""
 
     def __init__(self, sub, work, export, repo):
-        self.candidate = load_guest_candidate(repo)
         self.sub = sub
         self.work = work
         self.export_dir = export
@@ -253,17 +187,12 @@ class Gate:
         # record loader, so it carries no bridge prerequisite
         # either; every other leg keeps its bridge input.
         self.bridge = None if sub == "faults" \
-            else guest_bridge_input(repo, sub, self.candidate)
-        self.lc_obj = os.path.join(
-            repo, "build", "bpf", "swiotlb_lifecycle.bpf.o")
-        self.cp_obj = os.path.join(
-            repo, "build", "bpf", "swiotlb_copy.bpf.o")
+            else guest_bridge_input(repo)
+        resolved = guest_bpf_objects(repo)
+        self.lc_obj = resolved["lc_obj"]
+        self.cp_obj = resolved["cp_obj"]
         self.lc_test_obj = os.path.join(
             repo, "build", "bpf", "swiotlb_lifecycle-test.bpf.o")
-        if self.candidate is not None:
-            resolved = guest_bpf_objects(repo, self.candidate)
-            self.lc_obj = resolved["lc_obj"]
-            self.cp_obj = resolved["cp_obj"]
         self.consumers = []
         self.oracle_loaded = False
         self.cp_test_obj = os.path.join(
@@ -295,36 +224,30 @@ class Gate:
             self._faults_preflight()
 
     def _faults_preflight(self):
-        """Bind the sealed faults inputs before any guest work.
+        """Bind the faults inputs before any guest work.
 
-        The candidate carries the verified record binary,
-        the three channel objects, and the guest-matched
-        profile; without it the leg fails closed instead of
-        running dev-tree bytes. The oracle fixture is
-        re-hashed here and the release plus live BTF pinned,
-        so only the exact qualified guest reaches the first
-        scenario.
+        The leg runs the dev-tree record binary, the three
+        channel objects, and the reviewed checkout profile;
+        every path must exist. The oracle fixture is
+        re-hashed here and the release plus live BTF
+        pinned, so only the exact bound guest reaches the
+        first scenario.
         """
-        if self.candidate is None:
-            fail("faults needs the verified candidate inputs")
         if os.uname().release != FAULTS_RELEASE:
             fail("guest booted release %r, expected %r"
                  % (os.uname().release, FAULTS_RELEASE))
-        self.faults_bin = str(self.candidate.path("bin/memveil"))
-        self.faults_attempt = str(self.candidate.path(
-            "bpf/swiotlb_attempt.bpf.o"))
-        self.faults_profile = str(self.candidate.path(
-            FAULTS_PROFILE_MEMBER))
-        profiles_dir = self.candidate.path(
-            "profiles/manifest.txt").parent
-        try:
-            listed = profiles_dir.joinpath(
-                "manifest.txt").read_text().split()
-        except OSError:
-            fail("sealed profiles manifest unreadable")
-        if os.path.basename(self.faults_profile) not in listed:
-            fail("bound profile not listed by its sealed manifest")
-        self.faults_profiles_dir = str(profiles_dir)
+        self.faults_bin = os.path.join(
+            self.repo, "build", "memveil")
+        self.faults_attempt = os.path.join(
+            self.repo, "build", "bpf", "swiotlb_attempt.bpf.o")
+        self.faults_profile = os.path.join(
+            self.repo, FAULTS_PROFILE_MEMBER)
+        self.faults_profiles_dir = os.path.join(
+            self.repo, "profiles")
+        for path in (self.faults_bin, self.faults_attempt,
+                     self.faults_profile):
+            if not os.path.isfile(path):
+                fail("faults input missing: %s" % path)
         if sha_file(self.ko) != FAULTS_KO_SHA256:
             fail("faults oracle bytes differ from the fixture")
         try:
@@ -1361,7 +1284,7 @@ def run_topwalk(gate):
     run; BPF inventory must settle back to baseline.
     """
     memveil, attempt_obj = topwalk_product_paths(
-        gate.repo, gate.candidate)
+        gate.repo)
     profile = os.path.join(
         gate.repo, "build", "vm", "gate-profile.json")
     for path in (memveil, attempt_obj, profile):
@@ -1490,42 +1413,19 @@ def run_topwalk(gate):
 BUNDLE_VERSION = "0.2.0"
 
 
-def bundle_run_inputs(repo, candidate):
+def bundle_run_inputs(repo):
     """Execution inputs for the bundle leg.
 
-    Dev (candidate None): the dist tarball plus the extract
-    root name. Sealed: the binary, BPF objects, and runtime
-    member under the verified root; the dev tree is never
-    consulted, so a missing sealed member raises instead of
-    falling back to dev objects.
+    The dist tarball plus the extract root name; the leg
+    extracts it, verifies every file against MANIFEST.json,
+    and proves the shipped BPF copies equal the build.
     """
-    if candidate is None:
-        return {
-            "mode": "dev",
-            "tarball": os.path.join(
-                repo, "dist",
-                "memveil-%s.tar.gz" % BUNDLE_VERSION),
-            "root_name": "memveil-" + BUNDLE_VERSION,
-        }
     return {
-        "mode": "sealed",
-        "tarball": str(candidate.bundle),
-        "tarball_name": candidate.bundle.name,
-        "tarball_sha": sha_file(str(candidate.bundle)),
-        "root": str(candidate.root),
-        "bin": str(candidate.path("bin/memveil")),
-        "attempt": str(candidate.path(
-            "bpf/swiotlb_attempt.bpf.o")),
-        "lc": str(candidate.path(
-            "bpf/swiotlb_lifecycle.bpf.o")),
-        "cp": str(candidate.path(
-            "bpf/swiotlb_copy.bpf.o")),
-        "libgcc": str(candidate.path(
-            "lib/memveil/libgcc_s.so.1")),
-        "manifest_sha":
-            candidate.manifest["bundle_manifest_sha256"],
-        "files": dict(candidate.manifest["files"]),
-        "files_verified": len(candidate.manifest["files"]),
+        "mode": "dev",
+        "tarball": os.path.join(
+            repo, "dist",
+            "memveil-%s.tar.gz" % BUNDLE_VERSION),
+        "root_name": "memveil-" + BUNDLE_VERSION,
     }
 
 
@@ -1549,82 +1449,58 @@ def bundle_record_argv(bundle_bin, objects, profile, cap):
 def run_bundle(gate):
     """Shipped bundle, three phases, extracted-binary report.
 
-    Dev: extracts dist/memveil-0.2.0.tar.gz, verifies every
+    Extracts dist/memveil-0.2.0.tar.gz, verifies every
     file against MANIFEST.json (no symlinks, exact set, exact
     hashes), and proves the shipped BPF copies equal the
-    build. Sealed: serves the verified candidate root
-    directly (already verified at load; the manifest bytes
-    are re-pinned here) with no dev-tree consultation. Both
-    modes run the bundle record with all three channels
+    build, then runs the bundle record with all three channels
     through oracle-exact, outer-failure, and block+vnet phases
     in one capture. The extracted report renders the capture;
     bundle.json retains phases, hashes, and the console tail.
     """
     profile = os.path.join(
         gate.repo, "build", "vm", "record3-profile.json")
-    run = bundle_run_inputs(gate.repo, gate.candidate)
-    if run["mode"] == "sealed":
-        tarball = run["tarball"]
-        for path in (tarball, profile):
-            if not os.path.isfile(path):
-                fail(f"missing {path}")
-        root = run["root"]
-        if sha_file(os.path.join(
-                root, "MANIFEST.json")) != run["manifest_sha"]:
-            fail("sealed bundle manifest differs")
-        tarball_name = run["tarball_name"]
-        tarball_sha = run["tarball_sha"]
-        manifest_sha = run["manifest_sha"]
-        files_verified = run["files_verified"]
-        bundle_bin = run["bin"]
-        bundle_objs = {
-            "attempt": run["attempt"],
-            "lc": run["lc"],
-            "cp": run["cp"],
-        }
-        libgcc = run["libgcc"]
-    else:
-        tarball = run["tarball"]
-        for path in (tarball, profile):
-            if not os.path.isfile(path):
-                fail(f"missing {path}")
-        extract = os.path.join(gate.work, "extract")
-        os.makedirs(extract)
-        r = sh(["tar", "xzf", tarball, "-C", extract])
-        if r.returncode != 0:
-            fail("bundle extract failed: "
-                 f"{r.stderr.strip()[-200:]}")
-        root = os.path.join(extract, run["root_name"])
-        manifest = verify_extracted_bundle(root)
-        bundle_bin = os.path.join(root, "bin", "memveil")
-        bundle_objs = {
-            "attempt": os.path.join(root, "bpf",
-                                    "swiotlb_attempt.bpf.o"),
-            "lc": os.path.join(root, "bpf",
-                               "swiotlb_lifecycle.bpf.o"),
-            "cp": os.path.join(root, "bpf",
-                               "swiotlb_copy.bpf.o"),
-        }
-        libgcc = os.path.join(root, "lib", "memveil",
-                              "libgcc_s.so.1")
-        if not os.path.isfile(libgcc):
-            fail(f"missing {libgcc}")
-        build_objs = {
-            "attempt": os.path.join(
-                gate.repo, "build", "bpf",
-                "swiotlb_attempt.bpf.o"),
-            "lc": gate.lc_obj,
-            "cp": gate.cp_obj,
-        }
-        for key in ("attempt", "lc", "cp"):
-            if sha_file(bundle_objs[key]) != sha_file(
-                    build_objs[key]):
-                fail(f"bundle {key} object differs from build")
-        tarball_name = os.path.basename(tarball)
-        tarball_sha = sha_file(tarball)
-        manifest_sha = sha_file(os.path.join(
-            root, "MANIFEST.json"))
-        files_verified = len(manifest["files"])
+    run = bundle_run_inputs(gate.repo)
+    tarball = run["tarball"]
+    for path in (tarball, profile):
+        if not os.path.isfile(path):
+            fail(f"missing {path}")
+    extract = os.path.join(gate.work, "extract")
+    os.makedirs(extract)
+    r = sh(["tar", "xzf", tarball, "-C", extract])
+    if r.returncode != 0:
+        fail("bundle extract failed: "
+             f"{r.stderr.strip()[-200:]}")
+    root = os.path.join(extract, run["root_name"])
+    manifest = verify_extracted_bundle(root)
+    bundle_bin = os.path.join(root, "bin", "memveil")
+    bundle_objs = {
+        "attempt": os.path.join(root, "bpf",
+                                "swiotlb_attempt.bpf.o"),
+        "lc": os.path.join(root, "bpf",
+                           "swiotlb_lifecycle.bpf.o"),
+        "cp": os.path.join(root, "bpf",
+                           "swiotlb_copy.bpf.o"),
+    }
+    libgcc = os.path.join(root, "lib", "memveil",
+                          "libgcc_s.so.1")
+    if not os.path.isfile(libgcc):
+        fail(f"missing {libgcc}")
+    build_objs = {
+        "attempt": os.path.join(
+            gate.repo, "build", "bpf",
+            "swiotlb_attempt.bpf.o"),
+        "lc": gate.lc_obj,
+        "cp": gate.cp_obj,
+    }
+    for key in ("attempt", "lc", "cp"):
+        if sha_file(bundle_objs[key]) != sha_file(
+                build_objs[key]):
+            fail(f"bundle {key} object differs from build")
+    tarball_name = os.path.basename(tarball)
+    tarball_sha = sha_file(tarball)
+    manifest_sha = sha_file(os.path.join(
+        root, "MANIFEST.json"))
+    files_verified = len(manifest["files"])
     gate.write_json("identity.json", gate.identity())
     iface = find_pcnet()
     configure_net(iface)
@@ -1777,10 +1653,10 @@ def run_faults(gate):
     every scenario's exit, stderr tail, BPF inventory pair, and
     the seconds waited for kernel-deferred map IDs to settle.
     """
-    # Sealed inputs, bound and re-hashed by the faults
-    # preflight: the verified record binary, the attempt
+    # Faults inputs, bound and re-hashed by the faults
+    # preflight: the dev-tree record binary, the attempt
     # object, and the guest-matched profile. The lifecycle
-    # and copy objects ride on the gate (sealed there too).
+    # and copy objects ride on the gate.
     memveil = gate.faults_bin
     attempt_obj = gate.faults_attempt
     profile = gate.faults_profile
