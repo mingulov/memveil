@@ -203,10 +203,14 @@ def validate_tag(tag):
 
     Leading dots refuse: finals (<tag>, <tag>.tar.gz) never
     start with a dot while every scratch name (.stage-<tag>,
-    .libgcc-<tag>, .tmp-<tag>.tar.gz, .trash-<tag>) does, so
+    .libgcc-<tag>, .tmp-<tag>.tar.gz, .trash-<tag>,
+    .trash-<tag>.tar.gz, .swap-<tag>) does, so
     the two namespaces stay disjoint and a tag can never
-    name another tag's scratch. Predictable per-tag names
-    (not mkdtemp) keep the swap tests deterministic.
+    name another tag's scratch. The `.tar.gz` suffix refuses
+    too: `alpha.tar.gz` would otherwise collide as a
+    directory tag with `alpha`'s archive name. Predictable
+    per-tag names (not mkdtemp) keep the swap tests
+    deterministic.
     """
     if not tag or tag in (".", ".."):
         raise ValueError("bad bundle tag %r" % tag)
@@ -215,6 +219,8 @@ def validate_tag(tag):
     if tag.startswith("-"):
         raise ValueError("bad bundle tag %r" % tag)
     if tag.startswith("."):
+        raise ValueError("bad bundle tag %r" % tag)
+    if tag.endswith(".tar.gz"):
         raise ValueError("bad bundle tag %r" % tag)
     return tag
 
@@ -1642,98 +1648,136 @@ def _drop_path(path):
         pass
 
 
-def _publish_swap(staged, tmptar, final, tarball, trash):
+class _RestoreFailed(OSError):
+    """A rollback restore failed; recovery state is preserved."""
+
+
+def _restore_or_raise(live, trash):
+    """Restore moved-aside finals; raise _RestoreFailed."""
+    if os.path.lexists(trash) and not os.path.lexists(live):
+        try:
+            os.rename(trash, live)
+        except OSError as exc:
+            raise _RestoreFailed(
+                "restore %s failed: %s" % (live, exc))
+
+
+def _publish_swap(staged, tmptar, final, tarball, trash,
+                  trashtar, marker):
     """Validated staging becomes the live tag outputs.
 
-    Directory swap first with the old finals moved aside,
-    then the atomic tarball replace. Any failure raises
-    OSError with prior finals live or restored: a dir
-    failure restores trash, and a tarball failure drops
-    the new dir and restores trash, so the caller never
-    sees a mixed pair.
+    The intent marker goes first so crash recovery can
+    distinguish an in-flight swap from stale temps. Then
+    the directory swap with the old finals moved aside,
+    the old tarball moved aside, and the atomic tarball
+    replace. Any failure rolls back to priors (or to no
+    finals on first publish) and raises; a failed restore
+    raises _RestoreFailed with all recovery state kept.
+    The caller removes the marker after post-verification.
     """
+    with open(marker, "wb") as handle:
+        handle.write(b"swap\n")
     if os.path.lexists(final):
         os.rename(final, trash)
     try:
         os.rename(staged, final)
     except OSError:
-        _restore_trash(final, trash)
+        _restore_or_raise(final, trash)
+        _drop_path(marker)
         raise
+    if os.path.lexists(tarball):
+        try:
+            os.rename(tarball, trashtar)
+        except OSError:
+            _drop_path(final)
+            _restore_or_raise(final, trash)
+            _drop_path(marker)
+            raise
     try:
         os.replace(tmptar, tarball)
     except OSError:
         _drop_path(final)
-        _restore_trash(final, trash)
+        _restore_or_raise(final, trash)
+        _restore_or_raise(tarball, trashtar)
+        _drop_path(marker)
         raise
 
 
-def _restore_trash(final, trash):
-    """Best-effort trash restore; never raises."""
-    if os.path.lexists(trash) and not os.path.lexists(final):
-        try:
-            os.rename(trash, final)
-        except OSError:
-            pass
+def _rollback_publish(final, tarball, trash, trashtar,
+                      marker):
+    """Undo a swapped-but-unverified publish.
+
+    Drops the new pair and restores both moved-aside
+    finals; raises _RestoreFailed with recovery state kept
+    when a restore fails. First-publish failures simply
+    leave no finals.
+    """
+    _drop_path(final)
+    _drop_path(tarball)
+    _restore_or_raise(final, trash)
+    _restore_or_raise(tarball, trashtar)
+    _drop_path(marker)
 
 
-def _recover_crashed_swap(final, tmptar, trash):
+def _rollback_or_preserve(final, tarball, trash, trashtar,
+                          marker):
+    """Roll back, preserving loudly when unrestorable.
+
+    Returns True when the caller must keep trash, tarball
+    trash, and the marker instead of cleaning them.
+    """
+    try:
+        _rollback_publish(final, tarball, trash, trashtar,
+                          marker)
+    except _RestoreFailed as exc:
+        print("package-tarball: %s; recovery state kept"
+              % exc, file=sys.stderr)
+        return True
+    return False
+
+
+def _recover_crashed_swap(staged, tmptar, final, tarball,
+                          trash, trashtar, marker):
     """Roll back a crashed swap; clean stale temps otherwise.
 
-    Snapshot before touching anything: final + trash +
-    tmptar all present means a crash between the dir swap
-    and the tarball replace (only that window leaves all
-    three), so drop the new dir and restore the moved-aside
-    finals instead of cementing a mixed pair. Any other
-    combination drops stale temps, restoring trash when
-    the live name is free. Refuses when a restore fails.
+    Without the intent marker only stale temps exist: drop
+    them (a trash without a marker is verified-publish
+    leftovers, since every swap writes the marker first).
+    With the marker the swap was in flight: staged present
+    means the directory rename never ran (restore trash if
+    it was moved aside, drop the rest); staged absent means
+    it ran (drop the new dir and tarball, restore both
+    trashes). Refuses loudly with state preserved when a
+    restore fails.
     """
-    have_final = os.path.lexists(final)
-    have_trash = os.path.lexists(trash)
-    have_tmptar = os.path.lexists(tmptar)
-    if have_final and have_trash and have_tmptar:
-        _drop_path(final)
-        try:
-            os.rename(trash, final)
-        except OSError as exc:
-            fail("crashed-swap rollback failed: %s" % exc)
+    if not os.path.lexists(marker):
         _drop_path(tmptar)
+        _drop_path(trash)
+        _drop_path(trashtar)
         return
-    _drop_path(tmptar)
-    if have_trash:
-        if not have_final:
+    if os.path.lexists(staged):
+        if os.path.lexists(trash) \
+                and not os.path.lexists(final):
             try:
                 os.rename(trash, final)
             except OSError as exc:
-                fail("stale trash restore failed: %s" % exc)
-        else:
-            _drop_path(trash)
-
-
-def _drop_candidates(out_dir, tag):
-    """Best-effort removal of a tag's bundle and tarball.
-
-    A post-swap failure leaves no apparently successful
-    final candidate for its tag. Never raises and never
-    escapes the output directory.
-    """
-    try:
-        validate_tag(tag)
-    except ValueError:
+                fail("crashed-swap rollback failed: %s" % exc)
+        _drop_path(staged)
+        _drop_path(tmptar)
+        _drop_path(marker)
         return
-    try:
-        final = os.path.join(out_dir, tag)
-        tarball = os.path.join(out_dir, tag + ".tar.gz")
-        if not contained(final, out_dir) \
-                or os.path.realpath(final) == \
-                os.path.realpath(out_dir):
-            return
-        shutil.rmtree(final, ignore_errors=True)
-        if os.path.isdir(tarball) and not os.path.islink(tarball):
-            shutil.rmtree(tarball, ignore_errors=True)
-        elif os.path.exists(tarball):
-            os.remove(tarball)
-    except OSError:
-        pass
+    _drop_path(final)
+    _drop_path(tarball)
+    for live, saved in ((final, trash),
+                        (tarball, trashtar)):
+        if os.path.lexists(saved) \
+                and not os.path.lexists(live):
+            try:
+                os.rename(saved, live)
+            except OSError as exc:
+                fail("crashed-swap rollback failed: %s" % exc)
+    _drop_path(tmptar)
+    _drop_path(marker)
 
 
 def owns_git_root(path):
@@ -1827,14 +1871,19 @@ def main(argv):
     fresh_target = None
     tmptar = None
     trash = None
-    swapped = False
-    # Deferred replacement in two phases. Pre-swap, only
-    # temp names exist (staging, provider work, temp
-    # tarball, trash): every failure cleans temps and leaves
-    # previous finals untouched, so a failed rebuild never
-    # deletes a valid bundle. Post-swap, the finals are this
-    # run's: any verification failure drops them loudly
-    # instead of leaving a corrupt pair.
+    trashtar = None
+    marker = None
+    preserve_trash = False
+    final = None
+    tarball = None
+    # Deferred replacement with a swap-intent marker. Crash
+    # recovery runs before staging setup and rolls back iff
+    # the marker is present; pre-swap failures clean temps
+    # and leave previous finals untouched, so a failed
+    # rebuild never deletes a valid bundle. Post-swap
+    # verification failures roll back to priors loudly. A
+    # failed restore preserves all recovery state and fails
+    # loudly instead of deleting the only old directory.
     try:
         memveil_rev = git_rev_or_none(root)
         if memveil_rev is not None:
@@ -1933,6 +1982,22 @@ def main(argv):
         # libgcc before the closure walk consumes it, and prove it
         # satisfies the binary's unwinder needs (a toolchain bump
         # that widens the need refuses here).
+        # Deferred replacement: previous finals stay live until
+        # the new bundle validates and swaps. Crash recovery
+        # runs here, before staging setup wipes its evidence.
+        final = os.path.join(out_dir, tag)
+        tarball = os.path.join(out_dir, tag + ".tar.gz")
+        tmptar = os.path.join(out_dir, ".tmp-" + tag + ".tar.gz")
+        trash = os.path.join(out_dir, ".trash-" + tag)
+        trashtar = os.path.join(
+            out_dir, ".trash-" + tag + ".tar.gz")
+        marker = os.path.join(out_dir, ".swap-" + tag)
+        staged = os.path.join(out_dir, ".stage-" + tag)
+        if not contained(final, out_dir) \
+                or os.path.realpath(final) == os.path.realpath(out_dir):
+            fail("bundle target escapes output dir: %s" % tag)
+        _recover_crashed_swap(staged, tmptar, final, tarball,
+                              trash, trashtar, marker)
         provider_work = os.path.join(out_dir, ".libgcc-" + tag)
         shutil.rmtree(provider_work, ignore_errors=True)
         try:
@@ -1967,7 +2032,6 @@ def main(argv):
                      % (key[0], key[1], roots[key], ebpf_root))
             roots[key] = ebpf_root
 
-        staged = os.path.join(out_dir, ".stage-" + tag)
         bindir = os.path.join(staged, "bin")
         libdir = os.path.join(staged, "lib")
         shutil.rmtree(staged, ignore_errors=True)
@@ -2037,18 +2101,6 @@ def main(argv):
             fail("staged binary version %r differs from the input "
                  "version %r that named the tag"
                  % (version, input_version))
-
-        # Deferred replacement: previous finals stay live until
-        # the new bundle validates and swaps. Only temp names
-        # are cleaned here, with crashed-swap rollback first.
-        final = os.path.join(out_dir, tag)
-        tarball = os.path.join(out_dir, tag + ".tar.gz")
-        tmptar = os.path.join(out_dir, ".tmp-" + tag + ".tar.gz")
-        trash = os.path.join(out_dir, ".trash-" + tag)
-        if not contained(final, out_dir) \
-                or os.path.realpath(final) == os.path.realpath(out_dir):
-            fail("bundle target escapes output dir: %s" % tag)
-        _recover_crashed_swap(final, tmptar, trash)
 
         for sub in ("bpf", "profiles", "docs", "examples"):
             os.makedirs(os.path.join(staged, sub))
@@ -2616,8 +2668,8 @@ def main(argv):
         # bound to the digest computed while writing the
         # verified archive: a swap at any point fails instead
         # of shipping. Pre-swap failures leave previous
-        # finals untouched; post-swap failures drop the
-        # inconsistent pair loudly.
+        # finals untouched; post-swap verification failures
+        # roll back to priors loudly.
         try:
             digest = sha256_file(tmptar)
         except OSError as exc:
@@ -2626,26 +2678,48 @@ def main(argv):
         if digest != written_digest:
             fail("tarball changed after archiving")
         try:
-            _publish_swap(staged, tmptar, final, tarball, trash)
+            _publish_swap(staged, tmptar, final, tarball,
+                          trash, trashtar, marker)
+        except _RestoreFailed as exc:
+            preserve_trash = True
+            fail("bundle publication failed, recovery state "
+                 "kept: %s" % exc)
         except OSError as exc:
             fail("bundle publication failed: %s" % exc)
-        swapped = True
         try:
             published = sha256_file(tarball)
         except OSError as exc:
-            _drop_candidates(out_dir, tag)
+            if _rollback_or_preserve(
+                    final, tarball, trash, trashtar, marker):
+                preserve_trash = True
             fail("published tarball unreadable: %s" % exc)
         if published != written_digest:
-            _drop_candidates(out_dir, tag)
+            if _rollback_or_preserve(
+                    final, tarball, trash, trashtar, marker):
+                preserve_trash = True
             fail("published tarball changed during publication")
+        _drop_path(trash)
+        _drop_path(trashtar)
+        _drop_path(marker)
         print("package-tarball: %s" % tarball)
         print("package-tarball: sha256 %s" % digest)
         print("package-tarball: %d files, MANIFEST.json recorded" %
               len(manifest["files"]))
         return 0
     except BaseException:
-        if swapped:
-            _drop_candidates(out_dir, tag)
+        # A marker left behind means the swap never completed
+        # verification: roll back to priors (or preserve
+        # loudly when unrestorable). Verified publishes
+        # already removed it.
+        if marker is not None and os.path.lexists(marker):
+            try:
+                _rollback_publish(final, tarball, trash,
+                                  trashtar, marker)
+            except _RestoreFailed as exc:
+                preserve_trash = True
+                print("package-tarball: %s; recovery state "
+                      "kept in %s" % (exc, out_dir),
+                      file=sys.stderr)
         raise
     finally:
         if staged is not None:
@@ -2654,8 +2728,13 @@ def main(argv):
             _drop_path(provider_work)
         if tmptar is not None:
             _drop_path(tmptar)
-        if trash is not None:
-            _drop_path(trash)
+        if not preserve_trash:
+            if trash is not None:
+                _drop_path(trash)
+            if trashtar is not None:
+                _drop_path(trashtar)
+            if marker is not None:
+                _drop_path(marker)
         drop_target_dir(fresh_target)
 
 

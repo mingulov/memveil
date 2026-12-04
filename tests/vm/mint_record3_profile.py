@@ -86,9 +86,10 @@ TRACE_HOOKS = [
      " enum dma_data_direction dir, struct io_tlb_pool *mem)"),
 ]
 LC_HOOK_NAMES = [TRACE_HOOKS[0][0], TRACE_HOOKS[1][0],
-                 TRACE_HOOKS[2][0], TRACE_HOOKS[3][0]]
-CP_HOOK_NAMES = [TRACE_HOOKS[4][0], TRACE_HOOKS[5][0],
-                 TRACE_HOOKS[6][0]]
+                 TRACE_HOOKS[2][0], TRACE_HOOKS[3][0],
+                 TRACE_HOOKS[4][0]]
+CP_HOOK_NAMES = [TRACE_HOOKS[5][0], TRACE_HOOKS[6][0],
+                 TRACE_HOOKS[7][0]]
 
 
 def fail(msg):

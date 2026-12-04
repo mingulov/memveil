@@ -4600,10 +4600,10 @@ impl Collector {
             // A measured lifecycle total is always a lower
             // bound: triggers bound the counted concealment
             // classes (one hidden synth each), while
-            // idle-context, marker and contention fallbacks
-            // suppress cleanups without any counter, so the
-            // true loss meets or exceeds the count and detail
-            // never claims complete here. The text is pinned
+            // idle-context, unassigned-cleanup and contention
+            // fallbacks suppress cleanups without any counter,
+            // so the true loss meets or exceeds the count and
+            // detail never claims complete here. The text is pinned
             // by the matrix grammar
             // (kernel_matrix.CONCEAL_LABEL); change both
             // together.

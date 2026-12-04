@@ -72,23 +72,29 @@ def test_outer_enter_arms_unconditionally():
         "outer arming is not unconditional-overwrite"
 
 
-def test_outer_reclaims_own_generation():
-    # Like the unmap path, the synthesizer must tombstone only
-    # the generation it verified, never blind-delete the key.
-    # Unlike the unmap path (whose slot the kernel still holds
-    # at fentry), the synth must not delete after the CAS at
-    # all: the kernel has released the slot, so a concurrent
-    # reuser may have reclaimed the tombstone, and deleting
-    # would take its live generation.
+def test_outer_synthesizes_on_retired_proof_only():
+    # The synthesizer must never blind-spend: it emits iff the
+    # release hook retired exactly this pending generation
+    # (both kernel-observed facts about the same inner), then
+    # deletes the proof so concurrent same-key fexits emit at
+    # most once. No generation-table CAS or delete may remain
+    # in the synth path: the release already retired the slot,
+    # and any live generation there belongs to a reuser.
     src = read(LIFECYCLE)
     m = re.search(
         r"fn try_mv_map_outer\([\s\S]*", src)
     assert m, "outer region not found"
     body = m.group(0)
-    cas = body.find("count_cas(gslot, pending.gen, 0)")
-    assert cas >= 0, "outer reclaim has no compare-and-swap on its slot"
-    emit = body.find("MV_LC_KIND_UNMAP", cas)
-    assert emit > cas, "outer emits before winning the CAS"
+    assert "MV_LC_RETIRED" in body, \
+        "outer exit never consults the retired proof"
+    assert "retired == pending.gen" in body, \
+        "outer exit never matches proof to pending"
+    spend = body.find("MV_LC_RETIRED.remove")
+    assert spend >= 0, "outer exit never spends the proof"
+    emit = body.find("MV_LC_KIND_UNMAP", spend)
+    assert emit > spend, "outer emits before spending the proof"
+    assert "count_cas(gslot, pending.gen, 0)" not in body, \
+        "outer exit still blind-spends the generation table"
     assert "MV_GEN_TABLE.remove" not in body, \
         "outer exit deletes from the generation table"
 
@@ -117,8 +123,9 @@ def test_outer_gen_zero_never_synthesizes():
 def test_release_retires_silently():
     # The release hook retires stranded generations before a
     # reuse can consume them. It guards the frozen argument
-    # layout, takes a live generation by CAS, never emits,
-    # and never deletes (a reuser may reclaim the tombstone
+    # layout, takes a live generation by CAS, records the
+    # retired proof for the outer fexit, never emits, and
+    # never deletes (a reuser may reclaim the tombstone
     # between the CAS and any remove).
     src = read(LIFECYCLE)
     body = _probe_body(src, "try_mv_release")
@@ -128,6 +135,8 @@ def test_release_retires_silently():
         "release never raises ARGCNT"
     assert "count_cas(slot, current, 0)" in body, \
         "release takes no generation by CAS"
+    assert "MV_LC_RETIRED.insert" in body, \
+        "release records no retired proof"
     assert "mv_emit_lc" not in body, \
         "release hook emits (must stay silent)"
     assert "MV_GEN_TABLE.remove" not in body, \

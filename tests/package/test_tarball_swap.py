@@ -3,11 +3,13 @@
 """Unit tests for the tarball packager's tag/swap machinery.
 
 Covers validate_tag's namespace proof (finals never
-dot-prefixed, scratch always is), _drop_candidates
-containment, and _publish_swap semantics: fresh publish,
-rebuild replacement, pre-swap failures keeping priors,
-and temp cleanup. The script is imported by path; only
-the pure filesystem helpers run here, never main().
+dot-prefixed, scratch always is; `.tar.gz` suffix refused),
+_publish_swap semantics (fresh publish, rebuild replacement,
+rollback on dir/tarball failure), _rollback_publish,
+_recover_crashed_swap (marker-gated rollback vs stale
+cleaning), and _drop_path containment. The script is
+imported by path; only the pure filesystem helpers run
+here, never main().
 """
 
 import importlib.util
@@ -34,14 +36,24 @@ pkg = _load_script()
 
 def test_validate_tag_rejects_leading_dot():
     for bad in (".stage-alpha", ".libgcc-alpha", ".tmp-x",
-                ".trash-x", ".hidden", "."):
+                ".trash-x", ".swap-x", ".hidden", "."):
         with pytest.raises(ValueError):
             pkg.validate_tag(bad)
+
+
+def test_validate_tag_rejects_tarball_suffix():
+    # `alpha.tar.gz` would collide as a directory tag with
+    # `alpha`'s archive name.
+    with pytest.raises(ValueError):
+        pkg.validate_tag("alpha.tar.gz")
+    with pytest.raises(ValueError):
+        pkg.validate_tag(".tar.gz")
 
 
 def test_validate_tag_accepts_plain():
     assert pkg.validate_tag("memveil-0.2.0") == "memveil-0.2.0"
     assert pkg.validate_tag("alpha") == "alpha"
+    assert pkg.validate_tag("a.tar") == "a.tar"
 
 
 def test_namespaces_disjoint():
@@ -51,7 +63,10 @@ def test_namespaces_disjoint():
         pkg.validate_tag(tag)
         finals = {tag, tag + ".tar.gz"}
         scratch = {".stage-" + tag, ".libgcc-" + tag,
-                   ".tmp-" + tag + ".tar.gz", ".trash-" + tag}
+                   ".tmp-" + tag + ".tar.gz",
+                   ".trash-" + tag,
+                   ".trash-" + tag + ".tar.gz",
+                   ".swap-" + tag}
         assert not finals & scratch
         for name in scratch:
             with pytest.raises(ValueError):
@@ -64,145 +79,193 @@ def _touch(path, data=b"x"):
         handle.write(data)
 
 
+def _read(path):
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+def _names(out, tag="t"):
+    return {
+        "staged": os.path.join(out, ".stage-" + tag),
+        "tmptar": os.path.join(out, ".tmp-" + tag + ".tar.gz"),
+        "final": os.path.join(out, tag),
+        "tarball": os.path.join(out, tag + ".tar.gz"),
+        "trash": os.path.join(out, ".trash-" + tag),
+        "trashtar": os.path.join(
+            out, ".trash-" + tag + ".tar.gz"),
+        "marker": os.path.join(out, ".swap-" + tag),
+    }
+
+
 def test_publish_swap_fresh(tmp_path):
     out = str(tmp_path)
-    staged = os.path.join(out, ".stage-t")
-    _touch(os.path.join(staged, "bin", "memveil"))
-    tmptar = os.path.join(out, ".tmp-t.tar.gz")
-    _touch(tmptar, b"tar-bytes")
-    final = os.path.join(out, "t")
-    tarball = os.path.join(out, "t.tar.gz")
-    trash = os.path.join(out, ".trash-t")
-    pkg._publish_swap(staged, tmptar, final, tarball, trash)
-    assert os.path.isfile(os.path.join(final, "bin", "memveil"))
-    with open(tarball, "rb") as handle:
-        assert handle.read() == b"tar-bytes"
-    assert not os.path.lexists(staged)
-    assert not os.path.lexists(tmptar)
-    assert not os.path.lexists(trash)
+    n = _names(out)
+    _touch(os.path.join(n["staged"], "bin", "memveil"))
+    _touch(n["tmptar"], b"tar-bytes")
+    pkg._publish_swap(n["staged"], n["tmptar"], n["final"],
+                      n["tarball"], n["trash"],
+                      n["trashtar"], n["marker"])
+    assert os.path.isfile(
+        os.path.join(n["final"], "bin", "memveil"))
+    assert _read(n["tarball"]) == b"tar-bytes"
+    assert not os.path.lexists(n["staged"])
+    assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["trashtar"])
+    assert os.path.isfile(n["marker"])
 
 
 def test_publish_swap_rebuild_replaces(tmp_path):
     out = str(tmp_path)
-    final = os.path.join(out, "t")
-    tarball = os.path.join(out, "t.tar.gz")
-    _touch(os.path.join(final, "old"), b"old")
-    _touch(tarball, b"old-tar")
-    staged = os.path.join(out, ".stage-t")
-    _touch(os.path.join(staged, "new"), b"new")
-    tmptar = os.path.join(out, ".tmp-t.tar.gz")
-    _touch(tmptar, b"new-tar")
-    trash = os.path.join(out, ".trash-t")
-    pkg._publish_swap(staged, tmptar, final, tarball, trash)
-    assert os.path.isfile(os.path.join(final, "new"))
-    assert not os.path.lexists(os.path.join(final, "old"))
-    with open(tarball, "rb") as handle:
-        assert handle.read() == b"new-tar"
-    # Moved-aside priors wait in trash for the caller to drop.
-    assert os.path.isfile(os.path.join(trash, "old"))
-    pkg._drop_path(trash)
-    assert not os.path.lexists(trash)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "old"), b"old")
+    _touch(n["tarball"], b"old-tar")
+    _touch(os.path.join(n["staged"], "new"), b"new")
+    _touch(n["tmptar"], b"new-tar")
+    pkg._publish_swap(n["staged"], n["tmptar"], n["final"],
+                      n["tarball"], n["trash"],
+                      n["trashtar"], n["marker"])
+    assert os.path.isfile(os.path.join(n["final"], "new"))
+    assert not os.path.lexists(os.path.join(n["final"], "old"))
+    assert _read(n["tarball"]) == b"new-tar"
+    # Moved-aside priors wait in trash for post-verification.
+    assert _read(os.path.join(n["trash"], "old")) == b"old"
+    assert _read(n["trashtar"]) == b"old-tar"
+    assert os.path.isfile(n["marker"])
 
 
-def test_publish_swap_restores_on_dir_failure(tmp_path):
+def test_publish_swap_dir_failure_restores(tmp_path):
     out = str(tmp_path)
-    final = os.path.join(out, "t")
-    _touch(os.path.join(final, "old"), b"old")
-    staged = os.path.join(out, ".stage-missing")
-    tmptar = os.path.join(out, ".tmp-t.tar.gz")
-    _touch(tmptar, b"new-tar")
-    tarball = os.path.join(out, "t.tar.gz")
-    trash = os.path.join(out, ".trash-t")
+    n = _names(out)
+    _touch(os.path.join(n["final"], "old"), b"old")
+    # Absent staged: the directory rename raises.
+    _touch(n["tmptar"], b"new-tar")
     with pytest.raises(OSError):
-        pkg._publish_swap(staged, tmptar, final, tarball,
-                          trash)
-    # Priors restored; nothing half-published.
-    with open(os.path.join(final, "old"), "rb") as handle:
-        assert handle.read() == b"old"
-    assert not os.path.lexists(tarball)
-    assert not os.path.lexists(trash)
-    assert os.path.isfile(tmptar)
+        pkg._publish_swap(n["staged"], n["tmptar"],
+                          n["final"], n["tarball"],
+                          n["trash"], n["trashtar"],
+                          n["marker"])
+    # Priors restored; the marker is dropped (rolled back).
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert not os.path.lexists(n["tarball"])
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["marker"])
+    assert os.path.isfile(n["tmptar"])
 
 
 def test_publish_swap_tarball_failure_restores(tmp_path):
-    # F12-R1: when the tarball replace fails, the new dir
-    # is dropped and the moved-aside priors are restored;
-    # the caller never sees a mixed pair.
+    # When the tarball replace fails, the new dir is dropped
+    # and both moved-aside priors are restored; the caller
+    # never sees a mixed pair.
     out = str(tmp_path)
-    final = os.path.join(out, "t")
-    tarball = os.path.join(out, "t.tar.gz")
-    _touch(os.path.join(final, "old"), b"old")
-    _touch(tarball, b"old-tar")
-    staged = os.path.join(out, ".stage-t")
-    _touch(os.path.join(staged, "new"), b"new")
-    tmptar = os.path.join(out, ".tmp-t.tar.gz")
+    n = _names(out)
+    _touch(os.path.join(n["final"], "old"), b"old")
+    _touch(n["tarball"], b"old-tar")
+    _touch(os.path.join(n["staged"], "new"), b"new")
     # Absent tmptar: os.replace raises like any I/O failure.
-    trash = os.path.join(out, ".trash-t")
     with pytest.raises(OSError):
-        pkg._publish_swap(staged, tmptar, final, tarball,
-                          trash)
-    with open(os.path.join(final, "old"), "rb") as handle:
-        assert handle.read() == b"old"
-    with open(tarball, "rb") as handle:
-        assert handle.read() == b"old-tar"
-    assert not os.path.lexists(trash)
-    assert not os.path.lexists(staged)
+        pkg._publish_swap(n["staged"], n["tmptar"],
+                          n["final"], n["tarball"],
+                          n["trash"], n["trashtar"],
+                          n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["trashtar"])
+    assert not os.path.lexists(n["marker"])
+    assert not os.path.lexists(n["staged"])
+
+
+def test_rollback_publish_restores_pair(tmp_path):
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "new"), b"new")
+    _touch(n["tarball"], b"new-tar")
+    _touch(os.path.join(n["trash"], "old"), b"old")
+    _touch(n["trashtar"], b"old-tar")
+    _touch(n["marker"], b"swap\n")
+    pkg._rollback_publish(n["final"], n["tarball"],
+                          n["trash"], n["trashtar"],
+                          n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(
+        os.path.join(n["final"], "new"))
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["trashtar"])
+    assert not os.path.lexists(n["marker"])
 
 
 def test_recover_crashed_swap_rolls_back(tmp_path):
-    # F12-R2: final + trash + tmptar all present means a
-    # crash between dir swap and tarball replace; the new
-    # dir is dropped and the moved-aside finals restored.
+    # Marker + staged absent: the directory rename ran, so
+    # the live names are new; drop them and restore both
+    # trashes. Covers the first-publish window too (no
+    # trash: finals simply vanish, never half-published).
     out = str(tmp_path)
-    final = os.path.join(out, "t")
-    _touch(os.path.join(final, "new"), b"new")
-    trash = os.path.join(out, ".trash-t")
-    _touch(os.path.join(trash, "old"), b"old")
-    tmptar = os.path.join(out, ".tmp-t.tar.gz")
-    _touch(tmptar, b"new-tar")
-    pkg._recover_crashed_swap(final, tmptar, trash)
-    with open(os.path.join(final, "old"), "rb") as handle:
-        assert handle.read() == b"old"
+    n = _names(out)
+    _touch(os.path.join(n["final"], "new"), b"new")
+    _touch(n["tarball"], b"new-tar")
+    _touch(os.path.join(n["trash"], "old"), b"old")
+    _touch(n["trashtar"], b"old-tar")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"swap\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
     assert not os.path.lexists(
-        os.path.join(final, "new"))
-    assert not os.path.lexists(trash)
-    assert not os.path.lexists(tmptar)
+        os.path.join(n["final"], "new"))
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["trashtar"])
+    assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_recover_marker_with_staged_drops_temps(tmp_path):
+    # Marker + staged present: the directory rename never
+    # ran, so live names are old; a moved-aside trash is
+    # restored, temps are dropped.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["staged"], "new"), b"new")
+    _touch(os.path.join(n["trash"], "old"), b"old")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"swap\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["staged"])
+    assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["marker"])
 
 
 def test_recover_cleans_stale_temps(tmp_path):
-    # Other combinations only clean temps: stale tmptar
-    # alone vanishes, and trash restores when the live
-    # name is free.
+    # No marker: drop stale temps only. Verified-publish
+    # trash leftovers vanish; live finals are untouched.
     out = str(tmp_path)
-    final = os.path.join(out, "t")
-    tmptar = os.path.join(out, ".tmp-t.tar.gz")
-    trash = os.path.join(out, ".trash-t")
-    _touch(tmptar, b"stale")
-    pkg._recover_crashed_swap(final, tmptar, trash)
-    assert not os.path.lexists(tmptar)
-    _touch(os.path.join(trash, "old"), b"old")
-    pkg._recover_crashed_swap(final, tmptar, trash)
-    with open(os.path.join(final, "old"), "rb") as handle:
-        assert handle.read() == b"old"
-    assert not os.path.lexists(trash)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "live"), b"live")
+    _touch(n["tarball"], b"live-tar")
+    _touch(os.path.join(n["trash"], "old"), b"old")
+    _touch(n["trashtar"], b"old-tar")
+    _touch(n["tmptar"], b"stale")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert _read(os.path.join(n["final"], "live")) == b"live"
+    assert _read(n["tarball"]) == b"live-tar"
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["trashtar"])
+    assert not os.path.lexists(n["tmptar"])
 
 
-def test_drop_candidates_never_escapes(tmp_path):
+def test_drop_path_never_escapes(tmp_path):
     out = str(tmp_path)
-    outside = os.path.join(str(tmp_path), "outside")
-    _touch(os.path.join(outside, "keep"), b"keep")
-    pkg._drop_candidates(out, "..")
-    pkg._drop_candidates(out, ".stage-x")
-    with open(os.path.join(outside, "keep"), "rb") as handle:
-        assert handle.read() == b"keep"
-
-
-def test_drop_candidates_removes_pair(tmp_path):
-    out = str(tmp_path)
-    final = os.path.join(out, "t")
-    tarball = os.path.join(out, "t.tar.gz")
-    _touch(os.path.join(final, "bin", "memveil"))
-    _touch(tarball, b"tar")
-    pkg._drop_candidates(out, "t")
-    assert not os.path.lexists(final)
-    assert not os.path.lexists(tarball)
+    keep = os.path.join(out, "keep")
+    _touch(os.path.join(keep, "f"), b"keep")
+    pkg._drop_path(os.path.join(out, "nope"))
+    pkg._drop_path(os.path.join(out, ".stage-x"))
+    assert _read(os.path.join(keep, "f")) == b"keep"

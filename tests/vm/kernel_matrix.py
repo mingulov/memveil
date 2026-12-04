@@ -171,7 +171,9 @@ _PROBE_SNIPPET = {
 
 _DIR_MAPS = {"map": "mapd", "copy": "copyd"}
 
-_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+# Canonical 64-hex: fullmatch only. `match` with `$` would accept a
+# trailing newline, letting matching malformed hashes pass.
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
 class LockError(ValueError):
@@ -246,7 +248,7 @@ def _no_extra(doc, allowed, what):
 
 
 def _need_sha(val, what):
-    _need(isinstance(val, str) and _HEX64.match(val),
+    _need(isinstance(val, str) and _HEX64.fullmatch(val),
           "bad %s" % what)
 
 
@@ -2882,9 +2884,13 @@ def persisted_counts(lines):
         if not line:
             continue
         try:
-            kind = json.loads(line).get("kind")
+            data = json.loads(line)
         except ValueError:
             raise ValueError("malformed events line %d" % num)
+        if not isinstance(data, dict):
+            raise ValueError(
+                "events line %d is not an object" % num)
+        kind = data.get("kind")
         if not kind or not isinstance(kind, str):
             raise ValueError("events line %d lacks kind" % num)
         counts[kind] = counts.get(kind, 0) + 1
@@ -3242,13 +3248,13 @@ def check_loaded_objects(artifacts, session, objects):
     fails = []
     for obj in sorted(objects):
         sha = loaded.get(obj)
-        if not isinstance(sha, str) or not _HEX64.match(sha):
+        if not isinstance(sha, str) or not _HEX64.fullmatch(sha):
             fails.append("%s loaded-object hash missing "
                          "or malformed" % obj)
             continue
         sidecar = bpf.get(obj)
         if not isinstance(sidecar, str) \
-                or not _HEX64.match(sidecar):
+                or not _HEX64.fullmatch(sidecar):
             continue
         if sha != sidecar:
             fails.append("%s loaded %r, sidecar %r"
@@ -3265,7 +3271,7 @@ def check_artifacts(artifacts, tools):
     if not binary.get("path"):
         fails.append("binary path missing")
     if not isinstance(binary.get("sha256"), str) \
-            or not _HEX64.match(binary["sha256"]):
+            or not _HEX64.fullmatch(binary["sha256"]):
         fails.append("binary sha256 malformed")
     if artifacts.get("mode") == "deb" \
             and not artifacts.get("dpkg_version"):
@@ -3273,7 +3279,7 @@ def check_artifacts(artifacts, tools):
     bpf = artifacts.get("bpf") or {}
     for obj in ("attempt", "lifecycle", "copy"):
         if not isinstance(bpf.get(obj), str) \
-                or not _HEX64.match(bpf[obj]):
+                or not _HEX64.fullmatch(bpf[obj]):
             fails.append("bpf %s sha256 malformed" % obj)
     for key in ("bpftrace", "bpftool"):
         if artifacts.get(key) != (tools or {}).get(key):
@@ -4353,6 +4359,27 @@ def evaluate_row(ev):
                 add("busy_conceal_label", not fails,
                     "; ".join(fails)
                     or "concealment label matches admission")
+            if busy_loss is None:
+                add("busy_recursion_reported", False,
+                    "busy recursion needs session loss")
+            else:
+                try:
+                    if "copy" in channels:
+                        b_def = deferred_from_session(
+                            busy_session)
+                        b_rec = recovered_from_session(
+                            busy_session)
+                    else:
+                        b_def = b_rec = 0
+                    fails = check_recursion_reported(
+                        busy_miss, busy_start, busy_end,
+                        busy_loss["recursion_missed"],
+                        b_def, b_rec)
+                except (OracleError, ValueError) as exc:
+                    fails = ["misses: %s" % exc]
+                add("busy_recursion_reported", not fails,
+                    "; ".join(fails)
+                    or "busy recursion misses reported")
     if ev.get("busy_validate_rc") == 0:
         add("busy_valid", True,
             (ev.get("busy_validate_out") or "").strip()[:120])
@@ -6062,15 +6089,18 @@ def validate_row_receipt(doc, entry=None):
     return doc
 
 
-def _rederive_pass_evidence(row, doc):
+def _rederive_pass_evidence(row, doc, entry=None):
     """Supporting evidence for an admitted PASS parses.
 
     The verdict booleans alone prove nothing: the session,
     events, oracle samples, bpftool snapshots, and workload
     the checks claim about must exist and parse, with the
     oracle bracketing the session window. A retained busy
-    leg needs its session, snapshots, and span. Returns a
-    reason, or None when the evidence supports the verdict.
+    leg needs its session, snapshots, and span. When the
+    lock entry binds the row, required channels derive from
+    its admitted capabilities, never from the receipt alone.
+    Returns a reason, or None when the evidence supports
+    the verdict.
     """
     row = Path(row)
     try:
@@ -6097,6 +6127,17 @@ def _rederive_pass_evidence(row, doc):
         kinds = [KINDS[chan][0] for chan in channels]
     except (KeyError, TypeError):
         return "receipt channels reject the verdict"
+    if entry is not None:
+        try:
+            want = []
+            for cap in CAPS:
+                if entry["expected"][cap]["verdict"] \
+                        == "admitted":
+                    want.extend(CAP_CHANNELS[cap])
+        except (KeyError, TypeError):
+            return "lock entry cannot support the verdict"
+        if sorted(channels) != sorted(want):
+            return "receipt channels drift from lock admissions"
     try:
         text = events_path.read_text()
     except OSError:
@@ -6148,9 +6189,17 @@ def _rederive_pass_evidence(row, doc):
         parse_miss_samples(snap_lists)
     except OracleError as exc:
         return "progs snapshots malformed (%s)" % exc
-    expected = doc["expected"]
-    admitted = [cap for cap in CAPS
-                if expected[cap]["verdict"] == "admitted"]
+    if entry is not None:
+        try:
+            exp = entry["expected"]
+            admitted = [cap for cap in CAPS
+                        if exp[cap]["verdict"] == "admitted"]
+        except (KeyError, TypeError):
+            return "lock entry cannot support the verdict"
+    else:
+        expected = doc["expected"]
+        admitted = [cap for cap in CAPS
+                    if expected[cap]["verdict"] == "admitted"]
     try:
         hooks = _row_json(row, "hooks.json")
     except ValueError:
@@ -6175,6 +6224,7 @@ def _rederive_pass_evidence(row, doc):
                 AttributeError):
             return "busy/cap/session.json cannot support " \
                 "the verdict"
+        busy_lists = []
         for idx in range(3):
             try:
                 progs = _row_json(
@@ -6182,15 +6232,45 @@ def _rederive_pass_evidence(row, doc):
             except ValueError:
                 return "busy/progs%d.json cannot support " \
                     "the verdict" % idx
-            if not isinstance(progs, list):
+            if not isinstance(progs, list) or not progs:
                 return "busy/progs%d.json cannot support " \
                     "the verdict" % idx
+            busy_lists.append((idx, progs))
+        try:
+            parse_miss_samples(busy_lists)
+        except OracleError as exc:
+            return "busy/progs snapshots malformed (%s)" % exc
+        have = []
+        for _, progs in busy_lists:
+            names = set()
+            for prog in progs:
+                full = prog.get("name", "")
+                names.add(full)
+                names.add(_base_prog_name(full))
+            have.append(names)
+        want_oracle = [ORACLE_INTERVAL_PROG]
+        for probe in kept:
+            want_oracle.extend(ORACLE_PROGS[probe])
+        for prog in want_oracle:
+            for idx in range(3):
+                if prog not in have[idx]:
+                    return "busy/progs%d.json lacks oracle " \
+                        "program %s" % (idx, prog)
+        want_mv = [prog for chan in channels
+                   for prog in CHAN_MV_PROGS[chan]]
+        for prog in want_mv:
+            if prog not in have[1]:
+                return "busy/progs1.json lacks memveil " \
+                    "program %s" % prog
+            if prog in have[0] or prog in have[2]:
+                return "busy memveil program %s present " \
+                    "outside record" % prog
         if _row_text(row, "busy/times.json") is None:
             return "busy/times.json missing for the verdict"
     return None
 
 
-def _rederive_cross_check(row, doc):
+def _rederive_cross_check(row, doc, entry=None):
     """Receipt claims against the sibling bytes, or a reason."""
     row = Path(row)
     files = {entry["name"]: entry for entry in doc["files"]}
@@ -6295,7 +6375,7 @@ def _rederive_cross_check(row, doc):
         return "vng.exit drifts from the receipt"
     if mode == "matrix" and measured and admitted \
             and doc["actual"]["ok"]:
-        return _rederive_pass_evidence(row, doc)
+        return _rederive_pass_evidence(row, doc, entry)
     return None
 
 
@@ -6377,7 +6457,7 @@ def rederive_row(row_dir, rec=None, entry=None):
     if got != want:
         return False, "row files drift from the receipt"
     try:
-        reason = _rederive_cross_check(row, doc)
+        reason = _rederive_cross_check(row, doc, entry)
     except ValueError as exc:
         return False, "row evidence unreadable: %s" % exc
     if reason is not None:

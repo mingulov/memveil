@@ -527,15 +527,16 @@ def run(argv):
     if "attempt-trace" in admitted:
         need.append("tp")
     if "mapping-lifecycle" in admitted:
-        need.extend(["map", "unmap"])
+        need.extend(["map", "unmap", "rel"])
     if "copy-actual" in admitted:
         need.extend(["copy", "syncc", "syncd"])
     keep = [p for p in need if p not in omitted]
     if not keep:
         fail("no oracle probes for admitted caps %s (omitted %s)"
              % (admitted, omitted))
-    omit_for_oracle = [p for p in ("tp", "map", "unmap", "copy",
-                                   "syncc", "syncd") if p not in keep]
+    omit_for_oracle = [p for p in ("tp", "map", "unmap", "rel",
+                                   "copy", "syncc", "syncd")
+                       if p not in keep]
     try:
         oracle_mode = select_oracle_mode(btf_present, keep)
     except ValueError as exc:

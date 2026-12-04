@@ -294,7 +294,7 @@
         "mapping-lifecycle": {"verdict": "refused", "reason_class": "lockdown"},
         "copy-actual": {"verdict": "refused", "reason_class": "lockdown"}
       },
-      "oracle": {"omitted": ["tp", "map", "unmap", "copy", "syncc", "syncd"]},
+      "oracle": {"omitted": ["tp", "map", "unmap", "rel", "copy", "syncc", "syncd"]},
       "boot_append": ["lockdown=confidentiality"],
       "source": {
         "kind": "archive",

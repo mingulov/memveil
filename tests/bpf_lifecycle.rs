@@ -103,9 +103,10 @@ fn lifecycle_map_geometries_match_c() {
             "mv_gen_next",
             "mv_gen_table",
             "mv_lc_pending",
+            "mv_lc_retired",
             "mv_lifecycle"
         ],
-        "lifecycle object must carry exactly the 5 C maps"
+        "lifecycle object must carry exactly the 6 C maps"
     );
     let counts = object
         .maps
@@ -141,4 +142,11 @@ fn lifecycle_map_geometries_match_c() {
     assert_eq!(pending.map_type(), BPF_MAP_TYPE_HASH);
     assert_eq!((pending.key_size(), pending.value_size()), (32, 32));
     assert_eq!(pending.max_entries(), 1024);
+    let retired = object
+        .maps
+        .get("mv_lc_retired")
+        .expect("object must contain the mv_lc_retired map");
+    assert_eq!(retired.map_type(), BPF_MAP_TYPE_HASH);
+    assert_eq!((retired.key_size(), retired.value_size()), (16, 8));
+    assert_eq!(retired.max_entries(), 1024);
 }

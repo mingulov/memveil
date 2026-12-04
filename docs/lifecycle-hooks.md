@@ -30,6 +30,7 @@ document whose bindings hold declares them supported.
 | `mv_map_enter` | fentry | `swiotlb_map` |
 | `mv_map_outer` | fexit | `swiotlb_map` |
 | `mv_unmap` | fentry | `__swiotlb_tbl_unmap_single` |
+| `mv_release` | fentry | `swiotlb_release_slots` |
 | `mv_sync_device` | fentry | `__swiotlb_sync_single_for_device` |
 | `mv_sync_cpu` | fentry | `__swiotlb_sync_single_for_cpu` |
 | `mv_bounce` | fentry | `swiotlb_bounce` |
@@ -78,8 +79,8 @@ Each requested extra capability also binds its hooks
 one by one: every named hook must be a `tracing` hook whose
 (function, attach) pair is a frozen member of that
 capability (`mapping-lifecycle` needs exactly the map fexit,
-the outer-map fentry and fexit, plus the unmap fentry;
-`copy-actual` needs exactly the two
+the outer-map fentry and fexit, the unmap fentry, plus the
+release fentry; `copy-actual` needs exactly the two
 sync fentries plus the bounce fentry) with the exact frozen
 signature text, and every frozen member must be named. A
 wrong function, a wrong attach point, a missing or extra
@@ -114,6 +115,8 @@ void __swiotlb_tbl_unmap_single(struct device *dev,
     phys_addr_t tlb_addr, size_t mapping_size,
     enum dma_data_direction dir, unsigned long attrs,
     struct io_tlb_pool *pool);
+void swiotlb_release_slots(struct device *dev,
+    phys_addr_t tlb_addr, struct io_tlb_pool *pool);
 void __swiotlb_sync_single_for_device(struct device *dev,
     phys_addr_t tlb_addr, size_t size,
     enum dma_data_direction dir, struct io_tlb_pool *pool);
@@ -348,25 +351,26 @@ detail unreadable: ...` without a copy channel).
   map with a direct slot release that bypasses the hooked
   unmap; `mv_map_outer` then synthesizes the wire-identical
   cleanup record (skip-sync forced) for assigned generations
-  and takes the generation back, so the event stream stays
-  exact on both shapes. Unassigned maps synthesize nothing:
+  with retired proof, so the event stream stays exact on
+  both shapes. Unassigned maps synthesize nothing:
   an earlier revision spent an owner-CAS mark here, but a
   same-task IRQ reusing the slot shares pid_tgid and could
   take the mark, emitting a phantom duplicate with no kernel
   event behind it; the mark table is gone with the phantom.
   A silent fentry probe on `swiotlb_release_slots`
   retires the generation for any released slot before the
-  allocator can hand it to a reuse: on hooked paths the
-  unmap takes first and the release delete no-ops, on
-  bypass paths the release delete wins, so stranded
-  generations vanish instead of diverting later claims.
-  The synth never deletes after its CAS (deleting could
-  take a reuser's live generation reclaimed from the
-  tombstone; the tombstone is functional). pid_tgid 0
-  (interrupt context on an idle CPU) never synthesizes,
-  since the pid gate cannot separate two idle CPUs arming
-  the same key, and the outer exit spends its pending
-  entry and returns before synthesis.
+  allocator can hand it to a reuse, and records the retired
+  proof: on hooked paths the unmap takes first, emits the
+  real record, and the release writes no proof, so the
+  fexit stays silent; on bypass paths the release wins and
+  the fexit emits exactly when its pending gen matches the
+  proof. Both are kernel-observed facts about the same
+  inner, so the record is tied to the invocation that
+  released it: no phantoms, no blind spend against a nested
+  live map. pid_tgid 0 (interrupt context on an idle CPU)
+  never synthesizes, since the pid gate cannot separate two
+  idle CPUs arming the same key, and the outer exit spends
+  its pending entry and returns before synthesis.
 - Fallback accounting: when the outer exit cannot
   correlate (a missed inner or enter, a full arming table, a
   same-key overwrite, a snapshot/remove race, or pid_tgid 0,

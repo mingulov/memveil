@@ -736,7 +736,8 @@ def test_parse_committed_lock():
         assert by_id[ident]["oracle"]["omitted"] == []
     assert sorted(
         by_id["7.0.14-lockdown"]["oracle"]["omitted"]) == [
-            "copy", "map", "syncc", "syncd", "tp", "unmap"]
+            "copy", "map", "rel", "syncc", "syncd", "tp",
+            "unmap"]
 
 
 def test_lock_has_every_matrix_row():
@@ -7539,7 +7540,11 @@ def test_rederive_pass_needs_busy_evidence(tmp_path):
     (row / "busy" / "cap" / "session.json").write_text(
         _row_session_text())
     for idx in range(3):
-        (row / "busy" / ("progs%d.json" % idx)).write_text("[]")
+        progs = _row_oracle_progs()
+        if idx == 1:
+            progs = progs + _row_mv_progs()
+        (row / "busy" / ("progs%d.json" % idx)).write_text(
+            json.dumps(progs))
     (row / "busy" / "times.json").write_text("{}")
     (row / "receipt.json").unlink()
     doc = km.write_row_receipt(row, rec, _lock_entry(),
@@ -8854,10 +8859,12 @@ def test_run_one_receipt_binds_row_oracle_version(tmp_path,
         "bpftool": "bpftool v7.6.0"}
 
 
-def _matrix_out(tmp_path, rec=None, entry=None, ctx=None):
+def _matrix_out(tmp_path, rec=None, entry=None, ctx=None,
+                job=None):
     out = tmp_path / "out"
     out.mkdir()
-    row = _admitted_row(out)
+    extra = {} if job is None else {"job.json": json.dumps(job)}
+    row = _admitted_row(out, **extra)
     rec = _row_rec() if rec is None else rec
     entry = _lock_entry() if entry is None else entry
     ctx = _row_ctx() if ctx is None else ctx
@@ -9045,7 +9052,13 @@ _DISTRO_SOURCE_SWAPS = ("package-sha", "banner", "kind")
 def test_row_receipt_distro_bound_readback_refuses_swap(
         tmp_path, swap):
     entry = _distro_entry()
-    pinned = json.loads(json.dumps(entry))
+    # The row evaluates the attempt channel only; the bound
+    # entry admits exactly it (source still pinned).
+    pinned = _attempt_only_entry()
+    pinned["id"] = entry["id"]
+    pinned["release"] = entry["release"]
+    pinned["upstream"] = entry["upstream"]
+    pinned["source"] = json.loads(json.dumps(entry["source"]))
     row = _distro_admitted_row(tmp_path)
     rec = _distro_row_rec()
     doc = km.write_row_receipt(row, rec, entry,
@@ -9200,11 +9213,24 @@ def test_verify_matrix_out_list_rec_refuses(tmp_path):
                for problem in report["problems"])
 
 
+def _attempt_only_entry():
+    verdicts = {
+        cap: {"verdict": "admitted" if cap == "attempt-trace"
+              else "refused",
+              "reason_class": "live-verified"
+              if cap == "attempt-trace" else "live-refused"}
+        for cap in km.CAPS}
+    return _lock_entry(verdicts=verdicts)
+
+
 def test_verify_matrix_out_resolves_lock_entries(tmp_path):
     # F10: supplied lock entries bind each row id; an
-    # unknown row id refuses.
-    out = _matrix_out(tmp_path)
-    report = km.verify_matrix_out(str(out), [_lock_entry()])
+    # unknown row id refuses. The row evaluates the attempt
+    # channel only, so the binding entry admits exactly it.
+    entry = _attempt_only_entry()
+    job = dict(_row_job(), admitted=["attempt-trace"])
+    out = _matrix_out(tmp_path, entry=entry, job=job)
+    report = km.verify_matrix_out(str(out), [entry])
     assert report["ok"] is True, report
     other = _lock_entry()
     other["id"] = "9.9"
@@ -9214,9 +9240,23 @@ def test_verify_matrix_out_resolves_lock_entries(tmp_path):
                for problem in report["problems"])
 
 
+def test_verify_matrix_out_refuses_channel_drift(tmp_path):
+    # Round 3: required channels derive from the lock's
+    # admitted capabilities, never from the receipt alone.
+    # The row evaluates attempt only; an entry admitting
+    # all three refuses.
+    out = _matrix_out(tmp_path)
+    report = km.verify_matrix_out(str(out), [_lock_entry()])
+    assert report["ok"] is False
+    assert any("drift from lock admissions" in row["detail"]
+               for row in report["rows"])
+
+
 def _verify_lock(tmp_path):
+    # The verify rows evaluate the attempt channel only, so
+    # the binding lock admits exactly it.
     path = tmp_path / "kernels.lock.json"
-    path.write_text(json.dumps(_lock_doc()))
+    path.write_text(json.dumps(_lock_doc([_attempt_only_entry()])))
     return str(path)
 
 

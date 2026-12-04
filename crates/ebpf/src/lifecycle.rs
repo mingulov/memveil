@@ -156,6 +156,21 @@ static MV_LC_PENDING: HashMap<PendKey, PendVal> = HashMap::with_max_entries(1024
 /// nothing (see the module header), so no mark is ever written.
 /// A previous revision kept `mv_unmap_seen` for outer-exit
 /// synthesis; it is gone with the phantom it enabled.
+///
+/// Retired-by-release proof, keyed like the generation table.
+/// The release hook writes the retired generation only when its
+/// CAS wins live->0; the outer fexit emits a fail-path cleanup
+/// iff its pending assigned gen matches. Both are
+/// kernel-observed facts about the same inner, so the record is
+/// tied to the invocation that released the generation: no
+/// phantoms, no blind spend. Tombstones and absent keys write
+/// nothing, so a hooked unmap's prior take suppresses any later
+/// synth for the same inner. Stale entries (overwritten
+/// pendings, missed fexits) carry old gens that never match a
+/// live pending; a full table refuses the write and the fexit
+/// stays silent. Same 1024-slot accepted pattern as pending.
+#[map(name = "mv_lc_retired")]
+static MV_LC_RETIRED: HashMap<GenKey, u64> = HashMap::with_max_entries(1024, 0);
 
 /// Resolve one kernel direction to the wire encoding (TO 1, FROM 2, BIDI 0);
 /// `None` when the value matches nothing (including negatives). Callers
@@ -459,16 +474,17 @@ fn try_mv_unmap(ctx: &FEntryContext) {
 
 /// fentry on `swiotlb_release_slots`: silently retire the generation
 /// for the released slot before the allocator can hand the slot to a
-/// reuse. Never emits: on hooked paths the unmap entry runs first
-/// (it is the emitter) and takes first, so this delete no-ops there
-/// by CAS ordering; on bypassing paths (the map fail path on kernels
-/// that inline the hooked call away, the free path) this is the only
-/// cleanup signal, and deleting keeps a later reuse from consuming
-/// a stranded generation. Deletion is ownership-free: a release
+/// reuse, and record the proof for the outer fexit. Never emits: on
+/// hooked paths the unmap entry runs first (it is the emitter) and
+/// takes first, so this CAS no-ops there by ordering and writes no
+/// proof; on bypassing paths (the map fail path on kernels that
+/// inline the hooked call away, the free path) this is the only
+/// cleanup signal, and retiring keeps a later reuse from consuming
+/// a stranded generation. Retirement is ownership-free: a release
 /// means the slot is free, so any live generation for it is stale
-/// by definition. No delete follows the CAS win (same reason as
-/// the outer synth: a concurrent reuser may reclaim the zero
-/// tombstone between the CAS and any remove).
+/// by definition. No delete follows the CAS win (a concurrent
+/// reuser may reclaim the zero tombstone between the CAS and any
+/// remove).
 #[fentry(function = "swiotlb_release_slots")]
 pub fn mv_release(ctx: FEntryContext) -> i32 {
     try_mv_release(&ctx);
@@ -485,8 +501,13 @@ fn try_mv_release(ctx: &FEntryContext) {
     let key = GenKey { dev, tlb: tlb_addr };
     if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(key) {
         let current = unsafe { *slot };
-        if current != 0 {
-            let _ = unsafe { count_cas(slot, current, 0) };
+        if current != 0 && unsafe { count_cas(slot, current, 0) } == current {
+            // Won the retire: record the proof the outer fexit
+            // spends. BPF_ANY: a stale predecessor is garbage
+            // (gens never repeat, so it can never match a live
+            // pending); a full table refuses and the fexit
+            // stays silent.
+            let _ = MV_LC_RETIRED.insert(&key, &current, BPF_ANY as u64);
         }
     }
 }
@@ -503,21 +524,23 @@ fn try_mv_release(ctx: &FEntryContext) {
 /// Fallback accounting: a skipped synthesis is never a wrong
 /// record, only pre-synth behavior. On bypassing kernels the
 /// map record stands while an unassigned cleanup unmap is
-/// missing (gen-0 never synthesizes); assigned cleanups still
-/// synthesize through the generation CAS path. A stranded
-/// generation no longer diverts later claims into wrong
-/// pairings: the release hook retires it at the kernel's own
-/// release, so a later reuse claims fresh or reports an
-/// honest GEN_MISS. On hooked kernels the real unmap still
-/// fires and the fallback loses nothing. No counter channel
-/// exists for never-attempted emits: the six counts slots are
-/// frozen and the flags word voids the epoch. Triggers are a
-/// missed inner or enter (recursion guard; counted in the
-/// program misses), 1024 simultaneously in-flight outers
-/// (table full), two tasks mapping the identical buffer with
-/// overlapping outers (overwrite), a snapshot/remove race,
-/// or pid_tgid 0 (idle context, including softirq/NAPI
-/// mapping on an idle CPU, never synthesizes).
+/// missing (gen-0 never synthesizes); assigned cleanups emit
+/// only with retired proof from the release hook, so a
+/// missed release (or a full retired table) also falls back
+/// silently. A stranded generation no longer diverts later
+/// claims into wrong pairings: the release hook retires it at
+/// the kernel's own release, so a later reuse claims fresh or
+/// reports an honest GEN_MISS. On hooked kernels the real
+/// unmap still fires and the fallback loses nothing. No
+/// counter channel exists for never-attempted emits: the six
+/// counts slots are frozen and the flags word voids the epoch.
+/// Triggers are a missed inner or enter (recursion guard;
+/// counted in the program misses), 1024 simultaneously
+/// in-flight outers (table full), two tasks mapping the
+/// identical buffer with overlapping outers (overwrite), a
+/// snapshot/remove race, or pid_tgid 0 (idle context,
+/// including softirq/NAPI mapping on an idle CPU, never
+/// synthesizes).
 #[fentry(function = "swiotlb_map")]
 pub fn mv_map_enter(ctx: FEntryContext) -> i32 {
     try_mv_map_enter(&ctx);
@@ -551,17 +574,18 @@ fn try_mv_map_enter(ctx: &FEntryContext) {
 }
 
 /// fexit on `swiotlb_map`: synthesize the cleanup unmap the fail path
-/// hides, for assigned generations only. Newer kernels release the
-/// failed outer map with a direct `swiotlb_release_slots` call,
-/// bypassing `__swiotlb_tbl_unmap_single`, so `mv_unmap` never fires
-/// and the claimed generation leaks. When the outer call fails after
-/// a tracked inner success and the generation is still claimed (no
-/// real unmap ran), emit the unmap record the old kernels produce and
-/// take the generation back. The record is wire-identical to a hooked
-/// cleanup (skip-sync forced, as the fail path always skips the CPU
-/// sync), so consumers need no change. Diverted (gen-0) inners never
-/// synthesize (see the module header); the release hook retires
-/// stranded generations instead.
+/// hides, for assigned generations with retired proof only. Newer
+/// kernels release the failed outer map with a direct
+/// `swiotlb_release_slots` call, bypassing
+/// `__swiotlb_tbl_unmap_single`, so `mv_unmap` never fires. When
+/// the outer call fails after a tracked inner success and the
+/// release hook retired exactly this pending generation, emit the
+/// unmap record the old kernels produce. The record is
+/// wire-identical to a hooked cleanup (skip-sync forced, as the
+/// fail path always skips the CPU sync), so consumers need no
+/// change. Without the proof (hooked unmap already emitted, or
+/// the release never ran) the exit stays silent. Diverted
+/// (gen-0) inners never synthesize (see the module header).
 ///
 /// Residual: spending a live correlation needs a missed nested
 /// exit. Strict LIFO same-task nesting always falls back cleanly
@@ -658,42 +682,35 @@ fn try_mv_map_outer(ctx: &FExitContext) {
         let _ = MV_LC_PENDING.remove(&pkey);
         return;
     }
-    // CAS first, emit only on a won CAS: a concurrent unmap for
-    // the same generation must win exactly one record between
-    // the two emitters. A won CAS with a lost record still
-    // frees the generation; a lost CAS stays silent because
-    // the concurrent unmap emitted.
-    if let Some(gslot) = MV_GEN_TABLE.get_ptr_mut(key) {
-        if unsafe { count_cas(gslot, pending.gen, 0) } == pending.gen {
-            // The fail path forces skip-sync; the record matches
-            // what the hooked cleanup emits on kernels that
-            // call it. No delete follows: the kernel has released
-            // the slot, so a concurrent reuser may reclaim the
-            // zero tombstone between the CAS and any remove, and
-            // deleting then would take its live generation. The
-            // tombstone is functional (claim reclaims it; gen-path
-            // exits stay silent on it; unmap flags it GEN_MISS),
-            // exactly like a failed delete anywhere else. Every
-            // synth now leaves one (previously deleted): tombstones
-            // are reused (not freed) by same-key claims, and slots
-            // return to absent only through a same-key unmap's
-            // delete after it takes a live generation, or the
-            // lost-map cleanup's CAS-and-delete (an unmap landing
-            // directly on a tombstone flags GEN_MISS without
-            // deleting). Past 32768 distinct keys all new keys
-            // divert honest GEN_UNASSIGNED until reuse relieves
-            // the pressure. No worse than the base (which leaked
-            // live generations that also block reclaim); the
-            // alternative (delete after CAS) would take reusers'
-            // live generations.
-            mv_emit_lc(
-                MV_LC_KIND_UNMAP,
-                MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC,
-                u64::from(wdir),
-                mapping_size,
-                pending.gen,
-            );
-        }
+    // Retired-proof synth: emit iff the release hook retired
+    // exactly this pending generation. The pending entry proves
+    // this outer failed its tracked inner; the retired entry
+    // proves the kernel released that generation. Both are
+    // kernel-observed facts, so the record is tied to the
+    // invocation that released it: no phantoms, no blind spend
+    // against a nested live map. A hooked unmap's prior take
+    // leaves no retired entry, so the fexit stays silent there
+    // (exactly one record, the real unmap). The spend deletes
+    // the proof, so concurrent same-key fexits emit at most
+    // once between them. The table itself is untouched: the
+    // release already retired it, and any live generation there
+    // now belongs to a reuser.
+    let retired = match MV_LC_RETIRED.get_ptr_mut(&key) {
+        Some(slot) => unsafe { *slot },
+        None => 0,
+    };
+    if retired == pending.gen {
+        let _ = MV_LC_RETIRED.remove(&key);
+        // The fail path forces skip-sync; the record matches
+        // what the hooked cleanup emits on kernels that
+        // call it.
+        mv_emit_lc(
+            MV_LC_KIND_UNMAP,
+            MV_LC_FLAG_OK | MV_LC_FLAG_SKIP_SYNC,
+            u64::from(wdir),
+            mapping_size,
+            pending.gen,
+        );
     }
     let _ = MV_LC_PENDING.remove(&pkey);
 }
