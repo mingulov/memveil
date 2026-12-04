@@ -418,13 +418,20 @@ def quiescence_only(stop):
             == int(stop["in_flight_at_close"]))
 
 
+LOWER_BOUND_LABEL = "lifecycle loss counts are a lower bound"
+
+
 def audit_session_verdict(obj):
     name, bps, delivered = check_verdict(obj["verdict"],
                                          "session.verdict")
     detail = obj["quality"]["detail"]
     terminal = obj["quality"]["terminal"]
     stop = obj["stop"]
-    d_known = detail["loss_count"] is not None
+    # A lower bound is not a known loss: record voids the
+    # detail leg through the shared predicate (report.rs),
+    # so the recomputation voids it too.
+    d_known = detail["loss_count"] is not None \
+        and LOWER_BOUND_LABEL not in detail.get("reason", "")
     d_lost = int(detail["loss_count"]) if d_known else 0
     d_partial = detail["status"] != "complete_for_scope"
     if terminal["status"] == "complete_for_scope":
