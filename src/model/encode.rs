@@ -704,7 +704,10 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     put_key(&mut buf, "schema_version")?;
     if s.has_journal {
         put_str(&mut buf, JOURNAL_SCHEMA_VERSION)?;
-    } else if s.has_filter_device && s.filter_device.is_empty() {
+    } else if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
+        // Same nameless-emission condition as the filters
+        // body below: any state encoding a matched key
+        // labels 0.1.5, so output always reparses.
         put_str(&mut buf, SESSION_SCHEMA_VERSION_FILTERED)?;
     } else if s.has_integrity {
         put_str(&mut buf, SESSION_SCHEMA_VERSION_INTEGRITY)?;

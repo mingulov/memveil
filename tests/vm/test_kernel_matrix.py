@@ -6926,6 +6926,7 @@ def _row_losses():
             "shortfalls": {"attempt": 0},
             "allowances": {"attempt": 0},
             "attributed": {"attempt": 0},
+            "reliefs": {"attempt": 0},
             "sum_got": 10,
             "sum_lo": 10,
             "sum_hi": 10,
@@ -7062,6 +7063,24 @@ def test_row_receipt_roundtrip_admitted_pass(tmp_path):
     assert ok, detail
 
 
+def test_evaluate_to_receipt_roundtrip(tmp_path):
+    # End to end: an evaluated rec (with reliefs) writes a
+    # receipt and re-derives. Catches losses-grammar drift
+    # between the evaluator and the receipt writer.
+    ev = _ev_pass()
+    entry = _lock_entry()
+    ev["entry"] = entry
+    rec = km.evaluate_row(ev)
+    rec["run_id"] = "20261030T000000Z"
+    row = _admitted_row(tmp_path)
+    doc = km.write_row_receipt(row, rec, entry, _row_ctx())
+    km.validate_row_receipt(doc)
+    assert doc["losses"]["main"]["reliefs"] == \
+        rec["losses"]["main"]["reliefs"]
+    ok, detail = km.rederive_row(row, rec)
+    assert ok == rec["ok"], detail
+
+
 def _admitted_pass_row(tmp_path, drop=(), **files):
     row = _admitted_row(tmp_path, **files)
     for name in drop:
@@ -7099,6 +7118,28 @@ def test_rederive_pass_needs_events(tmp_path):
     ok, detail = km.rederive_row(row)
     assert ok is False
     assert "cap/events.ndjson" in detail
+
+
+def test_rederive_pass_rejects_empty_events_with_claims(tmp_path):
+    row = _admitted_pass_row(
+        tmp_path, **{"cap/events.ndjson": ""})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "empty against claimed captures" in detail
+
+
+def test_rederive_pass_allows_empty_events_without_claims(tmp_path):
+    losses = _row_losses()
+    losses["main"]["bounds"] = {"attempt": [0, 0]}
+    losses["main"]["sum_got"] = 0
+    losses["main"]["sum_lo"] = 0
+    losses["main"]["sum_hi"] = 0
+    row = _admitted_row(tmp_path, **{"cap/events.ndjson": ""})
+    doc = km.write_row_receipt(row, _row_rec(losses=losses),
+                               _lock_entry(), _row_ctx())
+    km.validate_row_receipt(doc)
+    ok, detail = km.rederive_row(row)
+    assert ok, detail
 
 
 def test_rederive_pass_needs_oracle_samples(tmp_path):

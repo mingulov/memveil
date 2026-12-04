@@ -2,7 +2,9 @@
 # Capture integrity and recovery
 
 New captures emit session 0.1.4 with literal event-byte SHA-256, contiguous
-sequences, and exact kind counts. Offline readers verify these bindings while
+sequences, and exact kind counts (0.1.5 with a nameless device filter;
+a 0.1.5 capture carrying integrity verifies exactly as 0.1.4).
+Offline readers verify these bindings while
 streaming and emit report 0.1.4. Verification detects accidental changes; it
 does not authenticate a capture against an actor who can rewrite its digest.
 
@@ -81,10 +83,10 @@ The following table applies to implemented report behavior.
 
 | Input | Normal report | Strict report | Evidence rule |
 | --- | --- | --- | --- |
-| Valid finalized 0.1.4, complete evidence | 0 | 0 | Integrity alone does not prove completeness |
-| Valid finalized 0.1.4, partial evidence | 0 | 4 | Preserve each quality channel and partial verdict |
+| Valid finalized 0.1.4/0.1.5, complete evidence | 0 | 0 | Integrity alone does not prove completeness |
+| Valid finalized 0.1.4/0.1.5, partial evidence | 0 | 4 | Preserve each quality channel and partial verdict |
 | Valid finalized legacy session 0.1.1/0.1.2/0.1.3, event 0.1.1/0.1.2 | 0 | 4 | `legacy_unverified`, never complete |
-| Altered finalized 0.1.4, with or without the partial flag | 2 | 2 | No checkpoint fallback |
+| Altered finalized 0.1.4/0.1.5, with or without the partial flag | 2 | 2 | No checkpoint fallback |
 | No final session, valid checkpoint, no partial flag | 2 | 2 | Explain recovery command and verified prefix size |
 | No final session, valid checkpoint, `--allow-partial` | 4 | 4 | Only the verified checkpoint prefix contributes metrics |
 | Missing both, invalid checkpoint, or unknown version | 2 | 2 | Never guess a reconstruction |

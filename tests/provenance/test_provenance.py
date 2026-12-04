@@ -223,6 +223,9 @@ READABLE_SCHEMAS = {
     "report": ["0.2.0"],
 }
 
+# Current pins the newest emitted version; retained pins every other
+# accepted version, including 0.1.4, which remains the common write
+# format (0.1.5 emits only with a nameless device filter).
 SCHEMA_CONTRACTS = {
     "schema_version": "0.1.5",
     "event_schema_version": "0.1.2",

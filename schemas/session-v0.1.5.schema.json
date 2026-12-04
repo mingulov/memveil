@@ -166,7 +166,7 @@
             },
             "matched": {
               "type": "boolean",
-              "description": "True when the configured selector matched a device; false with no device key when it matched nothing, or when it matched outside PCI name scope."
+              "description": "True when the configured selector matched a device; false with no device key when it matched nothing. A matched non-PCI selector keeps matched true with no device key."
             }
           }
         },

@@ -7,24 +7,25 @@ only the exact reader versions listed in [format compatibility](../docs/format-c
 Schema availability alone does not imply a shipping event source or a runtime
 reader. Families version independently of the product and BPF wire version.
 
-| Family | Current output | Retained contracts | Reserved, not implemented |
-| --- | --- | --- | --- |
-| Session | 0.1.4 | 0.1.1, 0.1.2, 0.1.3 (accepted inputs) | 0.2.0 journal; 0.3.0 exposure |
-| Event | 0.1.2 | 0.1.1 (accepted input) | 0.2.0 journal; 0.3.0 exposure |
-| Report | 0.1.4 | 0.1.0, 0.1.1, 0.1.2, 0.1.3 (output reference only) | 0.2.0 journal; 0.3.0 exposure |
-| Profile | 0.1.2 | 0.1.1 (accepted input) | None |
-| Doctor | 0.1.1 | 0.1.0 (retained schema; no report-input reader) | None |
-| Receipt | 0.1.0 | None | None |
-| Policy | None (planned standalone file) | None | 0.1.0 exposure |
+| Family | Current output | Retained contracts | Readable, not produced | Reserved, not implemented |
+| --- | --- | --- | --- | --- |
+| Session | 0.1.4 (0.1.5 with a nameless filter) | 0.1.1, 0.1.2, 0.1.3 (accepted inputs) | 0.2.0 journal | 0.3.0 exposure |
+| Event | 0.1.2 | 0.1.1 (accepted input) | 0.2.0 journal | 0.3.0 exposure |
+| Report | 0.1.4 (0.2.0 for journal captures) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 (output reference only) | None (output only) | 0.3.0 exposure |
+| Profile | 0.1.2 | 0.1.1 (accepted input) | None | None |
+| Doctor | 0.1.1 | 0.1.0 (retained schema; no report-input reader) | None | None |
+| Receipt | 0.1.0 | None | None | None |
+| Policy | None (planned standalone file) | None | None | 0.1.0 exposure |
 
 Never reuse a frozen schema number or modify old schemas to carry new fields.
 Session/report 0.1.4 are the current integrity outputs, adding the
 committed-byte integrity record, verification result and checkpoint contract
 in [capture integrity](../docs/capture-integrity.md); integrity keeps event
-0.1.2 unchanged. The journal's session/event/report 0.2.0 contract is
-reserved separately; it must preserve integrity and distinguish
-request/results from region state. Session/event/report 0.3.0 are reserved
-for the exposure records in
+0.1.2 unchanged. Session 0.1.5 adds the optional nameless device filter.
+The journal's session/event/report 0.2.0 line is readable but not
+produced: report/top replay journal captures (no admitted journal
+profile), and journal reports emit 0.2.0. Session/event/report 0.3.0
+are reserved for the exposure records in
 [exposure coverage](../docs/exposure-coverage.md), and standalone policy
 0.1.0 for the authored policy files in
 [exposure policy](../docs/exposure-policy.md). The reserved exposure

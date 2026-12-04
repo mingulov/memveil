@@ -39,13 +39,14 @@ selection drops.
 
 ## Recorded metadata
 
-A selector that matched a real device is stored in the
-session capture filters (`capture.filters.device`), and
-the detail quality scope names the dropped-attempt
-count, for example `3 bounce_attempt events; device
-selection 0000:00:1f.2 dropped 12 non-matching
-attempts`. Dropped attempts are deliberate narrowing,
-not evidence loss: they stay out of the loss totals.
+A selector that matched a real PCI-scope device is
+stored in the session capture filters
+(`capture.filters.device`), and the detail quality scope
+names the dropped-attempt count, for example
+`3 bounce_attempt events; device selection 0000:00:1f.2
+dropped 12 non-matching attempts`. Dropped attempts are
+deliberate narrowing, not evidence loss: they stay out
+of the loss totals.
 
 Selectors hold 1..256 characters. A matched selector in
 PCI name scope (`DDDD:BB:DD.F`) is stored exactly as
@@ -61,8 +62,8 @@ names verbatim, as in the device catalog) and records
 The scope phrase is itself bounded to 256 characters,
 so a selector too long to name there is elided from
 that phrase only (`3 bounce_attempt events; device
-selection dropped 12 non-matching attempts`) while the
-recorded filter keeps the literal selector.
+selection dropped 12 non-matching attempts`) while a
+matched PCI filter keeps the literal selector.
 
 ## Replay
 

@@ -231,7 +231,7 @@ pub fn verdict_for_counts(
 /// read back), so the counters leg is vacuously agreed: the analysis
 /// cross-check can only add unknown, never remove it. The detail leg
 /// comes from the producer channel, the terminal leg from the shared
-/// stop predicate, and delivered counts bounce_attempt records. The
+/// stop predicate, and delivered counts all five detail kinds. The
 /// report verdict is never better than this record verdict; the two
 /// agree on intact gap-free loads.
 pub fn verdict_for_session(session: &Session, delivered: u64) -> Verdict {

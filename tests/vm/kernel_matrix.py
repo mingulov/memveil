@@ -5051,8 +5051,8 @@ def _check_row_rootfs(row):
 def _check_losses_block(block, busy):
     keys = {"overall", "per", "aggregate"} if busy else {
         "channels", "overall", "bounds", "shortfalls",
-        "allowances", "attributed", "sum_got", "sum_lo",
-        "sum_hi", "total_short", "allowed_total",
+        "allowances", "attributed", "reliefs", "sum_got",
+        "sum_lo", "sum_hi", "total_short", "allowed_total",
         "over_reported"}
     if not isinstance(block, dict) or set(block) != keys:
         raise ValueError("row receipt rejects losses")
@@ -5085,7 +5085,8 @@ def _check_losses_block(block, busy):
                        or isinstance(end, bool) or end < 0
                        for end in bound):
             raise ValueError("row receipt rejects losses")
-    for key in ("shortfalls", "allowances", "attributed"):
+    for key in ("shortfalls", "allowances", "attributed",
+                "reliefs"):
         counts = block[key]
         if not isinstance(counts, dict) \
                 or set(counts) != set(channels):
@@ -5969,8 +5970,23 @@ def _rederive_pass_evidence(row, doc):
             raise ValueError("loss_count differs from reason")
     except (ValueError, KeyError, TypeError, AttributeError):
         return "cap/session.json cannot support the verdict"
-    if not (row / "cap" / "events.ndjson").is_file():
+    events_path = row / "cap" / "events.ndjson"
+    if not events_path.is_file():
         return "cap/events.ndjson missing for the verdict"
+    try:
+        empty = events_path.stat().st_size == 0
+    except OSError:
+        return "cap/events.ndjson missing for the verdict"
+    try:
+        claimed = int(doc["losses"]["main"]["sum_got"])
+    except (ValueError, KeyError, TypeError):
+        claimed = 0
+    if claimed > 0 and empty:
+        # Persisted counts derive from event lines, so a
+        # claimed capture with zero event bytes is
+        # contradictory. A zero capture keeps an empty file
+        # legitimately.
+        return "cap/events.ndjson empty against claimed captures"
     try:
         parse_workload_v2(_row_text(row, "workload.txt"))
     except ValueError:

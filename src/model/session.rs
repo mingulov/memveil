@@ -224,6 +224,11 @@ pub struct Session {
     /// no literal (arbitrary text, including address-shaped
     /// input, never reaches the session).
     pub filter_matched: bool,
+    /// True when the filters object carried a matched key.
+    ///
+    /// Parse metadata for version gating (the key needs
+    /// schema 0.1.5); the encoder re-derives it from state.
+    pub filter_matched_key: bool,
     /// True when the capture finalized.
     pub finalized: bool,
     /// Checkpoint generation; zero unless `has_checkpoint_generation`.
@@ -302,6 +307,7 @@ struct Capture {
     has_filter_device: bool,
     filter_device: String,
     filter_matched: bool,
+    filter_matched_key: bool,
     finalized: bool,
     checkpoint_generation: u64,
     has_checkpoint_generation: bool,
@@ -1223,6 +1229,7 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                     return Err(ValidationError::new("capture.filters", "duplicate"));
                 }
                 let (device, matched) = parse_filters(scan)?;
+                out.filter_matched_key = matched.is_some();
                 match (device, matched) {
                     (Some(v), _) => {
                         out.filter_device = v;
@@ -1858,6 +1865,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 out.has_filter_device = c.has_filter_device;
                 out.filter_device = c.filter_device;
                 out.filter_matched = c.filter_matched;
+                out.filter_matched_key = c.filter_matched_key;
                 out.finalized = c.finalized;
                 out.checkpoint_generation = c.checkpoint_generation;
                 out.has_checkpoint_generation = c.has_checkpoint_generation;
@@ -1976,13 +1984,10 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             "required only by schema 0.1.4",
         ));
     }
-    if out.has_filter_device
-        && out.filter_device.is_empty()
-        && out_version != SESSION_SCHEMA_VERSION_FILTERED
-    {
-        // A nameless filter (recorded matched state with no
-        // literal) needs schema 0.1.5; older documents predate
-        // the matched key.
+    if out.filter_matched_key && out_version != SESSION_SCHEMA_VERSION_FILTERED {
+        // The matched key needs schema 0.1.5, even when
+        // redundant alongside a literal; older documents
+        // predate the key.
         return Err(ValidationError::new(
             "filters.matched",
             "needs schema 0.1.5",
@@ -2898,15 +2903,19 @@ mod tests {
         assert!(s.has_filter_device);
         assert_eq!(s.filter_device, "dev-9");
         assert!(s.filter_matched);
-        // A redundant matched:true alongside a literal adds no
-        // information and stays readable on older documents.
+        // A redundant matched:true alongside a literal refuses
+        // below 0.1.5 like any 0.1.5 key.
         let explicit = EV012.replace(
             "\"device\": null",
             "\"device\": \"dev-9\", \"matched\": true",
         );
-        let s = parse(&explicit).unwrap();
-        assert!(s.has_filter_device);
-        assert!(s.filter_matched);
+        assert_eq!(
+            err_of(&explicit),
+            (
+                "filters.matched".to_string(),
+                "needs schema 0.1.5".to_string()
+            )
+        );
         let v15 = EV012.replacen(
             "\"schema_version\": \"0.1.3\"",
             "\"schema_version\": \"0.1.5\"",
@@ -2922,6 +2931,15 @@ mod tests {
         assert!(s.has_filter_device);
         assert!(s.filter_device.is_empty());
         assert!(s.filter_matched);
+        assert!(s.filter_matched_key);
+        let redundant = v15.replace(
+            "\"device\": null",
+            "\"device\": \"dev-9\", \"matched\": true",
+        );
+        let s = parse(&redundant).unwrap();
+        assert!(s.has_filter_device);
+        assert_eq!(s.filter_device, "dev-9");
+        assert!(s.filter_matched_key);
         // A nameless filter refuses below 0.1.5.
         assert_eq!(
             err_of(&EV012.replace("\"device\": null", "\"matched\": false")),

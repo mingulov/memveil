@@ -1707,13 +1707,14 @@ impl AttemptAnalyzer {
         }
         self.compare_counters(&mut out);
         // The verdict judges the detail measurement: delivered counts
-        // bounce_attempt records only, matching the collector's
-        // persisted_attempt on intact loads (gap markers and closing
-        // records belong to neither side). The counters leg is the
-        // cross-check above; the terminal leg reuses the record-side
-        // stop predicate, so the report verdict is never better than
-        // the record verdict. It is computed before the finding so
-        // bounded zero-loss incompleteness demotes to a note.
+        // all five detail kinds, matching the collector's
+        // persisted detail total on intact loads (gap markers and
+        // closing records belong to neither side). The counters leg
+        // is the cross-check above; the terminal leg reuses the
+        // record-side stop predicate, so the report verdict is never
+        // better than the record verdict. It is computed before the
+        // finding so bounded zero-loss incompleteness demotes to a
+        // note.
         let term = terminal_loss_leg(&out.q_terminal.status, &self.session.stop);
         // The headline ratio covers the full delivered
         // detail stream: the loss numerator spans selected

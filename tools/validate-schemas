@@ -548,6 +548,8 @@ def check_session(obj):
                     ("duration", "size_limit", "signal", "error", "unknown")),
                    "capture.end_reason")
     if "checkpoint_generation" in capture or capture.get("end_reason") == "checkpoint":
+        if "integrity" not in capture:
+            fail("bad-checkpoint", "checkpoint generation needs capture.integrity")
         generation = check_u64(capture.get("checkpoint_generation"), "capture.checkpoint_generation")
         if generation == 0 or capture["finalized"] or capture.get("end_reason") != "checkpoint":
             fail("bad-checkpoint", "invalid checkpoint generation or finalization")
