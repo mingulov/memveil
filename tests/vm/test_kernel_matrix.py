@@ -3019,7 +3019,8 @@ def _busy2_session(status="complete_for_scope",
                  "interpretation": "0"},
                 {"type": "provenance",
                  "source": "copy.recovered",
-                 "interpretation": recovered}]}}
+                 "interpretation": recovered}]
+                + _object_evidence()}}
 
 
 def _busy2_counters(scale=2500):
@@ -3156,10 +3157,16 @@ def _nobtf_busy_miss():
 def _nobtf_busy_session(signal_omitted=0):
     reason = _loss_text(submit_fail=3269715,
                         signal_omitted=signal_omitted)
-    return _busy2_session(
+    session = _busy2_session(
         status="partial",
         loss_count=str(3269715 + signal_omitted),
         reason=reason)
+    # Attempt-only capture: no lifecycle/copy objects load.
+    session["environment"]["evidence"] = [
+        item for item in session["environment"]["evidence"]
+        if item.get("source") not in ("lc.object.sha256",
+                                      "cp.object.sha256")]
+    return session
 
 
 def _nobtf_busy_decide(session):
@@ -4609,6 +4616,97 @@ def test_check_artifacts_missing_bpf_fails():
     assert km.check_artifacts(arts, _tools())
 
 
+def _loaded_session():
+    return {"environment": {"evidence": _object_evidence()}}
+
+
+def test_check_loaded_objects_match_passes():
+    assert km.check_loaded_objects(
+        _artifacts(), _loaded_session()) == []
+
+
+def test_check_loaded_objects_mismatch_fails():
+    session = _loaded_session()
+    for item in session["environment"]["evidence"]:
+        if item["source"] == "lc.object.sha256":
+            item["interpretation"] = "e" * 64
+    fails = km.check_loaded_objects(_artifacts(), session)
+    assert len(fails) == 1 and "lifecycle" in fails[0]
+
+
+def test_check_loaded_objects_missing_identity_fails():
+    session = {"environment": {"evidence": [
+        {"type": "provenance", "source": "copy.deferred",
+         "interpretation": "0"}]}}
+    fails = km.check_loaded_objects(_artifacts(), session)
+    assert fails and "no loaded-object identity" in fails[0]
+
+
+def test_check_loaded_objects_no_evidence_fails():
+    fails = km.check_loaded_objects(_artifacts(), {})
+    assert fails and "environment evidence" in fails[0]
+
+
+def test_check_loaded_objects_none_session_skips():
+    assert km.check_loaded_objects(_artifacts(), None) == []
+
+
+def test_check_loaded_objects_skips_malformed_sidecar():
+    # Malformed sidecar hashes belong to check_artifacts;
+    # the loaded check compares only well-formed ones.
+    arts = _artifacts()
+    arts["bpf"]["copy"] = "xyz"
+    assert km.check_loaded_objects(
+        arts, _loaded_session()) == []
+
+
+def _rewrite_loaded(ev, key, source, sha):
+    session = json.loads(ev[key])
+    for item in session["environment"]["evidence"]:
+        if item.get("source") == source:
+            item["interpretation"] = sha
+    ev[key] = json.dumps(session)
+
+
+def test_evaluate_objects_match_passes():
+    rec = km.evaluate_row(_ev_pass())
+    assert rec["ok"], json.dumps(rec["checks"], indent=1)
+    assert _check(rec, "objects_match")["ok"]
+    assert _check(rec, "busy_objects_match")["ok"]
+
+
+def test_evaluate_loaded_sidecar_mismatch_fails():
+    ev = _ev_pass()
+    _rewrite_loaded(ev, "session_text", "cp.object.sha256",
+                    "e" * 64)
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    check = _check(rec, "objects_match")
+    assert not check["ok"] and "copy" in check["detail"]
+
+
+def test_evaluate_busy_loaded_sidecar_mismatch_fails():
+    ev = _ev_pass()
+    _rewrite_loaded(ev, "busy_session_text", "object.sha256",
+                    "e" * 64)
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    check = _check(rec, "busy_objects_match")
+    assert not check["ok"] and "attempt" in check["detail"]
+
+
+def test_evaluate_missing_loaded_identity_fails():
+    ev = _ev_pass()
+    session = json.loads(ev["session_text"])
+    session["environment"]["evidence"] = [
+        item for item in session["environment"]["evidence"]
+        if not item.get("source", "").endswith("object.sha256")]
+    ev["session_text"] = json.dumps(session)
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    assert not _check(rec, "objects_match")["ok"]
+
+
 def test_cache_paths_by_name():
     base = km.cache_base("/home/u", "v7.0.14")
     assert base.endswith("virtme-ng/v7.0.14/amd64")
@@ -4789,6 +4887,22 @@ def _miss_snaps_text():
     return [(t, json.dumps(p)) for t, p in snaps]
 
 
+def _object_evidence(attempt_only=False):
+    # Loaded-object identity record always emits: attempt
+    # always, lifecycle/copy only when admitted. Hashes
+    # match the _artifacts sidecars.
+    items = [{"type": "provenance", "source": "object.sha256",
+              "interpretation": "b" * 64}]
+    if attempt_only:
+        return items
+    return items + [
+        {"type": "provenance", "source": "lc.object.sha256",
+         "interpretation": "c" * 64},
+        {"type": "provenance", "source": "cp.object.sha256",
+         "interpretation": "d" * 64},
+    ]
+
+
 def _lc_provenance(map_misses=0, enter_misses=0, outer_misses=0,
                    unmap_misses=0):
     return [
@@ -4832,7 +4946,8 @@ def _session_text(recovered=0):
              "interpretation": "0"},
             {"type": "provenance", "source": "copy.recovered",
              "interpretation": str(recovered)}]
-            + _lc_provenance(map_misses=6)},
+            + _lc_provenance(map_misses=6)
+            + _object_evidence()},
     })
 
 

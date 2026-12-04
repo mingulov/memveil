@@ -3014,6 +3014,68 @@ def effective_row_tools(lock_tools, entry):
 # (no workflow selects kernel ids anymore).
 
 
+# Session evidence sources naming the object bytes
+# record actually loaded, per channel: attempt always,
+# lifecycle/copy only when admitted. record takes no
+# object flags in the matrix, so it always loads the
+# embedded bytes; compare against the sidecar hashes so
+# a passing row cannot credit objects record never
+# loaded.
+LOADED_OBJECT_SOURCES = (
+    ("attempt", "object.sha256"),
+    ("lifecycle", "lc.object.sha256"),
+    ("copy", "cp.object.sha256"),
+)
+
+
+def loaded_objects_from_session(session):
+    """Loaded-object hashes a session reports, per channel."""
+    try:
+        evidence = session["environment"]["evidence"]
+    except (KeyError, TypeError):
+        raise ValueError("session lacks environment evidence")
+    if not isinstance(evidence, list):
+        raise ValueError("session lacks environment evidence")
+    found = {}
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        for channel, source in LOADED_OBJECT_SOURCES:
+            if item.get("source") == source:
+                found[channel] = item.get("interpretation")
+    return found
+
+
+def check_loaded_objects(artifacts, session):
+    """Loaded objects match the attributed sidecar hashes.
+
+    A None session means an earlier check owns
+    readability; malformed sidecar hashes belong to
+    check_artifacts and are skipped here.
+    """
+    if session is None:
+        return []
+    try:
+        loaded = loaded_objects_from_session(session)
+    except ValueError as exc:
+        return [str(exc)]
+    if not loaded:
+        return ["session carries no loaded-object identity"]
+    bpf = {}
+    if isinstance(artifacts, dict):
+        bpf = artifacts.get("bpf") or {}
+    fails = []
+    for channel, sha in sorted(loaded.items()):
+        sidecar = bpf.get(channel)
+        if not isinstance(sidecar, str) \
+                or not _HEX64.match(sidecar):
+            continue
+        if sha != sidecar:
+            fails.append("%s loaded %r, sidecar %r"
+                         % (channel, sha, sidecar))
+    return fails
+
+
 def check_artifacts(artifacts, tools):
     """Binary, BPF and oracle tool identities match the pins."""
     fails = []
@@ -3649,6 +3711,13 @@ def evaluate_row(ev):
         session = None
         add("window", False, "session.json unreadable (%s)" % exc)
         add("workload", False, "workload needs session")
+    if session is None or not isinstance(artifacts, dict):
+        add("objects_match", True, "objects need session",
+            skipped=True)
+    else:
+        fails = check_loaded_objects(artifacts, session)
+        add("objects_match", not fails,
+            "; ".join(fails) or "loaded objects match sidecars")
     parsed_workload = None
     if session is not None:
         try:
@@ -4060,6 +4129,15 @@ def evaluate_row(ev):
             else:
                 add("busy_bounds", True, overall)
         if busy_ok:
+            if not isinstance(artifacts, dict):
+                add("busy_objects_match", True,
+                    "objects need artifacts", skipped=True)
+            else:
+                fails = check_loaded_objects(
+                    artifacts, busy_session)
+                add("busy_objects_match", not fails,
+                    "; ".join(fails)
+                    or "busy loaded objects match sidecars")
             try:
                 busy_loss = parse_detail_loss(
                     busy_session["quality"]["detail"].get("reason"))
