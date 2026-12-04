@@ -37,8 +37,8 @@ SCHEMA = "memveil-heldopen-inputs/2"
 # digest-pinned here for the synthetic judgments. The
 # live leg measures the dev-tree build instead; the
 # fixtures only ever feed offline self-tests.
-FIXTURE_LC_SHA256 = "f0d7707c75ff9ccedc1efcf3b5598b2e" \
-    "d752b2831387b9f7135878ea337ec685"
+FIXTURE_LC_SHA256 = "a07a07e6995241fe394a4378580fca14" \
+    "cc158bbce44fb07589fc829164172def"
 FIXTURE_CP_SHA256 = "21a91a9b16f2140c9b2365c6deedf43e4b47aec8" \
     "6132ab8229fa23ef7c443a83"
 FIXTURE_ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
