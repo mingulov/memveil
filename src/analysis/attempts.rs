@@ -270,6 +270,16 @@ fn attempt_lower_bound(session: &Session) -> bool {
     session.q_aggregate.reason.contains(label)
 }
 
+fn lifecycle_lower_bound(session: &Session) -> bool {
+    // True when the producer's detail loss is a lower bound:
+    // lifecycle captures always ship one (conditional
+    // fail-path synths escape exact counting).
+    session
+        .q_detail
+        .reason
+        .contains("lifecycle loss counts are a lower bound")
+}
+
 fn rollup_split_relations(mapping: &Channel, copy: &Channel, sync: &Channel) -> Channel {
     // Analyzer aggregate over the three relation classes.
     //
@@ -356,6 +366,7 @@ fn echo_cap(out: &mut Report, name: &str, cap: &Capability) {
 pub struct AttemptAnalyzer {
     session: Session,
     total_count: usize,
+    detail_total: usize,
     total_bytes: u64,
     total_overflow: bool,
     total_summands: Vec<u64>,
@@ -400,6 +411,7 @@ impl AttemptAnalyzer {
         Self {
             session,
             total_count: 0,
+            detail_total: 0,
             total_bytes: 0,
             total_overflow: false,
             total_summands: Vec::new(),
@@ -487,17 +499,22 @@ impl AttemptAnalyzer {
             self.consume_gap(ev);
         } else if ev.kind == "map_result" {
             self.saw_map = true;
+            self.detail_total += 1;
         } else if ev.kind == "copy" {
             self.saw_copy = true;
+            self.detail_total += 1;
         } else if ev.kind == "unmap" {
             self.saw_unmap = true;
+            self.detail_total += 1;
         } else if ev.kind == "sync_request" {
             self.saw_sync = true;
+            self.detail_total += 1;
         }
     }
 
     fn consume_bounce(&mut self, ev: &Event) {
         self.total_count += 1;
+        self.detail_total += 1;
         if !self.has_detail_ts {
             self.has_detail_ts = true;
             self.detail_min_ts = ev.ts_ns;
@@ -822,6 +839,17 @@ impl AttemptAnalyzer {
                 ch.status = "partial".to_string();
             }
             ch.reason += "; attempt loss counts are a lower bound before 6.7";
+        }
+        if lifecycle_lower_bound(&self.session) {
+            // A lower bound is not a known loss: the verdict
+            // must not render partial_known_loss with an
+            // exact-looking ratio. The count stays available
+            // in the input session, never in this verdict.
+            if ch.status == "complete_for_scope" {
+                ch.status = "partial".to_string();
+            }
+            ch.has_loss_count = false;
+            ch.reason += "; lifecycle loss counts are a lower bound";
         }
         ch
     }
@@ -1679,7 +1707,11 @@ impl AttemptAnalyzer {
         // the record verdict. It is computed before the finding so
         // bounded zero-loss incompleteness demotes to a note.
         let term = terminal_loss_leg(&out.q_terminal.status, &self.session.stop);
-        out.detail_delivered = self.total_count as u64;
+        // The headline ratio covers the full delivered
+        // detail stream: the loss numerator spans selected
+        // channels, so a bounce-only denominator would
+        // overstate it.
+        out.detail_delivered = self.detail_total as u64;
         out.verdict = verdict_for_counts(
             !out.counter_disagreement,
             out.q_detail.has_loss_count,
@@ -1688,7 +1720,7 @@ impl AttemptAnalyzer {
             term.0,
             term.1,
             term.2,
-            self.total_count as u64,
+            self.detail_total as u64,
         );
         let mut causes: Vec<String> = Vec::new();
         let mut refs: Vec<String> = Vec::new();
@@ -1976,6 +2008,106 @@ mod tests {
                 }
             })
             .unwrap_or_else(|| panic!("metric not found: {name} [{device}]"))
+    }
+
+    fn detail_event(kind: &str) -> Event {
+        let mut ev = Event::default();
+        ev.kind = kind.to_string();
+        ev.source_measurement = "observed".to_string();
+        ev
+    }
+
+    fn loss_session(detail_loss: u64, lifecycle_bound: bool) -> Session {
+        let mut session = Session::default();
+        session.window_start_ns = 0;
+        session.window_end_ns = 1_000_000_000;
+        session.finalized = true;
+        session.q_detail = Channel {
+            status: "partial".to_string(),
+            has_loss_count: true,
+            loss_count: detail_loss,
+            reason: if lifecycle_bound {
+                "Detail loss 1; lifecycle loss counts are a lower bound".to_string()
+            } else {
+                "Detail loss 1".to_string()
+            },
+            ..Default::default()
+        };
+        session.q_terminal = Channel {
+            status: "complete_for_scope".to_string(),
+            has_loss_count: true,
+            loss_count: 0,
+            ..Default::default()
+        };
+        session.stop.outcome = "complete".to_string();
+        session
+    }
+
+    #[test]
+    fn lifecycle_bound_forces_unknown_verdict() {
+        // A lifecycle lower bound of zero must never render
+        // partial_known_loss with an exact-looking ratio: the
+        // detail leg is unknown, so the verdict carries the
+        // lower-bound marker instead.
+        let mut a = AttemptAnalyzer::new(loss_session(0, true));
+        for _ in 0..10 {
+            a.consume(&bounce_event("dev", "op", 8));
+        }
+        let rep = a
+            .finish(1_000_000_000, false, false, false)
+            .expect("finish");
+        assert_eq!(rep.verdict.name, "partial_unknown_loss");
+        assert!(
+            rep.q_detail
+                .reason
+                .contains("lifecycle loss counts are a lower bound")
+        );
+        assert!(!rep.q_detail.has_loss_count);
+    }
+
+    #[test]
+    fn known_loss_without_bound_stays_known() {
+        // Control: without the lifecycle label the same
+        // zero-loss capture keeps its known verdict.
+        let mut a = AttemptAnalyzer::new(loss_session(0, false));
+        for _ in 0..10 {
+            a.consume(&bounce_event("dev", "op", 8));
+        }
+        let rep = a
+            .finish(1_000_000_000, false, false, false)
+            .expect("finish");
+        assert_eq!(rep.verdict.name, "partial_known_loss");
+        assert!(rep.q_detail.has_loss_count);
+    }
+
+    #[test]
+    fn headline_ratio_covers_full_detail() {
+        // One lost record over 100 attempts plus 900 other
+        // detail records: 9 basis points over the full
+        // stream, not 99 over attempts alone.
+        let mut a = AttemptAnalyzer::new(loss_session(1, false));
+        for _ in 0..100 {
+            a.consume(&bounce_event("dev", "op", 8));
+        }
+        for _ in 0..300 {
+            a.consume(&detail_event("map_result"));
+        }
+        for _ in 0..300 {
+            a.consume(&detail_event("copy"));
+        }
+        for _ in 0..200 {
+            a.consume(&detail_event("unmap"));
+        }
+        for _ in 0..100 {
+            a.consume(&detail_event("sync_request"));
+        }
+        assert_eq!(a.total_count, 100);
+        assert_eq!(a.detail_total, 1000);
+        let rep = a
+            .finish(1_000_000_000, false, false, false)
+            .expect("finish");
+        assert_eq!(rep.detail_delivered, 1000);
+        assert_eq!(rep.verdict.loss_ratio_bps, 9);
     }
 
     fn aggregate_metric<'a>(rep: &'a Report, name: &str) -> &'a Metric {
