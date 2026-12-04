@@ -988,9 +988,9 @@ def judge_peer_leg(peer, c9, summary, declared):
         bad.append("NIC corroboration tx=%d rx=%d, want "
                    "nonzero both" % (nic_tx, nic_rx))
     if summary.get("synthetic") is not False:
-        bad.append("the product capture capture is not live")
+        bad.append("the product recording is not live")
     if summary.get("finalized") is not True:
-        bad.append("the product capture capture not finalized")
+        bad.append("the product recording not finalized")
     if summary.get("end_reason") != "duration":
         bad.append("the product capture end_reason %r, want duration"
                    % (summary.get("end_reason"),))

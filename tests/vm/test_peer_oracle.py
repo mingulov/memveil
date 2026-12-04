@@ -1005,7 +1005,7 @@ def test_wiring_chain_blocks_only_on_provenance(tmp_path):
     verdict, findings, agreement = peer_oracle.judge_peer_leg(
         doc, fold, summary, declared)
     assert verdict is False
-    assert findings == ["the product capture capture is not live"]
+    assert findings == ["the product recording is not live"]
     assert agreement["gap"] == 0
     assert agreement["attempt_events"] == 1
 
@@ -1060,12 +1060,12 @@ def test_judge_failure_classes():
     summary["synthetic"] = True
     _, findings, _ = peer_oracle.judge_peer_leg(
         doc, base_fold, summary, zero_loss())
-    assert findings == ["the product capture capture is not live"]
+    assert findings == ["the product recording is not live"]
     summary = live_summary()
     summary["finalized"] = False
     _, findings, _ = peer_oracle.judge_peer_leg(
         doc, base_fold, summary, zero_loss())
-    assert findings == ["the product capture capture not finalized"]
+    assert findings == ["the product recording not finalized"]
     summary = live_summary()
     summary["end_reason"] = "signal"
     _, findings, _ = peer_oracle.judge_peer_leg(

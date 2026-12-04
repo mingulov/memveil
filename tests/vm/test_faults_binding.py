@@ -7,9 +7,9 @@ sources, the consumer/bridge removal proof from the guest
 flow, dev-input measurement, oracle digest/vermagic
 gates, kernel-lock gates, identity rechecks, the f3a/f3b
 judge on synthetic logs, and the full host flow against a
-mocked guest export tree. Tests needing the dist/
-bundle skip cleanly when it is absent; every other proof
-runs anywhere.
+mocked guest export tree. The shipped-binary proof needs
+the CI-built bundle tarball and fails closed without it;
+every other proof runs anywhere.
 """
 
 import ast
@@ -51,7 +51,7 @@ def dist_tarball():
         REPO, "target", "package-test", "tarball")
     found = sorted(
         Path(haystack).glob("memveil-*.tar.gz"),
-        key=lambda path: path.stat().st_mtime) \
+        key=lambda path: (path.stat().st_mtime, path.name)) \
         if os.path.isdir(haystack) else []
     if found:
         return str(found[-1])
