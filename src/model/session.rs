@@ -35,6 +35,8 @@ pub const MAX_HOOKS: usize = 32;
 pub const MAX_EVIDENCE_REFS: usize = 32;
 /// Session schema with committed-byte integrity.
 pub const SESSION_SCHEMA_VERSION_INTEGRITY: &str = "0.1.4";
+/// Session schema with an optional nameless device filter.
+pub const SESSION_SCHEMA_VERSION_FILTERED: &str = "0.1.5";
 /// Current session schema without integrity.
 pub const SESSION_SCHEMA_VERSION: &str = "0.1.3";
 /// Previous session schema with correlation relations.
@@ -1802,6 +1804,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 let v = scan.parse_string("session")?;
                 if v != JOURNAL_SCHEMA_VERSION
                     && v != SESSION_SCHEMA_VERSION_INTEGRITY
+                    && v != SESSION_SCHEMA_VERSION_FILTERED
                     && v != SESSION_SCHEMA_VERSION
                     && v != SESSION_SCHEMA_VERSION_PREV
                     && v != SESSION_SCHEMA_VERSION_PREV2
@@ -1955,12 +1958,34 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             ));
         }
     }
-    if (out_version == SESSION_SCHEMA_VERSION_INTEGRITY || out_version == JOURNAL_SCHEMA_VERSION)
-        != out.has_integrity
+    if out.has_integrity
+        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY
+        && out_version != SESSION_SCHEMA_VERSION_FILTERED
+        && out_version != JOURNAL_SCHEMA_VERSION
     {
         return Err(ValidationError::new(
             "capture.integrity",
             "required only by schema 0.1.4",
+        ));
+    }
+    if (out_version == SESSION_SCHEMA_VERSION_INTEGRITY || out_version == JOURNAL_SCHEMA_VERSION)
+        && !out.has_integrity
+    {
+        return Err(ValidationError::new(
+            "capture.integrity",
+            "required only by schema 0.1.4",
+        ));
+    }
+    if out.has_filter_device
+        && out.filter_device.is_empty()
+        && out_version != SESSION_SCHEMA_VERSION_FILTERED
+    {
+        // A nameless filter (recorded matched state with no
+        // literal) needs schema 0.1.5; older documents predate
+        // the matched key.
+        return Err(ValidationError::new(
+            "filters.matched",
+            "needs schema 0.1.5",
         ));
     }
     if out.has_checkpoint_generation
@@ -1988,6 +2013,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     }
     if out_version != SESSION_SCHEMA_VERSION
         && out_version != SESSION_SCHEMA_VERSION_INTEGRITY
+        && out_version != SESSION_SCHEMA_VERSION_FILTERED
         && out_version != JOURNAL_SCHEMA_VERSION
     {
         if out.has_verdict {
@@ -2267,8 +2293,8 @@ mod tests {
     }
 
     #[test]
-    fn session_versions_accept_five_and_refuse_the_rest() {
-        for bad in ["0.1.0", "0.1.5", "1.0.0", "1.0.1"] {
+    fn session_versions_accept_six_and_refuse_the_rest() {
+        for bad in ["0.1.0", "0.1.6", "1.0.0", "1.0.1"] {
             let mutated = EV012.replacen(
                 "\"schema_version\": \"0.1.3\"",
                 &format!("\"schema_version\": \"{bad}\""),
@@ -2872,6 +2898,8 @@ mod tests {
         assert!(s.has_filter_device);
         assert_eq!(s.filter_device, "dev-9");
         assert!(s.filter_matched);
+        // A redundant matched:true alongside a literal adds no
+        // information and stays readable on older documents.
         let explicit = EV012.replace(
             "\"device\": null",
             "\"device\": \"dev-9\", \"matched\": true",
@@ -2879,16 +2907,29 @@ mod tests {
         let s = parse(&explicit).unwrap();
         assert!(s.has_filter_device);
         assert!(s.filter_matched);
-        let unmatched = EV012.replace("\"device\": null", "\"matched\": false");
+        let v15 = EV012.replacen(
+            "\"schema_version\": \"0.1.3\"",
+            "\"schema_version\": \"0.1.5\"",
+            1,
+        );
+        let unmatched = v15.replace("\"device\": null", "\"matched\": false");
         let s = parse(&unmatched).unwrap();
         assert!(s.has_filter_device);
         assert!(s.filter_device.is_empty());
         assert!(!s.filter_matched);
-        let nameless = EV012.replace("\"device\": null", "\"matched\": true");
+        let nameless = v15.replace("\"device\": null", "\"matched\": true");
         let s = parse(&nameless).unwrap();
         assert!(s.has_filter_device);
         assert!(s.filter_device.is_empty());
         assert!(s.filter_matched);
+        // A nameless filter refuses below 0.1.5.
+        assert_eq!(
+            err_of(&EV012.replace("\"device\": null", "\"matched\": false")),
+            (
+                "filters.matched".to_string(),
+                "needs schema 0.1.5".to_string()
+            )
+        );
         assert_eq!(
             err_of(&EV012.replace(
                 "\"device\": null",

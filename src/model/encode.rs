@@ -23,7 +23,7 @@ use super::journal_session::encode_journal_session;
 use super::regions::RegionObservation;
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, SESSION_SCHEMA_VERSION,
-    SESSION_SCHEMA_VERSION_INTEGRITY, Session, StopState,
+    SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_INTEGRITY, Session, StopState,
 };
 use std::fmt;
 
@@ -704,6 +704,8 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     put_key(&mut buf, "schema_version")?;
     if s.has_journal {
         put_str(&mut buf, JOURNAL_SCHEMA_VERSION)?;
+    } else if s.has_filter_device && s.filter_device.is_empty() {
+        put_str(&mut buf, SESSION_SCHEMA_VERSION_FILTERED)?;
     } else if s.has_integrity {
         put_str(&mut buf, SESSION_SCHEMA_VERSION_INTEGRITY)?;
     } else {
@@ -1517,6 +1519,7 @@ mod tests {
         s.has_filter_device = true;
         s.filter_matched = false;
         let text = encode_session(&s).unwrap();
+        assert!(text.contains("\"schema_version\":\"0.1.5\""), "{text}");
         assert!(text.contains("\"filters\":{\"matched\":false}"), "{text}");
         assert!(!text.contains("\"device\":"), "{text}");
         let back = parse_session(text.as_bytes()).unwrap();
@@ -1532,6 +1535,7 @@ mod tests {
         s.has_filter_device = true;
         s.filter_matched = true;
         let text = encode_session(&s).unwrap();
+        assert!(text.contains("\"schema_version\":\"0.1.5\""), "{text}");
         assert!(text.contains("\"filters\":{\"matched\":true}"), "{text}");
         assert!(!text.contains("\"device\":"), "{text}");
         let back = parse_session(text.as_bytes()).unwrap();

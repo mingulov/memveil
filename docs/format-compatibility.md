@@ -6,7 +6,7 @@ external schema family are independent. The current exact contracts are:
 
 | Family | Accepted runtime input | Current output | Other versions / retained contracts |
 | --- | --- | --- | --- |
-| Session | 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.2.0 (journal) | 0.1.4 | 0.1.0 refused (not shipped) |
+| Session | 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5, 0.2.0 (journal) | 0.1.4 (0.1.5 with a nameless filter) | 0.1.0 refused (not shipped) |
 | Event | 0.1.1, 0.1.2, 0.2.0 (journal) | 0.1.2 | 0.1.0 refused (not shipped) |
 | Profile | 0.1.1, 0.1.2 | Authored profile documents | 0.1.0 refused (not shipped) |
 | Report | None (output only) | 0.1.4 (0.2.0 for journal captures) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 |
@@ -23,6 +23,8 @@ Events 0.1.2 adds true-only copy markers `pool_private` and
 kind and size instead of exact offsets. Session 0.1.1 requires terminal
 `stop` evidence; 0.1.2 adds optional correlation relations; 0.1.3 adds the
 optional record verdict and `drain_completed`/`submit_after_drain` stop keys.
+Session 0.1.5 adds the optional `capture.filters.matched` key for filters
+recorded without a literal; integrity stays optional there.
 Fields introduced in a later version are refused in older documents. Session
 0.1.1/0.1.2/0.1.3 can carry optional `boot_id`. Report 0.1.2 adds the required
 verdict, and 0.1.3 adds `LONG_LIVED_NOT_EVALUATED`. Reports are output only;
