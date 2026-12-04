@@ -7000,6 +7000,22 @@ def _row_artifacts():
     }
 
 
+def _row_session_text():
+    return json.dumps({
+        "capture": {"window": {"start_ns": "1000",
+                               "end_ns": "2000"}},
+        "quality": {"detail": {"status": "complete_for_scope",
+                               "loss_count": "0",
+                               "reason": _loss_text()}},
+    })
+
+
+def _row_oracle_text():
+    return ("T 900 tp=0 map=0 unmap=0 copy=0 syncc=0 syncd=0\n"
+            "T 2100 tp=10 map=10 unmap=10 copy=10 syncc=10 "
+            "syncd=0\n")
+
+
 def _admitted_row(tmp_path, **files):
     base = {
         "job.json": json.dumps(_row_job()),
@@ -7017,10 +7033,16 @@ def _admitted_row(tmp_path, **files):
         "hooks.json": json.dumps({"present": {"tp": True},
                                   "omitted": [],
                                   "btf": True}),
-        "oracle.txt": "@count: 10\n",
+        "oracle.txt": _row_oracle_text(),
         "oracle.stderr": "",
         "oracle.mode": "full\n",
-        "cap/session.json": json.dumps({"session": "x"}),
+        "workload.txt": _workload_v2(),
+        "progs0.json": "[]",
+        "progs1.json": "[]",
+        "progs2.json": "[]",
+        "progs3.json": "[]",
+        "cap/session.json": _row_session_text(),
+        "cap/events.ndjson": '{"seq": 0}\n',
     }
     base.update(files)
     return _write_row(tmp_path, base)
@@ -7038,6 +7060,210 @@ def test_row_receipt_roundtrip_admitted_pass(tmp_path):
     km.validate_row_receipt(doc)
     ok, detail = km.rederive_row(row)
     assert ok, detail
+
+
+def _admitted_pass_row(tmp_path, drop=(), **files):
+    row = _admitted_row(tmp_path, **files)
+    for name in drop:
+        (row / name).unlink()
+    doc = km.write_row_receipt(row, _row_rec(), _lock_entry(),
+                               _row_ctx())
+    km.validate_row_receipt(doc)
+    return row
+
+
+def test_rederive_pass_needs_parseable_session(tmp_path):
+    row = _admitted_pass_row(
+        tmp_path,
+        **{"cap/session.json": json.dumps({"session": "x"})})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "cap/session.json" in detail
+
+
+def test_rederive_pass_needs_consistent_session_loss(tmp_path):
+    session = {"capture": {"window": {"start_ns": "1000",
+                                      "end_ns": "2000"}},
+               "quality": {"detail": {"status": "partial",
+                                      "loss_count": "5",
+                                      "reason": _loss_text()}}}
+    row = _admitted_pass_row(
+        tmp_path, **{"cap/session.json": json.dumps(session)})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "cap/session.json" in detail
+
+
+def test_rederive_pass_needs_events(tmp_path):
+    row = _admitted_pass_row(tmp_path, drop=("cap/events.ndjson",))
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "cap/events.ndjson" in detail
+
+
+def test_rederive_pass_needs_oracle_samples(tmp_path):
+    row = _admitted_pass_row(
+        tmp_path, **{"oracle.txt": "@count: 10\n"})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "oracle.txt" in detail
+
+
+def test_rederive_pass_needs_bracketing_oracle(tmp_path):
+    text = ("T 5000 tp=0 map=0 unmap=0 copy=0 syncc=0 syncd=0\n"
+            "T 6000 tp=10 map=10 unmap=10 copy=10 syncc=10 "
+            "syncd=0\n")
+    row = _admitted_pass_row(tmp_path, **{"oracle.txt": text})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "oracle.txt" in detail
+
+
+def test_rederive_pass_needs_snapshots(tmp_path):
+    row = _admitted_pass_row(tmp_path, drop=("progs2.json",))
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "progs2.json" in detail
+    (tmp_path / "b").mkdir()
+    row = _admitted_pass_row(
+        tmp_path / "b", **{"progs1.json": '{"a": 1}'})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "progs1.json" in detail
+
+
+def test_rederive_pass_needs_workload(tmp_path):
+    row = _admitted_pass_row(tmp_path, drop=("workload.txt",))
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "workload.txt" in detail
+
+
+def _row_busy_losses():
+    losses = _row_losses()
+    losses["busy"] = {
+        "overall": "EXACT",
+        "per": {"attempt": "EXACT (10 in 10..10)"},
+        "aggregate": None,
+    }
+    return losses
+
+
+def test_rederive_pass_needs_busy_evidence(tmp_path):
+    row = _admitted_row(tmp_path)
+    rec = _row_rec(losses=_row_busy_losses())
+    doc = km.write_row_receipt(row, rec, _lock_entry(),
+                               _row_ctx())
+    km.validate_row_receipt(doc)
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "busy/cap/session.json" in detail
+    (row / "busy" / "cap").mkdir(parents=True)
+    (row / "busy" / "cap" / "session.json").write_text(
+        _row_session_text())
+    for idx in range(3):
+        (row / "busy" / ("progs%d.json" % idx)).write_text("[]")
+    (row / "busy" / "times.json").write_text("{}")
+    (row / "receipt.json").unlink()
+    doc = km.write_row_receipt(row, rec, _lock_entry(),
+                               _row_ctx())
+    km.validate_row_receipt(doc)
+    ok, detail = km.rederive_row(row)
+    assert ok, detail
+
+
+def test_row_receipt_reader_refuses_matrix_noguest_pass(
+        tmp_path):
+    row = _write_row(tmp_path, {
+        "job.json": json.dumps(_row_job()),
+        "cache-FAIL.txt": "missing vmlinuz\n",
+    })
+    failed = {"id": "6.6", "ok": False,
+              "run_id": "20261030T000000Z", "elapsed": 0.1,
+              "checks": [{"name": "cache", "ok": False,
+                          "detail": "cache-unverified",
+                          "skipped": False}]}
+    early = km.write_row_receipt(row, failed, _lock_entry(),
+                                 _row_ctx())
+    assert early["artifacts"] == {"status": "no-guest"}
+    km.validate_row_receipt(early)
+    forged = json.loads(json.dumps(early))
+    forged["actual"]["ok"] = True
+    forged["actual"]["checks"][0]["ok"] = True
+    with pytest.raises(ValueError, match="matrix pass"):
+        km.validate_row_receipt(forged)
+    (row / "receipt.json").write_text(json.dumps(forged))
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "matrix pass" in detail
+
+
+def test_row_receipt_reader_refuses_tool_drift(tmp_path):
+    row = _admitted_row(tmp_path)
+    doc = km.write_row_receipt(row, _row_rec(), _lock_entry(),
+                               _row_ctx())
+    doc["artifacts"]["bpftrace"] = "bpftrace v0.24.0"
+    with pytest.raises(ValueError, match="against expected"):
+        km.validate_row_receipt(doc)
+    (row / "receipt.json").write_text(json.dumps(doc))
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "against expected" in detail
+
+
+def test_rederive_sibling_null_losses_fail(tmp_path):
+    out = _matrix_out(tmp_path)
+    rec = json.loads((out / "6.6.json").read_text())
+    rec["losses"] = None
+    (out / "6.6.json").write_text(json.dumps(rec))
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert "losses drift" in report["rows"][0]["detail"]
+
+
+def test_verify_matrix_out_summary_verdict_drift(tmp_path):
+    out = _matrix_out(tmp_path)
+    summary = json.loads((out / "summary.json").read_text())
+    summary[0]["ok"] = False
+    (out / "summary.json").write_text(json.dumps(summary))
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert any("summary verdict" in problem
+               for problem in report["problems"])
+
+
+def test_verify_matrix_out_summary_null_verdict_drift(
+        tmp_path):
+    out = _matrix_out(tmp_path)
+    summary = json.loads((out / "summary.json").read_text())
+    summary[0]["ok"] = None
+    (out / "summary.json").write_text(json.dumps(summary))
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert any("summary verdict" in problem
+               for problem in report["problems"])
+
+
+def test_verify_matrix_out_summary_checks_drift(tmp_path):
+    out = _matrix_out(tmp_path)
+    summary = json.loads((out / "summary.json").read_text())
+    summary[0]["checks"] = []
+    (out / "summary.json").write_text(json.dumps(summary))
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert any("summary checks" in problem
+               for problem in report["problems"])
+
+
+def test_verify_matrix_out_summary_duplicate_id(tmp_path):
+    out = _matrix_out(tmp_path)
+    summary = json.loads((out / "summary.json").read_text())
+    (out / "summary.json").write_text(
+        json.dumps(summary + summary))
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert any("duplicate id" in problem
+               for problem in report["problems"])
 
 
 def test_row_ctx_built_fresh_optional_bool():

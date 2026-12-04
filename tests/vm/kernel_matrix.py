@@ -5542,9 +5542,10 @@ def validate_row_receipt(doc, entry=None):
     conjunction, the smoke label, the boot label, and the
     pass-evidence rules are recomputed: a pass with
     admitted caps needs measured guest artifacts, a clean
-    oracle, and structured channel losses, and a distro
-    pass always needs measured guest artifacts. When the
-    caller supplies the frozen lock entry, the receipt's
+    oracle, and structured channel losses, a matrix pass
+    always needs measured guest artifacts, and observed
+    tool versions must match the row-effective pins. When
+    the caller supplies the frozen lock entry, the receipt's
     full kernel source including its kind must equal the
     entry's source; without it only the grammar is
     checked.
@@ -5718,6 +5719,13 @@ def validate_row_receipt(doc, entry=None):
             or not tools["bpftrace"] \
             or not tools["bpftool"]:
         raise ValueError("row receipt rejects its kernel")
+    if measured and mode == "matrix":
+        for key in ("bpftrace", "bpftool"):
+            if artifacts[key] != tools[key]:
+                raise ValueError(
+                    "row receipt observes %s %r against "
+                    "expected %r" % (key, artifacts[key],
+                                     tools[key]))
     profile = doc["profile"]
     if not isinstance(profile, dict) \
             or set(profile) != {"consumed", "shipped_id",
@@ -5864,6 +5872,10 @@ def validate_row_receipt(doc, entry=None):
         raise ValueError(
             "row receipt refuses a distro pass without "
             "measured artifacts")
+    if mode == "matrix" and actual_ok and not measured:
+        raise ValueError(
+            "row receipt refuses a matrix pass without "
+            "measured artifacts")
     if admitted and measured and actual_ok:
         if mode == "matrix":
             if not oracle.get("present") \
@@ -5932,6 +5944,74 @@ def validate_row_receipt(doc, entry=None):
         _check_hex(entry["sha256"], 64, "file hash")
         _check_int(entry["bytes"], "file size")
     return doc
+
+
+def _rederive_pass_evidence(row, doc):
+    """Supporting evidence for an admitted PASS parses.
+
+    The verdict booleans alone prove nothing: the session,
+    events, oracle samples, bpftool snapshots, and workload
+    the checks claim about must exist and parse, with the
+    oracle bracketing the session window. A retained busy
+    leg needs its session, snapshots, and span. Returns a
+    reason, or None when the evidence supports the verdict.
+    """
+    row = Path(row)
+    try:
+        session = _row_json(row, "cap/session.json")
+        start = int(session["capture"]["window"]["start_ns"])
+        end = int(session["capture"]["window"]["end_ns"])
+        detail = session["quality"]["detail"]
+        if not isinstance(detail, dict):
+            raise ValueError("Detail quality is not an object")
+        loss = parse_detail_loss(detail.get("reason"))
+        if int(detail.get("loss_count")) != loss["total"]:
+            raise ValueError("loss_count differs from reason")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "cap/session.json cannot support the verdict"
+    if not (row / "cap" / "events.ndjson").is_file():
+        return "cap/events.ndjson missing for the verdict"
+    try:
+        parse_workload_v2(_row_text(row, "workload.txt"))
+    except ValueError:
+        return "workload.txt cannot support the verdict"
+    samples = parse_oracle_samples(
+        (_row_text(row, "oracle.txt") or "").splitlines(
+            keepends=True))
+    if len(samples) < 2 or samples[0][0] > start \
+            or samples[-1][0] < end:
+        return "oracle.txt holds no samples for the window"
+    for idx in range(4):
+        try:
+            progs = _row_json(row, "progs%d.json" % idx)
+        except ValueError:
+            return "progs%d.json cannot support the verdict" \
+                % idx
+        if not isinstance(progs, list):
+            return "progs%d.json cannot support the verdict" \
+                % idx
+    if doc["losses"].get("busy") is not None:
+        try:
+            busy = _row_json(row, "busy/cap/session.json")
+            int(busy["capture"]["window"]["start_ns"])
+            int(busy["capture"]["window"]["end_ns"])
+        except (ValueError, KeyError, TypeError,
+                AttributeError):
+            return "busy/cap/session.json cannot support " \
+                "the verdict"
+        for idx in range(3):
+            try:
+                progs = _row_json(
+                    row, "busy/progs%d.json" % idx)
+            except ValueError:
+                return "busy/progs%d.json cannot support " \
+                    "the verdict" % idx
+            if not isinstance(progs, list):
+                return "busy/progs%d.json cannot support " \
+                    "the verdict" % idx
+        if _row_text(row, "busy/times.json") is None:
+            return "busy/times.json missing for the verdict"
+    return None
 
 
 def _rederive_cross_check(row, doc):
@@ -6037,6 +6117,9 @@ def _rederive_cross_check(row, doc):
             and vng_exit.strip() == "timeout") \
             != doc["cleanup"]["timeout"]:
         return "vng.exit drifts from the receipt"
+    if mode == "matrix" and measured and admitted \
+            and doc["actual"]["ok"]:
+        return _rederive_pass_evidence(row, doc)
     return None
 
 
@@ -6089,6 +6172,9 @@ def rederive_row(row_dir, rec=None, entry=None):
     integrity, and consistency. It does not re-execute the
     verdict predicates: their host-transient inputs (live
     validator runs, pre-shrink captures) no longer exist.
+    An admitted matrix pass additionally needs its
+    supporting evidence (session, events, oracle samples,
+    snapshots, workload) present and parseable.
     """
     from export_validation import strict_json
     row = Path(row_dir)
@@ -6151,9 +6237,11 @@ def verify_matrix_out(out_dir):
 
     Each row subdir must re-derive from its receipt, match
     its <id>.json rec, and appear in summary.json; every
-    summary row must have its row dir. Returns {"ok", "rows",
-    "problems"}: ok only when every row re-derives PASS and
-    nothing is stale, unmerged, or missing.
+    summary row must have its row dir, and each summary
+    row's verdict must match its sibling rec. Returns
+    {"ok", "rows", "problems"}: ok only when every row
+    re-derives PASS and nothing is stale, unmerged, or
+    missing.
     """
     out = Path(out_dir)
     rows = []
@@ -6172,6 +6260,7 @@ def verify_matrix_out(out_dir):
         problems.append("no row dirs under the out dir")
     summary_path = out / "summary.json"
     summary_ids = None
+    summary_rows = {}
     if not summary_path.is_file():
         problems.append("no summary.json in the out dir")
     else:
@@ -6189,8 +6278,13 @@ def verify_matrix_out(out_dir):
                 if not isinstance(ident, str) or not ident:
                     problems.append(
                         "summary.json holds a row without id")
+                elif ident in summary_rows:
+                    problems.append(
+                        "summary.json holds a duplicate id: "
+                        "%s" % ident)
                 else:
                     summary_ids.add(ident)
+                    summary_rows[ident] = row
             for ident in sorted(summary_ids - set(names)):
                 problems.append(
                     "summary row without evidence dir: %s"
@@ -6210,6 +6304,18 @@ def verify_matrix_out(out_dir):
             except (OSError, ValueError):
                 rec = None
                 problems.append("%s.json unreadable" % ident)
+        expect = summary_rows.get(ident)
+        if rec is not None and expect is not None:
+            if expect.get("ok") is not rec.get("ok"):
+                problems.append(
+                    "summary verdict for %s drifts from "
+                    "%s.json" % (ident, ident))
+            for key in ("checks", "channels", "scenarios"):
+                if key in rec \
+                        and expect.get(key) != rec.get(key):
+                    problems.append(
+                        "summary %s for %s drifts from %s.json"
+                        % (key, ident, ident))
         row_ok, detail = rederive_row(out / ident, rec)
         rows.append({"id": ident, "ok": row_ok,
                      "detail": detail})
