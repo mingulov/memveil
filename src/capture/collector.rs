@@ -3836,58 +3836,68 @@ impl Collector {
         Some((submit_fail, total))
     }
 
-    /// Per-channel program misses; unknown unless exactly provable.
-    fn liveness_misses(&self, is_copy: bool) -> (u64, bool) {
+    /// Per-kind program misses; unknown unless exactly provable.
+    ///
+    /// Returns ((first-kind, second-kind), known): copy splits
+    /// bounce/entry misses from sync misses, lifecycle splits
+    /// map misses from unmap misses. Equations tolerate only
+    /// the kinds on their effects side: a missed sync must
+    /// never excuse a missing copy, nor a missed unmap a
+    /// missing map. Misses stay raw (uncredited): liveness
+    /// tallies exclude skip-sync synths, so a recovered skip
+    /// still leaves a real tally gap the tolerance must cover.
+    fn liveness_misses(&self, is_copy: bool) -> ((u64, u64), bool) {
         let top = u64::MAX;
         if self.rec_has_detail {
-            let mut parts: Vec<u64> = Vec::new();
             if is_copy {
                 // Entry misses and deferrals lose a record unless the exit recovered it.
                 if self.rec_bounce > top - self.rec_deferred {
-                    return (0, false);
+                    return ((0, 0), false);
                 }
                 let have = self.rec_bounce + self.rec_deferred;
                 if self.rec_recovered > have {
-                    return (0, false);
+                    return ((0, 0), false);
                 }
-                parts.push(have - self.rec_recovered);
-                parts.push(self.rec_sync_device);
-                parts.push(self.rec_sync_cpu);
-            } else {
-                // Outer entry/exit misses are excluded like the
-                // record-loss sum: neither program emits
-                // unconditionally, so counting their guard hits
-                // would overstate known loss and mask silence.
-                parts.push(self.rec_lc_map);
-                parts.push(self.rec_lc_unmap);
-            }
-            let mut total = 0u64;
-            for part in parts {
-                if total > top - part {
-                    return (0, false);
+                let bounce = have - self.rec_recovered;
+                if self.rec_sync_device > top - self.rec_sync_cpu {
+                    return ((0, 0), false);
                 }
-                total += part;
+                let sync = self.rec_sync_device + self.rec_sync_cpu;
+                return ((bounce, sync), true);
             }
-            return (total, true);
+            // Outer entry/exit misses are excluded like the
+            // record-loss sum: neither program emits
+            // unconditionally, so counting their guard hits
+            // would overstate known loss and mask silence.
+            return ((self.rec_lc_map, self.rec_lc_unmap), true);
         }
         if !self.has_recursion || !self.attempt_known {
-            return (0, false);
+            return ((0, 0), false);
         }
         if self.attempt_missed > self.recursion_missed {
-            return (0, false);
+            return ((0, 0), false);
         }
         if !self.cfg.has_copy {
-            // Lifecycle-only runs split the aggregate exactly: total minus attempt.
+            // Lifecycle-only runs split from the populated
+            // detail counters when measured; the aggregate
+            // cannot attribute kinds, so an unmeasured
+            // nonzero aggregate voids instead of pooling.
             if is_copy {
-                return (0, false);
+                return ((0, 0), false);
             }
-            return (self.recursion_missed - self.attempt_missed, true);
+            if self.rec_has_lc_detail {
+                return ((self.rec_lc_map, self.rec_lc_unmap), true);
+            }
+            if self.recursion_missed == self.attempt_missed {
+                return ((0, 0), true);
+            }
+            return ((0, 0), false);
         }
         // An aggregate sum of zero proves every channel missed nothing.
         if self.recursion_missed == 0 {
-            return (0, true);
+            return ((0, 0), true);
         }
-        (0, false)
+        ((0, 0), false)
     }
 
     /// Observed-minus-read plus channel misses, with validity.
@@ -3943,26 +3953,30 @@ impl Collector {
         has_cut: bool,
         seen: u64,
         is_copy: bool,
-    ) -> (u64, bool) {
+    ) -> ((u64, u64), bool) {
         let (base, ok) = Self::liveness_channel_base(start, end, has_cut, seen);
         if !ok {
-            return (0, false);
+            return ((0, 0), false);
         }
         let misses = self.liveness_misses(is_copy);
         if !misses.1 {
-            return (0, false);
+            return ((0, 0), false);
         }
+        // Channel transport pools into each kind: a lost
+        // submit could be any record kind, so each kind's
+        // tolerance carries the full base (sound per
+        // equation, looser than a kind-attributed split).
         let top = u64::MAX;
-        if base > top - misses.0 {
-            return (0, false);
+        if base > top - misses.0.0 || base > top - misses.0.1 {
+            return ((0, 0), false);
         }
-        (base + misses.0, true)
+        ((base + misses.0.0, base + misses.0.1), true)
     }
 
     /// Judge hook liveness from the tally and end cuts.
     fn liveness_verdict(&self) -> LivenessVerdict {
-        let mut loss_lc = (0u64, true);
-        let mut loss_cp = (0u64, true);
+        let mut loss_lc = ((0u64, 0u64), true);
+        let mut loss_cp = ((0u64, 0u64), true);
         if self.cfg.has_lifecycle {
             loss_lc = self.liveness_channel_loss(
                 &self.start_vals_lc,
@@ -3987,8 +4001,10 @@ impl Collector {
         // cause-side is tolerated (bounded, documented).
         let (attempt_transport, known_attempt_transport) = self.liveness_attempt_transport();
         let loss = LivenessLoss {
-            lc: loss_lc.0,
-            cp: loss_cp.0,
+            lc_map: loss_lc.0.0,
+            lc_unmap_tol: loss_lc.0.1,
+            cp_bounce: loss_cp.0.0,
+            cp_sync: loss_cp.0.1,
             known_lc: loss_lc.1,
             known_cp: loss_cp.1,
             lc_unmap: if self.rec_has_lc_detail {
