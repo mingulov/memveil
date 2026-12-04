@@ -176,3 +176,61 @@ def test_call_id_avalanches():
         "call id lacks the avalanche mixer"
     assert "tlb_addr ^" not in body, \
         "call id still uses the plain XOR shape"
+
+
+def _probe_body(src, name):
+    m = re.search(
+        r"fn %s\([\s\S]*?\n\}\n" % re.escape(name), src)
+    assert m, "%s not found" % name
+    return m.group(0)
+
+
+def test_fexit_guards_arg_layout():
+    # Every fexit/fentry probe checks the frozen argument
+    # count before reading any argument: a signature drift
+    # would otherwise read garbage as addresses. The flag
+    # surfaces to verdicts (userspace voids on ARGCNT).
+    for path, fns in (
+            (LIFECYCLE, ("try_mv_map_result", "try_mv_unmap",
+                         "try_mv_map_enter", "try_mv_map_outer")),
+            (COPY, ("mv_sync_device", "mv_sync_cpu", "mv_bounce",
+                    "mv_bounce_exit"))):
+        src = read(path)
+        for name in fns:
+            body = _probe_body(src, name)
+            assert "func_arg_cnt" in body, \
+                "%s has no argument-count guard" % name
+            assert "MV_FLAG_ARGCNT" in body, \
+                "%s never raises ARGCNT" % name
+
+
+def test_fexit_ret_failure_raises():
+    # A failed return-value read must raise, never emit or
+    # silently continue: both fexit paths check ctx.ret().
+    src = read(LIFECYCLE)
+    for name in ("try_mv_map_result", "try_mv_map_outer"):
+        body = _probe_body(src, name)
+        assert "ctx.ret()" in body, \
+            "%s never reads the return value" % name
+        assert re.search(
+            r"Err\(_\) => \{\s*mv_raise\(MV_FLAG_ARGCNT\);\s*return;",
+            body), "%s swallows a failed return read" % name
+
+
+def test_invalid_phys_takes_fail_path():
+    # DMA_MAPPING_ERROR (all-ones phys) must take the
+    # failure branch in both fexit paths, never the
+    # success claim: the inner drops its arming and emits
+    # an ok=false map, the outer synthesizes cleanup.
+    src = read(LIFECYCLE)
+    assert "ret == MV_INVALID_PHYS" in src, \
+        "no invalid-phys fail branch"
+    inner = _probe_body(src, "try_mv_map_result")
+    assert re.search(
+        r"if ret == MV_INVALID_PHYS \{[\s\S]*?"
+        r"MV_LC_KIND_MAP, 0,", inner), \
+        "inner error path emits no failing map record"
+    outer = _probe_body(src, "try_mv_map_outer")
+    assert re.search(
+        r"if ret != MV_INVALID_PHYS \{[\s\S]*?return;\s*\n    \}",
+        outer), "outer success return is not fenced first"
