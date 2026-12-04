@@ -251,6 +251,17 @@ fn open_rejects_garbage() {
 }
 
 #[test]
+fn open_accepts_fresh_lifecycle_elf() {
+    // Live regression: the five-program lifecycle object
+    // (three fentry sections with mv_release) must open.
+    // The section-count gate pins exact counts, so a stale
+    // count refuses the current build here, not in a guest.
+    let bytes = channel_bytes(Channel::Lifecycle);
+    Session::open(&bytes, "mv_lifecycle")
+        .expect("fresh lifecycle ELF must open");
+}
+
+#[test]
 fn frozen_specs_pinned() {
     let attempt = attempt_specs("swiotlb", "swiotlb_bounced");
     assert_eq!(attempt.len(), 1);

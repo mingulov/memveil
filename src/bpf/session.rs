@@ -101,7 +101,7 @@ impl Channel {
     fn expected_sections(self) -> &'static [(&'static str, usize)] {
         match self {
             Channel::Attempt => &[("tracepoint/", 1)],
-            Channel::Lifecycle => &[("fentry/", 2), ("fexit/", 2)],
+            Channel::Lifecycle => &[("fentry/", 3), ("fexit/", 2)],
             Channel::Copy => &[("fentry/", 3), ("fexit/", 1)],
         }
     }
