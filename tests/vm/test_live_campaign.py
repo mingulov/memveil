@@ -75,6 +75,13 @@ def _dev_arming_env(monkeypatch):
     monkeypatch.delenv('MEMVEIL_VM_PERF', raising=False)
 
 
+def test_guest_marker_single_sourced():
+    import pool_read_oracle
+    m = api()
+    assert m.GUEST_MARKER == pool_read_oracle.GUEST_MARKER
+    assert m.GUEST_MARKER == 'memveil_live_guest'
+
+
 def test_host_arming_is_per_mode(monkeypatch):
     m = api()
     assert m.ARMED_VARS == {'overhead': 'MEMVEIL_VM_PERF',
@@ -104,7 +111,7 @@ def _dev_host_env(monkeypatch, tmp_path, armed='MEMVEIL_VM_PERF'):
     monkeypatch.setattr(m, 'ROOT', tmp_path)
     build = {'source_commit': 'a' * 40, 'tree_clean': True,
              'deb_sha256': 'b' * 64}
-    monkeypatch.setattr(m, 'launch_build', lambda deb: build)
+    monkeypatch.setattr(m, 'campaign_build', lambda deb: build)
     calls = []
     def fake_guest(cmd, timeout):
         calls.append((list(cmd), timeout))
@@ -1171,34 +1178,34 @@ def test_host_acceptance_refuses_tampered_export(monkeypatch, tmp_path):
         m.host('pool', deb='dev.deb', opts={'out': str(tmp_path)})
 
 
-def test_launch_build_records_commit_cleanliness_and_deb(tmp_path):
+def test_campaign_build_records_clean_commit_and_deb(tmp_path, monkeypatch):
     import hashlib
-    import subprocess
     m = api()
     deb = tmp_path / 'dev.deb'
     deb.write_bytes(b'development bytes')
-    build = m.launch_build(str(deb))
-    assert build['source_commit'] == subprocess.run(
-        ['git', '-C', str(m.ROOT), 'rev-parse', 'HEAD'],
-        capture_output=True, timeout=60).stdout.decode().strip()
-    dirty = subprocess.run(
-        ['git', '-C', str(m.ROOT), 'status', '--porcelain'],
-        capture_output=True, timeout=60).stdout.decode().strip()
-    assert build['tree_clean'] is (not dirty)
+    seen = []
+    def fake_launch(repo):
+        seen.append(repo)
+        return {'source_commit': 'a' * 40, 'tree_clean': True}
+    monkeypatch.setattr(m, 'launch_build', fake_launch)
+    build = m.campaign_build(str(deb))
+    assert seen == [str(m.ROOT)]
+    assert build['source_commit'] == 'a' * 40
+    assert build['tree_clean'] is True
     assert build['deb_sha256'] == hashlib.sha256(b'development bytes').hexdigest()
 
 
-def test_launch_build_refuses_without_deb(tmp_path, monkeypatch):
+def test_campaign_build_refuses_without_deb(tmp_path, monkeypatch):
     m = api()
     with pytest.raises(ValueError, match='need --deb/MV_DEB'):
-        m.launch_build(None)
+        m.campaign_build(None)
     with pytest.raises(ValueError, match='need --deb/MV_DEB'):
-        m.launch_build(str(tmp_path / 'absent.deb'))
+        m.campaign_build(str(tmp_path / 'absent.deb'))
     deb = tmp_path / 'env.deb'
     deb.write_bytes(b'development bytes')
     monkeypatch.setenv('MV_DEB', str(deb))
     seen = []
-    monkeypatch.setattr(m, 'launch_build', lambda arg: seen.append(arg) or _live_build())
+    monkeypatch.setattr(m, 'campaign_build', lambda arg: seen.append(arg) or _live_build())
     monkeypatch.setenv('MEMVEIL_VM_PERF', '1')
     monkeypatch.setattr(m, 'ROOT', tmp_path)
     from types import SimpleNamespace

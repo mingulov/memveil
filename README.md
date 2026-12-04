@@ -106,8 +106,8 @@ For 0.2.0 (signed checksums):
 Expected: every file `OK`, then `Good "memveil-candidate"
 signature for qualifier`. Releases after 0.2.0 ship
 `SHA256SUMS` plus stock SLSA provenance instead — verify
-with `sha256sum -c SHA256SUMS` plus `gh attestation verify`.
-Then install and run:
+with `sha256sum -c SHA256SUMS` plus `gh attestation verify
+<file> --repo mingulov/memveil`. Then install and run:
 
     sudo dpkg -i memveil_0.2.0-1_amd64.deb
     memveil doctor                            # passive host check

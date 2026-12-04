@@ -101,7 +101,8 @@ jobs:
             --rpm "$RPM" \
             --lock Cargo.lock \
             --ebpf-lock crates/ebpf/Cargo.lock
-          sha256sum dist/artifacts/* | tee dist/artifacts/SHA256SUMS
+          (cd dist/artifacts && rm -f SHA256SUMS \
+            && sha256sum -- * | tee SHA256SUMS)
       - name: Upload the release payload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -123,10 +124,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Download the release payload
-        uses: actions/download-artifact@fa0a91b85d4f404e4441e10f8b1be9eed242d695 # v5.0.0
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
           name: release-${{ needs.build.outputs.version }}
           path: dist/artifacts
+      - name: Attest the release subjects
+        uses: actions/attest@ce27ba3b4a9a139d9a20a4a07d69fabb52f1e5bc  # v2.4.0
+        with:
+          subject-path: dist/artifacts/*
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -153,7 +158,3 @@ jobs:
             --title "MemVeil $VERSION" --notes-file "$NOTES" \
             $PRE \
             dist/artifacts/*
-      - name: Attest the release subjects
-        uses: actions/attest@ce27ba3b4a9a139d9a20a4a07d69fabb52f1e5bc  # v2.4.0
-        with:
-          subject-path: dist/artifacts/*

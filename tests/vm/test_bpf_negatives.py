@@ -65,7 +65,7 @@ def test_committed_manifest_verifies(built):
     committed manifest verifies in fresh-rebuild mode:
     loader_sha256 (cross-checkout stable for identical
     sources via --remap-path-prefix), staged mutant
-    sources, pins, recipe, baseline, and candidate must
+    sources, pins, recipe, baseline, and fixture must
     match, while the full sha256 binds staged copies of
     one build only.
     """

@@ -4483,8 +4483,12 @@ def _read_cargo_lock_sha(root, rel):
 
 
 def row_source_identity(repo_root):
-    """Memveil commit plus the Cargo lock identities.
+    """Runner checkout commit plus the Cargo lock identities.
 
+    This names the invoking checkout (the harness side),
+    not the tested artifact: the artifact bytes are named
+    separately by source_sha256/deb_sha256, and built_fresh
+    records whether this run built them from this commit.
     Mute git answers unknown and dirty so callers never
     mistake missing identity for a clean tree. Raises
     ValueError when either Cargo lock is missing or empty.
@@ -4757,12 +4761,19 @@ def _check_row_toolchain(toolchain):
 
 
 def _check_row_ctx(ctx):
-    if not isinstance(ctx, dict) \
-            or set(ctx) != {"mode", "kind", "source_sha256",
-                            "kernel_selector", "duration_s",
-                            "dd_count", "timeout_s", "cpus",
-                            "timeout", "source", "toolchain",
-                            "lock_tools", "shipped_profile_id"}:
+    if not isinstance(ctx, dict):
+        raise ValueError("row receipt rejects its context")
+    keys = {"mode", "kind", "source_sha256",
+            "kernel_selector", "duration_s",
+            "dd_count", "timeout_s", "cpus",
+            "timeout", "source", "toolchain",
+            "lock_tools", "shipped_profile_id"}
+    # built_fresh is required on new receipts; legacy
+    # receipts predate it and read as provided bytes.
+    if set(ctx) != keys and set(ctx) != keys | {"built_fresh"}:
+        raise ValueError("row receipt rejects its context")
+    if "built_fresh" in ctx and ctx["built_fresh"] is not True \
+            and ctx["built_fresh"] is not False:
         raise ValueError("row receipt rejects its context")
     if ctx["mode"] not in ("matrix", "scenarios"):
         raise ValueError("row receipt rejects its context")

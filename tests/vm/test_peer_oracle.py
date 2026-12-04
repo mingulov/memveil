@@ -1574,6 +1574,7 @@ def test_peer_leg():
     if not peer_oracle.BDF_RE.fullmatch(pci):
         pytest.fail("bad MEMVEIL_PEER_PCI %r" % (pci,))
     binary = resolve_peer_binary()
+    preflight = peer_oracle.sha_file(binary)
     tmp = None
     try:
         tmp, proc = run_peer_guest(kver, release, pci, binary)
@@ -1586,6 +1587,11 @@ def test_peer_leg():
                  got.verified_hashes["peer-record.stderr"]))
         expected = expected_from_verified(got, "peer")
         peer = peer_oracle.validate_peer_exports(got)
+        # The guest measured the executed bytes at record
+        # start; they must equal the preflight digest, or a
+        # mid-run rebuild silently measured other bytes.
+        assert peer["c9"]["binary_sha"] == preflight, \
+            "peer binary changed mid-run"
         validator = peer_oracle.load_schema_validator()
         summary, fold, declared, _ = \
             peer_oracle.validate_c9_capture(
@@ -1595,7 +1601,7 @@ def test_peer_leg():
             peer_oracle.judge_peer_leg(peer, fold, summary,
                                        declared)
         harness = harness_identity()
-        harness["c9_binary_sha"] = peer_oracle.sha_file(binary)
+        harness["c9_binary_sha"] = preflight
         receipt = peer_oracle.emit_receipt(
             peer, fold, summary, declared, agreement, verdict,
             findings, harness,

@@ -370,11 +370,12 @@ def materialize(repo, work):
     return pairs
 
 
-def launch_build(repo):
-    """Build record for one run: commit plus tree cleanliness.
+def assert_clean_tree(repo):
+    """Refuse a dirty checkout: measurements need clean bytes.
 
-    A dirty tree is recorded, not refused: runners measure
-    work in progress.
+    Returns the HEAD commit. A dirty tree, an unreadable
+    checkout, or a non-commit HEAD refuses with a remedy:
+    commit or stash before measuring.
     """
     commit = run(["git", "-C", repo, "rev-parse", "HEAD"])
     dirty = run(["git", "-C", repo, "status", "--porcelain"])
@@ -384,8 +385,21 @@ def launch_build(repo):
     head = commit.stdout.strip()
     if not re.fullmatch("[0-9a-f]{40}", head or ""):
         raise ValueError("runner source commit unavailable")
-    return {"source_commit": head,
-            "tree_clean": not dirty.stdout.strip()}
+    if dirty.stdout.strip():
+        raise ValueError(
+            "refusing dirty tree at %s: commit or stash "
+            "before measuring" % head)
+    return head
+
+
+def launch_build(repo):
+    """Build record for one run: clean commit plus cleanliness.
+
+    Refuses dirty trees: a measurement must name exact
+    bytes, and uncommitted edits have no identity.
+    """
+    head = assert_clean_tree(repo)
+    return {"source_commit": head, "tree_clean": True}
 
 
 def oracle_digest(repo):

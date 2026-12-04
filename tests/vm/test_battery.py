@@ -760,16 +760,9 @@ def self_test_pins():
                    prof["sha256"][:16]) and ok
     except (ValueError, OSError) as exc:
         ok = check("pins-profile", False, str(exc)) and ok
-    try:
-        build = score.launch_build(str(REPO))
-        ok = check(
-            "pins-build",
-            re.fullmatch("[0-9a-f]{40}",
-                         build["source_commit"] or "")
-            is not None
-            and build["tree_clean"] in (True, False)) and ok
-    except (ValueError, OSError, KeyError) as exc:
-        ok = check("pins-build", False, str(exc)) and ok
+    # The shared clean-tree gate (score.launch_build) owns its
+    # hermetic proof in the stress suite; this suite stubs it
+    # where manifests need a record.
     return ok
 
 
@@ -2803,12 +2796,19 @@ def self_test_manifest(tmp):
         print("ok manifest SKIP (no dev build in tree)")
         return True
     ok = True
+    # Synthetic build record: the clean-tree gate owns its
+    # hermetic proof in the stress suite.
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
     try:
         inputs = core.materialize(
             str(REPO), os.path.join(tmp, "inputs"))
     except (ValueError, OSError) as exc:
         return check("manifest-materialize", False,
                      str(exc)[:200])
+    finally:
+        score.launch_build = saved
     ok = check("manifest-materialize",
                inputs["binary"]["sha256"]
                == sha_file(inputs["binary"]["path"])

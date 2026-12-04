@@ -212,12 +212,16 @@ def measure_dev_inputs(repo):
 def verify_faults_inputs(repo):
     """Measure every faults input; return the binding.
 
-    The dev-tree record inputs (binary, three channel
-    objects) are hashed, the bound profile, the locked
-    guest kernel, and the pinned-guest oracle fixture
-    are re-checked against their pins; any absence or
-    drift refuses before boot.
+    Refuses dirty trees first: a measurement must name
+    exact bytes. The dev-tree record inputs (binary,
+    three channel objects) are hashed, the bound
+    profile, the locked guest kernel, and the
+    pinned-guest oracle fixture are re-checked against
+    their pins; any absence or drift refuses before
+    boot.
     """
+    from stress_core import assert_clean_tree
+    assert_clean_tree(repo)
     measured = measure_dev_inputs(repo)
     return {
         "objects": {

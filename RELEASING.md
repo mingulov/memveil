@@ -31,8 +31,10 @@ uploaded files; rollback is a new tag.
 ## Operator order
 
 1. Land the release commit: version bump in `Cargo.toml`
-   (plus `Cargo.lock`), release notes in
-   `docs/release-notes.md`, everything green on CI.
+   (plus `Cargo.lock`) and the `Version:` tag in
+   `packaging/rpm/memveil.spec` (the packager refuses a
+   mismatch), release notes in `docs/release-notes.md`,
+   everything green on CI.
 2. Apply the light rule above on the release commit.
 3. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 4. Watch the `release` workflow: the `build` job records
@@ -40,7 +42,8 @@ uploaded files; rollback is a new tag.
    SHA256SUMS; the `publish` job creates the GitHub
    Release and attests the subjects.
 5. Verify from a clean machine:
-   `gh release download vX.Y.Z` plus `gh attestation verify`.
+   `gh release download vX.Y.Z` plus `gh attestation verify
+   <file> --repo mingulov/memveil`.
 
 ## Local build (same commands the workflow runs)
 

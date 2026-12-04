@@ -96,7 +96,7 @@ object loads, proved as the positive control below.
   relocations).
 - `run-input-manifest.json` — the run-input manifest: four
   name-to-sha256 entries, producer revision, build pins,
-  baseline copy hash, and the candidate manifest digest it
+  baseline copy hash, and the committed fixture digest it
   binds to. A later run verifies staged bytes (host and
   guest) against this file.
 - `elfutil.py` — the minimal ELF section reader shared by

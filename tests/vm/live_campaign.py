@@ -34,8 +34,10 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tests/perf'))
 sys.path.insert(0, str(ROOT / 'tests/confidential/spikes'))
 sys.path.insert(0, str(ROOT / 'tests/confidential'))
+sys.path.insert(0, str(ROOT / 'tests/vm/stress-consumer'))
 from compare import assess, compare
-from pool_read_oracle import PoolReadOracle, validate_pool
+from pool_read_oracle import GUEST_MARKER, PoolReadOracle, validate_pool
+from stress_core import launch_build
 
 DOCUMENT_LIMIT = 16 * 1024 * 1024
 
@@ -585,7 +587,7 @@ def guest_mac(token):
 
 def validate_guest_identity(token, cmdline, guest_boot, host_boot, serial, sectors, mac, mounted):
     if (not re.fullmatch('[0-9a-f]{16}', token or '') or
-            'memveil_live_guest=' + token not in cmdline or 'swiotlb=force' not in cmdline or
+            GUEST_MARKER + '=' + token not in cmdline or 'swiotlb=force' not in cmdline or
             not guest_boot or not host_boot or guest_boot == host_boot or serial != 'mv-' + token or
             sectors != 131072 or mac.lower() != guest_mac(token) or mounted):
         raise ValueError('owned isolated guest scratch/network identity unproved')
@@ -1182,7 +1184,7 @@ def verify_live_campaign(evidence_dir, requested_mode,
 
 def guest(kind, deb, token, export, host_boot, local_evidence, build):
     cmdline = Path('/proc/cmdline').read_text().split()
-    if os.geteuid() != 0 or 'memveil_live_guest=' + token not in cmdline or 'swiotlb=force' not in cmdline:
+    if os.geteuid() != 0 or GUEST_MARKER + '=' + token not in cmdline or 'swiotlb=force' not in cmdline:
         raise ValueError('owned isolated guest identity missing')
     if not deb or not Path(deb).is_file():
         raise ValueError('campaign deb missing: %r' % (deb,))
@@ -1279,35 +1281,18 @@ def guest(kind, deb, token, export, host_boot, local_evidence, build):
     require_campaign_targets(result['comparisons'])
 
 
-def launch_build(deb):
-    """Build record for one campaign: commit, cleanliness, deb digest.
+def campaign_build(deb):
+    """Build record for one campaign: clean commit plus deb digest.
 
-    The deb must exist; the source commit and tree
-    cleanliness come from the checkout so the receipt
-    names the exact development bytes under test. A
-    dirty tree is recorded, not refused: campaigns
-    measure work in progress.
+    The deb must exist; the commit comes from the checkout
+    via the shared clean-tree gate, so a dirty tree
+    refuses instead of mislabeling the measured bytes.
     """
     if not deb or not Path(deb).is_file():
         raise ValueError('need --deb/MV_DEB')
-    try:
-        head = subprocess.run(
-            ['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
-            capture_output=True, timeout=60)
-        state = subprocess.run(
-            ['git', '-C', str(ROOT), 'status', '--porcelain'],
-            capture_output=True, timeout=60)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ValueError('campaign needs a git checkout: %s' % (exc,))
-    if head.returncode != 0 or state.returncode != 0:
-        raise ValueError('campaign needs a git checkout: '
-                         'git query failed')
-    commit = head.stdout.decode().strip()
-    dirty = state.stdout.decode().strip()
-    if not re.fullmatch('[0-9a-f]{40}', commit or ''):
-        raise ValueError('campaign source commit unavailable')
-    return {'source_commit': commit, 'tree_clean': not dirty,
-            'deb_sha256': digest(deb)}
+    build = launch_build(str(ROOT))
+    build['deb_sha256'] = digest(deb)
+    return build
 
 
 def host(mode, deb=None, opts=None):
@@ -1334,7 +1319,7 @@ def host(mode, deb=None, opts=None):
         print('SKIP: needs ' + armed_var + '=1')
         raise SystemExit(77)
     resolved = deb or os.environ.get('MV_DEB')
-    build = launch_build(resolved)
+    build = campaign_build(resolved)
     from test_attempt_capture import gate_prefix
     from vm_process import run_owned_guest
     from capture_durability import check_shell_inert_path
@@ -1372,7 +1357,7 @@ def host(mode, deb=None, opts=None):
         # Full machine, not microvm: the campaign NIC is pcnet,
         # which needs PCI I/O space that microvm does not provide
         # (same flag as the lifecycle network guests in vm_boot).
-        args = ['--run', '-m', '6G', '--disable-microvm', '--append', 'swiotlb=force memveil_live_guest=' + token,
+        args = ['--run', '-m', '6G', '--disable-microvm', '--append', 'swiotlb=force ' + GUEST_MARKER + '=' + token,
                 '--overlay-rwdir=/usr', '--overlay-rwdir=/etc', '--overlay-rwdir=/var',
                 '--rwdir=/tmp/export=' + str(export),
                 '--rwdir=/tmp/memveil-local-evidence=' + str(local_evidence), '--network', 'user',

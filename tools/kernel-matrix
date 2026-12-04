@@ -1444,7 +1444,9 @@ def build_parser():
                         help="kernels lock path")
     parser.add_argument("--deb", default=os.environ.get("MV_DEB"),
                         help="memveil .deb to install (or MV_DEB); "
-                             "needs a Debian guest rootfs")
+                             "needs a Debian guest rootfs; "
+                             "with neither input the matrix "
+                             "builds the deb fresh")
     parser.add_argument("--bundle",
                         help="owner bundle dir with bin/memveil "
                              "(tarball bundle; the path for "
@@ -1499,6 +1501,13 @@ def main(argv=None):
     # The matrix consumes only --deb/MV_DEB/--bundle; other
     # MV_* overrides belong to other suites and are ignored
     # here. The row receipts name the bytes under test.
+    commit, dirty = km.repo_identity(ROOT)
+    if dirty or commit == "unknown":
+        print("kernel-matrix: refusing %s tree: commit or "
+              "stash before measuring"
+              % ("dirty" if dirty else "unreadable"),
+              file=sys.stderr)
+        return 2
     if args.cpus < 1 or args.cpus > 4:
         print("kernel-matrix: --cpus must be 1..4", file=sys.stderr)
         return 2
@@ -1521,16 +1530,59 @@ def main(argv=None):
             print("kernel-matrix: bad --kernels: %s" % exc,
                   file=sys.stderr)
             return 2
-    try:
-        kind, source = km.resolve_inputs(args.deb, args.bundle)
-    except ValueError as exc:
-        print("kernel-matrix: %s" % exc, file=sys.stderr)
-        return 2
-    if args.scenarios and kind != "deb":
+    fresh = not args.deb and not args.bundle
+    built_fresh = False
+    if fresh:
+        kind, source = None, None
+    else:
+        try:
+            kind, source = km.resolve_inputs(args.deb,
+                                             args.bundle)
+        except ValueError as exc:
+            print("kernel-matrix: %s" % exc, file=sys.stderr)
+            return 2
+    if args.scenarios and not fresh and kind != "deb":
         print("kernel-matrix: --scenarios needs --deb",
               file=sys.stderr)
         return 2
-    if kind == "deb":
+    os.makedirs(args.out, exist_ok=True)
+    collisions = km.check_out_collisions(
+        args.out, [e["id"] for e in entries])
+    if collisions:
+        print("kernel-matrix: evidence dirs exist (refusing "
+              "overwrite): %s; use a fresh --out"
+              % ", ".join(collisions), file=sys.stderr)
+        return 2
+    if fresh:
+        # No explicit input: build the deb fresh from this
+        # clean tree so the receipt's source commit names
+        # the exact bytes under test.
+        build_dir = os.path.join(args.out, "fresh-build")
+        try:
+            proc = subprocess.run(
+                [sys.executable,
+                 str(ROOT / "scripts" / "package-deb.py"),
+                 "--build", "--root", str(ROOT),
+                 "--out", build_dir],
+                capture_output=True, text=True, timeout=900)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print("kernel-matrix: fresh deb build failed: %s"
+                  % exc, file=sys.stderr)
+            return 1
+        if proc.returncode != 0:
+            print("kernel-matrix: fresh deb build failed: %s"
+                  % proc.stderr.strip()[-2000:],
+                  file=sys.stderr)
+            return 1
+        debs = sorted(Path(build_dir).glob("memveil_*.deb"))
+        if len(debs) != 1:
+            print("kernel-matrix: fresh build produced %d "
+                  "debs, want 1" % len(debs),
+                  file=sys.stderr)
+            return 1
+        kind, source = "deb", str(debs[0].resolve())
+        built_fresh = True
+    elif kind == "deb":
         if not os.path.isfile(source):
             print("kernel-matrix: missing deb %s" % source,
                   file=sys.stderr)
@@ -1575,14 +1627,6 @@ def main(argv=None):
             or args.scenario_bpf_set:
         print("kernel-matrix: scenario-only flags ignored "
               "without --scenarios", file=sys.stderr)
-    os.makedirs(args.out, exist_ok=True)
-    collisions = km.check_out_collisions(
-        args.out, [e["id"] for e in entries])
-    if collisions:
-        print("kernel-matrix: evidence dirs exist (refusing "
-              "overwrite): %s; use a fresh --out"
-              % ", ".join(collisions), file=sys.stderr)
-        return 2
     disk_img = args.disk_img or str(ROOT / "build" / "vm"
                                     / "kernel-matrix-disk.img")
     try:
@@ -1670,6 +1714,7 @@ def main(argv=None):
     receipt_base = {
         "mode": "scenarios" if args.scenarios else "matrix",
         "kind": kind,
+        "built_fresh": built_fresh,
         "source_sha256": source_sha256,
         "kernel_selector": kernel_selector,
         "duration_s": args.duration,

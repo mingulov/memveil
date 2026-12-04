@@ -6727,6 +6727,17 @@ def test_row_receipt_roundtrip_admitted_pass(tmp_path):
     assert ok, detail
 
 
+def test_row_ctx_built_fresh_optional_bool():
+    # Legacy receipts without the flag keep verifying;
+    # new receipts carry a real bool, nothing else.
+    km._check_row_ctx(_row_ctx())
+    for fresh in (True, False):
+        ctx = km._check_row_ctx(_row_ctx(built_fresh=fresh))
+        assert ctx["built_fresh"] is fresh
+    with pytest.raises(ValueError, match="context"):
+        km._check_row_ctx(_row_ctx(built_fresh="yes"))
+
+
 def _v1_source_toolchain():
     """Historical /1 sections (Mojo-era identities)."""
     source = {

@@ -142,6 +142,46 @@ def consumer_run(args, timeout=120):
                     timeout=timeout)
 
 
+class _stubbed_launch_build:
+    """Swap launch_build for a fixed record within one test."""
+
+    def __init__(self, build):
+        self.build = build
+
+    def __enter__(self):
+        self.saved = core.launch_build
+        core.launch_build = lambda repo: dict(self.build)
+
+    def __exit__(self, *exc):
+        core.launch_build = self.saved
+        return False
+
+
+def _hermetic_repo(tmp, tag, dirty=False):
+    """Fresh git checkout under tmp; dirty adds an uncommitted edit."""
+    import subprocess
+    root = os.path.join(tmp, tag)
+    os.makedirs(root)
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1",
+               HOME=os.path.join(tmp, "home"))
+    os.makedirs(env["HOME"], exist_ok=True)
+
+    def git(*args):
+        proc = subprocess.run(
+            ["git", "-C", root, *args], capture_output=True,
+            timeout=30, env=env)
+        assert proc.returncode == 0, (args, proc.stderr[-200:])
+        return proc.stdout.decode().strip()
+
+    git("init", "-q")
+    git("-c", "user.email=t@t", "-c", "user.name=t",
+        "commit", "-q", "--allow-empty", "-m", "base")
+    if dirty:
+        with open(os.path.join(root, "edit.txt"), "w") as handle:
+            handle.write("uncommitted\n")
+    return root
+
+
 # -- Unarmed self-test: pins ------------------------------------
 
 def self_test_pins():
@@ -725,13 +765,38 @@ def self_test_compare():
 
 # -- Unarmed self-test: manifest --------------------------------
 
+def self_test_clean_tree(tmp):
+    """Clean-tree gate: hermetic record plus dirty refusal."""
+    ok = True
+    clean = _hermetic_repo(tmp, "clean-tree")
+    build = core.launch_build(clean)
+    head = core.run(["git", "-C", clean, "rev-parse", "HEAD"],
+                    timeout=30).stdout.strip()
+    ok = check("clean-record",
+               build == {"source_commit": head,
+                         "tree_clean": True},
+               "%r" % (build,)) and ok
+    dirty = _hermetic_repo(tmp, "dirty-tree", dirty=True)
+    try:
+        core.launch_build(dirty)
+        ok = check("clean-refuses-dirty", False,
+                   "accepted") and ok
+    except ValueError as exc:
+        ok = check("clean-refuses-dirty",
+                   "dirty tree" in str(exc), str(exc)) and ok
+    try:
+        core.launch_build(os.path.join(tmp, "no-repo"))
+        ok = check("clean-refuses-no-repo", False,
+                   "accepted") and ok
+    except ValueError:
+        ok = check("clean-refuses-no-repo", True) and ok
+    return ok
+
+
 def self_test_manifest(tmp, pairs):
     """Input manifest checks: exact bytes bind, tamper refuses."""
     ok = True
-    try:
-        build = core.launch_build(str(REPO))
-    except (ValueError, OSError) as exc:
-        return check("manifest-verify", False, str(exc))
+    build = {"source_commit": "a" * 40, "tree_clean": True}
     consumer = {"sha256": sha_file(core.CONSUMER_RELEASE),
                 "build": {"profile": "release"}}
     try:
@@ -900,10 +965,9 @@ def self_test_guest_oracle(tmp, pairs):
     except ValueError:
         ok = check("oracle-vermagic-trunc", True) and ok
     # The manifest binds the fixture digest; drift refuses.
-    try:
-        build = core.launch_build(str(REPO))
-    except (ValueError, OSError) as exc:
-        return check("oracle-manifest-bind", False, str(exc)) and ok
+    # Synthetic build record: the clean-tree gate owns its
+    # own hermetic proof (self_test_clean_tree).
+    build = {"source_commit": "a" * 40, "tree_clean": True}
     consumer = {"sha256": sha_file(core.CONSUMER_RELEASE),
                 "build": {"profile": "release"}}
     try:
@@ -2378,10 +2442,9 @@ def self_test_armed_entry(tmp, pairs):
     # Wrong-pair --inputs refuse at the manifest gate: the
     # copy bytes presented as the lifecycle pair are not
     # the pinned pair bytes.
-    try:
-        build = core.launch_build(str(REPO))
-    except (ValueError, OSError) as exc:
-        return check("entry-wrong-pair", False, str(exc))
+    # Synthetic build record: the clean-tree gate owns its
+    # own hermetic proof (self_test_clean_tree).
+    build = {"source_commit": "a" * 40, "tree_clean": True}
     consumer = {"sha256": sha_file(core.CONSUMER_RELEASE),
                 "build": {"profile": "release"}}
     oracle = core.oracle_run_binding(str(REPO))
@@ -4288,6 +4351,7 @@ def run_self_test(work=None):
         ok = self_test_compare() and ok
         ok = self_test_forensics(tmp) and ok
         ok = self_test_identity() and ok
+        ok = self_test_clean_tree(tmp) and ok
         if pairs is not None:
             ok = self_test_q3_mode(tmp, pairs) and ok
         ok = self_test_full_mode(tmp) and ok
