@@ -611,7 +611,9 @@ pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecyclePr
 /// excluded like the copy-detail sum: neither program emits
 /// unconditionally (enter emits nothing, outer only fail-path
 /// synths), so counting their nesting-driven guard hits would
-/// overstate known loss. None on wrap.
+/// overstate known loss. None on wrap. The collector
+/// credits observed outer-synthesized recoveries against
+/// the unmap portion before stating the lower bound.
 pub fn lifecycle_only_loss_count(attempt: u64, lc: &LifecycleProgs) -> Option<u64> {
     attempt
         .checked_add(lc.map_misses)?

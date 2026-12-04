@@ -803,6 +803,7 @@ pub struct Collector {
     rec_lc_outer_enter: u64,
     rec_lc_outer: u64,
     rec_lc_unmap: u64,
+    lc_unmap_gen0: u64,
     rec_deferred: u64,
     rec_recovered: u64,
     stats_start_ch0: StatsOut,
@@ -933,6 +934,7 @@ impl Collector {
             rec_lc_outer_enter: 0,
             rec_lc_outer: 0,
             rec_lc_unmap: 0,
+            lc_unmap_gen0: 0,
             rec_deferred: 0,
             rec_recovered: 0,
             stats_start_ch0: stats_out_blank(false),
@@ -2422,6 +2424,14 @@ impl Collector {
         } else if ev.kind == "unmap" {
             self.live
                 .note_unmap(decoded.ktime, decoded.dir, decoded.skip_sync);
+            // Generation-0 unmaps bound outer-synthesized
+            // recoveries from above (every recovery arrives
+            // with gen 0); the record-loss sums credit them
+            // against unmap misses so a repaired skip never
+            // overstates the lower bound.
+            if decoded.generation == 0 {
+                self.lc_unmap_gen0 += 1;
+            }
         }
         if decoded.size > u64::MAX - self.persisted_sum {
             self.latch("size_limit".to_string());
@@ -2681,6 +2691,22 @@ impl Collector {
         self.stop_drain_busy = true;
     }
 
+    /// Observed outer-synthesized recoveries to credit, capped.
+    ///
+    /// A recursion-skipped unmap leaves its marker or generation
+    /// intact, and a later failed outer map can emit the cleanup
+    /// the skipped probe would have recorded. Every such
+    /// recovery arrives as a generation-0 unmap record, so
+    /// delivered gen-0 unmaps bound recoveries from above;
+    /// capping at charged misses keeps the credit exact (it
+    /// never exceeds what the count charged). Real unassigned
+    /// unmaps and primary fail-path synths only loosen the
+    /// bound further, never below actual loss; ring-lost
+    /// recoveries stay charged through the omission terms.
+    fn unmap_recovery_credit(unmap_misses: u64, gen0_unmaps: u64) -> u64 {
+        gen0_unmaps.min(unmap_misses)
+    }
+
     /// Read skipped program runs once the probes are detached.
     fn read_misses<K: KernelSource>(&mut self, kernel: &mut K) {
         let m = kernel.recursion_misses();
@@ -2702,7 +2728,14 @@ impl Collector {
         self.attempt_missed = m.attempt;
         self.attempt_known = true;
         if !m.has_copy_detail {
-            self.recursion_missed = m.count;
+            // m.count already sums attempt plus map and unmap
+            // misses kernel-side; credit observed recoveries
+            // (capped: never exceeds what the count charged).
+            self.recursion_missed = if m.has_lc_detail {
+                m.count - Self::unmap_recovery_credit(m.lc_unmap, self.lc_unmap_gen0)
+            } else {
+                m.count
+            };
             self.has_recursion = true;
             self.rec_deferred = m.deferred;
             self.rec_recovered = m.recovered;
@@ -2768,7 +2801,8 @@ impl Collector {
         // counted total stays exact for the unconditional
         // emitters.
         let mut others = m.attempt;
-        let parts = [m.lc_map, m.lc_unmap, m.sync_device, m.sync_cpu];
+        let lc_unmap = m.lc_unmap - Self::unmap_recovery_credit(m.lc_unmap, self.lc_unmap_gen0);
+        let parts = [m.lc_map, lc_unmap, m.sync_device, m.sync_cpu];
         for part in parts {
             if others > top - part {
                 self.note_unknown("copy recursion counters overflow".to_string());
@@ -4707,6 +4741,11 @@ impl Collector {
                 &mut out,
                 "lifecycle.mv_unmap_misses",
                 &format_u64(self.rec_lc_unmap),
+            );
+            Self::provenance(
+                &mut out,
+                "lifecycle.gen0_unmaps",
+                &format_u64(self.lc_unmap_gen0),
             );
         }
         if self.rec_has_detail {
@@ -10965,6 +11004,158 @@ mod tests {
             c.session
                 .contains("\"source\":\"copy.deferred\",\"interpretation\":\"10\"")
         );
+    }
+
+    #[test]
+    fn unmap_recovery_credit_matrix() {
+        use super::Collector;
+        // Credit caps at charged misses: never below zero.
+        assert_eq!(Collector::unmap_recovery_credit(0, 0), 0);
+        assert_eq!(Collector::unmap_recovery_credit(1, 0), 0);
+        assert_eq!(Collector::unmap_recovery_credit(1, 1), 1);
+        assert_eq!(Collector::unmap_recovery_credit(1, 5), 1);
+        assert_eq!(Collector::unmap_recovery_credit(0, 5), 0);
+        assert_eq!(Collector::unmap_recovery_credit(7, 3), 3);
+    }
+
+    fn lc_frame(kind: u16, flags: u16, generation: u64, seq: u64) -> Vec<u8> {
+        // Minimal valid MVLC v2 frame: magic, version, kind,
+        // flags, dir, seq, ktime, size, generation.
+        let mut out = vec![0u8; 44];
+        out[0..4].copy_from_slice(&0x434C_564Du32.to_le_bytes());
+        out[4..6].copy_from_slice(&2u16.to_le_bytes());
+        out[6..8].copy_from_slice(&kind.to_le_bytes());
+        out[8..10].copy_from_slice(&flags.to_le_bytes());
+        out[10..12].copy_from_slice(&0u16.to_le_bytes());
+        out[12..20].copy_from_slice(&seq.to_le_bytes());
+        out[20..28].copy_from_slice(&100u64.to_le_bytes());
+        out[28..36].copy_from_slice(&4096u64.to_le_bytes());
+        out[36..44].copy_from_slice(&generation.to_le_bytes());
+        out
+    }
+
+    fn lc_unmap_frame(generation: u64) -> Vec<u8> {
+        // Flags OK|SKIP_SYNC|GEN_MISS, as outer synths and
+        // unassigned cleanups emit.
+        lc_frame(2, 7, generation, 1)
+    }
+
+    fn lifecycle_collector(dir: &str) -> super::Collector {
+        let mut cfg = base_config(dir, 134217728);
+        cfg.has_lifecycle = true;
+        super::Collector::new(cfg)
+    }
+
+    fn opened_writer(dir: &str) -> ScriptWriter {
+        std::fs::create_dir_all(dir).expect("cap dir");
+        let mut writer = ScriptWriter::new();
+        let created = writer.create(&format!("{dir}/events.ndjson"), 134217728);
+        assert!(created.ok, "{:?}", created.message);
+        writer
+    }
+
+    #[test]
+    fn gen0_unmap_ingest_counts_recovery_bound() {
+        let tmp = TestDir::create("memveil-gen0").expect("mkdtemp");
+        let dir = format!("{}/cap", tmp.as_str());
+        let mut collector = lifecycle_collector(&dir);
+        let mut clock = ScriptClock::new();
+        let mut signal = ScriptSignal::new();
+        let mut writer = opened_writer(&dir);
+        let verdict = collector.admit_lifecycle(
+            &lc_unmap_frame(0),
+            &mut clock,
+            &mut signal,
+            &mut writer,
+            u64::MAX,
+        );
+        assert_eq!(verdict, "");
+        assert_eq!(collector.lc_unmap_gen0, 1);
+        // A generation-carrying pair (map then unmap) admits
+        // but does not count toward the recovery bound.
+        let verdict = collector.admit_lifecycle(
+            &lc_frame(1, 1, 9, 2),
+            &mut clock,
+            &mut signal,
+            &mut writer,
+            u64::MAX,
+        );
+        assert_eq!(verdict, "");
+        let verdict = collector.admit_lifecycle(
+            &lc_frame(2, 1, 9, 3),
+            &mut clock,
+            &mut signal,
+            &mut writer,
+            u64::MAX,
+        );
+        assert_eq!(verdict, "");
+        assert_eq!(collector.lc_unmap_gen0, 1);
+    }
+
+    #[test]
+    fn recovered_unmap_skip_charges_zero() {
+        // The finding-2 repro: one skipped unmap, its outer
+        // synth delivered, nothing else lost. Both the
+        // lifecycle-only and combined sums must charge zero,
+        // not one.
+        let tmp = TestDir::create("memveil-gen0settle").expect("mkdtemp");
+        for has_copy_detail in [false, true] {
+            let dir = format!("{}/cap-{has_copy_detail}", tmp.as_str());
+            let mut collector = lifecycle_collector(&dir);
+            let mut clock = ScriptClock::new();
+            let mut signal = ScriptSignal::new();
+            let mut writer = opened_writer(&dir);
+            let verdict = collector.admit_lifecycle(
+                &lc_unmap_frame(0),
+                &mut clock,
+                &mut signal,
+                &mut writer,
+                u64::MAX,
+            );
+            assert_eq!(verdict, "");
+            let mut kernel = ScriptKernel::new();
+            kernel.misses_out = MissOut {
+                ok: true,
+                count: 1,
+                attempt: 0,
+                has_copy_detail,
+                has_lc_detail: true,
+                lc_unmap: 1,
+                ..Default::default()
+            };
+            collector.read_misses(&mut kernel);
+            assert!(collector.has_recursion, "copy_detail={has_copy_detail}");
+            assert_eq!(
+                collector.recursion_missed, 0,
+                "copy_detail={has_copy_detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn unrecovered_unmap_skip_still_charges() {
+        // Control: the same single skip with no delivered
+        // gen-0 unmap still charges one on both paths.
+        let tmp = TestDir::create("memveil-gen0ctl").expect("mkdtemp");
+        for has_copy_detail in [false, true] {
+            let dir = format!("{}/cap-{has_copy_detail}", tmp.as_str());
+            let mut collector = lifecycle_collector(&dir);
+            let mut kernel = ScriptKernel::new();
+            kernel.misses_out = MissOut {
+                ok: true,
+                count: 1,
+                attempt: 0,
+                has_copy_detail,
+                has_lc_detail: true,
+                lc_unmap: 1,
+                ..Default::default()
+            };
+            collector.read_misses(&mut kernel);
+            assert_eq!(
+                collector.recursion_missed, 1,
+                "copy_detail={has_copy_detail}"
+            );
+        }
     }
 
     #[test]
