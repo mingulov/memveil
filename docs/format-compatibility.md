@@ -6,10 +6,10 @@ external schema family are independent. The current exact contracts are:
 
 | Family | Accepted runtime input | Current output | Other versions / retained contracts |
 | --- | --- | --- | --- |
-| Session | 0.1.1, 0.1.2, 0.1.3, 0.1.4 | 0.1.4 | 0.1.0 refused (not shipped) |
-| Event | 0.1.1, 0.1.2 | 0.1.2 | 0.1.0 refused (not shipped) |
+| Session | 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.2.0 (journal) | 0.1.4 | 0.1.0 refused (not shipped) |
+| Event | 0.1.1, 0.1.2, 0.2.0 (journal) | 0.1.2 | 0.1.0 refused (not shipped) |
 | Profile | 0.1.1, 0.1.2 | Authored profile documents | 0.1.0 refused (not shipped) |
-| Report | None (output only) | 0.1.4 | 0.1.0, 0.1.1, 0.1.2, 0.1.3 |
+| Report | None (output only) | 0.1.4 (0.2.0 for journal captures) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 |
 | Doctor | None (output only) | 0.1.1 | 0.1.0 |
 | Receipt | 0.1.0 | 0.1.0 | None |
 
@@ -53,25 +53,35 @@ return 0 and strict reports return 4, with no complete evidence channels.
 
 A missing final session can be recovered with `--allow-partial` from an owned, locked `checkpoint.json`. Only its verified prefix contributes metrics; report 0.1.4 includes `unverified_bytes` for the excluded suffix. Recovery always returns 4. Session 0.1.4 adds checkpoint-only `capture.checkpoint_generation` and optional `stop.checkpoint_failures`, without changing event 0.1.2.
 
+## Journal line (readable, not produced)
+
+Session, event and report 0.2.0 are the opt-in conversion
+request/result journal line. It retains integrity and recovery
+guarantees; successful API results cannot establish physical
+state or range lifetimes.
+
+`report` and `top` read journal 0.2.0 captures, and journal
+reports emit report 0.2.0; the journal suites validate the
+emitted JSON against the frozen 0.2.0 schema files, which are
+normative validation artifacts. `record` does not produce
+journal captures: no admitted journal profile ships, and
+provisional journal profiles refuse with exit 3.
+
+Product 0.2.0 is the hardened ordinary-Linux preview; the
+journal and real-SNP qualification target stays a later,
+unnumbered release. Neither statement is a qualification
+receipt. The later 0.3.0 security milestone is separate
+from these formats.
+
 ## Reserved versions (planned, unavailable)
 
-- Session, event and report 0.2.0 are reserved for the opt-in conversion
-  request/result journal. It must retain integrity and recovery guarantees;
-  successful API results cannot establish physical state or range lifetimes.
-- No admitted journal profile ships, and report/top refuse journal
-  captures; the reserved journal versions' frozen schema files ship for
-  contract reference only. Old schema files remain
-  immutable. Product 0.2.0 is
-  the hardened ordinary-Linux preview; the journal and real-SNP
-  qualification target stays a later, unnumbered release. Neither statement
-  is a qualification receipt. The later 0.3.0 security milestone is separate
-  from these formats.
 - Session, event and report 0.3.0 are reserved for the exposure records in
   [exposure coverage](exposure-coverage.md); standalone policy 0.1.0 is
   reserved for the authored policy files in
   [exposure policy](exposure-policy.md). The reserved exposure versions are
   not accepted or produced; their schema files ship for contract review
-  and offline validation only. No schema number may be reused.
+  and offline validation only. No schema number may be reused. Old schema
+  files remain immutable.
 
 The [integrity and recovery contract](capture-integrity.md) specifies the
 required fields, literal-byte verification, quality demotion, durable
@@ -148,8 +158,8 @@ containing existing capabilities preserve their implicit attempt requirement,
 including mixed journal/ordinary lists. `--journal-object PATH` is an optional
 object override, with normal discovery when absent. An explicitly requested
 unavailable journal refuses with exit 3; journal-only `--device` is invalid
-(exit 2) because conversion scope is global. These options are planned and
-are absent from current help.
+(exit 2) because conversion scope is global. The flags ship in current help;
+admission of a live journal profile stays planned.
 
 The journal observes admitted `set_memory_decrypted`/`set_memory_encrypted`
 requests and native results, preferring fexit arguments/results with bounded
@@ -192,4 +202,4 @@ Violations retain their seed and input; promoted regressions
 become named adversarial fixtures. Campaign time is sampling,
 not exhaustive proof.
 
-The source-reviewed provisional journal family is frozen in [conversion journal](conversion-journal.md). Its generated schemas and synthetic fixtures do not admit live collection or enable the current replay reader.
+The source-reviewed provisional journal family is frozen in [conversion journal](conversion-journal.md). Its generated schemas and synthetic fixtures do not admit live collection; the replay reader accepts journal captures.

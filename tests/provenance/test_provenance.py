@@ -204,12 +204,23 @@ SCHEMA_FAMILIES = (
 # pin without its file, or a file matching no current/retained/reserved
 # pin, fails exactly like any other schema drift.
 RESERVED_SCHEMAS = {
-    "session": ["0.3.0", "0.2.0"],
-    "event": ["0.3.0", "0.2.0"],
-    "report": ["0.3.0", "0.2.0"],
+    "session": ["0.3.0"],
+    "event": ["0.3.0"],
+    "report": ["0.3.0"],
     "policy": ["0.1.0"],
     "confidential-guest-manifest": ["1"],
     "confidential-range-manifest": ["1"],
+}
+
+# Readable-but-unproduced schema versions: current readers accept
+# these inputs (report/top replay the journal line) while record
+# produces only the current versions. The runtime pin below
+# (journal-02-readable-*) proves the acceptance; without it the
+# inventory alone cannot tell readable from reserved.
+READABLE_SCHEMAS = {
+    "session": ["0.2.0"],
+    "event": ["0.2.0"],
+    "report": ["0.2.0"],
 }
 
 SCHEMA_CONTRACTS = {
@@ -230,11 +241,12 @@ SCHEMA_CONTRACTS = {
 def schema_file_status(basenames, contracts):
     """(bad, missing, inconsistent) for schema files against the pins.
 
-    bad: files matching no pinned (current, retained or reserved)
-    version for their own family, including unknown families.
-    missing: pinned current, retained or reserved versions with no
-    file. inconsistent: retained or reserved pins that are malformed
-    or repeat an already pinned version.
+    bad: files matching no pinned (current, retained, reserved
+    or readable) version for their own family, including unknown
+    families. missing: pinned current, retained, reserved or
+    readable versions with no file. inconsistent: retained,
+    reserved or readable pins that are malformed or repeat an
+    already pinned version.
     """
     current = contracts["schema_version"]
     present = set(basenames)
@@ -258,24 +270,26 @@ def schema_file_status(basenames, contracts):
             else:
                 pinned.add(entry)
         pinned_by_prefix[prefix] = pinned
-    for family, versions in sorted(RESERVED_SCHEMAS.items()):
-        prefix = "%s-v" % family
-        pinned = pinned_by_prefix.setdefault(prefix, set())
-        if not isinstance(versions, list):
-            inconsistent.append(
-                "RESERVED_SCHEMAS[%s]: not a list" % family)
-            continue
-        for entry in versions:
-            if not isinstance(entry, str) or not entry:
+    for label, table in (("RESERVED_SCHEMAS", RESERVED_SCHEMAS),
+                         ("READABLE_SCHEMAS", READABLE_SCHEMAS)):
+        for family, versions in sorted(table.items()):
+            prefix = "%s-v" % family
+            pinned = pinned_by_prefix.setdefault(prefix, set())
+            if not isinstance(versions, list):
                 inconsistent.append(
-                    "RESERVED_SCHEMAS[%s]: %r not a version"
-                    % (family, entry))
-            elif entry in pinned:
-                inconsistent.append(
-                    "RESERVED_SCHEMAS[%s]: %s repeats a pin"
-                    % (family, entry))
-            else:
-                pinned.add(entry)
+                    "%s[%s]: not a list" % (label, family))
+                continue
+            for entry in versions:
+                if not isinstance(entry, str) or not entry:
+                    inconsistent.append(
+                        "%s[%s]: %r not a version"
+                        % (label, family, entry))
+                elif entry in pinned:
+                    inconsistent.append(
+                        "%s[%s]: %s repeats a pin"
+                        % (label, family, entry))
+                else:
+                    pinned.add(entry)
     for prefix, pinned in sorted(pinned_by_prefix.items()):
         for version in sorted(pinned):
             name = "%s%s.schema.json" % (prefix, version)
@@ -514,6 +528,24 @@ def main(argv):
               and engine == "memveil-" + product_version, engine)
     else:
         print("ok engine-version-matches-cargo (no built binary; skipped)")
+
+    journal = os.path.join(ROOT, "tests", "fixtures", "journal",
+                           "success")
+    if os.path.isfile(binary):
+        for verb, args in (("report", ["report", journal]),
+                           ("top", ["top", "--interval", "1s",
+                                    journal])):
+            try:
+                proc = subprocess.run(
+                    [binary] + args, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True, timeout=180)
+            except subprocess.TimeoutExpired:
+                proc = None
+            check("journal-02-readable-%s" % verb,
+                  proc is not None and proc.returncode == 0,
+                  "" if proc is None else proc.stderr.strip()[:200])
+    else:
+        print("ok journal-02-readable (no built binary; skipped)")
 
     with open(os.path.join(ROOT, "packaging", "rpm",
                            "memveil.spec")) as handle:
