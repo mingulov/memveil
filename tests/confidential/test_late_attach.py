@@ -47,7 +47,7 @@ sys.path.insert(0, os.path.join(REPO, "tools"))
 from owned_qualification import read_json  # noqa: E402
 from owned_region import compare_observations, parse_ledger  # noqa: E402
 from memveil_bin import resolve_memveil_bin  # noqa: E402
-from candidate import load_manifest  # noqa: E402
+from manifest import load_manifest  # noqa: E402
 
 LABEL = "confidential-late-attach"
 ARMING = "MEMVEIL_CONFIDENTIAL_LATE_ATTACH"

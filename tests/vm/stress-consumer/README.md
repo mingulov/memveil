@@ -4,7 +4,7 @@
 Test-only replacement for the retired `mv_consume` consumer plus
 the stress-only pair runner. The runner resolves two named
 lifecycle/copy object pairs (pre-change baseline, current
-candidate), passes those paths to the same Rust consumer, and
+fixtures), passes those paths to the same Rust consumer, and
 compares identity-miss behavior across the pair. Product code
 is untouched; compat logic for the retired maps lives in this
 harness only and never weakens the shipping gates.
@@ -26,7 +26,7 @@ harness only and never weakens the shipping gates.
   - `src/main.rs` — CLI, live consume flow, and the offline
     `--self-check` / `--verify-layout` / `--replay` /
     `--resolve-copy-table` surfaces.
-- `stress_core.py` — pinned pairs and candidate binding,
+- `stress_core.py` — pinned pairs and build record,
   host byte verification, input manifest plus stamps, wire
   test vectors, and the pure leg judge and pair comparison.
 - `guest_oracle.py` — the guest-targeted oracle module
@@ -69,7 +69,6 @@ ring reads, delivery outcomes, and `mv_counts` snapshots.
 python3 tests/vm/test_stress_consumer.py [--self-test]
 python3 tests/vm/test_stress_consumer.py \
     --inputs baseline=LC,CP --inputs c9=LC,CP --out DIR \
-    --bundle BUNDLE.TAR.GZ --candidate CANDIDATE.JSON \
     [--expect-release REL] [--mode full|q3]
 ```
 
@@ -77,31 +76,28 @@ Unarmed (default, no lease): the offline suite — pinned-byte
 verification, consumer build, both layouts, wrong-pair and
 malformed-wire refusals, replay determinism, judge and
 comparison unit cases, manifest checks, oracle-fixture
-binding, fault-injection forensics, explicit-seal refusals,
+binding, fault-injection forensics, armed-entry validation,
 identity gates, and q3-mode selection. Armed (prepared, not
 run here): one pinned boot with both legs, host re-derivation
 of every verdict, stamped receipts under `--out`.
 
-`--bundle`/`--candidate` are required when armed and name
-the retained seal explicitly, so a clean checkout with no
-`dist/` runs the same verification. `--expect-release`
-refuses unless it equals the pinned guest release.
-`--mode q3` runs the adapter gate only (candidate then
-baseline, controls plus the 200-op quiet phase, no
-comparison); `full` keeps controls, quiet, overlap, and
-the pair comparison.
+`--expect-release` refuses unless it equals the pinned
+guest release. `--mode q3` runs the adapter gate only
+(current then baseline, controls plus the 200-op quiet
+phase, no comparison); `full` keeps controls, quiet,
+overlap, and the pair comparison.
 
 ## Live procedure (scheduled separately)
 
 With the exclusive VM lease held: build the consumer,
 materialize and verify both pairs, write the input manifest,
-boot one guest, run baseline then candidate with fresh maps
+boot one guest, run baseline then current with fresh maps
 per leg (controls, 200-op quiet, 2000-op paced plus flood),
 verify both oracle logs, block deltas, and workload overlap,
 require identity closure and two-ring conservation per leg,
-both miss rates at or under 0.5, and the candidate ratio at
-or under baseline. A higher candidate ratio is a regression
+both miss rates at or under 0.5, and the current ratio at
+or under baseline. A higher current ratio is a regression
 even under the ceiling; an empty or incomplete window leaves
 the pair blocked, never passed. In q3 mode the guest runs
-the candidate leg first with no flood disk and no bpftrace,
+the current leg first with no flood disk and no bpftrace,
 and the host judges legs only.

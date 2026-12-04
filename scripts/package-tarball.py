@@ -40,11 +40,10 @@ Layout of ``dist/memveil-<version>/``::
     THIRD-PARTY-NOTICES.md generated attribution (Cargo closure
                            plus the shipped lib; no vendored deps)
     MANIFEST.json          file hashes, versions, source revisions,
-                           and the build receipt bound at seal time
+                           and the build receipt bound at build time
 
 Usage: scripts/package-tarball.py [--out DIR] [--tag NAME]
     [--root DIR] [--binary PATH] [--bpf-dir DIR] [--build]
-    [--candidate]
   --out DIR    stage directory (default: dist/)
   --tag NAME   bundle directory name (default: memveil-<version>)
   --root DIR   input tree (default: auto-detected checkout root)
@@ -60,9 +59,6 @@ Usage: scripts/package-tarball.py [--out DIR] [--tag NAME]
                scrubbed redirect environment, JSON artifact
                paths, dir removed after packaging), so only
                this invocation's bytes can be packaged
-  --candidate  sealable bundle: requires --build from the root
-               and forbids --binary/--bpf-dir; only this mode
-               records a build receipt the seal accepts
 
 Requires a release binary (use --build or build it first),
 patchelf, strip, and readelf. Fails closed when the link
@@ -376,8 +372,8 @@ def verify_isa_mark(path, role):
     property and refuses an absent, weaker, or stronger
     declaration. Runs on the normalized staged copy — the
     exact bytes that would ship — so an unmarked binary
-    can never seal. It deliberately never re-reads the
-    mutable --binary path: the seal binds the pinned
+    can never ship. It deliberately never re-reads the
+    mutable --binary path: the manifest binds the pinned
     validation digest plus the staged bytes, and extra
     reads of the mutable path only widen the swap window.
     The verifier is imported lazily: staging is the only
@@ -429,29 +425,6 @@ def tar_member_mode(full, is_dir):
 def fail(message):
     print("package-tarball: %s" % message, file=sys.stderr)
     sys.exit(1)
-
-
-def candidate_built_from_source(candidate, build, binary_opt,
-                                bpf_opt):
-    """Whether this run records a sealable build receipt.
-
-    Only candidate mode (--candidate with --build from the
-    input root and no --binary/--bpf-dir override) builds the
-    engine and BPF objects from the sealed tree in-flow, so
-    only it records built_from_source. Every other mode
-    (development --binary runs included) records a receipt
-    the seal refuses. Raises SystemExit on a candidate run
-    that tries to mix --build with prebuilt overrides, or to
-    skip the build.
-    """
-    if not candidate:
-        return False
-    if not build:
-        fail("candidate mode requires --build from the root")
-    if binary_opt is not None or bpf_opt is not None:
-        fail("candidate mode forbids --binary and --bpf-dir "
-             "overrides")
-    return True
 
 
 def run(argv, **kwargs):
@@ -550,7 +523,7 @@ def cargo_tool_versions(rust_dir):
 def bpf_linker_version(rust_dir):
     """bpf-linker version under the repository pin.
 
-    Mirrors the seal's toolchain probe: RUSTUP_TOOLCHAIN stripped
+    Toolchain probe: RUSTUP_TOOLCHAIN stripped
     so the checkout pin wins, parsed as the second `--version`
     token with a leading `v` dropped, refused unless it looks like
     a dotted version. Recorded in the build receipt, never guessed.
@@ -579,14 +552,14 @@ def bpf_linker_version(rust_dir):
 def git_tree_inventory(root, commit):
     """(entries, digest) for the git tree at commit.
 
-    Same construction as the candidate seal's source inventory:
+    Same construction as a reproducible source inventory:
     entries come from `git ls-tree` plus batched blob reads, so the
     digest is purely commit-derived and immune to worktree strays.
     Files carry path/kind/mode/size/sha256, symlinks path/kind/mode/
     target, directories path/kind/mode, with raw git modes. The
     digest hashes one sorted-keys JSON line per path-sorted entry.
     Anything unexpected fails the package instead of recording a
-    digest the seal cannot reproduce.
+    digest no rerun can reproduce.
     """
     if not re.fullmatch(r"[0-9a-f]{40}", commit or ""):
         fail("build receipt needs a commit identity, want 40 hex")
@@ -1710,7 +1683,6 @@ def main(argv):
     binary_opt = None
     bpf_opt = None
     build = False
-    candidate = False
     args = list(argv)
     while args:
         opt = args.pop(0)
@@ -1735,12 +1707,12 @@ def main(argv):
         if opt == "--build":
             build = True
             continue
-        if opt == "--candidate":
-            candidate = True
-            continue
         fail("unknown option: %s" % opt)
-    built_from_source = candidate_built_from_source(
-        candidate, build, binary_opt, bpf_opt)
+    # Only --build from the input root with no prebuilt
+    # overrides builds the engine and BPF objects in-flow;
+    # development --binary runs record built_from_source False.
+    built_from_source = build and binary_opt is None \
+        and bpf_opt is None
     if tag is not None:
         try:
             validate_tag(tag)
@@ -1780,9 +1752,9 @@ def main(argv):
             # build, and tarball mtimes fall back to the youngest
             # staged file instead of the commit clock.
             memveil_rev = "export"
-            # No receipt is recorded below, so the seal's
-            # clean_tree requirement can never pass: the export
-            # cleanliness value stays false by absence.
+            # No receipt is recorded below, so no clean_tree
+            # claim is made: the export cleanliness value
+            # stays false by absence.
             clean_tree = False
             print("package-tarball: git-free export; "
                   "revision recorded as export")
@@ -2127,7 +2099,7 @@ def main(argv):
         # replacement) while `embedded_bpf` below would record
         # the validated original: the executable is the single
         # source of truth, so a staged copy that differs from
-        # its dumped digest refuses here, before the seal.
+        # its dumped digest refuses here, before finalizing.
         staged_channels = dict(
             (shipped, channel) for channel, shipped in CHANNELS)
         for shipped in sorted(staged_channels):
@@ -2145,8 +2117,8 @@ def main(argv):
         # the validation hash and the probe (and restored before
         # staging) validates one binary's bytes against another's
         # manifest; only the staged executable re-dumping the same
-        # rows proves the seal binds a single binary. Anything
-        # else refuses here, before the seal. The re-dump runs
+        # rows proves the bundle binds a single binary. Anything
+        # else refuses here, before finalizing. The re-dump runs
         # only a digest-verified staged binary: a mismatch or a
         # symlink recorded above already refuses below, and
         # probing it would execute bytes already deemed invalid.
@@ -2200,18 +2172,18 @@ def main(argv):
 
         # Refuse path substitutions before any tool can mutate a staged input.
         if os.path.islink(staged):
-            fail("staged root broke seal before normalization")
+            fail("staged root broke before normalization")
         for base, dirs, files in os.walk(staged):
             for name in dirs + files:
                 path = os.path.join(base, name)
                 mode = os.lstat(path).st_mode
                 if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                    fail("staged path broke seal before normalization: " +
+                    fail("staged path broke before normalization: " +
                          os.path.relpath(path, staged))
         for relative, digest in observed.items():
             path = os.path.join(staged, relative)
             if not os.path.isfile(path) or sha256_file(path) != digest:
-                fail("staged file broke seal before normalization: "
+                fail("staged file broke before normalization: "
                      + relative)
 
         # Canonical normalization: the binary gains its relocatable
@@ -2316,13 +2288,11 @@ def main(argv):
         # build-time worktree cleanliness, and whether this run
         # built the engine and BPF objects from the input root
         # in-flow, recorded from the verified staging reads above
-        # (never re-walked). The provenance emitter and the seal
-        # bind this recording: only candidate mode (--candidate
-        # with --build and no prebuilt overrides) records a
-        # receipt the seal accepts, so stale prebuilt bytes
-        # repackaged at C with a fresh receipt still fail. Git-free
-        # exports carry no commit identity, so they record no
-        # receipt and cannot seal.
+        # (never re-walked). Only --build from the input root
+        # with no prebuilt overrides records built_from_source,
+        # so stale prebuilt bytes repackaged with a fresh
+        # receipt stay distinguishable. Git-free exports carry
+        # no commit identity, so they record no receipt.
         build_receipt = None
         if memveil_rev != "export":
             _tree_entries, tree_digest = git_tree_inventory(
