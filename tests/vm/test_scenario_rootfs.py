@@ -44,8 +44,7 @@ def _load_tool():
 
 kmt = _load_tool()
 
-# Documented 4-way equality bytes (deb, manifest, sealed fixture,
-# release set) for the sealed source.
+# Synthetic negative shas for the staging-substitution tests.
 NEG_SHAS = {"renamed_field": "11" * 32,
             "widened_layout": "22" * 32,
             "wrong_shift": "33" * 32,
@@ -1077,19 +1076,25 @@ def test_teardown_umount_failure_keeps(tmp_path):
     assert mnt.is_dir()
 
 
-# --- qualification bundle pair (documented + fail-closed) ---
+# --- foreign MV_* overrides are ignored, never refused ---
 
-def test_main_retired_env_refuses_pre_boot(tmp_path,
-                                          monkeypatch,
-                                          capsys):
+def test_main_ignores_foreign_mv_overrides(tmp_path,
+                                           monkeypatch,
+                                           capsys):
+    # MV_BUNDLE_TARBALL/MV_CANDIDATE_MANIFEST belong to
+    # other suites; the matrix consumes only
+    # --deb/MV_DEB/--bundle and must not refuse on them.
+    # The run still fails here (no guest lane in CI), but
+    # never on the environment.
     monkeypatch.setenv("MV_BUNDLE_TARBALL", "b.tgz")
+    monkeypatch.setenv("MV_CANDIDATE_MANIFEST", "c.json")
+    monkeypatch.setenv("MV_CANDIDATE_DIGEST", "d" * 64)
     out = tmp_path / "o"
-    assert kmt.main(["--out", str(out), "--kernel",
-                     "7.0"]) == 2
-    assert not out.exists()
+    kmt.main(["--out", str(out), "--kernel", "7.0"])
     err = capsys.readouterr().err
-    assert "retired" in err
-    assert "MV_BUNDLE_TARBALL" in err
+    assert "retired" not in err
+    assert "MV_BUNDLE_TARBALL" not in err
+    assert "MV_CANDIDATE_MANIFEST" not in err
 
 
 # --- collect_scenarios without guest evidence ---

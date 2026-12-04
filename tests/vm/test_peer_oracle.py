@@ -5,8 +5,8 @@
 Offline: the characterisation tests prove the oracle
 reader, pairing, and judge against recorded tracefs oracle
 bytes plus synthetic edge traces. The live leg runs only
-when explicitly armed (``MEMVEIL_VM_PEER=1`` with sealed-candidate
-inputs); anything else skips fast without booting. An
+when explicitly armed (``MEMVEIL_VM_PEER=1`` with a peer
+binary); anything else skips fast without booting. An
 armed leg with missing pieces fails instead of skipping.
 
 Battery adoption contract: this module is case ``peer``
@@ -1005,7 +1005,7 @@ def test_wiring_chain_blocks_only_on_provenance(tmp_path):
     verdict, findings, agreement = peer_oracle.judge_peer_leg(
         doc, fold, summary, declared)
     assert verdict is False
-    assert findings == ["the sealed candidate capture is not live"]
+    assert findings == ["the product capture capture is not live"]
     assert agreement["gap"] == 0
     assert agreement["attempt_events"] == 1
 
@@ -1036,7 +1036,7 @@ def test_judge_failure_classes():
         ({"workload": {"nic_rx_after": 2}}, {}, {},
          "NIC corroboration"),
         ({"c9": {"mono_open_ns": 1}}, {}, {},
-         "escapes the sealed candidate window"),
+         "escapes the product capture window"),
         ({"traffic": {"pairs": 0}}, {}, {},
          "traffic pairs"),
     ]
@@ -1054,18 +1054,18 @@ def test_judge_failure_classes():
         assert verdict is False
         assert any(needle in finding for finding in findings), \
             (needle, findings)
-    # Failure classes on the sealed-candidate side.
+    # Failure classes on the product side.
     doc = peer_doc(traffic_fixture_doc(), bracket_fixture_doc())
     summary = live_summary()
     summary["synthetic"] = True
     _, findings, _ = peer_oracle.judge_peer_leg(
         doc, base_fold, summary, zero_loss())
-    assert findings == ["the sealed candidate capture is not live"]
+    assert findings == ["the product capture capture is not live"]
     summary = live_summary()
     summary["finalized"] = False
     _, findings, _ = peer_oracle.judge_peer_leg(
         doc, base_fold, summary, zero_loss())
-    assert findings == ["the sealed candidate capture not finalized"]
+    assert findings == ["the product capture capture not finalized"]
     summary = live_summary()
     summary["end_reason"] = "signal"
     _, findings, _ = peer_oracle.judge_peer_leg(
@@ -1273,8 +1273,8 @@ def test_attempts_excluded_from_bounced_subset():
                 "buckets": dict(zero_loss()["buckets"])}
     bad, report = peer_oracle.agree_oracle_c9(
         proven, attempt_only, declared)
-    assert bad == ["no exercised bounce coverage in the sealed "
-                   "candidate copies"]
+    assert bad == ["no exercised bounce coverage in the product "
+                   "copies"]
     assert report["gap"] == 2
 
 
@@ -1553,7 +1553,7 @@ def test_peer_leg():
     Boots the pinned guest with the owned pcnet NIC on the
     lease peer path (no host bridge changes), runs the
     tracefs oracle around peer traffic plus the down/up
-    bracket under a sealed-candidate capture, and judges the full
+    bracket under a product capture, and judges the full
     leg. Executor duties (lease idle check, warm vng cache
     with no downloads) follow the standard live procedure.
     """

@@ -453,7 +453,7 @@ def judge_identity(ident, manifest, case):
     expectations, and every measured input digest must
     equal the manifest-bound bytes, independent of the
     guest's own gate. The saturation case measures the
-    bound test objects instead of the sealed pair.
+    bound test objects instead of the fixture pair.
     """
     bad = []
     if ident.get("release") != core.EXPECT_RELEASE:
@@ -484,7 +484,7 @@ def judge_identity(ident, manifest, case):
         if digests.get(channel) != objects.get(
                 channel, {}).get("sha256"):
             bad.append("guest measured %s bytes differ from "
-                       "the seal" % channel)
+                       "the boot binding" % channel)
     return bad
 
 
@@ -495,11 +495,11 @@ def judge_record_identity(ident, manifest, files):
     if digests.get("attempt") != manifest.get(
             "objects", {}).get("attempt", {}).get("sha256"):
         bad.append("guest measured attempt bytes differ "
-                   "from the seal")
+                   "from the boot binding")
     if digests.get("binary") != manifest.get(
             "binary", {}).get("sha256"):
         bad.append("guest measured binary bytes differ from "
-                   "the seal")
+                   "the boot binding")
     profile = manifest.get("profile", {})
     if digests.get("profile") != profile.get("sha256"):
         bad.append("guest measured profile bytes differ "
@@ -1032,7 +1032,7 @@ LAYOUT_WANT = {
 
 
 def self_test_layouts(tmp, pairs):
-    """Candidate and test layouts verified against pinned bytes, offline."""
+    """Fixture and test layouts verified against pinned bytes, offline."""
     rings = {"lc": "mv_lifecycle", "cp": "mv_copies"}
     ok = True
     for (name, channel), want in sorted(LAYOUT_WANT.items()):
@@ -3889,7 +3889,7 @@ def self_test_receipt_drift(tmp):
 
 
 def self_test_inputs_manifest(tmp):
-    """Manifest guest-inputs round-trip without the dist seal."""
+    """Manifest guest-inputs round-trip over synthetic inputs."""
     ok = True
     consumer_path = os.path.join(tmp, "consumer")
     with open(consumer_path, "wb") as handle:

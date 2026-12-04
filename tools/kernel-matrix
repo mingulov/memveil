@@ -1496,13 +1496,9 @@ def main(argv=None):
             print("kernel-matrix: verify %d rows re-derived"
                   % len(report["rows"]))
         return 0 if report["ok"] else 1
-    for stale in ("MV_BUNDLE_TARBALL", "MV_CANDIDATE_MANIFEST",
-                  "MV_CANDIDATE_DIGEST"):
-        if stale in os.environ:
-            print("kernel-matrix: %s is retired: candidate "
-                  "qualification was removed; unset it to run "
-                  "development inputs" % stale, file=sys.stderr)
-            return 2
+    # The matrix consumes only --deb/MV_DEB/--bundle; other
+    # MV_* overrides belong to other suites and are ignored
+    # here. The row receipts name the bytes under test.
     if args.cpus < 1 or args.cpus > 4:
         print("kernel-matrix: --cpus must be 1..4", file=sys.stderr)
         return 2

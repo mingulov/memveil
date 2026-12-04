@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Ported late-attach gate on the sealed consumer inputs.
+"""Ported late-attach gate on the staged consumer inputs.
 
 The retired late-attach harness (tests/vm/test_late_attach.py)
 drove a consumer contract with no surviving producer
-(--bridge argv the sealed consumer rejects, an ASCII bridge
+(--bridge argv the staged consumer rejects, an ASCII bridge
 fixture, unstaged build inputs) and booted the host kernel
 instead of the pinned guest. This runner ports the gate to
 the battery precedent: a new guest flow
 (tests/vm/lateattach_guest.py) drives the test-only Rust
 consumer with its real CLI (--expect-family aya plus the
-pinned digest, no bridge) over digest-pinned sealed
+pinned digest, no bridge) over digest-pinned fixture
 objects, the oracle fixture supplies the scripted
 traffic, and the boot pins the locked 7.0.14 row through
 the vng version token with cache verification.
@@ -122,7 +122,7 @@ def judge_identity(ident, manifest):
         if digests.get(channel) != objects.get(
                 channel, {}).get("sha256"):
             bad.append("guest measured %s bytes differ from "
-                       "the seal" % channel)
+                       "the boot binding" % channel)
     return bad
 
 

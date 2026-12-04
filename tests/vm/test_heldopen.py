@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """L6 held-open runner: the live held-open leg on the battery shape.
 
-Unarmed (default) the runner self-tests offline: seal-pin
+Unarmed (default) the runner self-tests offline: fixture-pin
 derivation, the consumer build plus layout and gate
 vectors, the retired-shape RED refusals (the --bridge
 usage exit, build-tree inputs absent with no producer,
@@ -160,7 +160,7 @@ def judge_identity(ident, manifest):
         if digests.get(channel) != objects.get(
                 channel, {}).get("sha256"):
             bad.append("guest measured %s bytes differ from "
-                       "the seal" % channel)
+                       "the boot binding" % channel)
     return bad
 
 
@@ -261,7 +261,7 @@ def self_test_consumer_build():
 
 
 def self_test_layouts():
-    """Sealed-pair layouts verified against pinned bytes, offline."""
+    """Fixture-pair layouts verified against pinned bytes, offline."""
     rings = {"lc": "mv_lifecycle", "cp": "mv_copies"}
     paths = {
         "lc": str(REPO / "tests" / "vm" / "fixtures" / "aya" /
@@ -276,7 +276,7 @@ def self_test_layouts():
                              paths[channel],
                              rings[channel]])
         parsed = score.parse_verify_layout(proc.stdout)
-        tag = "layout-sealed-%s" % channel
+        tag = "layout-%s" % channel
         good = proc.returncode == 0 \
             and parsed["verdict"] == "PASS"
         ok = check(tag, good, proc.stdout.strip().split(

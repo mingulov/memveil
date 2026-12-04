@@ -51,9 +51,8 @@ Battery adoption contract: case id ``peer`` (``CASE_ID``),
 ``peer.json``, ``cap-session.json``, ``cap-events.ndjson``,
 ``record.out``, ``record.stderr``.
 
-Terminology: ``the sealed candidate`` is the sealed
-release-candidate bundle under test (engine plus its seal
-bindings).
+Terminology: ``the product capture`` is the product
+recording under test.
 """
 
 import hashlib
@@ -609,7 +608,7 @@ def copy_cover_direction(direction):
 
 
 def parse_c9_stream(lines):
-    """Fold validated sealed-candidate event lines to agreement counters.
+    """Fold validated product event lines to agreement counters.
 
     Callers validate every line with the schema validator
     first; this fold reads only kind/data counters, the
@@ -691,15 +690,15 @@ def agree_oracle_c9(proven, c9, declared):
     unmap_gap = max(0, total - c9["unmaps"])
     gap = map_gap + unmap_gap
     if gap > declared["total"]:
-        bad.append("the sealed candidate gap %d (map %d + unmap %d) "
+        bad.append("the product capture gap %d (map %d + unmap %d) "
                    "exceeds "
                    "declared loss %d"
                    % (gap, map_gap, unmap_gap,
                       declared["total"]))
     copy_bytes = sum(c9["copy_bytes_by_dir"].values())
     if copy_bytes <= 0:
-        bad.append("no exercised bounce coverage in the sealed "
-                   "candidate copies")
+        bad.append("no exercised bounce coverage in the product "
+                   "copies")
     return bad, {"pairs": total, "map_gap": map_gap,
                  "unmap_gap": unmap_gap, "gap": gap,
                  "declared": declared["total"],
@@ -718,7 +717,7 @@ def agree_bounce_dirs(pair_dirs, c9):
                       for name in want)
         if covered <= 0:
             bad.append("oracle direction %s has no covering "
-                       "the sealed candidate copy bytes"
+                       "the product capture copy bytes"
                        % (direction,))
     return bad
 
@@ -939,7 +938,7 @@ def judge_entries(name, window):
 
 
 def judge_peer_leg(peer, c9, summary, declared):
-    """Master L11 verdict from opaque exports + a validated sealed candidate.
+    """Master L11 verdict from opaque exports + a validated product capture.
 
     ``peer`` is the validated ``peer.json`` doc; ``c9`` the
     ``parse_c9_stream`` fold over schema-validated events;
@@ -952,7 +951,7 @@ def judge_peer_leg(peer, c9, summary, declared):
     window completeness per window, traffic re-verify
     (nonzero transient pairs), bracket re-verify (explicit
     pre-existing/held-open), nonzero peer TX/RX plus NIC
-    corroboration, the sealed candidate provenance (live, finalized,
+    corroboration, the product capture provenance (live, finalized,
     duration, single profile, single session bound to the
     ready line), same-clock window containment, per-size
     agreement with gaps to declared loss only, and
@@ -989,25 +988,25 @@ def judge_peer_leg(peer, c9, summary, declared):
         bad.append("NIC corroboration tx=%d rx=%d, want "
                    "nonzero both" % (nic_tx, nic_rx))
     if summary.get("synthetic") is not False:
-        bad.append("the sealed candidate capture is not live")
+        bad.append("the product capture capture is not live")
     if summary.get("finalized") is not True:
-        bad.append("the sealed candidate capture not finalized")
+        bad.append("the product capture capture not finalized")
     if summary.get("end_reason") != "duration":
-        bad.append("the sealed candidate end_reason %r, want duration"
+        bad.append("the product capture end_reason %r, want duration"
                    % (summary.get("end_reason"),))
     if len(c9["profiles"]) != 1:
-        bad.append("the sealed candidate profiles %r, want exactly one"
+        bad.append("the product capture profiles %r, want exactly one"
                    % (sorted(c9["profiles"]),))
     if c9["sessions"] != {summary.get("id")}:
-        bad.append("the sealed candidate event sessions %r do not bind %r"
+        bad.append("the product capture event sessions %r do not bind %r"
                    % (sorted(c9["sessions"]),
                       summary.get("id")))
     ready = peer["c9"]["ready_session"]
     if ready != summary.get("id"):
-        bad.append("the sealed candidate ready session %r does not bind %r"
+        bad.append("the product capture ready session %r does not bind %r"
                    % (ready, summary.get("id")))
     if peer["c9"]["window_clock"] != MONO_CLOCK:
-        bad.append("the sealed candidate bind clock %r, want %s"
+        bad.append("the product capture bind clock %r, want %s"
                    % (peer["c9"]["window_clock"], MONO_CLOCK))
     start = summary.get("start")
     end = summary.get("end")
@@ -1017,7 +1016,7 @@ def judge_peer_leg(peer, c9, summary, declared):
     if not all(type(value) is int for value in bounds):
         bad.append("window bounds are not integers")
     elif not (start <= opened <= closed <= end):
-        bad.append("oracle window [%d, %d] escapes the sealed candidate "
+        bad.append("oracle window [%d, %d] escapes the product capture "
                    "window "
                    "[%d, %d]" % (opened, closed, start, end))
     proven = Counter()
@@ -1038,7 +1037,7 @@ def emit_receipt(peer, c9, summary, declared, agreement,
                  verdict, findings, harness, exports):
     """Q1 receipt row for the peer leg.
 
-    Binds harness commit, the sealed candidate plus executed bytes,
+    Binds harness commit, the product capture plus executed bytes,
     guest/BTF/profile, oracle parameters, workload, and
     exports. ``harness`` carries ``commit`` (str),
     ``dirty`` (bool), ``c9_binary_sha``, and ``c9_seal``
@@ -1213,7 +1212,7 @@ def validate_peer_doc(doc):
     counters parameterize and audit the oracle; ping/NIC
     counters corroborate traffic; opaque key ids plus
     counts carry the pairing structure with no address
-    bits; the sealed candidate bind fields (hashes, session, window)
+    bits; the product capture bind fields (hashes, session, window)
     tie the
     capture file. No command lines, environment text,
     payloads, or DMA addresses may cross: the key inventory
@@ -1286,22 +1285,22 @@ def validate_peer_doc(doc):
     _sha(bind["binary_sha"], "peer.c9.binary_sha")
     if type(bind["profile"]) is not str \
             or not 1 <= len(bind["profile"]) <= 128:
-        raise ValueError("invalid sealed-candidate profile")
+        raise ValueError("invalid product profile")
     if type(bind["caps"]) is not str \
             or not 1 <= len(bind["caps"]) <= 128:
-        raise ValueError("invalid sealed-candidate capabilities")
+        raise ValueError("invalid product capabilities")
     _integer(bind["duration_s"], "peer.c9.duration_s")
     if bind["duration_s"] <= 0:
-        raise ValueError("invalid sealed-candidate duration")
+        raise ValueError("invalid product duration")
     if bind["record_exit"] != 0:
-        raise ValueError("the sealed candidate record failed")
+        raise ValueError("the product capture record failed")
     if type(bind["ready_session"]) is not str or not re.fullmatch(
             r"cap-[0-9]+-[0-9]+|[a-z][a-z0-9_.-]{0,127}",
             bind["ready_session"]):
-        raise ValueError("invalid sealed-candidate ready session")
+        raise ValueError("invalid product ready session")
     _integer(bind["ready_start_ns"], "peer.c9.ready_start_ns")
     if bind["window_clock"] != MONO_CLOCK:
-        raise ValueError("invalid sealed-candidate bind clock")
+        raise ValueError("invalid product bind clock")
     _integer(bind["mono_open_ns"], "peer.c9.mono_open_ns")
     _integer(bind["mono_close_ns"], "peer.c9.mono_close_ns")
     if bind["mono_open_ns"] > bind["mono_close_ns"]:
@@ -1345,7 +1344,7 @@ def load_schema_validator():
 
 
 def validate_c9_capture(validator, session_path, events_path):
-    """Validate one sealed-candidate capture against the product schema.
+    """Validate one product capture against the product schema.
 
     Runs ``check_session`` plus the strict streaming
     validator (per-line schema, sequence, identity, and

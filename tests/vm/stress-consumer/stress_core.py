@@ -17,7 +17,6 @@ import re
 import selectors
 import subprocess
 import sys
-import tarfile
 import time
 from fractions import Fraction
 
@@ -755,7 +754,7 @@ def compare_pairs(base, c9, tag):
     detail["c9_ratio"] = "%s/%s" % (c9["M"], c9["D"])
     if c9_ratio > base_ratio:
         return ("REGRESSION",
-                ["%s: candidate %s/%s above baseline %s/%s"
+                ["%s: current %s/%s above baseline %s/%s"
                  % (tag, c9["M"], c9["D"], base["M"], base["D"])],
                 detail)
     return ("PASS", [], detail)

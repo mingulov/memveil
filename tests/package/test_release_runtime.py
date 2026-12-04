@@ -9,10 +9,9 @@ top replays offline; and the bundle's loader layout,
 provenance, licenses, permissions, and tarball modes match the
 manifest plus the packager's system allowlist.
 
-Installed mapping: the built .deb/.rpm pair install exactly
-the bundle files closure (extra/missing/tampered members
-refuse), every re-homed packaging leg consumes the installed
-paths and never rebuilds.
+Installed mapping: the packager's installed-closure predicate
+refuses missing, tampered, aliased, and extra members, in
+both staged and live scopings.
 
 Environment: MV_VALID_EMPTY (optional, defaults to the
 in-repo fixture). The behavioral tests use the newest tarball
@@ -34,15 +33,9 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
-import sys
 import tarfile
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]
-                       / "tools"))
 
 from dev_fixture import dev_tarball
 
@@ -50,9 +43,6 @@ ROOT = Path(__file__).resolve().parents[2]
 VALID_EMPTY = os.environ.get(
     "MV_VALID_EMPTY",
     str(ROOT / "tests" / "package" / "valid-empty"))
-
-BPF_OBJECTS = ("swiotlb_attempt.bpf.o", "swiotlb_lifecycle.bpf.o",
-               "swiotlb_copy.bpf.o", "conversion_journal.bpf.o")
 
 REQUIRED_MEMBERS = ("bin/memveil",
                     "lib/memveil/libgcc_s.so.1",
@@ -312,92 +302,6 @@ def test_bare_env_record_fails_past_discovery(bundle, tmp_path):
     else:
         assert cap.exists(), \
             "exit %d left no capture dir" % proc.returncode
-
-
-def _extract_deb(deb, dest):
-    assert shutil.which("dpkg-deb"), \
-        "installed mapping requires dpkg-deb on PATH"
-    proc = run("dpkg-deb", "-x", str(deb), str(dest))
-    assert proc.returncode == 0, proc.stderr
-    return dest
-
-
-def _extract_rpm(rpm, dest):
-    assert shutil.which("rpm2cpio"), \
-        "installed mapping requires rpm2cpio on PATH"
-    assert shutil.which("cpio"), \
-        "installed mapping requires cpio on PATH"
-    dump = subprocess.run(
-        ["rpm2cpio", str(rpm)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    assert dump.returncode == 0, dump.stderr.decode()
-    proc = subprocess.run(
-        ["cpio", "-idm", "--quiet"], input=dump.stdout,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        cwd=str(dest))
-    assert proc.returncode == 0, proc.stderr.decode()
-    return dest
-
-
-def _installed_set(root):
-    # Symlinks enumerate first-class as "path -> target"
-    # (never skipped): any alias outside the expected set
-    # shows up in the set difference.
-    found = set()
-    for base, dirs, files in os.walk(root):
-        for name in files:
-            full = os.path.join(base, name)
-            rel = os.path.relpath(full, root).replace(
-                os.sep, "/")
-            if os.path.islink(full):
-                found.add(rel + " -> " + os.readlink(full))
-            else:
-                found.add(rel)
-        for name in dirs:
-            full = os.path.join(base, name)
-            if os.path.islink(full):
-                found.add(os.path.relpath(
-                    full, root).replace(os.sep, "/")
-                    + " -> " + os.readlink(full))
-    return found
-    # live scoping, while added files and aliases under
-    # owned paths refuse. Staging keeps refusing the
-    # unrelated binary, proving the flag.
-    members = {
-        "bin/memveil": b"live binary\n",
-        "lib/memveil/libx.so.1": b"live lib\n",
-        "bpf/o.bpf.o": b"live object\n",
-        "profiles/p.json": b"{}\n",
-        "docs/d.md": b"# live\n",
-    }
-    manifest = {"files": {
-        name: hashlib.sha256(data).hexdigest()
-        for name, data in members.items()}}
-    root = tmp_path / "live-root"
-    for name, data in members.items():
-        dest = root / DEBPKG.installed_file_path(name)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
-    (root / "usr/bin/unrelated-system-binary").write_bytes(
-        b"not ours\n")
-    DEBPKG.verify_installed(str(root), manifest, live=True)
-    alias = root / "usr/lib/memveil/alias.so"
-    alias.symlink_to("nowhere-live-target")
-    with pytest.raises(ValueError, match="alias.so"):
-        DEBPKG.verify_installed(str(root), manifest, live=True)
-    with pytest.raises(ValueError,
-                       match="nowhere-live-target"):
-        DEBPKG.verify_installed(str(root), manifest, live=True)
-    alias.unlink()
-    DEBPKG.verify_installed(str(root), manifest, live=True)
-    smuggled = root / "usr/share/memveil/profiles/smuggled.json"
-    smuggled.write_text("{}\n")
-    with pytest.raises(ValueError, match="smuggled"):
-        DEBPKG.verify_installed(str(root), manifest, live=True)
-    smuggled.unlink()
-    with pytest.raises(
-            ValueError, match="unrelated-system-binary"):
-        DEBPKG.verify_installed(str(root), manifest)
 
 
 def test_installed_closure_refuses_symlink_at_sweep_root(tmp_path):

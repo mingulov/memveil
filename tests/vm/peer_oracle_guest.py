@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Peer-leg guest flow: owned NIC, tracefs oracle, sealed-candidate
+"""Peer-leg guest flow: owned NIC, tracefs oracle, product
 capture, export.
 
 Runs as root inside the virtme-ng guest (one boot for the
@@ -469,7 +469,7 @@ def parse_window(text, device, what):
 
 
 def run_traffic(args, nic, trace):
-    """Oracle window around peer traffic (the sealed candidate spans it)."""
+    """Oracle window around peer traffic (the product capture spans it)."""
     iface = nic["iface"]
     drops_before = open_window(trace)
     mono_open = mono_ns()

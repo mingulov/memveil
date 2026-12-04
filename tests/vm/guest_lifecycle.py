@@ -1653,10 +1653,10 @@ def run_faults(gate):
     every scenario's exit, stderr tail, BPF inventory pair, and
     the seconds waited for kernel-deferred map IDs to settle.
     """
-    # Sealed inputs, bound and re-hashed by the faults
-    # preflight: the verified record binary, the attempt
+    # Faults inputs, bound and re-hashed by the faults
+    # preflight: the dev-tree record binary, the attempt
     # object, and the guest-matched profile. The lifecycle
-    # and copy objects ride on the gate (sealed there too).
+    # and copy objects ride on the gate.
     memveil = gate.faults_bin
     attempt_obj = gate.faults_attempt
     profile = gate.faults_profile

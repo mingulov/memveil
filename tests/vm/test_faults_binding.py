@@ -37,13 +37,31 @@ import test_faults as faults  # noqa: E402
 from test_record3 import _events  # noqa: E402
 
 REPO = faults.REPO
-DIST_TARBALL = os.path.join(
-    REPO, "dist",
-    "memveil-%s.tar.gz" % guest_lifecycle.BUNDLE_VERSION)
 
-needs_dist = pytest.mark.skipif(
-    not os.path.isfile(DIST_TARBALL),
-    reason="no dist/ bundle in tree")
+
+def dist_tarball():
+    """Bundle tarball under test: CI-built, else dist/.
+
+    The CI pytest job builds the tarball via
+    `cargo test --test package_tarball` before running;
+    a dist/ tarball from a local package run works too.
+    Fails closed when neither exists.
+    """
+    haystack = os.path.join(
+        REPO, "target", "package-test", "tarball")
+    found = sorted(
+        Path(haystack).glob("memveil-*.tar.gz"),
+        key=lambda path: path.stat().st_mtime) \
+        if os.path.isdir(haystack) else []
+    if found:
+        return str(found[-1])
+    fallback = os.path.join(
+        REPO, "dist",
+        "memveil-%s.tar.gz" % guest_lifecycle.BUNDLE_VERSION)
+    assert os.path.isfile(fallback), \
+        "no bundle tarball: run cargo test --locked " \
+        "--test package_tarball first"
+    return fallback
 
 
 def sha_bytes(data):
@@ -224,7 +242,6 @@ def test_faults_flow_invokes_record_directly():
     assert "--force" not in ast.get_source_segment(source, insmod)
 
 
-@needs_dist
 def test_shipped_binary_needs_no_bridge_lib(tmp_path):
     """The shipped binary loads with no bridge library.
 
@@ -234,7 +251,7 @@ def test_shipped_binary_needs_no_bridge_lib(tmp_path):
     runs.
     """
     root = tmp_path / "bundle"
-    with tarfile.open(DIST_TARBALL, "r:gz") as archive:
+    with tarfile.open(dist_tarball(), "r:gz") as archive:
         tops = {entry.name.split("/")[0]
                 for entry in archive.getmembers()
                 if "/" in entry.name}

@@ -67,6 +67,10 @@ jobs:
             --component rust-src
       - name: Install bpf-linker 0.10.4
         run: env -u RUSTUP_TOOLCHAIN cargo install bpf-linker --version 0.10.4 --locked
+      - name: Warm the cargo cache for offline builds
+        run: |
+          env -u RUSTUP_TOOLCHAIN cargo fetch --locked
+          env -u RUSTUP_TOOLCHAIN cargo fetch --locked --manifest-path crates/ebpf/Cargo.toml
       - name: Build the bundle, deb, and rpm fresh
         run: |
           set -eu
@@ -128,7 +132,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
-          HEAD=$(git rev-parse "$GITHUB_REF_NAME")
+          HEAD=$(git rev-parse 'HEAD^{commit}')
           VERSION=${GITHUB_REF_NAME#v}
           NOTES=$(mktemp)
           {
@@ -137,9 +141,17 @@ jobs:
             echo "Source commit: $HEAD (tree clean, built fresh)."
             echo "Trust: stock SLSA provenance; verify with"
             echo "\`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
+            echo
+            cat docs/release-notes.md
           } > "$NOTES"
+          PRE=""
+          case "$GITHUB_REF_NAME" in
+            v0.*|*-pre) PRE="--prerelease" ;;
+          esac
+          # shellcheck disable=SC2086
           gh release create "$GITHUB_REF_NAME" \
             --title "MemVeil $VERSION" --notes-file "$NOTES" \
+            $PRE \
             dist/artifacts/*
       - name: Attest the release subjects
         uses: actions/attest@ce27ba3b4a9a139d9a20a4a07d69fabb52f1e5bc  # v2.4.0

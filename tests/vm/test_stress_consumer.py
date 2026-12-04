@@ -3616,7 +3616,7 @@ def self_test_guest_inputs(tmp, pairs):
                        "bare filename" in str(exc),
                        str(exc)[:160]) and ok
     # A doc whose mode the manifest never bound refuses:
-    # the q3 bytes match no entry in this full-only seal.
+    # the q3 bytes match no entry in this full-only manifest.
     shutil.copyfile(staged["q3"], staged_copy)
     try:
         stress_guest.parse_guest_inputs(

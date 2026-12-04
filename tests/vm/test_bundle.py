@@ -442,7 +442,7 @@ def test_bundle_identity_carries_no_consumer(
     """The bundle leg neither maps nor reports the consumer.
 
     The host identity table omits the consumer entry for
-    the bundle leg in both modes, and the guest identity
+    the bundle leg, and the guest identity
     omits the consumer hash for the bundle leg while
     keeping it for consumer legs.
     """

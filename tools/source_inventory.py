@@ -49,7 +49,7 @@ EXCLUDED_TOP = frozenset((
 
 # Names excluded at any depth: interpreter and tool caches
 # (importing tools modules writes __pycache__ mid-flow,
-# which must not trip the seal).
+# which must not trip the inventory).
 EXCLUDED_ANY = frozenset((
     "__pycache__",
     ".pytest_cache",

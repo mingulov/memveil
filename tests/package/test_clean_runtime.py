@@ -18,13 +18,11 @@ directory and proves, from outside the source checkout, that:
 - denied recordings (bad object, unprivileged live attempt)
   exit 3 and create no capture directory.
 
-Environment: MV_BUNDLE_TARBALL plus MV_CANDIDATE_MANIFEST
-(candidate mode: the verified root replaces the tarball),
+Environment: MV_BUNDLE_TARBALL (optional explicit tarball),
 MV_VALID_EMPTY (optional, defaults to the in-repo fixture).
-Without candidate inputs the bundle tests use the newest
-tarball the packaging suites built (run the cargo
-package_tarball suite first); a missing tarball fails closed
-with the remedy.
+The behavioral tests use the newest tarball
+the packaging suites built (run the cargo package_tarball
+suite first); a missing tarball fails closed with the remedy.
 
 Requires strace on PATH for the syscall audit; fails
 otherwise (the audit is the proof, not an optional extra).
@@ -131,7 +129,6 @@ def run(*argv, **kwargs):
     )
 
 
-@pytest.mark.qualification
 def test_manifest_hashes(bundle):
     root, manifest = bundle
     assert manifest["bundle"] == root.name
@@ -156,7 +153,6 @@ def test_manifest_hashes(bundle):
             "hash mismatch on %s" % rel
 
 
-@pytest.mark.qualification
 def test_license_first_party(bundle):
     root, manifest = bundle
     first = manifest.get("first_party", {})
@@ -174,7 +170,6 @@ def test_license_first_party(bundle):
         assert (root / rel).is_file(), "staged text lacks %s" % rel
 
 
-@pytest.mark.qualification
 def test_help_version(bundle):
     root, manifest = bundle
     binary = str(root / "bin" / "memveil")
@@ -189,7 +184,6 @@ def test_help_version(bundle):
         "memveil-" + manifest["engine_version"]
 
 
-@pytest.mark.qualification
 def test_doctor_exit_verdict_consistent(bundle):
     root, _ = bundle
     binary = str(root / "bin" / "memveil")
@@ -212,7 +206,6 @@ def metric(report, name):
     return hits[0]
 
 
-@pytest.mark.qualification
 def test_report_example_all_formats(bundle):
     root, _ = bundle
     binary = str(root / "bin" / "memveil")
@@ -234,7 +227,6 @@ def test_report_example_all_formats(bundle):
     assert "| detail | partial | 0 |" in md.stdout
 
 
-@pytest.mark.qualification
 def test_valid_empty_replays_zero(bundle):
     root, _ = bundle
     binary = str(root / "bin" / "memveil")
@@ -252,7 +244,6 @@ def test_valid_empty_replays_zero(bundle):
         "value"] is None
 
 
-@pytest.mark.qualification
 def test_cleanroom_no_pixi():
     # The clean room admits an environment where development
     # libraries are already absent: nothing in this file
@@ -289,7 +280,6 @@ def test_cleanroom_no_pixi():
         checkout, "/", "/repo")), "checkout open accepted"
 
 
-@pytest.mark.qualification
 def test_replay_audited_cleanroom(bundle, tmp_path):
     if not shutil.which("strace"):
         pytest.fail("strace is required for the syscall audit")
@@ -335,7 +325,6 @@ BAD_OBJECT_DIAG = \
     "memveil record: object refused: object too small\n"
 
 
-@pytest.mark.qualification
 def test_denied_bad_object(bundle, tmp_path):
     root, _ = bundle
     binary = str(root / "bin" / "memveil")
@@ -351,7 +340,6 @@ def test_denied_bad_object(bundle, tmp_path):
     assert not out.exists(), "denied run must create no capture"
 
 
-@pytest.mark.qualification
 def test_denied_unprivileged_live(bundle, tmp_path):
     if os.geteuid() == 0:
         pytest.skip("live denial needs an unprivileged caller")

@@ -3,7 +3,7 @@
 """Late-attach VM gate: a held mapping across attach, plus control.
 
 SUPERSEDED by tests/vm/test_lateattach.py (ported late-attach
-gate on the sealed consumer inputs). The judges below stay the
+gate on the staged consumer inputs). The judges below stay the
 verdict source of record and are imported verbatim by the port;
 only the retired armed path (token-less boot, --bridge guest
 contract) is superseded.

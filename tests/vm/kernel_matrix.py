@@ -339,8 +339,8 @@ def _unique_object(pairs):
 def parse_lock_bytes(data):
     """Validate lock document bytes against the full lock grammar.
 
-    This is the single shared grammar both the tested export
-    and qualification run: the same malformed lock is refused
+    This is the single shared grammar both the row run and
+    verify-out replay use: the same malformed lock is refused
     on both paths. Returns the parsed document; raises
     LockError otherwise.
     """
@@ -4964,7 +4964,7 @@ def _check_row_lock_source_distro(source, what):
 def write_row_receipt(row_dir, rec, entry, ctx):
     """Write receipt.json proving one matrix row, return it.
 
-    The receipt carries the full qualification fields (source,
+    The receipt carries the full evidence fields (source,
     toolchain, binary and BPF hashes, kernel, config, BTF and
     profile, workload, command, expected and actual results,
     oracle, losses, cleanup, artifact hashes) plus a hashed

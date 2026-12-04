@@ -1291,14 +1291,19 @@ def launch_build(deb):
     if not deb or not Path(deb).is_file():
         raise ValueError('need --deb/MV_DEB')
     try:
-        commit = subprocess.run(
+        head = subprocess.run(
             ['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
-            capture_output=True, timeout=60).stdout.decode().strip()
-        dirty = subprocess.run(
+            capture_output=True, timeout=60)
+        state = subprocess.run(
             ['git', '-C', str(ROOT), 'status', '--porcelain'],
-            capture_output=True, timeout=60).stdout.decode().strip()
+            capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError('campaign needs a git checkout: %s' % (exc,))
+    if head.returncode != 0 or state.returncode != 0:
+        raise ValueError('campaign needs a git checkout: '
+                         'git query failed')
+    commit = head.stdout.decode().strip()
+    dirty = state.stdout.decode().strip()
     if not re.fullmatch('[0-9a-f]{40}', commit or ''):
         raise ValueError('campaign source commit unavailable')
     return {'source_commit': commit, 'tree_clean': not dirty,
