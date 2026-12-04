@@ -199,12 +199,22 @@ BIN_RUNPATH = "$ORIGIN/../lib/memveil"
 
 
 def validate_tag(tag):
-    """Bundle directory name: a single safe path segment."""
+    """Bundle directory name: a single safe path segment.
+
+    Leading dots refuse: finals (<tag>, <tag>.tar.gz) never
+    start with a dot while every scratch name (.stage-<tag>,
+    .libgcc-<tag>, .tmp-<tag>.tar.gz, .trash-<tag>) does, so
+    the two namespaces stay disjoint and a tag can never
+    name another tag's scratch. Predictable per-tag names
+    (not mkdtemp) keep the swap tests deterministic.
+    """
     if not tag or tag in (".", ".."):
         raise ValueError("bad bundle tag %r" % tag)
     if "/" in tag or "\\" in tag or "\x00" in tag:
         raise ValueError("bad bundle tag %r" % tag)
     if tag.startswith("-"):
+        raise ValueError("bad bundle tag %r" % tag)
+    if tag.startswith("."):
         raise ValueError("bad bundle tag %r" % tag)
     return tag
 
@@ -1619,12 +1629,48 @@ def notices_text(version, lock_sha, ebpf_lock_sha, crates,
     return "\n".join(lines)
 
 
+def _drop_path(path):
+    """Best-effort removal of one scratch path, file or dir."""
+    try:
+        if os.path.islink(path):
+            os.unlink(path)
+        elif os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        elif os.path.lexists(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _publish_swap(staged, tmptar, final, tarball, trash):
+    """Validated staging becomes the live tag outputs.
+
+    Directory swap first with the old finals moved aside
+    (restored if the swap fails), then the atomic tarball
+    replace. Raises OSError with prior finals live or
+    restored on any failure before the tarball replace;
+    after it the pair is new-or-dropped by the caller.
+    """
+    if os.path.lexists(final):
+        os.rename(final, trash)
+    try:
+        os.rename(staged, final)
+    except OSError:
+        if os.path.lexists(trash):
+            try:
+                os.rename(trash, final)
+            except OSError:
+                pass
+        raise
+    os.replace(tmptar, tarball)
+
+
 def _drop_candidates(out_dir, tag):
     """Best-effort removal of a tag's bundle and tarball.
 
-    A failed run leaves no apparently successful final
-    candidate for its tag. Never raises and never escapes
-    the output directory.
+    A post-swap failure leaves no apparently successful
+    final candidate for its tag. Never raises and never
+    escapes the output directory.
     """
     try:
         validate_tag(tag)
@@ -1735,15 +1781,16 @@ def main(argv):
     staged = None
     provider_work = None
     fresh_target = None
-    tag_armed = False
-    # A failed run leaves no staging directory and no
-    # apparently successful final candidate: once this run
-    # drops the previous tag candidates and may have
-    # created its own, every failure below drops the tag
-    # candidates again plus the staging directory. Failures
-    # before that point (input resolution) leave a previous
-    # valid bundle untouched: it is not this run's
-    # candidate.
+    tmptar = None
+    trash = None
+    swapped = False
+    # Deferred replacement in two phases. Pre-swap, only
+    # temp names exist (staging, provider work, temp
+    # tarball, trash): every failure cleans temps and leaves
+    # previous finals untouched, so a failed rebuild never
+    # deletes a valid bundle. Post-swap, the finals are this
+    # run's: any verification failure drops them loudly
+    # instead of leaving a corrupt pair.
     try:
         memveil_rev = git_rev_or_none(root)
         if memveil_rev is not None:
@@ -1947,17 +1994,27 @@ def main(argv):
                  "version %r that named the tag"
                  % (version, input_version))
 
-        # A failed run must leave no apparently successful final
-        # candidate: drop any previous bundle and tarball for this
-        # tag now, before staging produces a new one. This run
-        # owns the tag outputs from here on.
+        # Deferred replacement: previous finals stay live until
+        # the new bundle validates and swaps. Only temp names
+        # are cleaned here. A trash dir from a crashed swap
+        # holds moved-aside finals: restore them when the live
+        # name is free, else drop the stale trash.
         final = os.path.join(out_dir, tag)
         tarball = os.path.join(out_dir, tag + ".tar.gz")
+        tmptar = os.path.join(out_dir, ".tmp-" + tag + ".tar.gz")
+        trash = os.path.join(out_dir, ".trash-" + tag)
         if not contained(final, out_dir) \
                 or os.path.realpath(final) == os.path.realpath(out_dir):
             fail("bundle target escapes output dir: %s" % tag)
-        _drop_candidates(out_dir, tag)
-        tag_armed = True
+        _drop_path(tmptar)
+        if os.path.lexists(trash):
+            if not os.path.lexists(final):
+                try:
+                    os.rename(trash, final)
+                except OSError as exc:
+                    fail("stale trash restore failed: %s" % exc)
+            else:
+                _drop_path(trash)
 
         for sub in ("bpf", "profiles", "docs", "examples"):
             os.makedirs(os.path.join(staged, sub))
@@ -2451,7 +2508,7 @@ def main(argv):
         archived = set()
         written_digest = None
         try:
-            with open(tarball, "wb") as raw:
+            with open(tmptar, "wb") as raw:
                 wrapped = _HashingWriter(raw)
                 gz = gzip.GzipFile(filename="", mode="wb",
                                    fileobj=wrapped, compresslevel=9,
@@ -2513,11 +2570,7 @@ def main(argv):
                     gz.close()
                 written_digest = wrapped.hexdigest()
         except OSError as exc:
-            try:
-                if os.path.exists(tarball):
-                    os.remove(tarball)
-            except OSError:
-                pass
+            _drop_path(tmptar)
             fail("bundle archive failed: %s" % exc)
         expected = set(observed) | {"MANIFEST.json"}
         if archived != expected:
@@ -2525,25 +2578,24 @@ def main(argv):
                  "staging: missing=%s extra=%s"
                  % (sorted(expected - archived),
                     sorted(archived - expected)))
-        # Hash before publication, rename, then re-hash, each
+        # Hash before publication, swap, then re-hash, each
         # bound to the digest computed while writing the
         # verified archive: a swap at any point fails instead
-        # of shipping, and any hashing or rename failure leaves
-        # neither a final bundle nor a tarball.
+        # of shipping. Pre-swap failures leave previous
+        # finals untouched; post-swap failures drop the
+        # inconsistent pair loudly.
         try:
-            digest = sha256_file(tarball)
+            digest = sha256_file(tmptar)
         except OSError as exc:
-            _drop_candidates(out_dir, tag)
             fail("bundle archive unreadable before publication: %s"
                  % exc)
         if digest != written_digest:
-            _drop_candidates(out_dir, tag)
             fail("tarball changed after archiving")
         try:
-            os.rename(staged, final)
+            _publish_swap(staged, tmptar, final, tarball, trash)
         except OSError as exc:
-            _drop_candidates(out_dir, tag)
             fail("bundle publication failed: %s" % exc)
+        swapped = True
         try:
             published = sha256_file(tarball)
         except OSError as exc:
@@ -2558,20 +2610,18 @@ def main(argv):
               len(manifest["files"]))
         return 0
     except BaseException:
-        if tag_armed:
+        if swapped:
             _drop_candidates(out_dir, tag)
         raise
     finally:
         if staged is not None:
-            if os.path.islink(staged):
-                os.unlink(staged)
-            else:
-                shutil.rmtree(staged, ignore_errors=True)
+            _drop_path(staged)
         if provider_work is not None:
-            if os.path.islink(provider_work):
-                os.unlink(provider_work)
-            else:
-                shutil.rmtree(provider_work, ignore_errors=True)
+            _drop_path(provider_work)
+        if tmptar is not None:
+            _drop_path(tmptar)
+        if trash is not None:
+            _drop_path(trash)
         drop_target_dir(fresh_target)
 
 

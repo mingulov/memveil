@@ -47,7 +47,7 @@ use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
 use crate::model::encode::{EncodeError, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
-use crate::model::report::verdict_for_session;
+use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{Capability, Channel, DeviceEntry, EvidenceItem, Session};
 use crate::model::validate::format_u64;
 use crate::platform::clock::MonoClock;
@@ -237,6 +237,8 @@ pub struct MissOut {
     pub lc_outer: u64,
     /// Unmap misses.
     pub lc_unmap: u64,
+    /// Release-hook misses (silent probe; excluded from loss sums).
+    pub lc_release: u64,
     /// Deferred copies.
     pub deferred: u64,
     /// Recovered copies.
@@ -804,7 +806,7 @@ pub struct Collector {
     rec_lc_outer_enter: u64,
     rec_lc_outer: u64,
     rec_lc_unmap: u64,
-    lc_unmap_gen0: u64,
+    rec_lc_release: u64,
     misses_unstable_lc: bool,
     misses_unstable_cp: bool,
     rec_deferred: u64,
@@ -938,7 +940,7 @@ impl Collector {
             rec_lc_outer_enter: 0,
             rec_lc_outer: 0,
             rec_lc_unmap: 0,
-            lc_unmap_gen0: 0,
+            rec_lc_release: 0,
             misses_unstable_lc: false,
             misses_unstable_cp: false,
             rec_deferred: 0,
@@ -2444,14 +2446,6 @@ impl Collector {
         } else if ev.kind == "unmap" {
             self.live
                 .note_unmap(decoded.ktime, decoded.dir, decoded.skip_sync);
-            // Generation-0 unmaps bound outer-synthesized
-            // recoveries from above (every recovery arrives
-            // with gen 0); the record-loss sums credit them
-            // against unmap misses so a repaired skip never
-            // overstates the lower bound.
-            if decoded.generation == 0 {
-                self.lc_unmap_gen0 += 1;
-            }
         }
         if decoded.size > u64::MAX - self.persisted_sum {
             self.latch("size_limit".to_string());
@@ -2711,33 +2705,15 @@ impl Collector {
         self.stop_drain_busy = true;
     }
 
-    /// Observed outer-synthesized recoveries to credit, capped.
-    ///
-    /// A recursion-skipped unmap leaves its marker or generation
-    /// intact, and a later failed outer map can emit the cleanup
-    /// the skipped probe would have recorded. Every such
-    /// recovery arrives as a generation-0 unmap record, so
-    /// delivered gen-0 unmaps bound recoveries from above;
-    /// capping at charged misses keeps the credit exact (it
-    /// never exceeds what the count charged). Real unassigned
-    /// unmaps and primary fail-path synths only loosen the
-    /// bound further, never below actual loss.
-    ///
-    /// Residual: when recovery credit is saturated (more
-    /// unmap misses than delivered gen-0 unmaps), a recovery
-    /// whose synth is itself ring-lost double-charges one
-    /// logical cleanup (the netted miss term keeps 1 while
-    /// submit_fail charges the lost synth submit). With
-    /// credit slack, other delivered gen-0 unmaps absorb the
-    /// miss term instead. submit_fail cannot attribute
-    /// synths, so no cheap accounting closes the saturated
-    /// case; the overstatement is bounded by submit_fail
-    /// (stated minus submit_fail stays a lower bound).
-    fn unmap_recovery_credit(unmap_misses: u64, gen0_unmaps: u64) -> u64 {
-        gen0_unmaps.min(unmap_misses)
-    }
-
     /// Read skipped program runs once the probes are detached.
+    ///
+    /// Unmap misses never join the published sums. An assigned
+    /// outer synth arrives wire-identical to a hooked cleanup
+    /// (pending generation, no GEN_MISS), so no delivered
+    /// record shape can credit recoveries: any netting
+    /// understates repairs and overstates the bound. The raw
+    /// unmap counter stays in provenance and liveness, which
+    /// read it unadjusted.
     fn read_misses<K: KernelSource>(&mut self, kernel: &mut K) {
         let m = kernel.recursion_misses();
         if !m.ok {
@@ -2759,10 +2735,11 @@ impl Collector {
         self.attempt_known = true;
         if !m.has_copy_detail {
             // m.count already sums attempt plus map and unmap
-            // misses kernel-side; credit observed recoveries
-            // (capped: never exceeds what the count charged).
+            // misses kernel-side; net the whole unmap term
+            // (saturating: a hostile count below it still
+            // yields a valid bound, never a wrap).
             self.recursion_missed = if m.has_lc_detail {
-                m.count - Self::unmap_recovery_credit(m.lc_unmap, self.lc_unmap_gen0)
+                m.count.saturating_sub(m.lc_unmap)
             } else {
                 m.count
             };
@@ -2775,6 +2752,7 @@ impl Collector {
                 self.rec_lc_outer_enter = m.lc_outer_enter;
                 self.rec_lc_outer = m.lc_outer;
                 self.rec_lc_unmap = m.lc_unmap;
+                self.rec_lc_release = m.lc_release;
             }
             return;
         }
@@ -2789,6 +2767,7 @@ impl Collector {
             self.rec_lc_outer_enter = m.lc_outer_enter;
             self.rec_lc_outer = m.lc_outer;
             self.rec_lc_unmap = m.lc_unmap;
+            self.rec_lc_release = m.lc_release;
         }
         self.rec_deferred = m.deferred;
         self.rec_recovered = m.recovered;
@@ -2829,10 +2808,15 @@ impl Collector {
         // is real, so lifecycle detail always ships the
         // lower-bound label and never claims complete; the
         // counted total stays exact for the unconditional
-        // emitters.
+        // emitters. The hooked unmap joins the excluded set:
+        // its misses are unconditionally emitted records, but
+        // a later assigned outer synth can repair the same
+        // logical cleanup while arriving wire-identical to a
+        // hooked record, so no delivered shape can credit the
+        // repair and any netting overstates the bound. The raw
+        // counter stays in provenance and liveness.
         let mut others = m.attempt;
-        let lc_unmap = m.lc_unmap - Self::unmap_recovery_credit(m.lc_unmap, self.lc_unmap_gen0);
-        let parts = [m.lc_map, lc_unmap, m.sync_device, m.sync_cpu];
+        let parts = [m.lc_map, m.sync_device, m.sync_cpu];
         for part in parts {
             if others > top - part {
                 self.note_unknown("copy recursion counters overflow".to_string());
@@ -2916,7 +2900,8 @@ impl Collector {
             let lc_moved = m.lc_map != self.rec_lc_map
                 || m.lc_outer_enter != self.rec_lc_outer_enter
                 || m.lc_outer != self.rec_lc_outer
-                || m.lc_unmap != self.rec_lc_unmap;
+                || m.lc_unmap != self.rec_lc_unmap
+                || m.lc_release != self.rec_lc_release;
             if attempt_moved || cp_moved || lc_moved {
                 self.note_unknown("post-snapshot activity".to_string());
             }
@@ -2940,7 +2925,8 @@ impl Collector {
             let lc_moved = m.lc_map != self.rec_lc_map
                 || m.lc_outer_enter != self.rec_lc_outer_enter
                 || m.lc_outer != self.rec_lc_outer
-                || m.lc_unmap != self.rec_lc_unmap;
+                || m.lc_unmap != self.rec_lc_unmap
+                || m.lc_release != self.rec_lc_release;
             if attempt_moved || lc_moved {
                 self.note_unknown("post-snapshot activity".to_string());
             }
@@ -2975,6 +2961,11 @@ impl Collector {
                 self.note_unknown("error shutdown".to_string());
                 self.result_state = "error".to_string();
                 self.void_attempt_aggregate("re-read skipped".to_string());
+                // Settlement unproven: the first miss reads
+                // still feed liveness/provenance, so void
+                // both channels' terms explicitly.
+                self.misses_unstable_lc = true;
+                self.misses_unstable_cp = true;
                 return;
             }
         }
@@ -2982,6 +2973,11 @@ impl Collector {
         if !final_stats.ok {
             self.note_unknown("error shutdown".to_string());
             self.void_attempt_aggregate("re-read skipped".to_string());
+            // Settlement unproven: the first miss reads
+            // still feed liveness/provenance, so void
+            // both channels' terms explicitly.
+            self.misses_unstable_lc = true;
+            self.misses_unstable_cp = true;
             return;
         }
         self.stats_final = final_stats;
@@ -4610,7 +4606,8 @@ impl Collector {
             // (kernel_matrix.CONCEAL_LABEL); change both
             // together.
             out.q_detail.status = "partial".to_string();
-            out.q_detail.reason += "; lifecycle loss counts are a lower bound";
+            out.q_detail.reason += "; ";
+            out.q_detail.reason += LIFECYCLE_LOWER_BOUND_LABEL;
         }
         if out.q_detail.reason.chars().count() > DETAIL_REASON_MAX_CHARS {
             // Absurd loss magnitudes can overflow the schema
@@ -4867,12 +4864,10 @@ impl Collector {
                 "lifecycle.mv_unmap_misses",
                 &format_u64(self.rec_lc_unmap),
             );
-        }
-        if self.rec_has_lc_detail {
             Self::provenance(
                 &mut out,
-                "lifecycle.gen0_unmaps",
-                &format_u64(self.lc_unmap_gen0),
+                "lifecycle.mv_release_misses",
+                &format_u64(self.rec_lc_release),
             );
         }
         if self.rec_has_detail && !self.misses_unstable_cp {
@@ -10878,15 +10873,15 @@ mod tests {
 
     #[test]
     fn exact_copy_loss_positive_is_partial() {
-        // Others=3, E=10, D=2, R=5: loss is 3+7=10.
+        // Others=2 (unmap 1 excluded), E=10, D=2, R=5: loss is 2+7=9.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run(&tmp, detail_misses8(10, 4, 1, 0, 1, 1, 2, 5, 0));
         assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("detail loss 10 (submit_fail=(0)"));
-        assert!(c.session.contains("recursion_missed=(10)"));
+        assert!(c.session.contains("detail loss 9 (submit_fail=(0)"));
+        assert!(c.session.contains("recursion_missed=(9)"));
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"10\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"9\",")
         );
     }
 
@@ -10910,7 +10905,7 @@ mod tests {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run(&tmp, detail_misses8(10, 4, 1, 0, 1, 1, 2, 5, 3));
         assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("detail loss 13 (submit_fail=(0)"));
+        assert!(c.session.contains("detail loss 12 (submit_fail=(0)"));
         assert!(
             c.session
                 .contains("\"aggregate\":{\"status\":\"partial\",\"loss_count\":\"3\",")
@@ -11363,18 +11358,6 @@ mod tests {
         assert!(!c.session.contains("\"source\":\"copy.deferred\""));
     }
 
-    #[test]
-    fn unmap_recovery_credit_matrix() {
-        use super::Collector;
-        // Credit caps at charged misses: never below zero.
-        assert_eq!(Collector::unmap_recovery_credit(0, 0), 0);
-        assert_eq!(Collector::unmap_recovery_credit(1, 0), 0);
-        assert_eq!(Collector::unmap_recovery_credit(1, 1), 1);
-        assert_eq!(Collector::unmap_recovery_credit(1, 5), 1);
-        assert_eq!(Collector::unmap_recovery_credit(0, 5), 0);
-        assert_eq!(Collector::unmap_recovery_credit(7, 3), 3);
-    }
-
     fn lc_frame(kind: u16, flags: u16, generation: u64, seq: u64) -> Vec<u8> {
         // Minimal valid MVLC v2 frame: magic, version, kind,
         // flags, dir, seq, ktime, size, generation.
@@ -11412,106 +11395,47 @@ mod tests {
     }
 
     #[test]
-    fn gen0_unmap_ingest_counts_recovery_bound() {
-        let tmp = TestDir::create("memveil-gen0").expect("mkdtemp");
-        let dir = format!("{}/cap", tmp.as_str());
-        let mut collector = lifecycle_collector(&dir);
-        let mut clock = ScriptClock::new();
-        let mut signal = ScriptSignal::new();
-        let mut writer = opened_writer(&dir);
-        let verdict = collector.admit_lifecycle(
-            &lc_unmap_frame(0),
-            &mut clock,
-            &mut signal,
-            &mut writer,
-            u64::MAX,
-        );
-        assert_eq!(verdict, "");
-        assert_eq!(collector.lc_unmap_gen0, 1);
-        // A generation-carrying pair (map then unmap) admits
-        // but does not count toward the recovery bound.
-        let verdict = collector.admit_lifecycle(
-            &lc_frame(1, 1, 9, 2),
-            &mut clock,
-            &mut signal,
-            &mut writer,
-            u64::MAX,
-        );
-        assert_eq!(verdict, "");
-        let verdict = collector.admit_lifecycle(
-            &lc_frame(2, 1, 9, 3),
-            &mut clock,
-            &mut signal,
-            &mut writer,
-            u64::MAX,
-        );
-        assert_eq!(verdict, "");
-        assert_eq!(collector.lc_unmap_gen0, 1);
-    }
-
-    #[test]
-    fn recovered_unmap_skip_charges_zero() {
-        // The finding-2 repro: one skipped unmap, its outer
-        // synth delivered, nothing else lost. Both the
-        // lifecycle-only and combined sums must charge zero,
-        // not one.
-        let tmp = TestDir::create("memveil-gen0settle").expect("mkdtemp");
+    fn unmap_skip_excluded_from_published_bound() {
+        // F2: one skipped unmap charges zero on both sums
+        // whether or not a gen-0 unmap was delivered (an
+        // assigned outer synth arrives wire-identical to a
+        // hooked cleanup, so no delivered shape can credit
+        // the repair). The raw counter stays for
+        // liveness/provenance.
+        let tmp = TestDir::create("memveil-f2").expect("mkdtemp");
         for has_copy_detail in [false, true] {
-            let dir = format!("{}/cap-{has_copy_detail}", tmp.as_str());
-            let mut collector = lifecycle_collector(&dir);
-            let mut clock = ScriptClock::new();
-            let mut signal = ScriptSignal::new();
-            let mut writer = opened_writer(&dir);
-            let verdict = collector.admit_lifecycle(
-                &lc_unmap_frame(0),
-                &mut clock,
-                &mut signal,
-                &mut writer,
-                u64::MAX,
-            );
-            assert_eq!(verdict, "");
-            let mut kernel = ScriptKernel::new();
-            kernel.misses_out = MissOut {
-                ok: true,
-                count: 1,
-                attempt: 0,
-                has_copy_detail,
-                has_lc_detail: true,
-                lc_unmap: 1,
-                ..Default::default()
-            };
-            collector.read_misses(&mut kernel);
-            assert!(collector.has_recursion, "copy_detail={has_copy_detail}");
-            assert_eq!(
-                collector.recursion_missed, 0,
-                "copy_detail={has_copy_detail}"
-            );
-        }
-    }
-
-    #[test]
-    fn unrecovered_unmap_skip_still_charges() {
-        // Control: the same single skip with no delivered
-        // gen-0 unmap still charges one on both paths.
-        let tmp = TestDir::create("memveil-gen0ctl").expect("mkdtemp");
-        for has_copy_detail in [false, true] {
-            let dir = format!("{}/cap-{has_copy_detail}", tmp.as_str());
-            let mut collector = lifecycle_collector(&dir);
-            let mut kernel = ScriptKernel::new();
-            kernel.misses_out = MissOut {
-                ok: true,
-                count: 1,
-                attempt: 0,
-                has_copy_detail,
-                has_lc_detail: true,
-                lc_unmap: 1,
-                ..Default::default()
-            };
-            collector.read_misses(&mut kernel);
-            assert_eq!(
-                collector.recursion_missed, 1,
-                "copy_detail={has_copy_detail}"
-            );
+            for delivered in [false, true] {
+                let dir = format!("{}/cap-{has_copy_detail}-{delivered}", tmp.as_str());
+                let mut collector = lifecycle_collector(&dir);
+                if delivered {
+                    let mut clock = ScriptClock::new();
+                    let mut signal = ScriptSignal::new();
+                    let mut writer = opened_writer(&dir);
+                    let verdict = collector.admit_lifecycle(
+                        &lc_unmap_frame(0),
+                        &mut clock,
+                        &mut signal,
+                        &mut writer,
+                        u64::MAX,
+                    );
+                    assert_eq!(verdict, "");
+                }
+                let mut kernel = ScriptKernel::new();
+                kernel.misses_out = MissOut {
+                    ok: true,
+                    count: 1,
+                    attempt: 0,
+                    has_copy_detail,
+                    has_lc_detail: true,
+                    lc_unmap: 1,
+                    ..Default::default()
+                };
+                collector.read_misses(&mut kernel);
+                let tag = format!("copy_detail={has_copy_detail} delivered={delivered}");
+                assert!(collector.has_recursion, "{tag}");
+                assert_eq!(collector.recursion_missed, 0, "{tag}");
+                assert_eq!(collector.rec_lc_unmap, 1, "{tag}");
+            }
         }
     }
 
@@ -11792,6 +11716,61 @@ mod tests {
     }
 
     #[test]
+    fn confirm_poll_error_voids_channel_liveness_terms() {
+        // F5: a failed confirm poll skips settlement, so both
+        // channels' liveness terms void even though the first
+        // miss read was valid.
+        let tmp = TestDir::create("memveil-settle").expect("mkdtemp");
+        let dir = format!("{}/cap", tmp.as_str());
+        let mut cfg = base_config(&dir, 134217728);
+        cfg.has_lifecycle = true;
+        let mut collector = super::Collector::new(cfg);
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 0,
+            attempt: 0,
+            ..Default::default()
+        };
+        collector.read_misses(&mut kernel);
+        assert!(!collector.misses_unstable_lc);
+        // No scripted polls: the first confirm poll errors.
+        collector.confirm(&mut kernel);
+        assert!(collector.misses_unstable_lc);
+        assert!(collector.misses_unstable_cp);
+        assert_eq!(collector.liveness_misses(false), ((0, 0), false));
+        assert_eq!(collector.liveness_misses(true), ((0, 0), false));
+    }
+
+    #[test]
+    fn confirm_stats_error_voids_channel_liveness_terms() {
+        // F5: a failed confirm stats read skips settlement, so
+        // both channels' liveness terms void even though the
+        // first miss read was valid.
+        let tmp = TestDir::create("memveil-settle").expect("mkdtemp");
+        let dir = format!("{}/cap", tmp.as_str());
+        let mut cfg = base_config(&dir, 134217728);
+        cfg.has_lifecycle = true;
+        let mut collector = super::Collector::new(cfg);
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 0,
+            attempt: 0,
+            ..Default::default()
+        };
+        collector.read_misses(&mut kernel);
+        assert!(!collector.misses_unstable_lc);
+        kernel.add_poll(timeout_poll(), super::CONFIRM_POLLS);
+        // No scripted stats: the confirm stats read fails.
+        collector.confirm(&mut kernel);
+        assert!(collector.misses_unstable_lc);
+        assert!(collector.misses_unstable_cp);
+        assert_eq!(collector.liveness_misses(false), ((0, 0), false));
+        assert_eq!(collector.liveness_misses(true), ((0, 0), false));
+    }
+
+    #[test]
     fn grown_exit_misses_after_detach_make_loss_unknown() {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run_opts(
@@ -11898,7 +11877,10 @@ mod tests {
         // nothing; outer emits only fail-path synths), so counting
         // their nesting-driven guard hits as record loss overstates
         // it and trips honest over-report checks. They persist as
-        // provenance only.
+        // provenance only. The hooked unmap is excluded too: a
+        // later assigned synth can repair the skip while arriving
+        // wire-identical to a hooked record, so the 11 unmap
+        // misses charge nothing and only the 7 map misses remain.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let misses = MissOut {
             ok: true,
@@ -11912,7 +11894,7 @@ mod tests {
         };
         let c = one_lc_run(&tmp, misses);
         assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("recursion_missed=(18)"));
+        assert!(c.session.contains("recursion_missed=(7)"));
         assert!(c.session.contains("lifecycle.mv_map_enter_misses"));
         assert!(c.session.contains("lifecycle.mv_map_outer_misses"));
     }
@@ -12061,7 +12043,7 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"18\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"7\",")
         );
     }
 
@@ -13187,7 +13169,7 @@ mod tests {
 {"schema_version":"0.1.1","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","profile_id":"test-profile-1","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{"profile_id":"test-profile-1"},"value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"algorithm":"sha256","events_bytes":"2168","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"7e4f612a4f54e91938d3e5850d243a8ab40945a88ab0deb283b82c8257d3a24e","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","marker":"0","counter_snapshot":"4"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No observer context in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without pending operation)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without pending operation","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No observer context in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without pending operation)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without pending operation","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     // Slow identity-budget crossing (~3 min in debug builds): run explicitly with
     // -- --ignored. The boundary is proven; the cost is per-line SHA-256 + encode.
     #[test]

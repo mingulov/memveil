@@ -1931,6 +1931,42 @@ fn failed_rebuild_keeps_prior_bundle() {
 }
 
 #[test]
+fn leading_dot_tag_refused() {
+    // F12: tags starting with a dot would collide with the
+    // scratch namespace (.stage-<tag> etc.), so validation
+    // refuses them before touching anything.
+    let root = h::pristine_root();
+    let tmp = h::scratch("dot-tag");
+    let dest = tmp.join("out");
+    fs::create_dir_all(&dest).unwrap();
+    let script = h::scripts_dir().join("package-tarball.py");
+    for tag in [".stage-alpha", ".hidden"] {
+        let proc = std::process::Command::new("python3")
+            .arg(script.to_str().unwrap())
+            .args([
+                "--root",
+                root.to_str().unwrap(),
+                "--binary",
+                tmp.join("no-such-binary").to_str().unwrap(),
+                "--out",
+                dest.to_str().unwrap(),
+                "--tag",
+                tag,
+            ])
+            .output()
+            .expect("cannot run package-tarball.py");
+        assert!(!proc.status.success(), "dot tag {tag} packaged");
+        let stderr = String::from_utf8_lossy(&proc.stderr);
+        assert!(stderr.contains("bad bundle tag"), "{stderr}");
+    }
+    assert_eq!(
+        fs::read_dir(&dest).unwrap().count(),
+        0,
+        "refused tag left outputs"
+    );
+}
+
+#[test]
 fn explicit_tag_staging_is_tag_scoped() {
     // A run for one tag must not touch bare .stage: parallel
     // runs for separate tags share the output directory, so

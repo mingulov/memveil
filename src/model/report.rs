@@ -191,6 +191,27 @@ fn loss_ratio_bps(known_lost: u128, delivered: u64) -> i64 {
     (head + tail) as i64
 }
 
+/// Producer label marking detail loss a lower bound.
+///
+/// Lifecycle captures always ship one: conditional fail-path
+/// synths escape exact counting. One const feeds the labeler,
+/// the record verdict, and replay, so the three can never drift.
+/// The text is pinned by the matrix grammar
+/// (kernel_matrix.CONCEAL_LABEL); change both together.
+pub const LIFECYCLE_LOWER_BOUND_LABEL: &str = "lifecycle loss counts are a lower bound";
+
+/// True when the session's detail loss is a lower bound.
+///
+/// A lower bound is not a known loss: record and replay both
+/// void the detail leg through this one predicate, so their
+/// verdicts agree on intact captures.
+pub fn detail_loss_is_lower_bound(session: &Session) -> bool {
+    session
+        .q_detail
+        .reason
+        .contains(LIFECYCLE_LOWER_BOUND_LABEL)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn verdict_for_counts(
     counters_agree: bool,
@@ -236,9 +257,10 @@ pub fn verdict_for_counts(
 /// agree on intact gap-free loads.
 pub fn verdict_for_session(session: &Session, delivered: u64) -> Verdict {
     let term = terminal_loss_leg(&session.q_terminal.status, &session.stop);
+    let detail_known = session.q_detail.has_loss_count && !detail_loss_is_lower_bound(session);
     verdict_for_counts(
         true,
-        session.q_detail.has_loss_count,
+        detail_known,
         session.q_detail.loss_count,
         session.q_detail.status != "complete_for_scope",
         term.0,

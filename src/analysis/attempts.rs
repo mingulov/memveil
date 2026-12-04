@@ -26,8 +26,8 @@ use crate::capture::correlation::rollup_correlation;
 use crate::model::event::Event;
 use crate::model::metric::{Finding, Metric};
 use crate::model::report::{
-    Report, ReportCap, ReportEnv, incomplete_finding_severity, terminal_loss_leg,
-    verdict_for_counts,
+    LIFECYCLE_LOWER_BOUND_LABEL, Report, ReportCap, ReportEnv, detail_loss_is_lower_bound,
+    incomplete_finding_severity, terminal_loss_leg, verdict_for_counts,
 };
 use crate::model::session::{Capability, Channel, Session, truncate_codepoints};
 use crate::model::validate::{checked_add, format_u64};
@@ -273,11 +273,9 @@ fn attempt_lower_bound(session: &Session) -> bool {
 fn lifecycle_lower_bound(session: &Session) -> bool {
     // True when the producer's detail loss is a lower bound:
     // lifecycle captures always ship one (conditional
-    // fail-path synths escape exact counting).
-    session
-        .q_detail
-        .reason
-        .contains("lifecycle loss counts are a lower bound")
+    // fail-path synths escape exact counting). Shared with
+    // the record verdict so the two agree.
+    detail_loss_is_lower_bound(session)
 }
 
 fn rollup_split_relations(mapping: &Channel, copy: &Channel, sync: &Channel) -> Channel {
@@ -857,7 +855,8 @@ impl AttemptAnalyzer {
                 ch.status = "partial".to_string();
             }
             ch.has_loss_count = false;
-            ch.reason += "; lifecycle loss counts are a lower bound";
+            ch.reason += "; ";
+            ch.reason += LIFECYCLE_LOWER_BOUND_LABEL;
         }
         ch
     }
@@ -1999,7 +1998,7 @@ mod tests {
     use crate::capture::reader::{default_limits, read_capture};
     use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap};
     use crate::model::metric::Metric;
-    use crate::model::report::Report;
+    use crate::model::report::{Report, verdict_for_session};
     use crate::model::session::Channel;
     use crate::model::session::Session;
 
@@ -2093,6 +2092,25 @@ mod tests {
                 .contains("lifecycle loss counts are a lower bound")
         );
         assert!(!rep.q_detail.has_loss_count);
+    }
+
+    #[test]
+    fn record_replay_agree_on_intact_bound_capture() {
+        // F6: record and replay read the same lower-bound
+        // predicate, so their verdicts agree on an intact
+        // capture instead of record claiming known loss.
+        let session = loss_session(0, true);
+        let record = verdict_for_session(&session, 10);
+        assert_eq!(record.name, "partial_unknown_loss");
+        let mut a = AttemptAnalyzer::new(session);
+        for _ in 0..10 {
+            a.consume(&bounce_event("dev", "op", 8));
+        }
+        let rep = a
+            .finish(1_000_000_000, false, false, false)
+            .expect("finish");
+        assert_eq!(rep.verdict.name, record.name);
+        assert_eq!(rep.verdict.loss_ratio_bps, record.loss_ratio_bps);
     }
 
     #[test]
