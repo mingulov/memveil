@@ -257,8 +257,7 @@ fn open_accepts_fresh_lifecycle_elf() {
     // The section-count gate pins exact counts, so a stale
     // count refuses the current build here, not in a guest.
     let bytes = channel_bytes(Channel::Lifecycle);
-    Session::open(&bytes, "mv_lifecycle")
-        .expect("fresh lifecycle ELF must open");
+    Session::open(&bytes, "mv_lifecycle").expect("fresh lifecycle ELF must open");
 }
 
 #[test]

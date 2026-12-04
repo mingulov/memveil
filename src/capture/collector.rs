@@ -27,9 +27,9 @@ use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::lifecycle::{
     CP_KIND_COPY, CP_LEN, CP_REASON_BOUNDS, CP_REASON_LAYOUT, CP_REASON_MASK_READ, CP_REASON_SHIFT,
     CP_REASON_SLOT_READ, DecodedCopy, DecodedLifecycle, HOOK_BOUNCE, HOOK_MAP_OUTER,
-    HOOK_MAP_OUTER_ENTER, HOOK_MAP_RESULT, HOOK_RELEASE, HOOK_SYNC_CPU, HOOK_SYNC_DEVICE, HOOK_UNMAP, LC_LEN,
-    copy_unknown_reason_name, decode_copy, decode_lifecycle, normalize_copy_event,
-    normalize_lifecycle_event,
+    HOOK_MAP_OUTER_ENTER, HOOK_MAP_RESULT, HOOK_RELEASE, HOOK_SYNC_CPU, HOOK_SYNC_DEVICE,
+    HOOK_UNMAP, LC_LEN, copy_unknown_reason_name, decode_copy, decode_lifecycle,
+    normalize_copy_event, normalize_lifecycle_event,
 };
 use super::live::WriterSource;
 use super::liveness::{

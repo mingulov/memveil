@@ -2975,11 +2975,9 @@ mod tests {
         // Fresh embedded lifecycle bytes: the checked-in
         // lc-ok.o predates the release probe and correctly
         // refuses open under the exact section gate.
-        let lc = crate::platform::runtime::embedded_object(
-            "lifecycle",
-        )
-        .expect("embedded lifecycle")
-        .to_vec();
+        let lc = crate::platform::runtime::embedded_object("lifecycle")
+            .expect("embedded lifecycle")
+            .to_vec();
         let mut kernel = AyaKernel::with_channels(
             elf_fixture("ok.o"),
             "swiotlb",
@@ -3008,11 +3006,9 @@ mod tests {
         // Fresh embedded lifecycle bytes: the checked-in
         // lc-ok.o predates the release probe and correctly
         // refuses open under the exact section gate.
-        let lc = crate::platform::runtime::embedded_object(
-            "lifecycle",
-        )
-        .expect("embedded lifecycle")
-        .to_vec();
+        let lc = crate::platform::runtime::embedded_object("lifecycle")
+            .expect("embedded lifecycle")
+            .to_vec();
         let mut kernel = AyaKernel::with_channels(
             elf_fixture("ok.o"),
             "swiotlb",
