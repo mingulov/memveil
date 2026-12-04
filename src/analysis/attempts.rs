@@ -2035,36 +2035,41 @@ mod tests {
     }
 
     fn detail_event(kind: &str) -> Event {
-        let mut ev = Event::default();
-        ev.kind = kind.to_string();
-        ev.source_measurement = "observed".to_string();
-        ev
+        Event {
+            kind: kind.to_string(),
+            source_measurement: "observed".to_string(),
+            ..Default::default()
+        }
     }
 
     fn loss_session(detail_loss: u64, lifecycle_bound: bool) -> Session {
-        let mut session = Session::default();
-        session.window_start_ns = 0;
-        session.window_end_ns = 1_000_000_000;
-        session.finalized = true;
-        session.q_detail = Channel {
-            status: "partial".to_string(),
-            has_loss_count: true,
-            loss_count: detail_loss,
-            reason: if lifecycle_bound {
-                "Detail loss 1; lifecycle loss counts are a lower bound".to_string()
-            } else {
-                "Detail loss 1".to_string()
+        Session {
+            window_start_ns: 0,
+            window_end_ns: 1_000_000_000,
+            finalized: true,
+            q_detail: Channel {
+                status: "partial".to_string(),
+                has_loss_count: true,
+                loss_count: detail_loss,
+                reason: if lifecycle_bound {
+                    "Detail loss 1; lifecycle loss counts are a lower bound".to_string()
+                } else {
+                    "Detail loss 1".to_string()
+                },
+                ..Default::default()
+            },
+            q_terminal: Channel {
+                status: "complete_for_scope".to_string(),
+                has_loss_count: true,
+                loss_count: 0,
+                ..Default::default()
+            },
+            stop: crate::model::session::StopState {
+                outcome: "complete".to_string(),
+                ..Default::default()
             },
             ..Default::default()
-        };
-        session.q_terminal = Channel {
-            status: "complete_for_scope".to_string(),
-            has_loss_count: true,
-            loss_count: 0,
-            ..Default::default()
-        };
-        session.stop.outcome = "complete".to_string();
-        session
+        }
     }
 
     #[test]
