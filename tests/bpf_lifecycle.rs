@@ -3,7 +3,7 @@
 //! exactly the `mv_map_result` (fexit `swiotlb_tbl_map_single`), `mv_map_outer`
 //! (fexit `swiotlb_map`), `mv_map_enter` (fentry `swiotlb_map`),
 //! `mv_unmap` (fentry `__swiotlb_tbl_unmap_single`), and `mv_release`
-//! (fentry `swiotlb_release_slots`) programs plus exactly the five
+//! (fentry `swiotlb_release_slots`) programs plus exactly the six
 //! lifecycle maps with the exact C geometries. Parse-only via `aya-obj`; it
 //! never loads anything into the kernel.
 

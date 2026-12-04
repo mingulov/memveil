@@ -285,8 +285,10 @@ trigger sum in provenance bounds that gap. Outside it sit
 accepted rare residuals: idle-context (`pid_tgid` 0)
 cleanups are never synthesized, unassigned cleanups on
 bypassing kernels go unobserved by design (no mark table),
-inlined free-path releases retire nothing, and foreign
-fills or a full pending table fall back without a miss.
+inlined free-path releases retire nothing, a missed release
+or a full retired table suppresses the assigned synth, and
+foreign fills or a full pending table fall back without a
+miss.
 Each undercounts only, so the lower-bound direction always
 holds; recovering exactness needs an end-state generation
 audit or a BPF concealment counter, both follow-up work.
@@ -373,9 +375,11 @@ detail unreadable: ...` without a copy channel).
   its pending entry and returns before synthesis.
 - Fallback accounting: when the outer exit cannot
   correlate (a missed inner or enter, a full arming table, a
-  same-key overwrite, a snapshot/remove race, or pid_tgid 0,
-  including softirq/NAPI mapping on an idle CPU), it falls
-  back to pre-synth behavior instead of synthesizing. On
+  same-key overwrite, a snapshot/remove race, a missed
+  release or full retired table (no proof to spend), or
+  pid_tgid 0, including softirq/NAPI mapping on an idle
+  CPU), it falls back to pre-synth behavior instead of
+  synthesizing. On
   bypassing kernels the map record stands while the cleanup
   unmap is missing, and the unpaired generation sits open
   at the horizon, indistinguishable from a live mapping:

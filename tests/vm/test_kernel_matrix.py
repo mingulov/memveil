@@ -726,7 +726,12 @@ def test_parse_committed_lock():
     assert doc["tools"]["bpftrace"].startswith("bpftrace v")
     assert doc["tools"]["bpftool"].startswith("bpftool v")
     by_id = {e["id"]: e for e in doc["kernels"]}
-    for ident in ("5.15", "6.0", "6.6", "6.10"):
+    # 5.15/6.0 lack swiotlb_release_slots entirely (verified
+    # against the vng System.map files); 6.6/6.10 carry it.
+    for ident in ("5.15", "6.0"):
+        assert by_id[ident]["oracle"]["omitted"] == [
+            "unmap", "rel", "syncc", "syncd"]
+    for ident in ("6.6", "6.10"):
         assert by_id[ident]["oracle"]["omitted"] == [
             "unmap", "syncc", "syncd"]
     for ident in ("6.11", "6.12", "6.12.114-btf", "6.12.114-nobtf",

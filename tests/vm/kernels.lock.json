@@ -15,7 +15,7 @@
         "mapping-lifecycle": {"verdict": "refused", "reason_class": "no-cover"},
         "copy-actual": {"verdict": "refused", "reason_class": "no-cover"}
       },
-      "oracle": {"omitted": ["unmap", "syncc", "syncd"]},
+      "oracle": {"omitted": ["unmap", "rel", "syncc", "syncd"]},
       "source": {
         "kind": "archive",
         "vng_version": "v5.15.223",
@@ -33,7 +33,7 @@
         "mapping-lifecycle": {"verdict": "refused", "reason_class": "floor-6.11"},
         "copy-actual": {"verdict": "refused", "reason_class": "floor-6.11"}
       },
-      "oracle": {"omitted": ["unmap", "syncc", "syncd"]},
+      "oracle": {"omitted": ["unmap", "rel", "syncc", "syncd"]},
       "source": {
         "kind": "archive",
         "vng_version": "v6.0.19",

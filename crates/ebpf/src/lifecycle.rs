@@ -676,9 +676,10 @@ fn try_mv_map_outer(ctx: &FExitContext) {
         // event behind it — so the outer exit spends its entry
         // and stays silent. Hidden unassigned cleanups on
         // bypassing kernels go unobserved; the matrix covers
-        // them through the release oracle. A zero CAS would win
-        // on tombstones, so this branch never falls through to
-        // the generation path below.
+        // them through the release oracle. An absent proof
+        // reads as 0, so this branch never falls through to
+        // the proof match below (a zero gen would equal the
+        // missing-proof default and emit a phantom).
         let _ = MV_LC_PENDING.remove(&pkey);
         return;
     }

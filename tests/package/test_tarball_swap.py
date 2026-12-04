@@ -262,10 +262,188 @@ def test_recover_cleans_stale_temps(tmp_path):
     assert not os.path.lexists(n["tmptar"])
 
 
-def test_drop_path_never_escapes(tmp_path):
+def test_drop_path_missing_is_noop(tmp_path):
+    # _drop_path has no containment of its own; safety rests
+    # on call-site tag validation. Missing names are a noop.
     out = str(tmp_path)
     keep = os.path.join(out, "keep")
     _touch(os.path.join(keep, "f"), b"keep")
     pkg._drop_path(os.path.join(out, "nope"))
     pkg._drop_path(os.path.join(out, ".stage-x"))
     assert _read(os.path.join(keep, "f")) == b"keep"
+
+
+def test_recover_w1_keeps_live_finals(tmp_path):
+    # Crash after the marker write, before any rename:
+    # staged temps go, live finals stay.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["staged"], "new"), b"new")
+    _touch(os.path.join(n["final"], "old"), b"old")
+    _touch(n["tarball"], b"old-tar")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"swap\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(n["staged"])
+    assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_recover_w3_post_keeps_old_tarball(tmp_path):
+    # Crash between dir swap and tarball backup: the live
+    # tarball is still OLD (no trashtar, tmptar present),
+    # so only the new dir rolls back.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "new"), b"new")
+    _touch(os.path.join(n["trash"], "old"), b"old")
+    _touch(n["tarball"], b"old-tar")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"swap\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(
+        os.path.join(n["final"], "new"))
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_recover_verify_crash_rolls_back_to_old(tmp_path):
+    # Crash between verify-pass and marker-drop: the new
+    # pair is verified but unmarked-clean, so recovery
+    # rolls back to priors (safe direction, documented).
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "new"), b"new")
+    _touch(n["tarball"], b"new-tar")
+    _touch(os.path.join(n["trash"], "old"), b"old")
+    _touch(n["trashtar"], b"old-tar")
+    _touch(n["marker"], b"swap\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["trashtar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_recover_first_publish_crash_leaves_clean(tmp_path):
+    # First-publish crash after the dir rename: no priors
+    # exist, so the new dir simply vanishes; no finals.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "new"), b"new")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"swap\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert not os.path.lexists(n["final"])
+    assert not os.path.lexists(n["tarball"])
+    assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_recover_mid_rollback_keeps_restored(tmp_path):
+    # Crash inside rollback after the dir restore: the
+    # rollback marker plus trash-absent proves the live dir
+    # is restored-OLD, so it stays while the tarball side
+    # completes.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "old"), b"old")
+    _touch(n["trashtar"], b"old-tar")
+    _touch(n["marker"], b"rollback\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"], n["tarball"],
+        n["trash"], n["trashtar"], n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(n["trashtar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_recover_kept_refuses_untouched(tmp_path):
+    # A kept marker refuses loudly and touches nothing.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["trash"], "old"), b"old")
+    _touch(n["marker"], b"kept\n")
+    with pytest.raises(SystemExit):
+        pkg._recover_crashed_swap(
+            n["staged"], n["tmptar"], n["final"],
+            n["tarball"], n["trash"], n["trashtar"],
+            n["marker"])
+    assert _read(os.path.join(n["trash"], "old")) == b"old"
+    assert _read(n["marker"]) == b"kept\n"
+
+
+def test_publish_swap_tarball_backup_failure(tmp_path,
+                                             monkeypatch):
+    # E2: when the old-tarball backup rename fails, the new
+    # dir is dropped and the moved-aside dir restored; the
+    # old tarball never moved.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "old"), b"old")
+    _touch(n["tarball"], b"old-tar")
+    _touch(os.path.join(n["staged"], "new"), b"new")
+    _touch(n["tmptar"], b"new-tar")
+    real_rename = os.rename
+
+    def fail_backup(src, dst):
+        if dst == n["trashtar"]:
+            raise OSError("E2 backup failure")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", fail_backup)
+    with pytest.raises(OSError):
+        pkg._publish_swap(n["staged"], n["tmptar"],
+                          n["final"], n["tarball"],
+                          n["trash"], n["trashtar"],
+                          n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["trashtar"])
+    assert not os.path.lexists(n["marker"])
+
+
+def test_publish_swap_restore_failure_preserves(tmp_path,
+                                                monkeypatch):
+    # A failed restore raises _RestoreFailed with trash and
+    # marker kept for the operator (never cleaned).
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "old"), b"old")
+    _touch(n["tarball"], b"old-tar")
+    _touch(os.path.join(n["staged"], "new"), b"new")
+    _touch(n["tmptar"], b"new-tar")
+    real_rename = os.rename
+
+    def fail_restore(src, dst):
+        if src == n["trash"] and dst == n["final"]:
+            raise OSError("restore failure")
+        if src == n["staged"] and dst == n["final"]:
+            raise OSError("dir rename failure")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", fail_restore)
+    with pytest.raises(pkg._RestoreFailed):
+        pkg._publish_swap(n["staged"], n["tmptar"],
+                          n["final"], n["tarball"],
+                          n["trash"], n["trashtar"],
+                          n["marker"])
+    assert _read(os.path.join(n["trash"], "old")) == b"old"
+    assert os.path.isfile(n["marker"])
+    assert not os.path.lexists(n["final"])

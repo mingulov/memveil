@@ -1675,10 +1675,18 @@ def _publish_swap(staged, tmptar, final, tarball, trash,
     raises _RestoreFailed with all recovery state kept.
     The caller removes the marker after post-verification.
     """
-    with open(marker, "wb") as handle:
-        handle.write(b"swap\n")
+    try:
+        with open(marker, "wb") as handle:
+            handle.write(b"swap\n")
+    except OSError:
+        _drop_path(marker)
+        raise
     if os.path.lexists(final):
-        os.rename(final, trash)
+        try:
+            os.rename(final, trash)
+        except OSError:
+            _drop_path(marker)
+            raise
     try:
         os.rename(staged, final)
     except OSError:
@@ -1703,6 +1711,27 @@ def _publish_swap(staged, tmptar, final, tarball, trash,
         raise
 
 
+def _write_marker(marker, content):
+    """Best-effort marker write; never raises."""
+    try:
+        with open(marker, "wb") as handle:
+            handle.write(content)
+    except OSError:
+        pass
+
+
+def _read_marker(marker):
+    """Marker content, or None when missing/unreadable/unknown."""
+    try:
+        with open(marker, "rb") as handle:
+            content = handle.read()
+    except OSError:
+        return None
+    if content in (b"swap\n", b"rollback\n", b"kept\n"):
+        return content
+    return None
+
+
 def _rollback_publish(final, tarball, trash, trashtar,
                       marker):
     """Undo a swapped-but-unverified publish.
@@ -1710,8 +1739,10 @@ def _rollback_publish(final, tarball, trash, trashtar,
     Drops the new pair and restores both moved-aside
     finals; raises _RestoreFailed with recovery state kept
     when a restore fails. First-publish failures simply
-    leave no finals.
+    leave no finals. Rewrites the marker first so a crash
+    mid-rollback resolves instead of misreading.
     """
+    _write_marker(marker, b"rollback\n")
     _drop_path(final)
     _drop_path(tarball)
     _restore_or_raise(final, trash)
@@ -1730,6 +1761,7 @@ def _rollback_or_preserve(final, tarball, trash, trashtar,
         _rollback_publish(final, tarball, trash, trashtar,
                           marker)
     except _RestoreFailed as exc:
+        _write_marker(marker, b"kept\n")
         print("package-tarball: %s; recovery state kept"
               % exc, file=sys.stderr)
         return True
@@ -1740,20 +1772,43 @@ def _recover_crashed_swap(staged, tmptar, final, tarball,
                           trash, trashtar, marker):
     """Roll back a crashed swap; clean stale temps otherwise.
 
-    Without the intent marker only stale temps exist: drop
-    them (a trash without a marker is verified-publish
-    leftovers, since every swap writes the marker first).
-    With the marker the swap was in flight: staged present
-    means the directory rename never ran (restore trash if
-    it was moved aside, drop the rest); staged absent means
-    it ran (drop the new dir and tarball, restore both
-    trashes). Refuses loudly with state preserved when a
-    restore fails.
+    Marker states drive the decision. No marker: only stale
+    temps exist (a trash without a marker is
+    verified-publish leftovers, since every swap writes the
+    marker first). `kept`: a previous restore failed;
+    refuse loudly touching nothing. `rollback`: a rollback
+    was mid-flight; drop each final only when its matching
+    trash is present (pre-drop means NEW), keep it when the
+    trash is absent (already restored means OLD), then
+    restore and clean. `swap` with staged present: the
+    directory rename never ran (restore a moved-aside
+    trash, drop the rest). `swap` with staged absent: it
+    ran; drop the new dir unless trash-absent plus
+    trashtar-present proves a failed-restore keep, drop the
+    tarball unless tarball-present without trashtar and
+    with tmptar proves it is still OLD, then restore.
+    Unknown marker content with staged present takes the
+    staged path (finals untouched); without staged it
+    refuses like `kept`.
     """
     if not os.path.lexists(marker):
         _drop_path(tmptar)
         _drop_path(trash)
         _drop_path(trashtar)
+        return
+    content = _read_marker(marker)
+    if content == b"kept\n" or (
+            content is None and not os.path.lexists(staged)):
+        fail("previous run left unrestorable state; inspect "
+             "trash in %s" % os.path.dirname(marker))
+    if content == b"rollback\n":
+        if os.path.lexists(trash):
+            _drop_path(final)
+        if os.path.lexists(trashtar):
+            _drop_path(tarball)
+        _restore_pair(final, trash, tarball, trashtar)
+        _drop_path(tmptar)
+        _drop_path(marker)
         return
     if os.path.lexists(staged):
         if os.path.lexists(trash) \
@@ -1766,8 +1821,20 @@ def _recover_crashed_swap(staged, tmptar, final, tarball,
         _drop_path(tmptar)
         _drop_path(marker)
         return
-    _drop_path(final)
-    _drop_path(tarball)
+    have_trash = os.path.lexists(trash)
+    have_trashtar = os.path.lexists(trashtar)
+    have_tmptar = os.path.lexists(tmptar)
+    if not (not have_trash and have_trashtar):
+        _drop_path(final)
+    if have_trashtar or not have_tmptar:
+        _drop_path(tarball)
+    _restore_pair(final, trash, tarball, trashtar)
+    _drop_path(tmptar)
+    _drop_path(marker)
+
+
+def _restore_pair(final, trash, tarball, trashtar):
+    """Restore moved-aside finals; fail loudly on error."""
     for live, saved in ((final, trash),
                         (tarball, trashtar)):
         if os.path.lexists(saved) \
@@ -1776,8 +1843,6 @@ def _recover_crashed_swap(staged, tmptar, final, tarball,
                 os.rename(saved, live)
             except OSError as exc:
                 fail("crashed-swap rollback failed: %s" % exc)
-    _drop_path(tmptar)
-    _drop_path(marker)
 
 
 def owns_git_root(path):
@@ -2682,6 +2747,7 @@ def main(argv):
                           trash, trashtar, marker)
         except _RestoreFailed as exc:
             preserve_trash = True
+            _write_marker(marker, b"kept\n")
             fail("bundle publication failed, recovery state "
                  "kept: %s" % exc)
         except OSError as exc:
@@ -2698,9 +2764,12 @@ def main(argv):
                     final, tarball, trash, trashtar, marker):
                 preserve_trash = True
             fail("published tarball changed during publication")
-        _drop_path(trash)
-        _drop_path(trashtar)
+        # Marker first: a crash here rolls back to priors
+        # (safe direction) instead of cementing or erasing a
+        # verified publish.
         _drop_path(marker)
+        _drop_path(trashtar)
+        _drop_path(trash)
         print("package-tarball: %s" % tarball)
         print("package-tarball: sha256 %s" % digest)
         print("package-tarball: %d files, MANIFEST.json recorded" %
@@ -2708,18 +2777,21 @@ def main(argv):
         return 0
     except BaseException:
         # A marker left behind means the swap never completed
-        # verification: roll back to priors (or preserve
-        # loudly when unrestorable). Verified publishes
-        # already removed it.
-        if marker is not None and os.path.lexists(marker):
+        # verification: run the staged-aware recovery (rolls
+        # back to priors, preserves loudly when
+        # unrestorable). Verified publishes already removed
+        # it. Preserve-first: a second fault mid-recovery
+        # must not clean what the first left behind.
+        if marker is not None:
+            preserve_trash = True
             try:
-                _rollback_publish(final, tarball, trash,
-                                  trashtar, marker)
-            except _RestoreFailed as exc:
-                preserve_trash = True
-                print("package-tarball: %s; recovery state "
-                      "kept in %s" % (exc, out_dir),
-                      file=sys.stderr)
+                _recover_crashed_swap(
+                    staged, tmptar, final, tarball, trash,
+                    trashtar, marker)
+            except SystemExit:
+                _write_marker(marker, b"kept\n")
+                raise
+            preserve_trash = False
         raise
     finally:
         if staged is not None:

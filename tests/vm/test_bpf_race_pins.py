@@ -137,6 +137,10 @@ def test_release_retires_silently():
         "release takes no generation by CAS"
     assert "MV_LC_RETIRED.insert" in body, \
         "release records no retired proof"
+    assert re.search(
+        r"count_cas\(slot, current, 0\)\s*\} == current\s*\{"
+        r"[^}]*MV_LC_RETIRED\.insert", body), \
+        "release proof insert is not gated on the won CAS"
     assert "mv_emit_lc" not in body, \
         "release hook emits (must stay silent)"
     assert "MV_GEN_TABLE.remove" not in body, \
