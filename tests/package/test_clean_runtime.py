@@ -51,11 +51,9 @@ import tarfile
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from support.candidate_input import load
 
 from cleanroom import audit_trace
-from sealed_fixture import (candidate_env, dev_tarball,
-                            seal_candidate)
+from sealed_fixture import dev_tarball
 
 ROOT = Path(__file__).resolve().parents[2]
 VALID_EMPTY = os.environ.get(
@@ -105,11 +103,6 @@ def sha_file(path):
 
 @pytest.fixture(scope="module")
 def bundle(tmp_path_factory):
-    selected = load()
-    if selected:
-        root = selected.root
-        return root, json.loads(
-            (root / "MANIFEST.json").read_text())
     tarball = dev_tarball()
     dest = tmp_path_factory.mktemp("bundle")
     with tarfile.open(tarball, "r:gz") as tar:
@@ -296,21 +289,6 @@ def test_cleanroom_no_pixi():
         checkout, "/", "/repo")), "checkout open accepted"
 
 
-@pytest.mark.dev_fixture
-def test_cleanroom_sealed_fixture_loads(tmp_path):
-    # Development machinery the audit legs never need: a
-    # synthetic seal loads through the candidate loader with
-    # its manifest readable. Sealing builds, so this leg
-    # stays out of dispatched qualification.
-    sealed = seal_candidate(tmp_path, "nopixi")
-    selected = load(env=candidate_env(sealed),
-                    required=True)
-    try:
-        assert (selected.root / "MANIFEST.json").is_file()
-    finally:
-        selected.close()
-
-
 @pytest.mark.qualification
 def test_replay_audited_cleanroom(bundle, tmp_path):
     if not shutil.which("strace"):
@@ -341,12 +319,10 @@ def test_replay_audited_cleanroom(bundle, tmp_path):
     assert metric(report, "bounce_attempts")["value"] == "30"
     text = open(trace, encoding="utf-8",
                 errors="replace").read()
-    if load():
-        assert ".pixi" not in text, \
-            "candidate replay attempted a development " \
-            "runtime path"
-        assert os.path.realpath(ROOT) not in text, \
-            "candidate replay attempted a checkout path"
+    assert ".pixi" not in text, \
+        "replay attempted a development runtime path"
+    assert os.path.realpath(ROOT) not in text, \
+        "replay attempted a checkout path"
     violations = audit_trace(
         text, "/", os.path.realpath(ROOT))
     assert violations == [], violations

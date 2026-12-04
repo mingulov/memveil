@@ -13,7 +13,7 @@ import run
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
-from support.candidate_input import binary
+from support.dev_input import binary
 BIN = binary(str(ROOT / 'build/memveil'))
 
 

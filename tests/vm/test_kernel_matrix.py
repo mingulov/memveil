@@ -7040,9 +7040,9 @@ def _rootfs_record():
         "runner_commit": "c" * 40,
         "runner_dirty": False,
         "staging": {
-            "reference": "sealed-fixture",
-            "manifest_digest": "dd" * 32,
-            "manifest_commit": "1a" * 20,
+            "reference": "fixture",
+            "source_commit": "1a" * 20,
+            "tree_clean": True,
             "copy_sha256": "ee" * 32,
             "bpf_set": None,
         },
@@ -7203,9 +7203,11 @@ def _damaged_rootfs(kind):
     elif kind == "staging-digest":
         doc["staging"]["copy_sha256"] = "00" * 31
     elif kind == "staging-commit":
-        doc["staging"]["manifest_commit"] = "1a" * 19
+        doc["staging"]["source_commit"] = "1a" * 19
     elif kind == "staging-bpf-set":
         doc["staging"]["bpf_set"] = "rel/bpf"
+    elif kind == "staging-dirty":
+        doc["staging"]["tree_clean"] = "yes"
     elif kind == "staging-list":
         doc["staging"] = []
     elif kind == "not-a-dict":
@@ -7223,6 +7225,7 @@ def _damaged_rootfs(kind):
     "bad-privilege", "bad-commit", "short-commit",
     "dirty-string", "staging-extra", "staging-reference",
     "staging-digest", "staging-commit", "staging-bpf-set",
+    "staging-dirty",
     "staging-list", "not-a-dict", "garbage"])
 def test_row_receipt_rootfs_damage_refuses(tmp_path, kind):
     row, neg_sha = _scenarios_rootfs_row(

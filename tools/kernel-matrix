@@ -3,7 +3,7 @@
 """Boot each matrix kernel and prove the generations table.
 
 For one lock entry or all: verify the cached vmlinuz and modules
-manifest against the lock, boot the kernel under virtme-ng with
+against the lock, boot the kernel under virtme-ng with
 forced swiotlb and an emulated NVMe disk, install the deb from
 MV_DEB (or use an owner bundle), run doctor and compare verdicts,
 then on admitted rows run record with a fixed O_DIRECT workload
@@ -43,96 +43,6 @@ import kernel_scenarios as ks
 import gate_kernel as gk
 
 CAPTURE_TIMEOUT = 300
-
-
-def select_candidate_inputs(args):
-    sys.path.insert(0, str(ROOT / "tests"))
-    from support import candidate_input
-    if not candidate_input.requested():
-        return None
-    selected = candidate_input.load(required=True)
-    if args.deb and args.bundle:
-        raise ValueError("candidate qualification forbids "
-                         "competing package overrides")
-    if args.deb:
-        expected = selected.artifact("deb")
-        if Path(args.deb).resolve() != expected.resolve():
-            raise ValueError("candidate qualification forbids "
-                             "foreign --deb override")
-        candidate_input.candidate.verify_file(
-            args.deb, candidate_input.candidate.artifact(
-                selected.manifest, "deb"))
-    if args.bundle:
-        root = Path(args.bundle)
-        candidate = candidate_input.candidate
-        bundled = candidate.verify_bundle_dir(root)
-        if (bundled["manifest_sha256"]
-                != selected.manifest["bundle_manifest_sha256"]
-                or bundled["files"]
-                != selected.manifest["files"]):
-            raise ValueError("candidate qualification forbids "
-                             "foreign --bundle override")
-    if args.scenarios or args.deb:
-        args.deb, args.bundle = str(selected.artifact("deb")), None
-    else:
-        args.bundle = str(selected.root)
-    return selected
-
-
-def verify_lock_matches_checkout(lock_path, commit, source_root):
-    """Refuse unless the presented lock bytes equal C's lock bytes.
-
-    The checkout must carry the candidate source commit C, whose
-    tests/vm/kernels.lock.json bytes must equal the presented
-    lock file byte for byte. Raises ValueError otherwise.
-    """
-    try:
-        presented = Path(lock_path).read_bytes()
-    except OSError as error:
-        raise ValueError("matrix lock unreadable: %s"
-                         % error) from error
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(source_root), "show",
-             "%s:tests/vm/kernels.lock.json" % commit],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    except OSError as error:
-        raise ValueError("cannot read the checkout lock: %s"
-                         % error) from error
-    if proc.returncode != 0:
-        raise ValueError("checkout has no matrix lock at "
-                         + str(commit))
-    if proc.stdout != presented:
-        raise ValueError("matrix lock differs from C")
-    return None
-
-
-def _matrix_inputs_for_export(evidence_dir, qualification_path):
-    """Parsed matrix inputs the qualification binds, for export.
-
-    Resolves the matrix gate receipt through the qualification
-    the same way qualification verification does; the signature
-    over these bytes is verified by the qualification step that
-    follows, so this loader only locates and parses them.
-    """
-    sys.path.insert(0, str(ROOT / "tools"))
-    import candidate
-    doc = candidate.read_json(qualification_path, sealed=True)
-    try:
-        gate = doc["gates"][candidate.MATRIX_GATE]
-        receipt_name = gate["receipt"]
-        record = candidate.read_json(
-            Path(evidence_dir)
-            / candidate.relative(receipt_name),
-            sealed=True)
-        inputs_name = record["inputs"]
-        return candidate.read_json(
-            Path(evidence_dir)
-            / candidate.relative(inputs_name),
-            sealed=True)
-    except (KeyError, TypeError) as error:
-        raise ValueError(
-            "export needs qualified matrix inputs") from error
 
 
 def find_vng():
@@ -482,15 +392,7 @@ def collect_one(entry, export, tools, dd_count, elapsed, run_id,
         ev["busy_validate_out"] = out
     ev["export_redact_error"] = km.scan_export_redaction(
         export, skip=km.REDACT_SKIP_LOCAL)
-    manifest_path = os.environ.get("MV_CANDIDATE_MANIFEST")
-    if manifest_path:
-        sys.path.insert(0, str(ROOT / "tools"))
-        import candidate
-        manifest = candidate.load_manifest(manifest_path)
-        ev["runner_source"] = km.row_source_identity(ROOT)
-        ev["candidate_sha256"] = candidate.digest_bytes(
-            candidate.canonical(manifest))
-        ev["candidate_files"] = manifest["files"]
+    ev["runner_source"] = km.row_source_identity(ROOT)
     with open(Path(export, "oracle-inputs.json"), "x") as stream:
         json.dump(ev, stream, sort_keys=True)
         stream.write("\n")
@@ -796,135 +698,28 @@ def deb_copy_object_sha(deb):
 
 BPF_CHANNELS = ("attempt", "lifecycle", "copy")
 AYA_FIXTURE_BLOB = "tests/vm/fixtures/aya/swiotlb_%s.bpf.o"
-MANIFEST_BPF_ENTRY = "bpf/swiotlb_%s.bpf.o"
-# The sealed source commit whose Aya fixture bytes anchor
-# scenario staging, plus their git blob ids. The blob pins
-# name the sealed bundle bytes the committed fixtures were
-# refreshed from (the same seal tests/vm/candidate_pins.py
-# names; swap both in one pass at the next seal). They let
-# checkouts whose git objects cannot supply those bytes at
-# the sealed source (shallow clones, or a sealed source
-# tree that predates the fixture refresh) verify the
-# worktree bytes before trusting them; dirt fails the pin
-# exactly as a missing object would.
-SEALED_SOURCE_COMMIT = \
-    "6524853d6200183369db1aaf01bc9780edcf1bd1"
-SEALED_FIXTURE_BLOBS = {
-    "attempt": "27f0ad3896a83bd3fdba34e4bffb5e553cba2a8a",
-    "lifecycle": "ac3fbc92255c70e85abb06c9a049f202977d32ae",
-    "copy": "1ee19815dd040676dfb144c2913cbc5d2a1a4658",
-}
 
 
-def scenario_manifest():
-    """Parsed candidate manifest bound to this scenario run.
+def committed_fixture_sha(channel):
+    """Sha256 of one Aya fixture's committed HEAD bytes.
 
-    Raises ValueError when MV_CANDIDATE_MANIFEST is unset or the
-    manifest fails validation. The manifest pins the sealed source
-    commit and the expected BPF object bytes.
+    Reads straight from the git object store so worktree
+    dirt cannot bless staged bytes. Raises ValueError when
+    git or the blob is unavailable.
     """
-    path = os.environ.get("MV_CANDIDATE_MANIFEST")
-    if not path:
-        raise ValueError(
-            "scenario staging needs MV_CANDIDATE_MANIFEST "
-            "(fail-closed content substitution)")
-    sys.path.insert(0, str(ROOT / "tools"))
-    import candidate
-    try:
-        return candidate.load_manifest(path)
-    except (OSError, ValueError, KeyError) as exc:
-        raise ValueError(
-            "scenario candidate manifest refused: %s" % exc)
-
-
-def manifest_bpf_sha(manifest, channel):
-    """Expected bytes digest for one BPF channel, or raise."""
-    try:
-        return manifest["files"][MANIFEST_BPF_ENTRY % channel]
-    except (KeyError, TypeError):
-        raise ValueError(
-            "candidate manifest lacks the bpf %s entry"
-            % channel)
-
-
-def sealed_blob_id(data):
-    """Git blob id (sha1 over the framed bytes) of data."""
-    return hashlib.sha1(
-        b"blob %d\0" % len(data) + data).hexdigest()
-
-
-def verified_sealed_fixture_sha(channel, spec):
-    """Sha256 of one sealed-commit fixture from verified bytes.
-
-    Reads the worktree bytes only after their blob id matches
-    the sealed pin, so dirt fails exactly as a missing object
-    would. Raises ValueError on any gap.
-    """
-    try:
-        want_blob = SEALED_FIXTURE_BLOBS[channel]
-    except (KeyError, TypeError):
-        raise ValueError(
-            "sealed fixture unreadable %s: unknown "
-            "channel" % spec)
-    try:
-        with open(str(ROOT / (AYA_FIXTURE_BLOB % channel)),
-                  "rb") as handle:
-            data = handle.read()
-    except OSError:
-        raise ValueError(
-            "sealed fixture unreadable %s: worktree "
-            "bytes missing" % spec)
-    if sealed_blob_id(data) != want_blob:
-        raise ValueError(
-            "sealed fixture worktree bytes differ from "
-            "the sealed pin (refusing dirt): %s" % spec)
-    return hashlib.sha256(data).hexdigest()
-
-
-def sealed_fixture_sha(commit, channel):
-    """Sha256 of one sealed-commit Aya fixture blob.
-
-    Reads the bytes straight from the git object store while
-    they are present, so worktree dirt cannot bless staged
-    bytes. For the sealed source commit the object bytes
-    must also match the sealed blob pin: the sealed source
-    tree can predate the fixture refresh, and then (as in
-    shallow clones lacking the sealed objects) the worktree
-    bytes are used only after they verify against the pin,
-    which dirt cannot pass. Raises ValueError when the blob
-    is unreadable.
-    """
-    spec = "%s:%s" % (commit, AYA_FIXTURE_BLOB % channel)
+    rel = AYA_FIXTURE_BLOB % channel
     try:
         proc = subprocess.run(
-            ["git", "-C", str(ROOT), "show", spec],
+            ["git", "-C", str(ROOT), "show", "HEAD:" + rel],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             timeout=60)
-    except subprocess.TimeoutExpired:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(
-            "sealed fixture read timed out: %s" % spec)
-    except OSError:
-        proc = None
-    if proc is not None and proc.returncode == 0 \
-            and proc.stdout:
-        try:
-            want_blob = SEALED_FIXTURE_BLOBS.get(channel)
-        except TypeError:
-            want_blob = None
-        if commit != SEALED_SOURCE_COMMIT \
-                or sealed_blob_id(proc.stdout) == want_blob:
-            return hashlib.sha256(
-                proc.stdout).hexdigest()
-    if commit == SEALED_SOURCE_COMMIT:
-        return verified_sealed_fixture_sha(channel, spec)
-    if proc is None:
+            "fixture read failed: %s (%s)" % (rel, exc))
+    if proc.returncode != 0 or not proc.stdout:
         raise ValueError(
-            "cannot read the sealed fixture: git "
-            "unavailable (%s)" % spec)
-    detail = (proc.stderr or b"").decode(
-        "utf-8", "replace").strip()[:200]
-    raise ValueError("sealed fixture unreadable %s: %s"
-                     % (spec, detail or "empty blob"))
+            "fixture unreadable at HEAD: %s" % rel)
+    return hashlib.sha256(proc.stdout).hexdigest()
 
 
 def release_set_shas(base):
@@ -970,38 +765,27 @@ def release_set_shas(base):
 def check_scenario_inputs(deb, bpf_set=None):
     """Negative shas plus the staging record, after byte agreement.
 
-    The deb's copy object and the reference copy bytes must both
-    equal the candidate manifest's bpf copy entry. The reference
-    is the sealed-commit fixture blob, or --scenario-bpf-set's
-    complete pinned release-output set from outside this tree.
-    Returns (neg_shas, staging). Raises ValueError on any gap;
-    this tree's target/ is never consulted.
+    The deb under test anchors everything: the reference copy
+    bytes must equal the deb's own copy object, so the negative
+    mutants exercise the bytes under test. The reference is the
+    committed Aya fixture (HEAD bytes from the object store, so
+    worktree dirt cannot bless them), or --scenario-bpf-set's
+    complete release-output set from outside this tree (kept
+    internally consistent by release_set_shas). Returns
+    (neg_shas, staging). Raises ValueError on any gap; this
+    tree's target/ is never consulted.
     """
     shas = scenario_negatives()
-    manifest = scenario_manifest()
-    sys.path.insert(0, str(ROOT / "tools"))
-    import candidate
-    digest = candidate.digest_bytes(
-        candidate.canonical(manifest))
-    try:
-        commit = manifest["source"]["commit"]
-    except (KeyError, TypeError):
-        raise ValueError(
-            "candidate manifest lacks the sealed source "
-            "commit")
-    want_copy = manifest_bpf_sha(manifest, "copy")
-    if deb_copy_object_sha(deb) != want_copy:
-        raise ValueError(
-            "deb copy object differs from the candidate "
-            "manifest bpf entry")
+    want_copy = deb_copy_object_sha(deb)
+    commit, dirty = km.repo_identity(ROOT)
     if bpf_set is None:
-        if sealed_fixture_sha(commit, "copy") != want_copy:
+        if committed_fixture_sha("copy") != want_copy:
             raise ValueError(
-                "sealed fixture blob differs from the "
-                "candidate manifest bpf entry")
-        staging = {"reference": "sealed-fixture",
-                   "manifest_digest": digest,
-                   "manifest_commit": commit,
+                "copy fixture differs from the deb under "
+                "test (rebuild the fixtures or the deb)")
+        staging = {"reference": "fixture",
+                   "source_commit": commit,
+                   "tree_clean": not dirty,
                    "copy_sha256": want_copy,
                    "bpf_set": None}
         return shas, staging
@@ -1013,15 +797,13 @@ def check_scenario_inputs(deb, bpf_set=None):
             "bpf set %s is inside this tree (build the "
             "release set outside it)" % bpf_set)
     got = release_set_shas(set_root)
-    for channel in BPF_CHANNELS:
-        if got[channel] != manifest_bpf_sha(manifest,
-                                            channel):
-            raise ValueError(
-                "bpf set %s channel differs from the "
-                "candidate manifest" % channel)
+    if got["copy"] != want_copy:
+        raise ValueError(
+            "bpf set copy object differs from the deb "
+            "under test")
     staging = {"reference": "bpf-set",
-               "manifest_digest": digest,
-               "manifest_commit": commit,
+               "source_commit": commit,
+               "tree_clean": not dirty,
                "copy_sha256": want_copy,
                "bpf_set": set_root}
     return shas, staging
@@ -1034,8 +816,8 @@ def stage_scenario_files(export, job, neg_shas, deb=None,
     Under a selected rootfs also stages an exact deb copy into
     export/ro-deb (verified byte-for-byte after the copy) and
     rewrites job["deb"] to its read-only guest path, keeping the
-    host path as job["deb_host"]. The staging record pins the deb
-    bytes to the candidate manifest either way.
+    host path as job["deb_host"]. The staging record pins the
+    reference bytes to the deb under test either way.
     """
     neg_dir = os.path.join(export, "neg")
     os.makedirs(neg_dir, exist_ok=True)
@@ -1081,9 +863,7 @@ def stage_scenario_files(export, job, neg_shas, deb=None,
 
 # Evidence identity: scenario boots under --scenario-rootfs run a NEW
 # runner identity (runner commit + rootfs digest + effective vng argv,
-# all recorded per row). They count toward a frozen gate only via a
-# reviewed amendment or next-seal integration plus an affected-gate
-# rerun.
+# all recorded per row).
 #
 # Guest share placement: flat depth-1 siblings directly under
 # /tmp (/tmp/mv-repo for the repo, /tmp/mv-deb for the staged
@@ -1164,7 +944,7 @@ def mount_scenario_rootfs(image, mnt_dir, use_sudo):
     """Loop-mount the verified image read-only at mnt_dir.
 
     Raises ValueError on any failure, mounting nothing on the
-    error paths. The read-only mount keeps the sealed bytes
+    error paths. The read-only mount keeps the staged bytes
     intact while the guest writes through its overlays.
     """
     if os.path.ismount(mnt_dir):
@@ -1645,11 +1425,9 @@ def build_parser():
         description="Boot matrix kernels and prove the generations "
                     "table. MV_HOST_CPUS pins the host CPU set "
                     "through taskset; unset runs without taskset. "
-                    "Qualification runs need both MV_BUNDLE_TARBALL "
-                    "and MV_CANDIDATE_MANIFEST set; either one "
-                    "alone refuses before booting. Rows selecting "
-                    "the nobtf oracle pin need MV_BPFTRACE_NOBTF "
-                    "naming that binary; other rows never read it.")
+                    "Rows selecting the nobtf oracle pin need "
+                    "MV_BPFTRACE_NOBTF naming that binary; other "
+                    "rows never read it.")
     parser.add_argument("--out", required=True,
                         help="evidence parent dir (per-kernel subdirs)")
     group = parser.add_mutually_exclusive_group(required=True)
@@ -1684,9 +1462,6 @@ def build_parser():
     parser.add_argument("--scenarios", action="store_true",
                         help="run detection scenarios, not the "
                              "matrix")
-    # New evidence identity: scenario boots under --scenario-rootfs
-    # count toward a frozen gate only via a reviewed amendment or
-    # next-seal integration plus an affected-gate rerun.
     parser.add_argument("--scenario-rootfs",
                         help="Debian guest rootfs image for "
                              "scenario runs only (verified by "
@@ -1700,76 +1475,15 @@ def build_parser():
                         help="release-output tree holding the "
                              "pinned BPF sets for scenario "
                              "staging, outside this checkout "
-                             "(sealed fixture blob when unset; "
+                             "(committed fixture bytes when unset; "
                              "ignored without --scenarios)")
-    parser.add_argument("--export-tested",
-                        help="write tested payload after every "
-                             "locked row re-derives")
-    parser.add_argument("--evidence-dir",
-                        help="qualification evidence dir for "
-                             "--export-tested")
-    parser.add_argument("--qualification",
-                        help="qualification JSON for "
-                             "--export-tested")
-    parser.add_argument("--policy",
-                        help="candidate policy JSON for "
-                             "--export-tested")
-    parser.add_argument("--source-tree", default=".",
-                        help="source checkout for the "
-                             "--export-tested matrix lock check")
     return parser
 
 
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.export_tested and not args.verify_out:
-        parser.error("--export-tested requires --verify-out")
     if args.verify_out:
-        if args.export_tested:
-            sys.path.insert(0, str(ROOT / "tools"))
-            import candidate
-            try:
-                if not args.evidence_dir \
-                        or not args.qualification \
-                        or not args.policy:
-                    parser.error("--export-tested requires "
-                                 "--evidence-dir, --qualification "
-                                 "and --policy")
-                manifest = candidate.load_manifest(
-                    os.environ["MV_CANDIDATE_MANIFEST"])
-                verify_lock_matches_checkout(
-                    args.lock, manifest["source"]["commit"],
-                    args.source_tree)
-                lock = candidate.read_json(args.lock)
-                km.parse_lock_bytes(Path(args.lock).read_bytes())
-                inputs = _matrix_inputs_for_export(
-                    args.evidence_dir, args.qualification)
-                matrix_dir = inputs.get("matrix_directory") \
-                    if isinstance(inputs, dict) else None
-                if not isinstance(matrix_dir, str) \
-                        or not matrix_dir:
-                    raise ValueError(
-                        "export needs a matrix directory")
-                if Path(args.evidence_dir, matrix_dir).resolve() \
-                        != Path(args.out).resolve():
-                    raise ValueError(
-                        "export out dir is not the qualified "
-                        "matrix directory")
-                candidate.verify_evidence_inventory(
-                    inputs, args.evidence_dir)
-                candidate.verify_qualification(
-                    os.environ["MV_CANDIDATE_MANIFEST"],
-                    args.qualification, args.policy,
-                    args.evidence_dir,
-                    source_tree=args.source_tree)
-                km.export_tested_candidate(
-                    args.out, lock, manifest, args.export_tested)
-            except (OSError, ValueError, KeyError) as error:
-                print("kernel-matrix: tested export refused: "
-                      + str(error), file=sys.stderr)
-                return 1
-            return 0
         report = km.verify_matrix_out(args.out)
         for row in report["rows"]:
             print("kernel-matrix: verify %s %s: %s" % (
@@ -1782,12 +1496,13 @@ def main(argv=None):
             print("kernel-matrix: verify %d rows re-derived"
                   % len(report["rows"]))
         return 0 if report["ok"] else 1
-    try:
-        selected_candidate = select_candidate_inputs(args)
-    except (OSError, ValueError) as error:
-        print("kernel-matrix: candidate refused: " + str(error),
-              file=sys.stderr)
-        return 2
+    for stale in ("MV_BUNDLE_TARBALL", "MV_CANDIDATE_MANIFEST",
+                  "MV_CANDIDATE_DIGEST"):
+        if stale in os.environ:
+            print("kernel-matrix: %s is retired: candidate "
+                  "qualification was removed; unset it to run "
+                  "development inputs" % stale, file=sys.stderr)
+            return 2
     if args.cpus < 1 or args.cpus > 4:
         print("kernel-matrix: --cpus must be 1..4", file=sys.stderr)
         return 2

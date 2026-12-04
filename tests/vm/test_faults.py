@@ -495,8 +495,7 @@ def boot_faults_guest(binding, candidate_path, bundle_path):
                     " -netdev user,id=pcnet0,net=10.0.3.0/24",
                     "--rwdir=/tmp/export=%s" % (export,),
                     "--exec",
-                    guest_exec_command("faults", work, REPO,
-                                       selected)]
+                    guest_exec_command("faults", work, REPO)]
     try:
         proc = run_owned_guest(cmd, timeout=FAULTS_TIMEOUT)
         (tmp / "harness.json").write_text(json.dumps(

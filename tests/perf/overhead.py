@@ -47,7 +47,7 @@ REPO = os.path.dirname(ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tests", "vm"))
 sys.path.insert(0, os.path.join(REPO, "tests"))
-from support.candidate_input import binary
+from support.dev_input import binary
 BIN = binary(os.path.join(REPO, "build", "memveil"))
 
 from compare import assess, compare

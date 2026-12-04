@@ -4412,9 +4412,9 @@ _TOOL_VERSION_RE = re.compile(
 def _probe_build_tools(repo_root):
     """{cargo, rustc, bpf_linker} versions under the repo pin.
 
-    Mirrors the candidate sealer's probes: every invocation
-    strips RUSTUP_TOOLCHAIN and runs in the source root so
-    the checkout pin wins over ambient overrides.
+    Every invocation strips RUSTUP_TOOLCHAIN and runs in the
+    source root so the checkout pin wins over ambient
+    overrides.
     """
     env = {key: value for key, value in os.environ.items()
            if key != "RUSTUP_TOOLCHAIN"}
@@ -4803,7 +4803,7 @@ _ROOTFS_RECORD_KEYS = frozenset({
     "image", "sha256", "mount", "privilege", "runner_commit",
     "runner_dirty", "staging"})
 _ROOTFS_STAGING_KEYS = frozenset({
-    "reference", "manifest_digest", "manifest_commit",
+    "reference", "source_commit", "tree_clean",
     "copy_sha256", "bpf_set"})
 
 
@@ -4846,14 +4846,17 @@ def _check_row_rootfs(row):
             or set(staging) != _ROOTFS_STAGING_KEYS:
         raise ValueError(
             "row receipt rejects rootfs staging")
-    if staging["reference"] not in ("sealed-fixture",
+    if staging["reference"] not in ("fixture",
                                     "bpf-set"):
         raise ValueError(
             "row receipt rejects rootfs staging")
-    _check_hex(staging["manifest_digest"], 64,
-               "rootfs manifest digest")
-    _check_hex(staging["manifest_commit"], 40,
-               "rootfs manifest commit")
+    if staging["source_commit"] != "unknown":
+        _check_hex(staging["source_commit"], 40,
+                   "rootfs source commit")
+    if staging["tree_clean"] is not True \
+            and staging["tree_clean"] is not False:
+        raise ValueError(
+            "row receipt rejects rootfs tree dirt")
     _check_hex(staging["copy_sha256"], 64,
                "rootfs copy digest")
     bpf_set = staging["bpf_set"]
@@ -6345,9 +6348,8 @@ def verify_row_cache_vs_raw(row_dir, inputs):
     inputs carry the collector's own missing-file errors
     and must match the re-derivation exactly.
 
-    Three inputs need no file comparison: the lock entry
-    binds in the shared row verifier, the candidate digest
-    and closure bind to the manifest, and the host tool
+    Two inputs need no file comparison: the lock entry
+    binds in the shared row verifier, and the host tool
     versions plus cache directory are cross-checked against
     retained files inside the predicates themselves.
     Raises ValueError on
@@ -6464,185 +6466,3 @@ def verify_row_cache_vs_raw(row_dir, inputs):
             "retained scan")
     return None
 
-
-def _required_row_ids(lock):
-    """{row id: lock entry} for a matrix lock; ValueError if malformed."""
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]
-                            / "tools"))
-    import candidate
-    rows = lock.get("kernels") if isinstance(lock, dict) else None
-    candidate.require(isinstance(rows, list) and rows,
-                      "required matrix rows are empty")
-    candidate.require(all(
-        isinstance(row, dict) and isinstance(row.get("id"), str)
-        and row["id"] for row in rows),
-        "required matrix row lacks an id")
-    wanted = {row["id"]: row for row in rows}
-    candidate.require(len(wanted) == len(rows),
-                      "duplicate required matrix row")
-    return wanted
-
-
-def verify_tested_rows(out_dir, lock, manifest):
-    """Re-derive every required row's receipt, predicates, bindings.
-
-    The evidence inventory is already verified by the caller;
-    this is the full acceptance core shared by qualify,
-    export, and custody. Every row under the out dir must
-    first re-derive PASS from its own receipt
-    (verify_matrix_out: validated receipt, files[] hashes
-    matching the retained bytes, rec/summary merge, exact
-    required row set), then each required row replays its
-    predicates and its row-to-candidate bindings: the cached
-    oracle inputs must transcribe the retained raw files, the
-    oracle predicates must re-derive ok, the re-derived checks
-    must equal the receipt's recorded checks, the receipt must
-    carry the /2 Rust shape (historical /1 receipts verify
-    structurally but predate the Rust bindings and refuse
-    here), the row must name this candidate, and the row must
-    have tested these exact bytes (pinned lock entry, receipt
-    kernel source, full-run non-smoke mode, source,
-    toolchain, executable, selected artifact, BPF objects,
-    runtime closure). The receipt's expected oracle tools and
-    the cached measured tools must also both equal the lock's
-    effective tools for the row's selector, so a row recorded
-    under the wrong oracle generation refuses even when
-    internally consistent.
-    Returns the {row
-    id: checks} map; raises ValueError and writes nothing
-    otherwise.
-
-    Toolchain binding is split: the receipt's single lock slot
-    binds the Cargo lock only (receipt toolchain lock_sha256
-    against manifest toolchain cargo_lock_sha256). The eBPF
-    lock is bound at seal via manifest toolchain
-    ebpf_lock_sha256, and the eBPF object bytes are bound here
-    via the manifest files bpf/... digest checks below.
-    """
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]
-                            / "tools"))
-    import candidate
-    candidate.validate_manifest(manifest)
-    wanted = _required_row_ids(lock)
-    report = verify_matrix_out(out_dir)
-    candidate.require(
-        report["ok"]
-        and {row["id"] for row in report["rows"]} == set(wanted),
-        "required matrix rows did not pass")
-    want_id = candidate.digest_bytes(
-        candidate.canonical(manifest))
-    expected_engine = manifest["files"]["bin/memveil"]
-    checked = {}
-    for ident, entry in wanted.items():
-        row = Path(out_dir) / ident
-        receipt = candidate.read_json(row / "receipt.json")
-        inputs = candidate.read_json(row / "oracle-inputs.json")
-        candidate.require(
-            inputs.get("candidate_sha256") == want_id,
-            "matrix candidate differs")
-        verify_row_cache_vs_raw(row, inputs)
-        result = evaluate_row(inputs)
-        candidate.require(result["ok"],
-                          "matrix oracle predicates failed: "
-                          + ident)
-        candidate.require(
-            result["checks"] == receipt["actual"]["checks"],
-            "matrix recorded checks differ from re-derived "
-            "predicates")
-        candidate.require(
-            receipt.get("schema") == ROW_RECEIPT_SCHEMA,
-            "matrix row schema predates Rust bindings: "
-            + str(receipt.get("schema")))
-        candidate.require(
-            inputs.get("entry") == entry,
-            "matrix expectations differ from "
-            "pinned lock")
-        candidate.require(
-            receipt["kernel"]["tools_expected"]
-            == effective_row_tools(lock["tools"], entry),
-            "matrix oracle tools differ from "
-            "pinned lock")
-        candidate.require(
-            inputs.get("tools")
-            == effective_row_tools(lock["tools"], entry),
-            "matrix cached tools differ from "
-            "pinned lock")
-        candidate.require(
-            receipt["kernel"]["lock_source"]
-            == entry.get("source"),
-            "matrix kernel source differs from "
-            "pinned lock")
-        candidate.require(
-            receipt["mode"] == "matrix"
-            and not receipt["smoke"],
-            "required matrix row was skipped or smoke-only")
-        candidate.require(
-            receipt["source"]["memveil"] == {
-                "commit": manifest["source"]["commit"],
-                "dirty": False},
-            "matrix product source differs")
-        candidate.require(
-            receipt["toolchain"]["lock_sha256"]
-            == manifest["toolchain"]["cargo_lock_sha256"],
-            "matrix toolchain differs")
-        candidate.require(
-            receipt["artifacts"]["binary_sha256"]
-            == expected_engine,
-            "matrix executable differs from candidate")
-        expected_source = (
-            candidate.artifact(manifest, "deb")["sha256"]
-            if receipt["command"]["kind"] == "deb"
-            else expected_engine)
-        candidate.require(
-            receipt["command"]["source_sha256"]
-            == expected_source,
-            "matrix selected artifact differs")
-        aliases = {"attempt": "swiotlb_attempt.bpf.o",
-                   "lifecycle": "swiotlb_lifecycle.bpf.o",
-                   "copy": "swiotlb_copy.bpf.o"}
-        present = receipt["artifacts"]["bpf"]
-        candidate.require(
-            isinstance(present, dict)
-            and {aliases.get(name, name) for name in present}
-            == set(aliases.values())
-            and len(present) == len(aliases),
-            "matrix BPF object set differs from candidate")
-        for name, digest in present.items():
-            filename = aliases.get(
-                name, name if name.endswith(".bpf.o")
-                else name + ".bpf.o")
-            candidate.require(
-                manifest["files"].get("bpf/" + filename)
-                == digest,
-                "matrix BPF object differs")
-        candidate.require(
-            inputs.get("candidate_files") == manifest["files"],
-            "matrix runtime/profile closure differs")
-        checked[ident] = result["checks"]
-    return checked
-
-
-def export_tested_candidate(out_dir, lock, manifest, destination):
-    """Export payload expectations after every locked row proves itself.
-
-    Acceptance is exactly verify_tested_rows (receipts,
-    predicates, and every row-to-candidate binding); this
-    wrapper only writes the expected payload once the shared
-    core accepts. Returns the expected payload map; raises
-    ValueError and writes nothing otherwise.
-    """
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]
-                            / "tools"))
-    import candidate
-    candidate.validate_manifest(manifest)
-    verify_tested_rows(out_dir, lock, manifest)
-    expected = candidate.expected_payload(manifest)
-    candidate.write_once(
-        destination,
-        "".join(value + "  " + name + "\n"
-                for name, value in sorted(expected.items()))
-        .encode())
-    return expected

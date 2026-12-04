@@ -294,147 +294,27 @@ def test_set_empty_refuses(tmp_path):
         kmt.release_set_shas(str(tmp_path))
 
 
-# --- candidate manifest + sealed fixture ---
+# --- committed fixture bytes ---
 
-def _mint_manifest(path, bpf_shas, commit=SEALED_COMMIT):
-    sys.path.insert(0, str(kmt.ROOT / "tools"))
-    import candidate
-    files = {"bin/memveil": "aa" * 32,
-             "lib/memveil/libmemveil.so.1": "bb" * 32,
-             "profiles/p.json": "cc" * 32}
-    # The file closure must carry every manifest BPF entry even
-    # when the caller overrides only some channels.
-    merged = dict(_sealed_bpf_shas())
-    merged.update(bpf_shas)
-    for channel, digest in merged.items():
-        leaf = "conversion_journal.bpf.o" \
-            if channel == "journal" \
-            else "swiotlb_%s.bpf.o" % channel
-        files["bpf/" + leaf] = digest
-    doc = {
-        "schema": "memveil-candidate/2",
-        "origin": "local-build",
-        "source": {"commit": commit, "tree": "12" * 20,
-                   "inventory_sha256": "dd" * 32},
-        "toolchain": {
-            "cargo_lock_sha256": "ee" * 32,
-            "ebpf_lock_sha256": "ff" * 32,
-            "tools": {"cargo": "1.2.3", "rustc": "1.2.3",
-                      "bpf_linker": "0.1.2"}},
-        "build_receipt_sha256": "01" * 32,
-        "bundle_manifest_sha256": "02" * 32,
-        "policy_sha256": "03" * 32,
-        "files": files,
-        "artifacts": [
-            {"role": role, "name": role + ".bin",
-             "size": "1", "sha256": "04" * 32}
-            for role in ("bundle", "deb", "rpm", "source",
-                         "sbom", "provenance")],
-    }
-    return candidate.seal_manifest(doc, str(path))
+def test_committed_fixture_real_copy():
+    sha = kmt.committed_fixture_sha("copy")
+    assert len(sha) == 64
+    assert sha == kmt.committed_fixture_sha("copy")
 
 
-def _sealed_bpf_shas():
-    return {"attempt": SEALED_ATTEMPT,
-            "lifecycle": SEALED_LIFECYCLE,
-            "copy": SEALED_COPY,
-            "journal": SEALED_JOURNAL}
-
-
-def test_manifest_needs_env(monkeypatch):
-    monkeypatch.delenv("MV_CANDIDATE_MANIFEST",
-                       raising=False)
-    with pytest.raises(ValueError,
-                       match="MV_CANDIDATE_MANIFEST"):
-        kmt.scenario_manifest()
-
-
-def test_manifest_refuses_garbage(tmp_path, monkeypatch):
-    bad = tmp_path / "candidate.json"
-    bad.write_text("{nope")
-    monkeypatch.setenv("MV_CANDIDATE_MANIFEST", str(bad))
-    with pytest.raises(ValueError, match="refused"):
-        kmt.scenario_manifest()
-
-
-def test_manifest_accepts_minted(tmp_path, monkeypatch):
-    path = tmp_path / "candidate.json"
-    _mint_manifest(path, _sealed_bpf_shas())
-    monkeypatch.setenv("MV_CANDIDATE_MANIFEST", str(path))
-    manifest = kmt.scenario_manifest()
-    assert manifest["source"]["commit"] == SEALED_COMMIT
-    assert kmt.manifest_bpf_sha(manifest, "copy") == \
-        SEALED_COPY
-
-
-def test_manifest_bpf_missing_refuses():
-    with pytest.raises(ValueError, match="bpf copy"):
-        kmt.manifest_bpf_sha({}, "copy")
-    with pytest.raises(ValueError, match="bpf copy"):
-        kmt.manifest_bpf_sha({"files": {}}, "copy")
-
-
-def test_sealed_fixture_real_copy():
-    assert kmt.sealed_fixture_sha(SEALED_COMMIT, "copy") == \
-        SEALED_COPY
-
-
-def test_sealed_fixture_bogus_refuses():
+def test_committed_fixture_bogus_refuses():
     with pytest.raises(ValueError, match="unreadable"):
-        kmt.sealed_fixture_sha("f" * 40, "copy")
-    with pytest.raises(ValueError, match="unreadable"):
-        kmt.sealed_fixture_sha(SEALED_COMMIT, "nope")
-
-
-def _missing_objects(*args, **kwargs):
-    return types.SimpleNamespace(returncode=128, stdout=b"",
-                                 stderr=b"fatal: bad object")
-
-
-def test_sealed_fixture_shallow_fallback_verifies(monkeypatch):
-    monkeypatch.setattr(kmt.subprocess, "run",
-                        _missing_objects)
-    assert kmt.sealed_fixture_sha(SEALED_COMMIT, "copy") == \
-        SEALED_COPY
-
-
-def test_sealed_fixture_shallow_bogus_refuses(monkeypatch):
-    monkeypatch.setattr(kmt.subprocess, "run",
-                        _missing_objects)
-    with pytest.raises(ValueError, match="unreadable"):
-        kmt.sealed_fixture_sha("f" * 40, "copy")
-    with pytest.raises(ValueError, match="unreadable"):
-        kmt.sealed_fixture_sha(SEALED_COMMIT, "nope")
+        kmt.committed_fixture_sha("nope")
 
 
 def _no_git(*args, **kwargs):
     raise OSError("no git on PATH")
 
 
-def test_sealed_fixture_shallow_edges(monkeypatch, tmp_path):
+def test_committed_fixture_no_git_refuses(monkeypatch):
     monkeypatch.setattr(kmt.subprocess, "run", _no_git)
-    assert kmt.sealed_fixture_sha(SEALED_COMMIT, "copy") == \
-        SEALED_COPY
-    monkeypatch.setattr(kmt, "ROOT", tmp_path)
-    with pytest.raises(ValueError,
-                       match="worktree bytes missing"):
-        kmt.sealed_fixture_sha(SEALED_COMMIT, "copy")
-    blob = tmp_path / "tests" / "vm" / "fixtures" / "aya"
-    blob.mkdir(parents=True)
-    (blob / "swiotlb_copy.bpf.o").write_bytes(b"tampered")
-    with pytest.raises(ValueError, match="refusing dirt"):
-        kmt.sealed_fixture_sha(SEALED_COMMIT, "copy")
-
-
-def test_sealed_blob_pin_matches_fixture():
-    for channel in kmt.BPF_CHANNELS:
-        path = Path(kmt.ROOT) / (
-            kmt.AYA_FIXTURE_BLOB % channel)
-        data = path.read_bytes()
-        assert kmt.sealed_blob_id(data) == \
-            kmt.SEALED_FIXTURE_BLOBS[channel]
-        assert kmt.sealed_blob_id(b"tampered") != \
-            kmt.SEALED_FIXTURE_BLOBS[channel]
+    with pytest.raises(ValueError, match="fixture read failed"):
+        kmt.committed_fixture_sha("copy")
 
 
 def test_old_target_authority_gone():
@@ -443,75 +323,45 @@ def test_old_target_authority_gone():
 
 # --- staging substitution ---
 
-def _stage_env(tmp_path, monkeypatch, bpf_shas=None,
-               commit=SEALED_COMMIT, deb_sha=SEALED_COPY):
-    path = tmp_path / "candidate.json"
-    _mint_manifest(path, _sealed_bpf_shas()
-                   if bpf_shas is None else bpf_shas,
-                   commit=commit)
-    monkeypatch.setenv("MV_CANDIDATE_MANIFEST", str(path))
+def _stage_env(tmp_path, monkeypatch, deb_sha=None):
+    if deb_sha is None:
+        deb_sha = kmt.committed_fixture_sha("copy")
     monkeypatch.setattr(kmt, "scenario_negatives",
                         lambda: dict(NEG_SHAS))
     monkeypatch.setattr(kmt, "deb_copy_object_sha",
                         lambda deb: deb_sha)
+    return deb_sha
 
 
-def test_staging_fixture_accept_4way(tmp_path, monkeypatch):
-    _stage_env(tmp_path, monkeypatch)
+def test_staging_fixture_accept(tmp_path, monkeypatch):
+    deb_sha = _stage_env(tmp_path, monkeypatch)
     shas, staging = kmt.check_scenario_inputs("d.deb")
     assert shas == NEG_SHAS
-    assert staging["reference"] == "sealed-fixture"
-    assert staging["manifest_commit"] == SEALED_COMMIT
-    assert staging["copy_sha256"] == SEALED_COPY
+    assert staging["reference"] == "fixture"
+    assert staging["copy_sha256"] == deb_sha
     assert staging["bpf_set"] is None
-    assert len(staging["manifest_digest"]) == 64
-
-
-def test_staging_needs_manifest(monkeypatch):
-    monkeypatch.delenv("MV_CANDIDATE_MANIFEST",
-                       raising=False)
-    monkeypatch.setattr(kmt, "scenario_negatives",
-                        lambda: dict(NEG_SHAS))
-    with pytest.raises(ValueError,
-                       match="MV_CANDIDATE_MANIFEST"):
-        kmt.check_scenario_inputs("d.deb")
+    assert len(staging["source_commit"]) == 40
+    assert staging["tree_clean"] in (True, False)
 
 
 def test_staging_diverged_deb_refuses(tmp_path, monkeypatch):
     _stage_env(tmp_path, monkeypatch, deb_sha="00" * 32)
-    with pytest.raises(ValueError, match="deb copy object"):
+    with pytest.raises(ValueError, match="differs from the deb"):
         kmt.check_scenario_inputs("d.deb")
 
 
 def test_staging_diverged_fixture_refuses(tmp_path,
                                           monkeypatch):
     _stage_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(kmt, "sealed_fixture_sha",
-                        lambda commit, channel: "00" * 32)
-    with pytest.raises(ValueError, match="fixture blob"):
-        kmt.check_scenario_inputs("d.deb")
-
-
-def test_staging_unpinned_manifest_refuses(tmp_path,
-                                           monkeypatch):
-    _stage_env(tmp_path, monkeypatch)
-    monkeypatch.setattr(kmt, "scenario_manifest",
-                        lambda: {"source": {
-                            "commit": SEALED_COMMIT},
-                            "files": {}})
-    with pytest.raises(ValueError, match="bpf copy"):
-        kmt.check_scenario_inputs("d.deb")
-    monkeypatch.setattr(kmt, "scenario_manifest",
-                        lambda: {"files": {
-                            "bpf/swiotlb_copy.bpf.o":
-                                SEALED_COPY}})
-    with pytest.raises(ValueError, match="sealed source"):
+    monkeypatch.setattr(kmt, "committed_fixture_sha",
+                        lambda channel: "00" * 32)
+    with pytest.raises(ValueError, match="differs from the deb"):
         kmt.check_scenario_inputs("d.deb")
 
 
 def test_staging_bpf_set_accept(tmp_path, monkeypatch):
     _write_set(tmp_path / "bpf", "aaa", BLOBS)
-    _stage_env(tmp_path, monkeypatch, bpf_shas=BLOB_SHAS,
+    _stage_env(tmp_path, monkeypatch,
                deb_sha=BLOB_SHAS["copy"])
     shas, staging = kmt.check_scenario_inputs(
         "d.deb", bpf_set=str(tmp_path / "bpf"))
@@ -527,9 +377,9 @@ def test_staging_bpf_set_diverged_refuses(tmp_path,
     other = dict(BLOBS)
     other["copy"] = b"other-copy-bytes"
     _write_set(tmp_path / "bpf", "aaa", other)
-    _stage_env(tmp_path, monkeypatch, bpf_shas=BLOB_SHAS,
+    _stage_env(tmp_path, monkeypatch,
                deb_sha=BLOB_SHAS["copy"])
-    with pytest.raises(ValueError, match="copy channel"):
+    with pytest.raises(ValueError, match="differs from the deb"):
         kmt.check_scenario_inputs(
             "d.deb", bpf_set=str(tmp_path / "bpf"))
 
@@ -539,7 +389,7 @@ def test_staging_bpf_set_incomplete_refuses(tmp_path,
     out = tmp_path / "bpf" / "aaa" / "out"
     out.mkdir(parents=True)
     (out / "memveil-ebpf-copy").write_bytes(BLOBS["copy"])
-    _stage_env(tmp_path, monkeypatch, bpf_shas=BLOB_SHAS,
+    _stage_env(tmp_path, monkeypatch,
                deb_sha=BLOB_SHAS["copy"])
     with pytest.raises(ValueError, match="no complete"):
         kmt.check_scenario_inputs(
@@ -575,10 +425,10 @@ def _rootfs(mnt="m"):
             "runner_commit": "c" * 40, "runner_dirty": False}
 
 
-_STAGING = {"reference": "sealed-fixture",
-            "manifest_digest": "dd" * 32,
-            "manifest_commit": SEALED_COMMIT,
-            "copy_sha256": SEALED_COPY, "bpf_set": None}
+_STAGING = {"reference": "fixture",
+            "source_commit": "1a" * 20,
+            "tree_clean": True,
+            "copy_sha256": "ee" * 32, "bpf_set": None}
 
 
 def test_stage_legacy(tmp_path, monkeypatch):
@@ -1239,41 +1089,17 @@ def test_teardown_umount_failure_keeps(tmp_path):
 
 # --- qualification bundle pair (documented + fail-closed) ---
 
-def test_help_documents_bundle_pair():
-    text = kmt.build_parser().format_help()
-    assert "MV_BUNDLE_TARBALL" in text
-    assert "MV_CANDIDATE_MANIFEST" in text
-
-
-def test_select_candidate_needs_both(monkeypatch):
-    monkeypatch.delenv("MV_BUNDLE_TARBALL", raising=False)
-    monkeypatch.delenv("MV_CANDIDATE_MANIFEST",
-                       raising=False)
-    assert kmt.select_candidate_inputs(
-        types.SimpleNamespace(deb=None, bundle=None,
-                              scenarios=False)) is None
-    monkeypatch.setenv("MV_CANDIDATE_MANIFEST", "c.json")
-    with pytest.raises(ValueError) as caught:
-        kmt.select_candidate_inputs(
-            types.SimpleNamespace(deb=None, bundle=None,
-                                  scenarios=False))
-    assert "MV_BUNDLE_TARBALL" in str(caught.value)
-    assert "MV_CANDIDATE_MANIFEST" in str(caught.value)
-
-
-def test_main_half_env_refuses_pre_boot(tmp_path,
-                                        monkeypatch,
-                                        capsys):
-    monkeypatch.delenv("MV_BUNDLE_TARBALL", raising=False)
-    monkeypatch.setenv("MV_CANDIDATE_MANIFEST", "c.json")
+def test_main_retired_env_refuses_pre_boot(tmp_path,
+                                          monkeypatch,
+                                          capsys):
+    monkeypatch.setenv("MV_BUNDLE_TARBALL", "b.tgz")
     out = tmp_path / "o"
     assert kmt.main(["--out", str(out), "--kernel",
                      "7.0"]) == 2
     assert not out.exists()
     err = capsys.readouterr().err
-    assert "candidate refused" in err
+    assert "retired" in err
     assert "MV_BUNDLE_TARBALL" in err
-    assert "MV_CANDIDATE_MANIFEST" in err
 
 
 # --- collect_scenarios without guest evidence ---

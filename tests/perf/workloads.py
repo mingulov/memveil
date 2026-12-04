@@ -37,10 +37,8 @@ sys.path.insert(0, os.path.join(REPO, "tests", "vm"))
 sys.path.insert(0, os.path.join(REPO, "tests", "perf"))
 
 sys.path.insert(0, os.path.join(REPO, "tests"))
-from support.candidate_input import load
-CANDIDATE = load()
-LC_PROBE = str(CANDIDATE.path('bpf/swiotlb_lifecycle.bpf.o')) if CANDIDATE else os.path.join(REPO, 'build/bpf/swiotlb_lifecycle.bpf.o')
-CP_PROBE = str(CANDIDATE.path('bpf/swiotlb_copy.bpf.o')) if CANDIDATE else os.path.join(REPO, 'build/bpf/swiotlb_copy.bpf.o')
+LC_PROBE = os.path.join(REPO, 'build/bpf/swiotlb_lifecycle.bpf.o')
+CP_PROBE = os.path.join(REPO, 'build/bpf/swiotlb_copy.bpf.o')
 
 from compare import assess, compare
 from export_validation import validate_perf_pairs
