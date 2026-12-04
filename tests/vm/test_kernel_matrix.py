@@ -2382,16 +2382,210 @@ def test_channel_bounds_add_bracketed_misses():
 
 def test_copy_allowance_subtracts_recovered():
     assert km.channel_allowance(_miss_snaps(), 1000, 2000, "copy",
-                                0, 10) == 0
+                                0, 10, 0) == 0
     assert km.channel_allowance(_miss_snaps(), 1000, 2000, "copy",
-                                0, 4) == 6
+                                0, 4, 0) == 6
+
+
+def test_copy_allowance_counts_deferrals():
+    # bounce_hi 10, recovered 10, deferred 3: the three
+    # outstanding deferrals still explain shortfall.
+    assert km.channel_allowance(_miss_snaps(), 1000, 2000, "copy",
+                                0, 10, 3) == 3
+
+
+def _copy100_samples():
+    zero = {"copy": 0}
+    full = {"copy": 100}
+    return [(900, dict(zero)), (1000, dict(zero)),
+            (2000, dict(full)), (2100, dict(full))]
+
+
+def _empty_miss():
+    return km.parse_miss_samples(
+        [(500, []), (1200, []), (1800, []), (2200, [])])
+
+
+def test_decide_copy_deferral_covers_shortfall():
+    # 99 of 100 copies, one unrecovered deferral, zero
+    # transport or entry misses: the deferral is a reported
+    # miss, so the row covers; without it, it cannot.
+    loss = _loss(recursion_missed=1)
+    per, overall, failed, _ = km.decide_channels(
+        {"copy": 99}, _copy100_samples(), _empty_miss(),
+        1000, 2000, ["copy"], loss, 1, 0, 1)
+    assert not failed, per
+    assert overall == "SHORT-COVERED"
+    assert per["copy"].startswith("SHORT-COVERED")
+    per, overall, failed, _ = km.decide_channels(
+        {"copy": 99}, _copy100_samples(), _empty_miss(),
+        1000, 2000, ["copy"], loss, 1, 0, 0)
+    assert failed, per
+    assert overall == "SHORT-UNCOVERED"
+
+
+def test_decide_busy_missing_deferred_is_unproven():
+    session = _busy2_session()
+    session["environment"]["evidence"] = [
+        item for item in session["environment"]["evidence"]
+        if item.get("source") != "copy.deferred"]
+    per, overall, failed, _ = _busy2_decide(session=session)
+    assert failed, per
+    assert overall == "CLAIM-UNPROVEN"
+
+
+def _map110_unmap100_samples():
+    zero = {"map": 0, "unmap": 0}
+    full = {"map": 110, "unmap": 100}
+    return [(900, dict(zero)), (1000, dict(zero)),
+            (2000, dict(full)), (2100, dict(full))]
+
+
+def test_unmap_synth_relief_bounds_hidden_cleanups():
+    assert km.unmap_synth_relief(
+        _map110_unmap100_samples(), _empty_miss(),
+        1000, 2000) == 10
+
+
+def test_decide_unmap_synth_within_relief_passes():
+    # Ten failed maps released hidden from the hooked unmap:
+    # record's 105 cleanups sit above the oracle 100 but
+    # inside the map-anchored relief; 111 still over-reports.
+    loss = _loss()
+    per, overall, failed, info = km.decide_channels(
+        {"map_result": 110, "unmap": 105},
+        _map110_unmap100_samples(), _empty_miss(),
+        1000, 2000, ["map", "unmap"], loss, 0, 0, 0)
+    assert not failed, per
+    assert overall == "EXACT"
+    assert info["reliefs"]["unmap"] == 10
+    per, _, failed, _ = km.decide_channels(
+        {"map_result": 110, "unmap": 111},
+        _map110_unmap100_samples(), _empty_miss(),
+        1000, 2000, ["map", "unmap"], loss, 0, 0, 0)
+    assert failed, per
+    assert per["unmap"].startswith("MORE THAN ORACLE")
+
+
+def test_decide_busy_unmap_synth_within_relief_passes():
+    base = {"tp": 10000, "map": 10000, "unmap": 10000,
+            "copy": 20000, "syncc": 10000, "syncd": 0}
+    end = {"tp": 12500, "map": 12500, "unmap": 12490,
+           "copy": 25000, "syncc": 12500, "syncd": 0}
+    samples = [(4000000000, dict(base)),
+               (5000000000, dict(base)),
+               (23000000000, dict(end)),
+               (24000000000, dict(end))]
+    persisted = _busy2_persisted()
+    persisted["unmap"] = 2495
+    per, overall, failed, _ = _busy2_decide(
+        persisted=persisted, samples=samples)
+    assert not failed, per
+    assert overall == "EXACT"
+    assert per["unmap"] == "EXACT (2495 in 2490..2500)"
+
+
+def test_parse_miss_samples_malformed_counter_fails():
+    for bad in ("50", 50.0, True, -1, {"n": 1}, [50]):
+        with pytest.raises(km.OracleError):
+            km.parse_miss_samples([
+                (500, []), (1200, []), (1800, []),
+                (2200, [{"name": "mv_unmap",
+                         "recursion_misses": bad}]),
+            ])
+
+
+def test_parse_miss_samples_missing_counter_reads_zero():
+    miss = km.parse_miss_samples([
+        (500, []), (1200, [{"name": "mv_unmap"}]),
+        (1800, []), (2200, []),
+    ])
+    assert miss[1][1] == {"mv_unmap": 0}
+
+
+def test_miss_interval_clamped_backward_fails():
+    # 50 then 40 while present: the old summed clamp
+    # returned (0, 50) and hid the backwards counter.
+    miss = km.parse_miss_samples([
+        (500, []),
+        (1200, [{"name": "mv_unmap",
+                 "recursion_misses": 50}]),
+        (1800, [{"name": "mv_unmap",
+                 "recursion_misses": 40}]),
+        (2200, [{"name": "mv_unmap",
+                 "recursion_misses": 40}]),
+    ])
+    with pytest.raises(km.OracleError):
+        km.miss_interval(miss, 1000, 2000, ["mv_unmap"])
+
+
+def test_miss_interval_unload_keeps_proven_misses():
+    # A unloads (50, then missing) while B gains 0 -> 30:
+    # per-program clamping keeps B's proven 30 instead of
+    # letting A's unload eat it through the summed clamp.
+    miss = km.parse_miss_samples([
+        (500, [{"name": "mv_unmap",
+                "recursion_misses": 50}]),
+        (1200, [{"name": "mv_unmap",
+                 "recursion_misses": 50}]),
+        (1800, [{"name": "mv_bounce",
+                 "recursion_misses": 30}]),
+        (2200, [{"name": "mv_bounce",
+                 "recursion_misses": 30}]),
+    ])
+    assert km.miss_interval(
+        miss, 1000, 2000, ["mv_unmap", "mv_bounce"]) == (30, 30)
+
+
+def test_miss_interval_reload_lower_fails():
+    # Present, unloaded, then present lower: the cumulative
+    # chain broke, so the evidence is corrupt.
+    miss = km.parse_miss_samples([
+        (500, [{"name": "mv_unmap",
+                "recursion_misses": 50}]),
+        (1200, []),
+        (1800, [{"name": "mv_unmap",
+                 "recursion_misses": 40}]),
+        (2200, [{"name": "mv_unmap",
+                 "recursion_misses": 40}]),
+    ])
+    with pytest.raises(km.OracleError):
+        km.miss_interval(miss, 1000, 2000, ["mv_unmap"])
+
+
+def _set_snap_miss(ev, idx, name, value):
+    snaps = []
+    for stamp, text in ev["miss_snaps"]:
+        snaps.append((stamp, json.loads(text)))
+    for prog in snaps[idx][1]:
+        if prog.get("name") == name:
+            prog["recursion_misses"] = value
+    ev["miss_snaps"] = [(stamp, json.dumps(progs))
+                        for stamp, progs in snaps]
+
+
+def test_evaluate_malformed_miss_counter_fails_progs():
+    ev = _ev_pass()
+    _set_snap_miss(ev, 1, "mv_map_result", "xx")
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    check = _check(rec, "progs_complete")
+    assert not check["ok"] and "malformed" in check["detail"]
+
+
+def test_evaluate_backward_miss_counter_fails_row():
+    ev = _ev_pass()
+    _set_snap_miss(ev, 2, "mv_map_result", 0)
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    assert not _check(rec, "channels")["ok"]
 
 
 def test_map_allowance_is_bpftool_plus_transport():
     assert km.channel_allowance(_miss_snaps(), 1000, 2000, "map",
-                                0, 0) == 6
+                                0, 0, 0) == 6
     assert km.channel_allowance(_miss_snaps(), 1000, 2000, "map",
-                                3, 0) == 9
+                                3, 0, 0) == 9
 
 
 def test_exit_misses_grant_no_allowance():
@@ -2401,7 +2595,7 @@ def test_exit_misses_grant_no_allowance():
                  "recursion_misses": 1687}]),
     ])
     assert km.channel_allowance(miss, 1000, 2000, "copy",
-                                0, 0) == 0
+                                0, 0, 0) == 0
 
 
 def test_outer_misses_grant_no_unmap_allowance():
@@ -2413,14 +2607,14 @@ def test_outer_misses_grant_no_unmap_allowance():
                  "recursion_misses": 1687}]),
     ])
     assert km.channel_allowance(miss, 1000, 2000, "unmap",
-                                0, 0) == 0
+                                0, 0, 0) == 0
 
 
 def test_decide_full_row_short_covered():
     loss = _loss(recursion_missed=6)
     per, overall, failed, info = km.decide_channels(
         _persisted7(), _count_samples(), _miss_snaps(), 1000, 2000,
-        _CHANNELS5, loss, 6, 10)
+        _CHANNELS5, loss, 6, 10, 0)
     assert not failed, per
     assert overall == "SHORT-COVERED"
     assert per["map"].startswith("SHORT-COVERED")
@@ -2436,7 +2630,7 @@ def test_decide_exact_row_passes():
     loss = _loss()
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        _CHANNELS5, loss, 0, 10)
+        _CHANNELS5, loss, 0, 10, 0)
     assert not failed, per
     assert overall == "EXACT"
 
@@ -2445,7 +2639,7 @@ def test_decide_huge_reported_loss_does_not_cover():
     loss = _loss(recursion_missed=10 ** 9)
     per, overall, failed, _ = km.decide_channels(
         {}, _count_samples(), _miss_snaps(), 1000, 2000,
-        ["attempt"], loss, 10 ** 9, 0)
+        ["attempt"], loss, 10 ** 9, 0, 0)
     assert failed
     assert overall == "SHORT-UNCOVERED"
 
@@ -2455,7 +2649,7 @@ def test_decide_cross_channel_cover_fails():
     loss = _loss(recursion_missed=6)
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        ["unmap"], loss, 6, 0)
+        ["unmap"], loss, 6, 0, 0)
     assert failed, per
     assert per["unmap"].startswith("SHORT-UNCOVERED")
 
@@ -2467,7 +2661,7 @@ def test_decide_overreported_loss_fails():
     loss = _loss(recursion_missed=12404)
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        _CHANNELS5, loss, 12404, 10)
+        _CHANNELS5, loss, 12404, 10, 0)
     assert failed, per
 
 
@@ -2477,7 +2671,7 @@ def test_decide_post_latch_omits_cover_shortfall():
     loss = _loss(size_omitted=6)
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        ["attempt"], loss, 6, 0)
+        ["attempt"], loss, 6, 0, 0)
     assert not failed, per
     assert overall == "SHORT-COVERED"
     assert per["attempt"].startswith("SHORT-COVERED")
@@ -2495,7 +2689,7 @@ def test_decide_total_shortfall_bounded_by_reported():
     ])
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), miss, 1000, 2000,
-        ["attempt", "map"], loss, 6, 0)
+        ["attempt", "map"], loss, 6, 0, 0)
     assert failed, per
 
 
@@ -2512,7 +2706,7 @@ def test_decide_total_shortfall_counts_size_omits():
     loss = _loss(size_omitted=100)
     per, overall, failed, _ = km.decide_channels(
         {"copy": 900}, samples, miss, 1000, 2000,
-        ["copy"], loss, 100, 0)
+        ["copy"], loss, 100, 0, 0)
     assert not failed, per
     assert overall == "SHORT-COVERED"
 
@@ -2534,7 +2728,7 @@ def test_decide_total_shortfall_sums_misses_and_omits():
     loss = _loss(recursion_missed=5, size_omitted=5)
     per, overall, failed, _ = km.decide_channels(
         {"map_result": 95, "unmap": 95}, samples, miss, 1000,
-        2000, ["map", "unmap"], loss, 10, 0)
+        2000, ["map", "unmap"], loss, 10, 0, 0)
     assert not failed, per
     assert overall == "SHORT-COVERED"
 
@@ -2547,7 +2741,7 @@ def test_decide_exact_voided_by_liveness_suffix():
                  _SUFFIX_COPY_NLC):
         per, overall, failed, _ = km.decide_channels(
             persisted, _count_samples(), _miss_snaps(),
-            1000, 2000, _CHANNELS5, _loss(), 0, 10,
+            1000, 2000, _CHANNELS5, _loss(), 0, 10, 0,
             liveness_suffix=tail)
         assert failed, per
         assert overall == "LIVENESS-UNPROVEN"
@@ -2559,7 +2753,7 @@ def test_decide_short_covered_stands_with_liveness_suffix():
     loss = _loss(recursion_missed=6)
     per, overall, failed, _ = km.decide_channels(
         _persisted7(), _count_samples(), _miss_snaps(),
-        1000, 2000, _CHANNELS5, loss, 6, 10,
+        1000, 2000, _CHANNELS5, loss, 6, 10, 0,
         liveness_suffix=_SUFFIX_UNVERIFIED)
     assert failed, per
     assert overall == "LIVENESS-UNPROVEN"
@@ -2573,7 +2767,7 @@ def test_decide_first_unknown_copy_keeps_exact():
                  "sync_request": 13000}
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        _CHANNELS5, _loss(), 0, 10, liveness_suffix=None)
+        _CHANNELS5, _loss(), 0, 10, 0, liveness_suffix=None)
     assert not failed, per
     assert overall == "EXACT"
 
@@ -2583,7 +2777,7 @@ def test_decide_more_than_oracle_fails():
     loss = _loss()
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        ["attempt"], loss, 0, 0)
+        ["attempt"], loss, 0, 0, 0)
     assert failed
     assert per["attempt"].startswith("MORE THAN ORACLE")
 
@@ -2594,7 +2788,7 @@ def test_decide_missing_oracle_key_fails():
     loss = _loss()
     per, overall, failed, _ = km.decide_channels(
         {"map_result": 100}, samples, _miss_snaps(), 1000, 2000,
-        ["map"], loss, 0, 0)
+        ["map"], loss, 0, 0, 0)
     assert failed
     assert overall is None
 
@@ -3078,7 +3272,7 @@ def test_decide_main_idle_edge_gap_over_1s_passes():
     per, overall, failed, _ = km.decide_channels(
         _busy2_persisted(), _busy2_gap_samples(1000011000),
         _busy2_miss(), 5000000000, 23000000000,
-        _CHANNELS5, _loss(), 0, 0)
+        _CHANNELS5, _loss(), 0, 0, 0)
     assert not failed, per
     assert overall == "EXACT"
 
@@ -8470,7 +8664,7 @@ def test_active_edge_gaps_keep_main_and_busy_limits(busy, gap):
     else:
         per, _, failed, _ = km.decide_channels(
             _busy2_persisted(), samples, _busy2_miss(),
-            5000000000, 23000000000, _CHANNELS5, _loss(), 0, 0)
+            5000000000, 23000000000, _CHANNELS5, _loss(), 0, 0, 0)
     assert failed
     assert per["attempt"].startswith("ORACLE-FAIL"), per
 

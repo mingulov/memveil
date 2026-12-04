@@ -621,17 +621,25 @@ def _base_prog_name(name):
 
 
 def parse_miss_samples(snaps):
-    """Parse [(nsecs, progs)] into [(nsecs, {base: misses})]."""
+    """Parse [(nsecs, progs)] into [(nsecs, {base: misses})].
+
+    A present-but-malformed counter fails: silently
+    dropping it would understate real misses and bend
+    every bound that builds on them. Missing reads zero.
+    """
     out = []
     for nsecs, progs in snaps:
         counts = {}
         for prog in progs or []:
             base = _base_prog_name(prog.get("name", ""))
-            try:
-                val = int(prog.get("recursion_misses", 0) or 0)
-            except (TypeError, ValueError):
-                continue
-            counts[base] = counts.get(base, 0) + val
+            raw = prog.get("recursion_misses", 0)
+            if raw is None:
+                raw = 0
+            if isinstance(raw, bool) \
+                    or not isinstance(raw, int) or raw < 0:
+                raise OracleError(
+                    "malformed miss counter for %s" % base)
+            counts[base] = counts.get(base, 0) + raw
         out.append((int(nsecs), counts))
     out.sort(key=lambda pair: pair[0])
     return out
@@ -645,14 +653,28 @@ def miss_interval(miss_samples, start_ns, end_ns, names):
     when memveil programs unload before the last snapshot.
     A program missing from a snapshot counts zero, and
     sparse snapshots carry no gap limit. Backwards counters
-    are corrupt evidence and fail.
+    are corrupt evidence and fail per program: a lower value
+    in a later snapshot while present fails even when the
+    summed clamp would hide it, and the clamp itself runs
+    per program so one unloaded program cannot eat
+    another's proven misses.
     """
     before_start, after_start, before_end, after_end = _bracket_core(
         miss_samples, start_ns, end_ns)
     del after_end
+    for name in names:
+        last = None
+        for _, snap in miss_samples:
+            if name in snap:
+                if last is not None and snap[name] < last:
+                    raise OracleError(
+                        "miss counter for %s moved backwards"
+                        % name)
+                last = snap[name]
     lo = hi = 0
     for name in names:
-        lo += before_end[1].get(name, 0) - after_start[1].get(name, 0)
+        lo += max(0, before_end[1].get(name, 0)
+                  - after_start[1].get(name, 0))
         top = max(snap.get(name, 0) for _, snap in miss_samples)
         hi += top - miss_samples[0][1].get(name, 0)
     lo, hi = max(0, lo), max(0, hi)
@@ -678,18 +700,23 @@ def channel_bounds(samples, miss_samples, start_ns, end_ns, chan,
 
 
 def channel_allowance(miss_samples, start_ns, end_ns, chan,
-                      transport, recovered):
+                      transport, recovered, deferred):
     """In-window misses that may cover one channel shortfall.
 
-    Copy counts only unrecovered entry misses: the exit probe
-    observes returns without persisting events, so its misses
-    grant no allowance. Transport loss is global and may cover
-    any one channel; the total rule bounds the sum.
+    Copy counts unrecovered entry misses plus unrecovered
+    deferrals, mirroring the product's bounce + deferred -
+    recovered identity: a deferred-then-lost copy is a
+    reported miss, not an uncovered shortfall. The exit
+    probe observes returns without persisting events, so
+    its misses grant no allowance. Transport loss is global
+    and may cover any one channel; the total rule bounds
+    the sum.
     """
     if chan == "copy":
         _, bounce_hi = miss_interval(miss_samples, start_ns,
                                      end_ns, [BOUNCE_PROG])
-        return max(0, bounce_hi - recovered) + transport
+        return max(0, bounce_hi + deferred - recovered) \
+            + transport
     if chan == "unmap":
         _, mhi = miss_interval(miss_samples, start_ns, end_ns,
                                UNMAP_LOSS_PROGS)
@@ -836,9 +863,29 @@ def recovered_from_session(session):
     raise ValueError("copy.recovered missing from session")
 
 
+def unmap_synth_relief(samples, miss_samples, start_ns,
+                       end_ns, max_gap_ns=MAX_EDGE_GAP_NS):
+    """Oracle-anchored ceiling relief for hidden cleanups.
+
+    Newer kernels release failed outer maps with a direct
+    swiotlb_release_slots call that bypasses the hooked
+    unmap, so the unmap oracle undercounts true cleanups
+    while record synthesizes them. Each hidden cleanup
+    consumes one inner-map success, so hidden cleanups fit
+    inside inner exits minus hooked cleanups: the map high
+    minus the unmap low bounds them from above. Raises
+    OracleError like the other bound helpers.
+    """
+    _, map_hi = channel_bounds(samples, miss_samples, start_ns,
+                               end_ns, "map", max_gap_ns)
+    unmap_lo, _ = channel_bounds(samples, miss_samples, start_ns,
+                                 end_ns, "unmap", max_gap_ns)
+    return max(0, map_hi - unmap_lo)
+
+
 def decide_channels(persisted, samples, miss_samples, start_ns,
                     end_ns, channels, loss, reported_total,
-                    recovered, liveness_suffix=None):
+                    recovered, deferred, liveness_suffix=None):
     """Per-channel verdicts under the strict loss rules.
 
     Each shortfall must fit that channel memveil misses plus
@@ -846,7 +893,9 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
     shortfall must fit transport plus reported recursion
     misses plus declared omits; captured plus reported loss
     must stay inside the summed oracle bounds so
-    over-reporting fails. A hooks-silent or
+    over-reporting fails. The unmap ceiling carries
+    oracle-anchored relief for fail-path cleanups newer
+    kernels hide from the hooked unmap. A hooks-silent or
     liveness-unverified detail suffix voids every exact
     channel claim, since the hook cross-check is unproven;
     covered shortfalls still pass. Returns
@@ -854,6 +903,7 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
     """
     per = {}
     bounds = {}
+    reliefs = {}
     shortfalls = {}
     allowances = {}
     attributed = {}
@@ -867,17 +917,26 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
             allowance = channel_allowance(
                 miss_samples, start_ns, end_ns, chan,
                 transport + omits,
-                recovered if chan == "copy" else 0)
+                recovered if chan == "copy" else 0,
+                deferred if chan == "copy" else 0)
+            relief = 0
+            if chan == "unmap":
+                relief = unmap_synth_relief(
+                    samples, miss_samples, start_ns, end_ns)
         except OracleError as exc:
             per[chan] = "ORACLE-FAIL (%s)" % exc
             return per, None, True, {"bounds": bounds,
+                                     "reliefs": reliefs,
                                      "shortfalls": shortfalls,
                                      "allowances": allowances,
                                      "attributed": attributed}
         bounds[chan] = (lo, hi)
+        reliefs[chan] = relief
+        hieff = hi + relief
         got = persisted.get(kind, 0)
-        if got > hi:
-            per[chan] = "MORE THAN ORACLE (%d > %d..%d)" % (got, lo, hi)
+        if got > hieff:
+            per[chan] = "MORE THAN ORACLE (%d > %d..%d)" % (
+                got, lo, hieff)
             shortfalls[chan] = 0
             allowances[chan] = allowance
             attributed[chan] = 0
@@ -888,29 +947,32 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
         if short == 0:
             if liveness_suffix:
                 per[chan] = "EXACT-UNPROVEN (%d in %d..%d; %s)" \
-                    % (got, lo, hi, liveness_suffix[2:])
+                    % (got, lo, hieff, liveness_suffix[2:])
             else:
-                per[chan] = "EXACT (%d in %d..%d)" % (got, lo, hi)
+                per[chan] = "EXACT (%d in %d..%d)" % (got, lo, hieff)
             attributed[chan] = 0
         elif short <= allowance:
-            per[chan] = "SHORT-COVERED (%d < %d..%d)" % (got, lo, hi)
+            per[chan] = "SHORT-COVERED (%d < %d..%d)" % (got, lo, hieff)
             attributed[chan] = short
         else:
-            per[chan] = "SHORT-UNCOVERED (%d < %d..%d)" % (got, lo, hi)
+            per[chan] = "SHORT-UNCOVERED (%d < %d..%d)" % (got, lo, hieff)
             attributed[chan] = min(short, allowance)
-    info = {"bounds": bounds, "shortfalls": shortfalls,
-            "allowances": allowances, "attributed": attributed}
+    info = {"bounds": bounds, "reliefs": reliefs,
+            "shortfalls": shortfalls, "allowances": allowances,
+            "attributed": attributed}
     if any(v.startswith("MORE THAN ORACLE") for v in per.values()):
         return per, None, True, info
     total_short = sum(shortfalls.values())
     sum_got = sum(persisted.get(KINDS[c][0], 0) for c in channels)
     sum_lo = sum(bounds[c][0] for c in channels)
     sum_hi = sum(bounds[c][1] for c in channels)
+    sum_relief = sum(reliefs.values())
     allowed_total = transport + loss["recursion_missed"] + omits
     info.update({"sum_got": sum_got, "sum_lo": sum_lo,
                  "sum_hi": sum_hi, "total_short": total_short,
                  "allowed_total": allowed_total,
-                 "over_reported": sum_got + reported_total > sum_hi})
+                 "over_reported": sum_got + reported_total
+                 > sum_hi + sum_relief})
     if any(v.startswith("SHORT-UNCOVERED") for v in per.values()):
         return per, "SHORT-UNCOVERED", True, info
     if any(v.startswith("EXACT-UNPROVEN")
@@ -1440,6 +1502,9 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
     not complete, each channel inside its oracle upper.
     Captured plus known loss must fit the summed oracle
     upper in both paths, since the loss claim is global.
+    The unmap ceiling carries oracle-anchored relief for
+    fail-path cleanups newer kernels hide from the hooked
+    unmap.
     On an exact-loss kernel a carried aggregate loss
     count must match attempts plus loss against the
     oracle over the attached interval. A hooks-silent or
@@ -1510,18 +1575,20 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
     if "copy" in channels:
         try:
             recovered = recovered_from_session(session)
+            deferred = deferred_from_session(session)
         except ValueError as exc:
             per = {c: "CLAIM-UNPROVEN (%s)" % exc
                    for c in channels}
             return per, "CLAIM-UNPROVEN", True, {}
     else:
-        recovered = 0
+        recovered = deferred = 0
     per = {}
     shortfalls = {}
     transport = transport_loss(known)
     omits = post_latch_loss(known)
     known_total = _busy_known_loss(known)
     liveness = known.get("liveness_suffix")
+    unmap_relief = 0
     for chan in channels:
         kind, _ = KINDS[chan]
         try:
@@ -1531,18 +1598,27 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
             allowance = channel_allowance(
                 miss_samples, start_ns, end_ns, chan,
                 transport + omits,
-                recovered if chan == "copy" else 0)
+                recovered if chan == "copy" else 0,
+                deferred if chan == "copy" else 0)
+            relief = 0
+            if chan == "unmap":
+                relief = unmap_synth_relief(
+                    samples, miss_samples, start_ns, end_ns,
+                    BUSY_MAX_EDGE_GAP_NS)
         except OracleError as exc:
             per[chan] = "ORACLE-FAIL (%s)" % exc
             return per, None, True, {}
+        hieff = hi + relief
+        if chan == "unmap":
+            unmap_relief = relief
         got = persisted.get(kind, 0)
         if got == 0:
             per[chan] = "EMPTY (empty in busy capture)"
             shortfalls[chan] = 0
             continue
-        if got > hi:
+        if got > hieff:
             per[chan] = "MORE THAN ORACLE (%d > %d..%d)" \
-                % (got, lo, hi)
+                % (got, lo, hieff)
             shortfalls[chan] = 0
             continue
         if strict:
@@ -1550,20 +1626,20 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
             shortfalls[chan] = short
             if short > allowance:
                 per[chan] = "SHORT-UNCOVERED " \
-                    "(%d < %d..%d)" % (got, lo, hi)
+                    "(%d < %d..%d)" % (got, lo, hieff)
             elif short == 0:
                 if liveness:
                     per[chan] = "EXACT-UNPROVEN " \
                         "(%d in %d..%d; %s)" \
-                        % (got, lo, hi, liveness[2:])
+                        % (got, lo, hieff, liveness[2:])
                 else:
                     per[chan] = "EXACT (%d in %d..%d)" \
-                        % (got, lo, hi)
+                        % (got, lo, hieff)
             else:
                 per[chan] = "SHORT-COVERED (%d < %d..%d)" \
-                    % (got, lo, hi)
+                    % (got, lo, hieff)
         else:
-            per[chan] = "HONEST (%d <= %d)" % (got, hi)
+            per[chan] = "HONEST (%d <= %d)" % (got, hieff)
     if any(v.startswith("MORE THAN ORACLE")
            for v in per.values()):
         return per, "MORE THAN ORACLE", True, {}
@@ -1587,7 +1663,7 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
                                start_ns, end_ns, chan,
                                BUSY_MAX_EDGE_GAP_NS)
         sum_hi += hi
-    if sum_got + known_total > sum_hi:
+    if sum_got + known_total > sum_hi + unmap_relief:
         return per, "OVER-REPORTED", True, {}
     if loss_exact and (agg or {}).get("loss_count") is not None:
         try:
@@ -3854,9 +3930,11 @@ def evaluate_row(ev):
             "channels need oracle/progs/session (%s)"
             % samples_error)
     else:
+        deferred = 0
         if "copy" in channels:
             try:
                 recovered = recovered_from_session(session)
+                deferred = deferred_from_session(session)
             except ValueError as exc:
                 recovered = None
                 add("channels", False, "recovered: %s" % exc)
@@ -3867,6 +3945,7 @@ def evaluate_row(ev):
             per, overall, failed, info = decide_channels(
                 ev["persisted"], samples, miss_samples, start,
                 end, channels, loss, reported_total, recovered,
+                deferred,
                 liveness_suffix=loss["liveness_suffix"])
             attributed = info.get("attributed", {})
             rec["channels"] = per
@@ -3875,6 +3954,7 @@ def evaluate_row(ev):
                 "channels": list(channels),
                 "overall": overall,
                 "bounds": dict(info.get("bounds", {})),
+                "reliefs": dict(info.get("reliefs", {})),
                 "shortfalls": dict(info.get("shortfalls", {})),
                 "allowances": dict(info.get("allowances", {})),
                 "attributed": dict(attributed),
