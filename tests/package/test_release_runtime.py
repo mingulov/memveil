@@ -44,7 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]
                        / "tools"))
 
-from sealed_fixture import dev_tarball
+from dev_fixture import dev_tarball
 
 ROOT = Path(__file__).resolve().parents[2]
 VALID_EMPTY = os.environ.get(

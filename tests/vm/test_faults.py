@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""F2-7: multi-channel faults through the sealed record.
+"""F2-7: multi-channel faults through the dev record.
 
 Seven scenarios in one pinned guest: truncated lc/cp objects
 refuse with exit 3 and zero BPF residue; SIGTERM mid-capture
@@ -13,12 +13,13 @@ during attach leaves no pre-window records. Helper tests do
 not substitute: every scenario drives the real binary, real
 attach, and real rings.
 
-The guest runs the verified record binary directly with the
-guest-matched profile and no bridge; it never invokes the
-dev consumer. The host binds the retained seal (binary plus
-three channel objects plus profile), the locked guest
-kernel, and the pinned-guest oracle fixture before boot,
-and the guest re-verifies the bytes it actually uses.
+The guest runs the dev-tree record binary directly with
+the guest-matched profile and no bridge; it never invokes
+the dev consumer. The host measures the dev inputs
+(binary plus three channel objects plus profile), the
+locked guest kernel, and the pinned-guest oracle fixture
+before boot, and the guest re-verifies the bytes it
+actually uses.
 """
 
 import fcntl
@@ -28,7 +29,6 @@ import os
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 from pathlib import Path
 
@@ -38,7 +38,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "stress-consumer"))
 
-import candidate_pins as pins  # noqa: E402
 from consume import parse_oracle_log, scripted_expectation
 from evidence_retention import (VerifiedExports, expected_from_verified,
                                 retain_failure, snapshot_exports)
@@ -56,12 +55,12 @@ TESTS = os.path.join(REPO, "tests")
 ARM_ENV = "MEMVEIL_VM_LIFECYCLE"
 FAULTS_TIMEOUT = 1500
 
-# Retained seal this gate binds: every digest is re-checked
-# against the named files before boot; drift refuses. The
-# expected values live in candidate_pins (the single pin
-# file for the repeat runners); the object and profile
-# pins also match the committed fixtures, cross-checked
-# by the unarmed suite.
+# Dev inputs this gate measures: the host hashes the dev
+# binary, channel objects, and profile before boot, and
+# the guest re-measures the bytes it actually uses; any
+# mid-run change refuses. Fixture pins (guest kernel,
+# oracle, profile doc) are re-checked against their
+# committed sources, cross-checked by the unarmed suite.
 
 # Locked guest kernel, mirrored from the frozen
 # tests/vm/kernels.lock.json row "7.0": the vng version tag
@@ -82,9 +81,9 @@ MODULES_MANIFEST_SHA256 = "921ffc5864bff7d52b128f907d8f439" \
 PROFILE_REL = os.path.join(
     "profiles", "linux-x86_64-7.0-reference.json")
 PROFILE_ID = "linux-x86_64-7.0-reference"
-# Reviewed profile doc pin (checkout bytes, seal-independent
-# owner like the battery's): must equal the seal's profile
-# member, enforced by the pin cross-check test.
+# Reviewed profile doc pin (checkout bytes, owned like
+# the battery's): the guest loads this exact doc,
+# enforced by the pin cross-check test.
 PROFILE_SHA256 = "bd1daaabdb6378abf485df94ffb3645a" \
     "96febbc0167c78cd75465c53f6b71484"
 PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
@@ -102,115 +101,6 @@ def sha_file(path):
         for chunk in iter(lambda: handle.read(1048576), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def seal_pins():
-    """The retained seal this gate binds, as a pins dict."""
-    return pins.seal_pins()
-
-
-def verify_seal(candidate_path, bundle_path, pins=None):
-    """Verify one retained seal from explicit paths, fully.
-
-    Checks the manifest digest, schema, source and tree,
-    the bundle size and hash, then opens the tarball and
-    checks the inner manifest plus the five member hashes
-    this gate runs (binary, three channel objects, bound
-    profile). Returns the binding dict the run carries. Any
-    absence, drift, or mix refuses with a precise reason.
-    """
-    pins = pins or seal_pins()
-    if not candidate_path or not os.path.isfile(candidate_path):
-        raise ValueError("candidate manifest missing: %r"
-                         % (candidate_path,))
-    if sha_file(candidate_path) != pins["candidate_sha256"]:
-        raise ValueError("candidate manifest digest drift: %s"
-                         % candidate_path)
-    try:
-        with open(candidate_path) as handle:
-            manifest = json.load(handle)
-    except ValueError as exc:
-        raise ValueError("candidate manifest unparsable: %s (%s)"
-                         % (candidate_path, exc))
-    if manifest.get("schema") != pins["schema"]:
-        raise ValueError("candidate schema drift: %r"
-                         % manifest.get("schema"))
-    source = manifest.get("source", {})
-    if source.get("commit") != pins["source_commit"] \
-            or source.get("tree") != pins["source_tree"]:
-        raise ValueError("candidate source drift: %r" % (source,))
-    if manifest.get("bundle_manifest_sha256") \
-            != pins["bundle_manifest_sha256"]:
-        raise ValueError("candidate bundle manifest drift")
-    files = manifest.get("files", {})
-    for name, want in pins["files"].items():
-        if files.get(name) != want:
-            raise ValueError("candidate file drift: %s" % name)
-    # The manifest bytes are already digest-bound above,
-    # so this lookup only navigates them: the bundle entry
-    # is the one carrying the pinned bytes, under whatever
-    # name the seal tagged it (legacy bundle.tar.gz or
-    # versioned memveil-<version>.tar.gz).
-    bundle = None
-    for entry in manifest.get("artifacts", []):
-        if entry.get("sha256") == pins["bundle_sha256"] \
-                and str(entry.get("size")) \
-                == str(pins["bundle_size"]):
-            bundle = entry
-    if bundle is None:
-        raise ValueError("candidate bundle entry missing")
-    if not bundle_path or not os.path.isfile(bundle_path):
-        raise ValueError("candidate bundle missing: %r" % (bundle_path,))
-    if sha_file(bundle_path) != pins["bundle_sha256"]:
-        raise ValueError("candidate bundle bytes drift")
-    if os.path.getsize(bundle_path) != pins["bundle_size"]:
-        raise ValueError("candidate bundle size drift")
-    try:
-        archive = tarfile.open(bundle_path, "r:gz")
-    except (tarfile.TarError, OSError) as exc:
-        raise ValueError("candidate bundle unreadable: %s" % exc)
-    try:
-        entries = archive.getmembers()
-        members = {m.name: m for m in entries if m.isfile()}
-        # The tarball bytes are already digest-bound above,
-        # so the top dir is authenticated: read it from the
-        # members instead of pinning one seal's tag.
-        tops = {m.name.rstrip("/").split("/")[0]
-                for m in entries}
-        if len(tops) != 1:
-            raise ValueError(
-                "candidate bundle has no single top dir")
-        root = tops.pop() + "/"
-        inner = members.get(root + "MANIFEST.json")
-        if inner is None:
-            raise ValueError("candidate bundle lacks inner manifest")
-        got = hashlib.sha256(
-            archive.extractfile(inner).read()).hexdigest()
-        if got != pins["bundle_manifest_sha256"]:
-            raise ValueError("candidate inner manifest drift")
-        for name, want in pins["files"].items():
-            member = members.get(root + name)
-            if member is None:
-                raise ValueError("candidate bundle lacks %s" % name)
-            got = hashlib.sha256(
-                archive.extractfile(member).read()).hexdigest()
-            if got != want:
-                raise ValueError("candidate bundle member drift: %s"
-                                 % name)
-    except (tarfile.TarError, OSError, KeyError) as exc:
-        raise ValueError("candidate bundle member unreadable: %s" % exc)
-    finally:
-        archive.close()
-    return {
-        "manifest_sha256": pins["candidate_sha256"],
-        "schema": manifest["schema"],
-        "source": {"commit": pins["source_commit"],
-                   "tree": pins["source_tree"]},
-        "bundle_manifest_sha256": pins["bundle_manifest_sha256"],
-        "files": dict(pins["files"]),
-        "bundle": {"sha256": pins["bundle_sha256"],
-                   "size": pins["bundle_size"]},
-    }
 
 
 def pinned_lock_entry(repo):
@@ -274,13 +164,11 @@ def verify_oracle(ko_path=None, provenance_path=None):
     }
 
 
-def verify_profile(repo, bundle_path):
-    """Verify the bound profile member plus its reviewed doc.
+def verify_profile(repo):
+    """Verify the reviewed checkout profile doc.
 
-    The seal member must parse and name the bound profile
-    id, and its bytes must equal the reviewed checkout doc
-    byte for byte; the doc itself must carry the pinned id
-    and digest. Returns the profile binding.
+    The doc must parse, name the bound profile id, and
+    carry the pinned digest. Returns the profile binding.
     """
     doc_path = os.path.join(repo, PROFILE_REL)
     try:
@@ -293,63 +181,52 @@ def verify_profile(repo, bundle_path):
                          % doc.get("profile_id"))
     if sha_file(doc_path) != PROFILE_SHA256:
         raise ValueError("bound profile digest drift")
-    try:
-        archive = tarfile.open(bundle_path, "r:gz")
-    except (tarfile.TarError, OSError) as exc:
-        raise ValueError("candidate bundle unreadable: %s" % exc)
-    try:
-        entries = archive.getmembers()
-        tops = {m.name.rstrip("/").split("/")[0]
-                for m in entries}
-        if len(tops) != 1:
-            raise ValueError(
-                "candidate bundle has no single top dir")
-        member = archive.getmember(
-            tops.pop() + "/profiles/"
-            "linux-x86_64-7.0-reference.json")
-        if not member.isfile():
-            raise ValueError("bound profile member not a file")
-        member_bytes = archive.extractfile(member).read()
-    except (KeyError, tarfile.TarError, OSError) as exc:
-        raise ValueError("bound profile member unreadable: %s" % exc)
-    finally:
-        archive.close()
-    try:
-        member_doc = json.loads(member_bytes.decode("utf-8"))
-    except ValueError as exc:
-        raise ValueError("bound profile member unparsable: %s" % exc)
-    if member_doc.get("profile_id") != PROFILE_ID:
-        raise ValueError("bound profile member id drift: %r"
-                         % member_doc.get("profile_id"))
-    with open(doc_path, "rb") as handle:
-        if handle.read() != member_bytes:
-            raise ValueError("bound profile member differs from "
-                             "the reviewed profile doc")
     return {"sha256": PROFILE_SHA256, "profile_id": PROFILE_ID}
 
 
-def verify_faults_inputs(repo, candidate_path, bundle_path):
-    """Verify every sealed faults input; return the binding.
+def measure_dev_inputs(repo):
+    """Hash the dev-tree record inputs the leg runs.
 
-    The retained seal (binary, three channel objects, bound
-    profile), the locked guest kernel, and the pinned-guest
-    oracle fixture are each re-hashed against their pins;
-    any drift refuses before boot.
+    The binary and the three channel objects are measured,
+    not pinned: the guest re-measures the same shared
+    bytes, so a mid-run rebuild refuses at identity.
     """
-    seal = verify_seal(candidate_path, bundle_path)
-    files = seal["files"]
+    inputs = {
+        "binary": os.path.join(repo, "build", "memveil"),
+        "lc": os.path.join(
+            repo, "build", "bpf", "swiotlb_lifecycle.bpf.o"),
+        "cp": os.path.join(
+            repo, "build", "bpf", "swiotlb_copy.bpf.o"),
+        "attempt": os.path.join(
+            repo, "build", "bpf", "swiotlb_attempt.bpf.o"),
+    }
+    measured = {}
+    for name, path in inputs.items():
+        if not os.path.isfile(path):
+            raise ValueError("dev faults input missing: %s"
+                             % path)
+        measured[name] = {"sha256": sha_file(path)}
+    return measured
+
+
+def verify_faults_inputs(repo):
+    """Measure every faults input; return the binding.
+
+    The dev-tree record inputs (binary, three channel
+    objects) are hashed, the bound profile, the locked
+    guest kernel, and the pinned-guest oracle fixture
+    are re-checked against their pins; any absence or
+    drift refuses before boot.
+    """
+    measured = measure_dev_inputs(repo)
     return {
-        "candidate": seal,
         "objects": {
-            "lc": {"sha256": files[
-                "bpf/swiotlb_lifecycle.bpf.o"]},
-            "cp": {"sha256": files[
-                "bpf/swiotlb_copy.bpf.o"]},
-            "attempt": {"sha256": files[
-                "bpf/swiotlb_attempt.bpf.o"]},
+            "lc": measured["lc"],
+            "cp": measured["cp"],
+            "attempt": measured["attempt"],
         },
-        "binary": {"sha256": files["bin/memveil"]},
-        "profile": verify_profile(repo, bundle_path),
+        "binary": measured["binary"],
+        "profile": verify_profile(repo),
         "oracle": verify_oracle(),
         "guest": verify_kernel_lock(repo),
     }
@@ -361,7 +238,7 @@ def check_faults_identity(ident, binding, files):
     Returns a reason list (empty ok): the booted release
     and the live BTF bytes must equal the pinned
     expectations, every measured input digest must equal
-    the manifest-bound bytes, and the exported profile must
+    the boot-time bytes, and the exported profile must
     name the bound id with the bound bytes. Independent of
     the guest's own gate.
     """
@@ -383,11 +260,11 @@ def check_faults_identity(ident, binding, files):
         if digests.get(channel) != objects.get(
                 channel, {}).get("sha256"):
             bad.append("guest measured %s bytes differ from "
-                       "the seal" % channel)
+                       "the boot binding" % channel)
     if digests.get("binary") != binding.get(
             "binary", {}).get("sha256"):
         bad.append("guest measured binary bytes differ from "
-                   "the seal")
+                   "the boot binding")
     profile = binding.get("profile", {})
     if digests.get("profile") != profile.get("sha256"):
         bad.append("guest measured profile bytes differ from "
@@ -440,14 +317,12 @@ def verify_faults_exports(tmp, names, binding):
     return VerifiedExports(got, verified)
 
 
-def boot_faults_guest(binding, candidate_path, bundle_path):
-    """Boot the pinned guest once for the sealed faults flow."""
+def boot_faults_guest(binding):
+    """Boot the pinned guest once for the faults flow."""
     from test_attempt_capture import gate_prefix
     from harness_env import check_harness_versions
     from kernel_matrix import verify_entry_cache
     from vm_process import run_owned_guest
-    sys.path.insert(0, TESTS)
-    from support.candidate_input import load
     prefix, env = gate_prefix()
     harness = check_harness_versions(prefix[-1])
     lock_dir = Path(REPO) / "build" / "vm"
@@ -467,15 +342,6 @@ def boot_faults_guest(binding, candidate_path, bundle_path):
         ok, why, ref = verify_entry_cache(home, entry)
         if not ok:
             raise ValueError("pinned guest cache not ready: %s" % why)
-        selected = load()
-        if selected is None:
-            raise ValueError("candidate env missing for the guest")
-        if selected.manifest_path \
-                != Path(candidate_path).absolute() \
-                or selected.bundle \
-                != Path(bundle_path).absolute():
-            raise ValueError("candidate env names files outside "
-                             "the verified binding")
     except BaseException:
         lease.close()
         raise
@@ -870,7 +736,7 @@ def judge_faults_capture(got, expect_decision=None):
     return sorted(bad)
 
 
-def _faults_boot_seams(monkeypatch, selected):
+def _faults_boot_seams(monkeypatch):
     monkeypatch.syspath_prepend(TESTS)
     monkeypatch.setattr('test_attempt_capture.gate_prefix',
                         lambda: (['vng'], {}))
@@ -879,23 +745,13 @@ def _faults_boot_seams(monkeypatch, selected):
     monkeypatch.setattr('kernel_matrix.verify_entry_cache',
                         lambda home, entry: (True, 'cached',
                                              '/fake/ref'))
-    monkeypatch.setattr('support.candidate_input.load',
-                        lambda: selected)
 
 
 def test_boot_faults_guest_rewritten_tmpdir_refused(tmp_path,
                                                     monkeypatch):
     import tempfile
-    from types import SimpleNamespace
     from unittest import mock
-    manifest = tmp_path / 'candidate.json'
-    manifest.write_text('{}')
-    bundle = tmp_path / 'bundle.tar.gz'
-    bundle.write_bytes(b'fake')
-    selected = SimpleNamespace(
-        manifest_path=manifest.absolute(),
-        bundle=bundle.absolute(), digest='f' * 64)
-    _faults_boot_seams(monkeypatch, selected)
+    _faults_boot_seams(monkeypatch)
     hostile = tmp_path / 't"mp'
     hostile.mkdir()
     monkeypatch.setenv('TMPDIR', str(hostile))
@@ -903,50 +759,35 @@ def test_boot_faults_guest_rewritten_tmpdir_refused(tmp_path,
     binding = {'guest': verify_kernel_lock(REPO)}
     with mock.patch('vm_process.run_owned_guest') as spawned:
         with pytest.raises(ValueError, match='launcher shell'):
-            boot_faults_guest(binding, str(manifest), str(bundle))
+            boot_faults_guest(binding)
     assert spawned.call_count == 0
 
 
 def test_boot_faults_guest_honest_tmpdir_reaches_boot(tmp_path,
                                                       monkeypatch):
-    from types import SimpleNamespace
     from unittest import mock
-    manifest = tmp_path / 'candidate.json'
-    manifest.write_text('{}')
-    bundle = tmp_path / 'bundle.tar.gz'
-    bundle.write_bytes(b'fake')
-    selected = SimpleNamespace(
-        manifest_path=manifest.absolute(),
-        bundle=bundle.absolute(), digest='f' * 64)
-    _faults_boot_seams(monkeypatch, selected)
+    _faults_boot_seams(monkeypatch)
     binding = {'guest': verify_kernel_lock(REPO)}
     with mock.patch('vm_process.run_owned_guest') as spawned:
         spawned.side_effect = ValueError('sentinel-reached-boot')
         with pytest.raises(ValueError,
                            match='sentinel-reached-boot'):
-            boot_faults_guest(binding, str(manifest), str(bundle))
+            boot_faults_guest(binding)
     assert spawned.call_count == 1
 
 
 def test_faults_multi_channel():
     if os.environ.get(ARM_ENV) != "1":
         pytest.skip(
-            "sealed faults gate needs %s=1 with the retained "
-            "seal named" % ARM_ENV)
-    candidate_path = os.environ.get("MV_CANDIDATE_MANIFEST", "")
-    bundle_path = os.environ.get("MV_BUNDLE_TARBALL", "")
-    if not candidate_path or not bundle_path:
-        pytest.fail("armed but the retained seal is unnamed: set "
-                    "MV_CANDIDATE_MANIFEST and MV_BUNDLE_TARBALL")
+            "faults gate needs %s=1 with a dev build "
+            "present" % ARM_ENV)
     try:
-        binding = verify_faults_inputs(
-            REPO, candidate_path, bundle_path)
+        binding = verify_faults_inputs(REPO)
     except (ValueError, OSError) as exc:
         pytest.fail("armed but %s" % exc)
     tmp = None
     try:
-        tmp, proc = boot_faults_guest(
-            binding, candidate_path, bundle_path)
+        tmp, proc = boot_faults_guest(binding)
         assert proc.returncode == 0, \
             "guest failed: %s" % proc.stderr[-2000:]
         names = ["identity.json", "profile.json", "faults.json",

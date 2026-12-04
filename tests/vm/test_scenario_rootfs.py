@@ -46,16 +46,6 @@ kmt = _load_tool()
 
 # Documented 4-way equality bytes (deb, manifest, sealed fixture,
 # release set) for the sealed source.
-SEALED_COMMIT = "6524853d6200183369db1aaf01bc9780edcf1bd1"
-SEALED_ATTEMPT = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
-    "f1f9119f9f5ec2c07ad24391"
-SEALED_LIFECYCLE = "a92821e800ad1904b9094ff4d866cb6410056e0e" \
-    "803e9cab984e82d5c33b6d9e"
-SEALED_COPY = "21a91a9b16f2140c9b2365c6deedf43e4b47aec8" \
-    "6132ab8229fa23ef7c443a83"
-SEALED_JOURNAL = "0e59acd8c4aeb97107587f82ed55e03e" \
-    "05266990f12f1bba31d546925a2971ad"
-
 NEG_SHAS = {"renamed_field": "11" * 32,
             "widened_layout": "22" * 32,
             "wrong_shift": "33" * 32,

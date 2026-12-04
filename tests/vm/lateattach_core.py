@@ -5,18 +5,14 @@
 Ports the blocked late-attach gate onto the reviewed
 test-only Rust consumer (tests/vm/stress-consumer/) and the
 guest-targeted oracle fixture: the two late-attach phases
-drive the same consumer binary with digest-pinned sealed
+drive the same consumer binary with measured dev-tree
 objects and no bridge.
 
-This module binds every executed byte (seal, objects,
+This module binds every executed byte (dev inputs,
 oracle fixture, pinned guest kernel, profile), stages the
 consumer at build/vm/mv_consume, and writes and
 re-verifies the late-attach input manifest. The object
-supply points are shared with the battery core: the seal
-pins live in exactly one pin file
-(tests/vm/candidate_pins.py plus the battery
-profile/guest pins), so the re-pin at seal is a
-pin-file change there, documented in the port report.
+supply points are shared with the battery core.
 All judging stays with the kept late-attach judges
 (tests/vm/test_late_attach.py), imported verbatim by the
 runner; live boots stay in the runner.
@@ -25,6 +21,7 @@ runner; live boots stay in the runner.
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -33,11 +30,16 @@ sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.join(_HERE, "stress-consumer"))
 
 import battery_core as bcore  # noqa: E402
-import candidate_pins as pins  # noqa: E402
 import lateattach_guest  # noqa: E402
 import guest_oracle  # noqa: E402
 
-SCHEMA = "memveil-lateattach-inputs/1"
+SCHEMA = "memveil-lateattach-inputs/2"
+
+# Staged current objects, single-sourced from the battery
+# core's fixture pins.
+FIXTURE_LC_SHA256 = bcore.FIXTURE_LC_SHA256
+FIXTURE_CP_SHA256 = bcore.FIXTURE_CP_SHA256
+FIXTURE_ATTEMPT_SHA256 = bcore.FIXTURE_ATTEMPT_SHA256
 
 # Guest-inputs delivery: the full guest argv no longer
 # fits the kernel command line once vng base64-encodes the
@@ -121,21 +123,18 @@ def guest_binding(repo):
     return binding
 
 
-def materialize(repo, work, candidate_path, bundle_path):
-    """Write the sealed bytes under work, verified.
+def materialize(repo, work):
+    """Stage the dev-tree run inputs under work, measured.
 
-    Shared supply points with the battery core: verifies
-    the explicit candidate seal, extracts the sealed binary
-    plus the three objects and the bound profile, and
-    cross-checks the committed Aya fixtures. The lateattach
-    guest executes the consumer over the sealed
-    lifecycle/copy pair plus the oracle fixture; the
-    attempt object, the sealed binary, and the profile ride
-    as supplied slots the manifest binds. Any drift
-    refuses.
+    Shared supply points with the battery core: stages
+    the dev binary plus the three objects and the bound
+    profile. The lateattach guest executes the consumer
+    over the dev lifecycle/copy pair plus the oracle
+    fixture; the attempt object, the binary, and the
+    profile ride as supplied slots the manifest binds.
+    Any absence refuses.
     """
-    return bcore.materialize(repo, work, candidate_path,
-                             bundle_path)
+    return bcore.materialize(repo, work)
 
 
 def stage_consumer(dest_root, built):
@@ -217,7 +216,7 @@ def write_input_manifest(path, inputs, consumer, cases, argv,
                     "sha256": inputs["profile"]["sha256"],
                     "profile_id":
                         inputs["profile"]["profile_id"]},
-        "candidate": inputs["candidate"],
+        "build": inputs["build"],
         "oracle": dict(inputs["oracle"],
                        ko_provenance_sha256=sha_file(
                            guest_oracle.FIXTURE_PROVENANCE)),
@@ -241,14 +240,14 @@ def verify_input_manifest(manifest, consumer_path=None):
         return ["manifest schema %r" % (manifest.get("schema"),)]
     for field in ("runner_commit", "runner_argv", "cases",
                   "consumer", "binary", "objects",
-                  "guest_inputs", "profile", "candidate",
+                  "guest_inputs", "profile", "build",
                   "oracle", "guest"):
         if field not in manifest:
             bad.append("manifest lacks %s" % field)
     if bad:
         return sorted(bad)
     for field in ("consumer", "binary", "objects",
-                  "guest_inputs", "profile", "candidate",
+                  "guest_inputs", "profile", "build",
                   "oracle", "guest"):
         if not isinstance(manifest.get(field), dict):
             bad.append("manifest %s is not a mapping" % field)
@@ -280,35 +279,12 @@ def verify_input_manifest(manifest, consumer_path=None):
             continue
         if got != entry.get("sha256"):
             bad.append("%s bytes differ from manifest" % label)
-    want = {"attempt": pins.ATTEMPT_SHA256,
-            "lc": pins.LC_SHA256, "cp": pins.CP_SHA256}
-    for channel, digest in want.items():
-        if manifest["objects"].get(channel, {}).get("sha256") \
-                != digest:
-            bad.append("%s object is not the sealed candidate bytes"
-                       % channel)
-    candidate = manifest.get("candidate", {})
-    files = candidate.get("files", {})
-    if manifest["binary"].get("sha256") != files.get(
-            "bin/memveil"):
-        bad.append("binary is not the sealed candidate bytes")
-    for member, channel in (
-            ("bpf/swiotlb_attempt.bpf.o", "attempt"),
-            ("bpf/swiotlb_lifecycle.bpf.o", "lc"),
-            ("bpf/swiotlb_copy.bpf.o", "cp")):
-        if manifest["objects"].get(channel, {}).get("sha256") \
-                != files.get(member):
-            bad.append("%s object differs from the seal"
-                       % channel)
-    if candidate.get("source", {}).get("commit") \
-            != pins.SOURCE_COMMIT:
-        bad.append("candidate source drift")
-    if candidate.get("bundle_manifest_sha256") \
-            != pins.BUNDLE_MANIFEST_SHA256:
-        bad.append("candidate bundle manifest drift")
-    if candidate.get("bundle", {}).get("sha256") \
-            != pins.BUNDLE_SHA256:
-        bad.append("candidate bundle drift")
+    build = manifest.get("build", {})
+    if not re.fullmatch("[0-9a-f]{40}",
+                        build.get("source_commit") or ""):
+        bad.append("build commit differs")
+    if build.get("tree_clean") not in (True, False):
+        bad.append("build cleanliness differs")
     if manifest["profile"].get("profile_id") \
             != bcore.PROFILE_ID:
         bad.append("profile id drift")

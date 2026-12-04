@@ -107,7 +107,7 @@ def run_guest(sub, timeout=900, network=False):
     cmd += [
         f"--rwdir=/tmp/export={export}",
         "--exec",
-        guest_exec_command(sub, work, REPO, selected),
+        guest_exec_command(sub, work, REPO),
     ]
     try:
         from vm_process import run_owned_guest
@@ -147,7 +147,7 @@ def verify_exports(tmp, sub, names):
         identity = json.loads(got["identity.json"].read_text())
         for key in ("release", "config_sha", "btf_sha"):
             assert identity[key] == expected[key], "guest kernel identity drift: " + key
-        paths = guest_artifact_paths(sub, REPO, selected)
+        paths = guest_artifact_paths(sub, REPO)
         checks = dict(paths)
         checks["ko_sha"] = Path(ORACLE_KO)
         for key, path in checks.items():

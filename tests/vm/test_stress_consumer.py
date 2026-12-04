@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stress-pair runner: baseline vs candidate identity comparison.
+"""Stress-pair runner: baseline vs current identity comparison.
 
 Unarmed (default) the runner self-tests offline: pinned-byte
 verification of both object pairs, consumer build plus decoder
@@ -12,17 +12,16 @@ manifest checks. No boot, no privileges. Standalone:
 
 Armed (MEMVEIL_VM_STRESS=1 with --inputs/--out, prepared but
 requiring a live-VM lease) the runner boots one pinned guest,
-runs the baseline pair then the candidate pair through
+runs the baseline pair then the current pair through
 identity controls, a quiet phase, and a paced overlap phase,
 re-derives every verdict host-side from the exported
 observations, and writes stamped receipts. The --inputs
 surface is stress-only: it resolves the two named
 lifecycle/copy pairs and passes those paths to the same
 consumer; bytes must equal the pinned pairs either way.
---bundle/--candidate name the retained seal explicitly and
-are required for every armed run; --expect-release refuses
+--expect-release refuses
 when it conflicts with the pinned guest release; --mode q3
-runs the adapter gate only (candidate then baseline,
+runs the adapter gate only (current then baseline,
 controls plus the quiet phase, no comparison). The guest
 command line carries only the staged inputs filename: the
 full inputs doc travels through the shared export dir, and
@@ -42,7 +41,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -50,7 +48,6 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "stress-consumer"))
-import candidate_pins as pins
 import stress_core as core
 import stress_guest
 import guest_oracle
@@ -178,29 +175,14 @@ def self_test_pins():
                    and got == want, got[:16]) and ok
     for rel, want in [
             ("tests/vm/fixtures/aya/swiotlb_lifecycle.bpf.o",
-             pins.LC_SHA256),
-            ("tests/vm/fixtures/aya/swiotlb_copy.bpf.o", pins.CP_SHA256),
+             core.FIXTURE_LC_SHA256),
+            ("tests/vm/fixtures/aya/swiotlb_copy.bpf.o",
+             core.FIXTURE_CP_SHA256),
             ("tests/vm/fixtures/aya/swiotlb_attempt.bpf.o",
-             pins.ATTEMPT_SHA256)]:
+             core.FIXTURE_ATTEMPT_SHA256)]:
         got = sha_file(str(REPO / rel))
         ok = check("pins-%s" % rel.rsplit("/", 1)[1].split(".")[0],
                    got == want, got[:16]) and ok
-    seal = [REPO / "dist" / "candidate.json",
-            Path(pins.dist_bundle_tarball(REPO))]
-    if not all(p.is_file() for p in seal):
-        print("ok pins-candidate SKIP (no dist/ seal in tree; "
-              "explicit-path seals covered by candidate-flags-*)")
-    else:
-        try:
-            binding = core.load_candidate_binding(str(REPO))
-            ok = check("pins-candidate",
-                       binding["bundle"]["sha256"] == pins.BUNDLE_SHA256
-                       and binding["source"]["commit"]
-                       == pins.SOURCE_COMMIT
-                       and binding["source"]["tree"]
-                       == pins.SOURCE_TREE) and ok
-        except (ValueError, OSError, KeyError) as exc:
-            ok = check("pins-candidate", False, str(exc)) and ok
     try:
         oracle = core.oracle_digest(str(REPO))
         ok = check("pins-oracle",
@@ -273,7 +255,7 @@ def self_test_consumer_build():
     ok = check("build-sha-agrees",
                parsed["sha256"] == sha_file(
                    str(REPO / "tests/vm/fixtures/aya/swiotlb_lifecycle.bpf.o"))
-               == pins.LC_SHA256) and ok
+               == core.FIXTURE_LC_SHA256) and ok
     return ok
 
 
@@ -718,7 +700,7 @@ def self_test_compare():
         {"M": 10, "D": 200, "complete": True}, "syn")
     ok = check("compare-regression", verdict == "REGRESSION"
                and reasons, verdict) and ok
-    # A higher candidate ratio regresses even under the ceiling.
+    # A higher current ratio regresses even under the ceiling.
     verdict, _, _ = core.compare_pairs(
         {"M": 1, "D": 200, "complete": True},
         {"M": 2, "D": 200, "complete": True}, "syn")
@@ -747,11 +729,9 @@ def self_test_manifest(tmp, pairs):
     """Input manifest checks: exact bytes bind, tamper refuses."""
     ok = True
     try:
-        candidate = core.load_candidate_binding(str(REPO))
+        build = core.launch_build(str(REPO))
     except (ValueError, OSError) as exc:
-        print("ok manifest-verify SKIP (no dist/ seal in tree: %s)"
-              % str(exc)[:120])
-        return True
+        return check("manifest-verify", False, str(exc))
     consumer = {"sha256": sha_file(core.CONSUMER_RELEASE),
                 "build": {"profile": "release"}}
     try:
@@ -769,7 +749,7 @@ def self_test_manifest(tmp, pairs):
         return check("manifest-inputs-stage", False,
                      str(exc)[:200])
     manifest = core.write_input_manifest(
-        path, pairs, candidate, consumer, oracle,
+        path, pairs, build, consumer, oracle,
         ["test_stress_consumer.py", "--self-test"], commit,
         guest_inputs=staged)
     ok = check("manifest-verify",
@@ -812,6 +792,11 @@ def self_test_manifest(tmp, pairs):
                any("q3" in reason for reason in
                    core.verify_input_manifest(inputs_dropped)),
                "dropped entry passed") and ok
+    build_tampered = json.loads(open(path).read())
+    build_tampered["pairs"]["c9"]["binding"]["build"][
+        "source_commit"] = "not-a-commit"
+    ok = check("manifest-build-tamper",
+               core.verify_input_manifest(build_tampered) != []) and ok
     return ok
 
 
@@ -915,16 +900,10 @@ def self_test_guest_oracle(tmp, pairs):
     except ValueError:
         ok = check("oracle-vermagic-trunc", True) and ok
     # The manifest binds the fixture digest; drift refuses.
-    candidate = {"schema": "memveil-candidate/2",
-                 "source": {"commit": pins.SOURCE_COMMIT,
-                            "tree": pins.SOURCE_TREE},
-                 "bundle_manifest_sha256": pins.BUNDLE_MANIFEST_SHA256,
-                 "files": {
-                     "bpf/swiotlb_lifecycle.bpf.o": pins.LC_SHA256,
-                     "bpf/swiotlb_copy.bpf.o": pins.CP_SHA256,
-                     "bpf/swiotlb_attempt.bpf.o": pins.ATTEMPT_SHA256},
-                 "bundle": {"sha256": pins.BUNDLE_SHA256,
-                            "size": pins.BUNDLE_SIZE}}
+    try:
+        build = core.launch_build(str(REPO))
+    except (ValueError, OSError) as exc:
+        return check("oracle-manifest-bind", False, str(exc)) and ok
     consumer = {"sha256": sha_file(core.CONSUMER_RELEASE),
                 "build": {"profile": "release"}}
     try:
@@ -942,7 +921,7 @@ def self_test_guest_oracle(tmp, pairs):
         return check("oracle-manifest-bind", False,
                      str(exc)[:160]) and ok
     manifest = core.write_input_manifest(
-        oracle_path, pairs, candidate,
+        oracle_path, pairs, build,
         consumer, oracle, ["self-test"], commit,
         guest_inputs=oracle_staged)
     ok = check("oracle-manifest-bind",
@@ -2391,178 +2370,18 @@ def self_test_forensics(tmp):
     return ok
 
 
-# -- Unarmed self-test: explicit seals ------------------------
+# -- Unarmed self-test: armed entry ---------------------------
 
-def build_fixture_seal(root, name, payload, entry_name="bundle.tar.gz",
-                       top="bundle"):
-    """Write one synthetic seal; returns (candidate, bundle, pins).
-
-    entry_name/top spell the artifact name and tarball top
-    dir (legacy defaults; versioned seals pass their tag).
-    """
-    os.makedirs(root, exist_ok=True)
-    members = {
-        top + "/MANIFEST.json": b'{"seal": "%s"}' % name.encode(),
-        top + "/bpf/swiotlb_lifecycle.bpf.o": b"LC:" + payload,
-        top + "/bpf/swiotlb_copy.bpf.o": b"CP:" + payload,
-        top + "/bpf/swiotlb_attempt.bpf.o": b"AT:" + payload,
-    }
-    bundle_path = os.path.join(root, entry_name)
-    with tarfile.open(bundle_path, "w:gz") as archive:
-        for mname in sorted(members):
-            info = tarfile.TarInfo(mname)
-            info.size = len(members[mname])
-            info.mtime = 0
-            archive.addfile(info, io.BytesIO(members[mname]))
-    inner = hashlib.sha256(
-        members[top + "/MANIFEST.json"]).hexdigest()
-    files = {"bpf/swiotlb_lifecycle.bpf.o": hashlib.sha256(
-                 members[top + "/bpf/swiotlb_lifecycle.bpf.o"]).hexdigest(),
-             "bpf/swiotlb_copy.bpf.o": hashlib.sha256(
-                 members[top + "/bpf/swiotlb_copy.bpf.o"]).hexdigest(),
-             "bpf/swiotlb_attempt.bpf.o": hashlib.sha256(
-                 members[top + "/bpf/swiotlb_attempt.bpf.o"]).hexdigest()}
-    manifest = {
-        "schema": "memveil-candidate/2",
-        "source": {"commit": "c" * 40, "tree": "t" * 40},
-        "bundle_manifest_sha256": inner,
-        "files": files,
-        "artifacts": [{"name": entry_name,
-                       "sha256": sha_file(bundle_path),
-                       "size": os.path.getsize(bundle_path)}],
-    }
-    candidate_path = os.path.join(root, "candidate.json")
-    with open(candidate_path, "w") as handle:
-        handle.write(json.dumps(manifest, indent=2,
-                                sort_keys=True) + "\n")
-    pins = {"candidate_sha256": sha_file(candidate_path),
-            "schema": "memveil-candidate/2",
-            "source_commit": "c" * 40,
-            "source_tree": "t" * 40,
-            "bundle_manifest_sha256": inner,
-            "files": files,
-            "bundle_sha256": sha_file(bundle_path),
-            "bundle_size": os.path.getsize(bundle_path)}
-    return candidate_path, bundle_path, pins
-
-
-def self_test_candidate_flags(tmp, pairs):
-    """Explicit seals: full verify passes, every mix refuses."""
+def self_test_armed_entry(tmp, pairs):
+    """Pair bytes bind; armed entry validates before booting."""
     ok = True
-    cand_a, bundle_a, pins_a = build_fixture_seal(
-        os.path.join(tmp, "seal-a"), "a", b"A" * 64)
-    cand_b, bundle_b, _pins_b = build_fixture_seal(
-        os.path.join(tmp, "seal-b"), "b", b"B" * 64)
-    try:
-        binding = core.verify_candidate_binding(
-            cand_a, bundle_a, pins_a)
-        ok = check("candidate-flags-accept",
-                   binding["files"] == pins_a["files"]
-                   and binding["bundle"]["sha256"]
-                   == pins_a["bundle_sha256"]) and ok
-    except ValueError as exc:
-        ok = check("candidate-flags-accept", False, str(exc)) and ok
-    cand_v, bundle_v, pins_v = build_fixture_seal(
-        os.path.join(tmp, "seal-v"), "v", b"V" * 64,
-        entry_name="memveil-0.2.0.tar.gz", top="memveil-0.2.0")
-    try:
-        binding = core.verify_candidate_binding(
-            cand_v, bundle_v, pins_v)
-        ok = check("candidate-flags-versioned",
-                   binding["files"] == pins_v["files"]
-                   and binding["bundle"]["sha256"]
-                   == pins_v["bundle_sha256"]) and ok
-    except ValueError as exc:
-        ok = check("candidate-flags-versioned", False,
-                   str(exc)) and ok
-    cases = []
-    # Missing inputs refuse.
-    cases.append(("missing-candidate",
-                  os.path.join(tmp, "absent.json"), bundle_a, pins_a))
-    cases.append(("missing-bundle",
-                  cand_a, os.path.join(tmp, "absent.tar.gz"), pins_a))
-    # Altered bytes refuse (flipped copies).
-    alt_cand = os.path.join(tmp, "alt-candidate.json")
-    blob = bytearray(open(cand_a, "rb").read())
-    blob[20] ^= 1
-    open(alt_cand, "wb").write(bytes(blob))
-    cases.append(("altered-candidate", alt_cand, bundle_a, pins_a))
-    alt_bundle = os.path.join(tmp, "alt-bundle.tar.gz")
-    blob = bytearray(open(bundle_a, "rb").read())
-    blob[40] ^= 1
-    open(alt_bundle, "wb").write(bytes(blob))
-    cases.append(("altered-bundle", cand_a, alt_bundle, pins_a))
-    # Mixed seals refuse: B's candidate names B's bundle,
-    # never A's.
-    cases.append(("mixed-manifest", cand_b, bundle_a, pins_a))
-    cases.append(("mixed-bundle", cand_a, bundle_b, pins_a))
-    for case, cand, bundle, case_pins in cases:
-        try:
-            core.verify_candidate_binding(cand, bundle, case_pins)
-            ok = check("candidate-flags-%s" % case, False,
-                       "accepted") and ok
-        except ValueError:
-            ok = check("candidate-flags-%s" % case, True) and ok
-    # Inner gates fire on their own layer: the manifest
-    # claims disagree with the tarball content while every
-    # outer check still passes.
-    skew = json.loads(open(cand_a).read())
-    skew["files"]["bpf/swiotlb_copy.bpf.o"] = "1" * 64
-    skew_cand = os.path.join(tmp, "skew-candidate.json")
-    with open(skew_cand, "w") as handle:
-        handle.write(json.dumps(skew, indent=2, sort_keys=True) + "\n")
-    skew_pins = dict(pins_a)
-    skew_pins["candidate_sha256"] = sha_file(skew_cand)
-    skew_pins["files"] = dict(pins_a["files"])
-    skew_pins["files"]["bpf/swiotlb_copy.bpf.o"] = "1" * 64
-    try:
-        core.verify_candidate_binding(skew_cand, bundle_a, skew_pins)
-        ok = check("candidate-flags-inner-member", False,
-                   "accepted") and ok
-    except ValueError as exc:
-        ok = check("candidate-flags-inner-member",
-                   "bundle member drift" in str(exc), str(exc)) and ok
-    skew_inner = json.loads(open(cand_a).read())
-    skew_inner["bundle_manifest_sha256"] = "1" * 64
-    skew_inner_cand = os.path.join(tmp, "skew-inner-candidate.json")
-    with open(skew_inner_cand, "w") as handle:
-        handle.write(json.dumps(skew_inner, indent=2,
-                                sort_keys=True) + "\n")
-    skew_inner_pins = dict(pins_a)
-    skew_inner_pins["candidate_sha256"] = sha_file(skew_inner_cand)
-    skew_inner_pins["bundle_manifest_sha256"] = "1" * 64
-    try:
-        core.verify_candidate_binding(skew_inner_cand, bundle_a,
-                                      skew_inner_pins)
-        ok = check("candidate-flags-inner-manifest", False,
-                   "accepted") and ok
-    except ValueError as exc:
-        ok = check("candidate-flags-inner-manifest",
-                   "inner manifest drift" in str(exc), str(exc)) and ok
-    unpars = os.path.join(tmp, "unparsable.json")
-    open(unpars, "w").write("{oops")
-    unpars_pins = dict(pins_a)
-    unpars_pins["candidate_sha256"] = sha_file(unpars)
-    try:
-        core.verify_candidate_binding(unpars, bundle_a, unpars_pins)
-        ok = check("candidate-flags-unparsable", False,
-                   "accepted") and ok
-    except ValueError as exc:
-        ok = check("candidate-flags-unparsable",
-                   "unparsable" in str(exc), str(exc)) and ok
     # Wrong-pair --inputs refuse at the manifest gate: the
     # copy bytes presented as the lifecycle pair are not
     # the pinned pair bytes.
-    candidate = {"schema": "memveil-candidate/2",
-                 "source": {"commit": pins.SOURCE_COMMIT,
-                            "tree": pins.SOURCE_TREE},
-                 "bundle_manifest_sha256": pins.BUNDLE_MANIFEST_SHA256,
-                 "files": {
-                     "bpf/swiotlb_lifecycle.bpf.o": pins.LC_SHA256,
-                     "bpf/swiotlb_copy.bpf.o": pins.CP_SHA256,
-                     "bpf/swiotlb_attempt.bpf.o": pins.ATTEMPT_SHA256},
-                 "bundle": {"sha256": pins.BUNDLE_SHA256,
-                            "size": pins.BUNDLE_SIZE}}
+    try:
+        build = core.launch_build(str(REPO))
+    except (ValueError, OSError) as exc:
+        return check("entry-wrong-pair", False, str(exc))
     consumer = {"sha256": sha_file(core.CONSUMER_RELEASE),
                 "build": {"profile": "release"}}
     oracle = core.oracle_run_binding(str(REPO))
@@ -2577,43 +2396,38 @@ def self_test_candidate_flags(tmp, pairs):
         swapped_staged = write_guest_inputs_docs(
             tmp, swapped_path, swapped_built, swapped, "")
     except (ValueError, OSError) as exc:
-        return check("candidate-flags-wrong-pair", False,
+        return check("entry-wrong-pair", False,
                      str(exc)[:160])
     manifest = core.write_input_manifest(
-        swapped_path, swapped, candidate,
+        swapped_path, swapped, build,
         consumer, oracle, ["self-test"], commit,
         guest_inputs=swapped_staged)
     reasons = core.verify_input_manifest(manifest)
-    ok = check("candidate-flags-wrong-pair",
+    ok = check("entry-wrong-pair",
                any("not the pinned pair bytes" in r for r in reasons),
                "%r" % (reasons,)) and ok
-    # Armed entry without the explicit seal refuses before
-    # anything boots; a conflicting release refuses too.
+    # Armed entry validates before anything boots: a
+    # conflicting release or mode refuses with exit 2.
     from types import SimpleNamespace
     saved = os.environ.get(ARM_ENV)
     os.environ[ARM_ENV] = "1"
     try:
         out_dir = os.path.join(tmp, "never-booted")
         args = SimpleNamespace(inputs=[], out=out_dir, kver="",
-                               timeout=5, keep=False, bundle="",
-                               candidate="", expect_release="",
-                               mode="full")
-        rc = armed_run(args)
-        ok = check("candidate-flags-armed-refuses",
-                   rc == 2 and not os.path.exists(out_dir),
-                   "exit=%r" % rc) and ok
-        args = SimpleNamespace(inputs=[], out=out_dir, kver="",
                                timeout=5, keep=False,
-                               bundle=cand_a, candidate=cand_a,
                                expect_release="1.2.3-nope",
                                mode="full")
-        ok = check("candidate-flags-release-refuses",
+        ok = check("entry-release-refuses",
                    armed_run(args) == 2) and ok
         args = SimpleNamespace(inputs=[], out=out_dir, kver="",
                                timeout=5, keep=False,
-                               bundle=cand_a, candidate=cand_a,
                                expect_release="", mode="q9")
-        ok = check("candidate-flags-mode-refuses",
+        ok = check("entry-mode-refuses",
+                   armed_run(args) == 2) and ok
+        args = SimpleNamespace(inputs=[], out="", kver="",
+                               timeout=5, keep=False,
+                               expect_release="", mode="full")
+        ok = check("entry-out-refuses",
                    armed_run(args) == 2) and ok
     finally:
         if saved is None:
@@ -3184,7 +2998,7 @@ def self_test_q3_mode(tmp, pairs):
                any("script complete" in reason
                    for reason in bad),
                "; ".join(bad)) and ok
-    # The q3 receipt passes despite a higher candidate
+    # The q3 receipt passes despite a higher current
     # ratio (50/400 vs 0/400): no comparison runs.
     export = Path(tmp) / "q3-export"
     export.mkdir()
@@ -3736,7 +3550,7 @@ def self_test_guest_inputs(tmp, pairs):
                    and doc["baseline_lc"]["sha256"]
                    == core.BASELINE_LC_SHA
                    and doc["c9_cp"]["sha256"]
-                   == pins.CP_SHA256
+                   == core.FIXTURE_CP_SHA256
                    and doc["expect_release"]
                    == core.EXPECT_RELEASE,
                    blob[:120].decode("utf-8",
@@ -3771,7 +3585,7 @@ def self_test_guest_inputs(tmp, pairs):
                    fields["mode"] == "full"
                    and fields["ko_sha"]
                    == guest_oracle.KO_SHA256
-                   and fields["c9_lc_sha"] == pins.LC_SHA256
+                   and fields["c9_lc_sha"] == core.FIXTURE_LC_SHA256
                    and fields["manifest"] == manifest_path
                    and observed == sha_file(staged_copy),
                    observed[:16]) and ok
@@ -4465,7 +4279,7 @@ def run_self_test(work=None):
             ok = self_test_wrong_pair(pairs) and ok
             ok = self_test_manifest(tmp, pairs) and ok
             ok = self_test_guest_oracle(tmp, pairs) and ok
-            ok = self_test_candidate_flags(tmp, pairs) and ok
+            ok = self_test_armed_entry(tmp, pairs) and ok
         ok = self_test_replay(tmp) and ok
         ok = self_test_malformed(tmp) and ok
         ok = self_test_cargo_unit() and ok
@@ -4830,9 +4644,6 @@ def armed_run(args):
     if not args.out:
         print("FAIL vm-stress: armed needs --out")
         return 2
-    if not getattr(args, "bundle", "") or not getattr(args, "candidate", ""):
-        print("FAIL vm-stress: armed needs --bundle and --candidate")
-        return 2
     if getattr(args, "expect_release", "") not in (
             "", core.EXPECT_RELEASE):
         print("FAIL vm-stress: conflicting --expect-release %r" % (
@@ -4863,8 +4674,7 @@ def armed_run(args):
         shutil.rmtree(work, ignore_errors=True)
         return 1
     try:
-        candidate = core.load_candidate_binding(
-            str(REPO), args.candidate, args.bundle)
+        build = core.launch_build(str(REPO))
         built = core.build_consumer()
         oracle = core.oracle_run_binding(str(REPO))
         commit = core.git_head(str(REPO))
@@ -4882,7 +4692,7 @@ def armed_run(args):
         shutil.rmtree(work, ignore_errors=True)
         return 1
     manifest = core.write_input_manifest(
-        str(manifest_path), pairs, candidate,
+        str(manifest_path), pairs, build,
         {"sha256": built["sha256"], "build": built["build"]},
         oracle, sys.argv, commit,
         guest_inputs=staged)
@@ -5404,8 +5214,6 @@ def test_armed_stress_pair():
     args.kver = os.environ.get("MV_STRESS_KVER", "")
     args.timeout = int(os.environ.get("MV_STRESS_TIMEOUT", "1800"))
     args.keep = os.environ.get("MV_STRESS_KEEP", "") == "1"
-    args.bundle = os.environ.get("MV_STRESS_BUNDLE", "")
-    args.candidate = os.environ.get("MV_STRESS_CANDIDATE", "")
     args.expect_release = os.environ.get("MV_STRESS_EXPECT_RELEASE", "")
     args.mode = os.environ.get("MV_STRESS_MODE", "full")
     assert armed_run(args) == 0
@@ -5420,12 +5228,6 @@ def main(argv):
     parser.add_argument("--kver", default="")
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--bundle", default="",
-                        help="retained bundle tarball path "
-                             "(required when armed)")
-    parser.add_argument("--candidate", default="",
-                        help="retained candidate.json path "
-                             "(required when armed)")
     parser.add_argument("--expect-release", default="",
                         help="refuse unless the guest release "
                              "matches (must equal the pin)")

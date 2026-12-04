@@ -1407,35 +1407,23 @@ def guest_hidden(path):
         GUEST_HIDDEN_PREFIXES)
 
 
-def resolve_sealed_c9():
-    """Sealed-candidate binary, seal digests, and guest env triple.
+def resolve_peer_binary():
+    """Development record binary path for the peer leg.
 
-    Fails closed without qualification inputs, and when the
-    tarball or manifest lives under a guest-namespaced
+    Explicit MEMVEIL_BIN wins, else the repo dev build. Fails
+    closed when the binary lives under a guest-namespaced
     prefix (/tmp is a private overlay in-guest): the guest
-    re-verifies the same files, so they must be visible
-    there.
+    executes this path, so it must be visible there.
     """
     sys.path.insert(0, str(REPO / "tests"))
-    from support.candidate_input import load
-    try:
-        selected = load(required=True)
-    except ValueError as exc:
-        pytest.fail("peer leg needs sealed-candidate inputs: %s"
-                    % (exc,))
-    manifest = str(selected.manifest_path)
-    bundle = str(selected.bundle)
-    for path in (manifest, bundle):
-        if guest_hidden(path):
-            pytest.fail("sealed input not guest-visible: %s"
-                        % (path,))
-    binary = str(selected.path("bin/memveil"))
-    seal = {"manifest_sha": peer_oracle.sha_file(manifest),
-            "bundle_sha": peer_oracle.sha_file(bundle),
-            "manifest_digest": selected.digest}
-    env = {"manifest": manifest, "bundle": bundle,
-           "digest": selected.digest}
-    return binary, seal, env
+    from support.dev_input import binary
+    path = binary(REPO / "build" / "memveil")
+    if guest_hidden(path):
+        pytest.fail("peer binary not guest-visible: %s"
+                    % (path,))
+    if not os.access(path, os.X_OK):
+        pytest.fail("peer binary not executable: %s" % (path,))
+    return path
 
 
 def harness_identity():
@@ -1471,7 +1459,7 @@ def stash_record_log_note(tmp, note):
         return None
 
 
-def run_peer_guest(kver, release, pci, cand_env):
+def run_peer_guest(kver, release, pci, binary):
     """Boot the pinned guest and run the peer guest flow."""
     import fcntl
     import shlex
@@ -1497,9 +1485,7 @@ def run_peer_guest(kver, release, pci, cand_env):
         "%s %s\n" % (kver, release))
     guest = shlex.join(
         ["env",
-         "MV_CANDIDATE_MANIFEST=" + cand_env["manifest"],
-         "MV_BUNDLE_TARBALL=" + cand_env["bundle"],
-         "MV_CANDIDATE_DIGEST=" + cand_env["digest"],
+         "MV_PEER_BINARY=" + binary,
          "python3", str(GUEST_FLOW), "/tmp/vmgate-work",
          "/tmp/export", "--release", release, "--pci", pci])
     cmd = prefix + [
@@ -1541,13 +1527,10 @@ def test_run_peer_guest_rewritten_tmpdir_refused(tmp_path,
     hostile.mkdir()
     monkeypatch.setenv("TMPDIR", str(hostile))
     monkeypatch.setattr(tempfile, "tempdir", None)
-    cand_env = {"manifest": str(tmp_path / "m.json"),
-                "bundle": str(tmp_path / "b.tar.gz"),
-                "digest": "d" * 64}
     with mock.patch("vm_process.run_owned_guest") as spawned:
         with pytest.raises(ValueError, match="launcher shell"):
             run_peer_guest("v7.0.14", "7.0.14-test",
-                           "0000:00:1f.0", cand_env)
+                           "0000:00:1f.0", "/bin/memveil")
     assert spawned.call_count == 0
 
 
@@ -1555,15 +1538,12 @@ def test_run_peer_guest_honest_tmpdir_reaches_boot(tmp_path,
                                                    monkeypatch):
     from unittest import mock
     _peer_boot_seams(monkeypatch, tmp_path)
-    cand_env = {"manifest": str(tmp_path / "m.json"),
-                "bundle": str(tmp_path / "b.tar.gz"),
-                "digest": "d" * 64}
     with mock.patch("vm_process.run_owned_guest") as spawned:
         spawned.side_effect = ValueError("sentinel-reached-boot")
         with pytest.raises(ValueError,
                            match="sentinel-reached-boot"):
             run_peer_guest("v7.0.14", "7.0.14-test",
-                           "0000:00:1f.0", cand_env)
+                           "0000:00:1f.0", "/bin/memveil")
     assert spawned.call_count == 1
 
 
@@ -1593,10 +1573,10 @@ def test_peer_leg():
     pci = os.environ.get("MEMVEIL_PEER_PCI", BDF)
     if not peer_oracle.BDF_RE.fullmatch(pci):
         pytest.fail("bad MEMVEIL_PEER_PCI %r" % (pci,))
-    binary, seal, cand_env = resolve_sealed_c9()
+    binary = resolve_peer_binary()
     tmp = None
     try:
-        tmp, proc = run_peer_guest(kver, release, pci, cand_env)
+        tmp, proc = run_peer_guest(kver, release, pci, binary)
         assert proc.returncode == 0, \
             "guest failed: %s" % (proc.stderr[-2000:],)
         got = peer_oracle.verify_peer_exports(
@@ -1616,7 +1596,6 @@ def test_peer_leg():
                                        declared)
         harness = harness_identity()
         harness["c9_binary_sha"] = peer_oracle.sha_file(binary)
-        harness["c9_seal"] = seal
         receipt = peer_oracle.emit_receipt(
             peer, fold, summary, declared, agreement, verdict,
             findings, harness,

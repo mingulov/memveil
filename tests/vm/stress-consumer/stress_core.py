@@ -3,16 +3,17 @@
 """Shared core for the lifecycle/copy stress runner.
 
 Binds the two object pairs (pre-change baseline from history,
-current candidate from the retained manifest), verifies exact
+current pair from the committed fixtures), verifies exact
 bytes on the host, stamps every output, and judges stress legs
 with the identity-races gate's assertion shapes plus the
-baseline-vs-candidate miss comparison. All judging is pure and
+baseline-vs-current miss comparison. All judging is pure and
 unit-tested on synthetic logs; live boots stay in the runner.
 """
 
 import hashlib
 import json
 import os
+import re
 import selectors
 import subprocess
 import sys
@@ -24,11 +25,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from consume import check_conservation, check_identity_closure  # noqa: E402
-import candidate_pins as pins  # noqa: E402
 import guest_oracle  # noqa: E402
 from stress_guest import EXPECT_RELEASE  # noqa: E402,E401
 
-SCHEMA = "memveil-stress-inputs/1"
+SCHEMA = "memveil-stress-inputs/2"
 
 # Guest-inputs delivery: the full guest argv no longer
 # fits the kernel command line once vng base64-encodes the
@@ -57,12 +57,15 @@ BASELINE_CP_BLOB_ID = "467ba8235d1ae0e0478946ab056beb57e6891e15"
 BASELINE_LC_SHA = "3eec845b8e47fc34f031bfbb24cb209f06b3bece55ace67765648c570ea575c2"
 BASELINE_CP_SHA = "ae91c9f35676b54ef8b0c5561ebb33bcdd7f6e7c22bc76584c26605b42361154"
 
-# Current candidate seal, manifest-exact: the expected
-# values live in candidate_pins (the single pin file for
-# the repeat runners) and every guard below reads them
-# from there. The explicit manifest/bundle files win at
-# runtime; their bytes are re-checked against the pins
-# and any drift refuses.
+# Current pair: the committed Aya fixtures, digest-pinned
+# here. The runner measures the fixture bytes at load and
+# refuses drift; experiments rebind paths, never bytes.
+FIXTURE_LC_SHA256 = "a92821e800ad1904b9094ff4d866cb64" \
+    "10056e0e803e9cab984e82d5c33b6d9e"
+FIXTURE_CP_SHA256 = "21a91a9b16f2140c9b2365c6deedf43e4b47aec8" \
+    "6132ab8229fa23ef7c443a83"
+FIXTURE_ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
+    "f1f9119f9f5ec2c07ad24391"
 
 # Gate constants mirrored from the identity-races gate
 # (tests/vm/test_identity_races.py) and the guest workload
@@ -310,7 +313,7 @@ def git_head(repo):
 def materialize(repo, work):
     """Write both pinned pairs to files under work, verified.
 
-    The candidate pair copies from the committed Aya fixtures;
+    The current pair copies from the committed Aya fixtures;
     the baseline pair extracts from history by full commit hash
     (never from a fingerprint). Every byte is hash-checked on
     write. Returns {name: {"lc": path, "cp": path}} plus shas.
@@ -318,13 +321,12 @@ def materialize(repo, work):
     os.makedirs(work, exist_ok=True)
     pairs = {}
     # The "c9" pair slot name is frozen runner/CLI schema
-    # (manifest pairs key, --inputs name, receipt fields):
-    # only the pinned bytes it carries re-point at seal.
+    # (manifest pairs key, --inputs name, receipt fields).
     c9 = {
         "lc": ("tests/vm/fixtures/aya/swiotlb_lifecycle.bpf.o",
-               pins.LC_SHA256),
+               FIXTURE_LC_SHA256),
         "cp": ("tests/vm/fixtures/aya/swiotlb_copy.bpf.o",
-               pins.CP_SHA256),
+               FIXTURE_CP_SHA256),
     }
     for channel, (rel, want) in c9.items():
         src = os.path.join(repo, rel)
@@ -332,7 +334,7 @@ def materialize(repo, work):
             blob = handle.read()
         got = hashlib.sha256(blob).hexdigest()
         if got != want:
-            raise ValueError("candidate %s digest drift: %s" % (rel, got))
+            raise ValueError("fixture %s digest drift: %s" % (rel, got))
         dst = os.path.join(work, "c9-%s.o" % channel)
         with open(dst, "wb") as handle:
             handle.write(blob)
@@ -369,126 +371,22 @@ def materialize(repo, work):
     return pairs
 
 
-def candidate_pins():
-    """The pinned seal this runner binds (explicit-path inputs)."""
-    return pins.candidate_pins()
+def launch_build(repo):
+    """Build record for one run: commit plus tree cleanliness.
 
-
-def verify_candidate_binding(candidate_path, bundle_path, pins=None):
-    """Verify one candidate seal from explicit paths, fully.
-
-    Checks the manifest digest, schema, source and tree,
-    the bundle size and hash, then opens the tarball and
-    checks the inner manifest plus all three BPF member
-    hashes against the pinned seal. Returns the binding
-    dict the input manifest carries. Any absence, drift,
-    or mix refuses with a precise reason.
+    A dirty tree is recorded, not refused: runners measure
+    work in progress.
     """
-    pins = pins or candidate_pins()
-    if not candidate_path or not os.path.isfile(candidate_path):
-        raise ValueError("candidate manifest missing: %r"
-                         % (candidate_path,))
-    if sha_file(candidate_path) != pins["candidate_sha256"]:
-        raise ValueError("candidate manifest digest drift: %s"
-                         % candidate_path)
-    try:
-        with open(candidate_path) as handle:
-            manifest = json.load(handle)
-    except ValueError as exc:
-        raise ValueError("candidate manifest unparsable: %s (%s)"
-                         % (candidate_path, exc))
-    if manifest.get("schema") != pins["schema"]:
-        raise ValueError("candidate schema drift: %r"
-                         % manifest.get("schema"))
-    source = manifest.get("source", {})
-    if source.get("commit") != pins["source_commit"] \
-            or source.get("tree") != pins["source_tree"]:
-        raise ValueError("candidate source drift: %r" % (source,))
-    if manifest.get("bundle_manifest_sha256") \
-            != pins["bundle_manifest_sha256"]:
-        raise ValueError("candidate bundle manifest drift")
-    files = manifest.get("files", {})
-    for name, want in pins["files"].items():
-        if files.get(name) != want:
-            raise ValueError("candidate file drift: %s" % name)
-    # The manifest bytes are already digest-bound above,
-    # so this lookup only navigates them: the bundle entry
-    # is the one carrying the pinned bytes, under whatever
-    # name the seal tagged it (legacy bundle.tar.gz or
-    # versioned memveil-<version>.tar.gz).
-    bundle = None
-    for entry in manifest.get("artifacts", []):
-        if entry.get("sha256") == pins["bundle_sha256"] \
-                and str(entry.get("size")) \
-                == str(pins["bundle_size"]):
-            bundle = entry
-    if bundle is None:
-        raise ValueError("candidate bundle entry missing")
-    if not bundle_path or not os.path.isfile(bundle_path):
-        raise ValueError("candidate bundle missing: %r" % (bundle_path,))
-    if sha_file(bundle_path) != pins["bundle_sha256"]:
-        raise ValueError("candidate bundle bytes drift")
-    if os.path.getsize(bundle_path) != pins["bundle_size"]:
-        raise ValueError("candidate bundle size drift")
-    try:
-        archive = tarfile.open(bundle_path, "r:gz")
-    except (tarfile.TarError, OSError) as exc:
-        raise ValueError("candidate bundle unreadable: %s" % exc)
-    try:
-        entries = archive.getmembers()
-        members = {m.name: m for m in entries if m.isfile()}
-        # The tarball bytes are already digest-bound above,
-        # so the top dir is authenticated: read it from the
-        # members instead of pinning one seal's tag.
-        tops = {m.name.rstrip("/").split("/")[0]
-                for m in entries}
-        if len(tops) != 1:
-            raise ValueError(
-                "candidate bundle has no single top dir")
-        root = tops.pop() + "/"
-        inner = members.get(root + "MANIFEST.json")
-        if inner is None:
-            raise ValueError("candidate bundle lacks inner manifest")
-        got = hashlib.sha256(
-            archive.extractfile(inner).read()).hexdigest()
-        if got != pins["bundle_manifest_sha256"]:
-            raise ValueError("candidate inner manifest drift")
-        for name, want in pins["files"].items():
-            member = members.get(root + name)
-            if member is None:
-                raise ValueError("candidate bundle lacks %s" % name)
-            got = hashlib.sha256(
-                archive.extractfile(member).read()).hexdigest()
-            if got != want:
-                raise ValueError("candidate bundle member drift: %s"
-                                 % name)
-    except (tarfile.TarError, OSError, KeyError) as exc:
-        raise ValueError("candidate bundle member unreadable: %s" % exc)
-    finally:
-        archive.close()
-    return {
-        "schema": manifest["schema"],
-        "source": {"commit": pins["source_commit"],
-                   "tree": pins["source_tree"]},
-        "bundle_manifest_sha256": pins["bundle_manifest_sha256"],
-        "files": dict(pins["files"]),
-        "bundle": {"sha256": pins["bundle_sha256"],
-                   "size": pins["bundle_size"]},
-    }
-
-
-def load_candidate_binding(repo, candidate_path=None, bundle_path=None):
-    """Verify the retained candidate manifest and bundle bytes.
-
-    Explicit paths win; without them the checkout's dist/
-    seal applies. Returns the binding dict the input
-    manifest carries. Every digest is re-checked against
-    the files; drift refuses.
-    """
-    manifest_path = candidate_path or os.path.join(
-        repo, "dist", "candidate.json")
-    tarball_path = bundle_path or pins.dist_bundle_tarball(repo)
-    return verify_candidate_binding(manifest_path, tarball_path)
+    commit = run(["git", "-C", repo, "rev-parse", "HEAD"])
+    dirty = run(["git", "-C", repo, "status", "--porcelain"])
+    if commit.returncode != 0 or dirty.returncode != 0:
+        raise ValueError("cannot read runner checkout: %s"
+                         % commit.stderr.strip())
+    head = commit.stdout.strip()
+    if not re.fullmatch("[0-9a-f]{40}", head or ""):
+        raise ValueError("runner source commit unavailable")
+    return {"source_commit": head,
+            "tree_clean": not dirty.stdout.strip()}
 
 
 def oracle_digest(repo):
@@ -564,7 +462,7 @@ def build_consumer():
     }
 
 
-def write_input_manifest(path, pairs, candidate, consumer, oracle,
+def write_input_manifest(path, pairs, build, consumer, oracle,
                          argv, runner_commit, guest_inputs=None):
     """Write the stress-only input manifest binding every byte.
 
@@ -610,7 +508,7 @@ def write_input_manifest(path, pairs, candidate, consumer, oracle,
                        "sha256": pairs["c9"]["lc"]["sha256"]},
                 "cp": {"path": pairs["c9"]["cp"]["path"],
                        "sha256": pairs["c9"]["cp"]["sha256"]},
-                "binding": {"candidate": candidate},
+                "binding": {"build": build},
             },
         },
     }
@@ -646,7 +544,7 @@ def verify_input_manifest(manifest, consumer_path=None):
         return sorted(bad + ["manifest pairs %r" % sorted(pairs.keys())])
     want = {
         "baseline": {"lc": BASELINE_LC_SHA, "cp": BASELINE_CP_SHA},
-        "c9": {"lc": pins.LC_SHA256, "cp": pins.CP_SHA256},
+        "c9": {"lc": FIXTURE_LC_SHA256, "cp": FIXTURE_CP_SHA256},
     }
     for name in ("baseline", "c9"):
         for channel in ("lc", "cp"):
@@ -670,17 +568,12 @@ def verify_input_manifest(manifest, consumer_path=None):
         bad.append("baseline lc blob drift")
     if base.get("cp_blob_id") != BASELINE_CP_BLOB_ID:
         bad.append("baseline cp blob drift")
-    candidate = pairs["c9"].get("binding", {}).get("candidate", {})
-    if candidate.get("source", {}).get("commit") != pins.SOURCE_COMMIT:
-        bad.append("candidate source drift")
-    if candidate.get("bundle_manifest_sha256") \
-            != pins.BUNDLE_MANIFEST_SHA256:
-        bad.append("candidate bundle manifest drift")
-    files = candidate.get("files", {})
-    if files.get("bpf/swiotlb_lifecycle.bpf.o") != pins.LC_SHA256:
-        bad.append("candidate lc file drift")
-    if files.get("bpf/swiotlb_copy.bpf.o") != pins.CP_SHA256:
-        bad.append("candidate cp file drift")
+    build = pairs["c9"].get("binding", {}).get("build", {})
+    if not re.fullmatch("[0-9a-f]{40}",
+                        build.get("source_commit") or ""):
+        bad.append("c9 build commit differs")
+    if build.get("tree_clean") not in (True, False):
+        bad.append("c9 build cleanliness differs")
     oracle = manifest.get("oracle", {})
     if oracle.get("ko_sha256") != guest_oracle.KO_SHA256:
         bad.append("oracle ko digest drift")
@@ -834,12 +727,12 @@ def judge_phase2(lc, lc_sum, cp, cp_sum, bpf, blockstats, tag):
 
 
 def compare_pairs(base, c9, tag):
-    """Compare one baseline leg against one candidate leg.
+    """Compare one baseline leg against one current leg.
 
     Each side is {"M", "D", "complete"}. Requires D>0 and
     complete comparable coverage on both sides, else the pair is
     BLOCKED (never a pass, never a bare comparison). A higher
-    candidate ratio is a regression even when both legs clear
+    current ratio is a regression even when both legs clear
     the ceiling. Returns (verdict, reasons, detail).
     """
     detail = {

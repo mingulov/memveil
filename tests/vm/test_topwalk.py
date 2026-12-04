@@ -83,8 +83,7 @@ def test_topwalk_live_top_walkthrough():
         assert ident["release"] == gate_kernel.selected().release, ident
         ledger = json.loads(got["walk.json"].read_text())
         assert ledger["memveil_rc"] == 0, ledger
-        memveil, selected = guest_lifecycle.topwalk_replay_binary(REPO)
-        guest_lifecycle.assert_topwalk_memveil_binding(ledger, selected)
+        memveil = guest_lifecycle.topwalk_replay_binary(REPO)
         assert ledger["end_reason"] == "duration", ledger
         for cap in ("bounce_attempts", "mapping_lifecycle",
                     "copy_bytes"):
