@@ -1547,13 +1547,27 @@ mod tests {
     fn journal_nameless_filter_refuses_to_encode() {
         // Journal 0.2.0 has no matched key: encoding a
         // nameless filter there must refuse, never emit
-        // output the reader rejects.
-        let mut s = base_session();
-        s.has_journal = true;
+        // output the reader rejects. Both nameless shapes
+        // refuse; a journal literal still encodes 0.2.0.
+        for matched in [false, true] {
+            let mut s = base_session();
+            s.has_journal = true;
+            s.has_filter_device = true;
+            s.filter_matched = matched;
+            let err = encode_session(&s).expect_err("journal nameless encodes");
+            assert_eq!(err.what, "filters");
+        }
+        let template = include_str!("../../tests/fixtures/journal/success/session.json");
+        let mut s = parse_session(template.as_bytes()).expect("journal parses");
         s.has_filter_device = true;
-        s.filter_matched = false;
-        let err = encode_session(&s).expect_err("journal nameless encodes");
-        assert_eq!(err.what, "filters");
+        s.filter_device = "0000:00:0c.0".to_string();
+        s.filter_matched = true;
+        let text = encode_session(&s).expect("journal literal refuses");
+        assert!(text.contains("\"schema_version\":\"0.2.0\""), "{text}");
+        assert!(text.contains("\"device\":\"0000:00:0c.0\""), "{text}");
+        let back = parse_session(text.as_bytes()).expect("journal literal reparse");
+        assert!(back.has_filter_device);
+        assert_eq!(back.filter_device, "0000:00:0c.0");
     }
 
     #[test]
