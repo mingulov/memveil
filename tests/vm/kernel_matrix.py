@@ -995,11 +995,21 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
     # F2: raw bpftool recursion identity (non-copy misses
     # plus unrecovered copy entry misses), mirroring the
     # product sum including the unmap term it excludes from
-    # the published bound.
-    _, raw_noncopy_hi = miss_interval(miss_samples, start_ns,
-                                      end_ns, NONCOPY_PROGS)
-    _, raw_bounce_hi = miss_interval(miss_samples, start_ns,
-                                     end_ns, [BOUNCE_PROG])
+    # the published bound. Guarded: uncovered programs can
+    # carry corrupt counters the per-channel loop never
+    # reads.
+    try:
+        _, raw_noncopy_hi = miss_interval(
+            miss_samples, start_ns, end_ns, NONCOPY_PROGS)
+        _, raw_bounce_hi = miss_interval(
+            miss_samples, start_ns, end_ns, [BOUNCE_PROG])
+    except OracleError as exc:
+        per = {c: "ORACLE-FAIL (%s)" % exc for c in channels}
+        return per, None, True, {
+            "bounds": bounds, "reliefs": reliefs,
+            "shortfalls": shortfalls,
+            "allowances": allowances,
+            "attributed": attributed}
     raw_recursion = raw_noncopy_hi \
         + max(0, raw_bounce_hi + deferred - recovered)
     allowed_total = transport + raw_recursion + omits
@@ -1639,6 +1649,21 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
     transport = transport_loss(known)
     omits = post_latch_loss(known)
     known_total = _busy_known_loss(known)
+    # F2: the pooled shortfall rule reads the raw bpftool
+    # recursion identity, not the reported (unmap-netted)
+    # sum; the over-report check below keeps the reported
+    # claim. Guarded like the main path.
+    try:
+        _, raw_noncopy_hi = miss_interval(
+            miss_samples, start_ns, end_ns, NONCOPY_PROGS)
+        _, raw_bounce_hi = miss_interval(
+            miss_samples, start_ns, end_ns, [BOUNCE_PROG])
+    except OracleError as exc:
+        failed_all = {
+            c: "ORACLE-FAIL (%s)" % exc for c in channels}
+        return failed_all, None, True, {}
+    raw_recursion = raw_noncopy_hi \
+        + max(0, raw_bounce_hi + deferred - recovered)
     liveness = known.get("liveness_suffix")
     unmap_relief = 0
     for chan in channels:
@@ -1704,7 +1729,7 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
            for v in per.values()):
         return per, "LIVENESS-UNPROVEN", True, {}
     total_short = sum(shortfalls.values())
-    allowed_total = known_total + omits
+    allowed_total = transport + raw_recursion + omits
     if total_short > allowed_total:
         return per, "SHORT-UNCOVERED", True, {}
     sum_got = sum(persisted.get(KINDS[c][0], 0)

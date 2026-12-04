@@ -2920,8 +2920,9 @@ impl Collector {
         if self.rec_has_lc_detail {
             // Field-by-field only: m.count is the raw
             // kernel sum while recursion_missed already
-            // nets observed recoveries, so comparing them
-            // would false-fire on every credited capture.
+            // nets the whole unmap term, so comparing them
+            // would false-fire whenever unmap misses are
+            // nonzero.
             let lc_moved = m.lc_map != self.rec_lc_map
                 || m.lc_outer_enter != self.rec_lc_outer_enter
                 || m.lc_outer != self.rec_lc_outer
@@ -4817,8 +4818,7 @@ impl Collector {
         // Miss counters persist only when they settled:
         // first reads that moved (or never settled) would
         // persist a stale exact number; absence means
-        // unknown, never zero. The gen-0 unmap count is
-        // evidence-derived, so it persists regardless.
+        // unknown, never zero.
         if self.rec_has_detail && !self.misses_unstable_cp {
             Self::provenance(
                 &mut out,

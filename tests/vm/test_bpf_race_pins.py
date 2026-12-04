@@ -208,7 +208,8 @@ def test_fexit_guards_arg_layout():
     # surfaces to verdicts (userspace voids on ARGCNT).
     for path, fns in (
             (LIFECYCLE, ("try_mv_map_result", "try_mv_unmap",
-                         "try_mv_map_enter", "try_mv_map_outer")),
+                         "try_mv_map_enter", "try_mv_map_outer",
+                         "try_mv_release")),
             (COPY, ("mv_sync_device", "mv_sync_cpu", "mv_bounce",
                     "mv_bounce_exit"))):
         src = read(path)

@@ -2755,6 +2755,29 @@ def test_decide_total_shortfall_bounded_by_raw():
     assert overall == "SHORT-COVERED"
 
 
+def test_decide_total_raw_backwards_counter_oracle_fails():
+    # F2-R2: corrupt counters in an uncovered program fail
+    # the row as ORACLE-FAIL instead of raising out of the
+    # pooled raw block. The attempt channel never reads
+    # mv_map_result, but the raw identity does.
+    persisted = {"bounce_attempt": 13000}
+    loss = _loss()
+    miss = km.parse_miss_samples([
+        (500, []),
+        (1200, [{"name": "mv_map_result",
+                 "recursion_misses": 50}]),
+        (1800, [{"name": "mv_map_result",
+                 "recursion_misses": 40}]),
+        (2200, []),
+    ])
+    per, overall, failed, _ = km.decide_channels(
+        persisted, _count_samples(), miss, 1000, 2000,
+        ["attempt"], loss, 0, 0, 0)
+    assert failed, per
+    assert overall is None
+    assert per["attempt"].startswith("ORACLE-FAIL")
+
+
 def test_decide_total_shortfall_raw_bound_fails():
     # F2 control: per-channel covered (6 <= 5 + 1 transport
     # each) but the pooled shortfall of 12 exceeds raw 10 +
@@ -3652,6 +3675,25 @@ def test_decide_busy_allowance_pooled():
         persisted, session)
     assert failed, per
     assert overall == "SHORT-UNCOVERED"
+
+
+def test_decide_busy_total_shortfall_bounded_by_raw():
+    # F2-R1: the busy pooled rule reads the raw bpftool
+    # recursion identity, not the reported (unmap-netted)
+    # sum. A pooled shortfall of 20 with raw misses of 20
+    # passes even though the report claims zero loss.
+    persisted = _busy2_persisted()
+    persisted["map_result"] = 2490
+    persisted["bounce_attempt"] = 2490
+    miss = _busy2_miss(extra=[
+        {"name": "mv_swiotlb_attempt",
+         "recursion_misses": 10},
+        {"name": "mv_map_result",
+         "recursion_misses": 10}])
+    per, overall, failed, _ = _busy2_decide(
+        persisted, _busy2_session(), miss=miss)
+    assert not failed, per
+    assert overall == "SHORT-COVERED"
 
 
 def test_decide_busy_claim_unproven_fails():
@@ -5898,19 +5940,22 @@ _MV10 = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
         "mv_sync_cpu", "mv_sync_device", "mv_bounce",
         "mv_bounce_exit"]
 
-_ORACLE7 = ["tracepoint_swiotlb_swiotlb_bounced_7",
+_ORACLE8 = ["tracepoint_swiotlb_swiotlb_bounced_7",
             "fexit_vmlinux_swiotlb_tbl_map_single_7",
             "fentry_vmlinux___swiotlb_tbl_unmap_single_7",
+            "fentry_vmlinux_swiotlb_release_slots_7",
             "fentry_vmlinux_swiotlb_bounce_7",
             "fentry_vmlinux___swiotlb_sync_single_for_cpu_7",
             "fentry_vmlinux___swiotlb_sync_single_for_device_7",
             "interval_ms_500_7"]
 
+_KEPT7 = ["tp", "map", "unmap", "rel", "copy", "syncc", "syncd"]
+
 
 def _raw_snaps(mv_here=(1, 2), oracle_here=(0, 1, 2, 3)):
     snaps = []
     for idx in range(4):
-        progs = [{"name": name} for name in _ORACLE7
+        progs = [{"name": name} for name in _ORACLE8
                  if idx in oracle_here]
         if idx in mv_here:
             progs += [{"name": name} for name in _MV10]
@@ -5935,7 +5980,7 @@ def test_prog_presence_bracketed_passes():
     snaps = _raw_snaps()
     assert km.check_prog_presence(
         snaps, _CHANNELS5,
-        ["tp", "map", "unmap", "copy", "syncc", "syncd"]) == []
+        _KEPT7) == []
 
 
 def test_prog_presence_missing_memveil_program_fails():
@@ -5945,7 +5990,7 @@ def test_prog_presence_missing_memveil_program_fails():
                 if prog["name"] != "mv_unmap"]
     fails = km.check_prog_presence(
         snaps, _CHANNELS5,
-        ["tp", "map", "unmap", "copy", "syncc", "syncd"])
+        _KEPT7)
     assert len(fails) == 1 and "mv_unmap" in fails[0]
 
 
@@ -5953,7 +5998,7 @@ def test_prog_presence_memveil_program_before_record_fails():
     snaps = _raw_snaps(mv_here=(0, 1, 2))
     fails = km.check_prog_presence(
         snaps, _CHANNELS5,
-        ["tp", "map", "unmap", "copy", "syncc", "syncd"])
+        _KEPT7)
     assert any("mv_unmap" in fail for fail in fails)
 
 
@@ -5961,7 +6006,7 @@ def test_prog_presence_memveil_program_after_record_fails():
     snaps = _raw_snaps(mv_here=(1, 2, 3))
     fails = km.check_prog_presence(
         snaps, _CHANNELS5,
-        ["tp", "map", "unmap", "copy", "syncc", "syncd"])
+        _KEPT7)
     assert any("mv_unmap" in fail for fail in fails)
 
 
@@ -5969,8 +6014,21 @@ def test_prog_presence_missing_oracle_program_fails():
     snaps = _raw_snaps(oracle_here=(0, 1, 2))
     fails = km.check_prog_presence(
         snaps, _CHANNELS5,
-        ["tp", "map", "unmap", "copy", "syncc", "syncd"])
+        _KEPT7)
     assert fails and "snapshot 3" in fails[0]
+
+
+def test_prog_presence_missing_release_oracle_fails():
+    # F9-R1: snapshots without the release oracle prog fail
+    # a lifecycle row even when every other probe persists.
+    snaps = _raw_snaps()
+    for _, progs in snaps:
+        progs[:] = [prog for prog in progs
+                    if "release_slots" not in prog["name"]]
+    fails = km.check_prog_presence(
+        snaps, _CHANNELS5,
+        _KEPT7)
+    assert fails and "release_slots" in fails[0]
 
 
 def test_prog_presence_omitted_probe_not_required():

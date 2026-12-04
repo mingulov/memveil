@@ -1645,24 +1645,68 @@ def _drop_path(path):
 def _publish_swap(staged, tmptar, final, tarball, trash):
     """Validated staging becomes the live tag outputs.
 
-    Directory swap first with the old finals moved aside
-    (restored if the swap fails), then the atomic tarball
-    replace. Raises OSError with prior finals live or
-    restored on any failure before the tarball replace;
-    after it the pair is new-or-dropped by the caller.
+    Directory swap first with the old finals moved aside,
+    then the atomic tarball replace. Any failure raises
+    OSError with prior finals live or restored: a dir
+    failure restores trash, and a tarball failure drops
+    the new dir and restores trash, so the caller never
+    sees a mixed pair.
     """
     if os.path.lexists(final):
         os.rename(final, trash)
     try:
         os.rename(staged, final)
     except OSError:
-        if os.path.lexists(trash):
+        _restore_trash(final, trash)
+        raise
+    try:
+        os.replace(tmptar, tarball)
+    except OSError:
+        _drop_path(final)
+        _restore_trash(final, trash)
+        raise
+
+
+def _restore_trash(final, trash):
+    """Best-effort trash restore; never raises."""
+    if os.path.lexists(trash) and not os.path.lexists(final):
+        try:
+            os.rename(trash, final)
+        except OSError:
+            pass
+
+
+def _recover_crashed_swap(final, tmptar, trash):
+    """Roll back a crashed swap; clean stale temps otherwise.
+
+    Snapshot before touching anything: final + trash +
+    tmptar all present means a crash between the dir swap
+    and the tarball replace (only that window leaves all
+    three), so drop the new dir and restore the moved-aside
+    finals instead of cementing a mixed pair. Any other
+    combination drops stale temps, restoring trash when
+    the live name is free. Refuses when a restore fails.
+    """
+    have_final = os.path.lexists(final)
+    have_trash = os.path.lexists(trash)
+    have_tmptar = os.path.lexists(tmptar)
+    if have_final and have_trash and have_tmptar:
+        _drop_path(final)
+        try:
+            os.rename(trash, final)
+        except OSError as exc:
+            fail("crashed-swap rollback failed: %s" % exc)
+        _drop_path(tmptar)
+        return
+    _drop_path(tmptar)
+    if have_trash:
+        if not have_final:
             try:
                 os.rename(trash, final)
-            except OSError:
-                pass
-        raise
-    os.replace(tmptar, tarball)
+            except OSError as exc:
+                fail("stale trash restore failed: %s" % exc)
+        else:
+            _drop_path(trash)
 
 
 def _drop_candidates(out_dir, tag):
@@ -1996,9 +2040,7 @@ def main(argv):
 
         # Deferred replacement: previous finals stay live until
         # the new bundle validates and swaps. Only temp names
-        # are cleaned here. A trash dir from a crashed swap
-        # holds moved-aside finals: restore them when the live
-        # name is free, else drop the stale trash.
+        # are cleaned here, with crashed-swap rollback first.
         final = os.path.join(out_dir, tag)
         tarball = os.path.join(out_dir, tag + ".tar.gz")
         tmptar = os.path.join(out_dir, ".tmp-" + tag + ".tar.gz")
@@ -2006,15 +2048,7 @@ def main(argv):
         if not contained(final, out_dir) \
                 or os.path.realpath(final) == os.path.realpath(out_dir):
             fail("bundle target escapes output dir: %s" % tag)
-        _drop_path(tmptar)
-        if os.path.lexists(trash):
-            if not os.path.lexists(final):
-                try:
-                    os.rename(trash, final)
-                except OSError as exc:
-                    fail("stale trash restore failed: %s" % exc)
-            else:
-                _drop_path(trash)
+        _recover_crashed_swap(final, tmptar, trash)
 
         for sub in ("bpf", "profiles", "docs", "examples"):
             os.makedirs(os.path.join(staged, sub))

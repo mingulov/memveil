@@ -124,6 +124,69 @@ def test_publish_swap_restores_on_dir_failure(tmp_path):
     assert os.path.isfile(tmptar)
 
 
+def test_publish_swap_tarball_failure_restores(tmp_path):
+    # F12-R1: when the tarball replace fails, the new dir
+    # is dropped and the moved-aside priors are restored;
+    # the caller never sees a mixed pair.
+    out = str(tmp_path)
+    final = os.path.join(out, "t")
+    tarball = os.path.join(out, "t.tar.gz")
+    _touch(os.path.join(final, "old"), b"old")
+    _touch(tarball, b"old-tar")
+    staged = os.path.join(out, ".stage-t")
+    _touch(os.path.join(staged, "new"), b"new")
+    tmptar = os.path.join(out, ".tmp-t.tar.gz")
+    # Absent tmptar: os.replace raises like any I/O failure.
+    trash = os.path.join(out, ".trash-t")
+    with pytest.raises(OSError):
+        pkg._publish_swap(staged, tmptar, final, tarball,
+                          trash)
+    with open(os.path.join(final, "old"), "rb") as handle:
+        assert handle.read() == b"old"
+    with open(tarball, "rb") as handle:
+        assert handle.read() == b"old-tar"
+    assert not os.path.lexists(trash)
+    assert not os.path.lexists(staged)
+
+
+def test_recover_crashed_swap_rolls_back(tmp_path):
+    # F12-R2: final + trash + tmptar all present means a
+    # crash between dir swap and tarball replace; the new
+    # dir is dropped and the moved-aside finals restored.
+    out = str(tmp_path)
+    final = os.path.join(out, "t")
+    _touch(os.path.join(final, "new"), b"new")
+    trash = os.path.join(out, ".trash-t")
+    _touch(os.path.join(trash, "old"), b"old")
+    tmptar = os.path.join(out, ".tmp-t.tar.gz")
+    _touch(tmptar, b"new-tar")
+    pkg._recover_crashed_swap(final, tmptar, trash)
+    with open(os.path.join(final, "old"), "rb") as handle:
+        assert handle.read() == b"old"
+    assert not os.path.lexists(
+        os.path.join(final, "new"))
+    assert not os.path.lexists(trash)
+    assert not os.path.lexists(tmptar)
+
+
+def test_recover_cleans_stale_temps(tmp_path):
+    # Other combinations only clean temps: stale tmptar
+    # alone vanishes, and trash restores when the live
+    # name is free.
+    out = str(tmp_path)
+    final = os.path.join(out, "t")
+    tmptar = os.path.join(out, ".tmp-t.tar.gz")
+    trash = os.path.join(out, ".trash-t")
+    _touch(tmptar, b"stale")
+    pkg._recover_crashed_swap(final, tmptar, trash)
+    assert not os.path.lexists(tmptar)
+    _touch(os.path.join(trash, "old"), b"old")
+    pkg._recover_crashed_swap(final, tmptar, trash)
+    with open(os.path.join(final, "old"), "rb") as handle:
+        assert handle.read() == b"old"
+    assert not os.path.lexists(trash)
+
+
 def test_drop_candidates_never_escapes(tmp_path):
     out = str(tmp_path)
     outside = os.path.join(str(tmp_path), "outside")
