@@ -178,17 +178,40 @@ impl std::fmt::Display for PolicyError {
     }
 }
 
+/// Echoed-identity shape with the reader's codes: printable
+/// bytes first, then the opaque shape the output backstop
+/// requires. Mirrors the reader's paired-identifier judgment
+/// for code-built policies.
+fn check_echoed_id(value: &str, what: &str) -> Result<(), PolicyError> {
+    if !super::exposure::is_id(value) {
+        return Err(PolicyError::new(
+            "bad-id",
+            format!("{what} must be 1..=64 ASCII identifier bytes"),
+        ));
+    }
+    if !super::exposure::is_opaque_id(value) {
+        return Err(PolicyError::new(
+            "bad-id-shape",
+            format!("{what} must be an opaque identifier (echoed into evaluated output)"),
+        ));
+    }
+    Ok(())
+}
+
 /// Check a parsed or code-built policy's structure.
 ///
-/// Scopes stay nonempty opaque identifiers within the id bound
-/// and role bindings within their count bound; rules number
-/// within the file bound with unique ids and nonempty
-/// selectors without repeated fields; required sources are
-/// nonempty, bounded, catalogued, and unique; selectors
-/// carry only their kind's fields (fact rules take
-/// [`FACT_SELECTOR_FIELDS`], obligation rules take
+/// Scopes stay nonempty opaque identifiers within the id bound;
+/// platform and profile stay on the frozen cells and opaque
+/// pins; required sources are nonempty, bounded, identifier
+/// shaped, catalogued, and unique; the clock stays on the
+/// frozen domains; role bindings stay within their count
+/// bound; rules number within the file bound with shaped
+/// unique ids and nonempty selectors without repeated
+/// fields; selectors carry only their kind's fields (fact
+/// rules take [`FACT_SELECTOR_FIELDS`], obligation rules take
 /// [`OBJECT_SELECTOR_FIELDS`]); grants and windows stay on
-/// their single frozen values; exceptions discriminate only on
+/// their single frozen values; exceptions carry shaped ids
+/// and shaped rule references, discriminate only on
 /// [`EXCEPTION_FIELDS`] with unique ids, per-rule counts in
 /// bounds, nonempty value lists within the label bound, and
 /// names of existing fact rules; obligations target closed
@@ -200,40 +223,45 @@ impl std::fmt::Display for PolicyError {
 /// the codes. Within one layer the first code follows document
 /// order on both paths; across layers the file path reports
 /// parse errors before structural ones by construction, since
-/// nothing structural exists until the bytes parse. Identifier
-/// shapes, note bounds, and selector and
-/// exception label vocabularies stay with the reader (files)
-/// plus fail-closed evaluation and the output backstop
-/// (results).
+/// nothing structural exists until the bytes parse. File-only
+/// metadata (policy id, binding keys/targets, notes,
+/// findings) and matched label values stay with the reader
+/// (files) plus fail-closed evaluation and the output
+/// backstop (results).
 pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
     use super::exposure::{EXPOSURE_SOURCES, POLICY_MAX_RULES, POLICY_MAX_SOURCES};
     use std::collections::{HashMap, HashSet};
 
-    // Document order: scope, then sources, bindings, rules,
-    // exceptions. The scope echoes into evaluated output, so
-    // the gate owns its shape; keys and notes stay reader-only
-    // (never evaluated).
+    // Document order: scope, platform/profile, sources,
+    // clock, bindings, rules, exceptions. The gate owns every
+    // check over data the evaluator reads (join keys, echoed
+    // identities, structural bounds); file-only metadata
+    // (policy id, binding keys/targets, notes, findings) and
+    // matched label values stay reader-only, with the output
+    // backstop covering anything echoed.
     if policy.subject_scope.is_empty() {
         return Err(PolicyError::new(
             "empty-scope",
             "subject_scope is empty".to_string(),
         ));
     }
-    if policy.subject_scope.len() > super::exposure::POLICY_MAX_ID_LEN
-        || !policy
-            .subject_scope
-            .bytes()
-            .all(|byte| (0x21..=0x7E).contains(&byte))
-    {
+    check_echoed_id(&policy.subject_scope, "subject_scope")?;
+    if !super::exposure::is_id(&policy.platform) {
         return Err(PolicyError::new(
             "bad-id",
-            "subject_scope must be 1..=64 ASCII identifier bytes".to_string(),
+            "platform must be 1..=64 ASCII identifier bytes".to_string(),
         ));
     }
-    if !super::exposure::is_opaque_id(&policy.subject_scope) {
+    if !super::exposure::PLATFORM_CELLS.contains(&policy.platform.as_str()) {
+        return Err(PolicyError::new(
+            "unknown-platform",
+            format!("platform {:?} is outside the frozen cells", policy.platform),
+        ));
+    }
+    if !super::exposure::is_opaque_id(&policy.profile) {
         return Err(PolicyError::new(
             "bad-id-shape",
-            "subject_scope must be an opaque identifier (echoed into evaluated output)".to_string(),
+            "profile must be an opaque identifier (matched against coverage pins)".to_string(),
         ));
     }
     if policy.required_sources.is_empty() {
@@ -249,6 +277,35 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
                 "{} required sources exceed {POLICY_MAX_SOURCES}",
                 policy.required_sources.len()
             ),
+        ));
+    }
+    // Required sources complete here, in document order: shape,
+    // then catalog membership, then duplicates.
+    let mut seen_sources: HashSet<&str> = HashSet::with_capacity(policy.required_sources.len());
+    for source in &policy.required_sources {
+        if !super::exposure::is_id(source) {
+            return Err(PolicyError::new(
+                "bad-id",
+                "required source must be 1..=64 ASCII identifier bytes".to_string(),
+            ));
+        }
+        if !EXPOSURE_SOURCES.contains(&source.as_str()) {
+            return Err(PolicyError::new(
+                "unknown-source",
+                format!("required source {source:?} is outside the catalog"),
+            ));
+        }
+        if !seen_sources.insert(source.as_str()) {
+            return Err(PolicyError::new(
+                "duplicate-source",
+                format!("required source {source:?} repeats"),
+            ));
+        }
+    }
+    if !super::exposure::CLOCK_DOMAINS.contains(&policy.clock.as_str()) {
+        return Err(PolicyError::new(
+            "unknown-clock",
+            format!("clock {:?} is outside the frozen domains", policy.clock),
         ));
     }
     if policy.role_bindings.len() > super::exposure::POLICY_MAX_ROLE_BINDINGS {
@@ -273,26 +330,11 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
             format!("{} rules exceed {POLICY_MAX_RULES}", policy.rules.len()),
         ));
     }
-    // Required sources follow catalog membership, then
-    // duplicates (rule ids, binding keys, and notes keep their
-    // reader-only shape checks).
-    let mut seen_sources: HashSet<&str> = HashSet::with_capacity(policy.required_sources.len());
-    for source in &policy.required_sources {
-        if !EXPOSURE_SOURCES.contains(&source.as_str()) {
-            return Err(PolicyError::new(
-                "unknown-source",
-                format!("required source {source:?} is outside the catalog"),
-            ));
-        }
-        if !seen_sources.insert(source.as_str()) {
-            return Err(PolicyError::new(
-                "duplicate-source",
-                format!("required source {source:?} repeats"),
-            ));
-        }
-    }
     let mut seen_rules: HashSet<&str> = HashSet::with_capacity(policy.rules.len());
     for rule in &policy.rules {
+        // Echoed identity: shape first (as the reader parses
+        // it), then the duplicate check.
+        check_echoed_id(&rule.rule_id, "rule_id")?;
         if !seen_rules.insert(rule.rule_id.as_str()) {
             return Err(PolicyError::new(
                 "duplicate-rule",
@@ -397,6 +439,10 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
         .map(|rule| (rule.rule_id.as_str(), rule.obligation.is_some()))
         .collect();
     for exception in &policy.exceptions {
+        // Echoed identities first, in document order, as the
+        // reader parses them.
+        check_echoed_id(&exception.exception_id, "exception_id")?;
+        check_echoed_id(&exception.rule_id, "exception rule")?;
         // Order mirrors the reader: the field shape is checked
         // while building, before cross-references are judged.
         if !EXCEPTION_FIELDS.contains(&exception.field.as_str()) {

@@ -34,7 +34,7 @@
 //! can express (duplicate ids, references, per-rule counts).
 //!
 use crate::model::exposure::{
-    CLOCK_DOMAINS, PLATFORM_CELLS, POLICY_MAX_BYTES, POLICY_MAX_ID_LEN, is_opaque_id,
+    CLOCK_DOMAINS, PLATFORM_CELLS, POLICY_MAX_BYTES, POLICY_MAX_ID_LEN, is_id, is_opaque_id,
 };
 use crate::model::policy::{
     Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy, Prerequisites, Rule,
@@ -497,12 +497,6 @@ fn unknown_fields(pairs: &[(String, Json)], known: &[&str], what: &str) -> Resul
         }
     }
     Ok(())
-}
-
-fn is_id(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= POLICY_MAX_ID_LEN
-        && text.bytes().all(|b| (0x21..=0x7E).contains(&b))
 }
 
 fn identifier(value: &Json, what: &str) -> Result<String, ReadError> {

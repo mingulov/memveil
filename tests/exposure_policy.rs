@@ -171,6 +171,10 @@ fn refuse_code(text: &str) -> String {
         .to_string()
 }
 
+fn refuse_message(text: &str) -> String {
+    parse_policy_text(text).expect_err("must refuse").message
+}
+
 #[test]
 fn reader_refuses_malformed_policies() {
     assert_eq!(refuse_code("not json"), "malformed");
@@ -1167,6 +1171,47 @@ fn reader_reports_backstop_codes() {
         &format!(r#""role_bindings": {bindings}"#),
     );
     assert_eq!(refuse_code(&text), "too-many-bindings");
+    // Sources catalog before rules counts: an unknown source
+    // plus empty rules reports the source first.
+    let text = CLOSED_POLICY
+        .replace(
+            r#""required_sources": ["dma-virtio-paths"]"#,
+            r#""required_sources": ["no-such-source"]"#,
+        )
+        .replace(
+            "  \"rules\": [\n    {\n      \"rule_id\": \"no-unexpected-queue\",\n      \"selector\": {\"capability\": \"dma-paths\", \"source_id\": \"dma-virtio-paths\", \"semantics\": \"request\"},\n      \"permitted\": \"allowlisted-only\",\n      \"limit\": {\"window\": \"capture\", \"max\": \"0\"},\n      \"obligation\": null\n    }\n  ],",
+            "  \"rules\": [],",
+        );
+    assert_ne!(text, CLOSED_POLICY);
+    assert_eq!(refuse_code(&text), "unknown-source");
+    // Source entry shapes refuse with the reader's code.
+    let text = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        r#""required_sources": [""]"#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    // Join-key vocabularies refuse with the reader's codes.
+    let text = CLOSED_POLICY.replace(
+        r#""clock": "guest_monotonic_active""#,
+        r#""clock": "bogus-clock""#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-clock");
+    let text = CLOSED_POLICY.replace(
+        r#""platform": "ordinary-linux""#,
+        r#""platform": "bogus-platform""#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-platform");
+    let text = CLOSED_POLICY.replace(
+        r#""profile": "synthetic-offline""#,
+        r#""profile": "has space""#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id-shape");
+    // Echoed rule identity refuses with the reader's code.
+    let text = CLOSED_POLICY.replace(
+        r#""rule_id": "no-unexpected-queue""#,
+        r#""rule_id": "has space""#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
 }
 
 #[test]
@@ -1218,6 +1263,28 @@ fn compound_selector_defects_report_first_code_on_both_paths() {
     ];
     let err = memveil::model::policy::validate_policy(&policy).expect_err("refuses");
     assert_eq!(err.code, "unknown-field");
+}
+
+#[test]
+fn compound_unknown_fields_report_authored_order_on_both_paths() {
+    // Authored order, not sorted order, decides which defect
+    // reports first: zzz precedes mmm in the document but
+    // follows it alphabetically.
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        r#""selector": {"zzz": "x", "mmm": "y"}"#,
+    );
+    assert_ne!(text, CLOSED_POLICY);
+    let message = refuse_message(&text);
+    assert!(message.contains("\"zzz\""), "{message}");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].selector = vec![
+        ("zzz".to_string(), "x".to_string()),
+        ("mmm".to_string(), "y".to_string()),
+    ];
+    let err = memveil::model::policy::validate_policy(&policy).expect_err("refuses");
+    assert_eq!(err.code, "unknown-field");
+    assert!(err.message.contains("\"zzz\""), "{}", err.message);
 }
 
 #[test]

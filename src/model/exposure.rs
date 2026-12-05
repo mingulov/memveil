@@ -422,6 +422,15 @@ fn is_id_rest(byte: u8) -> bool {
     is_id_start(byte) || byte == b'.' || byte == b'-'
 }
 
+/// True for a bounded printable identifier: 1..=64 ASCII
+/// identifier bytes. The policy reader and the model gate
+/// share this; neither re-implements it.
+pub fn is_id(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= POLICY_MAX_ID_LEN
+        && text.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
 /// True for a bounded opaque identifier: an alphanumeric or underscore
 /// start followed by identifier characters, at most [`MAX_ID_LEN`].
 pub fn is_opaque_id(value: &str) -> bool {

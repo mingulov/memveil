@@ -1733,6 +1733,68 @@ fn code_built_policy_faces_the_reader_gate() {
 }
 
 #[test]
+fn code_built_join_keys_face_the_gate_in_document_order() {
+    use crate::model::policy::validate_policy;
+    // Sources catalog before rules counts and binding counts.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.required_sources = vec!["no-such-source".to_string()];
+    policy.rules.clear();
+    let err = validate_policy(&policy).expect_err("unknown source first");
+    assert_eq!(err.code, "unknown-source");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.required_sources = vec!["no-such-source".to_string()];
+    policy.role_bindings = (0..1025)
+        .map(|n| (format!("r{n}"), "x".to_string()))
+        .collect();
+    let err = validate_policy(&policy).expect_err("unknown source first");
+    assert_eq!(err.code, "unknown-source");
+    // Source entry shapes refuse with the reader's code.
+    for (entry, label) in [("".to_string(), "empty"), ("s".repeat(65), "long")] {
+        let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+        policy.required_sources = vec![entry];
+        let err = validate_policy(&policy).expect_err(label);
+        assert_eq!(err.code, "bad-id", "{label}");
+    }
+    // Join-key vocabularies refuse with the reader's codes.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.clock = "bogus-clock".to_string();
+    let err = validate_policy(&policy).expect_err("bad clock refuses");
+    assert_eq!(err.code, "unknown-clock");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.platform = "bogus-platform".to_string();
+    let err = validate_policy(&policy).expect_err("bad platform refuses");
+    assert_eq!(err.code, "unknown-platform");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.platform = String::new();
+    let err = validate_policy(&policy).expect_err("empty platform refuses");
+    assert_eq!(err.code, "bad-id");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.profile = "has space".to_string();
+    let err = validate_policy(&policy).expect_err("shapeless profile refuses");
+    assert_eq!(err.code, "bad-id-shape");
+    // Echoed rule and exception identities refuse with the
+    // reader's codes instead of failing at the backstop.
+    for (id, code, label) in [
+        ("has space".to_string(), "bad-id", "spaced rule"),
+        ("-leading-dash".to_string(), "bad-id-shape", "dashed rule"),
+        ("r".repeat(200), "bad-id", "long rule"),
+    ] {
+        let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+        policy.rules[0].rule_id = id;
+        let err = validate_policy(&policy).expect_err(label);
+        assert_eq!(err.code, code, "{label}");
+    }
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.exceptions[0].exception_id = "has space".to_string();
+    let err = validate_policy(&policy).expect_err("spaced exception refuses");
+    assert_eq!(err.code, "bad-id");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.exceptions[0].rule_id = "has space".to_string();
+    let err = validate_policy(&policy).expect_err("spaced exception rule refuses");
+    assert_eq!(err.code, "bad-id");
+}
+
+#[test]
 fn capability_needs_every_owning_source_but_keeps_violations() {
     // host-interfaces spans four sources; one usable source cannot
     // prove absence over the capability.
