@@ -10,6 +10,22 @@ policy option and the offline compare verb do not exist,
 and requesting policy evaluation refuses until they
 land with test evidence.
 
+## Status
+
+The evaluator is an experimental offline library API in
+the 0.x series. No command-line verb calls it yet;
+experiments reach it only through the test and example
+harnesses. Refusal codes and reason text are unstable
+and may change between 0.x releases; only the verdict
+ladder (violates, inconclusive, deviates_known,
+conforms, unavailable) and the fail-closed direction are
+promised. The session block is protected only by an
+unkeyed digest, which detects accidents but proves no
+authenticity: record capture hashes outside the capture
+file before citing a result. Deferred hardening and the
+review rule for later changes live in
+[exposure-review-backlog.md](exposure-review-backlog.md).
+
 ## File format
 
 A policy file carries schema and version, a policy id, a
