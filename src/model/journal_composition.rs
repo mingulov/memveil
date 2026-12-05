@@ -31,7 +31,8 @@
 
 use super::exposure::{EXPOSURE_SOURCES, ExposureFact, Maybe, Quality, WINDOW_CLOCK_DOMAIN};
 use super::journal::{
-    JOURNAL_PAGE_SIZE, JOURNAL_SCHEMA_VERSION, JournalResult, JournalWindow, caller_label_class,
+    JOURNAL_PAGE_SIZE, JOURNAL_SCHEMA_VERSION, JournalResult, JournalWindow, OPERATION_TOKEN_MAX,
+    caller_label_class,
 };
 use std::collections::HashSet;
 
@@ -132,19 +133,26 @@ fn direction_label(direction: u16) -> Result<&'static str, CompositionError> {
 }
 
 /// Mirror the wire decoder's shape relations: matched rows need
-/// a nonzero token with entry at or before exit (entry zero means
-/// the entry timestamp went unobserved, not a mismatch);
-/// unmatched rows need zero token and zero entry; caller triples
-/// follow the decoder's resolved/unresolved rule, refusing
-/// contradictory triples. Wire-encoding limits (token/counter
-/// ranges, magic, versions) do not apply: decoded rows carry no
-/// bytes, and the window path verifies them without those checks.
+/// a nonzero token at or below the assignable maximum with entry
+/// at or before exit (entry zero means the entry timestamp went
+/// unobserved, not a mismatch); unmatched rows need zero token
+/// and zero entry; caller triples follow the decoder's
+/// resolved/unresolved rule, refusing contradictory triples.
+/// Reserved values mirror (the final u64 token detects
+/// exhaustion); framing-only limits (magic, versions, CPU width)
+/// do not apply, since decoded rows carry no bytes.
 fn decoder_shape(result: &JournalResult) -> Result<(), CompositionError> {
     if result.matched {
         if result.token == 0 || result.entry_ns > result.exit_ns {
             return Err(CompositionError::new(
                 "token",
                 "matched results need a nonzero token and entry at or before exit".to_string(),
+            ));
+        }
+        if result.token > OPERATION_TOKEN_MAX {
+            return Err(CompositionError::new(
+                "token",
+                "operation token exceeds the assignable maximum".to_string(),
             ));
         }
     } else if result.token != 0 || result.entry_ns != 0 {
@@ -190,9 +198,13 @@ fn compose_one(
         .map_err(|err| CompositionError::new("window", err.to_string()))?;
     let direction = direction_label(result.direction)?.to_string();
     let caller_class = caller_label(result.caller_class)?.to_string();
-    // Zero entry means unobserved, even on matched rows; the
-    // admission check above already placed any nonzero entry
-    // inside the admission window.
+    // Zero entry means unobserved by wire convention, even on
+    // matched rows; the admission check above already placed any
+    // nonzero entry inside the admission window. A proved window
+    // starting at zero degenerately admits a zero entry, which
+    // still bounds at the observed exit: the wire cannot state
+    // an observed-at-zero entry distinctly from an unobserved
+    // one, so claiming [0, exit] would fabricate a start.
     let (start, end) = if result.entry_ns == 0 {
         (result.exit_ns, result.exit_ns)
     } else {
@@ -268,6 +280,11 @@ pub fn compose_journal_facts(
         .map_err(|err| CompositionError::new("window", err.to_string()))?;
     let mut facts = Vec::with_capacity(results.len());
     let mut seen: HashSet<String> = HashSet::with_capacity(results.len());
+    // Matched tokens identify operations within the batch epoch,
+    // like journal replay: reusing one would count a single
+    // operation twice. Token zero carries no operation and stays
+    // exempt; evidence ids disambiguate unmatched exits.
+    let mut tokens: HashSet<u64> = HashSet::with_capacity(results.len());
     for result in results {
         let fact = compose_one(ctx, result)?;
         if !seen.insert(fact.evidence_id.clone()) {
@@ -277,6 +294,12 @@ pub fn compose_journal_facts(
                     "duplicate evidence id {}: rows without transport sequences cannot disambiguate",
                     fact.evidence_id
                 ),
+            ));
+        }
+        if result.matched && !tokens.insert(result.token) {
+            return Err(CompositionError::new(
+                "token",
+                format!("duplicate operation token {} in one batch", result.token),
             ));
         }
         facts.push(fact);
@@ -456,10 +479,32 @@ mod tests {
         first.cpu = 3;
         let mut second = matched_result();
         second.cpu = 4;
+        second.token = 43;
         second.sequence = 7;
         let facts = compose_journal_facts(&context(), &[first, second]).expect("compose");
         assert_ne!(facts[0].evidence_id, facts[1].evidence_id);
         assert_ne!(facts[0].operation_id, facts[1].operation_id);
+    }
+
+    #[test]
+    fn operation_tokens_stay_unique_and_assignable() {
+        // One operation counted twice would corrupt limits: a
+        // reused nonzero token refuses even with distinct
+        // sequences and CPUs, mirroring replay's per-epoch
+        // claim. The reserved final token refuses like the
+        // decoder and the persisted model.
+        let mut twice = matched_result();
+        twice.cpu = 4;
+        twice.sequence = 8;
+        let err = compose_journal_facts(&context(), &[matched_result(), twice])
+            .expect_err("token reuse refuses");
+        assert!(err.message.contains("token"), "{}", err.message);
+        let mut reserved = matched_result();
+        reserved.token = u64::MAX;
+        assert!(compose_journal_facts(&context(), &[reserved]).is_err());
+        let mut assignable = matched_result();
+        assignable.token = OPERATION_TOKEN_MAX;
+        assert!(compose_journal_facts(&context(), &[assignable]).is_ok());
     }
 
     #[test]

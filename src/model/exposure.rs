@@ -718,10 +718,12 @@ pub struct ExposureFact {
     pub observed_start: u64,
     /// Observed interval end in the stated clock domain.
     ///
-    /// The interval is half-open `[start, end)`, like the capture
-    /// window: an observation at or past the capture end is
-    /// incoherent, and facts on other clock domains skip the
-    /// window comparison as incommensurable.
+    /// Containment checks both recorded endpoints against the
+    /// half-open capture window: `start <= from <= to < end`. A
+    /// point observation has `from == to` strictly inside the
+    /// window; a span may touch the window start but never reach
+    /// its end. Facts on other clock domains skip the window
+    /// comparison as incommensurable.
     pub observed_end: u64,
     /// Interval uncertainty in the stated clock domain.
     pub observed_uncertainty: u64,

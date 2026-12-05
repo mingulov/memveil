@@ -6,16 +6,14 @@
 
 use memveil::analysis::exposure_quality::{RuleOutcome, evaluate_all, rule_outcome_with_facts};
 use memveil::capture::exposure_records::{
-    EvidenceKey, POLICY_FILE_MAX_BYTES, POLICY_FILE_MAX_EXCEPTIONS_PER_RULE, POLICY_FILE_MAX_RULES,
-    SNAPSHOT_MAX_LINE_BYTES, SealedEvidenceKey, check_evidence_keys, normalize_record,
+    EvidenceKey, SNAPSHOT_MAX_LINE_BYTES, SealedEvidenceKey, check_evidence_keys, normalize_record,
     parse_policy_file, sealed_evidence_keys, snapshot_facts, snapshot_objects,
     snapshot_scope_inputs, snapshot_source_evidence, snapshot_terminal_status,
     verify_sealed_snapshot,
 };
 use memveil::model::exposure::{
     BaselineSample, CLOCK_DOMAINS, ComparisonResult, CoverageSource, ExposureFact, ExposureObject,
-    POLICY_MAX_BYTES, POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_RULES, PolicyResult, SEMANTICS,
-    is_exposure_version,
+    POLICY_MAX_BYTES, POLICY_MAX_RULES, PolicyResult, SEMANTICS, is_exposure_version,
 };
 
 const SEALED: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
@@ -581,17 +579,21 @@ fn tampered_bytes_fail_the_seal() {
 }
 
 #[test]
-fn policy_file_bounds_match_published_limits() {
-    assert_eq!(POLICY_FILE_MAX_BYTES, POLICY_MAX_BYTES);
-    assert_eq!(POLICY_FILE_MAX_RULES, POLICY_MAX_RULES);
-    assert_eq!(
-        POLICY_FILE_MAX_EXCEPTIONS_PER_RULE,
-        POLICY_MAX_EXCEPTIONS_PER_RULE
-    );
+fn policy_file_loader_enforces_model_bounds() {
+    // The loader reuses the model bounds directly (no copies),
+    // so this pins behavior at the boundaries instead.
     let policy = include_str!("exposure/fixtures/contracts/policy_valid.json");
     let summary = parse_policy_file(policy).unwrap();
     assert_eq!(summary.rules, 1);
     assert_eq!(summary.exceptions, 0);
+    let big = " ".repeat(POLICY_MAX_BYTES + 1);
+    assert!(parse_policy_file(&big).is_err());
+    let rule = r#"{"rule_id":"r","selector":{"source_id":"sharing-census"},"permitted":"allowlisted-only","limit":{"window":"capture","max":"0"},"obligation":null}"#;
+    let many = format!(
+        r#"{{"schema":"policy","schema_version":"0.1.0","required_sources":["sharing-census"],"rules":[{}],"exceptions":[]}}"#,
+        vec![rule; POLICY_MAX_RULES + 1].join(",")
+    );
+    assert!(parse_policy_file(&many).is_err());
 }
 
 #[test]

@@ -20,9 +20,11 @@
 
 use crate::model::exposure::{
     CHANNELS, ChannelQuality, CoverageSource, ExpectedBoundary, ExposureFact, ExposureObject,
-    Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_correlation, is_measurement, is_opaque_id,
+    Maybe, POLICY_MAX_BYTES, POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_RULES, Quality,
+    Uncertainty, WINDOW_CLOCK_DOMAIN, is_correlation, is_measurement, is_opaque_id,
 };
 use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
+use crate::model::policy::{POLICY_SCHEMA, POLICY_SCHEMA_VERSION};
 use crate::model::session::is_legacy_seal_version;
 use crate::platform::hash::Sha256;
 use std::collections::HashMap;
@@ -1249,14 +1251,10 @@ struct FactLine {
     profile: Option<String>,
 }
 
-fn parse_fact_line(text: &str) -> Option<FactLine> {
+fn parse_fact_line(text: &str, fields: &[(String, JsonValue)]) -> Option<FactLine> {
     if normalize_record(text).is_err() {
         return None;
     }
-    let value = parse_value(text).ok()?;
-    let JsonValue::Object(fields) = &value else {
-        return None;
-    };
     let JsonValue::Str(kind) = find_field(fields, "kind")? else {
         return None;
     };
@@ -2200,23 +2198,20 @@ fn legacy_payload_valid(
 /// devices.
 fn non_fact_shape_valid(
     kind: &str,
-    text: &str,
+    fields: &[(String, JsonValue)],
     contract: SealContract,
     devices: &HashSet<String>,
 ) -> bool {
-    let Ok(JsonValue::Object(fields)) = parse_value(text) else {
-        return false;
-    };
-    if !event_envelope_valid(&fields, contract) {
+    if !event_envelope_valid(fields, contract) {
         return false;
     }
-    let Some(JsonValue::Object(data)) = find_field(&fields, "data") else {
+    let Some(JsonValue::Object(data)) = find_field(fields, "data") else {
         return false;
     };
-    let Some(JsonValue::Object(source)) = find_field(&fields, "source") else {
+    let Some(JsonValue::Object(source)) = find_field(fields, "source") else {
         return false;
     };
-    let Some(JsonValue::Str(version)) = find_field(&fields, "schema_version") else {
+    let Some(JsonValue::Str(version)) = find_field(fields, "schema_version") else {
         return false;
     };
     legacy_payload_valid(kind, data, source, version, devices)
@@ -2234,11 +2229,10 @@ pub struct SealReport {
     pub lines: u64,
 }
 
-fn line_identity(line: &str) -> Option<(String, Option<u64>)> {
-    let value = parse_value(line).ok()?;
-    let JsonValue::Object(fields) = &value else {
-        return None;
-    };
+/// Identity of one parsed snapshot line: the seal loop parses
+/// each line once and derives identity, session, timestamp, and
+/// payload views from that single parse.
+fn line_identity(fields: &[(String, JsonValue)]) -> Option<(String, Option<u64>)> {
     let JsonValue::Str(kind) = find_field(fields, "kind")? else {
         return None;
     };
@@ -2252,37 +2246,36 @@ fn line_identity(line: &str) -> Option<(String, Option<u64>)> {
     Some((kind.clone(), seq))
 }
 
-/// Session handle carried by one snapshot line, when well-formed.
-fn line_session(line: &str) -> Option<String> {
-    let value = parse_value(line).ok()?;
-    let JsonValue::Object(fields) = &value else {
-        return None;
-    };
+/// Session handle carried by one parsed snapshot line, when well-formed.
+fn line_session(fields: &[(String, JsonValue)]) -> Option<String> {
     match find_field(fields, "session_id") {
         Some(JsonValue::Str(id)) => Some(id.clone()),
         _ => None,
     }
 }
 
-/// One coverage claim: the profile that vouched a source, plus
-/// its half-open window when the row states an ordered one.
+/// One source's coverage claims, pre-split for binding: every
+/// claimed profile for profile-only fallback, plus the rows
+/// stating an ordered half-open window for timed binding.
 ///
-/// Rows with a missing, malformed, or reversed window keep
-/// `window` as `None`: they still claim their profile, but no
-/// timestamp can bind to them. Row validity itself stays with
-/// the usability reader; the seal only binds lines to claims.
-struct CoverageRow {
-    profile: String,
-    window: Option<(u64, u64)>,
+/// Rows with a missing, malformed, or reversed window claim
+/// their profile but bind no timestamp. Row validity itself
+/// stays with the usability reader; the seal only binds lines
+/// to claims. Rows per source are bounded by the coverage array,
+/// so the timed scan stays linear; indexing would cost more
+/// than it saves at these sizes.
+struct SourceClaims {
+    profiles: HashSet<String>,
+    windowed: Vec<(String, u64, u64)>,
 }
 
 /// Coverage claims indexed once per snapshot: each source maps to
-/// its (profile, window) rows in encounter order.
+/// its pre-split claims.
 ///
 /// Only rows with a string profile index; sources with no rows
 /// at all stay unindexed and their lines skip binding.
-fn coverage_index(session: &[(String, JsonValue)]) -> HashMap<String, Vec<CoverageRow>> {
-    let mut index: HashMap<String, Vec<CoverageRow>> = HashMap::new();
+fn coverage_index(session: &[(String, JsonValue)]) -> HashMap<String, SourceClaims> {
+    let mut index: HashMap<String, SourceClaims> = HashMap::new();
     let Some(JsonValue::Object(exposure)) = find_field(session, "exposure") else {
         return index;
     };
@@ -2315,10 +2308,14 @@ fn coverage_index(session: &[(String, JsonValue)]) -> HashMap<String, Vec<Covera
             }
             _ => None,
         };
-        index.entry(source.clone()).or_default().push(CoverageRow {
-            profile: profile.clone(),
-            window,
+        let claims = index.entry(source.clone()).or_insert_with(|| SourceClaims {
+            profiles: HashSet::new(),
+            windowed: Vec::new(),
         });
+        claims.profiles.insert(profile.clone());
+        if let Some((from, to)) = window {
+            claims.windowed.push((profile.clone(), from, to));
+        }
     }
     index
 }
@@ -2345,12 +2342,8 @@ fn session_devices(session: &[(String, JsonValue)]) -> HashSet<String> {
     devices
 }
 
-/// Event timestamp carried by one snapshot line, when well-formed.
-fn line_ts(line: &str) -> Option<u64> {
-    let value = parse_value(line).ok()?;
-    let JsonValue::Object(fields) = &value else {
-        return None;
-    };
+/// Event timestamp carried by one parsed snapshot line, when well-formed.
+fn line_ts(fields: &[(String, JsonValue)]) -> Option<u64> {
     match find_field(fields, "ts_ns") {
         Some(JsonValue::Str(text)) if is_canonical_u64(text) => text.parse::<u64>().ok(),
         _ => None,
@@ -2549,12 +2542,21 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
         }
         seal_hash.update(text.as_bytes());
         literal_len += text.len() as u64;
-        match line_identity(text) {
+        // Each line parses once; identity, session, timestamp,
+        // and payload views all derive from that single parse.
+        let parsed = parse_value(text).ok();
+        let fields: Option<&[(String, JsonValue)]> = match parsed.as_ref() {
+            Some(JsonValue::Object(fields)) => Some(fields),
+            _ => None,
+        };
+        let identity = fields.and_then(line_identity);
+        match identity {
             Some((kind, Some(seq))) if seq == position as u64 => {
+                let fields = fields.expect("identity parsed");
                 // Every line belongs to the snapshot's own session,
                 // mirroring the capture reader's per-event check; a
                 // foreign-session line verifies false, never errors.
-                if line_session(text).as_deref() != Some(expected_session) {
+                if line_session(fields).as_deref() != Some(expected_session) {
                     lines_ok = false;
                 }
                 // Timestamps prove window membership, not just
@@ -2567,7 +2569,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                         ("counter_snapshot", Some(cut)) => cut,
                         _ => start,
                     };
-                    line_ts(text).is_some_and(|ts| ts >= floor && ts < end)
+                    line_ts(fields).is_some_and(|ts| ts >= floor && ts < end)
                 });
                 if !in_window {
                     lines_ok = false;
@@ -2575,10 +2577,11 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                 match contract {
                     Some(SealContract::Exposure) => {
                         if kind == EXPOSURE_FACT_KIND {
-                            // The view parses once: identity, model
-                            // validity, clock, interval, timestamp,
-                            // and profile in one pass.
-                            match parse_fact_line(text) {
+                            // The view reuses the loop's single
+                            // parse: identity, model validity,
+                            // clock, interval, timestamp, and
+                            // profile without re-reading the line.
+                            match parse_fact_line(text, fields) {
                                 Some(view) => {
                                     // Payload intervals stay inside
                                     // the half-open capture window,
@@ -2615,31 +2618,19 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                                     // instead of failing the seal.
                                     let bound = match coverage.get(view.key.source_id.as_str()) {
                                         None => true,
-                                        Some(rows) => {
-                                            let windowed: Vec<(&str, u64, u64)> = rows
-                                                .iter()
-                                                .filter_map(|row| {
-                                                    row.window.map(|(from, to)| {
-                                                        (row.profile.as_str(), from, to)
-                                                    })
+                                        Some(claims) => match (view.ts, view.profile) {
+                                            (Some(ts), Some(profile))
+                                                if !claims.windowed.is_empty() =>
+                                            {
+                                                claims.windowed.iter().any(|(claimed, from, to)| {
+                                                    *claimed == profile && *from <= ts && ts < *to
                                                 })
-                                                .collect();
-                                            match (view.ts, view.profile) {
-                                                (Some(ts), Some(profile))
-                                                    if !windowed.is_empty() =>
-                                                {
-                                                    windowed.iter().any(|(claimed, from, to)| {
-                                                        profile.as_str() == *claimed
-                                                            && *from <= ts
-                                                            && ts < *to
-                                                    })
-                                                }
-                                                (_, Some(profile)) if windowed.is_empty() => {
-                                                    rows.iter().any(|row| row.profile == profile)
-                                                }
-                                                _ => false,
                                             }
-                                        }
+                                            (_, Some(profile)) if claims.windowed.is_empty() => {
+                                                claims.profiles.contains(&profile)
+                                            }
+                                            _ => false,
+                                        },
                                     };
                                     if bounded && bound {
                                         fact_keys.push(view.key);
@@ -2651,7 +2642,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                             }
                         } else if !non_fact_shape_valid(
                             &kind,
-                            text,
+                            fields,
                             SealContract::Exposure,
                             &devices,
                         ) {
@@ -2662,7 +2653,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                         // Exposure facts exist only under the exposure
                         // contract; legacy lines keep legacy rules.
                         if kind == EXPOSURE_FACT_KIND
-                            || !non_fact_shape_valid(&kind, text, SealContract::Legacy, &devices)
+                            || !non_fact_shape_valid(&kind, fields, SealContract::Legacy, &devices)
                         {
                             lines_ok = false;
                         }
@@ -3306,16 +3297,6 @@ fn evidence_rank(status: &str, usable: bool) -> u8 {
     }
 }
 
-/// Policy file size cap in bytes.
-///
-/// Mirrors the published policy limits; the contract test pins
-/// these values against the owning record definitions.
-pub const POLICY_FILE_MAX_BYTES: usize = 1_048_576;
-/// Rules per policy file.
-pub const POLICY_FILE_MAX_RULES: usize = 1024;
-/// Exceptions per rule.
-pub const POLICY_FILE_MAX_EXCEPTIONS_PER_RULE: usize = 64;
-
 /// One loaded policy file's bounded counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicySummary {
@@ -3333,7 +3314,7 @@ pub struct PolicySummary {
 /// typed reader; only the counts and the byte budget are enforced
 /// here, so a summary is never a validity verdict.
 pub fn parse_policy_file(text: &str) -> Result<PolicySummary, RecordError> {
-    if text.len() > POLICY_FILE_MAX_BYTES {
+    if text.len() > POLICY_MAX_BYTES {
         return Err(RecordError::new("policy", "too large"));
     }
     let value = parse_value(text)?;
@@ -3343,13 +3324,13 @@ pub fn parse_policy_file(text: &str) -> Result<PolicySummary, RecordError> {
     let Some(JsonValue::Str(schema)) = find_field(top, "schema") else {
         return Err(RecordError::new("schema", "expected string"));
     };
-    if schema != "policy" {
+    if schema != POLICY_SCHEMA {
         return Err(RecordError::new("schema", "unsupported file"));
     }
     let Some(JsonValue::Str(version)) = find_field(top, "schema_version") else {
         return Err(RecordError::new("schema_version", "expected string"));
     };
-    if version != "0.1.0" {
+    if version != POLICY_SCHEMA_VERSION {
         return Err(RecordError::new("schema_version", "unsupported version"));
     }
     let Some(JsonValue::Array(sources)) = find_field(top, "required_sources") else {
@@ -3361,7 +3342,7 @@ pub fn parse_policy_file(text: &str) -> Result<PolicySummary, RecordError> {
     let Some(JsonValue::Array(rules)) = find_field(top, "rules") else {
         return Err(RecordError::new("rules", "expected array"));
     };
-    if rules.is_empty() || rules.len() > POLICY_FILE_MAX_RULES {
+    if rules.is_empty() || rules.len() > POLICY_MAX_RULES {
         return Err(RecordError::new("rules", "rule count out of bounds"));
     }
     let Some(JsonValue::Array(exceptions)) = find_field(top, "exceptions") else {
@@ -3378,7 +3359,7 @@ pub fn parse_policy_file(text: &str) -> Result<PolicySummary, RecordError> {
         *per_rule.entry(handle).or_insert(0) += 1;
     }
     for count in per_rule.values() {
-        if *count > POLICY_FILE_MAX_EXCEPTIONS_PER_RULE {
+        if *count > POLICY_MAX_EXCEPTIONS_PER_RULE {
             return Err(RecordError::new("exceptions", "too many exceptions"));
         }
     }
@@ -3941,7 +3922,7 @@ mod tests {
         assert_eq!(summary.rules, 1);
         assert_eq!(summary.exceptions, 0);
 
-        let big = " ".repeat(POLICY_FILE_MAX_BYTES + 1);
+        let big = " ".repeat(POLICY_MAX_BYTES + 1);
         let err = parse_policy_file(&big).unwrap_err();
         assert_eq!(err.what, "policy");
 
@@ -3949,16 +3930,16 @@ mod tests {
         let exception = "{\"rule_id\":\"r\",\"exception_id\":\"e\",\"reason\":\"w\"}";
         let err = parse_policy_file(&policy_doc("", "")).unwrap_err();
         assert_eq!(err.what, "rules");
-        let many_rules = vec![rule; POLICY_FILE_MAX_RULES + 1].join(",");
+        let many_rules = vec![rule; POLICY_MAX_RULES + 1].join(",");
         let err = parse_policy_file(&policy_doc(&many_rules, "")).unwrap_err();
         assert_eq!(err.what, "rules");
-        let many_exceptions = vec![exception; POLICY_FILE_MAX_EXCEPTIONS_PER_RULE + 1].join(",");
+        let many_exceptions = vec![exception; POLICY_MAX_EXCEPTIONS_PER_RULE + 1].join(",");
         let err = parse_policy_file(&policy_doc(rule, &many_exceptions)).unwrap_err();
         assert_eq!(err.what, "exceptions");
-        let capped = vec![exception; POLICY_FILE_MAX_EXCEPTIONS_PER_RULE].join(",");
+        let capped = vec![exception; POLICY_MAX_EXCEPTIONS_PER_RULE].join(",");
         let summary = parse_policy_file(&policy_doc(rule, &capped)).unwrap();
         assert_eq!(summary.rules, 1);
-        assert_eq!(summary.exceptions, POLICY_FILE_MAX_EXCEPTIONS_PER_RULE);
+        assert_eq!(summary.exceptions, POLICY_MAX_EXCEPTIONS_PER_RULE);
 
         let no_sources = policy_doc(rule, "").replacen("[\"sharing-census\"]", "[]", 1);
         let err = parse_policy_file(&no_sources).unwrap_err();
@@ -3980,7 +3961,7 @@ mod tests {
         }
         let policy = policy_doc("{\"rule_id\":\"r\"}", &exceptions);
         assert!(
-            policy.len() <= POLICY_FILE_MAX_BYTES,
+            policy.len() <= POLICY_MAX_BYTES,
             "synthetic policy fits the byte cap"
         );
         let start = std::time::Instant::now();

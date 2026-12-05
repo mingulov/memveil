@@ -136,7 +136,7 @@ pub fn admit_journal(
         let fix = cap_floor_refusal(JOURNAL_CAP_ID, &evidence.release);
         return refused(JOURNAL_NOT_ADMITTED, &fix);
     }
-    if binding.status != "admitted" {
+    if binding.status != JOURNAL_STATUS_ADMITTED {
         return refused(
             JOURNAL_NOT_ADMITTED,
             "profile is not admitted for this host",
