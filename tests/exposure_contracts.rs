@@ -424,8 +424,12 @@ fn sealed_bounce_control_verifies_and_satisfies() {
 
 #[test]
 fn source_scoped_verdict_needs_matching_facts() {
-    let report = verify_sealed_snapshot(SOURCE_SCOPE).expect("scope seals");
-    assert!(report.verified(), "well-formed foreign facts still seal");
+    // Facts from a source with no coverage rows bind nothing:
+    // the seal fails (no second profile smuggled past
+    // run-context derivation) and the verdict stays
+    // inconclusive, never satisfied.
+    let report = verify_sealed_snapshot(SOURCE_SCOPE).expect("scope parses");
+    assert!(!report.verified(), "unlisted facts fail the seal");
     let outcome = seal_verdict(SOURCE_SCOPE);
     assert_eq!(
         outcome,
@@ -686,6 +690,34 @@ fn sequence_raise_precedes_later_framing() {
     let err = verify_sealed_snapshot(&out).expect_err("sequence must raise");
     assert_eq!(err.what, "event_lines");
     assert!(err.message.contains("sequence"), "{}", err.message);
+}
+
+#[test]
+fn unlisted_source_fact_fails_the_seal() {
+    // Mirrors the oracle test of the same name: a fact from a
+    // source with no coverage rows binds nothing, so the seal
+    // fails instead of admitting a second profile.
+    let base = control_line0();
+    assert_eq!(base.matches("\"source_id\":\"sharing-census\"").count(), 1);
+    assert_eq!(
+        base.matches("\"profile_id\":\"synthetic-census-1\"")
+            .count(),
+        1
+    );
+    let line = base
+        .replace(
+            "\"source_id\":\"sharing-census\"",
+            "\"source_id\":\"dma-virtio-paths\"",
+        )
+        .replace(
+            "\"profile_id\":\"synthetic-census-1\"",
+            "\"profile_id\":\"second-profile\"",
+        );
+    let report = verify_sealed_snapshot(&resealed_line0(&line)).expect("snapshot parses");
+    assert!(
+        !report.verified(),
+        "unlisted-source fact must fail the seal"
+    );
 }
 
 #[test]

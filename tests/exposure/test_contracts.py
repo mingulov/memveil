@@ -1192,17 +1192,21 @@ def seal_verified(snapshot):
                 if not start <= first <= last < end:
                     return False
             rows = coverage.get(data.get("source_id"))
-            if rows is not None:
-                source = event.get("source")
-                got = source.get("profile_id") \
-                    if isinstance(source, dict) else None
-                spans = windowed[data.get("source_id")]
-                if spans:
-                    if not any(profile == got and wstart <= stamp < wend
-                               for (profile, (wstart, wend)) in spans):
-                        return False
-                elif not any(profile == got for (profile, _) in rows):
+            if rows is None:
+                # An unlisted source binds nothing: like Rust, a
+                # fact must not smuggle a second profile past
+                # run-context derivation.
+                return False
+            source = event.get("source")
+            got = source.get("profile_id") \
+                if isinstance(source, dict) else None
+            spans = windowed[data.get("source_id")]
+            if spans:
+                if not any(profile == got and wstart <= stamp < wend
+                           for (profile, (wstart, wend)) in spans):
                     return False
+            elif not any(profile == got for (profile, _) in rows):
+                return False
         elif not non_fact_fields_valid(event, contract, devices):
             return False
     literal = "".join(snapshot["event_lines"]).encode("utf-8")
@@ -1594,6 +1598,18 @@ def test_fact_interval_and_profile_bind_to_session():
         "cross-clock facts skip the window comparison"
 
 
+def test_unlisted_source_fact_fails_the_seal():
+    # A fact from a source with no coverage rows binds nothing:
+    # it must not smuggle a second profile past run-context
+    # derivation. Mirrors the Rust seal test of the same name.
+    def unlisted(event):
+        event["data"]["source_id"] = "dma-virtio-paths"
+        event["source"]["profile_id"] = "second-profile"
+
+    assert not seal_verified(resealed_mutation(unlisted)), \
+        "unlisted-source fact must fail the seal"
+
+
 def test_strict_parsing_matches_rust_parser():
     # Direct parser parity: every literal the Rust seal parser
     # refuses raises here, and every boundary it accepts parses.
@@ -1916,10 +1932,17 @@ def test_every_frozen_peer_and_source_verifies():
         mutated = resealed_mutation(relabel("peer_class", peer))
         assert seal_verified(mutated), \
             "frozen peer class %r must verify" % peer
+    rows = {entry["source_id"]
+            for entry in load("sealed_snapshot.json")
+            ["session"]["exposure"]["sources"]}
     for source in SOURCE_CAPABILITIES:
         mutated = resealed_mutation(relabel("source_id", source))
-        assert seal_verified(mutated), \
-            "catalog source %r must verify" % source
+        if source in rows:
+            assert seal_verified(mutated), \
+                "rowed catalog source %r must verify" % source
+        else:
+            assert not seal_verified(mutated), \
+                "rowless catalog source %r must fail binding" % source
 
 
 def test_unknown_peer_and_reversed_interval_cannot_satisfy_rule():
@@ -2055,8 +2078,8 @@ def test_rule_needs_facts_from_each_required_source():
     snapshot["session"]["capture"]["integrity"].update(
         events_bytes=str(len(raw)),
         events_sha256=hashlib.sha256(raw).hexdigest())
-    assert seal_verified(snapshot), \
-        "well-formed foreign facts still seal"
+    assert not seal_verified(snapshot), \
+        "facts from a rowless source fail binding"
     assert not rule_satisfied(snapshot, ["sharing-census"]), \
         "facts from another source never satisfy"
     assert snapshot_verdict(snapshot, ["sharing-census"]) == "inconclusive"
@@ -2794,8 +2817,8 @@ def test_persisted_shape_refusals_refused():
 
 def test_persisted_source_scope_needs_matching_facts():
     snapshot = load("source_scope.json")
-    assert seal_verified(snapshot), \
-        "well-formed foreign facts still seal"
+    assert not seal_verified(snapshot), \
+        "unlisted facts fail the seal"
     assert not rule_satisfied(snapshot, ["sharing-census"]), \
         "facts from another source never satisfy"
     assert snapshot_verdict(snapshot, ["sharing-census"]) == "inconclusive"

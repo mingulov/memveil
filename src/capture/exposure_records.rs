@@ -2701,16 +2701,20 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                                     // and window: the line's envelope
                                     // timestamp must fall in a
                                     // coverage row with the same
-                                    // source and profile. Sources
-                                    // with no rows at all skip;
-                                    // when no row states an ordered
-                                    // window, binding degrades to
-                                    // the claimed profile alone, so
+                                    // source and profile. A source
+                                    // with no rows at all binds
+                                    // nothing: an unlisted source
+                                    // must not smuggle a second
+                                    // profile past run-context
+                                    // derivation. When no row
+                                    // states an ordered window,
+                                    // binding degrades to the
+                                    // claimed profile alone, so
                                     // malformed rows stay the
                                     // usability reader's verdict
                                     // instead of failing the seal.
                                     let bound = match coverage.get(view.key.source_id.as_str()) {
-                                        None => true,
+                                        None => false,
                                         Some(claims) => match (view.ts, view.profile) {
                                             (Some(ts), Some(profile))
                                                 if !claims.windowed.is_empty() =>
@@ -4142,6 +4146,10 @@ mod tests {
 
     /// Session handle shared by every probe snapshot line.
     const PROBE_SESSION: &str = "sealed-probe-1";
+    /// Coverage identity shared by probe snapshots: fact lines
+    /// bind against rows carrying this source and profile.
+    const PROBE_SOURCE_ID: &str = "sharing-census";
+    const PROBE_PROFILE_ID: &str = "synthetic-census-1";
 
     /// Canonical fact-data fields; tests mutate single leaves from these.
     type FactData = Vec<(&'static str, FieldValue<'static>)>;
@@ -4157,7 +4165,7 @@ mod tests {
         ]);
         vec![
             ("evidence_id", FieldValue::Text("ev-1")),
-            ("source_id", FieldValue::Text("sharing-census")),
+            ("source_id", FieldValue::Text(PROBE_SOURCE_ID)),
             ("epoch", FieldValue::UInt(7)),
             ("operation_id", FieldValue::Text("op-1")),
             ("kind", FieldValue::Text("census-entry")),
@@ -4223,7 +4231,7 @@ mod tests {
         FieldValue::Object(vec![
             ("hook", FieldValue::Text("synthetic:exposure")),
             ("backend", FieldValue::Text("synthetic")),
-            ("profile_id", FieldValue::Text("synthetic-census-1")),
+            ("profile_id", FieldValue::Text(PROBE_PROFILE_ID)),
             ("measurement", FieldValue::Text(measurement)),
             ("correlation", FieldValue::Text(correlation)),
         ])
@@ -4418,7 +4426,7 @@ mod tests {
         let mut fields: Vec<(&str, FieldValue)> = vec![
             ("hook", FieldValue::Text("synthetic:exposure")),
             ("backend", FieldValue::Text("synthetic")),
-            ("profile_id", FieldValue::Text("synthetic-census-1")),
+            ("profile_id", FieldValue::Text(PROBE_PROFILE_ID)),
             ("measurement", FieldValue::Text("observed")),
             ("correlation", FieldValue::Text("direct")),
         ];
@@ -4439,8 +4447,40 @@ mod tests {
         sealed_counted_snapshot(lines, facts, markers, 0)
     }
 
+    /// One sealed snapshot with explicit coverage rows.
+    ///
+    /// Rows arrive as rendered sources-array JSON: most probes use
+    /// the default probe row, while binding tests state their own.
+    fn sealed_lines_snapshot_with_rows(lines: &[String], facts: u64, markers: u64, rows: &str) -> String {
+        sealed_counted_snapshot_with_rows(lines, facts, markers, 0, rows)
+    }
+
+    /// One coverage row binding a source and profile over the probe window.
+    fn coverage_row(source: &str, profile: &str) -> String {
+        format!(
+            "{{\"source_id\":\"{source}\",\"profile_id\":\"{profile}\",\
+            \"window\":{{\"start_ns\":\"1000000000\",\"end_ns\":\"4000000000\"}}}}"
+        )
+    }
+
+    /// Default probe coverage: the probe source and profile.
+    fn default_coverage_rows() -> String {
+        coverage_row(PROBE_SOURCE_ID, PROBE_PROFILE_ID)
+    }
+
     /// One sealed snapshot with an explicit bounce-attempt count.
     fn sealed_counted_snapshot(lines: &[String], facts: u64, markers: u64, bounces: u64) -> String {
+        sealed_counted_snapshot_with_rows(lines, facts, markers, bounces, &default_coverage_rows())
+    }
+
+    /// One sealed snapshot with explicit counts and coverage rows.
+    fn sealed_counted_snapshot_with_rows(
+        lines: &[String],
+        facts: u64,
+        markers: u64,
+        bounces: u64,
+        rows: &str,
+    ) -> String {
         assert!(!lines.is_empty(), "probe snapshot carries lines");
         let literal: String = lines.iter().map(|line| format!("{line}\n")).collect();
         let entries: Vec<String> = lines
@@ -4475,6 +4515,7 @@ mod tests {
             "{{\"session\":{{\"schema_version\":\"0.3.0\",\
             \"session_id\":\"{PROBE_SESSION}\",\
             \"device_catalog\":{{\"devices\":[{{\"device_id\":\"dev-1\",\"name\":\"probe\",\"identity_status\":\"resolved\"}}]}},\
+            \"exposure\":{{\"sources\":[{rows}]}},\
             \"capture\":{{\"window\":{{\"start_ns\":\"1000000000\",\"end_ns\":\"4000000000\"}},\"integrity\":{integrity}}}}},\
             \"event_lines\":[{rendered}]}}"
         )
@@ -4774,13 +4815,8 @@ mod tests {
     #[test]
     fn fact_profile_must_match_coverage_claim() {
         let line = fact_line(0, default_fact_data("inventory", "guest_monotonic_active"));
-        let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
         let cover = |rows: &str| {
-            snapshot.replacen(
-                r#""capture":{"#,
-                &format!(r#""exposure":{{"sources":[{rows}]}},"capture":{{"#),
-                1,
-            )
+            sealed_lines_snapshot_with_rows(std::slice::from_ref(&line), 1, 0, rows)
         };
         let row = |profile: &str, start: &str, end: &str| {
             format!(
@@ -5045,7 +5081,16 @@ mod tests {
             let line = fact_line(0, data);
             let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
             let report = verify_sealed_snapshot(&snapshot).expect("control parses");
-            assert!(report.verified, "catalog source {source} must verify");
+            // Probe rows cover the probe source only: rowless
+            // catalog sources fail binding, like the oracle.
+            if source == PROBE_SOURCE_ID {
+                assert!(report.verified, "rowed source {source} must verify");
+            } else {
+                assert!(
+                    !report.verified,
+                    "rowless source {source} must fail binding"
+                );
+            }
         }
         for status in QUALITY_STATUSES {
             let mut data = default_fact_data("inventory", "guest_monotonic_active");
@@ -6248,9 +6293,21 @@ mod tests {
                 default_fact_data("inventory", "guest_monotonic_active"),
                 source.clone(),
             );
-            let report =
-                verify_sealed_snapshot(&sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0))
-                    .expect("probe parses");
+            // The bounded profile binds against its own row: the
+            // bound under test is the string length, not the
+            // binding, so the row claims the same long profile.
+            let coverage = if name == "bounded profile" {
+                coverage_row(PROBE_SOURCE_ID, &profile_max)
+            } else {
+                default_coverage_rows()
+            };
+            let report = verify_sealed_snapshot(&sealed_lines_snapshot_with_rows(
+                std::slice::from_ref(&line),
+                1,
+                0,
+                &coverage,
+            ))
+            .expect("probe parses");
             assert_eq!(report.verified, expect, "fact with {name}");
             let marker = versioned_line(
                 0,
