@@ -254,10 +254,10 @@ impl JournalAnalyzer {
     /// Reduce the whole capture over its final horizon.
     ///
     /// Called with the session window end once the capture
-    /// finishes; like [`JournalAnalyzer::snapshot`], the horizon
-    /// is reported as given, never re-checked.
+    /// finishes; shares [`JournalAnalyzer::snapshot`]'s path so
+    /// the live and final reductions cannot drift.
     pub fn finish(&mut self, end_ns: u64, partial: bool) -> Result<JournalReport, JournalError> {
-        Ok(self.assemble(end_ns, partial))
+        self.snapshot(end_ns, partial)
     }
 
     /// Admitted request totals plus session terminal evidence.

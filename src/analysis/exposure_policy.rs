@@ -927,13 +927,20 @@ fn missing_suffix(missing: &[String]) -> String {
 
 fn object_ref(object: &Object) -> String {
     // Opaque evidence handle joining a boundary-validated token
-    // with its generation. Tokens near the opaque bound can push
-    // the joined form past the output bound; those echoes fail
-    // loudly at the output backstop rather than emitting invalid
-    // output or hiding the finding. Input validity (any
-    // model-valid token guards clean) and output capacity (128
-    // bytes per handle) are separate bounds on purpose.
+    // with its generation. Input validity (any model-valid token
+    // guards clean) and output capacity (128 bytes per handle)
+    // are separate bounds on purpose; callers check
+    // reportability before emitting a reference into results.
     format!("obj-{}-{}", object.object_token, object.generation)
+}
+
+/// True when an object reference fits the bounded output.
+///
+/// Mirrors the result model's evidence-handle check exactly:
+/// only unreportable references degrade to notes, so valid
+/// selected evidence never fails output validation.
+fn ref_reportable(reference: &str) -> bool {
+    is_opaque_id(reference)
 }
 
 fn eval_fact_rule(
@@ -1443,11 +1450,9 @@ fn eval_obligation_rule(
         // settled capture can miss an obligation status. An
         // already exceeded duration still proves a violation
         // either way.
-        let mut flagged =
+        let status_hit =
             input.scope.absence_proved() && object.lifecycle_status != obligation.status;
-        if flagged {
-            nonconforming.push(reference.clone());
-        }
+        let mut overrun_hit = false;
         if let Some(within) = obligation.within {
             let clock = obligation.clock.as_deref().unwrap_or("");
             match (&object.elapsed, &object.elapsed_clock) {
@@ -1457,10 +1462,7 @@ fn eval_obligation_rule(
                             "{} reached {} after {} in {}, exceeding limit {}",
                             object.object_token, object.lifecycle_status, elapsed, clock, within
                         ));
-                        if !flagged {
-                            flagged = true;
-                            nonconforming.push(reference.clone());
-                        }
+                        overrun_hit = true;
                     }
                 }
                 (Some(_), Some(have)) => {
@@ -1471,6 +1473,18 @@ fn eval_obligation_rule(
                 _ => {
                     details.push(format!("missing elapsed duration ({reference})"));
                 }
+            }
+        }
+        // A hit whose reference cannot fit the bounded output
+        // degrades to one explicit note instead of failing every
+        // result at the backstop: the finding stays visible,
+        // sibling evidence still reports, and nothing emits
+        // invalidly.
+        if status_hit || overrun_hit {
+            if ref_reportable(&reference) {
+                nonconforming.push(reference.clone());
+            } else {
+                details.push(format!("unreportable object evidence ({reference})"));
             }
         }
     }

@@ -1948,6 +1948,73 @@ fn sealed_uncertainty_projects_to_objects() {
 }
 
 #[test]
+fn unreportable_object_degrades_to_a_note() {
+    // A valid 128-byte token builds a 134-byte joined handle
+    // the bounded output cannot carry: instead of failing
+    // every result at the backstop, the hit degrades to one
+    // explicit note and the rule stays inconclusive.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![
+        ("object_class".to_string(), "queue".to_string()),
+        ("source_id".to_string(), SOURCE.to_string()),
+    ];
+    let long = object(&format!("t{}", "o".repeat(127)), "live");
+    assert_eq!(long.object_token.len(), 128);
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![long]);
+    let out = evaluate(&policy, &input).expect("evaluate reports, never errors");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("unreportable object evidence"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn reportable_sibling_still_violates_beside_unreportable() {
+    // Sibling evidence still reports: one reportable live queue
+    // violates while an unreportable live queue discloses
+    // itself in the same reason instead of killing the run.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![
+        ("object_class".to_string(), "queue".to_string()),
+        ("source_id".to_string(), SOURCE.to_string()),
+    ];
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![],
+        vec![
+            object("tok-1", "live"),
+            object(&format!("t{}", "o".repeat(127)), "live"),
+        ],
+    );
+    let out = evaluate(&policy, &input).expect("evaluate reports, never errors");
+    let result = only(&out.results);
+    assert_eq!(result.result, "violates");
+    assert_eq!(result.evidence_ids, vec!["obj-tok-1-1".to_string()]);
+    assert!(
+        result.reason.contains("need resolution"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
 fn detail_incomplete_origin_blocks_obligation() {
     // Objects from usable-but-lossy origins stay out of
     // verdicts: a live queue from a detail-incomplete source
