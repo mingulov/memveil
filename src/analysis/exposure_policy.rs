@@ -899,21 +899,35 @@ pub fn strict_exit(overall: &str) -> i32 {
     }
 }
 
-fn unavailable_reason(rule_id: &str, missing: &[String]) -> String {
+/// Disclosure suffix for proved hits whose references cannot
+/// fit the bounded output; empty when every hit reported.
+/// Counted, never truncated away, so the fact survives note
+/// capping in every arm.
+fn unreportable_suffix(unreportable: u64) -> String {
+    if unreportable == 0 {
+        String::new()
+    } else {
+        format!("; {unreportable} unreportable object hits need emission")
+    }
+}
+
+fn unavailable_reason(rule_id: &str, missing: &[String], unreportable: u64) -> String {
     format!(
-        "rule '{rule_id}': required sources absent: [{}]; next: re-run with the required collection admitted",
-        render_list(missing, 0)
+        "rule '{rule_id}': required sources absent: [{}]{}; next: re-run with the required collection admitted",
+        render_list(missing, 0),
+        unreportable_suffix(unreportable)
     )
 }
 
-fn inconclusive_reason(rule_id: &str, mut details: Vec<String>) -> String {
+fn inconclusive_reason(rule_id: &str, mut details: Vec<String>, unreportable: u64) -> String {
     details.sort();
     details.dedup();
     let rest = details.len().saturating_sub(MAX_REASON_DETAILS);
     details.truncate(MAX_REASON_DETAILS);
     let rendered = render_list(&details, rest);
     format!(
-        "rule '{rule_id}': cannot resolve: {rendered}; next: re-run with complete observation or narrow the rule to frozen labels"
+        "rule '{rule_id}': cannot resolve: {rendered}{}; next: re-run with complete observation or narrow the rule to frozen labels",
+        unreportable_suffix(unreportable)
     )
 }
 
@@ -1031,7 +1045,7 @@ fn eval_fact_rule(
                 missing_sources: missing.to_vec(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
-                reason: unavailable_reason(&rule.rule_id, missing),
+                reason: unavailable_reason(&rule.rule_id, missing, 0),
             };
             return (result, Vec::new());
         }
@@ -1043,7 +1057,7 @@ fn eval_fact_rule(
             missing_sources: missing.to_vec(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: inconclusive_reason(&rule.rule_id, selector_details),
+            reason: inconclusive_reason(&rule.rule_id, selector_details, 0),
         };
         return (result, Vec::new());
     }
@@ -1211,7 +1225,7 @@ fn eval_fact_rule(
             missing_sources: missing.to_vec(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: unavailable_reason(&rule.rule_id, missing),
+            reason: unavailable_reason(&rule.rule_id, missing, 0),
         },
         "inconclusive" => {
             let mut details: Vec<String> = Vec::new();
@@ -1256,7 +1270,7 @@ fn eval_fact_rule(
                 missing_sources: missing.to_vec(),
                 exceptions_applied: cap_list(applied, MAX_EVIDENCE_IDS).0,
                 clock_domain: policy.clock.clone(),
-                reason: inconclusive_reason(&rule.rule_id, details),
+                reason: inconclusive_reason(&rule.rule_id, details, 0),
             }
         }
         "deviates_known" => {
@@ -1347,7 +1361,7 @@ fn eval_obligation_rule(
                 missing_sources: missing.to_vec(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
-                reason: unavailable_reason(&rule.rule_id, missing),
+                reason: unavailable_reason(&rule.rule_id, missing, 0),
             };
             return (result, Vec::new());
         }
@@ -1359,7 +1373,7 @@ fn eval_obligation_rule(
             missing_sources: missing.to_vec(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: inconclusive_reason(&rule.rule_id, selector_details),
+            reason: inconclusive_reason(&rule.rule_id, selector_details, 0),
         };
         return (result, Vec::new());
     }
@@ -1376,6 +1390,10 @@ fn eval_obligation_rule(
     let mut nonconforming: Vec<String> = Vec::new();
     let mut duration_overruns: Vec<String> = Vec::new();
     let mut details: Vec<String> = Vec::new();
+    // Proved hits whose references cannot fit the bounded
+    // output: counted toward the limit like emitted hits,
+    // disclosed by count in every arm.
+    let mut unreportable: u64 = 0;
     let mut selected = 0usize;
     for object in objects {
         if !EXPOSURE_SOURCES.contains(&object.origin_source.as_str()) {
@@ -1476,14 +1494,14 @@ fn eval_obligation_rule(
             }
         }
         // A hit whose reference cannot fit the bounded output
-        // degrades to one explicit note instead of failing every
-        // result at the backstop: the finding stays visible,
-        // sibling evidence still reports, and nothing emits
-        // invalidly.
+        // still counts toward the limit; it degrades to one
+        // explicit note plus the emitted count instead of failing
+        // every result at the backstop.
         if status_hit || overrun_hit {
             if ref_reportable(&reference) {
                 nonconforming.push(reference.clone());
             } else {
+                unreportable += 1;
                 details.push(format!("unreportable object evidence ({reference})"));
             }
         }
@@ -1493,7 +1511,8 @@ fn eval_obligation_rule(
         None => EXPOSURE_SOURCES.to_vec(),
     };
     let gaps = rule_detail_gaps(input, detail_gaps, &implied);
-    let outcome = if nonconforming.len() as u64 > rule.limit_max {
+    let hits = nonconforming.len() as u64 + unreportable;
+    let outcome = if hits > rule.limit_max {
         "violates"
     } else if !missing.is_empty() {
         "unavailable"
@@ -1513,7 +1532,7 @@ fn eval_obligation_rule(
             let mut reason = format!(
                 "rule '{}': {} objects miss '{}' (evidence [{}]); next: compare the listed evidence against the authored allowlist",
                 rule.rule_id,
-                ids.len() + rest,
+                ids.len() + rest + unreportable as usize,
                 obligation.status,
                 render_list(&ids, rest)
             );
@@ -1527,12 +1546,13 @@ fn eval_obligation_rule(
                     render_list(&duration_overruns, over)
                 ));
             }
-            if !details.is_empty() {
-                reason.push_str(&format!(
-                    "; {} records need resolution (unknown)",
-                    details.len()
-                ));
+            // Unreportable hits disclose by count below, never as
+            // "unknown" records: they are proved, just too wide.
+            let pending = details.len().saturating_sub(unreportable as usize);
+            if pending > 0 {
+                reason.push_str(&format!("; {pending} records need resolution (unknown)"));
             }
+            reason.push_str(&unreportable_suffix(unreportable));
             reason.push_str(&missing_suffix(missing));
             PolicyResult {
                 rule_id: rule.rule_id.clone(),
@@ -1553,7 +1573,7 @@ fn eval_obligation_rule(
             missing_sources: missing.to_vec(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: unavailable_reason(&rule.rule_id, missing),
+            reason: unavailable_reason(&rule.rule_id, missing, unreportable),
         },
         "inconclusive" => {
             for gap in &gaps {
@@ -1579,7 +1599,7 @@ fn eval_obligation_rule(
                 missing_sources: missing.to_vec(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
-                reason: inconclusive_reason(&rule.rule_id, details),
+                reason: inconclusive_reason(&rule.rule_id, details, unreportable),
             }
         }
         _ => {

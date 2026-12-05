@@ -829,7 +829,9 @@ fn build_selector(value: &Json) -> Result<Vec<(String, String)>, ReadError> {
         }
         selector.push((field.clone(), label.to_string()));
     }
-    selector.sort();
+    // Document order is preserved: the model gate reads fields
+    // in vec order, so sorting here would report a different
+    // first code than the code-built path for the same defect.
     Ok(selector)
 }
 

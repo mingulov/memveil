@@ -1948,11 +1948,11 @@ fn sealed_uncertainty_projects_to_objects() {
 }
 
 #[test]
-fn unreportable_object_degrades_to_a_note() {
+fn unreportable_hits_count_toward_the_limit() {
     // A valid 128-byte token builds a 134-byte joined handle
-    // the bounded output cannot carry: instead of failing
-    // every result at the backstop, the hit degrades to one
-    // explicit note and the rule stays inconclusive.
+    // the bounded output cannot carry: the hit still counts
+    // toward the limit and discloses itself by count instead
+    // of failing every result at the backstop.
     let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     policy.rules[0].obligation = Some(crate::model::policy::Obligation {
         status: "released".to_string(),
@@ -1969,10 +1969,23 @@ fn unreportable_object_degrades_to_a_note() {
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![long]);
     let out = evaluate(&policy, &input).expect("evaluate reports, never errors");
     let result = only(&out.results);
-    assert_eq!(result.result, "inconclusive");
+    assert_eq!(result.result, "violates");
+    assert!(result.evidence_ids.is_empty());
     assert!(
-        result.reason.contains("unreportable object evidence"),
+        result.reason.contains("1 objects miss"),
         "{}",
+        result.reason
+    );
+    assert!(
+        result
+            .reason
+            .contains("1 unreportable object hits need emission"),
+        "{}",
+        result.reason
+    );
+    assert!(
+        !result.reason.contains("unknown"),
+        "unreportable is proved, not unknown: {}",
         result.reason
     );
 }
@@ -1981,7 +1994,8 @@ fn unreportable_object_degrades_to_a_note() {
 fn reportable_sibling_still_violates_beside_unreportable() {
     // Sibling evidence still reports: one reportable live queue
     // violates while an unreportable live queue discloses
-    // itself in the same reason instead of killing the run.
+    // itself by count in the same reason instead of killing
+    // the run.
     let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     policy.rules[0].obligation = Some(crate::model::policy::Obligation {
         status: "released".to_string(),
@@ -2008,7 +2022,54 @@ fn reportable_sibling_still_violates_beside_unreportable() {
     assert_eq!(result.result, "violates");
     assert_eq!(result.evidence_ids, vec!["obj-tok-1-1".to_string()]);
     assert!(
-        result.reason.contains("need resolution"),
+        result.reason.contains("2 objects miss"),
+        "{}",
+        result.reason
+    );
+    assert!(
+        result
+            .reason
+            .contains("1 unreportable object hits need emission"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn unreportable_hits_breach_nonzero_limits() {
+    // Counting, not emission, decides the threshold: two
+    // unreportable live queues breach max 1 with an empty
+    // evidence list and an explicit count.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.rules[0].limit_max = 1;
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![
+        ("object_class".to_string(), "queue".to_string()),
+        ("source_id".to_string(), SOURCE.to_string()),
+    ];
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![],
+        vec![
+            object(&format!("t{}", "o".repeat(127)), "live"),
+            object(&format!("u{}", "o".repeat(127)), "live"),
+        ],
+    );
+    let out = evaluate(&policy, &input).expect("evaluate reports, never errors");
+    let result = only(&out.results);
+    assert_eq!(result.result, "violates");
+    assert!(result.evidence_ids.is_empty());
+    assert!(
+        result
+            .reason
+            .contains("2 unreportable object hits need emission"),
         "{}",
         result.reason
     );

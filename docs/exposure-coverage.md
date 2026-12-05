@@ -91,9 +91,10 @@ its admitted reference cell.
 
 Policy evaluation binds records to the snapshot's own
 capture id and requires a sealed stream, a settled
-capture (complete terminal plus finalization), unanimous
-platform and profile rows, and the exposure session
-version. The seal is unkeyed consistency over the event
+capture (complete terminal with known-zero loss plus
+finalization), unanimous platform and profile rows, and
+the exposure session version. The seal is unkeyed
+consistency over the event
 stream, not authenticity: session objects, terminal
 status, coverage rows and the finalization bit come from
 the session block the digest does not cover, so

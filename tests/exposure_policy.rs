@@ -1173,6 +1173,26 @@ fn gate_stays_linear_at_bounds() {
 }
 
 #[test]
+fn compound_selector_defects_report_first_code_on_both_paths() {
+    // Document order is authoritative on both paths: an unknown
+    // field first reports unknown-field whether the policy came
+    // from a file or from code.
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        r#""selector": {"zzz": "x", "source_id": "dma-virtio-paths"}"#,
+    );
+    assert_ne!(text, CLOSED_POLICY);
+    assert_eq!(refuse_code(&text), "unknown-field");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].selector = vec![
+        ("zzz".to_string(), "x".to_string()),
+        ("source_id".to_string(), "dma-virtio-paths".to_string()),
+    ];
+    let err = memveil::model::policy::validate_policy(&policy).expect_err("refuses");
+    assert_eq!(err.code, "unknown-field");
+}
+
+#[test]
 fn reader_refuses_limit_past_u64() {
     let text = CLOSED_POLICY.replace(r#""max": "0""#, r#""max": "18446744073709551616""#);
     assert_eq!(refuse_code(&text), "bad-integer");

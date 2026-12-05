@@ -405,6 +405,7 @@ SOURCE_FIELDS = ("hook", "backend", "profile_id", "measurement",
 
 EXPOSURE_CONTRACT = "exposure"
 LEGACY_CONTRACT = "legacy"
+EXPOSURE_SESSION_VERSION = "0.3.0"
 LEGACY_SESSION_VERSIONS = ("0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5")
 LEGACY_LINE_VERSIONS = ("0.1.1", "0.1.2")
 SOURCE_BOUNDS = (("hook", 256), ("backend", 64), ("profile_id", 128))
@@ -1608,21 +1609,39 @@ def _detail_gaps_clear(lines, start, end):
     return True
 
 
+def require_exposure_version(session):
+    """Refuse non-exposure sessions like the Rust version gate.
+
+    A legacy session carrying an exposure section is not an
+    exposure capture, however its own seal verifies.
+    """
+    if session.get("schema_version") != EXPOSURE_SESSION_VERSION:
+        raise ValueError("snapshot is not the exposure session version")
+
+
 def rule_satisfied(snapshot, required_sources):
     """A rule is satisfied only by sealed, settled, covering evidence.
 
     Every required source needs complete evidence, and usable
     metadata alone never satisfies: every required source needs at
-    least one sealed fact whose ``source_id`` equals it.
+    least one sealed fact whose ``source_id`` equals it. Refusal
+    order mirrors the Rust bundle path: seal, terminal and
+    finalization shape, scope shape, version gate, then the
+    vacuous and settled checks, so malformed inputs refuse on
+    both sides instead of degrading here.
     """
-    if not required_sources:
-        return False
     if not seal_verified(snapshot):
         return False
-    session = snapshot["session"]
-    if not snapshot_settled(session):
-        return False
+    session = snapshot.get("session")
+    if not isinstance(session, dict):
+        raise ValueError("session must be an object")
+    settled = snapshot_settled(session)
     sources = require_scope_shape(session)
+    require_exposure_version(session)
+    if not required_sources:
+        return False
+    if not settled:
+        return False
     for source in required_sources:
         if combined_source_state(sources, source) != "complete":
             return False
@@ -1646,11 +1665,15 @@ def evidence_incomplete(snapshot, required_sources):
     channel. Unsealed, unsettled, or absent-source snapshots never
     qualify; they keep their weaker verdict.
     """
-    if not required_sources:
-        return False
     if not seal_verified(snapshot):
         return False
-    sources = require_scope_shape(snapshot["session"])
+    session = snapshot.get("session")
+    if not isinstance(session, dict):
+        raise ValueError("session must be an object")
+    sources = require_scope_shape(session)
+    require_exposure_version(session)
+    if not required_sources:
+        return False
     states = [combined_source_state(sources, source)
               for source in required_sources]
     return "absent" not in states and "incomplete" in states
@@ -3135,6 +3158,29 @@ def test_legacy_session_refuses_verdict_with_shape_error():
         snapshot_verdict(snapshot, ["sharing-census"])
 
 
+def test_verdict_guards_precede_settled_and_vacuous_checks():
+    # Refusal order mirrors Rust: malformed scope inputs raise
+    # even on an unsettled capture or an empty required scope,
+    # and a legacy version refuses even with an exposure
+    # section present.
+    snapshot = json.loads(json.dumps(load("sealed_unfinalized_stream.json")))
+    rows = snapshot["session"]["exposure"]["sources"]
+    assert len(rows) == 1
+    rows[0]["status"] = 5
+    with pytest.raises(ValueError, match="status"):
+        rule_satisfied(snapshot, ["sharing-census"])
+    with pytest.raises(ValueError, match="status"):
+        snapshot_verdict(snapshot, ["sharing-census"])
+    with pytest.raises(ValueError, match="status"):
+        rule_satisfied(snapshot, [])
+    legacy = load("sealed_legacy_exposure.json")
+    assert seal_verified(legacy), "legacy seal verifies its lines"
+    with pytest.raises(ValueError, match="exposure session version"):
+        rule_satisfied(legacy, ["sharing-census"])
+    with pytest.raises(ValueError, match="exposure session version"):
+        snapshot_verdict(legacy, ["sharing-census"])
+
+
 def test_scope_mirror_matches_rust_bits():
     # Bit-equality with the Rust scope readers (see the Rust
     # twin of this test): (settled, {source: (usable,
@@ -3324,8 +3370,10 @@ def test_all_fixtures_validate_against_schemas():
 
 def test_schema_valid_oversized_policy_exists_for_reader_cap():
     # The 1 MiB file cap is reader-only: this document passes
-    # the policy schema, while the Rust reader refuses the same
-    # bytes as too-big (see reader_enforces_document_bounds).
+    # the policy schema, while the Rust reader refuses a
+    # same-shape oversized document as too-big (see
+    # reader_enforces_document_bounds, which builds its own
+    # 1025-findings input rather than sharing these bytes).
     doc = json.loads(json.dumps(load("policy_valid.json")))
     doc["expected_findings"] = ["x" * 1024 for _ in range(1025)]
     text = json.dumps(doc, separators=(",", ":"))

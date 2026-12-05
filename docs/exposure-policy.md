@@ -65,7 +65,10 @@ shown separately. Result precedence is violates, then
 inconclusive, then deviates_known, then conforms, and
 an unavailable required source counts as inconclusive.
 Known positive findings survive unrelated data loss
-with the remaining gaps visible. Capture validity,
+with the remaining gaps visible. Hits count toward
+limits even when their references cannot fit the
+bounded output; those disclose themselves by count in
+every arm. Capture validity,
 source quality, policy outcome and external trust
 context stay separate fields.
 

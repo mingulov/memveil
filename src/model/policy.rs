@@ -88,7 +88,7 @@ pub struct Obligation {
 pub struct Rule {
     /// Stable authored rule id.
     pub rule_id: String,
-    /// Exact (field, label) constraints, sorted by field.
+    /// Exact (field, label) constraints, in authored order.
     pub selector: Vec<(String, String)>,
     /// Permitted activity; only `allowlisted-only` exists.
     pub permitted: String,
@@ -195,7 +195,11 @@ impl std::fmt::Display for PolicyError {
 /// same code the reader would report, so file and API policies
 /// face one language. The reader calls this as a backstop
 /// after building, so both paths share the function, not just
-/// the codes. Identifier shapes, note bounds, and selector and
+/// the codes. Within one layer the first code follows document
+/// order on both paths; across layers the file path reports
+/// parse errors before structural ones by construction, since
+/// nothing structural exists until the bytes parse. Identifier
+/// shapes, note bounds, and selector and
 /// exception label vocabularies stay with the reader (files)
 /// plus fail-closed evaluation and the output backstop
 /// (results).
