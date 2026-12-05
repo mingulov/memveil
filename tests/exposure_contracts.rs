@@ -15,6 +15,7 @@ use memveil::model::exposure::{
     BaselineSample, CLOCK_DOMAINS, ComparisonResult, CoverageSource, ExposureFact, ExposureObject,
     POLICY_MAX_BYTES, POLICY_MAX_RULES, PolicyResult, SEMANTICS, is_exposure_version,
 };
+use memveil::platform::hash::sha256_hex;
 
 const SEALED: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
 const UNSEALED: &str = include_str!("exposure/fixtures/contracts/unsealed_snapshot.json");
@@ -58,6 +59,139 @@ const UNFINALIZED_STREAM: &str =
     include_str!("exposure/fixtures/contracts/sealed_unfinalized_stream.json");
 const LEGACY_EXPOSURE: &str =
     include_str!("exposure/fixtures/contracts/sealed_legacy_exposure.json");
+
+/// Decode a JSON string literal body (no surrounding quotes).
+fn decode_entry(body: &str) -> String {
+    let mut out = String::new();
+    let mut chars = body.chars();
+    while let Some(char) = chars.next() {
+        if char != '\\' {
+            out.push(char);
+            continue;
+        }
+        match chars.next().expect("escape follows backslash") {
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
+            '/' => out.push('/'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'u' => {
+                let unit = hex4(&mut chars);
+                let point = if (0xD800..0xDC00).contains(&unit) {
+                    assert_eq!(chars.next(), Some('\\'));
+                    assert_eq!(chars.next(), Some('u'));
+                    let low = hex4(&mut chars);
+                    assert!((0xDC00..0xE000).contains(&low));
+                    0x1_0000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
+                } else {
+                    unit
+                };
+                out.push(char::from_u32(point).expect("scalar value"));
+            }
+            other => panic!("bad escape {other}"),
+        }
+    }
+    out
+}
+
+fn hex4(chars: &mut std::str::Chars<'_>) -> u32 {
+    let mut unit: u32 = 0;
+    for _ in 0..4 {
+        let digit = chars.next().expect("four hex digits");
+        unit = unit * 16 + digit.to_digit(16).expect("four hex digits");
+    }
+    unit
+}
+
+/// Encode a literal line as a JSON string body.
+fn encode_entry(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 2);
+    for char in line.chars() {
+        match char {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if (other as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", other as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Byte spans of each event_lines entry literal, quotes included.
+fn entry_spans(snapshot: &str) -> Vec<(usize, usize)> {
+    let array = snapshot.find("\"event_lines\"").expect("lines block");
+    let bytes = snapshot.as_bytes();
+    let mut pos = snapshot[array..].find('[').expect("array opens") + array + 1;
+    let mut spans = Vec::new();
+    loop {
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\n' | b'\r' | b',') {
+            pos += 1;
+        }
+        if pos >= bytes.len() || bytes[pos] == b']' {
+            break;
+        }
+        assert_eq!(bytes[pos], b'"', "entries are strings");
+        let start = pos;
+        pos += 1;
+        while bytes[pos] != b'"' {
+            if bytes[pos] == b'\\' {
+                pos += 2;
+            } else {
+                pos += 1;
+            }
+        }
+        pos += 1;
+        spans.push((start, pos));
+    }
+    spans
+}
+
+/// Replace the string value of a `"key": "value"` pair.
+fn replace_string_value(text: &mut String, key: &str, value: &str) {
+    let needle = format!("\"{key}\": \"");
+    let start = text.find(&needle).expect("key present") + needle.len();
+    let end = text[start..].find('"').expect("value closes") + start;
+    text.replace_range(start..end, value);
+}
+
+/// Decoded line 0 of the sealed control.
+fn control_line0() -> String {
+    let spans = entry_spans(SEALED);
+    assert_eq!(spans.len(), 3, "control carries three lines");
+    let (start, end) = spans[0];
+    decode_entry(&SEALED[start + 1..end - 1])
+}
+
+/// The sealed control with decoded line 0 replaced, seal recomputed.
+///
+/// Mirrors the oracle's `resealed_line0`: the digest and byte count
+/// follow the new bytes, so only the line's own content can fail.
+fn resealed_line0(line: &str) -> String {
+    let spans = entry_spans(SEALED);
+    assert_eq!(spans.len(), 3, "control carries three lines");
+    let mut entries: Vec<String> = spans
+        .iter()
+        .map(|(start, end)| decode_entry(&SEALED[start + 1..end - 1]))
+        .collect();
+    entries[0] = line.to_string();
+    let raw: String = entries.concat();
+    let mut out = SEALED.to_string();
+    out.replace_range(
+        spans[0].0..spans[0].1,
+        &format!("\"{}\"", encode_entry(line)),
+    );
+    replace_string_value(&mut out, "events_bytes", &raw.len().to_string());
+    replace_string_value(&mut out, "events_sha256", &sha256_hex(raw.as_bytes()));
+    out
+}
 
 fn keys_of(facts: &[ExposureFact]) -> Vec<EvidenceKey<'_>> {
     facts
@@ -471,6 +605,97 @@ fn legacy_session_with_exposure_section_is_not_exposure() {
     let inputs = snapshot_scope_inputs(LEGACY_EXPOSURE).expect("batch reads legacy rows");
     assert_eq!(inputs.session_version, "0.1.4");
     assert!(!is_exposure_version(&inputs.session_version));
+}
+
+#[test]
+fn reseal_round_trip_preserves_the_seal() {
+    // The mutation helper itself is sound: re-sealing the
+    // untouched control line verifies.
+    let report = verify_sealed_snapshot(&resealed_line0(&control_line0())).expect("control parses");
+    assert!(report.verified(), "round trip keeps the seal");
+}
+
+#[test]
+fn noncanonical_line_numbers_fail_the_seal() {
+    // Mirrors the oracle test of the same name over the same
+    // re-sealed bytes: the digest matches, so only the strict
+    // parse refusal fails the seal on either side.
+    let base = control_line0();
+    assert_eq!(base.matches("\"native_result\":0,").count(), 1);
+    for (label, literal) in [
+        ("float", "0.0"),
+        ("exponent", "1e+300"),
+        ("nan", "NaN"),
+        ("infinity", "Infinity"),
+        ("leading zero", "01"),
+        ("overflow", "9223372036854775808"),
+        ("underflow", "-9223372036854775809"),
+    ] {
+        let line = base.replace(
+            "\"native_result\":0,",
+            &format!("\"native_result\":{literal},"),
+        );
+        let report = verify_sealed_snapshot(&resealed_line0(&line)).expect("snapshot parses");
+        assert!(!report.verified(), "{label} line must fail the seal");
+    }
+}
+
+#[test]
+fn lone_surrogate_line_fails_the_seal() {
+    // Mirrors the oracle test of the same name: the line carries
+    // a lone-surrogate escape the seal parser refuses.
+    let base = control_line0();
+    assert_eq!(base.matches("\"hook\":\"synthetic:exposure\"").count(), 1);
+    let line = base.replace("\"hook\":\"synthetic:exposure\"", "\"hook\":\"\\ud800\"");
+    let report = verify_sealed_snapshot(&resealed_line0(&line)).expect("snapshot parses");
+    assert!(!report.verified(), "lone-surrogate line must fail the seal");
+}
+
+#[test]
+fn deep_line_fails_the_seal() {
+    // Mirrors the oracle test of the same name: 65 nested lists
+    // under one object key refuse on both sides.
+    let deep = format!("{{\"a\": [{}]}}", "[".repeat(64) + &"]".repeat(64));
+    let report =
+        verify_sealed_snapshot(&resealed_line0(&format!("{deep}\n"))).expect("snapshot parses");
+    assert!(!report.verified(), "deep line must fail the seal");
+}
+
+#[test]
+fn sequence_raise_precedes_later_framing() {
+    // Mirrors the oracle test of the same name: the line-0
+    // sequence mismatch errors before line-1 framing runs.
+    let spans = entry_spans(SEALED);
+    let mut entries: Vec<String> = spans
+        .iter()
+        .map(|(start, end)| decode_entry(&SEALED[start + 1..end - 1]))
+        .collect();
+    assert_eq!(entries[0].matches("\"seq\":\"0\"").count(), 1);
+    entries[0] = entries[0].replace("\"seq\":\"0\"", "\"seq\":\"9\"");
+    entries[1] = entries[1]
+        .strip_suffix('\n')
+        .expect("line carries newline")
+        .to_string();
+    let mut out = SEALED.to_string();
+    for (index, span) in spans.iter().enumerate().rev() {
+        out.replace_range(
+            span.0..span.1,
+            &format!("\"{}\"", encode_entry(&entries[index])),
+        );
+    }
+    let err = verify_sealed_snapshot(&out).expect_err("sequence must raise");
+    assert_eq!(err.what, "event_lines");
+    assert!(err.message.contains("sequence"), "{}", err.message);
+}
+
+#[test]
+fn session_block_float_refuses() {
+    // Mirrors the oracle test of the same name: a float in the
+    // session block refuses the whole snapshot parse.
+    assert_eq!(SEALED.matches("\"line_count\": \"3\"").count(), 1);
+    let floated = SEALED.replace("\"line_count\": \"3\"", "\"line_count\": 3.0");
+    let err = verify_sealed_snapshot(&floated).expect_err("float must refuse");
+    assert_eq!(err.what, "number");
 }
 
 #[test]

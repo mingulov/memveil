@@ -120,14 +120,80 @@ def _unique_object(pairs):
     return obj
 
 
+I64RE = re.compile(r"-?(0|[1-9][0-9]*)")
+MAX_JSON_DEPTH = 64
+
+
+def _strict_int(text):
+    """A bare integer exactly like the Rust seal parser: no leading
+    zeros, no fraction or exponent (those never reach this hook),
+    and within i64. ``-0`` parses to 0, as in Rust."""
+    if not I64RE.fullmatch(text):
+        raise ValueError("non-canonical integer %r" % text)
+    number = int(text)
+    if not I64MIN <= number <= I64MAX:
+        raise ValueError("integer %r outside i64" % text)
+    return number
+
+
+def _refuse_float(text):
+    raise ValueError("non-integer number %r" % text)
+
+
+def _refuse_constant(text):
+    raise ValueError("unknown constant %r" % text)
+
+
+def _walk_strict(node):
+    """Refuse lone surrogates and depth over 64, like the Rust parser.
+
+    The walk is iterative so a hostile nesting level refuses
+    instead of exhausting the interpreter stack. The root counts
+    as depth 0 and each nesting level adds one: a value at depth
+    65 refuses, exactly matching the Rust depth check.
+    """
+    stack = [(node, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError("value too deep")
+        if isinstance(value, str):
+            for char in value:
+                if 0xD800 <= ord(char) <= 0xDFFF:
+                    raise ValueError("lone surrogate in string")
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                for char in key:
+                    if 0xD800 <= ord(char) <= 0xDFFF:
+                        raise ValueError("lone surrogate in key")
+                stack.append((item, depth + 1))
+        elif isinstance(value, list):
+            for item in value:
+                stack.append((item, depth + 1))
+
+
 def loads_strict(text):
-    """Parse JSON refusing duplicate object keys, like the Rust parser."""
-    return json.loads(text, object_pairs_hook=_unique_object)
+    """Parse JSON exactly like the seal's Rust parser.
+
+    Duplicate keys, floats, exponents, unknown constants,
+    non-canonical or overflowing integers, lone surrogates,
+    and nesting past 64 refuse; anything the Rust parser
+    rejects raises ``ValueError`` here.
+    """
+    try:
+        parsed = json.loads(text, object_pairs_hook=_unique_object,
+                            parse_int=_strict_int,
+                            parse_float=_refuse_float,
+                            parse_constant=_refuse_constant)
+    except RecursionError as err:
+        raise ValueError("value too deep") from err
+    _walk_strict(parsed)
+    return parsed
 
 
 def load(name):
     with open(os.path.join(FIX, name), encoding="utf-8") as handle:
-        return json.load(handle, object_pairs_hook=_unique_object)
+        return loads_strict(handle.read())
 
 
 def check_u64(value, where):
@@ -168,6 +234,30 @@ def check_session_quality(quality):
     assert quality["terminal"]["status"] in ("complete_for_scope",
                                              "partial", "unavailable",
                                              "not_applicable")
+
+
+def terminal_status(session):
+    """The session terminal-channel status, loss-shape checked.
+
+    Mirrors the Rust terminal reader exactly: the terminal block
+    carries a string status plus a canonical-or-null loss count,
+    and anything else raises instead of settling on a guess.
+    """
+    try:
+        quality = session["quality"]
+        terminal = quality["terminal"]
+        status = terminal["status"]
+        loss = terminal["loss_count"]
+    except (KeyError, TypeError):
+        raise ValueError("terminal block must carry status and loss")
+    if not isinstance(status, str):
+        raise ValueError("terminal status must be a string")
+    if loss is not None:
+        try:
+            check_u64(loss, "terminal loss_count")
+        except AssertionError as err:
+            raise ValueError("terminal loss_count: %s" % err)
+    return status
 
 
 def check_source_capability(entry):
@@ -928,9 +1018,9 @@ def seal_verified(snapshot):
     belongs to the snapshot's own session; one entry holds exactly
     one physical line under the reader's 64 KiB bound. Checks run
     in Rust's exact order: shape raises first (snapshot, session,
-    session id, lines, framing, sequence, capture object,
-    integrity shape), then content flags (contract, window,
-    duplicates, lines, digest). Framing and integrity-shape
+    session id, lines, per-line framing/sequence interleaved,
+    capture object, integrity shape), then content flags
+    (contract, window, duplicates, lines, digest). Framing and integrity-shape
     violations raise ahead of any content failure; a missing
     session, session id, capture, or lines array raises like
     Rust's snapshot errors. A foreign-session line, a duplicated
@@ -957,11 +1047,13 @@ def seal_verified(snapshot):
     lines = snapshot.get("event_lines")
     if not isinstance(lines, list):
         raise ValueError("event_lines must be an array")
-    # Framing raises. Lines that fail to parse (duplicated keys
-    # or malformed JSON) defer as None: Rust verifies those
-    # false, never errors. Unknown kinds defer too: Rust treats
-    # them as content failures, so only known kinds can raise on
-    # sequence.
+    # Framing and sequence interleave per line, exactly like
+    # Rust: each line frames, parses, then proves its position
+    # before the next line frames. Lines that fail to parse
+    # (duplicated keys or malformed JSON) defer as None: Rust
+    # verifies those false, never errors. Unknown kinds defer
+    # too: Rust treats them as content failures, so only known
+    # kinds can raise on sequence.
     events = []
     for position, line in enumerate(lines):
         if not isinstance(line, str):
@@ -973,13 +1065,15 @@ def seal_verified(snapshot):
         if len(line.encode("utf-8")) > SNAPSHOT_MAX_LINE_BYTES:
             raise ValueError("line %d too large" % position)
         try:
-            events.append(loads_strict(line))
+            event = loads_strict(line)
         except DuplicateKeyError:
             events.append(None)
+            continue
         except ValueError:
             events.append(None)
-    for position, event in enumerate(events):
-        if event is None or not isinstance(event, dict):
+            continue
+        events.append(event)
+        if not isinstance(event, dict):
             continue
         if event.get("kind") not in SEAL_KINDS:
             continue
@@ -1054,6 +1148,11 @@ def seal_verified(snapshot):
                 if wstart is not None and wstart <= wend:
                     span = (wstart, wend)
             rows.append((profile, span))
+    # Windowed rows precompute once per snapshot, not once per
+    # fact: binding only looks up its source below.
+    windowed = {source: [(profile, span) for (profile, span) in rows
+                         if span is not None]
+                for source, rows in coverage.items()}
     devices = set()
     catalog = session.get("device_catalog")
     if isinstance(catalog, dict) \
@@ -1097,11 +1196,10 @@ def seal_verified(snapshot):
                 source = event.get("source")
                 got = source.get("profile_id") \
                     if isinstance(source, dict) else None
-                windowed = [(profile, span) for (profile, span) in rows
-                            if span is not None]
-                if windowed:
+                spans = windowed[data.get("source_id")]
+                if spans:
                     if not any(profile == got and wstart <= stamp < wend
-                               for (profile, (wstart, wend)) in windowed):
+                               for (profile, (wstart, wend)) in spans):
                         return False
                 elif not any(profile == got for (profile, _) in rows):
                     return False
@@ -1281,8 +1379,7 @@ def rule_satisfied(snapshot, required_sources):
     if not seal_verified(snapshot):
         return False
     session = snapshot["session"]
-    terminal = session["quality"]["terminal"]
-    if terminal["status"] != "complete_for_scope":
+    if terminal_status(session) != "complete_for_scope":
         return False
     sources = session["exposure"]["sources"]
     for source in required_sources:
@@ -1323,7 +1420,7 @@ def snapshot_verdict(snapshot, required_sources):
     if rule_satisfied(snapshot, required_sources):
         return "satisfied"
     session = snapshot["session"]
-    if session["quality"]["terminal"]["status"] != "complete_for_scope":
+    if terminal_status(session) != "complete_for_scope":
         return "partial"
     if evidence_incomplete(snapshot, required_sources):
         return "incomplete"
@@ -1414,19 +1511,31 @@ def test_snapshot_lines_split_and_bound_physical_lines():
     assert not seal_verified(capped), "edited bytes must fail the seal"
 
 
-def resealed_mutation(mutator):
-    """The sealed snapshot with line 0 mutated and the seal recomputed."""
+def resealed_line0(raw_line):
+    """The sealed snapshot with line 0 replaced and the seal recomputed.
+
+    The replacement keeps the line count and sequence span; the
+    digest and byte count follow the new bytes, so only the
+    line's own content (or its unreadable kind) can fail the seal.
+    """
     snapshot = json.loads(json.dumps(load("sealed_snapshot.json")))
     lines = snapshot["event_lines"]
-    event = json.loads(lines[0])
-    assert event["kind"] == "exposure_fact"
-    mutator(event)
-    lines[0] = json.dumps(event, separators=(",", ":")) + "\n"
+    assert raw_line.endswith("\n") and raw_line.count("\n") == 1
+    lines[0] = raw_line
     raw = "".join(lines).encode("utf-8")
     snapshot["session"]["capture"]["integrity"].update(
         events_bytes=str(len(raw)),
         events_sha256=hashlib.sha256(raw).hexdigest())
     return snapshot
+
+
+def resealed_mutation(mutator):
+    """The sealed snapshot with line 0 mutated and the seal recomputed."""
+    snapshot = json.loads(json.dumps(load("sealed_snapshot.json")))
+    event = json.loads(snapshot["event_lines"][0])
+    assert event["kind"] == "exposure_fact"
+    mutator(event)
+    return resealed_line0(json.dumps(event, separators=(",", ":")) + "\n")
 
 
 def test_foreign_session_fact_cannot_satisfy_rule():
@@ -1483,6 +1592,142 @@ def test_fact_interval_and_profile_bind_to_session():
 
     assert seal_verified(resealed_mutation(retime)), \
         "cross-clock facts skip the window comparison"
+
+
+def test_strict_parsing_matches_rust_parser():
+    # Direct parser parity: every literal the Rust seal parser
+    # refuses raises here, and every boundary it accepts parses.
+    # (Rust-side acceptance rides on the positive suite: the
+    # parser is private, so only refusal is observable there.)
+    assert loads_strict("0") == 0
+    assert loads_strict("-0") == 0
+    assert loads_strict(str(2**63 - 1)) == 2**63 - 1
+    assert loads_strict(str(-(2**63))) == -(2**63)
+    assert loads_strict('{"a": [true, null, "x"]}') == \
+        {"a": [True, None, "x"]}
+    assert loads_strict('"\\ud83d\\ude00"') == "\U0001F600"
+    nested = []
+    for _ in range(63):
+        nested = [nested]
+    assert loads_strict("[" * 64 + "]" * 64) == nested
+    assert loads_strict("[" * 65 + "]" * 65) == [nested]
+    scalar = 0
+    for _ in range(64):
+        scalar = [scalar]
+    assert loads_strict("[" * 64 + "0" + "]" * 64) == scalar
+    for literal in ("0.0", "1e3", "1E5", "1e+300", "NaN", "Infinity",
+                    "-Infinity", "01", "-01", str(2**63),
+                    str(-(2**63) - 1), '"\\ud800"', '"\\udfff"',
+                    '{"\\ud800": 0}', "[" * 66 + "]" * 66,
+                    "[" * 65 + "0" + "]" * 65,
+                    '{"a": 0, "a": 1}'):
+        with pytest.raises(ValueError):
+            loads_strict(literal)
+
+
+def test_noncanonical_line_numbers_fail_the_seal():
+    # Each counterexample mirrors a Rust seal test over the same
+    # re-sealed bytes: the digest matches, so only the strict
+    # parse refusal can fail the seal on either side.
+    def float_native(event):
+        event["data"]["native_result"] = 0.0
+
+    assert not seal_verified(resealed_mutation(float_native)), \
+        "float line must fail the seal"
+
+    def exponent_native(event):
+        event["data"]["native_result"] = 1e300
+
+    mutated = resealed_mutation(exponent_native)
+    assert "1e+300" in mutated["event_lines"][0]
+    assert not seal_verified(mutated), \
+        "exponent line must fail the seal"
+
+    def nan_native(event):
+        event["data"]["native_result"] = float("nan")
+
+    mutated = resealed_mutation(nan_native)
+    assert ":NaN," in mutated["event_lines"][0]
+    assert not seal_verified(mutated), \
+        "NaN line must fail the seal"
+
+    def inf_native(event):
+        event["data"]["native_result"] = float("inf")
+
+    mutated = resealed_mutation(inf_native)
+    assert ":Infinity," in mutated["event_lines"][0]
+    assert not seal_verified(mutated), \
+        "Infinity line must fail the seal"
+
+    snapshot = load("sealed_snapshot.json")
+    event = json.loads(snapshot["event_lines"][0])
+    dumped = json.dumps(event, separators=(",", ":"))
+    assert '"native_result":0,' in dumped
+    leading = dumped.replace('"native_result":0,',
+                             '"native_result":01,', 1)
+    assert not seal_verified(resealed_line0(leading + "\n")), \
+        "leading-zero line must fail the seal"
+
+    def big_native(event):
+        event["data"]["native_result"] = 2**63
+
+    assert not seal_verified(resealed_mutation(big_native)), \
+        "overflowing line must fail the seal"
+
+    def neg_big_native(event):
+        event["data"]["native_result"] = -(2**63) - 1
+
+    assert not seal_verified(resealed_mutation(neg_big_native)), \
+        "underflowing line must fail the seal"
+
+
+def test_lone_surrogate_line_fails_the_seal():
+    def surrogate_hook(event):
+        event["source"]["hook"] = "\ud800"
+
+    mutated = resealed_mutation(surrogate_hook)
+    assert "\\ud800" in mutated["event_lines"][0]
+    assert not seal_verified(mutated), \
+        "lone-surrogate line must fail the seal"
+
+
+def test_deep_line_fails_the_seal():
+    deep = '{"a": [' + "[" * 64 + "]" * 64 + "]}"
+    assert not seal_verified(resealed_line0(deep + "\n")), \
+        "line nested past 64 must fail the seal"
+
+
+def test_sequence_raise_precedes_later_framing():
+    # Framing and sequence interleave per line like Rust: the
+    # line-0 sequence mismatch raises before line-1 framing runs.
+    snapshot = json.loads(json.dumps(load("sealed_snapshot.json")))
+    lines = snapshot["event_lines"]
+    first = json.loads(lines[0])
+    first["seq"] = "9"
+    lines[0] = json.dumps(first, separators=(",", ":")) + "\n"
+    lines[1] = lines[1][:-1]
+    with pytest.raises(ValueError, match="line 0 sequence"):
+        seal_verified(snapshot)
+
+
+def test_malformed_terminal_loss_raises():
+    snapshot = load("sealed_snapshot.json")
+    assert terminal_status(snapshot["session"]) == "complete_for_scope"
+    snapshot["session"]["quality"]["terminal"]["loss_count"] = "bogus"
+    with pytest.raises(ValueError, match="loss"):
+        terminal_status(snapshot["session"])
+    with pytest.raises(ValueError, match="loss"):
+        snapshot_verdict(snapshot, ["sharing-census"])
+
+
+def test_session_block_float_refuses():
+    with open(os.path.join(FIX, "sealed_snapshot.json"),
+              encoding="utf-8") as handle:
+        text = handle.read()
+    assert text.count('"line_count": "3"') == 1
+    floated = text.replace('"line_count": "3"', '"line_count": 3.0')
+    with pytest.raises(ValueError):
+        loads_strict(floated)
 
 
 def test_coverage_binding_needs_profile_and_window():
