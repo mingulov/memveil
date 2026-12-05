@@ -7,6 +7,12 @@
 //! text, the BPF object, and the boot image for narrow
 //! identity binding checks and committed capture event bytes.
 
+/// Digest of the empty byte string.
+// The build script path-includes this file without reading the
+// digest, so the allow covers that compilation only.
+#[allow(dead_code)]
+pub const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
 /// Render bytes as lowercase hex with no separator.
 pub fn bytes_to_hex(data: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";

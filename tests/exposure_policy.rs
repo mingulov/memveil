@@ -13,8 +13,9 @@
 //! refused.
 
 use memveil::analysis::exposure_policy::{
-    EvalInput, Fact, Object, PolicyResult, evaluate, strict_exit,
+    EvalInput, Fact, Object, SourceQuality, VerifiedScope, evaluate, strict_exit,
 };
+use memveil::model::exposure::PolicyResult;
 use memveil::platform::policy_reader::{
     Json, parse_decimal_u64, parse_json, parse_policy_text, read_policy_file,
 };
@@ -66,16 +67,29 @@ fn fact(evidence: &str, peer: &str) -> Fact {
 }
 
 fn input_bundle(
-    finalized: bool,
-    available: &[&str],
+    sealed: bool,
+    settled: bool,
+    usable: &[&str],
     facts: Vec<Fact>,
     objects: Vec<Object>,
 ) -> EvalInput {
     EvalInput {
-        scope_id: SCOPE.to_string(),
-        capture_id: CAPTURE.to_string(),
-        finalized,
-        available_sources: available.iter().map(|s| s.to_string()).collect(),
+        scope: VerifiedScope {
+            scope_id: SCOPE.to_string(),
+            capture_id: CAPTURE.to_string(),
+            sealed,
+            settled,
+            clock_domain: CLOCK.to_string(),
+            platform_cell: "ordinary-linux".to_string(),
+            profile: "synthetic-offline".to_string(),
+            sources: usable
+                .iter()
+                .map(|s| SourceQuality {
+                    source: s.to_string(),
+                    usable: true,
+                })
+                .collect(),
+        },
         facts,
         objects,
     }
@@ -121,7 +135,7 @@ fn closed_policy_parses() {
 #[test]
 fn empty_match_conforms_when_complete() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![], vec![]);
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "conforms");
@@ -135,7 +149,13 @@ fn empty_match_conforms_when_complete() {
 #[test]
 fn covered_operation_deviates_known() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![fact("ev-1", "host-device")], vec![]);
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![fact("ev-1", "host-device")],
+        vec![],
+    );
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "deviates_known");
@@ -148,9 +168,15 @@ fn covered_operation_deviates_known() {
 }
 
 #[test]
-fn unfinalized_capture_with_covered_fact_is_inconclusive() {
+fn unsealed_or_unsettled_capture_with_covered_fact_is_inconclusive() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(false, &[SOURCE], vec![fact("ev-1", "host-device")], vec![]);
+    let input = input_bundle(
+        true,
+        false,
+        &[SOURCE],
+        vec![fact("ev-1", "host-device")],
+        vec![],
+    );
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
@@ -159,7 +185,7 @@ fn unfinalized_capture_with_covered_fact_is_inconclusive() {
         result.exceptions_applied,
         vec!["no-unexpected-queue:admitted-device-path".to_string()]
     );
-    assert!(result.reason.contains("unfinalized"));
+    assert!(result.reason.contains("unsealed or unsettled"));
     assert_eq!(out.overall, "inconclusive");
     assert_eq!(strict_exit(&out.overall), 4);
 }
@@ -168,6 +194,7 @@ fn unfinalized_capture_with_covered_fact_is_inconclusive() {
 fn uncovered_operation_violates() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     let input = input_bundle(
+        true,
         true,
         &[SOURCE],
         vec![fact("ev-9", "host-hypervisor")],
@@ -191,6 +218,7 @@ fn violation_keeps_unrelated_loss_visible() {
     let policy = parse_policy_text(&text).expect("parse");
     let input = input_bundle(
         true,
+        true,
         &[SOURCE],
         vec![fact("ev-9", "host-hypervisor")],
         vec![],
@@ -206,7 +234,7 @@ fn violation_keeps_unrelated_loss_visible() {
 #[test]
 fn missing_required_source_is_unavailable() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(true, &[], vec![], vec![]);
+    let input = input_bundle(true, true, &[], vec![], vec![]);
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "unavailable");
@@ -218,7 +246,13 @@ fn missing_required_source_is_unavailable() {
 #[test]
 fn unknown_peer_is_inconclusive() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![fact("ev-2", "future-peer")], vec![]);
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![fact("ev-2", "future-peer")],
+        vec![],
+    );
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
@@ -231,7 +265,7 @@ fn missing_selected_field_is_inconclusive() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     let mut thin = fact("ev-3", "host-device");
     thin.capability = None;
-    let input = input_bundle(true, &[SOURCE], vec![thin], vec![]);
+    let input = input_bundle(true, true, &[SOURCE], vec![thin], vec![]);
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "inconclusive");
 }
@@ -243,7 +277,13 @@ fn deferred_selector_field_is_inconclusive() {
         r#""semantics": "request", "kind": "some-kind""#,
     );
     let policy = parse_policy_text(&text).expect("deferred field parses");
-    let input = input_bundle(true, &[SOURCE], vec![fact("ev-1", "host-device")], vec![]);
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![fact("ev-1", "host-device")],
+        vec![],
+    );
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
@@ -251,17 +291,18 @@ fn deferred_selector_field_is_inconclusive() {
 }
 
 #[test]
-fn unfinalized_capture_never_conforms() {
+fn unsealed_or_unsettled_capture_never_conforms() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(false, &[SOURCE], vec![], vec![]);
+    let input = input_bundle(false, true, &[SOURCE], vec![], vec![]);
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "inconclusive");
 }
 
 #[test]
-fn unfinalized_capture_keeps_proved_violation() {
+fn unsealed_or_unsettled_capture_keeps_proved_violation() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     let input = input_bundle(
+        false,
         false,
         &[SOURCE],
         vec![fact("ev-9", "host-hypervisor")],
@@ -274,8 +315,8 @@ fn unfinalized_capture_keeps_proved_violation() {
 #[test]
 fn scope_mismatch_refuses() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let mut input = input_bundle(true, &[SOURCE], vec![], vec![]);
-    input.scope_id = "other-scope".to_string();
+    let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    input.scope.scope_id = "other-scope".to_string();
     let err = evaluate(&policy, &input).expect_err("scope must match");
     assert!(err.to_string().contains("other-scope"));
 }
@@ -285,7 +326,7 @@ fn cross_capture_records_are_refused() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     let mut foreign = fact("ev-x", "host-hypervisor");
     foreign.capture_id = "cap-2".to_string();
-    let input = input_bundle(true, &[SOURCE], vec![foreign], vec![]);
+    let input = input_bundle(true, true, &[SOURCE], vec![foreign], vec![]);
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(out.refused_cross_capture, 1);
     assert_eq!(only(&out.results).result, "conforms");
@@ -309,6 +350,7 @@ fn equal_tokens_across_captures_never_merge() {
     let mut live_elsewhere = object("tok-1", "live");
     live_elsewhere.capture_id = "cap-2".to_string();
     let input = input_bundle(
+        true,
         true,
         &[SOURCE],
         vec![],
@@ -345,6 +387,7 @@ fn limit_within_max_conforms() {
     let policy = parse_policy_text(LIMIT_POLICY).expect("parse");
     let input = input_bundle(
         true,
+        true,
         &[SOURCE],
         vec![fact("ev-1", "host-device"), fact("ev-2", "host-device")],
         vec![],
@@ -358,6 +401,7 @@ fn limit_within_max_conforms() {
 fn limit_breach_violates() {
     let policy = parse_policy_text(LIMIT_POLICY).expect("parse");
     let input = input_bundle(
+        true,
         true,
         &[SOURCE],
         vec![
@@ -379,6 +423,7 @@ fn limit_breach_with_unknowns_still_violates() {
     let policy = parse_policy_text(LIMIT_POLICY).expect("parse");
     let input = input_bundle(
         true,
+        true,
         &[SOURCE],
         vec![
             fact("ev-1", "host-device"),
@@ -398,6 +443,7 @@ fn limit_breach_with_unknowns_still_violates() {
 fn limit_with_unknowns_below_max_is_inconclusive() {
     let policy = parse_policy_text(LIMIT_POLICY).expect("parse");
     let input = input_bundle(
+        true,
         true,
         &[SOURCE],
         vec![fact("ev-1", "host-device"), fact("ev-4", "future-peer")],
@@ -431,7 +477,13 @@ const BOUNDARY_POLICY: &str = r#"{
 #[test]
 fn released_objects_conform() {
     let policy = parse_policy_text(BOUNDARY_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![], vec![object("tok-1", "released")]);
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![],
+        vec![object("tok-1", "released")],
+    );
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "conforms");
 }
@@ -439,7 +491,7 @@ fn released_objects_conform() {
 #[test]
 fn live_objects_violate_boundary() {
     let policy = parse_policy_text(BOUNDARY_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![], vec![object("tok-1", "live")]);
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![object("tok-1", "live")]);
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "violates");
@@ -450,6 +502,7 @@ fn live_objects_violate_boundary() {
 fn censored_capture_is_not_teardown() {
     let policy = parse_policy_text(BOUNDARY_POLICY).expect("parse");
     let input = input_bundle(
+        true,
         false,
         &[SOURCE],
         vec![],
@@ -458,7 +511,7 @@ fn censored_capture_is_not_teardown() {
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
-    assert!(result.reason.contains("unfinalized"));
+    assert!(result.reason.contains("unsealed or unsettled"));
     assert_eq!(out.overall, "inconclusive");
     assert_eq!(strict_exit(&out.overall), 4);
 }
@@ -473,7 +526,7 @@ fn exceeded_duration_proves_in_censored_capture() {
     let mut slow = object("tok-1", "released");
     slow.elapsed = Some(6000);
     slow.elapsed_clock = Some("guest_monotonic_active".to_string());
-    let input = input_bundle(false, &[SOURCE], vec![], vec![slow]);
+    let input = input_bundle(false, true, &[SOURCE], vec![], vec![slow]);
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "violates");
@@ -490,7 +543,13 @@ fn exceeded_duration_proves_in_censored_capture() {
 #[test]
 fn unknown_lifecycle_status_is_inconclusive() {
     let policy = parse_policy_text(BOUNDARY_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![], vec![object("tok-1", "unknown")]);
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![],
+        vec![object("tok-1", "unknown")],
+    );
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "inconclusive");
 }
@@ -505,13 +564,13 @@ fn duration_rule_needs_its_declared_clock() {
     let mut quick = object("tok-1", "released");
     quick.elapsed = Some(100);
     quick.elapsed_clock = Some("guest_monotonic_active".to_string());
-    let input = input_bundle(true, &[SOURCE], vec![], vec![quick]);
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![quick]);
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "conforms");
     let mut other_clock = object("tok-2", "released");
     other_clock.elapsed = Some(100);
     other_clock.elapsed_clock = Some("guest_boottime_elapsed".to_string());
-    let input = input_bundle(true, &[SOURCE], vec![], vec![other_clock]);
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![other_clock]);
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
@@ -519,7 +578,7 @@ fn duration_rule_needs_its_declared_clock() {
     let mut slow = object("tok-3", "released");
     slow.elapsed = Some(6000);
     slow.elapsed_clock = Some("guest_monotonic_active".to_string());
-    let input = input_bundle(true, &[SOURCE], vec![], vec![slow]);
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![slow]);
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "violates");
 }
@@ -565,6 +624,7 @@ fn unexpected_config_state_violates() {
     let policy = parse_policy_text(CONFIG_POLICY).expect("parse");
     let input = input_bundle(
         true,
+        true,
         &[CONFIG_SOURCE],
         vec![config_fact("ev-cfg-1")],
         vec![],
@@ -578,6 +638,7 @@ fn evaluation_is_stateless_across_runs() {
     let policy = parse_policy_text(CONFIG_POLICY).expect("parse");
     let input = input_bundle(
         true,
+        true,
         &[CONFIG_SOURCE],
         vec![config_fact("ev-cfg-1")],
         vec![],
@@ -586,6 +647,7 @@ fn evaluation_is_stateless_across_runs() {
     let second = evaluate(&policy, &input).expect("second");
     assert_eq!(first.results, second.results);
     let grown = input_bundle(
+        true,
         true,
         &[CONFIG_SOURCE],
         vec![config_fact("ev-cfg-1"), config_fact("ev-cfg-2")],
@@ -628,7 +690,13 @@ const PAIR_POLICY: &str = r#"{
 #[test]
 fn rule_order_does_not_change_results() {
     let mut policy = parse_policy_text(PAIR_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![fact("ev-1", "host-device")], vec![]);
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![fact("ev-1", "host-device")],
+        vec![],
+    );
     let before = evaluate(&policy, &input).expect("before");
     policy.rules.reverse();
     let after = evaluate(&policy, &input).expect("after");
@@ -641,6 +709,7 @@ fn rule_order_does_not_change_results() {
 fn overlapping_rules_intersect() {
     let policy = parse_policy_text(PAIR_POLICY).expect("parse");
     let input = input_bundle(
+        true,
         true,
         &[SOURCE],
         vec![fact("ev-1", "host-hypervisor")],
@@ -658,7 +727,13 @@ fn overlapping_rules_intersect() {
 #[test]
 fn exception_covers_only_its_named_rule() {
     let policy = parse_policy_text(PAIR_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![fact("ev-1", "host-device")], vec![]);
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![fact("ev-1", "host-device")],
+        vec![],
+    );
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(out.results[0].result, "deviates_known");
     assert_eq!(out.results[1].result, "violates");
@@ -672,7 +747,7 @@ fn unmatched_activity_is_shown_separately() {
     let mut stray = fact("ev-stray", "host-device");
     stray.source_id = "sharing-census".to_string();
     stray.semantics = "inventory".to_string();
-    let input = input_bundle(true, &[SOURCE, "sharing-census"], vec![stray], vec![]);
+    let input = input_bundle(true, true, &[SOURCE, "sharing-census"], vec![stray], vec![]);
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "conforms");
     assert_eq!(out.unselected_evidence, vec!["ev-stray".to_string()]);
@@ -810,6 +885,88 @@ fn reader_refuses_dangling_and_misplaced_exceptions() {
         r#""object_class": "queue", "peer_class": "host-device""#,
     );
     assert_eq!(refuse_code(&fact_in_obligation), "selector-misplaced");
+}
+
+#[test]
+fn reader_refuses_colons_in_rule_and_exception_ids() {
+    // Applied exceptions render as `rule:exception` and the
+    // model validates that pair shape, so neither half may
+    // carry a colon: reader-accepted policies must stay
+    // evaluable into model-valid output.
+    let rule = CLOSED_POLICY.replace(
+        r#""rule_id": "no-unexpected-queue""#,
+        r#""rule_id": "no:unexpected-queue""#,
+    );
+    assert_eq!(refuse_code(&rule), "colon-in-id");
+    let exc = CLOSED_POLICY.replace(
+        r#""exception_id": "admitted-device-path""#,
+        r#""exception_id": "admitted:device-path""#,
+    );
+    assert_eq!(refuse_code(&exc), "colon-in-id");
+}
+
+#[test]
+fn platform_and_profile_mismatch_refuse() {
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    input.scope.platform_cell = "other-cell".to_string();
+    let err = evaluate(&policy, &input).expect_err("platform must match");
+    assert!(err.message.contains("platform mismatch"), "{}", err.message);
+    let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    input.scope.profile = "other-profile".to_string();
+    let err = evaluate(&policy, &input).expect_err("profile must match");
+    assert!(err.message.contains("profile mismatch"), "{}", err.message);
+}
+
+#[test]
+fn clock_mismatch_is_inconclusive() {
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    input.scope.clock_domain = "external_trusted_interval".to_string();
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("lacks the policy clock"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn present_but_unusable_source_is_missing() {
+    // Availability without usable evidence is absence: the
+    // quality gate's verdict, not a name on a list, decides.
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    input.scope.sources[0].usable = false;
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "unavailable");
+    assert_eq!(result.missing_sources, vec![SOURCE.to_string()]);
+}
+
+#[test]
+fn evaluator_output_validates_through_model() {
+    // The evaluator constructs the model PolicyResult, so its
+    // output must pass model validation — including the
+    // `rule:exception` applied-exception references.
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![fact("ev-1", "host-device")],
+        vec![],
+    );
+    let out = evaluate(&policy, &input).expect("evaluate");
+    for result in &out.results {
+        result.validate().expect("model-valid output");
+    }
+    assert_eq!(
+        out.results[0].exceptions_applied,
+        vec!["no-unexpected-queue:admitted-device-path".to_string()]
+    );
 }
 
 #[test]
@@ -1204,13 +1361,25 @@ fn eval_input_from(path: &Path) -> EvalInput {
         })
         .collect();
     EvalInput {
-        scope_id: text(field(top, "scope_id", &what), "scope_id").to_string(),
-        capture_id: text(field(top, "capture_id", &what), "capture_id").to_string(),
-        finalized: flag(field(top, "finalized", &what), "finalized"),
-        available_sources: items(field(top, "available_sources", &what), "sources")
-            .iter()
-            .map(|s| text(s, "source").to_string())
-            .collect(),
+        scope: VerifiedScope {
+            scope_id: text(field(top, "scope_id", &what), "scope_id").to_string(),
+            capture_id: text(field(top, "capture_id", &what), "capture_id").to_string(),
+            sealed: flag(field(top, "sealed", &what), "sealed"),
+            settled: flag(field(top, "settled", &what), "settled"),
+            clock_domain: text(field(top, "clock_domain", &what), "clock").to_string(),
+            platform_cell: text(field(top, "platform_cell", &what), "platform").to_string(),
+            profile: text(field(top, "profile", &what), "profile").to_string(),
+            sources: items(field(top, "sources", &what), "sources")
+                .iter()
+                .map(|entry| {
+                    let e = obj(entry, "source");
+                    SourceQuality {
+                        source: text(field(e, "source", &what), "source").to_string(),
+                        usable: flag(field(e, "usable", &what), "usable"),
+                    }
+                })
+                .collect(),
+        },
         facts,
         objects,
     }

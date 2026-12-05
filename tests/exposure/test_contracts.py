@@ -2419,18 +2419,49 @@ def test_policy_bounds_enforced():
     empty["rules"] = []
     with pytest.raises(ValueError):
         check_policy_bounds(empty, b"{}")
+    exc = {"exception_id": "e", "rule_id": "r",
+           "field": "peer_class", "values": ["v"],
+           "reason": "w"}
     flood = json.loads(json.dumps(policy))
-    flood["exceptions"] = [{"rule_id": "r", "constraint": "c",
-                            "reason": "w"} for _ in range(65)]
+    flood["exceptions"] = [dict(exc) for _ in range(65)]
     with pytest.raises(ValueError):
         check_policy_bounds(flood, b"{}")
     capped = json.loads(json.dumps(policy))
-    capped["exceptions"] = [{"rule_id": "r", "constraint": "c",
-                             "reason": "w"} for _ in range(64)]
+    capped["exceptions"] = [dict(exc) for _ in range(64)]
     assert check_policy_bounds(capped, b"{}") == (1, 64)
     schema = load_schema("policy-v0.1.0.schema.json")
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(empty, schema)
+
+
+def test_policy_exception_shape_matches_reader():
+    schema = load_schema("policy-v0.1.0.schema.json")
+    good = load("policy_valid.json")
+    good["exceptions"] = [
+        {"exception_id": "admitted-device-path",
+         "rule_id": "no-unexpected-queue",
+         "field": "peer_class", "values": ["host-device"],
+         "reason": "admitted device path"}]
+    jsonschema.validate(good, schema)
+    bad_shapes = [
+        # Retired constraint shape.
+        [{"rule_id": "r", "constraint": "c", "reason": "w"}],
+        # Colon halves break rule:exception references.
+        [{"exception_id": "e:x", "rule_id": "r",
+          "field": "peer_class", "values": ["v"],
+          "reason": "w"}],
+        # Deferred field vocabulary.
+        [{"exception_id": "e", "rule_id": "r",
+          "field": "kind", "values": ["v"], "reason": "w"}],
+        # Empty values.
+        [{"exception_id": "e", "rule_id": "r",
+          "field": "peer_class", "values": [], "reason": "w"}],
+    ]
+    for shape in bad_shapes:
+        mutated = json.loads(json.dumps(good))
+        mutated["exceptions"] = shape
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(mutated, schema)
 
 
 def test_policy_result_arrays_reject_scalar_strings():
@@ -2447,6 +2478,20 @@ def test_policy_result_arrays_reject_scalar_strings():
             jsonschema.validate(mutated, schema)
         with pytest.raises(AssertionError):
             check_policy_result_arrays(mutated["policy_results"][0])
+
+
+def test_exceptions_applied_pair_shape():
+    schema = load_schema("report-v0.3.0.schema.json")
+    good = load("report_valid.json")
+    good["policy_results"][0]["exceptions_applied"] = [
+        "no-unexpected-queue:admitted-device-path"]
+    jsonschema.validate(good, schema)
+    for bad in ("rule-1", "rule-1:exc-9:extra", ":exc-9",
+                "rule-1:", "rule 1:exc-9"):
+        mutated = json.loads(json.dumps(good))
+        mutated["policy_results"][0]["exceptions_applied"] = [bad]
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(mutated, schema)
 
 
 def test_report_records_shape():

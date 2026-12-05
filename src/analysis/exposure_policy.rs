@@ -3,7 +3,7 @@
 //!
 //! A policy states, in finite enumerated selectors and exact
 //! labels, which operations and object lifetimes an allowlist
-//! admits; evaluation compares one finalized capture bundle
+//! admits; evaluation compares one verified capture bundle
 //! against it and yields one [`PolicyResult`] per rule. There
 //! is no learning: the same policy and bundle always yield
 //! the same results, and observed activity never widens the
@@ -21,7 +21,7 @@
 //!   field, a record that lacks a selected field, or a
 //!   record carrying an unresolvable label is
 //!   inconclusive, never an allowlist match.
-//! * Conforming needs a finalized capture with complete
+//! * Conforming needs a sealed, settled capture with complete
 //!   required sources; a censored capture is not teardown.
 //! * Records from another capture never match: opaque ids
 //!   compare only through the capture they arrive with.
@@ -31,7 +31,9 @@
 //! suite pins them against `profiles/exposure/catalog.json`
 //! so drift fails loudly.
 //!
-//! This file is intentionally dependency-free (`std` only).
+//! This file takes `std` plus the sibling model contract types
+//! (`crate::model::exposure`, itself dependency-free) so the
+//! evaluator cannot shadow the catalog shapes it emits.
 
 /// Policy file schema marker.
 pub const POLICY_SCHEMA: &str = "policy";
@@ -236,43 +238,74 @@ pub struct Object {
     pub elapsed_clock: Option<String>,
 }
 
-/// One offline evaluation bundle: a single capture scope.
+/// One required source's verified usability.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EvalInput {
+pub struct SourceQuality {
+    /// Catalog source entry.
+    pub source: String,
+    /// Present with usable evidence per the quality gate.
+    pub usable: bool,
+}
+
+/// Verified capture scope: seal, settlement, clock,
+/// applicability, and per-source usability derived from
+/// verification — never caller flags. A caller-supplied
+/// `finalized` bit plus source names let an empty bundle
+/// conform; only the capture verifier constructs this, so
+/// evaluation cannot be talked into completeness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedScope {
     /// Scope the bundle covers.
     pub scope_id: String,
     /// Capture under evaluation.
     pub capture_id: String,
-    /// False for censored or recovered-unfinalized captures.
-    pub finalized: bool,
-    /// Catalog sources present in the bundle.
-    pub available_sources: Vec<String>,
+    /// Integrity seal verified.
+    pub sealed: bool,
+    /// Terminal settlement observed.
+    pub settled: bool,
+    /// Clock domain of the verified capture window.
+    pub clock_domain: String,
+    /// Platform cell the capture ran on.
+    pub platform_cell: String,
+    /// Admitted profile pin of the capture.
+    pub profile: String,
+    /// Per-source verified usability.
+    pub sources: Vec<SourceQuality>,
+}
+
+impl VerifiedScope {
+    /// True when the source is present with usable evidence.
+    fn usable(&self, source: &str) -> bool {
+        self.sources
+            .iter()
+            .any(|entry| entry.source == source && entry.usable)
+    }
+
+    /// Absence is proved only by a sealed, settled capture;
+    /// anything weaker leaves non-observation unproved.
+    fn absence_proved(&self) -> bool {
+        self.sealed && self.settled
+    }
+}
+
+/// One offline evaluation bundle: a verified scope plus records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalInput {
+    /// Verified capture scope.
+    pub scope: VerifiedScope,
     /// Operation records.
     pub facts: Vec<Fact>,
     /// Object records.
     pub objects: Vec<Object>,
 }
 
-/// One rule outcome (catalog PolicyResult shape).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PolicyResult {
-    /// Stable authored rule id.
-    pub rule_id: String,
-    /// Scope the rule was evaluated against.
-    pub scope_id: String,
-    /// One of the frozen policy outcomes.
-    pub result: String,
-    /// Evidence supporting this result.
-    pub evidence_ids: Vec<String>,
-    /// Required sources absent from the capture.
-    pub missing_sources: Vec<String>,
-    /// Bounded exceptions that applied, as `rule:exception`.
-    pub exceptions_applied: Vec<String>,
-    /// Clock domain of the temporal evaluation.
-    pub clock_domain: String,
-    /// Outcome explanation with a next investigation.
-    pub reason: String,
-}
+/// One rule outcome: the single catalog contract owned by
+/// [`model::exposure`](crate::model::exposure). A second local
+/// definition here shadowed the model type field-for-field and
+/// let the two drift (notably the `exceptions_applied`
+/// reference format), so evaluation constructs the model
+/// type directly.
+pub use crate::model::exposure::PolicyResult;
 
 /// Full evaluation: per-rule results plus capture-level notes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,11 +388,27 @@ fn render_list(ids: &[String], rest: usize) -> String {
 /// changes the output. Records from another capture are
 /// refused, never matched.
 pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalError> {
-    if policy.subject_scope != input.scope_id {
+    if policy.subject_scope != input.scope.scope_id {
         return Err(EvalError {
             message: format!(
                 "scope mismatch: policy wants '{}', input carries '{}'",
-                policy.subject_scope, input.scope_id
+                policy.subject_scope, input.scope.scope_id
+            ),
+        });
+    }
+    if policy.platform != input.scope.platform_cell {
+        return Err(EvalError {
+            message: format!(
+                "platform mismatch: policy targets '{}', input ran on '{}'",
+                policy.platform, input.scope.platform_cell
+            ),
+        });
+    }
+    if policy.profile != input.scope.profile {
+        return Err(EvalError {
+            message: format!(
+                "profile mismatch: policy pins '{}', input carries '{}'",
+                policy.profile, input.scope.profile
             ),
         });
     }
@@ -368,7 +417,7 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
         .facts
         .iter()
         .filter(|fact| {
-            if fact.capture_id == input.capture_id {
+            if fact.capture_id == input.scope.capture_id {
                 true
             } else {
                 refused += 1;
@@ -380,7 +429,7 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
         .objects
         .iter()
         .filter(|object| {
-            if object.capture_id == input.capture_id {
+            if object.capture_id == input.scope.capture_id {
                 true
             } else {
                 refused += 1;
@@ -391,7 +440,7 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
     let mut missing: Vec<String> = policy
         .required_sources
         .iter()
-        .filter(|source| !input.available_sources.contains(source))
+        .filter(|source| !input.scope.usable(source))
         .cloned()
         .collect();
     missing.sort();
@@ -497,6 +546,7 @@ fn eval_fact_rule(
     missing: &[String],
     rule: &Rule,
 ) -> (PolicyResult, Vec<String>) {
+    let clock_bad = policy.clock != input.scope.clock_domain;
     let mut selector_details = Vec::new();
     for (field, value) in &rule.selector {
         if is_deferred(field) {
@@ -510,7 +560,7 @@ fn eval_fact_rule(
         if field == "source_id"
             && KNOWN_SOURCES.contains(&value.as_str())
             && !policy.required_sources.contains(value)
-            && !input.available_sources.contains(value)
+            && !input.scope.usable(value)
         {
             selector_details.push(format!("unresolved source '{value}'"));
         }
@@ -544,7 +594,7 @@ fn eval_fact_rule(
     let mut matched: Vec<&&Fact> = Vec::new();
     let mut unknown: Vec<(String, String)> = Vec::new();
     for fact in facts {
-        if !input.available_sources.contains(&fact.source_id) {
+        if !input.scope.usable(&fact.source_id) {
             unknown.push((
                 fact.evidence_id.clone(),
                 "evidence from unavailable source".to_string(),
@@ -629,10 +679,12 @@ fn eval_fact_rule(
         "unavailable"
     } else if !unknown.is_empty() {
         "inconclusive"
-    } else if !input.finalized {
-        // An unfinalized capture outranks a covered
+    } else if !input.scope.absence_proved() || clock_bad {
+        // An unsealed or unsettled capture outranks a covered
         // deviation: absence is unproved, so even a fully
-        // admitted operation cannot settle the rule.
+        // admitted operation cannot settle the rule. A capture
+        // on another clock cannot settle this policy's
+        // temporal claims either.
         "inconclusive"
     } else if !applied.is_empty() {
         "deviates_known"
@@ -686,8 +738,14 @@ fn eval_fact_rule(
         },
         "inconclusive" => {
             let mut details: Vec<String> = Vec::new();
-            if !input.finalized {
-                details.push("capture unfinalized; absence unproved".to_string());
+            if !input.scope.absence_proved() {
+                details.push("capture unsealed or unsettled; absence unproved".to_string());
+            }
+            if clock_bad {
+                details.push(format!(
+                    "capture clock '{}' lacks the policy clock '{}'",
+                    input.scope.clock_domain, policy.clock
+                ));
             }
             let mut groups: Vec<(String, Vec<String>)> = Vec::new();
             for (id, note) in &unknown {
@@ -703,10 +761,10 @@ fn eval_fact_rule(
                     render_list(&capped, rest)
                 ));
             }
-            // An unfinalized capture keeps the exceptions that
-            // applied and the covered evidence: the outcome
-            // stays partial, but the allowlist match is still
-            // supporting evidence for this result.
+            // An unsealed or unsettled capture keeps the
+            // exceptions that applied and the covered evidence:
+            // the outcome stays partial, but the allowlist match
+            // is still supporting evidence for this result.
             let mut evs: Vec<String> = unknown.iter().map(|(id, _)| id.clone()).collect();
             evs.extend(covered_ids);
             PolicyResult {
@@ -766,6 +824,7 @@ fn eval_obligation_rule(
     rule: &Rule,
 ) -> (PolicyResult, Vec<String>) {
     let obligation = rule.obligation.as_ref().expect("obligation rule");
+    let clock_bad = policy.clock != input.scope.clock_domain;
     let mut selector_details = Vec::new();
     for (field, value) in &rule.selector {
         if field == "object_class" && !KNOWN_OBJECT_CLASSES.contains(&value.as_str()) {
@@ -774,9 +833,7 @@ fn eval_obligation_rule(
         if field == "source_id" {
             if !KNOWN_SOURCES.contains(&value.as_str()) {
                 selector_details.push(format!("unknown selector value '{value}' for '{field}'"));
-            } else if !policy.required_sources.contains(value)
-                && !input.available_sources.contains(value)
-            {
+            } else if !policy.required_sources.contains(value) && !input.scope.usable(value) {
                 selector_details.push(format!("unresolved source '{value}'"));
             }
         }
@@ -830,7 +887,7 @@ fn eval_obligation_rule(
             ));
             continue;
         }
-        if !input.available_sources.contains(&object.origin_source) {
+        if !input.scope.usable(&object.origin_source) {
             details.push(format!(
                 "object from unavailable source ({})",
                 object_ref(object)
@@ -875,10 +932,11 @@ fn eval_obligation_rule(
         }
         // A status not yet reached proves nothing while the
         // capture is censored: teardown is unproved, so the
-        // outcome below stays inconclusive. Only a finalized
-        // capture can miss an obligation status. An already
-        // exceeded duration still proves a violation either way.
-        if input.finalized && object.lifecycle_status != obligation.status {
+        // outcome below stays inconclusive. Only a sealed,
+        // settled capture can miss an obligation status. An
+        // already exceeded duration still proves a violation
+        // either way.
+        if input.scope.absence_proved() && object.lifecycle_status != obligation.status {
             nonconforming.push(reference.clone());
         }
         if let Some(within) = obligation.within {
@@ -910,7 +968,7 @@ fn eval_obligation_rule(
         "violates"
     } else if !missing.is_empty() {
         "unavailable"
-    } else if !input.finalized || !details.is_empty() {
+    } else if !input.scope.absence_proved() || clock_bad || !details.is_empty() {
         "inconclusive"
     } else {
         "conforms"
@@ -964,8 +1022,14 @@ fn eval_obligation_rule(
             reason: unavailable_reason(&rule.rule_id, missing),
         },
         "inconclusive" => {
-            if !input.finalized {
-                details.push("capture unfinalized; teardown unproved".to_string());
+            if !input.scope.absence_proved() {
+                details.push("capture unsealed or unsettled; teardown unproved".to_string());
+            }
+            if clock_bad {
+                details.push(format!(
+                    "capture clock '{}' lacks the policy clock '{}'",
+                    input.scope.clock_domain, policy.clock
+                ));
             }
             PolicyResult {
                 rule_id: rule.rule_id.clone(),

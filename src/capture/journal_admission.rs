@@ -27,7 +27,7 @@
 
 use super::collector::EXIT_REFUSAL;
 use super::run::ZLIB as GUNZIP_LIB;
-use crate::model::journal::JournalSelection;
+use crate::model::journal::{JournalSelection, journal_admission};
 use crate::platform::artifact_files::join_root;
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::hash::sha256_hex;
@@ -116,10 +116,10 @@ pub fn fix_for_discovery(failure: JournalDiscoveryFailure) -> String {
 /// floor from the shared capability table, with its
 /// unknown-rule for unparseable releases), then the journal
 /// channel decides fully (status, then source, config, BTF,
-/// object bindings) before the attempts and callers gates
-/// run, mirroring the declared model order. Every binding
-/// must be present on both sides and equal; null bindings
-/// and unobservable evidence refuse.
+/// object bindings) before the frozen model check decides
+/// the declared attempts/callers gates. Every binding must
+/// be present on both sides and equal; null bindings and
+/// unobservable evidence refuse.
 pub fn admit_journal(
     selection: JournalSelection,
     attempts_admitted: bool,
@@ -185,17 +185,26 @@ pub fn admit_journal(
             "object binding mismatch: the profile does not bind this object",
         );
     }
-    if selection.attempts && !attempts_admitted {
-        return refused(
-            "attempts_not_admitted",
-            "attempts are not admitted for this request",
-        );
-    }
-    if selection.callers && !binding.callers_admitted {
-        return refused(
-            "journal_callers_not_admitted",
-            "journal caller labels are not admitted by the profile",
-        );
+    // Declared gates come from the frozen model check, not a
+    // second copy: the runtime legs above already proved the
+    // journal side, so the model decides attempts/callers with
+    // its codes and order, and this layer only adds the fix
+    // line each code documents.
+    let declared = journal_admission(
+        selection,
+        attempts_admitted,
+        "admitted",
+        binding.callers_admitted,
+    );
+    if declared.exit_code != 0 {
+        let fix = match declared.reason.as_str() {
+            "attempts_not_admitted" => "attempts are not admitted for this request",
+            "journal_callers_not_admitted" => {
+                "journal caller labels are not admitted by the profile"
+            }
+            _ => "journal admission refused by the declared check",
+        };
+        return refused(&declared.reason, fix);
     }
     JournalDispatch::Ready(JournalReadiness {
         profile_id: binding.profile_id.clone(),

@@ -215,11 +215,16 @@ def test_policy_corpus_bounds():
 def test_input_shape():
     for name in fixture_files(".input.json"):
         doc = load_json(os.path.join(FIX, name))
-        for key in ("scope_id", "capture_id", "finalized",
-                    "available_sources", "facts", "objects"):
+        for key in ("scope_id", "capture_id", "sealed",
+                    "settled", "clock_domain", "platform_cell",
+                    "profile", "sources", "facts", "objects"):
             assert key in doc, "%s lacks %s" % (name, key)
-        assert isinstance(doc["finalized"], bool), name
-        assert isinstance(doc["available_sources"], list), name
+        assert isinstance(doc["sealed"], bool), name
+        assert isinstance(doc["settled"], bool), name
+        assert isinstance(doc["sources"], list), name
+        for entry in doc["sources"]:
+            assert set(entry) == {"source", "usable"}, name
+            assert isinstance(entry["usable"], bool), name
         for fact in doc["facts"]:
             for key in ("evidence_id", "capture_id",
                         "source_id", "semantics",
@@ -298,10 +303,11 @@ def test_golden_conforms_needs_complete():
             continue
         policy = load_json(os.path.join(FIX, gold["policy"]))
         bundle = load_json(os.path.join(FIX, gold["input"]))
-        assert bundle["finalized"], \
-            "%s conforms on an unfinalized capture" % name
-        missing = set(policy["required_sources"]) - \
-            set(bundle["available_sources"])
+        assert bundle["sealed"] and bundle["settled"], \
+            "%s conforms on an unsealed or unsettled capture" % name
+        usable = {entry["source"] for entry in bundle["sources"]
+                  if entry["usable"]}
+        missing = set(policy["required_sources"]) - usable
         assert not missing, \
             "%s conforms with %s absent" % (name, missing)
 

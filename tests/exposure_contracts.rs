@@ -1,29 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sealed exposure records and source quality: contract tests.
 //!
-//! The three modules compile here through explicit path includes;
-//! the crate root wires them as `model::exposure`,
-//! `capture::exposure_records` and `analysis::exposure_quality` with
-//! no edits to the module files themselves.
+//! The three modules resolve through the wired library, so the
+//! tests exercise the same single-compiled code the product runs.
 
-#[path = "../src/model/exposure.rs"]
-mod exposure;
-
-#[path = "../src/capture/exposure_records.rs"]
-mod exposure_records;
-
-#[path = "../src/analysis/exposure_quality.rs"]
-mod exposure_quality;
-
-use exposure::{
+use memveil::analysis::exposure_quality::{RuleOutcome, evaluate_all, rule_outcome_with_facts};
+use memveil::capture::exposure_records::{
+    EvidenceKey, POLICY_FILE_MAX_BYTES, POLICY_FILE_MAX_EXCEPTIONS_PER_RULE, POLICY_FILE_MAX_RULES,
+    SNAPSHOT_MAX_LINE_BYTES, SealedEvidenceKey, check_evidence_keys, normalize_record,
+    parse_policy_file, sealed_evidence_keys, snapshot_source_evidence, snapshot_terminal_status,
+    verify_sealed_snapshot,
+};
+use memveil::model::exposure::{
     BaselineSample, CLOCK_DOMAINS, ComparisonResult, CoverageSource, ExposureFact, ExposureObject,
     POLICY_MAX_BYTES, POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_RULES, PolicyResult, SEMANTICS,
     is_exposure_version,
-};
-use exposure_quality::RuleOutcome;
-use exposure_records::{
-    EvidenceKey, check_evidence_keys, sealed_evidence_keys, snapshot_source_evidence,
-    snapshot_terminal_status, verify_sealed_snapshot,
 };
 
 const SEALED: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
@@ -76,7 +67,7 @@ fn keys_of(facts: &[ExposureFact]) -> Vec<EvidenceKey<'_>> {
         .collect()
 }
 
-fn borrowed(keys: &[exposure_records::SealedEvidenceKey]) -> Vec<EvidenceKey<'_>> {
+fn borrowed(keys: &[SealedEvidenceKey]) -> Vec<EvidenceKey<'_>> {
     keys.iter()
         .map(|key| EvidenceKey {
             evidence_id: key.evidence_id.as_str(),
@@ -199,7 +190,7 @@ fn required_sources_need_matching_sealed_facts() {
     let sources: Vec<&str> = owned.iter().map(|key| key.source_id.as_str()).collect();
     assert!(sources.iter().all(|source| *source == "sharing-census"));
     let terminal = snapshot_terminal_status(SEALED).expect("control carries terminal");
-    let outcome = exposure_quality::rule_outcome_with_facts(
+    let outcome = rule_outcome_with_facts(
         true,
         &terminal,
         &[("sharing-census", "available", true, true)],
@@ -211,7 +202,7 @@ fn required_sources_need_matching_sealed_facts() {
         ("undeclared-only", vec!["egress-controls"]),
         ("no facts", vec![]),
     ] {
-        let outcome = exposure_quality::rule_outcome_with_facts(
+        let outcome = rule_outcome_with_facts(
             true,
             "complete_for_scope",
             &[("sharing-census", "available", true, true)],
@@ -248,7 +239,7 @@ fn seal_verdict(snapshot: &str) -> RuleOutcome {
     let sources: Vec<&str> = owned.iter().map(String::as_str).collect();
     let evidence =
         snapshot_source_evidence(snapshot, "sharing-census").expect("snapshot carries sources");
-    exposure_quality::rule_outcome_with_facts(
+    rule_outcome_with_facts(
         report.verified,
         &terminal,
         &[(
@@ -462,12 +453,12 @@ fn record_shapes_validate_frozen_fields() {
 fn canonical_encoding_round_trips_exactly() {
     let canonical = include_str!("exposure/fixtures/contracts/replay_canonical.json");
     let shuffled = include_str!("exposure/fixtures/contracts/replay_shuffled.json");
-    let first = exposure_records::normalize_record(canonical).unwrap();
+    let first = normalize_record(canonical).unwrap();
     assert_eq!(first, canonical.trim_end());
-    let second = exposure_records::normalize_record(shuffled).unwrap();
+    let second = normalize_record(shuffled).unwrap();
     assert_eq!(second, canonical.trim_end());
     assert_eq!(
-        exposure_records::normalize_record(&first).unwrap(),
+        normalize_record(&first).unwrap(),
         first,
         "normalization is idempotent"
     );
@@ -558,8 +549,7 @@ fn pad_first_entry(snapshot: &str, pad: usize) -> String {
 #[test]
 fn snapshot_path_splits_and_bounds_physical_lines() {
     assert_eq!(
-        exposure_records::SNAPSHOT_MAX_LINE_BYTES,
-        65536,
+        SNAPSHOT_MAX_LINE_BYTES, 65536,
         "snapshot line bound matches the capture reader"
     );
     let split = SEALED.replacen("\\n\"", "\\n\\n\"", 1);
@@ -591,14 +581,14 @@ fn tampered_bytes_fail_the_seal() {
 
 #[test]
 fn policy_file_bounds_match_published_limits() {
-    assert_eq!(exposure_records::POLICY_FILE_MAX_BYTES, POLICY_MAX_BYTES);
-    assert_eq!(exposure_records::POLICY_FILE_MAX_RULES, POLICY_MAX_RULES);
+    assert_eq!(POLICY_FILE_MAX_BYTES, POLICY_MAX_BYTES);
+    assert_eq!(POLICY_FILE_MAX_RULES, POLICY_MAX_RULES);
     assert_eq!(
-        exposure_records::POLICY_FILE_MAX_EXCEPTIONS_PER_RULE,
+        POLICY_FILE_MAX_EXCEPTIONS_PER_RULE,
         POLICY_MAX_EXCEPTIONS_PER_RULE
     );
     let policy = include_str!("exposure/fixtures/contracts/policy_valid.json");
-    let summary = exposure_records::parse_policy_file(policy).unwrap();
+    let summary = parse_policy_file(policy).unwrap();
     assert_eq!(summary.rules, 1);
     assert_eq!(summary.exceptions, 0);
 }
@@ -623,14 +613,14 @@ fn quality_channels_stay_independent() {
         "complete_for_scope",
     ];
     let losses = [Some(0), Some(0), Some(0), Some(0), Some(0)];
-    let base = exposure_quality::evaluate_all(&statuses, &losses);
+    let base = evaluate_all(&statuses, &losses);
     assert!(base.iter().all(|usable| *usable));
     for channel in 0..5 {
         let mut varied = statuses;
         varied[channel] = "unavailable";
         let mut varied_loss = losses;
         varied_loss[channel] = None;
-        let out = exposure_quality::evaluate_all(&varied, &varied_loss);
+        let out = evaluate_all(&varied, &varied_loss);
         for (index, usable) in out.iter().enumerate() {
             assert_eq!(
                 *usable,

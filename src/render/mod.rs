@@ -17,9 +17,10 @@ pub mod markdown;
 pub mod render;
 pub mod text;
 
+pub use crate::model::report::REPORT_SCHEMA_VERSION;
 pub use context::{measured_duration, recorded_value};
 pub use filter::{device_filter_resolves, resolve_device_filter};
-pub use json::{REPORT_SCHEMA_VERSION, escape_json, render_json};
+pub use json::{escape_json, render_json};
 pub use markdown::{escape_markdown, render_markdown};
 pub use render::{RenderError, render};
 pub use text::{escape_text, integrity_line, render_compact, render_text, verdict_line};

@@ -48,8 +48,10 @@ fields come from the frozen catalog vocabularies; kind,
 direction, caller and counter labels stay unusable until
 their deferred freeze. There are no arbitrary
 expressions and no unrestricted patterns. All applicable
-rules intersect; an exception names one rule and one
-constraint and cannot bypass others.
+rules intersect; an exception names one rule, one field,
+and the admitted values, and cannot bypass others.
+Applied exceptions render as `rule:exception` references;
+neither half may contain a colon.
 
 ## Evaluation
 
@@ -67,14 +69,24 @@ with the remaining gaps visible. Capture validity,
 source quality, policy outcome and external trust
 context stay separate fields.
 
+Evaluation takes a verified scope, never caller flags:
+seal and settlement, per-source usability from the
+quality gate, the capture clock, and platform/profile
+applicability. A scope, platform, or profile mismatch
+refuses; a clock mismatch is inconclusive; a required
+source without usable evidence is missing. Only a
+sealed, settled capture with complete usable sources
+can conform, so an empty bundle never talks its way
+into conformity.
+
 ## Exits
 
 Invalid capture, policy, schema or output refuses
 without a guessed result. Explicitly requested but
 unavailable required collection refuses naming the
-missing capability. A recovered unfinalized capture
-stays partial. A valid finalized strict evaluation
-with a proved violation reports the violation; without
+missing capability. A recovered unsealed or unsettled
+capture stays partial. A valid sealed, settled strict
+evaluation with a proved violation reports the violation; without
 a violation but with required evidence incomplete it
 reports incomplete, never conforming; complete scope
 with no violation conforms or explicitly permits a

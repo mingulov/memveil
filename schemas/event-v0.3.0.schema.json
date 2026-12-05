@@ -994,7 +994,8 @@
                   "tdx-ve-metadata",
                   "vmbus-channels",
                   "mapping-inventory-scan",
-                  "egress-controls"
+                  "egress-controls",
+                  "conversion-requests"
                 ]
               },
               "epoch": {

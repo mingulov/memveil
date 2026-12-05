@@ -11,6 +11,11 @@ use super::metric::{Finding, Metric};
 use super::session::{Channel, DeviceEntry, EvidenceItem, Session, StopState};
 use crate::ENGINE_VERSION;
 
+/// Report schema version stamped on every JSON document.
+pub const REPORT_SCHEMA_VERSION: &str = "0.1.4";
+/// Journal report schema version stamped on journal JSON documents.
+pub const JOURNAL_REPORT_SCHEMA_VERSION: &str = "0.2.0";
+
 /// Echoed session environment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportEnv {

@@ -834,7 +834,11 @@
           "type": "array",
           "maxItems": 4096,
           "items": {
-            "$ref": "#/$defs/opaque_id"
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+            "description": "Applied-exception reference rule:exception; mirrors model is_exception_ref, not opaque_id."
           }
         },
         "clock_domain": {

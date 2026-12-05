@@ -1,8 +1,12 @@
 {
   "scope_id": "virtio-queue-lifetimes",
   "capture_id": "cap-1",
-  "finalized": true,
-  "available_sources": [],
+  "sealed": true,
+  "settled": true,
+  "clock_domain": "guest_monotonic_active",
+  "platform_cell": "ordinary-linux",
+  "profile": "synthetic-offline",
+  "sources": [],
   "facts": [],
   "objects": []
 }

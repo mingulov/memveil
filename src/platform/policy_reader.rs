@@ -510,6 +510,23 @@ fn identifier(value: &Json, what: &str) -> Result<String, ReadError> {
     Ok(raw.to_string())
 }
 
+/// Rule/exception identifier: [`identifier`] plus a colon ban.
+/// The evaluator joins applied exceptions as `rule:exception`
+/// and the model validates that exact pair shape, so a colon
+/// inside either half would produce output the contract
+/// rejects. Refusing here keeps reader-accepted policies
+/// evaluable.
+fn pair_identifier(value: &Json, what: &str) -> Result<String, ReadError> {
+    let raw = identifier(value, what)?;
+    if raw.contains(':') {
+        return Err(ReadError::new(
+            "colon-in-id",
+            format!("{what} must not contain ':' (exception references join on ':')"),
+        ));
+    }
+    Ok(raw)
+}
+
 fn plain_note(
     value: &Json,
     what: &str,
@@ -784,7 +801,7 @@ fn build_rule(entry: &Json) -> Result<Rule, ReadError> {
         &["rule_id", "selector", "permitted", "limit", "obligation"],
         "rule",
     )?;
-    let rule_id = identifier(field(pairs, "rule_id", "rule")?, "rule_id")?;
+    let rule_id = pair_identifier(field(pairs, "rule_id", "rule")?, "rule_id")?;
     let obligation = match field(pairs, "obligation", "rule")? {
         Json::Null => None,
         value => Some(build_obligation(value)?),
@@ -926,8 +943,8 @@ fn build_exception(entry: &Json) -> Result<Exception, ReadError> {
         &["exception_id", "rule_id", "field", "values", "reason"],
         "exception",
     )?;
-    let exception_id = identifier(field(pairs, "exception_id", "exception")?, "exception_id")?;
-    let rule_id = identifier(field(pairs, "rule_id", "exception")?, "exception rule")?;
+    let exception_id = pair_identifier(field(pairs, "exception_id", "exception")?, "exception_id")?;
+    let rule_id = pair_identifier(field(pairs, "rule_id", "exception")?, "exception rule")?;
     let field_name = text(field(pairs, "field", "exception")?, "exception field")?;
     match field_name {
         "capability" | "source_id" | "semantics" | "peer_class" | "clock_domain" => {}

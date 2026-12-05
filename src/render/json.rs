@@ -11,14 +11,9 @@
 
 use super::filter::resolve_device_filter;
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
-use crate::model::report::Report;
+use crate::model::report::{JOURNAL_REPORT_SCHEMA_VERSION, REPORT_SCHEMA_VERSION, Report};
 use crate::model::session::Channel;
 use crate::model::validate::format_u64;
-
-/// Report schema version stamped on every JSON document.
-pub const REPORT_SCHEMA_VERSION: &str = "0.1.4";
-/// Journal report schema version stamped on journal JSON documents.
-pub const JOURNAL_REPORT_SCHEMA_VERSION: &str = "0.2.0";
 
 fn hex_nibble(v: u8) -> u8 {
     if v < 10 { b'0' + v } else { b'a' + v - 10 }

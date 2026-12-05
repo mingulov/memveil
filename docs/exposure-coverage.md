@@ -188,7 +188,7 @@ terminal). Only a row with an exact delta reports
 | `unavailable` | `refused`, except identity is `unknown` |
 
 Incomplete journal events never enter a delta: the
-comparator reads finalized metric values only. A
+comparator reads sealed, settled metric values only. A
 comparison whose requested metrics include refused rows
 exits 4 with per-metric reasons; counts stay counts and
 never become verdicts about the guest.

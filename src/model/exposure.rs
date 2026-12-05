@@ -10,11 +10,8 @@
 //! keep a bounded shape check only. Semantic admission of those labels
 //! happens at freeze time, never by guessing in an adapter.
 //!
-//! The module is self-contained on purpose: it declares no parent
-//! items, so it compiles both under its public module path and
-//! through a direct path include in tests. It takes no live input
-//! and performs no I/O; parsing and transport stay with the owning
-//! reader and writer.
+//! The module declares no parent items and takes no live input;
+//! parsing and transport stay with the owning reader and writer.
 
 /// Session contract version carrying exposure records.
 pub const EXPOSURE_SESSION_VERSION: &str = "0.3.0";
@@ -138,8 +135,9 @@ pub const PEER_CLASSES: [&str; 7] = [
 ];
 /// Frozen units.
 pub const UNITS: [&str; 2] = ["bytes", "unknown"];
-/// Planned exposure capability identifiers.
-pub const EXPOSURE_CAPABILITIES: [&str; 7] = [
+/// Planned exposure capability identifiers, plus the reserved
+/// journal-composition capability that feeds composed rows.
+pub const EXPOSURE_CAPABILITIES: [&str; 8] = [
     "census",
     "object-lifetimes",
     "dma-paths",
@@ -147,9 +145,10 @@ pub const EXPOSURE_CAPABILITIES: [&str; 7] = [
     "host-interfaces",
     "mapping-inventory",
     "exposure-context",
+    "conversion-journal",
 ];
 /// Each catalog source with its owning capability.
-pub const SOURCE_CAPABILITIES: [(&str, &str); 10] = [
+pub const SOURCE_CAPABILITIES: [(&str, &str); 11] = [
     ("sharing-census", "census"),
     ("object-lineage", "object-lifetimes"),
     ("dma-virtio-paths", "dma-paths"),
@@ -160,6 +159,7 @@ pub const SOURCE_CAPABILITIES: [(&str, &str); 10] = [
     ("vmbus-channels", "host-interfaces"),
     ("mapping-inventory-scan", "mapping-inventory"),
     ("egress-controls", "exposure-context"),
+    ("conversion-requests", "conversion-journal"),
 ];
 
 /// Owning capability for a catalog source, or `None` when unknown.
@@ -170,8 +170,9 @@ pub fn source_capability(source_id: &str) -> Option<&'static str> {
         .map(|(_, capability)| *capability)
 }
 
-/// Planned exposure source identifiers.
-pub const EXPOSURE_SOURCES: [&str; 10] = [
+/// Planned exposure source identifiers, plus the reserved
+/// journal-composition source that feeds composed rows.
+pub const EXPOSURE_SOURCES: [&str; 11] = [
     "sharing-census",
     "object-lineage",
     "dma-virtio-paths",
@@ -182,6 +183,7 @@ pub const EXPOSURE_SOURCES: [&str; 10] = [
     "vmbus-channels",
     "mapping-inventory-scan",
     "egress-controls",
+    "conversion-requests",
 ];
 /// Exact platform cells.
 pub const PLATFORM_CELLS: [&str; 4] = ["ordinary-linux", "sev-snp", "tdx-standalone", "hyper-v"];
@@ -361,6 +363,30 @@ pub fn is_opaque_id(value: &str) -> bool {
         return false;
     }
     raw[1..].iter().all(|byte| is_id_rest(*byte))
+}
+
+/// True for an applied-exception reference: `rule:exception` with
+/// exactly one colon joining two colon-free opaque identifiers, at
+/// most [`MAX_ID_LEN`] bytes total. The evaluator emits this shape;
+/// the reader refuses colons inside rule and exception ids so an
+/// accepted policy can never produce a reference that fails here.
+pub fn is_exception_ref(value: &str) -> bool {
+    let raw = value.as_bytes();
+    if raw.is_empty() || raw.len() > MAX_ID_LEN {
+        return false;
+    }
+    let mut parts = value.split(':');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(rule), Some(exc), None) => {
+            !rule.is_empty()
+                && !exc.is_empty()
+                && rule.len() <= POLICY_MAX_ID_LEN
+                && exc.len() <= POLICY_MAX_ID_LEN
+                && is_opaque_id(rule)
+                && is_opaque_id(exc)
+        }
+        _ => false,
+    }
 }
 
 /// True for a bounded hyphen slug: lowercase alphanumeric segments joined
@@ -909,7 +935,8 @@ pub struct PolicyResult {
     pub evidence_ids: Vec<String>,
     /// Required sources absent from the capture.
     pub missing_sources: Vec<String>,
-    /// Bounded exceptions that applied, each naming its rule.
+    /// Bounded exceptions that applied, each a `rule:exception`
+    /// reference ([`is_exception_ref`]).
     pub exceptions_applied: Vec<String>,
     /// Clock domain of the temporal evaluation.
     pub clock_domain: String,
@@ -946,7 +973,12 @@ impl PolicyResult {
             check_closed("missing_sources", source, &EXPOSURE_SOURCES)?;
         }
         for handle in &self.exceptions_applied {
-            check_id("exceptions_applied", handle)?;
+            if !is_exception_ref(handle) {
+                return Err(ExposureError::new(
+                    "exceptions_applied",
+                    "invalid reference",
+                ));
+            }
         }
         check_closed("clock_domain", &self.clock_domain, &CLOCK_DOMAINS)?;
         if !is_bounded_text(&self.reason, 1024) {
@@ -1055,6 +1087,33 @@ mod tests {
     }
 
     #[test]
+    fn exception_refs_join_two_opaque_ids() {
+        assert!(is_exception_ref("no-unexpected-queue:admitted-device-path"));
+        assert!(is_exception_ref("a:b"));
+        assert!(!is_exception_ref("no-colon"));
+        assert!(!is_exception_ref("a:b:c"));
+        assert!(!is_exception_ref(":b"));
+        assert!(!is_exception_ref("a:"));
+        assert!(!is_exception_ref(":"));
+        assert!(!is_exception_ref(""));
+        assert!(!is_exception_ref("a b:c"));
+        let long = "a".repeat(65);
+        assert!(!is_exception_ref(&format!("{long}:b")));
+        assert!(!is_exception_ref(&format!("a:{long}")));
+        let max = "a".repeat(64);
+        let fit = "a".repeat(63);
+        assert!(is_exception_ref(&format!("{max}:{fit}")));
+        assert!(!is_exception_ref(&format!("{max}:{max}")));
+        let mut result = PolicyResult::example();
+        result.exceptions_applied = vec!["rule-1:exc-9".to_string()];
+        assert!(result.validate().is_ok());
+        result.exceptions_applied = vec!["rule-1".to_string()];
+        assert!(result.validate().is_err());
+        result.exceptions_applied = vec!["rule-1:exc-9:extra".to_string()];
+        assert!(result.validate().is_err());
+    }
+
+    #[test]
     fn frozen_vocabularies_pin_closed_lists() {
         for value in SEMANTICS {
             assert!(is_semantics(value));
@@ -1111,11 +1170,11 @@ mod tests {
         for value in EXPOSURE_CAPABILITIES {
             assert!(is_exposure_capability(value));
         }
-        assert!(!is_exposure_capability("conversion-journal"));
+        assert!(!is_exposure_capability("conversion-observe"));
         for value in EXPOSURE_SOURCES {
             assert!(is_exposure_source(value));
         }
-        assert!(!is_exposure_source("conversion-requests"));
+        assert!(!is_exposure_source("conversion-results"));
         for value in PLATFORM_CELLS {
             assert!(is_platform_cell(value));
         }

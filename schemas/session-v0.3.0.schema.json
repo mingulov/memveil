@@ -1000,7 +1000,8 @@
             "tdx-ve-metadata",
             "vmbus-channels",
             "mapping-inventory-scan",
-            "egress-controls"
+            "egress-controls",
+            "conversion-requests"
           ]
         },
         "capability": {
@@ -1011,7 +1012,8 @@
             "shared-buffers",
             "host-interfaces",
             "mapping-inventory",
-            "exposure-context"
+            "exposure-context",
+            "conversion-journal"
           ]
         },
         "profile_id": {
@@ -1149,7 +1151,8 @@
             "tdx-ve-metadata",
             "vmbus-channels",
             "mapping-inventory-scan",
-            "egress-controls"
+            "egress-controls",
+            "conversion-requests"
           ]
         },
         "lifecycle_status": {
@@ -1250,7 +1253,8 @@
             "tdx-ve-metadata",
             "vmbus-channels",
             "mapping-inventory-scan",
-            "egress-controls"
+            "egress-controls",
+            "conversion-requests"
           ]
         },
         "start_time": {

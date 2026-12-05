@@ -208,31 +208,57 @@
       "items": {
         "type": "object",
         "required": [
+          "exception_id",
           "rule_id",
-          "constraint",
+          "field",
+          "values",
           "reason"
         ],
         "additionalProperties": false,
         "properties": {
+          "exception_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[!-9;-~]{1,64}$",
+            "description": "Printable ASCII without ':', mirroring the typed reader: applied references join rule and exception on ':'."
+          },
           "rule_id": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+            "pattern": "^[!-9;-~]{1,64}$"
           },
-          "constraint": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
+          "field": {
+            "enum": [
+              "capability",
+              "source_id",
+              "semantics",
+              "peer_class",
+              "clock_domain"
+            ],
+            "description": "Admitted exception fields; deferred vocabulary (kind, direction, caller_class) refuses in the reader."
+          },
+          "values": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[\u0000-\u007f]{1,64}$"
+            }
           },
           "reason": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 256
+            "maxLength": 1024,
+            "pattern": "^[^\u0000-\u001f]{1,1024}$"
           }
         }
       },
-      "description": "Bounded exceptions, each naming one rule and one constraint. Initial cap: 1,024 rules times 64."
+      "description": "Bounded exceptions, each naming one rule, one field, and the admitted values. Initial cap: 1,024 rules times 64."
     }
   }
 }
