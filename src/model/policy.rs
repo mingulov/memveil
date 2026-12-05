@@ -180,13 +180,40 @@ impl std::fmt::Display for PolicyError {
 
 /// Echoed-identity shape with the reader's codes: printable
 /// bytes first, then the opaque shape the output backstop
-/// requires. Mirrors the reader's paired-identifier judgment
-/// for code-built policies.
+/// requires.
 fn check_echoed_id(value: &str, what: &str) -> Result<(), PolicyError> {
     if !super::exposure::is_id(value) {
         return Err(PolicyError::new(
             "bad-id",
             format!("{what} must be 1..=64 ASCII identifier bytes"),
+        ));
+    }
+    if !super::exposure::is_opaque_id(value) {
+        return Err(PolicyError::new(
+            "bad-id-shape",
+            format!("{what} must be an opaque identifier (echoed into evaluated output)"),
+        ));
+    }
+    Ok(())
+}
+
+/// Paired-identity shape with the reader's codes: printable
+/// bytes, then the colon ban (exception references join on
+/// `rule:exception`, so a colon inside either half would
+/// produce output the contract rejects), then the opaque
+/// shape. Mirrors the reader's paired-identifier judgment
+/// for code-built policies.
+fn check_paired_id(value: &str, what: &str) -> Result<(), PolicyError> {
+    if !super::exposure::is_id(value) {
+        return Err(PolicyError::new(
+            "bad-id",
+            format!("{what} must be 1..=64 ASCII identifier bytes"),
+        ));
+    }
+    if value.contains(':') {
+        return Err(PolicyError::new(
+            "colon-in-id",
+            format!("{what} must not contain ':' (exception references join on ':')"),
         ));
     }
     if !super::exposure::is_opaque_id(value) {
@@ -334,7 +361,7 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
     for rule in &policy.rules {
         // Echoed identity: shape first (as the reader parses
         // it), then the duplicate check.
-        check_echoed_id(&rule.rule_id, "rule_id")?;
+        check_paired_id(&rule.rule_id, "rule_id")?;
         if !seen_rules.insert(rule.rule_id.as_str()) {
             return Err(PolicyError::new(
                 "duplicate-rule",
@@ -441,8 +468,8 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
     for exception in &policy.exceptions {
         // Echoed identities first, in document order, as the
         // reader parses them.
-        check_echoed_id(&exception.exception_id, "exception_id")?;
-        check_echoed_id(&exception.rule_id, "exception rule")?;
+        check_paired_id(&exception.exception_id, "exception_id")?;
+        check_paired_id(&exception.rule_id, "exception rule")?;
         // Order mirrors the reader: the field shape is checked
         // while building, before cross-references are judged.
         if !EXCEPTION_FIELDS.contains(&exception.field.as_str()) {

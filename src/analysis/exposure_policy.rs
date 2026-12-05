@@ -1084,9 +1084,11 @@ fn eval_fact_rule(
     if (has_capability || explicit_source.is_none()) && (!source_resolved || !ownership_ok) {
         capability_unresolved.push("unresolved rule source dimension".to_string());
     }
-    // Pre-resolution return: the selector never resolved, so gaps
-    // are undefined here (implied sources may carry unvalidated
-    // selector values) and only absence reports.
+    // Pre-resolution return: the selector never resolved, so
+    // implied-source gaps are undefined here (implied sources
+    // may carry unvalidated selector values) — but the
+    // required gaps are catalog-validated and selector
+    // independent, so they report like absence does.
     if !selector_details.is_empty() {
         if !ctx.missing.is_empty() {
             let result = PolicyResult {
@@ -1095,12 +1097,16 @@ fn eval_fact_rule(
                 result: "unavailable".to_string(),
                 evidence_ids: Vec::new(),
                 missing_sources: ctx.missing.to_vec(),
-                detail_gaps: Vec::new(),
+                detail_gaps: ctx.detail_gaps.to_vec(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
-                reason: unavailable_reason(&rule.rule_id, ctx.missing, &[], 0),
+                reason: unavailable_reason(&rule.rule_id, ctx.missing, ctx.detail_gaps, 0),
             };
             return (result, Vec::new());
+        }
+        let mut details = selector_details;
+        for gap in ctx.detail_gaps {
+            details.push(format!("source '{gap}' lacks complete detail evidence"));
         }
         let result = PolicyResult {
             rule_id: rule.rule_id.clone(),
@@ -1108,10 +1114,10 @@ fn eval_fact_rule(
             result: "inconclusive".to_string(),
             evidence_ids: Vec::new(),
             missing_sources: ctx.missing.to_vec(),
-            detail_gaps: Vec::new(),
+            detail_gaps: ctx.detail_gaps.to_vec(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: inconclusive_reason(&rule.rule_id, selector_details, 0),
+            reason: inconclusive_reason(&rule.rule_id, details, 0),
         };
         return (result, Vec::new());
     }
@@ -1417,8 +1423,10 @@ fn eval_obligation_rule(
         && !EXPOSURE_SOURCES
             .iter()
             .all(|source| ctx.required.contains(source) || input.scope.usable(source));
-    // Pre-resolution return: the selector never resolved, so gaps
-    // are undefined here and only absence reports.
+    // Pre-resolution return: the selector never resolved, so
+    // implied-source gaps are undefined here — but the
+    // required gaps are catalog-validated and selector
+    // independent, so they report like absence does.
     if !selector_details.is_empty() {
         if !ctx.missing.is_empty() {
             let result = PolicyResult {
@@ -1427,12 +1435,16 @@ fn eval_obligation_rule(
                 result: "unavailable".to_string(),
                 evidence_ids: Vec::new(),
                 missing_sources: ctx.missing.to_vec(),
-                detail_gaps: Vec::new(),
+                detail_gaps: ctx.detail_gaps.to_vec(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
-                reason: unavailable_reason(&rule.rule_id, ctx.missing, &[], 0),
+                reason: unavailable_reason(&rule.rule_id, ctx.missing, ctx.detail_gaps, 0),
             };
             return (result, Vec::new());
+        }
+        let mut details = selector_details;
+        for gap in ctx.detail_gaps {
+            details.push(format!("source '{gap}' lacks complete detail evidence"));
         }
         let result = PolicyResult {
             rule_id: rule.rule_id.clone(),
@@ -1440,10 +1452,10 @@ fn eval_obligation_rule(
             result: "inconclusive".to_string(),
             evidence_ids: Vec::new(),
             missing_sources: ctx.missing.to_vec(),
-            detail_gaps: Vec::new(),
+            detail_gaps: ctx.detail_gaps.to_vec(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: inconclusive_reason(&rule.rule_id, selector_details, 0),
+            reason: inconclusive_reason(&rule.rule_id, details, 0),
         };
         return (result, Vec::new());
     }

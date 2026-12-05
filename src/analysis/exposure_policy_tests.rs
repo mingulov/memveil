@@ -1792,6 +1792,48 @@ fn code_built_join_keys_face_the_gate_in_document_order() {
     policy.exceptions[0].rule_id = "has space".to_string();
     let err = validate_policy(&policy).expect_err("spaced exception rule refuses");
     assert_eq!(err.code, "bad-id");
+    // Colons refuse with the paired-identity code, like files.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].rule_id = "a:b".to_string();
+    let err = validate_policy(&policy).expect_err("rule colon refuses");
+    assert_eq!(err.code, "colon-in-id");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.exceptions[0].exception_id = "x:y".to_string();
+    let err = validate_policy(&policy).expect_err("exception colon refuses");
+    assert_eq!(err.code, "colon-in-id");
+}
+
+#[test]
+fn compound_gate_defects_follow_document_order_on_both_paths() {
+    use crate::model::policy::validate_policy;
+    // One gate judges both paths, so compound defects report
+    // the document-first code whether built by hand or read
+    // from a file (the file legs live in the integration
+    // twin of this test).
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.subject_scope = String::new();
+    policy.platform = "bogus-platform".to_string();
+    let err = validate_policy(&policy).expect_err("scope first");
+    assert_eq!(err.code, "empty-scope");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.subject_scope = String::new();
+    policy.clock = "bogus-clock".to_string();
+    let err = validate_policy(&policy).expect_err("scope first");
+    assert_eq!(err.code, "empty-scope");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.required_sources = vec!["no-such-source".to_string()];
+    policy.clock = "bogus-clock".to_string();
+    let err = validate_policy(&policy).expect_err("sources first");
+    assert_eq!(err.code, "unknown-source");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.required_sources = vec!["no-such-source".to_string(), String::new()];
+    let err = validate_policy(&policy).expect_err("array order");
+    assert_eq!(err.code, "unknown-source");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.required_sources = vec!["no-such-source".to_string()];
+    policy.rules[0].rule_id = "has space".to_string();
+    let err = validate_policy(&policy).expect_err("sources first");
+    assert_eq!(err.code, "unknown-source");
 }
 
 #[test]
@@ -1914,6 +1956,57 @@ fn selector_key_order_never_decides_unknown_vs_no_hit() {
         let out = evaluate(&policy, &input).expect("evaluate");
         assert_eq!(only(&out.results).result, "conforms", "{selector}");
     }
+}
+
+#[test]
+fn unresolved_selector_keeps_known_required_gaps_visible() {
+    // Pre-resolution returns still report the required gaps:
+    // they are catalog-validated and selector independent,
+    // so an unknown selector value never blanks them.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].selector = vec![
+        ("source_id".to_string(), SOURCE.to_string()),
+        ("peer_class".to_string(), "bogus-peer".to_string()),
+    ];
+    let scope = scope_bundle_detail(true, true, &[(SOURCE, true, false)]);
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert_eq!(result.missing_sources, Vec::<String>::new());
+    assert_eq!(result.detail_gaps, vec![SOURCE.to_string()]);
+    assert!(
+        result.reason.contains("lacks complete detail evidence"),
+        "{}",
+        result.reason
+    );
+    // Same on the unavailable leg: absence and known gaps
+    // report together.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.required_sources = vec![SOURCE.to_string(), "sharing-census".to_string()];
+    policy.rules[0].selector = vec![
+        ("source_id".to_string(), SOURCE.to_string()),
+        ("peer_class".to_string(), "bogus-peer".to_string()),
+    ];
+    let scope = scope_bundle_detail(
+        true,
+        true,
+        &[(SOURCE, true, false), ("sharing-census", false, false)],
+    );
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "unavailable");
+    assert_eq!(result.missing_sources, vec!["sharing-census".to_string()]);
+    assert_eq!(result.detail_gaps, vec![SOURCE.to_string()]);
 }
 
 #[test]

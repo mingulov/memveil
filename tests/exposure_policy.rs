@@ -1419,6 +1419,67 @@ fn compound_unknown_fields_report_authored_order_on_both_paths() {
 }
 
 #[test]
+fn compound_gate_defects_follow_document_order_on_both_paths() {
+    // Twin of the in-crate gate test: one gate judges both
+    // paths, so the file legs below report the same
+    // document-first codes as the code-built legs.
+    let text = CLOSED_POLICY
+        .replace(
+            r#""subject_scope": "virtio-queue-lifetimes""#,
+            r#""subject_scope": """#,
+        )
+        .replace(
+            r#""platform": "ordinary-linux""#,
+            r#""platform": "bogus-platform""#,
+        );
+    assert_eq!(refuse_code(&text), "empty-scope");
+    let text = CLOSED_POLICY
+        .replace(
+            r#""subject_scope": "virtio-queue-lifetimes""#,
+            r#""subject_scope": """#,
+        )
+        .replace(
+            r#""clock": "guest_monotonic_active""#,
+            r#""clock": "bogus-clock""#,
+        );
+    assert_eq!(refuse_code(&text), "empty-scope");
+    let text = CLOSED_POLICY
+        .replace(
+            r#""required_sources": ["dma-virtio-paths"]"#,
+            r#""required_sources": ["no-such-source"]"#,
+        )
+        .replace(
+            r#""clock": "guest_monotonic_active""#,
+            r#""clock": "bogus-clock""#,
+        );
+    assert_eq!(refuse_code(&text), "unknown-source");
+    let text = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        r#""required_sources": ["no-such-source", ""]"#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-source");
+    let text = CLOSED_POLICY
+        .replace(
+            r#""required_sources": ["dma-virtio-paths"]"#,
+            r#""required_sources": ["no-such-source"]"#,
+        )
+        .replace(
+            r#""rule_id": "no-unexpected-queue""#,
+            r#""rule_id": "has space""#,
+        );
+    assert_eq!(refuse_code(&text), "unknown-source");
+    // Colons refuse with the paired-identity code on the file
+    // path too (previously the reader's own check).
+    let text = CLOSED_POLICY.replace(r#""rule_id": "no-unexpected-queue""#, r#""rule_id": "a:b""#);
+    assert_eq!(refuse_code(&text), "colon-in-id");
+    let text = CLOSED_POLICY.replace(
+        r#""exception_id": "admitted-device-path""#,
+        r#""exception_id": "x:y""#,
+    );
+    assert_eq!(refuse_code(&text), "colon-in-id");
+}
+
+#[test]
 fn compound_section_defects_follow_document_order_on_both_paths() {
     // The scope precedes rules in the document, so a bad scope
     // plus empty rules reports the scope first on both paths.

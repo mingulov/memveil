@@ -24,18 +24,17 @@
 //! match), so old readers fail closed on new policies instead
 //! of refusing them. Cosmetic labels (policy ids, notes)
 //! likewise parse wider than the schema admits. No check has
-//! two code implementations: this reader owns shapes, the
-//! 1 MiB file cap, and identifier/note bounds, while the
-//! model gate owns every structural property through the
-//! shared backstop — including ones the schema also states
-//! (selector floors, value lists, required shape, grants,
-//! windows, pairing, count caps), which files need because
+//! two code implementations: this reader owns JSON shapes,
+//! the 1 MiB file cap, and file-only identifier/note bounds,
+//! while the model gate owns every check over data the
+//! evaluator reads — including ones the schema also states
+//! (scope, platform, profile, required shape, clock,
+//! selector floors, value lists, grants, windows, pairing,
+//! count caps, echoed identities), which files need because
 //! the reader never consults the schema, and ones only code
 //! can express (duplicate ids, references, per-rule counts).
 //!
-use crate::model::exposure::{
-    CLOCK_DOMAINS, PLATFORM_CELLS, POLICY_MAX_BYTES, POLICY_MAX_ID_LEN, is_id, is_opaque_id,
-};
+use crate::model::exposure::{POLICY_MAX_BYTES, POLICY_MAX_ID_LEN, is_id};
 use crate::model::policy::{
     Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy, Prerequisites, Rule,
     validate_policy,
@@ -510,39 +509,6 @@ fn identifier(value: &Json, what: &str) -> Result<String, ReadError> {
     Ok(raw.to_string())
 }
 
-/// Opaque-shape check behind [`pair_identifier`]: anything the
-/// evaluator echoes into results must already validate there.
-fn check_opaque_shape(raw: &str, what: &str) -> Result<(), ReadError> {
-    if !is_opaque_id(raw) {
-        return Err(ReadError::new(
-            "bad-id-shape",
-            format!("{what} must be an opaque identifier (echoed into evaluated output)"),
-        ));
-    }
-    Ok(())
-}
-
-/// Rule/exception identifier: [`identifier`] plus a colon ban.
-/// The evaluator joins applied exceptions as `rule:exception`
-/// and the model validates that exact pair shape, so a colon
-/// inside either half would produce output the contract
-/// rejects. Refusing here keeps reader-accepted policies
-/// evaluable.
-fn pair_identifier(value: &Json, what: &str) -> Result<String, ReadError> {
-    // Colon first for the precise code: the opaque check below
-    // would also reject colons, but without saying why the
-    // reference join forbids them.
-    let raw = identifier(value, what)?;
-    if raw.contains(':') {
-        return Err(ReadError::new(
-            "colon-in-id",
-            format!("{what} must not contain ':' (exception references join on ':')"),
-        ));
-    }
-    check_opaque_shape(&raw, what)?;
-    Ok(raw)
-}
-
 fn plain_note(
     value: &Json,
     what: &str,
@@ -597,40 +563,22 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
     let subject_scope = text(field(top, "subject_scope", "policy")?, "subject_scope")?.to_string();
     let applies = obj(field(top, "applies_to", "policy")?, "applies_to")?;
     unknown_fields(applies, &["platform", "profile"], "applies_to")?;
-    let platform = identifier(field(applies, "platform", "applies_to")?, "platform")?;
-    if !PLATFORM_CELLS.contains(&platform.as_str()) {
-        return Err(ReadError::new(
-            "unknown-platform",
-            format!("platform {platform:?} is outside the frozen cells"),
-        ));
-    }
-    // Profile pins match coverage profile ids: opaque, up to the
-    // opaque bound, never a bare printable run.
-    let profile_raw = text(field(applies, "profile", "applies_to")?, "profile")?;
-    if !is_opaque_id(profile_raw) {
-        return Err(ReadError::new(
-            "bad-id-shape",
-            "profile must be an opaque identifier (matched against coverage pins)".to_string(),
-        ));
-    }
-    let profile = profile_raw.to_string();
+    // Join keys read as text; the model backstop owns their
+    // shapes and vocabularies, so file and code-built
+    // policies report the same first code in document order.
+    let platform = text(field(applies, "platform", "applies_to")?, "platform")?.to_string();
+    let profile = text(field(applies, "profile", "applies_to")?, "profile")?.to_string();
     let sources = arr(
         field(top, "required_sources", "policy")?,
         "required_sources",
     )?;
-    // Identifiers parse here; emptiness, bounds, catalog, and
-    // duplicates belong to the model backstop below.
+    // Entries read as text; emptiness, bounds, shapes,
+    // catalog, and duplicates belong to the model backstop.
     let mut required_sources = Vec::with_capacity(sources.len());
     for entry in sources {
-        required_sources.push(identifier(entry, "required source")?);
+        required_sources.push(text(entry, "required source")?.to_string());
     }
-    let clock = text(field(top, "clock", "policy")?, "clock")?;
-    if !CLOCK_DOMAINS.contains(&clock) {
-        return Err(ReadError::new(
-            "unknown-clock",
-            format!("clock {clock:?} is outside the frozen domains"),
-        ));
-    }
+    let clock = text(field(top, "clock", "policy")?, "clock")?.to_string();
     let mut role_bindings = Vec::new();
     if let Some(bindings) = top
         .iter()
@@ -753,7 +701,9 @@ fn build_rule(entry: &Json) -> Result<Rule, ReadError> {
         &["rule_id", "selector", "permitted", "limit", "obligation"],
         "rule",
     )?;
-    let rule_id = pair_identifier(field(pairs, "rule_id", "rule")?, "rule_id")?;
+    // Echoed identity reads as text; the model backstop owns
+    // its shape, like every evaluated check.
+    let rule_id = text(field(pairs, "rule_id", "rule")?, "rule_id")?.to_string();
     let obligation = match field(pairs, "obligation", "rule")? {
         Json::Null => None,
         value => Some(build_obligation(value)?),
@@ -836,8 +786,11 @@ fn build_exception(entry: &Json) -> Result<Exception, ReadError> {
         &["exception_id", "rule_id", "field", "values", "reason"],
         "exception",
     )?;
-    let exception_id = pair_identifier(field(pairs, "exception_id", "exception")?, "exception_id")?;
-    let rule_id = pair_identifier(field(pairs, "rule_id", "exception")?, "exception rule")?;
+    // Echoed identities read as text; the model backstop owns
+    // their shapes, like every evaluated check.
+    let exception_id =
+        text(field(pairs, "exception_id", "exception")?, "exception_id")?.to_string();
+    let rule_id = text(field(pairs, "rule_id", "exception")?, "exception rule")?.to_string();
     // Field and value counts read here; their vocabularies
     // belong to the model backstop.
     let field_name = text(field(pairs, "field", "exception")?, "exception field")?;

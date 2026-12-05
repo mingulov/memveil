@@ -383,7 +383,22 @@ fn report_schema_mirrors_model_tables() {
         )),
         table(&EXPOSURE_SOURCES)
     );
-    for key in ["evidence_ids", "missing_sources", "exceptions_applied"] {
+    let gaps = field(props, "detail_gaps", "result");
+    let gaps_obj = obj(gaps, "gaps");
+    let items = field(gaps_obj, "items", "gaps");
+    assert_eq!(
+        sorted(strings(
+            field(obj(items, "items"), "enum", "items"),
+            "gaps enum"
+        )),
+        table(&EXPOSURE_SOURCES)
+    );
+    for key in [
+        "evidence_ids",
+        "missing_sources",
+        "detail_gaps",
+        "exceptions_applied",
+    ] {
         let list = field(props, key, "result");
         assert_eq!(
             number(field(obj(list, key), "maxItems", key), key),
