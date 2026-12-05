@@ -240,6 +240,52 @@ fn covered_operation_deviates_known() {
 }
 
 #[test]
+fn within_limit_unexpected_operations_report_in_conforms() {
+    // A within-limit miss conforms, but the reason states it
+    // instead of claiming none unexpected; deviates keeps the
+    // unexpected ids in evidence and narrates their count.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].limit_max = 1;
+    let input = input_bundle(true, true, &[SOURCE], vec![fact("ev-1", "device")], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "conforms");
+    assert!(
+        result
+            .reason
+            .contains("1 of 1 records matched with 1 unexpected within max 1"),
+        "{}",
+        result.reason
+    );
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![fact("ev-1", "device"), fact("ev-2", "host-device")],
+        vec![],
+    );
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "deviates_known");
+    assert_eq!(
+        result.evidence_ids,
+        vec!["ev-1".to_string(), "ev-2".to_string()]
+    );
+    assert!(
+        result
+            .reason
+            .contains("1 covered operations under exceptions"),
+        "{}",
+        result.reason
+    );
+    assert!(
+        result.reason.contains("with 1 unexpected within max 1"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
 fn unsealed_or_unsettled_capture_with_covered_fact_is_inconclusive() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     let input = input_bundle(
@@ -1792,6 +1838,32 @@ fn code_built_join_keys_face_the_gate_in_document_order() {
     policy.exceptions[0].rule_id = "has space".to_string();
     let err = validate_policy(&policy).expect_err("spaced exception rule refuses");
     assert_eq!(err.code, "bad-id");
+    // Matched labels face the gate like files: empty, long,
+    // and control-carrying values refuse with the reader's
+    // codes on either path.
+    for (value, code, label) in [
+        ("".to_string(), "bad-id", "empty selector label"),
+        ("s".repeat(65), "bad-id", "long selector label"),
+        ("a\x01b".to_string(), "control-in-label", "control selector"),
+    ] {
+        let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+        policy.rules[0].selector = vec![("semantics".to_string(), value)];
+        let err = validate_policy(&policy).expect_err(label);
+        assert_eq!(err.code, code, "{label}");
+    }
+    for (value, code, label) in [
+        ("".to_string(), "bad-id", "empty exception label"),
+        (
+            "a\x01b".to_string(),
+            "control-in-label",
+            "control exception",
+        ),
+    ] {
+        let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+        policy.exceptions[0].values = vec![value];
+        let err = validate_policy(&policy).expect_err(label);
+        assert_eq!(err.code, code, "{label}");
+    }
     // Colons refuse with the paired-identity code, like files.
     let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     policy.rules[0].rule_id = "a:b".to_string();
@@ -1834,6 +1906,19 @@ fn compound_gate_defects_follow_document_order_on_both_paths() {
     policy.rules[0].rule_id = "has space".to_string();
     let err = validate_policy(&policy).expect_err("sources first");
     assert_eq!(err.code, "unknown-source");
+    // Label defects compound in document order too: an empty
+    // scope precedes a bad label, and join keys precede rule
+    // contents.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.subject_scope = String::new();
+    policy.rules[0].selector = vec![("semantics".to_string(), String::new())];
+    let err = validate_policy(&policy).expect_err("scope first");
+    assert_eq!(err.code, "empty-scope");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.platform = "bogus-platform".to_string();
+    policy.exceptions[0].values = vec!["a\x01b".to_string()];
+    let err = validate_policy(&policy).expect_err("platform first");
+    assert_eq!(err.code, "unknown-platform");
 }
 
 #[test]

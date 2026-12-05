@@ -34,7 +34,7 @@
 //! the reader never consults the schema, and ones only code
 //! can express (duplicate ids, references, per-rule counts).
 //!
-use crate::model::exposure::{POLICY_MAX_BYTES, POLICY_MAX_ID_LEN, is_id};
+use crate::model::exposure::{POLICY_MAX_BYTES, is_id};
 use crate::model::policy::{
     Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy, Prerequisites, Rule,
     validate_policy,
@@ -732,22 +732,9 @@ fn build_selector(value: &Json) -> Result<Vec<(String, String)>, ReadError> {
     // known fields, and placement belong to the model backstop.
     let mut selector = Vec::with_capacity(pairs.len());
     for (field, value) in pairs {
+        // Labels read as text; shapes and controls belong to
+        // the model backstop with every other evaluated check.
         let label = text(value, "selector value")?;
-        if label.is_empty() || label.len() > POLICY_MAX_ID_LEN || !label.is_ascii() {
-            return Err(ReadError::new(
-                "bad-id",
-                format!("selector value for {field:?} is not a bounded ASCII label"),
-            ));
-        }
-        // Selector values echo into inconclusive reasons, which the
-        // model bounds to control-free text: refuse controls here
-        // so accepted policies always evaluate into valid output.
-        if label.bytes().any(|byte| byte.is_ascii_control()) {
-            return Err(ReadError::new(
-                "control-in-label",
-                format!("selector value for {field:?} carries control characters"),
-            ));
-        }
         selector.push((field.clone(), label.to_string()));
     }
     // Document order is preserved: the model gate reads fields
@@ -797,21 +784,9 @@ fn build_exception(entry: &Json) -> Result<Exception, ReadError> {
     let values = arr(field(pairs, "values", "exception")?, "exception values")?;
     let mut labels = Vec::with_capacity(values.len());
     for value in values {
+        // Labels read as text; shapes and controls belong to
+        // the model backstop with every other evaluated check.
         let label = text(value, "exception value")?;
-        if label.is_empty() || label.len() > POLICY_MAX_ID_LEN || !label.is_ascii() {
-            return Err(ReadError::new(
-                "bad-id",
-                "exception value is not a bounded ASCII label".to_string(),
-            ));
-        }
-        // Values match record fields that never carry controls;
-        // refusing them here mirrors the selector-value rule.
-        if label.bytes().any(|byte| byte.is_ascii_control()) {
-            return Err(ReadError::new(
-                "control-in-label",
-                "exception value carries control characters".to_string(),
-            ));
-        }
         labels.push(label.to_string());
     }
     let reason = plain_note(

@@ -204,6 +204,26 @@ fn check_echoed_id(value: &str, what: &str) -> Result<(), PolicyError> {
     Ok(())
 }
 
+/// Matched-label shape with the reader's codes: nonempty
+/// bounded ASCII first, then the control ban (labels echo
+/// into reasons, which the backstop bounds to control-free
+/// text).
+fn check_label(value: &str, what: &str) -> Result<(), PolicyError> {
+    if value.is_empty() || value.len() > super::exposure::POLICY_MAX_ID_LEN || !value.is_ascii() {
+        return Err(PolicyError::new(
+            "bad-id",
+            format!("{what} is not a bounded ASCII label"),
+        ));
+    }
+    if value.bytes().any(|byte| byte.is_ascii_control()) {
+        return Err(PolicyError::new(
+            "control-in-label",
+            format!("{what} carries control characters"),
+        ));
+    }
+    Ok(())
+}
+
 /// Paired-identity shape with the reader's codes: printable
 /// bytes, then the colon ban (exception references join on
 /// `rule:exception`, so a colon inside either half would
@@ -238,12 +258,14 @@ fn check_paired_id(value: &str, what: &str) -> Result<(), PolicyError> {
 /// unique ids and nonempty selectors without repeated
 /// fields; selectors carry only their kind's fields (fact
 /// rules take [`FACT_SELECTOR_FIELDS`], obligation rules take
-/// [`OBJECT_SELECTOR_FIELDS`]); grants and windows stay on
+/// [`OBJECT_SELECTOR_FIELDS`]) with bounded control-free
+/// labels; grants and windows stay on
 /// their single frozen values; exceptions carry shaped ids
 /// and shaped rule references, discriminate only on
 /// [`EXCEPTION_FIELDS`] with unique ids, per-rule counts in
-/// bounds, nonempty value lists within the label bound, and
-/// names of existing fact rules; obligations target closed
+/// bounds, nonempty value lists within the label bound with
+/// bounded control-free labels, and names of existing fact
+/// rules; obligations target closed
 /// [`OBLIGATION_STATUSES`] with vocabulary-checked clocks and
 /// paired durations. Anything listed here refuses with the
 /// same code the reader would report, so file and API policies
@@ -252,11 +274,10 @@ fn check_paired_id(value: &str, what: &str) -> Result<(), PolicyError> {
 /// the codes. Within one layer the first code follows document
 /// order on both paths; across layers the file path reports
 /// parse errors before structural ones by construction, since
-/// nothing structural exists until the bytes parse. File-only
-/// metadata (policy id, binding keys/targets, notes,
-/// findings) and matched label values stay with the reader
-/// (files) plus fail-closed evaluation and the output
-/// backstop (results).
+/// nothing structural exists until the bytes parse. Only
+/// file-only metadata stays with the reader (policy id,
+/// binding keys/targets, notes, findings: never evaluated,
+/// so no evaluation-behavior gap exists to close).
 pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
     use super::exposure::{EXPOSURE_SOURCES, POLICY_MAX_RULES, POLICY_MAX_SOURCES};
     use std::collections::{HashMap, HashSet};
@@ -368,7 +389,7 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
         }
         let obligation = rule.obligation.is_some();
         let mut seen_fields: Vec<&str> = Vec::with_capacity(rule.selector.len());
-        for (field, _) in &rule.selector {
+        for (field, value) in &rule.selector {
             if seen_fields.contains(&field.as_str()) {
                 return Err(PolicyError::new(
                     "duplicate-key",
@@ -397,6 +418,9 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
                     "fact selector cannot use \"object_class\"".to_string(),
                 ));
             }
+            // The label belongs to its field: judged here, in
+            // pair order, with the reader's codes.
+            check_label(value, &format!("selector value for {field:?}"))?;
         }
         // The evaluator never reads these fields, so an unknown
         // grant or window would fail open silently; the gate
@@ -498,6 +522,12 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
                     super::exposure::POLICY_MAX_EXCEPTION_VALUES
                 ),
             ));
+        }
+        // Labels follow their bounds, in array order, with the
+        // reader's codes — mirroring the required-sources
+        // block (emptiness, count, then element detail).
+        for value in &exception.values {
+            check_label(value, "exception value")?;
         }
         match rule_obligations.get(exception.rule_id.as_str()) {
             None => {

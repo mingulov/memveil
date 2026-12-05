@@ -1564,6 +1564,53 @@ fn compound_gate_defects_follow_document_order_on_both_paths() {
         r#""exception_id": "x:y""#,
     );
     assert_eq!(refuse_code(&text), "colon-in-id");
+    // Matched labels face the gate like code-built policies:
+    // empty, long, and control-carrying values refuse with
+    // the same codes on the file path.
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        r#""selector": {"semantics": ""}"#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        &format!(r#""selector": {{"semantics": "{}"}}"#, "s".repeat(65)),
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        "\"selector\": {\"semantics\": \"a\\u0001b\"}",
+    );
+    assert_eq!(refuse_code(&text), "control-in-label");
+    let text = CLOSED_POLICY.replace(r#""values": ["host-device"]"#, r#""values": [""]"#);
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(
+        r#""values": ["host-device"]"#,
+        "\"values\": [\"a\\u0001b\"]",
+    );
+    assert_eq!(refuse_code(&text), "control-in-label");
+    // Label defects compound in document order on the file
+    // path too: scope before labels, join keys before rules.
+    let text = CLOSED_POLICY
+        .replace(
+            r#""subject_scope": "virtio-queue-lifetimes""#,
+            r#""subject_scope": """#,
+        )
+        .replace(
+            r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+            r#""selector": {"semantics": ""}"#,
+        );
+    assert_eq!(refuse_code(&text), "empty-scope");
+    let text = CLOSED_POLICY
+        .replace(
+            r#""platform": "ordinary-linux""#,
+            r#""platform": "bogus-platform""#,
+        )
+        .replace(
+            r#""values": ["host-device"]"#,
+            "\"values\": [\"a\\u0001b\"]",
+        );
+    assert_eq!(refuse_code(&text), "unknown-platform");
 }
 
 #[test]

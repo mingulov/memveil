@@ -948,7 +948,7 @@ fn unavailable_reason(
     unreportable: u64,
 ) -> String {
     format!(
-        "rule '{rule_id}': required sources absent: [{}]{}{}; next: re-run with the required collection admitted",
+        "rule '{rule_id}': required sources unavailable: [{}]{}{}; next: re-run with the required collection admitted",
         render_list(missing, 0),
         unreportable_suffix(unreportable),
         gap_suffix(gaps)
@@ -971,7 +971,10 @@ fn missing_suffix(missing: &[String]) -> String {
     if missing.is_empty() {
         String::new()
     } else {
-        format!("; required sources absent: [{}]", render_list(missing, 0))
+        format!(
+            "; required sources unavailable: [{}]",
+            render_list(missing, 0)
+        )
     }
 }
 
@@ -1354,8 +1357,29 @@ fn eval_fact_rule(
             }
         }
         "deviates_known" => {
-            let (ids, rest) = cap_list(covered_ids, MAX_EVIDENCE_IDS);
+            // Within-limit unexpected operations are known
+            // evidence too: they join the covered ids and the
+            // reason instead of disappearing.
+            let covered_total = covered_ids.len();
+            let mut evs = covered_ids;
+            evs.extend(unexpected.iter().cloned());
+            // Overflow folds away; the counts below stay exact.
+            let (ids, _) = cap_list(evs, MAX_EVIDENCE_IDS);
             let (names, names_rest) = cap_list(applied, MAX_EVIDENCE_IDS);
+            let mut reason = format!(
+                "rule '{}': {} covered operations under exceptions [{}]",
+                rule.rule_id,
+                covered_total,
+                render_list(&names, names_rest)
+            );
+            if !unexpected.is_empty() {
+                reason.push_str(&format!(
+                    " with {} unexpected within max {}",
+                    unexpected.len(),
+                    rule.limit_max
+                ));
+            }
+            reason.push_str("; next: confirm the exceptions still reflect the authored allowlist");
             PolicyResult {
                 rule_id: rule.rule_id.clone(),
                 scope_id: policy.subject_scope.clone(),
@@ -1365,30 +1389,41 @@ fn eval_fact_rule(
                 detail_gaps: gaps.clone(),
                 exceptions_applied: names.clone(),
                 clock_domain: policy.clock.clone(),
-                reason: format!(
-                    "rule '{}': {} covered operations under exceptions [{}]; next: confirm the exceptions still reflect the authored allowlist",
-                    rule.rule_id,
-                    ids.len() + rest,
-                    render_list(&names, names_rest)
-                ),
+                reason,
             }
         }
-        _ => PolicyResult {
-            rule_id: rule.rule_id.clone(),
-            scope_id: policy.subject_scope.clone(),
-            result: "conforms".to_string(),
-            evidence_ids: Vec::new(),
-            missing_sources: ctx.missing.to_vec(),
-            detail_gaps: gaps.clone(),
-            exceptions_applied: Vec::new(),
-            clock_domain: policy.clock.clone(),
-            reason: format!(
-                "rule '{}': {} of {} records matched, none unexpected; next: re-evaluate on the next capture",
-                rule.rule_id,
-                matched_ids.len(),
-                facts.len()
-            ),
-        },
+        _ => {
+            // Within-limit unexpected operations conform, but
+            // the reason states them instead of claiming none.
+            let reason = if unexpected.is_empty() {
+                format!(
+                    "rule '{}': {} of {} records matched, none unexpected; next: re-evaluate on the next capture",
+                    rule.rule_id,
+                    matched_ids.len(),
+                    facts.len()
+                )
+            } else {
+                format!(
+                    "rule '{}': {} of {} records matched with {} unexpected within max {}; next: re-evaluate on the next capture",
+                    rule.rule_id,
+                    matched_ids.len(),
+                    facts.len(),
+                    unexpected.len(),
+                    rule.limit_max
+                )
+            };
+            PolicyResult {
+                rule_id: rule.rule_id.clone(),
+                scope_id: policy.subject_scope.clone(),
+                result: "conforms".to_string(),
+                evidence_ids: Vec::new(),
+                missing_sources: ctx.missing.to_vec(),
+                detail_gaps: gaps.clone(),
+                exceptions_applied: Vec::new(),
+                clock_domain: policy.clock.clone(),
+                reason,
+            }
+        }
     };
     (result, matched_ids)
 }
