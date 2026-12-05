@@ -38,8 +38,6 @@ use std::collections::HashSet;
 
 /// Journal contract this mapping consumes.
 pub const COMPOSITION_INPUT_CONTRACT: &str = "0.2.0";
-/// Exposure contract this mapping emits.
-pub const COMPOSITION_OUTPUT_CONTRACT: &str = "0.3.0";
 /// Catalog source carried by composed rows.
 pub const COMPOSED_SOURCE_ID: &str = "conversion-requests";
 

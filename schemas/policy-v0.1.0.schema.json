@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "policy-v0.1.0.schema.json",
   "title": "MemVeil authored sharing policy",
-  "description": "Local authored policy file, immutable for a run. Selectors constrain finite enumerated fields and exact labels; there are no arbitrary expressions and no unrestricted patterns. All applicable rules intersect; an exception names one rule, one field, and the admitted values and cannot bypass others. This schema is the strict interchange format: the typed reader accepts a documented superset (unknown selector values evaluate inconclusive, never match), so every schema-valid file reads cleanly, except canonical-integer range, which the typed reader enforces per the u64 convention; API-built policies stay total.",
+  "description": "Local authored policy file, immutable for a run. Selectors constrain finite enumerated fields and exact labels; there are no arbitrary expressions and no unrestricted patterns. All applicable rules intersect; an exception names one rule, one field, and the admitted values and cannot bypass others. This schema is the strict interchange format: the typed reader accepts a documented superset (unknown selector values evaluate inconclusive, never match), so every schema-valid file reads cleanly, except canonical-integer range, which the typed reader enforces per the u64 convention, and cross-item properties the schema cannot express (duplicate rule ids; dangling, obligation-targeted, or duplicate exceptions; per-rule exception counts; empty selectors; value-list bounds), which the reader and the model gate enforce instead; API-built policies stay total.",
   "type": "object",
   "required": [
     "schema",

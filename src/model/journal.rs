@@ -35,8 +35,6 @@ pub const JOURNAL_FLAG_MATCHED: u16 = 1;
 pub const OPERATION_CAPACITY: i64 = 4096;
 /// Tracked nesting depths per task.
 pub const NESTING_CAPACITY: i64 = 8;
-/// Disjoint token intervals the replay history may track.
-pub const REPLAY_TOKEN_INTERVAL_CAPACITY: u64 = 65536;
 /// Transient caller frames resolved per sample when callers are enabled.
 pub const CALLER_FRAME_CAPACITY: u64 = 16;
 /// Default journal ring size in bytes.
@@ -129,6 +127,12 @@ pub struct JournalAdmission {
 /// Callers pass this (never a literal) once the runtime legs
 /// prove the journal side.
 pub const JOURNAL_STATUS_ADMITTED: &str = "admitted";
+/// Frozen refusal code: the journal profile is not admitted.
+pub const JOURNAL_PROFILE_NOT_ADMITTED: &str = "journal_profile_not_admitted";
+/// Frozen refusal code: attempts are not admitted.
+pub const JOURNAL_ATTEMPTS_NOT_ADMITTED: &str = "attempts_not_admitted";
+/// Frozen refusal code: journal caller labels are not admitted.
+pub const JOURNAL_CALLERS_NOT_ADMITTED: &str = "journal_callers_not_admitted";
 
 /// Check declared admission only; attachment remains a separate gate.
 ///
@@ -144,19 +148,19 @@ pub fn journal_admission(
     if selection.journal && journal_status != JOURNAL_STATUS_ADMITTED {
         return JournalAdmission {
             exit_code: 3,
-            reason: "journal_profile_not_admitted".to_string(),
+            reason: JOURNAL_PROFILE_NOT_ADMITTED.to_string(),
         };
     }
     if selection.attempts && !attempts_admitted {
         return JournalAdmission {
             exit_code: 3,
-            reason: "attempts_not_admitted".to_string(),
+            reason: JOURNAL_ATTEMPTS_NOT_ADMITTED.to_string(),
         };
     }
     if selection.callers && !callers_admitted {
         return JournalAdmission {
             exit_code: 3,
-            reason: "journal_callers_not_admitted".to_string(),
+            reason: JOURNAL_CALLERS_NOT_ADMITTED.to_string(),
         };
     }
     JournalAdmission {

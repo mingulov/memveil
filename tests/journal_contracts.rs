@@ -8,13 +8,14 @@
 //! the carried C oracle (`bpf/include/memveil_journal.h`, compiled with
 //! sanitizers exactly as the Python suite does) and the Rust decoder.
 
+use memveil::analysis::journal_conversions::JOURNAL_REPLAY_INTERVAL_BUDGET;
 use memveil::model::common::MaybeU64;
 use memveil::model::journal::{
     CALLER_FRAME_CAPACITY, JOURNAL_CPU_MAX, JOURNAL_PAGE_SIZE, JOURNAL_RING_BYTES,
     JOURNAL_SCHEMA_VERSION, JOURNAL_WIRE_BYTES, JOURNAL_WIRE_MAGIC, JOURNAL_WIRE_VERSION,
     JournalResult, JournalWindow, NESTING_CAPACITY, OPERATION_CAPACITY, OPERATION_TOKEN_MAX,
-    REPLAY_TOKEN_INTERVAL_CAPACITY, caller_label_class, classify_caller, decode_journal,
-    journal_admission, next_operation_token, requested_bytes, select_journal, validate_membership,
+    caller_label_class, classify_caller, decode_journal, journal_admission, next_operation_token,
+    requested_bytes, select_journal, validate_membership,
 };
 
 #[test]
@@ -152,7 +153,7 @@ fn wire_decode_accepts_exactly_the_fixed_layout() {
 fn budgets_and_window_membership_stay_exact() {
     assert_eq!(OPERATION_CAPACITY, 4096);
     assert_eq!(NESTING_CAPACITY, 8);
-    assert_eq!(REPLAY_TOKEN_INTERVAL_CAPACITY, 65536);
+    assert_eq!(JOURNAL_REPLAY_INTERVAL_BUDGET, 65536);
     assert_eq!(next_operation_token(1, 4095, 7).expect("token advances"), 2);
     for (capacity, depth) in [(4096, 7), (4095, 8), (-1, 0)] {
         assert!(

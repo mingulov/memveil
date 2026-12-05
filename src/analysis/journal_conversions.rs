@@ -242,12 +242,20 @@ impl JournalAnalyzer {
         Ok(())
     }
 
-    /// Reduce the stream so far; the horizon may narrow.
+    /// Reduce the stream so far over a live horizon.
+    ///
+    /// Called with a narrowing horizon while the capture runs;
+    /// the horizon is reported as given, never re-checked
+    /// against the session window.
     pub fn snapshot(&mut self, end_ns: u64, partial: bool) -> Result<JournalReport, JournalError> {
         Ok(self.assemble(end_ns, partial))
     }
 
-    /// Reduce the whole capture; the horizon must match.
+    /// Reduce the whole capture over its final horizon.
+    ///
+    /// Called with the session window end once the capture
+    /// finishes; like [`JournalAnalyzer::snapshot`], the horizon
+    /// is reported as given, never re-checked.
     pub fn finish(&mut self, end_ns: u64, partial: bool) -> Result<JournalReport, JournalError> {
         Ok(self.assemble(end_ns, partial))
     }

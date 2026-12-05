@@ -9,6 +9,7 @@ use crate::cli::report::{
     CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
     invalid_capability_message, sanitize_diagnostic, write_stderr,
 };
+use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::platform::artifact_files::join_root;
 use crate::platform::evidence::{KernelInfo, detect_environment, parse_kernel_triple};
 use crate::platform::narrow::{
@@ -652,7 +653,7 @@ pub fn run_bind_with(root: &str, exe_path: &str, profiles_dir: &str, opts: &Bind
             return bind_failed("capability conversion-observe has no record channel");
         }
         if cap == JOURNAL {
-            return bind_failed("journal_profile_not_admitted");
+            return bind_failed(JOURNAL_PROFILE_NOT_ADMITTED);
         }
     }
     if opts.has_profile_id && !valid_profile_id(&opts.profile_id) {

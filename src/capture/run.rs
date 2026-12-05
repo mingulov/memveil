@@ -23,15 +23,14 @@
 
 use super::collector::{Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult};
 use super::journal_admission::{
-    JOURNAL_NOT_ADMITTED, JournalDispatch, JournalReadiness, admit_journal, fix_for_discovery,
-    gather_journal_evidence,
+    JournalDispatch, JournalReadiness, admit_journal, fix_for_discovery, gather_journal_evidence,
 };
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::kernel::AyaKernel;
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
-use crate::model::journal::{JournalSelection, select_journal};
+use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::EvidenceItem;
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, open_bridge_snapshot, restore_capture_ownership};
@@ -1174,7 +1173,7 @@ pub fn decide_record(
             return refuse_scan("capability conversion-observe has no record channel".to_string());
         }
         if cap == JOURNAL_CAP {
-            return refuse_scan("journal_profile_not_admitted".to_string());
+            return refuse_scan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
         }
     }
     for cap in &ask.caps {
@@ -2036,7 +2035,7 @@ pub fn run_collector_with<W: WriterSource>(
                     exit_code: EXIT_REFUSAL,
                     end_reason: String::new(),
                     outcome: String::new(),
-                    diagnostic: JOURNAL_NOT_ADMITTED.to_string(),
+                    diagnostic: JOURNAL_PROFILE_NOT_ADMITTED.to_string(),
                     fix: fix_for_discovery(failure),
                     code: String::new(),
                     unknown: false,

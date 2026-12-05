@@ -29,6 +29,7 @@ use crate::cli::report::{
     invalid_capability_message, no_profiles_lines, profiles_manifest_missing, sanitize_diagnostic,
     write_stderr, write_stderr_trusted,
 };
+use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::platform::btf::read_object_map_bytes;
 use crate::platform::capabilities::attempt_loss_exact;
 use crate::platform::evidence::{
@@ -777,7 +778,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         if cap == "conversion-observe" || cap == "conversion-journal" {
             entry.status = "unsupported".to_string();
             entry.reason = if cap == "conversion-journal" {
-                "journal_profile_not_admitted".to_string()
+                JOURNAL_PROFILE_NOT_ADMITTED.to_string()
             } else {
                 format!("capability {cap} has no record channel")
             };

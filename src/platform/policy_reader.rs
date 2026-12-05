@@ -23,7 +23,12 @@
 //! unknown labels parse and evaluate inconclusive (never
 //! match), so old readers fail closed on new policies instead
 //! of refusing them. Cosmetic labels (policy ids, notes)
-//! likewise parse wider than the schema admits.
+//! likewise parse wider than the schema admits. Cross-item
+//! properties the schema cannot express (duplicate rule ids;
+//! dangling, obligation-targeted, or duplicate exceptions;
+//! per-rule counts; empty selectors; value-list bounds) are
+//! enforced here and mirrored by the model gate, never by
+//! the schema.
 //!
 use crate::model::exposure::{
     CLOCK_DOMAINS, EXPOSURE_SOURCES, PLATFORM_CELLS, POLICY_MAX_BYTES, POLICY_MAX_EXCEPTION_VALUES,

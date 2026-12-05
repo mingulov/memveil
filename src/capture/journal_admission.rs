@@ -27,15 +27,15 @@
 
 use super::collector::EXIT_REFUSAL;
 use super::run::ZLIB as GUNZIP_LIB;
-use crate::model::journal::{JOURNAL_STATUS_ADMITTED, JournalSelection, journal_admission};
+use crate::model::journal::{
+    JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_PROFILE_NOT_ADMITTED,
+    JOURNAL_STATUS_ADMITTED, JournalSelection, journal_admission,
+};
 use crate::platform::artifact_files::join_root;
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::{JournalDiscoveryFailure, JournalProfileBinding};
 use crate::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_bytes, read_live_config};
-
-/// Frozen journal refusal code.
-pub const JOURNAL_NOT_ADMITTED: &str = "journal_profile_not_admitted";
 
 /// Journal capability id as judged by the kernel-floor table.
 const JOURNAL_CAP_ID: &str = "conversion-journal";
@@ -134,11 +134,11 @@ pub fn admit_journal(
     }
     if !cap_floor_ok(JOURNAL_CAP_ID, &evidence.release) {
         let fix = cap_floor_refusal(JOURNAL_CAP_ID, &evidence.release);
-        return refused(JOURNAL_NOT_ADMITTED, &fix);
+        return refused(JOURNAL_PROFILE_NOT_ADMITTED, &fix);
     }
     if binding.status != JOURNAL_STATUS_ADMITTED {
         return refused(
-            JOURNAL_NOT_ADMITTED,
+            JOURNAL_PROFILE_NOT_ADMITTED,
             "profile is not admitted for this host",
         );
     }
@@ -147,14 +147,14 @@ pub fn admit_journal(
         || binding.architecture != evidence.architecture
     {
         return refused(
-            JOURNAL_NOT_ADMITTED,
+            JOURNAL_PROFILE_NOT_ADMITTED,
             "host architecture is not bound by the profile",
         );
     }
     if binding.page_size == 0 || evidence.page_size == 0 || binding.page_size != evidence.page_size
     {
         return refused(
-            JOURNAL_NOT_ADMITTED,
+            JOURNAL_PROFILE_NOT_ADMITTED,
             "host page size is not bound by the profile",
         );
     }
@@ -163,7 +163,7 @@ pub fn admit_journal(
         || binding.config_sha256 != evidence.config_sha256
     {
         return refused(
-            JOURNAL_NOT_ADMITTED,
+            JOURNAL_PROFILE_NOT_ADMITTED,
             "config binding mismatch: the profile does not bind this host",
         );
     }
@@ -172,7 +172,7 @@ pub fn admit_journal(
         || binding.btf_sha256 != evidence.btf_sha256
     {
         return refused(
-            JOURNAL_NOT_ADMITTED,
+            JOURNAL_PROFILE_NOT_ADMITTED,
             "btf binding mismatch: the profile does not bind this host",
         );
     }
@@ -181,7 +181,7 @@ pub fn admit_journal(
         || binding.object_sha256 != evidence.object_sha256
     {
         return refused(
-            JOURNAL_NOT_ADMITTED,
+            JOURNAL_PROFILE_NOT_ADMITTED,
             "object binding mismatch: the profile does not bind this object",
         );
     }
@@ -202,10 +202,8 @@ pub fn admit_journal(
         // side already passed above) and stays as defense: a future
         // model code must still refuse, never dispatch.
         let fix = match declared.reason.as_str() {
-            "attempts_not_admitted" => "attempts are not admitted for this request",
-            "journal_callers_not_admitted" => {
-                "journal caller labels are not admitted by the profile"
-            }
+            JOURNAL_ATTEMPTS_NOT_ADMITTED => "attempts are not admitted for this request",
+            JOURNAL_CALLERS_NOT_ADMITTED => "journal caller labels are not admitted by the profile",
             _ => "journal admission refused by the declared check",
         };
         return refused(&declared.reason, fix);
@@ -320,7 +318,7 @@ mod tests {
             match admit_journal(journal_only(), false, &binding, &evidence) {
                 JournalDispatch::Refused(refusal) => {
                     assert_eq!(refusal.exit_code, EXIT_REFUSAL, "{release}");
-                    assert_eq!(refusal.reason, JOURNAL_NOT_ADMITTED, "{release}");
+                    assert_eq!(refusal.reason, "journal_profile_not_admitted", "{release}");
                     if release.is_empty() || release == "bogus" {
                         assert!(
                             refusal.fix.contains("unparseable"),
@@ -375,7 +373,7 @@ mod tests {
             match dispatch {
                 JournalDispatch::Refused(refusal) => {
                     assert_eq!(refusal.exit_code, EXIT_REFUSAL, "{leg}");
-                    assert_eq!(refusal.reason, JOURNAL_NOT_ADMITTED, "{leg}");
+                    assert_eq!(refusal.reason, "journal_profile_not_admitted", "{leg}");
                     assert!(refusal.fix.contains(fix_word), "{leg}: {}", refusal.fix);
                 }
                 JournalDispatch::Ready(_) => panic!("{leg} mismatch admitted"),
@@ -427,7 +425,7 @@ mod tests {
             binding.status = status.to_string();
             match admit_journal(journal_only(), false, &binding, &evidence) {
                 JournalDispatch::Refused(refusal) => {
-                    assert_eq!(refusal.reason, JOURNAL_NOT_ADMITTED);
+                    assert_eq!(refusal.reason, "journal_profile_not_admitted");
                     assert!(refusal.fix.contains("not admitted"));
                 }
                 JournalDispatch::Ready(_) => panic!("status {status:?} admitted"),
