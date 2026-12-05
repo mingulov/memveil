@@ -88,6 +88,7 @@ pub fn parse_bind_args(args: &[String]) -> Result<BindOptions, CliError> {
     let expanded = expand_flag_eq(args, BIND_VALUE_FLAGS);
     let args = &expanded;
     let mut opts = BindOptions::default();
+    let mut seen_capability = false;
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
@@ -142,12 +143,20 @@ pub fn parse_bind_args(args: &[String]) -> Result<BindOptions, CliError> {
             opts.cp_object = args[i + 1].clone();
             i += 2;
         } else if tok == "--capability" {
+            // A repeated flag refuses instead of silently
+            // keeping the last list (see record).
+            if seen_capability {
+                return Err(CliError {
+                    message: "duplicate --capability flag".to_string(),
+                });
+            }
             if i + 1 >= args.len() || args[i + 1].is_empty() {
                 return Err(CliError {
                     message: "--capability needs a value".to_string(),
                 });
             }
             opts.capabilities = args[i + 1].clone();
+            seen_capability = true;
             i += 2;
         } else if tok == "--profile-id" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
@@ -869,6 +878,16 @@ mod tests {
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
              copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
         );
+        let err = parse_bind_args(&[
+            "--output".to_string(),
+            "x".to_string(),
+            "--capability".to_string(),
+            "census".to_string(),
+            "--capability".to_string(),
+            "attempt-trace".to_string(),
+        ])
+        .expect_err("repeated flag rejects");
+        assert_eq!(err.message, "duplicate --capability flag");
     }
 
     #[test]

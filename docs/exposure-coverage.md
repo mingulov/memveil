@@ -10,10 +10,10 @@ exit and scenario entries. The two stay in lockstep; when
 they disagree, the catalog wins and this document is fixed.
 
 None of the capabilities below ship yet. Requesting a
-planned exposure capability rejects it as unknown (exit
-2) until its adapter lands with test evidence on an
-admitted cell; the reserved journal names parse but
-refuse as having no record channel (exit 3).
+planned exposure capability parses and refuses as
+having no record channel (exit 3) until its adapter
+lands with test evidence on an admitted cell; the
+reserved journal names refuse the same way.
 Ordinary-Linux evidence never qualifies a
 confidential-guest claim.
 

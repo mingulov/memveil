@@ -173,6 +173,7 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
     let expanded = expand_flag_eq(args, RECORD_VALUE_FLAGS);
     let args = &expanded;
     let mut opts = RecordOptions::default();
+    let mut seen_capability = false;
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
@@ -316,6 +317,15 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
             opts.journal_callers = true;
             i += 1;
         } else if tok == "--capability" {
+            // A repeated flag refuses instead of silently
+            // keeping the last list: dropping a requested
+            // channel without telling would uncollect
+            // evidence the operator asked for.
+            if seen_capability {
+                return Err(CliError {
+                    message: "duplicate --capability flag".to_string(),
+                });
+            }
             if i + 1 >= args.len() {
                 return Err(CliError {
                     message: "--capability needs a value".to_string(),
@@ -327,6 +337,7 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
                 });
             }
             opts.capabilities = args[i + 1].clone();
+            seen_capability = true;
             i += 2;
         } else if tok == "--device" {
             if i + 1 >= args.len() {
@@ -781,6 +792,16 @@ mod tests {
             let opts = parse_record_args(&base(&["--capability", good])).expect("planned parses");
             assert_eq!(opts.capabilities, good);
         }
+        // A repeated flag refuses instead of silently
+        // keeping the last list.
+        let err = parse_record_args(&base(&[
+            "--capability",
+            "census",
+            "--capability",
+            "attempt-trace",
+        ]))
+        .expect_err("repeated flag rejects");
+        assert_eq!(err.message, "duplicate --capability flag");
     }
 
     #[test]

@@ -108,6 +108,7 @@ pub fn parse_qualify_args(args: &[String]) -> Result<QualifyOptions, CliError> {
     let expanded = expand_flag_eq(args, QUALIFY_VALUE_FLAGS);
     let args = &expanded;
     let mut opts = QualifyOptions::default();
+    let mut seen_capability = false;
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
@@ -182,12 +183,20 @@ pub fn parse_qualify_args(args: &[String]) -> Result<QualifyOptions, CliError> {
             opts.journal_callers = true;
             i += 1;
         } else if tok == "--capability" {
+            // A repeated flag refuses instead of silently
+            // keeping the last list (see record).
+            if seen_capability {
+                return Err(CliError {
+                    message: "duplicate --capability flag".to_string(),
+                });
+            }
             if i + 1 >= args.len() || args[i + 1].is_empty() {
                 return Err(CliError {
                     message: "--capability needs a value".to_string(),
                 });
             }
             opts.capabilities = args[i + 1].clone();
+            seen_capability = true;
             i += 2;
         } else if is_option(tok) {
             return Err(CliError {
@@ -1212,6 +1221,16 @@ mod tests {
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
              copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
         );
+        let err = parse_qualify_args(&args(&[
+            "--output",
+            "out",
+            "--capability",
+            "census",
+            "--capability",
+            "attempt-trace",
+        ]))
+        .expect_err("repeated flag rejects");
+        assert_eq!(err.message, "duplicate --capability flag");
     }
 
     #[test]

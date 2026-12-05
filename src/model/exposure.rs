@@ -203,9 +203,10 @@ pub const ORDINARY_CAPABILITIES: [&str; 3] =
     [CAP_ATTEMPT_TRACE, CAP_MAPPING_LIFECYCLE, CAP_COPY_ACTUAL];
 /// Reserved conversion channels; they parse but refuse as channel-less.
 pub const JOURNAL_CAPABILITIES: [&str; 2] = [CAP_CONVERSION_OBSERVE, CAP_CONVERSION_JOURNAL];
-/// Planned exposure channels; they refuse as unknown until their
-/// collection adapter ships. Closed exposure validation adds the
-/// reserved journal-composition feed (see [`EXPOSURE_CAPABILITIES`]).
+/// Planned exposure channels; they parse and refuse as
+/// channel-less until their collection adapter ships.
+/// Closed exposure validation adds the reserved
+/// journal-composition feed (see [`EXPOSURE_CAPABILITIES`]).
 pub const PLANNED_CAPABILITIES: [&str; 7] = [
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,

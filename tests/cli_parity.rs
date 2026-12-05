@@ -1145,6 +1145,38 @@ fn doctor_json_shape_and_schema() {
         "{}",
         String::from_utf8_lossy(&check.stderr)
     );
+    // Planned ids ride the same schema: a channel-less row
+    // must validate too, with the shared unsupported code.
+    let out = run(
+        &bin(),
+        &[
+            "doctor",
+            "--json",
+            "--profiles-dir",
+            "profiles",
+            "--capability",
+            "attempt-trace,census",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("capability census has no record channel"));
+    let tmp = std::env::temp_dir().join(format!("memveil-doctor-{}.json", std::process::id()));
+    std::fs::write(&tmp, &out.stdout).expect("write doctor json");
+    let schema = repo_root().join("schemas/doctor-v0.1.1.schema.json");
+    let check = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("import json,jsonschema,sys; jsonschema.validate(json.load(open(sys.argv[1])), json.load(open(sys.argv[2])))")
+        .arg(&tmp)
+        .arg(schema)
+        .output()
+        .expect("run jsonschema");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 }
 
 #[test]

@@ -793,7 +793,10 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         if is_planned_capability(cap) {
             entry.status = "unsupported".to_string();
             entry.reason = format!("capability {cap} has no record channel");
-            entry.reason_code = "no-record-channel".to_string();
+            // Same code as conversion-observe: the doctor
+            // schema has no channel-less code, and the row
+            // means the same thing (unsupported channel).
+            entry.reason_code = "unsupported".to_string();
             out.caps.push(entry);
             continue;
         }
@@ -1613,6 +1616,7 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let mut profiles_dir = String::new();
     let mut has_profiles_dir = false;
     let mut capabilities = "all".to_string();
+    let mut seen_capability = false;
     let mut object = String::new();
     let mut lc_object = String::new();
     let mut cp_object = String::new();
@@ -1636,10 +1640,16 @@ pub fn run_doctor(args: &[String]) -> i64 {
             has_profiles_dir = true;
             i += 2;
         } else if tok == "--capability" {
+            // A repeated flag refuses instead of silently
+            // keeping the last list (see record).
+            if seen_capability {
+                return doctor_failed("duplicate --capability flag");
+            }
             if i + 1 >= args.len() || args[i + 1].is_empty() {
                 return doctor_failed("--capability needs a value");
             }
             capabilities = args[i + 1].clone();
+            seen_capability = true;
             i += 2;
         } else if tok == "--object" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
@@ -1737,6 +1747,7 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     let mut profiles_dir = String::new();
     let mut has_profiles_dir = false;
     let mut capabilities = "all".to_string();
+    let mut seen_capability = false;
     let mut object = String::new();
     let mut lc_object = String::new();
     let mut cp_object = String::new();
@@ -1762,12 +1773,20 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
             has_profiles_dir = true;
             i += 2;
         } else if tok == b"--capability" {
+            // A repeated flag refuses instead of silently
+            // keeping the last list (see record).
+            if seen_capability {
+                return Err(OsDoctorFail::Message(
+                    "duplicate --capability flag".to_string(),
+                ));
+            }
             if i + 1 >= args.len() || args[i + 1].is_empty() {
                 return Err(OsDoctorFail::Message(
                     "--capability needs a value".to_string(),
                 ));
             }
             capabilities = args[i + 1].to_str().unwrap_or(",").to_string();
+            seen_capability = true;
             i += 2;
         } else if tok == b"--object" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
@@ -2528,7 +2547,7 @@ mod tests {
             (
                 "census",
                 "capability census has no record channel",
-                "no-record-channel",
+                "unsupported",
             ),
         ] {
             let opts = doctor2_opts(
@@ -3072,6 +3091,17 @@ mod tests {
             2
         );
         assert_eq!(run_doctor(&args(&["--capability"])), 2);
+        // A repeated flag refuses instead of silently
+        // keeping the last list.
+        assert_eq!(
+            run_doctor(&args(&[
+                "--capability",
+                "census",
+                "--capability",
+                "attempt-trace"
+            ])),
+            2
+        );
         let pdir = profiles_dir();
         let live = run_doctor(&[
             "--load-check".to_string(),
@@ -3462,6 +3492,17 @@ mod tests {
                 assert_eq!(detail, "unknown option: --bogus");
             }
             other => panic!("--bogus must fail loudly, got {other:?}"),
+        }
+        match super::parse_doctor_args_os(&os(&[
+            b"--capability".as_slice(),
+            b"census".as_slice(),
+            b"--capability".as_slice(),
+            b"attempt-trace".as_slice(),
+        ])) {
+            Err(super::OsDoctorFail::Message(detail)) => {
+                assert_eq!(detail, "duplicate --capability flag");
+            }
+            other => panic!("repeated flag must fail loudly, got {other:?}"),
         }
     }
 
