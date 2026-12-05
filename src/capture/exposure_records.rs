@@ -3044,19 +3044,19 @@ fn gap_line_blocks(data: &[(String, JsonValue)], start: u64, end: u64) -> bool {
     from >= to || (from < end && start < to)
 }
 
-/// One traversal over sealed event lines: exposure facts
-/// replay (built and validated) and the session detail-gap
-/// verdict share the parse, so the bundle reads every line
-/// once. With `want_facts` false, fact lines skip without
-/// validation: scope-only readers never fail on fact
-/// content. Gap lines skip malformed content on both paths
-/// (the seal's verdict). Without a capture window the gap
-/// verdict stays closed (no window vouches nothing).
+/// One traversal over sealed event lines, shared by fact
+/// replay and the session detail-gap verdict so the bundle
+/// reads every line once. Facts return per-line results
+/// (callers fail on the first malformed fact, exactly as a
+/// dedicated replay would); the gap verdict never fails
+/// (malformed gap lines are the seal's verdict). Without a
+/// capture window the gap verdict stays closed (no window
+/// vouches nothing). Every line parses once however the
+/// caller uses the results.
 fn replay_lines(
     lines: &[JsonValue],
     window: Option<(u64, u64)>,
-    want_facts: bool,
-) -> Result<(Vec<ExposureFact>, bool), SealError> {
+) -> (Vec<Result<ExposureFact, SealError>>, bool) {
     let mut facts = Vec::new();
     // Without a capture window no gap verdict vouches
     // anything: the gate stays closed like the callers'
@@ -3075,55 +3075,46 @@ fn replay_lines(
         let Some(JsonValue::Str(kind)) = find_field(fields, "kind") else {
             continue;
         };
-        if want_facts && kind == EXPOSURE_FACT_KIND {
+        if kind == EXPOSURE_FACT_KIND {
             let Some(JsonValue::Object(data)) = find_field(fields, "data") else {
-                return Err(SealError::new("fact", "expected object"));
+                facts.push(Err(SealError::new("fact", "expected object")));
+                continue;
             };
             let Some(fact) = fact_from_data(data) else {
-                return Err(SealError::new("fact", "unbuildable fact"));
+                facts.push(Err(SealError::new("fact", "unbuildable fact")));
+                continue;
             };
-            fact.validate()
-                .map_err(|err| SealError::new("fact", err.to_string()))?;
-            facts.push(fact);
-        } else if kind == "gap" {
-            if let (Some(JsonValue::Object(data)), Some((start, end))) =
+            match fact.validate() {
+                Ok(()) => facts.push(Ok(fact)),
+                Err(err) => facts.push(Err(SealError::new("fact", err.to_string()))),
+            };
+        } else if kind == "gap"
+            && let (Some(JsonValue::Object(data)), Some((start, end))) =
                 (find_field(fields, "data"), window)
-            {
-                clear = clear && !gap_line_blocks(data, start, end);
-            }
-            if !clear && !want_facts {
-                break;
-            }
+        {
+            clear = clear && !gap_line_blocks(data, start, end);
         }
     }
-    Ok((facts, clear))
+    (facts, clear)
 }
 
 /// True when no in-window gap blocks absence.
 ///
-/// Scope-only readers share the replay traversal without
-/// collecting facts; the error arm is unreachable there
-/// (fact lines skip unvalidated), so a failure here is an
-/// internal bug, never input.
+/// Scope-only readers share the replay traversal and take
+/// only its verdict; per-line fact results never fail them.
 fn detail_gaps_clear(lines: &[JsonValue], start: u64, end: u64) -> bool {
-    replay_lines(lines, Some((start, end)), false)
-        .expect("gap-only scan collects no facts")
-        .1
+    replay_lines(lines, Some((start, end))).1
 }
 
-/// Session-level gate shared by the scope readers: the
-/// session channel plus sealed gaps over the window.
-fn session_global_detail(
-    top: &[(String, JsonValue)],
-    session: &[(String, JsonValue)],
-    window: Option<(u64, u64)>,
-) -> bool {
+/// Sealed gap verdict shared by the scope readers: the gap
+/// scan over the capture window, without the session
+/// channel (callers combine their own channel read).
+fn session_gaps_clear(top: &[(String, JsonValue)], window: Option<(u64, u64)>) -> bool {
     let lines = match find_field(top, "event_lines") {
         Some(JsonValue::Array(lines)) => lines.as_slice(),
         _ => &[],
     };
-    session_detail_clear(session)
-        && window.is_some_and(|(start, end)| detail_gaps_clear(lines, start, end))
+    window.is_some_and(|(start, end)| detail_gaps_clear(lines, start, end))
 }
 
 /// One required source's verdict inputs read from a snapshot.
@@ -3140,6 +3131,18 @@ pub struct RequiredSourceEvidence {
     /// claims need this; usability alone (any usable channel)
     /// cannot prove that nothing happened.
     pub detail_complete: bool,
+}
+
+impl RequiredSourceEvidence {
+    /// Evidence for a source id the session never names.
+    pub fn absent() -> Self {
+        Self {
+            present: false,
+            status: String::new(),
+            quality_usable: false,
+            detail_complete: false,
+        }
+    }
 }
 
 /// Read one required source's status and quality usability.
@@ -3177,17 +3180,12 @@ pub fn snapshot_source_evidence(
     let Some(JsonValue::Array(sources)) = find_field(exposure, "sources") else {
         return Err(SealError::new("sources", "expected array"));
     };
-    let absent = RequiredSourceEvidence {
-        present: false,
-        status: String::new(),
-        quality_usable: false,
-        detail_complete: false,
-    };
+    let absent = RequiredSourceEvidence::absent();
     let window = session_window(session).map(|(start, end, _)| (start, end));
     // Session-level detail loss fails every source: the session
     // detail channel and sealed detail gaps join the per-row
     // fold below.
-    let global = session_global_detail(top, session, window);
+    let global = session_detail_clear(session) && session_gaps_clear(top, window);
     match fold_source_evidence(sources, source_id, window)? {
         Some((status, usable, detail)) => Ok(RequiredSourceEvidence {
             present: true,
@@ -3373,15 +3371,14 @@ impl UngatedScope {
 
 /// Scope inputs from one parsed snapshot top object.
 ///
-/// Shared by the single-shot reader and the combined bundle
-/// read, so both parse once and combine rows identically.
+/// The single-shot reader shapes rows here and scans lines
+/// for the gap verdict; the combined bundle read shapes
+/// through the same core and replays lines once for facts
+/// and gaps together.
 fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError> {
     let shaped = scope_inputs_shaped(top)?;
     let window = shaped.window;
-    let Some(JsonValue::Object(session)) = find_field(top, "session") else {
-        return Err(SealError::new("session", "expected object"));
-    };
-    Ok(shaped.apply(session_global_detail(top, session, window)))
+    Ok(shaped.apply(session_gaps_clear(top, window)))
 }
 
 /// Scope shapes, folds, and run context without the sealed
@@ -3514,19 +3511,16 @@ pub fn snapshot_facts(text: &str) -> Result<Vec<ExposureFact>, SealError> {
 
 /// Exposure facts from one parsed snapshot top object.
 ///
-/// Shared by the single-shot reader and the combined bundle
-/// read, so both parse once and replay identically.
+/// The single-shot reader replays through the shared
+/// traversal and takes only the facts; the combined bundle
+/// read replays once for facts and the gap verdict together.
 fn facts_in(top: &[(String, JsonValue)]) -> Result<Vec<ExposureFact>, SealError> {
     let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
         return Err(SealError::new("event_lines", "expected array"));
     };
-    let window = match find_field(top, "session") {
-        Some(JsonValue::Object(session)) => {
-            session_window(session).map(|(start, end, _)| (start, end))
-        }
-        _ => None,
-    };
-    replay_lines(lines, window, true).map(|(facts, _)| facts)
+    // No window: the gap verdict is discarded here, so no
+    // window is derived for it.
+    replay_lines(lines, None).0.into_iter().collect()
 }
 
 /// Read and validate session exposure objects.
@@ -3589,8 +3583,10 @@ pub struct BundleData {
 
 /// Read scope inputs, facts, and objects in one snapshot parse.
 ///
-/// Order matches the single-shot reads (scope, facts, objects),
-/// so the first refusal is identical either way.
+/// Order matches the single-shot reads (scope, facts,
+/// objects), so shape refusals agree either way; the version
+/// gate between shapes and content exists only here
+/// (single-shot readers are version-agnostic by design).
 pub fn snapshot_bundle_data(text: &str) -> Result<BundleData, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -3616,7 +3612,8 @@ pub fn snapshot_bundle_data(text: &str) -> Result<BundleData, SealError> {
     let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
         return Err(SealError::new("event_lines", "expected array"));
     };
-    let (facts, gaps_clear) = replay_lines(lines, shaped.window, true)?;
+    let (fact_results, gaps_clear) = replay_lines(lines, shaped.window);
+    let facts: Vec<ExposureFact> = fact_results.into_iter().collect::<Result<_, _>>()?;
     let objects = objects_in(top)?;
     Ok(BundleData {
         inputs: shaped.apply(gaps_clear),

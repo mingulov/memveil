@@ -103,8 +103,10 @@ groups, or a group with no in-window observation at all,
 fails closed rather than proving absence. Usable-but-lossy
 evidence proves presence, never absence, whether the loss is
 reported, unknown, or recorded only at session level
-(session detail channel, sealed detail gaps); a gap wholly
-outside the capture window blocks nothing. Objects the
+(session detail channel, sealed detail gaps); an ordered
+nonempty gap wholly outside the capture window blocks
+nothing, while a gap that cannot state a span (equal or
+reversed endpoints) blocks wherever it sits. Objects the
 session itself marks uncertain stay out of verdicts the same
 way. An empty evaluation is inconclusive, never a vacuous
 pass. (The snapshot verdict answers the complementary

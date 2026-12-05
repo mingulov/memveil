@@ -1913,6 +1913,48 @@ fn mismatched_narrowing_stays_unresolved() {
 }
 
 #[test]
+fn evaluation_scales_with_matching_facts() {
+    // The per-record exception loop runs per matched fact, so
+    // the timing leg uses facts that actually match: 256
+    // rules x 64 exceptions x 128 matched facts runs in
+    // milliseconds even unoptimized; the 10 s ceiling below
+    // carries wide margin for slow runners.
+    let base = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let mut policy = base.clone();
+    policy.rules = Vec::with_capacity(256);
+    for n in 0..256 {
+        let mut rule = base.rules[0].clone();
+        rule.rule_id = format!("r{n:04}");
+        policy.rules.push(rule);
+    }
+    policy.exceptions = Vec::with_capacity(256 * 64);
+    for n in 0..256 {
+        for k in 0..64 {
+            let mut exc = base.exceptions[0].clone();
+            exc.exception_id = format!("e{n:04}-{k:02}");
+            exc.rule_id = format!("r{n:04}");
+            policy.exceptions.push(exc);
+        }
+    }
+    let facts: Vec<Fact> = (0..128)
+        .map(|n| {
+            let mut present = fact(&format!("ev-{n:04}"), "device");
+            present.capability = Some("dma-paths".to_string());
+            present
+        })
+        .collect();
+    let input = input_bundle(true, true, &[SOURCE], facts, vec![]);
+    let start = std::time::Instant::now();
+    let out = evaluate(&policy, &input).expect("at-bound evaluation runs");
+    let elapsed = start.elapsed();
+    assert_eq!(out.results.len(), 256);
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "matched-facts evaluation took {elapsed:?}"
+    );
+}
+
+#[test]
 fn selector_key_order_never_decides_unknown_vs_no_hit() {
     // AND semantics are order-free: a fact missing one selected
     // field reads unknown under both key orders when the rest
@@ -2338,6 +2380,15 @@ fn within_limit_wide_reference_still_conforms() {
         let out = evaluate(&policy, &input).expect("evaluate");
         let result = only(&out.results);
         assert_eq!(result.result, "conforms", "token {token}");
+        // The reason states the allowed miss, never that every
+        // selected object reached the status.
+        assert!(
+            result
+                .reason
+                .contains("1 objects observed with 1 missing 'released' (within max 1)"),
+            "token {token}: {}",
+            result.reason
+        );
     }
     let input = input_bundle(
         true,
@@ -2353,6 +2404,22 @@ fn within_limit_wide_reference_still_conforms() {
             .contains("1 unreportable object hits need emission"),
         "{}",
         only(&out.results).reason
+    );
+    // Zero misses keep the reached text.
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![],
+        vec![object("tok-1", "released")],
+    );
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "conforms");
+    assert!(
+        result.reason.contains("1 objects reach 'released'"),
+        "{}",
+        result.reason
     );
 }
 

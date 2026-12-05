@@ -403,12 +403,7 @@ fn seal_verdict(snapshot: &str) -> RuleOutcome {
         .iter()
         .find(|(id, _)| id == "sharing-census")
         .map(|(_, evidence)| evidence.clone())
-        .unwrap_or(RequiredSourceEvidence {
-            present: false,
-            status: String::new(),
-            quality_usable: false,
-            detail_complete: false,
-        });
+        .unwrap_or_else(RequiredSourceEvidence::absent);
     rule_outcome_with_facts(
         report.verified(),
         &terminal,

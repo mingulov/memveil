@@ -490,19 +490,17 @@ struct RuleContext<'a> {
 /// The required gaps plus every resolution source usable
 /// without complete detail: absence needs complete evidence
 /// from each source the rule reasons over, not just the
-/// required ones. Order is deterministic (required first,
-/// then resolution order) and duplicates collapse.
+/// required ones. Sorted with duplicates collapsed, so
+/// emission never depends on resolution order.
 fn rule_detail_gaps(input: &EvalInput, detail_gaps: &[String], implied: &[&str]) -> Vec<String> {
     let mut gaps: Vec<String> = detail_gaps.to_vec();
     for source in implied {
-        if input.scope.usable(source)
-            && !input.scope.detail_complete(source)
-            && !gaps.iter().any(|gap| gap == source)
-        {
+        if input.scope.usable(source) && !input.scope.detail_complete(source) {
             gaps.push(source.to_string());
         }
     }
     gaps.sort();
+    gaps.dedup();
     gaps
 }
 
@@ -599,11 +597,11 @@ const MAX_RENDER_ITEM_BYTES: usize = 128;
 // closed status), `limit_max` at 20 digits (u64 author
 // input), and record counts at 10 digits each (past that is
 // billions of live structs; the output backstop still
-// refuses any reason that exceeds the bound, so this assert
-// guards the shape while the backstop guards the physics).
-// Adding a list, a suffix, or template text breaks this
-// first; loosening an id bound or vocabulary needs a
-// recount here.
+// refuses any reason that exceeds the bound). The assert
+// trips on list-count and list-budget changes; longer
+// template text, looser id bounds, and wider vocabularies
+// need a manual recount here, with the backstop enforcing
+// at runtime meanwhile.
 const _: () = assert!(4 * MAX_RENDER_LIST_BYTES + 367 <= POLICY_REASON_MAX_BYTES);
 
 /// Render capped ids within a byte budget, folding overflow into
@@ -829,7 +827,8 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
     // Required-source membership settles once: per-rule resolution
     // probes the set instead of scanning the list, and exceptions
     // index by rule once, so evaluation stays linear in rules
-    // times records up to the per-rule matched-id sorts.
+    // times records up to three sorts: per-rule matched ids,
+    // final results by rule id, and unselected evidence ids.
     let required: HashSet<&str> = policy.required_sources.iter().map(String::as_str).collect();
     let mut by_rule: HashMap<&str, Vec<&Exception>> = HashMap::new();
     for exc in &policy.exceptions {
@@ -1222,6 +1221,15 @@ fn eval_fact_rule(
         .filter(|id| covered_sorted.binary_search(id).is_err())
         .collect();
     let gaps = rule_detail_gaps(input, ctx.detail_gaps, &implied);
+    // Absent means unusable and gapped means usable but
+    // detail-incomplete, so the sets never overlap; the
+    // suffix and the split fields rely on it.
+    debug_assert!(
+        gaps.iter()
+            .all(|gap| !ctx.missing.iter().any(|known| known == gap)),
+        "gaps and missing overlap: {gaps:?} vs {:?}",
+        ctx.missing
+    );
     let outcome = if unexpected.len() as u64 > rule.limit_max {
         "violates"
     } else if !ctx.missing.is_empty() {
@@ -1594,6 +1602,15 @@ fn eval_obligation_rule(
         None => EXPOSURE_SOURCES.to_vec(),
     };
     let gaps = rule_detail_gaps(input, ctx.detail_gaps, &implied);
+    // Absent means unusable and gapped means usable but
+    // detail-incomplete, so the sets never overlap; the
+    // suffix and the split fields rely on it.
+    debug_assert!(
+        gaps.iter()
+            .all(|gap| !ctx.missing.iter().any(|known| known == gap)),
+        "gaps and missing overlap: {gaps:?} vs {:?}",
+        ctx.missing
+    );
     let hits = nonconforming.len() as u64 + unreportable;
     let outcome = if hits > rule.limit_max {
         "violates"
@@ -1695,6 +1712,26 @@ fn eval_obligation_rule(
                 (Some(within), Some(clock)) => format!(" within {within} {clock}"),
                 _ => String::new(),
             };
+            // Within-limit misses conform, but the reason must
+            // say so: the selected count is not the success
+            // count when misses were allowed.
+            let misses = nonconforming.len() as u64 + unreportable;
+            let reason = if misses == 0 {
+                format!(
+                    "rule '{}': {selected} objects reach '{}'{span}{}; next: re-evaluate on the next capture",
+                    rule.rule_id,
+                    obligation.status,
+                    unreportable_suffix(unreportable)
+                )
+            } else {
+                format!(
+                    "rule '{}': {selected} objects observed with {misses} missing '{}' (within max {}){span}{}; next: re-evaluate on the next capture",
+                    rule.rule_id,
+                    obligation.status,
+                    rule.limit_max,
+                    unreportable_suffix(unreportable)
+                )
+            };
             PolicyResult {
                 rule_id: rule.rule_id.clone(),
                 scope_id: policy.subject_scope.clone(),
@@ -1704,12 +1741,7 @@ fn eval_obligation_rule(
                 detail_gaps: gaps.clone(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
-                reason: format!(
-                    "rule '{}': {selected} objects reach '{}'{span}{}; next: re-evaluate on the next capture",
-                    rule.rule_id,
-                    obligation.status,
-                    unreportable_suffix(unreportable)
-                ),
+                reason,
             }
         }
     };

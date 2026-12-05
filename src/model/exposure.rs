@@ -1021,7 +1021,8 @@ pub struct PolicyResult {
     pub result: String,
     /// Evidence supporting this result.
     pub evidence_ids: Vec<String>,
-    /// Required sources absent from the capture.
+    /// Required sources without usable evidence (absent from
+    /// the capture, or present but unusable).
     pub missing_sources: Vec<String>,
     /// Sources the rule reasons over that lack complete detail
     /// evidence (present but lossy, never absent).

@@ -178,16 +178,23 @@ impl std::fmt::Display for PolicyError {
     }
 }
 
-/// Echoed-identity shape with the reader's codes: printable
-/// bytes first, then the opaque shape the output backstop
-/// requires.
-fn check_echoed_id(value: &str, what: &str) -> Result<(), PolicyError> {
+/// Printable-id shape with the reader's code, shared by
+/// every gate check that starts from identifier bytes.
+fn check_printable_id(value: &str, what: &str) -> Result<(), PolicyError> {
     if !super::exposure::is_id(value) {
         return Err(PolicyError::new(
             "bad-id",
             format!("{what} must be 1..=64 ASCII identifier bytes"),
         ));
     }
+    Ok(())
+}
+
+/// Echoed-identity shape with the reader's codes: printable
+/// bytes first, then the opaque shape the output backstop
+/// requires.
+fn check_echoed_id(value: &str, what: &str) -> Result<(), PolicyError> {
+    check_printable_id(value, what)?;
     if !super::exposure::is_opaque_id(value) {
         return Err(PolicyError::new(
             "bad-id-shape",
@@ -204,12 +211,7 @@ fn check_echoed_id(value: &str, what: &str) -> Result<(), PolicyError> {
 /// shape. Mirrors the reader's paired-identifier judgment
 /// for code-built policies.
 fn check_paired_id(value: &str, what: &str) -> Result<(), PolicyError> {
-    if !super::exposure::is_id(value) {
-        return Err(PolicyError::new(
-            "bad-id",
-            format!("{what} must be 1..=64 ASCII identifier bytes"),
-        ));
-    }
+    check_printable_id(value, what)?;
     if value.contains(':') {
         return Err(PolicyError::new(
             "colon-in-id",
@@ -273,12 +275,7 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
         ));
     }
     check_echoed_id(&policy.subject_scope, "subject_scope")?;
-    if !super::exposure::is_id(&policy.platform) {
-        return Err(PolicyError::new(
-            "bad-id",
-            "platform must be 1..=64 ASCII identifier bytes".to_string(),
-        ));
-    }
+    check_printable_id(&policy.platform, "platform")?;
     if !super::exposure::PLATFORM_CELLS.contains(&policy.platform.as_str()) {
         return Err(PolicyError::new(
             "unknown-platform",
@@ -310,12 +307,7 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
     // then catalog membership, then duplicates.
     let mut seen_sources: HashSet<&str> = HashSet::with_capacity(policy.required_sources.len());
     for source in &policy.required_sources {
-        if !super::exposure::is_id(source) {
-            return Err(PolicyError::new(
-                "bad-id",
-                "required source must be 1..=64 ASCII identifier bytes".to_string(),
-            ));
-        }
+        check_printable_id(source, "required source")?;
         if !EXPOSURE_SOURCES.contains(&source.as_str()) {
             return Err(PolicyError::new(
                 "unknown-source",
