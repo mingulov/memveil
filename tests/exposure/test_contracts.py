@@ -51,6 +51,7 @@ FROZEN_REASON = ("adapter-unimplemented", "no-safe-source",
                  "not-applicable-platform")
 FROZEN_CLOCK = ("guest_monotonic_active", "guest_boottime_elapsed",
                 "external_trusted_interval")
+WINDOW_CLOCK_DOMAIN = "guest_monotonic_active"
 FROZEN_NAMESPACE = ("guest_virtual", "guest_physical", "session_token",
                     "interface_register", "channel_relid", "not_applicable")
 FROZEN_OBJECT_CLASS = ("queue", "buffer", "channel", "mapping",
@@ -460,17 +461,21 @@ def fact_envelope_valid(event, contract):
         and event_envelope_valid(event, contract)
 
 
-def bounce_payload_valid(data):
+def bounce_payload_valid(data, devices=frozenset()):
     """True when a bounce-attempt payload keeps its schema shape.
 
     The payload carries exactly the four schema leaves: two opaque
-    identifiers, a canonical byte count, and a bare flag.
+    identifiers, a canonical byte count, and a bare flag. The
+    device must also belong to the session catalog, mirroring the
+    capture reader's membership refusal.
     """
     try:
         if set(data.keys()) != {"device_id", "requested_bytes",
                                 "forced", "operation_id"}:
             return False
         check_opaque_id(data["device_id"], "device_id")
+        if data["device_id"] not in devices:
+            return False
         check_u64(data["requested_bytes"], "requested_bytes")
         if not isinstance(data["forced"], bool):
             return False
@@ -719,8 +724,13 @@ def gap_valid(data):
     return True
 
 
-def counter_snapshot_valid(data):
-    """True when a counter-snapshot payload keeps its schema shape."""
+def counter_snapshot_valid(data, devices=frozenset()):
+    """True when a counter-snapshot payload keeps its schema shape.
+
+    A scoped device must also belong to the session catalog,
+    mirroring the capture reader; an unscoped device needs no
+    membership.
+    """
     try:
         if set(data.keys()) != {"counter_id", "epoch", "scope", "value",
                                 "unit"}:
@@ -740,6 +750,8 @@ def counter_snapshot_valid(data):
             device = scope["device_id"]
             if device is not None and not is_opaque_text(device):
                 return False
+            if isinstance(device, str) and device not in devices:
+                return False
         if not is_sized_text(scope["profile_id"], 128):
             return False
         if not is_u64_text(data["value"]):
@@ -751,13 +763,15 @@ def counter_snapshot_valid(data):
     return True
 
 
-def legacy_payload_valid(kind, data, source, line_version):
+def legacy_payload_valid(kind, data, source, line_version,
+                         devices=frozenset()):
     """True when a legacy payload keeps its per-kind schema shape.
 
     Every legacy kind carries exactly its schema leaves; a copy
     additionally requires observed measurement, and its two
     toggle flags exist from line version 0.1.2 on. Mirrors the
-    event schemas and the Rust snapshot path.
+    event schemas and the Rust snapshot path. Device-carrying
+    payloads name catalog devices.
     """
     if not isinstance(data, dict):
         return False
@@ -765,7 +779,7 @@ def legacy_payload_valid(kind, data, source, line_version):
         return set(data.keys()) == {"text"} \
             and is_sized_text(data["text"], 256)
     if kind == "bounce_attempt":
-        return bounce_payload_valid(data)
+        return bounce_payload_valid(data, devices)
     if kind == "map_result":
         return map_result_valid(data)
     if kind == "unmap":
@@ -781,18 +795,19 @@ def legacy_payload_valid(kind, data, source, line_version):
     if kind == "gap":
         return gap_valid(data)
     if kind == "counter_snapshot":
-        return counter_snapshot_valid(data)
+        return counter_snapshot_valid(data, devices)
     return False
 
 
-def non_fact_fields_valid(event, contract):
+def non_fact_fields_valid(event, contract, devices=frozenset()):
     """True when a non-fact line keeps its envelope payload shape.
 
     The kind is a legacy seal kind, the envelope keeps its
     canonical shape under the session's contract with bounded
     source strings and frozen labels, and the object ``data``
     payload keeps its per-kind schema shape. Mirrors the event
-    schemas and the Rust snapshot path.
+    schemas and the Rust snapshot path. Device-carrying payloads
+    name catalog devices.
     """
     try:
         if not isinstance(event, dict):
@@ -804,7 +819,8 @@ def non_fact_fields_valid(event, contract):
             return False
         return legacy_payload_valid(kind, event.get("data"),
                                     event.get("source"),
-                                    event.get("schema_version"))
+                                    event.get("schema_version"),
+                                    devices)
     except (AttributeError, TypeError):
         return False
 
@@ -907,17 +923,24 @@ def seal_verified(snapshot):
     contract; an unknown contract verifies false. Coverage entries
     repeat no (source, subject, phase, window) identity: a repeated
     identity verifies false on every ordering, so conflicting
-    availability never resolves by position. Every line parses
-    without duplicated keys, ends in a newline, carries its
-    position as its sequence number, and belongs to the snapshot's
-    own session; one entry holds exactly one physical line under
-    the reader's 64 KiB bound. Framing violations raise. A
-    foreign-session line, a duplicated key, an exposure fact whose
-    envelope, source labels or fields fail validation, or a
-    non-fact line whose envelope, source labels or payload loses
-    its shape verifies false, like a containment break: none can
-    support a verdict. Every line timestamp proves capture-window
-    membership (start inclusive, end exclusive), mirroring Rust.
+    availability never resolves by position. Every line ends in a
+    newline, carries its position as its sequence number, and
+    belongs to the snapshot's own session; one entry holds exactly
+    one physical line under the reader's 64 KiB bound. Framing
+    violations raise, and integrity-shape violations raise ahead of
+    any content failure, mirroring Rust's dominance of loop errors
+    over content falsehoods. A foreign-session line, a duplicated
+    key, a malformed line, an exposure fact whose envelope, source
+    labels or fields fail validation, or a non-fact line whose
+    envelope, source labels or payload loses its shape verifies
+    false, like a containment break: none can support a verdict.
+    Every line timestamp proves capture-window membership (start
+    inclusive, end exclusive), mirroring Rust. Window-frame fact
+    intervals stay inside the half-open window; facts on other
+    closed domains skip the comparison as incommensurable. Each
+    fact line binds to a coverage row with its source and profile
+    over its timestamp, and device-carrying payloads name catalog
+    devices.
     """
     expected_session = snapshot["session"].get("session_id")
     if not isinstance(expected_session, str):
@@ -945,6 +968,43 @@ def seal_verified(snapshot):
     capture = snapshot["session"]["capture"]
     missing = object()
     integrity = capture.get("integrity", missing)
+    # Pass 1: framing raises. Lines that fail to parse (duplicated
+    # keys or malformed JSON) defer as None: Rust verifies those
+    # false, never errors.
+    events = []
+    for position, line in enumerate(snapshot["event_lines"]):
+        if not line.endswith("\n"):
+            raise ValueError("line %d lacks trailing newline" % position)
+        if len(line.split("\n")) != 2:
+            raise ValueError("line %d holds extra newline" % position)
+        if len(line.encode("utf-8")) > SNAPSHOT_MAX_LINE_BYTES:
+            raise ValueError("line %d too large" % position)
+        try:
+            events.append(loads_strict(line))
+        except DuplicateKeyError:
+            events.append(None)
+        except ValueError:
+            events.append(None)
+    for position, event in enumerate(events):
+        if event is None or not isinstance(event, dict):
+            continue
+        if event.get("seq") != str(position):
+            raise ValueError("line %d sequence mismatch" % position)
+    # Pass 2: integrity presence and shape dominate content, as in
+    # Rust: an unknown integrity field raises even when a line
+    # would already fail content checks.
+    if integrity is missing:
+        return False
+    if not isinstance(integrity, dict):
+        raise ValueError("integrity must be an object")
+    try:
+        integrity_self_consistent(integrity)
+    except AssertionError:
+        return False
+    # Pass 3: coverage and content fail false. Each source maps to
+    # its (profile, window) rows; rows with a missing, malformed,
+    # or reversed window keep their profile claim but bind no
+    # timestamp, degrading to profile-only matching like Rust.
     exposure = snapshot["session"].get("exposure")
     coverage = {}
     if isinstance(exposure, dict) \
@@ -956,23 +1016,34 @@ def seal_verified(snapshot):
                 continue
             source = entry.get("source_id")
             profile = entry.get("profile_id")
-            if isinstance(source, str) and isinstance(profile, str):
-                coverage.setdefault(source, set()).add(profile)
-    for position, line in enumerate(snapshot["event_lines"]):
-        if not line.endswith("\n"):
-            raise ValueError("line %d lacks trailing newline" % position)
-        if len(line.split("\n")) != 2:
-            raise ValueError("line %d holds extra newline" % position)
-        if len(line.encode("utf-8")) > SNAPSHOT_MAX_LINE_BYTES:
-            raise ValueError("line %d too large" % position)
-        try:
-            event = loads_strict(line)
-        except DuplicateKeyError:
+            if not isinstance(source, str) \
+                    or not isinstance(profile, str):
+                continue
+            rows = coverage.setdefault(source, [])
+            row_window = entry.get("window")
+            span = None
+            if isinstance(row_window, dict):
+                try:
+                    wstart = check_u64(row_window["start_ns"],
+                                       "coverage window")
+                    wend = check_u64(row_window["end_ns"],
+                                     "coverage window")
+                except (AssertionError, KeyError, TypeError):
+                    wstart = wend = None
+                if wstart is not None and wstart <= wend:
+                    span = (wstart, wend)
+            rows.append((profile, span))
+    devices = set()
+    catalog = snapshot["session"].get("device_catalog")
+    if isinstance(catalog, dict) \
+            and isinstance(catalog.get("devices"), list):
+        for item in catalog["devices"]:
+            if isinstance(item, dict) \
+                    and isinstance(item.get("device_id"), str):
+                devices.add(item["device_id"])
+    for event in events:
+        if event is None or not isinstance(event, dict):
             return False
-        if not isinstance(event, dict):
-            return False
-        if event.get("seq") != str(position):
-            raise ValueError("line %d sequence mismatch" % position)
         if event.get("session_id") != expected_session:
             return False
         try:
@@ -986,35 +1057,35 @@ def seal_verified(snapshot):
         if not floor <= stamp < end:
             return False
         if event.get("kind") == "exposure_fact":
+            data = event.get("data")
             if not fact_envelope_valid(event, contract):
                 return False
-            if not fact_fields_valid(event.get("data")):
+            if not fact_fields_valid(data):
                 return False
-            interval = event["data"].get("observed_interval") or {}
-            try:
-                first = check_u64(interval["start"], "interval")
-                last = check_u64(interval["end"], "interval")
-            except (AssertionError, KeyError, TypeError):
-                return False
-            if not start <= first <= last <= end:
-                return False
-            claimed = coverage.get(event["data"].get("source_id"), set())
-            if claimed and event["source"].get("profile_id") \
-                    not in claimed:
-                return False
-        elif not non_fact_fields_valid(event, contract):
+            if data.get("clock_domain") == WINDOW_CLOCK_DOMAIN:
+                interval = data.get("observed_interval") or {}
+                try:
+                    first = check_u64(interval["start"], "interval")
+                    last = check_u64(interval["end"], "interval")
+                except (AssertionError, KeyError, TypeError):
+                    return False
+                if not start <= first <= last < end:
+                    return False
+            rows = coverage.get(data.get("source_id"))
+            if rows is not None:
+                source = event.get("source")
+                got = source.get("profile_id") \
+                    if isinstance(source, dict) else None
+                windowed = [(profile, span) for (profile, span) in rows
+                            if span is not None]
+                if windowed:
+                    if not any(profile == got and wstart <= stamp < wend
+                               for (profile, (wstart, wend)) in windowed):
+                        return False
+                elif not any(profile == got for (profile, _) in rows):
+                    return False
+        elif not non_fact_fields_valid(event, contract, devices):
             return False
-    # Integrity shape after the line loop, mirroring Rust: lines
-    # fail first, malformed integrity second. (Rust reports the
-    # latter as an error and the oracle as False; both fail.)
-    if integrity is missing:
-        return False
-    if not isinstance(integrity, dict):
-        raise ValueError("integrity must be an object")
-    try:
-        integrity_self_consistent(integrity)
-    except AssertionError:
-        return False
     literal = "".join(snapshot["event_lines"]).encode("utf-8")
     if hashlib.sha256(literal).hexdigest() != integrity["events_sha256"]:
         return False
@@ -1359,11 +1430,89 @@ def test_fact_interval_and_profile_bind_to_session():
     assert not seal_verified(resealed_mutation(stretch)), \
         "observation past capture end cannot verify"
 
+    def touch(event):
+        event["data"]["observed_interval"]["end"] = "4000000000"
+
+    assert not seal_verified(resealed_mutation(touch)), \
+        "interval ending exactly at capture end cannot verify"
+
     def reprofile(event):
         event["source"]["profile_id"] = "other-profile"
 
     assert not seal_verified(resealed_mutation(reprofile)), \
         "line profile must match its coverage claim"
+
+    def retime(event):
+        event["data"]["clock_domain"] = "guest_boottime_elapsed"
+        event["data"]["observed_interval"]["start"] = "9000000000"
+        event["data"]["observed_interval"]["end"] = "9000000100"
+
+    assert seal_verified(resealed_mutation(retime)), \
+        "cross-clock facts skip the window comparison"
+
+
+def test_coverage_binding_needs_profile_and_window():
+    multi = load("multi_usable_sources.json")
+    assert seal_verified(multi), "positive control must verify"
+    assert snapshot_verdict(multi, ["sharing-census"]) == "satisfied"
+    swapped = json.loads(json.dumps(multi))
+    rows = swapped["session"]["exposure"]["sources"]
+    assert len(rows) == 2
+    rows[0]["profile_id"] = "other-profile"
+    assert not seal_verified(swapped), \
+        "swapping the covering row's profile must fail the seal"
+    assert snapshot_verdict(swapped, ["sharing-census"]) != "satisfied"
+    windowless = json.loads(json.dumps(load("sealed_snapshot.json")))
+    row = windowless["session"]["exposure"]["sources"][0]
+    del row["window"]
+    assert seal_verified(windowless), \
+        "windowless rows degrade to profile-only binding"
+    row["profile_id"] = "other-profile"
+    assert not seal_verified(windowless), \
+        "windowless rows still check the profile"
+
+
+def test_seal_failures_dominate_in_rust_order():
+    sealed = load("sealed_snapshot.json")
+    # An unknown integrity field raises even when a line would
+    # already fail content checks.
+    tainted = json.loads(json.dumps(sealed))
+    line = json.loads(tainted["event_lines"][0])
+    line["ts_ns"] = "999999999"
+    tainted["event_lines"][0] = json.dumps(line) + "\n"
+    tainted["session"]["capture"]["integrity"]["bogus"] = "0"
+    with pytest.raises(ValueError):
+        seal_verified(tainted)
+    # A framing break raises even when duplicated coverage would
+    # already fail content checks.
+    dupe = json.loads(json.dumps(load("duplicate_sources.json")))
+    dupe["event_lines"][0] = dupe["event_lines"][0].rstrip("\n")
+    with pytest.raises(ValueError):
+        seal_verified(dupe)
+    # Malformed lines verify false, never raise: Rust returns
+    # Ok(false) for lines its parser rejects.
+    broken = json.loads(json.dumps(sealed))
+    broken["event_lines"][0] = "{not json}\n"
+    assert not seal_verified(broken), \
+        "malformed lines must fail the seal, not raise"
+
+
+def test_device_membership_binds_like_the_reader():
+    control = load("sealed_with_bounce.json")
+    assert seal_verified(control), "valid bounce control must verify"
+    unlisted = json.loads(json.dumps(control))
+    unlisted["session"]["device_catalog"]["devices"] = []
+    assert not seal_verified(unlisted), \
+        "bounce naming an unlisted device must fail the seal"
+    scoped = resealed_kind_event(
+        "counter_snapshot",
+        {"counter_id": "swiotlb.bounce_attempts", "epoch": "7",
+         "scope": {"device_id": "unknown-device",
+                   "profile_id": "p-1"},
+         "value": "42", "unit": "count"})
+    scoped["session"]["device_catalog"]["devices"] = []
+    assert not seal_verified(scoped), \
+        "counter naming an unlisted device must fail the seal"
 
 
 def test_malformed_fact_fields_cannot_satisfy_rule():
@@ -1717,6 +1866,21 @@ def resealed_kind_event(kind, data, source_mutator=None):
     if kind != "marker":
         snapshot["session"]["capture"]["integrity"]["kinds"].update(
             {kind: "1", "marker": "0"})
+    if kind in ("bounce_attempt", "counter_snapshot"):
+        # The seal binds devices to the catalog like the reader;
+        # the resealed control vouches the devices it names.
+        named = set()
+        if kind == "bounce_attempt" \
+                and isinstance(data.get("device_id"), str):
+            named.add(data["device_id"])
+        scope = data.get("scope")
+        if isinstance(scope, dict) \
+                and isinstance(scope.get("device_id"), str):
+            named.add(scope["device_id"])
+        devices = snapshot["session"]["device_catalog"]["devices"]
+        for device in sorted(named):
+            devices.append({"device_id": device, "name": "probe",
+                            "identity_status": "resolved"})
     return snapshot
 
 
@@ -2199,7 +2363,9 @@ def test_source_string_bounds_enforced():
                 mutated["session"]["exposure"]["sources"].append(
                     {"source_id": "sharing-census",
                      "profile_id": value,
-                     "subject_id": "bounds-probe"})
+                     "subject_id": "bounds-probe",
+                     "window": {"start_ns": "1000000000",
+                                "end_ns": "4000000000"}})
             assert seal_verified(mutated), \
                 "fact with bounded %s must verify" % field
             assert seal_verified(resealed_marker_event(apply)), \

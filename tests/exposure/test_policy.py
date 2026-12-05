@@ -215,16 +215,20 @@ def test_policy_corpus_bounds():
 def test_input_shape():
     for name in fixture_files(".input.json"):
         doc = load_json(os.path.join(FIX, name))
-        for key in ("scope_id", "capture_id", "sealed",
-                    "settled", "clock_domain", "platform_cell",
+        for key in ("scope_id", "capture_id", "seal_verified",
+                    "terminal_status", "platform_cell",
                     "profile", "sources", "facts", "objects"):
             assert key in doc, "%s lacks %s" % (name, key)
-        assert isinstance(doc["sealed"], bool), name
-        assert isinstance(doc["settled"], bool), name
+        assert isinstance(doc["seal_verified"], bool), name
+        assert doc["terminal_status"] in ("complete_for_scope",
+                                          "partial",
+                                          "unavailable"), name
         assert isinstance(doc["sources"], list), name
         for entry in doc["sources"]:
-            assert set(entry) == {"source", "usable"}, name
-            assert isinstance(entry["usable"], bool), name
+            assert set(entry) == {"source", "status", "present",
+                                  "quality_usable"}, name
+            assert isinstance(entry["present"], bool), name
+            assert isinstance(entry["quality_usable"], bool), name
         for fact in doc["facts"]:
             for key in ("evidence_id", "capture_id",
                         "source_id", "semantics",
@@ -303,10 +307,13 @@ def test_golden_conforms_needs_complete():
             continue
         policy = load_json(os.path.join(FIX, gold["policy"]))
         bundle = load_json(os.path.join(FIX, gold["input"]))
-        assert bundle["sealed"] and bundle["settled"], \
+        assert bundle["seal_verified"] \
+            and bundle["terminal_status"] == "complete_for_scope", \
             "%s conforms on an unsealed or unsettled capture" % name
         usable = {entry["source"] for entry in bundle["sources"]
-                  if entry["usable"]}
+                  if entry["present"]
+                  and entry["status"] in ("available", "partial")
+                  and entry["quality_usable"]}
         missing = set(policy["required_sources"]) - usable
         assert not missing, \
             "%s conforms with %s absent" % (name, missing)

@@ -19,8 +19,8 @@
 //! without a canonical order is refused.
 
 use crate::model::exposure::{
-    CHANNELS, ChannelQuality, CoverageSource, ExposureFact, Maybe, Quality, is_correlation,
-    is_measurement, is_opaque_id,
+    CHANNELS, ChannelQuality, CoverageSource, ExposureFact, Maybe, Quality, WINDOW_CLOCK_DOMAIN,
+    is_correlation, is_measurement, is_opaque_id,
 };
 use crate::model::integrity::{INTEGRITY_KINDS, integrity_kind_index};
 use crate::model::session::is_legacy_seal_version;
@@ -1230,11 +1230,29 @@ pub fn parse_integrity_seal(text: &str) -> Result<IntegritySeal, SealError> {
     })
 }
 
-/// Identity of one exposure-fact line, when well-formed.
+/// One parsed exposure-fact line: identity, clock, interval,
+/// envelope timestamp, and profile from a single parse, plus full
+/// model validity.
 ///
-/// Returns `None` for lines without a usable evidence identity;
-/// callers fail closed rather than dropping evidence silently.
-fn fact_identity(text: &str) -> Option<SealedEvidenceKey> {
+/// The whole line normalizes (canonical envelope, field order,
+/// scalar types and canonical numerics), its envelope source
+/// carries frozen labels, and its data builds an [`ExposureFact`]
+/// passing the model validator. Well-typed-but-unknown labels fail
+/// exactly like a malformed field. Parsing once keeps the seal
+/// linear in the stream instead of re-reading every fact line per
+/// check.
+struct FactLine {
+    key: SealedEvidenceKey,
+    clock: String,
+    interval: (u64, u64),
+    ts: Option<u64>,
+    profile: Option<String>,
+}
+
+fn parse_fact_line(text: &str) -> Option<FactLine> {
+    if normalize_record(text).is_err() {
+        return None;
+    }
     let value = parse_value(text).ok()?;
     let JsonValue::Object(fields) = &value else {
         return None;
@@ -1245,55 +1263,38 @@ fn fact_identity(text: &str) -> Option<SealedEvidenceKey> {
     if kind != EXPOSURE_FACT_KIND {
         return None;
     }
+    if !source_labels_valid(fields) {
+        return None;
+    }
     let JsonValue::Object(data) = find_field(fields, "data")? else {
         return None;
     };
-    let JsonValue::Str(evidence_id) = find_field(data, "evidence_id")? else {
-        return None;
-    };
-    let JsonValue::Str(source_id) = find_field(data, "source_id")? else {
-        return None;
-    };
-    let JsonValue::Str(epoch) = find_field(data, "epoch")? else {
-        return None;
-    };
-    if !is_canonical_u64(epoch) {
+    let fact = fact_from_data(data)?;
+    if fact.validate().is_err() {
         return None;
     }
-    let epoch = epoch.parse::<u64>().ok()?;
-    Some(SealedEvidenceKey {
-        evidence_id: evidence_id.clone(),
-        source_id: source_id.clone(),
-        epoch,
+    let ts = match find_field(fields, "ts_ns") {
+        Some(JsonValue::Str(stamp)) if is_canonical_u64(stamp) => stamp.parse::<u64>().ok(),
+        _ => None,
+    };
+    let profile = match find_field(fields, "source") {
+        Some(JsonValue::Object(source)) => match find_field(source, "profile_id") {
+            Some(JsonValue::Str(profile)) => Some(profile.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(FactLine {
+        key: SealedEvidenceKey {
+            evidence_id: fact.evidence_id.clone(),
+            source_id: fact.source_id.clone(),
+            epoch: fact.epoch,
+        },
+        clock: fact.clock_domain.clone(),
+        interval: (fact.observed_start, fact.observed_end),
+        ts,
+        profile,
     })
-}
-
-/// True when one fact line validates completely at the seal boundary.
-///
-/// The whole line must normalize (canonical envelope, field order,
-/// scalar types and canonical numerics), its envelope source must
-/// carry frozen labels, and its data must build an
-/// [`ExposureFact`] passing the model validator:
-/// peer-class and source membership, interval order, quality-channel
-/// statuses, maybe/reason pairing, closed enum sets and identifier
-/// shapes. Well-typed-but-unknown labels fail the seal exactly like
-/// a malformed field: the seal verifies false rather than admitting
-/// them as verdict evidence. Membership reuses the model validator's
-/// frozen tables, never a copy.
-fn fact_sealed_valid(text: &str) -> bool {
-    if normalize_record(text).is_err() {
-        return false;
-    }
-    let Ok(JsonValue::Object(fields)) = parse_value(text) else {
-        return false;
-    };
-    if !source_labels_valid(&fields) {
-        return false;
-    }
-    let Some(JsonValue::Object(data)) = find_field(&fields, "data") else {
-        return false;
-    };
-    fact_from_data(data).is_some_and(|fact| fact.validate().is_ok())
 }
 
 /// True when the envelope source block keeps its schema shape.
@@ -1637,8 +1638,10 @@ fn event_envelope_valid(fields: &[(String, JsonValue)], contract: SealContract) 
 /// True when a bounce-attempt payload keeps its schema shape.
 ///
 /// The payload carries exactly the four schema leaves: two opaque
-/// identifiers, a canonical byte count, and a bare flag.
-fn bounce_payload_valid(data: &[(String, JsonValue)]) -> bool {
+/// identifiers, a canonical byte count, and a bare flag. The device
+/// must also belong to the session catalog, mirroring the capture
+/// reader's membership refusal: shape alone never vouches a device.
+fn bounce_payload_valid(data: &[(String, JsonValue)], devices: &HashSet<String>) -> bool {
     if data.len() != 4 {
         return false;
     }
@@ -1654,7 +1657,10 @@ fn bounce_payload_valid(data: &[(String, JsonValue)]) -> bool {
     let Some(JsonValue::Str(operation)) = find_field(data, "operation_id") else {
         return false;
     };
-    is_opaque_id(device) && is_canonical_u64(bytes) && is_opaque_id(operation)
+    is_opaque_id(device)
+        && devices.contains(device)
+        && is_canonical_u64(bytes)
+        && is_opaque_id(operation)
 }
 
 /// True when a map-result payload keeps its schema shape.
@@ -2088,7 +2094,11 @@ fn gap_valid(data: &[(String, JsonValue)]) -> bool {
 }
 
 /// True when a counter-snapshot payload keeps its schema shape.
-fn counter_snapshot_valid(data: &[(String, JsonValue)]) -> bool {
+///
+/// A scoped device must also belong to the session catalog,
+/// mirroring the capture reader; an unscoped (absent or null)
+/// device needs no membership.
+fn counter_snapshot_valid(data: &[(String, JsonValue)], devices: &HashSet<String>) -> bool {
     const REQUIRED: [&str; 5] = ["counter_id", "epoch", "scope", "value", "unit"];
     if !exact_keys(data, &REQUIRED) {
         return false;
@@ -2116,6 +2126,11 @@ fn counter_snapshot_valid(data: &[(String, JsonValue)]) -> bool {
     }
     if let Some(device) = find_field(scope, "device_id")
         && !is_null_or(device, is_opaque_value)
+    {
+        return false;
+    }
+    if let Some(JsonValue::Str(device)) = find_field(scope, "device_id")
+        && !devices.contains(device)
     {
         return false;
     }
@@ -2148,6 +2163,7 @@ fn legacy_payload_valid(
     data: &[(String, JsonValue)],
     source: &[(String, JsonValue)],
     line_version: &str,
+    devices: &HashSet<String>,
 ) -> bool {
     match kind {
         "marker" => {
@@ -2159,7 +2175,7 @@ fn legacy_payload_valid(
             };
             is_sized_text(annotation, 256)
         }
-        "bounce_attempt" => bounce_payload_valid(data),
+        "bounce_attempt" => bounce_payload_valid(data, devices),
         "map_result" => map_result_valid(data),
         "unmap" => unmap_valid(data),
         "copy" => copy_valid(data, source, line_version),
@@ -2167,7 +2183,7 @@ fn legacy_payload_valid(
         "transition_result" => transition_result_valid(data),
         "pool_sample" => pool_sample_valid(data),
         "gap" => gap_valid(data),
-        "counter_snapshot" => counter_snapshot_valid(data),
+        "counter_snapshot" => counter_snapshot_valid(data, devices),
         _ => false,
     }
 }
@@ -2179,8 +2195,15 @@ fn legacy_payload_valid(
 /// or an unfrozen source label fails the seal rather than
 /// verifying. Every line carries an object `data` payload keeping
 /// its per-kind schema shape, mirroring the event schemas; a copy
-/// additionally requires observed measurement.
-fn non_fact_shape_valid(kind: &str, text: &str, contract: SealContract) -> bool {
+/// additionally requires observed measurement. Device-carrying
+/// payloads (bounce attempts, scoped counters) must name catalog
+/// devices.
+fn non_fact_shape_valid(
+    kind: &str,
+    text: &str,
+    contract: SealContract,
+    devices: &HashSet<String>,
+) -> bool {
     let Ok(JsonValue::Object(fields)) = parse_value(text) else {
         return false;
     };
@@ -2196,7 +2219,7 @@ fn non_fact_shape_valid(kind: &str, text: &str, contract: SealContract) -> bool 
     let Some(JsonValue::Str(version)) = find_field(&fields, "schema_version") else {
         return false;
     };
-    legacy_payload_valid(kind, data, source, version)
+    legacy_payload_valid(kind, data, source, version, devices)
 }
 
 /// Seal verification outcome over a snapshot's literal bytes.
@@ -2241,69 +2264,85 @@ fn line_session(line: &str) -> Option<String> {
     }
 }
 
-/// Observed interval carried by one fact line, when well-formed.
-fn fact_interval(line: &str) -> Option<(u64, u64)> {
-    let value = parse_value(line).ok()?;
-    let JsonValue::Object(fields) = &value else {
-        return None;
-    };
-    let JsonValue::Object(data) = find_field(fields, "data")? else {
-        return None;
-    };
-    let JsonValue::Object(interval) = find_field(data, "observed_interval")? else {
-        return None;
-    };
-    let (Some(JsonValue::Str(start)), Some(JsonValue::Str(end))) =
-        (find_field(interval, "start"), find_field(interval, "end"))
-    else {
-        return None;
-    };
-    if !is_canonical_u64(start) || !is_canonical_u64(end) {
-        return None;
-    }
-    Some((start.parse::<u64>().ok()?, end.parse::<u64>().ok()?))
+/// One coverage claim: the profile that vouched a source, plus
+/// its half-open window when the row states an ordered one.
+///
+/// Rows with a missing, malformed, or reversed window keep
+/// `window` as `None`: they still claim their profile, but no
+/// timestamp can bind to them. Row validity itself stays with
+/// the usability reader; the seal only binds lines to claims.
+struct CoverageRow {
+    profile: String,
+    window: Option<(u64, u64)>,
 }
 
-/// Source profile carried by one line's source block, when well-formed.
-fn line_source_profile(line: &str) -> Option<String> {
-    let value = parse_value(line).ok()?;
-    let JsonValue::Object(fields) = &value else {
-        return None;
-    };
-    let JsonValue::Object(source) = find_field(fields, "source")? else {
-        return None;
-    };
-    match find_field(source, "profile_id") {
-        Some(JsonValue::Str(profile)) => Some(profile.clone()),
-        _ => None,
-    }
-}
-
-/// Profiles the session coverage claims for one source.
-fn coverage_profiles(session: &[(String, JsonValue)], source: &str) -> Vec<String> {
+/// Coverage claims indexed once per snapshot: each source maps to
+/// its (profile, window) rows in encounter order.
+///
+/// Only rows with a string profile index; sources with no rows
+/// at all stay unindexed and their lines skip binding.
+fn coverage_index(session: &[(String, JsonValue)]) -> HashMap<String, Vec<CoverageRow>> {
+    let mut index: HashMap<String, Vec<CoverageRow>> = HashMap::new();
     let Some(JsonValue::Object(exposure)) = find_field(session, "exposure") else {
-        return Vec::new();
+        return index;
     };
     let Some(JsonValue::Array(entries)) = find_field(exposure, "sources") else {
-        return Vec::new();
+        return index;
     };
-    let mut profiles = Vec::new();
     for entry in entries {
         let JsonValue::Object(fields) = entry else {
             continue;
         };
-        let claimed = match find_field(fields, "source_id") {
-            Some(JsonValue::Str(id)) => id == source,
-            _ => false,
-        };
-        if !claimed {
+        let (Some(JsonValue::Str(source)), Some(JsonValue::Str(profile))) = (
+            find_field(fields, "source_id"),
+            find_field(fields, "profile_id"),
+        ) else {
             continue;
-        }
-        if let Some(JsonValue::Str(profile)) = find_field(fields, "profile_id") {
-            profiles.push(profile.clone());
+        };
+        let window = match find_field(fields, "window") {
+            Some(JsonValue::Object(window)) => {
+                match (find_field(window, "start_ns"), find_field(window, "end_ns")) {
+                    (Some(JsonValue::Str(start)), Some(JsonValue::Str(end)))
+                        if is_canonical_u64(start) && is_canonical_u64(end) =>
+                    {
+                        match (start.parse::<u64>(), end.parse::<u64>()) {
+                            (Ok(from), Ok(to)) if from <= to => Some((from, to)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        index.entry(source.clone()).or_default().push(CoverageRow {
+            profile: profile.clone(),
+            window,
+        });
+    }
+    index
+}
+
+/// Device ids the session catalog vouches, mirroring the capture
+/// reader's membership set: bounce attempts and scoped counters
+/// naming anything else refuse.
+fn session_devices(session: &[(String, JsonValue)]) -> HashSet<String> {
+    let mut devices = HashSet::new();
+    let Some(JsonValue::Object(catalog)) = find_field(session, "device_catalog") else {
+        return devices;
+    };
+    let Some(JsonValue::Array(entries)) = find_field(catalog, "devices") else {
+        return devices;
+    };
+    for entry in entries {
+        let JsonValue::Object(fields) = entry else {
+            continue;
+        };
+        if let Some(JsonValue::Str(id)) = find_field(fields, "device_id") {
+            devices.insert(id.clone());
         }
     }
-    profiles
+    devices
 }
 
 /// Event timestamp carried by one snapshot line, when well-formed.
@@ -2447,10 +2486,17 @@ fn duplicate_coverage(session: &[(String, JsonValue)]) -> bool {
 /// bytes, counts or kind census differ from the commitment, whose
 /// lines stray from the session or their contract, whose fact data
 /// fails model validation, whose non-fact payloads lose their
-/// shape, or whose fact identities break containment, verifies
-/// false. An absent integrity object verifies false, while a
-/// present non-object or an unknown integrity field is an error:
-/// no unsealed sidecar can supply policy evidence.
+/// shape or name unlisted devices, or whose fact identities break
+/// containment, verifies false. Containment binds window-frame
+/// fact intervals inside the half-open capture window and each
+/// fact line to a coverage row with its source and profile over
+/// its timestamp; facts on other clock domains skip the window
+/// comparison as incommensurable. Stream relations beyond these
+/// bindings (mapping pairing, operation uniqueness, copy/sync
+/// references) stay with the capture reader, not the seal. An
+/// absent integrity object verifies false, while a present
+/// non-object or an unknown integrity field is an error: no
+/// unsealed sidecar can supply policy evidence.
 pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -2480,6 +2526,10 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     let mut kinds: Vec<String> = Vec::new();
     let mut fact_keys: Vec<SealedEvidenceKey> = Vec::new();
     let window = session_window(session);
+    // Coverage and device bindings index once per snapshot,
+    // never per fact line.
+    let coverage = coverage_index(session);
+    let devices = session_devices(session);
     let mut lines_ok = contract.is_some() && window.is_some() && !duplicate_coverage(session);
     let mut contained_ok = true;
     for (position, line) in lines.iter().enumerate() {
@@ -2525,36 +2575,86 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                 match contract {
                     Some(SealContract::Exposure) => {
                         if kind == EXPOSURE_FACT_KIND {
-                            // Identity alone never admits a fact: the whole
-                            // line must normalize and its data must pass the
-                            // model validator, like the oracle's field check.
-                            match fact_identity(text) {
-                                Some(key) if fact_sealed_valid(text) => {
-                                    // Payload intervals stay inside the
-                                    // capture window: an observation past
-                                    // capture end is incoherent even with
-                                    // an in-window envelope.
-                                    let bounded = window.is_some_and(|(start, end, _)| {
-                                        fact_interval(text)
-                                            .is_some_and(|(from, to)| from >= start && to <= end)
-                                    });
-                                    // A covered source binds its profile:
-                                    // the line profile must match a
-                                    // session coverage claim, when the
-                                    // session claims that source at all.
-                                    let claimed = coverage_profiles(session, &key.source_id);
-                                    let profiled = claimed.is_empty()
-                                        || line_source_profile(text)
-                                            .is_some_and(|got| claimed.contains(&got));
-                                    if bounded && profiled {
-                                        fact_keys.push(key);
+                            // The view parses once: identity, model
+                            // validity, clock, interval, timestamp,
+                            // and profile in one pass.
+                            match parse_fact_line(text) {
+                                Some(view) => {
+                                    // Payload intervals stay inside
+                                    // the half-open capture window,
+                                    // exactly like the envelope: an
+                                    // observation at or past capture
+                                    // end is incoherent. The frame
+                                    // must match too: only facts on
+                                    // the window clock compare
+                                    // against it, while facts on
+                                    // other closed domains skip the
+                                    // comparison as
+                                    // incommensurable.
+                                    let bounded = match window {
+                                        Some((start, end, _))
+                                            if view.clock == WINDOW_CLOCK_DOMAIN =>
+                                        {
+                                            let (from, to) = view.interval;
+                                            from >= start && to < end
+                                        }
+                                        Some(_) => true,
+                                        None => false,
+                                    };
+                                    // A covered source binds profile
+                                    // and window: the line's envelope
+                                    // timestamp must fall in a
+                                    // coverage row with the same
+                                    // source and profile. Sources
+                                    // with no rows at all skip;
+                                    // when no row states an ordered
+                                    // window, binding degrades to
+                                    // the claimed profile alone, so
+                                    // malformed rows stay the
+                                    // usability reader's verdict
+                                    // instead of failing the seal.
+                                    let bound = match coverage.get(view.key.source_id.as_str()) {
+                                        None => true,
+                                        Some(rows) => {
+                                            let windowed: Vec<(&str, u64, u64)> = rows
+                                                .iter()
+                                                .filter_map(|row| {
+                                                    row.window.map(|(from, to)| {
+                                                        (row.profile.as_str(), from, to)
+                                                    })
+                                                })
+                                                .collect();
+                                            match (view.ts, view.profile) {
+                                                (Some(ts), Some(profile))
+                                                    if !windowed.is_empty() =>
+                                                {
+                                                    windowed.iter().any(|(claimed, from, to)| {
+                                                        profile.as_str() == *claimed
+                                                            && *from <= ts
+                                                            && ts < *to
+                                                    })
+                                                }
+                                                (_, Some(profile)) if windowed.is_empty() => {
+                                                    rows.iter().any(|row| row.profile == profile)
+                                                }
+                                                _ => false,
+                                            }
+                                        }
+                                    };
+                                    if bounded && bound {
+                                        fact_keys.push(view.key);
                                     } else {
                                         contained_ok = false;
                                     }
                                 }
                                 _ => contained_ok = false,
                             }
-                        } else if !non_fact_shape_valid(&kind, text, SealContract::Exposure) {
+                        } else if !non_fact_shape_valid(
+                            &kind,
+                            text,
+                            SealContract::Exposure,
+                            &devices,
+                        ) {
                             lines_ok = false;
                         }
                     }
@@ -2562,7 +2662,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                         // Exposure facts exist only under the exposure
                         // contract; legacy lines keep legacy rules.
                         if kind == EXPOSURE_FACT_KIND
-                            || !non_fact_shape_valid(&kind, text, SealContract::Legacy)
+                            || !non_fact_shape_valid(&kind, text, SealContract::Legacy, &devices)
                         {
                             lines_ok = false;
                         }
@@ -4067,6 +4167,7 @@ mod tests {
         format!(
             "{{\"session\":{{\"schema_version\":\"0.3.0\",\
             \"session_id\":\"{PROBE_SESSION}\",\
+            \"device_catalog\":{{\"devices\":[{{\"device_id\":\"dev-1\",\"name\":\"probe\",\"identity_status\":\"resolved\"}}]}},\
             \"capture\":{{\"window\":{{\"start_ns\":\"1000000000\",\"end_ns\":\"4000000000\"}},\"integrity\":{integrity}}}}},\
             \"event_lines\":[{rendered}]}}"
         )
@@ -4129,6 +4230,7 @@ mod tests {
         format!(
             "{{\"session\":{{\"schema_version\":\"0.3.0\",\
             \"session_id\":\"{PROBE_SESSION}\",\
+            \"device_catalog\":{{\"devices\":[{{\"device_id\":\"dev-1\",\"name\":\"probe\",\"identity_status\":\"resolved\"}}]}},\
             \"capture\":{{\"window\":{{\"start_ns\":\"1000000000\",\"end_ns\":\"4000000000\"}},\"integrity\":{integrity}}}}},\
             \"event_lines\":[{rendered}]}}"
         )
@@ -4168,6 +4270,7 @@ mod tests {
         format!(
             "{{\"session\":{{\"schema_version\":\"0.1.4\",\
             \"session_id\":\"{PROBE_SESSION}\",\
+            \"device_catalog\":{{\"devices\":[{{\"device_id\":\"dev-1\",\"name\":\"probe\",\"identity_status\":\"resolved\"}}]}},\
             \"capture\":{{\"window\":{{\"start_ns\":\"1000000000\",\"end_ns\":\"4000000000\"}},\"integrity\":{integrity}}}}},\
             \"event_lines\":[{rendered}]}}"
         )
@@ -4262,6 +4365,84 @@ mod tests {
     }
 
     #[test]
+    fn fact_interval_end_is_exclusive_like_the_envelope() {
+        // The capture window is [1s, 4s): an interval touching the
+        // end refuses, one ending a tick inside verifies.
+        let cased = |end: u64| {
+            let mut data = default_fact_data("inventory", "guest_monotonic_active");
+            set_field(
+                &mut data,
+                "observed_interval",
+                FieldValue::Object(vec![
+                    ("start", FieldValue::UInt(1_000_000_000)),
+                    ("end", FieldValue::UInt(end)),
+                    ("uncertainty", FieldValue::UInt(0)),
+                ]),
+            );
+            let line = fact_line(0, data);
+            sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0)
+        };
+        let report = verify_sealed_snapshot(&cased(4_000_000_000)).expect("parses");
+        assert!(
+            !report.verified,
+            "interval ending exactly at capture end cannot verify"
+        );
+        let report = verify_sealed_snapshot(&cased(3_999_999_999)).expect("parses");
+        assert!(report.verified, "interval inside the window verifies");
+    }
+
+    #[test]
+    fn cross_clock_facts_skip_the_window_comparison() {
+        // A boottime interval is incommensurable with the monotonic
+        // window: numerically out-of-window endpoints seal on
+        // integrity plus shape, never on a false comparison.
+        let mut data = default_fact_data("inventory", "guest_boottime_elapsed");
+        set_field(
+            &mut data,
+            "observed_interval",
+            FieldValue::Object(vec![
+                ("start", FieldValue::UInt(9_000_000_000)),
+                ("end", FieldValue::UInt(9_000_000_100)),
+                ("uncertainty", FieldValue::UInt(0)),
+            ]),
+        );
+        let line = fact_line(0, data);
+        let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
+        let report = verify_sealed_snapshot(&snapshot).expect("parses");
+        assert!(report.verified, "cross-clock facts skip window containment");
+    }
+
+    #[test]
+    fn seal_checks_device_membership_like_the_reader() {
+        let line = versioned_line(
+            0,
+            "0.1.1",
+            "bounce_attempt",
+            probe_source(),
+            bounce_payload(),
+            None,
+        );
+        let snapshot =
+            sealed_legacy_snapshot(std::slice::from_ref(&line), &[("bounce_attempt", 1)]);
+        let report = verify_sealed_snapshot(&snapshot).expect("parses");
+        assert!(report.verified, "catalog device verifies");
+        // The digest covers the lines, not the session: swapping
+        // the catalog entry keeps the bytes committed while
+        // breaking membership.
+        let unlisted = snapshot.replacen(
+            r#""device_id":"dev-1","name":"probe""#,
+            r#""device_id":"dev-2","name":"probe""#,
+            1,
+        );
+        assert_ne!(unlisted, snapshot);
+        let report = verify_sealed_snapshot(&unlisted).expect("parses");
+        assert!(
+            !report.verified,
+            "bounce naming an unlisted device cannot verify"
+        );
+    }
+
+    #[test]
     fn legacy_census_rejects_exposure_fact_key() {
         let line = versioned_line(
             0,
@@ -4287,22 +4468,78 @@ mod tests {
     fn fact_profile_must_match_coverage_claim() {
         let line = fact_line(0, default_fact_data("inventory", "guest_monotonic_active"));
         let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
-        let cover = |profile: &str| {
+        let cover = |rows: &str| {
             snapshot.replacen(
                 r#""capture":{"#,
-                &format!(
-                    r#""exposure":{{"sources":[{{"source_id":"sharing-census","profile_id":"{profile}"}}]}},"capture":{{"#
-                ),
+                &format!(r#""exposure":{{"sources":[{rows}]}},"capture":{{"#),
                 1,
             )
         };
-        let report = verify_sealed_snapshot(&cover("synthetic-census-1")).expect("parses");
+        let row = |profile: &str, start: &str, end: &str| {
+            format!(
+                r#"{{"source_id":"sharing-census","profile_id":"{profile}","window":{{"start_ns":"{start}","end_ns":"{end}"}}}}"#
+            )
+        };
+        // The fact line records at 1.1s under synthetic-census-1: a
+        // row vouching that profile over [1s, 4s) binds it.
+        let report = verify_sealed_snapshot(&cover(&row(
+            "synthetic-census-1",
+            "1000000000",
+            "4000000000",
+        )))
+        .expect("parses");
         assert!(report.verified, "matching coverage verifies");
-        let report = verify_sealed_snapshot(&cover("other-profile")).expect("parses");
+        let report =
+            verify_sealed_snapshot(&cover(&row("other-profile", "1000000000", "4000000000")))
+                .expect("parses");
         assert!(
             !report.verified,
             "line profile must match its coverage claim"
         );
+        // Same profile, disjoint window: the line's timestamp must
+        // fall in the row's window, not just its profile set.
+        let report = verify_sealed_snapshot(&cover(&row(
+            "synthetic-census-1",
+            "2000000000",
+            "4000000000",
+        )))
+        .expect("parses");
+        assert!(
+            !report.verified,
+            "line timestamp must fall in the row window"
+        );
+        // Two rows over disjoint windows: swapping the first row's
+        // profile unbinds the line even though the second row still
+        // claims its profile.
+        let pair = format!(
+            "{},{}",
+            row("other-profile", "1000000000", "2000000000"),
+            row("synthetic-census-1", "2000000000", "4000000000"),
+        );
+        let report = verify_sealed_snapshot(&cover(&pair)).expect("parses");
+        assert!(!report.verified, "profile must match the covering row");
+        // A windowless row degrades to the claimed profile
+        // alone: row shape stays the usability reader's verdict,
+        // not the seal's.
+        let report = verify_sealed_snapshot(&cover(
+            r#"{"source_id":"sharing-census","profile_id":"synthetic-census-1"}"#,
+        ))
+        .expect("parses");
+        assert!(report.verified, "windowless claims keep profile binding");
+        let report = verify_sealed_snapshot(&cover(
+            r#"{"source_id":"sharing-census","profile_id":"other-profile"}"#,
+        ))
+        .expect("parses");
+        assert!(!report.verified, "windowless claims still check profile");
+        // A reversed window degrades the same way: the byte seal
+        // holds while the verdict fails the row closed.
+        let report = verify_sealed_snapshot(&cover(&row(
+            "synthetic-census-1",
+            "2000000000",
+            "1000000000",
+        )))
+        .expect("parses");
+        assert!(report.verified, "reversed windows keep the byte seal");
     }
 
     #[test]
