@@ -2950,26 +2950,118 @@ pub fn snapshot_terminal_status(text: &str) -> Result<String, SealError> {
     terminal_read_in(terminal).map(|(status, _)| status)
 }
 
-/// Read and validate a terminal channel block: a string status
-/// plus a canonical-or-null loss count.
+/// Read and validate a session quality channel block: a string
+/// status plus a canonical-or-null loss count.
 ///
 /// Shared by the single-shot and batch readers; a malformed
-/// terminal block refuses rather than settling on a guess.
-/// Canonical loss text always parses (the shape check is
-/// range-checked), so the count rides along parsed.
-fn terminal_read_in(terminal: &[(String, JsonValue)]) -> Result<(String, Option<u64>), SealError> {
-    let Some(JsonValue::Str(status)) = find_field(terminal, "status") else {
-        return Err(SealError::new("terminal", "expected status"));
+/// block refuses rather than settling on a guess. Canonical
+/// loss text always parses (the shape check is range-checked),
+/// so the count rides along parsed.
+fn channel_read_in(
+    channel: &[(String, JsonValue)],
+    what: &'static str,
+) -> Result<(String, Option<u64>), SealError> {
+    let Some(JsonValue::Str(status)) = find_field(channel, "status") else {
+        return Err(SealError::new(what, "expected status"));
     };
-    let loss = match find_field(terminal, "loss_count") {
+    let loss = match find_field(channel, "loss_count") {
         Some(JsonValue::Str(count)) if is_canonical_u64(count) => count
             .parse::<u64>()
             .map(Some)
-            .map_err(|_| SealError::new("terminal", "expected loss count"))?,
+            .map_err(|_| SealError::new(what, "expected loss count"))?,
         Some(JsonValue::Null) => None,
-        _ => return Err(SealError::new("terminal", "expected loss count")),
+        _ => return Err(SealError::new(what, "expected loss count")),
     };
     Ok((status.clone(), loss))
+}
+
+/// Read and validate the terminal channel block.
+fn terminal_read_in(terminal: &[(String, JsonValue)]) -> Result<(String, Option<u64>), SealError> {
+    channel_read_in(terminal, "terminal")
+}
+
+/// True when the session detail channel is complete with
+/// known-zero loss.
+///
+/// Session-level detail loss (or an unreadable session detail
+/// block) fails detail for every source: absence cannot be
+/// proved while the capture itself records lost detail.
+fn session_detail_clear(session: &[(String, JsonValue)]) -> bool {
+    let Some(JsonValue::Object(quality)) = find_field(session, "quality") else {
+        return false;
+    };
+    let Some(JsonValue::Object(detail)) = find_field(quality, "detail") else {
+        return false;
+    };
+    matches!(
+        channel_read_in(detail, "detail"),
+        Ok((status, Some(0))) if status == "complete_for_scope"
+    )
+}
+
+/// True when no in-window detail gap blocks absence.
+///
+/// A sealed gap line on the detail channel with positive or
+/// unknown loss overlapping the capture window fails detail
+/// for every source; gaps are session-level, not per-source.
+/// Malformed gap lines are the seal's verdict and skip here.
+fn detail_gaps_clear(lines: &[JsonValue], start: u64, end: u64) -> bool {
+    for line in lines {
+        let JsonValue::Str(text) = line else {
+            continue;
+        };
+        let Ok(value) = parse_value(text) else {
+            continue;
+        };
+        let JsonValue::Object(fields) = &value else {
+            continue;
+        };
+        let Some(JsonValue::Str(kind)) = find_field(fields, "kind") else {
+            continue;
+        };
+        if kind != "gap" {
+            continue;
+        }
+        let Some(JsonValue::Object(data)) = find_field(fields, "data") else {
+            continue;
+        };
+        if !gap_valid(data) {
+            continue;
+        }
+        let Some(JsonValue::Str(channel)) = find_field(data, "channel") else {
+            continue;
+        };
+        if channel != "detail" {
+            continue;
+        }
+        let lost_blocks = match find_field(data, "lost_count") {
+            Some(JsonValue::Null) => true,
+            Some(JsonValue::Str(count)) if is_canonical_u64(count) => count != "0",
+            _ => continue,
+        };
+        if !lost_blocks {
+            continue;
+        }
+        let (Some(JsonValue::Str(from)), Some(JsonValue::Str(to))) = (
+            find_field(data, "window_start_ns"),
+            find_field(data, "window_end_ns"),
+        ) else {
+            continue;
+        };
+        if !(is_canonical_u64(from) && is_canonical_u64(to)) {
+            continue;
+        }
+        let (from, to): (u64, u64) = match (from.parse(), to.parse()) {
+            (Ok(from), Ok(to)) => (from, to),
+            _ => continue,
+        };
+        // Unordered windows block too: a gap that cannot state
+        // a span fails closed rather than reading as empty.
+        if from >= to || (from < end && start < to) {
+            return false;
+        }
+    }
+    true
 }
 
 /// One required source's verdict inputs read from a snapshot.
@@ -3030,12 +3122,21 @@ pub fn snapshot_source_evidence(
         detail_complete: false,
     };
     let window = session_window(session).map(|(start, end, _)| (start, end));
+    // Session-level detail loss fails every source: the session
+    // detail channel and sealed detail gaps join the per-row
+    // fold below.
+    let lines = match find_field(top, "event_lines") {
+        Some(JsonValue::Array(lines)) => lines.as_slice(),
+        _ => &[],
+    };
+    let global = session_detail_clear(session)
+        && window.is_some_and(|(start, end)| detail_gaps_clear(lines, start, end));
     match fold_source_evidence(sources, source_id, window)? {
         Some((status, usable, detail)) => Ok(RequiredSourceEvidence {
             present: true,
             status,
             quality_usable: usable,
-            detail_complete: detail,
+            detail_complete: detail && global,
         }),
         None => Ok(absent),
     }
@@ -3047,8 +3148,8 @@ struct SourceFold {
     worst: Option<(u8, String, bool)>,
     /// False once any matching row misses detail-complete.
     all_complete: bool,
-    /// Complete-detail spans for the cover check.
-    spans: Vec<(u64, u64)>,
+    /// Complete-detail spans per observed (subject, phase).
+    groups: HashMap<(String, String), Vec<(u64, u64)>>,
 }
 
 impl Default for SourceFold {
@@ -3057,7 +3158,7 @@ impl Default for SourceFold {
         Self {
             worst: None,
             all_complete: true,
-            spans: Vec::new(),
+            groups: HashMap::new(),
         }
     }
 }
@@ -3072,8 +3173,19 @@ fn fold_row(fold: &mut SourceFold, fields: &[(String, JsonValue)]) -> Result<(),
         return Err(SealError::new("status", "expected string"));
     };
     let usable = coverage_usable(fields);
+    // Spans group by observed (subject, phase): time never joins
+    // across different observation scopes.
+    let subject = match find_field(fields, "subject_id") {
+        Some(JsonValue::Str(id)) => id.clone(),
+        _ => String::new(),
+    };
+    let phase = match find_field(fields, "phase") {
+        Some(JsonValue::Str(phase)) => phase.clone(),
+        _ => String::new(),
+    };
+    let spans = fold.groups.entry((subject, phase)).or_default();
     match coverage_detail_span(fields) {
-        Some(span) => fold.spans.push(span),
+        Some(span) => spans.push(span),
         None => fold.all_complete = false,
     }
     let candidate = (evidence_rank(status, usable), status.clone(), usable);
@@ -3089,12 +3201,19 @@ fn fold_row(fold: &mut SourceFold, fields: &[(String, JsonValue)]) -> Result<(),
 
 /// Settle one source's fold: worst status and usability plus
 /// detail-complete (every row complete with known-zero loss
-/// AND complete spans covering the capture window; a
-/// conflicting incomplete row, a missing or empty window, and
-/// gaps all fail closed).
+/// AND every observed (subject, phase) group covered by its
+/// complete spans; a conflicting incomplete row, an uncovered
+/// group, a missing or empty window, and gaps all fail
+/// closed).
 fn finish_fold(fold: &SourceFold, window: Option<(u64, u64)>) -> Option<(String, bool, bool)> {
     let (_, status, usable) = fold.worst.clone()?;
-    let covered = window.is_some_and(|(start, end)| spans_cover(&fold.spans, start, end));
+    let covered = window.is_some_and(|(start, end)| {
+        !fold.groups.is_empty()
+            && fold
+                .groups
+                .values()
+                .all(|spans| spans_cover(spans, start, end))
+    });
     Some((status, usable, fold.all_complete && covered))
 }
 
@@ -3212,7 +3331,14 @@ fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError
     // run context, and every per-source fold accumulate
     // together, so rows never rescan per id. Membership probes
     // hash; only the emitted orderings stay vectors.
+    // Session-level detail loss fails every source's detail.
     let window = session_window(session).map(|(start, end, _)| (start, end));
+    let lines = match find_field(top, "event_lines") {
+        Some(JsonValue::Array(lines)) => lines.as_slice(),
+        _ => &[],
+    };
+    let global = session_detail_clear(session)
+        && window.is_some_and(|(start, end)| detail_gaps_clear(lines, start, end));
     let mut order: Vec<String> = Vec::new();
     let mut folds: HashMap<&str, SourceFold> = HashMap::new();
     let mut platforms: Vec<String> = Vec::new();
@@ -3257,7 +3383,7 @@ fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError
                 present: true,
                 status,
                 quality_usable: usable,
-                detail_complete: detail,
+                detail_complete: detail && global,
             },
         ));
     }

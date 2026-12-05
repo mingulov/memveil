@@ -967,6 +967,128 @@ fn terminal_loss_blocks_absence() {
 }
 
 #[test]
+fn sealed_gaps_gate_absence_by_loss() {
+    // Sealed detail gaps join the detail gate: positive or
+    // unknown loss blocks absence while the seal still holds;
+    // an explicit zero-loss gap changes nothing.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    for (snapshot, expect, label) in [
+        (
+            include_str!("exposure/fixtures/contracts/sealed_gap_detail_lost.json"),
+            "inconclusive",
+            "lost gap",
+        ),
+        (
+            include_str!("exposure/fixtures/contracts/sealed_gap_detail_unknown.json"),
+            "inconclusive",
+            "unknown gap",
+        ),
+        (
+            include_str!("exposure/fixtures/contracts/sealed_gap_detail_zero.json"),
+            "conforms",
+            "zero gap",
+        ),
+    ] {
+        let bundle = EvalInput::from_snapshot(snapshot, SCOPE.to_string()).expect("gap bytes bind");
+        let out = evaluate(&policy, &bundle).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, expect, "{label}");
+        if expect == "inconclusive" {
+            assert!(
+                result.reason.contains("lacks complete detail evidence"),
+                "{label}: {}",
+                result.reason
+            );
+        }
+    }
+}
+
+#[test]
+fn session_detail_loss_blocks_absence() {
+    // Session-level detail loss fails every source: a partial
+    // session detail channel with recorded loss blocks absence
+    // even when every row is clean.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let needle = "\"detail\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      }";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(needle).count(), 1);
+    let tainted = SEALED_EMPTY_STREAM.replace(
+        needle,
+        "\"detail\": {\n        \"status\": \"partial\",\n        \"loss_count\": \"7\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      }",
+    );
+    let bundle = EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect("tainted bytes bind");
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("lacks complete detail evidence"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn split_subjects_do_not_cover_together() {
+    // Cover never joins across observation scopes: two
+    // complete rows for different subjects over adjacent
+    // windows leave each subject uncovered, unlike the
+    // same-subject split which settles.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let start = SEALED_EMPTY_STREAM
+        .find("\"sources\": [")
+        .expect("sources block")
+        + "\"sources\": [".len();
+    let end = SEALED_EMPTY_STREAM
+        .find("],\n      \"objects\"")
+        .expect("sources end");
+    let row = SEALED_EMPTY_STREAM[start..end].to_string();
+    let first = row.replace("\"end_ns\": \"4000000000\"", "\"end_ns\": \"2000000000\"");
+    let second = row
+        .replace(
+            "\"start_ns\": \"1000000000\"",
+            "\"start_ns\": \"2000000000\"",
+        )
+        .replace(
+            "\"subject_id\": \"guest-direct-map\"",
+            "\"subject_id\": \"guest-kernel-allocator\"",
+        );
+    let split = format!(
+        "{}{first},{second}{}",
+        &SEALED_EMPTY_STREAM[..start],
+        &SEALED_EMPTY_STREAM[end..]
+    );
+    let bundle = EvalInput::from_snapshot(&split, SCOPE.to_string()).expect("split binds");
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("lacks complete detail evidence"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
 fn legacy_session_with_exposure_refuses_bundle() {
     // A legacy session carrying a fabricated exposure section
     // refuses at the version gate: it is not an exposure

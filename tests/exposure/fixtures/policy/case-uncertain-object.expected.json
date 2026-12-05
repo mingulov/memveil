@@ -1,0 +1,17 @@
+{
+  "policy": "ok-boundary.policy.json",
+  "input": "input-uncertain-object.input.json",
+  "results": [
+    {
+      "rule_id": "queues-released",
+      "scope_id": "virtio-queue-lifetimes",
+      "result": "inconclusive",
+      "evidence_ids": [],
+      "missing_sources": [],
+      "exceptions_applied": [],
+      "clock_domain": "guest_monotonic_active",
+      "reason": "rule 'queues-released': cannot resolve: uncertain object state (obj-tok-1-1); next: re-run with complete observation or narrow the rule to frozen labels"
+    }
+  ],
+  "strict_exit": 4
+}

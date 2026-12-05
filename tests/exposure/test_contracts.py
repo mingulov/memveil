@@ -1436,6 +1436,178 @@ def require_scope_shape(session):
     return sources
 
 
+def scope_bits(snapshot):
+    """(settled, {source: (usable, detail)}) mirroring Rust scope readers.
+
+    Independent reimplementation of `snapshot_scope_inputs`
+    plus attestation bits: settlement from terminal,
+    finalization and loss; usability worst-first; detail from
+    complete rows with known-zero loss covering the capture
+    window per (subject, phase), gated by session detail and
+    sealed detail gaps. Raises on malformed scope inputs like
+    the Rust readers. This mirror exists so derivation bugs
+    fail here, not just in Rust tests.
+    """
+    session = snapshot.get("session")
+    if not isinstance(session, dict):
+        raise ValueError("session must be an object")
+    settled = snapshot_settled(session)
+    capture = session.get("capture") or {}
+    window = capture.get("window") or {}
+    try:
+        start = check_u64(window["start_ns"], "window")
+        end = check_u64(window["end_ns"], "window")
+        have_window = True
+    except (AssertionError, KeyError, TypeError):
+        start, end, have_window = 0, 0, False
+    sources = require_scope_shape(session)
+    try:
+        lines = snapshot["event_lines"]
+    except (KeyError, TypeError):
+        raise ValueError("event_lines must be an array")
+    if not isinstance(lines, list):
+        raise ValueError("event_lines must be an array")
+    detail = session.get("quality", {}).get("detail") \
+        if isinstance(session.get("quality"), dict) else None
+    session_clear = isinstance(detail, dict) \
+        and detail.get("status") == "complete_for_scope" \
+        and detail.get("loss_count") == "0"
+    gaps_clear = have_window and _detail_gaps_clear(lines, start, end)
+    states = {}
+    order = []
+    for entry in sources:
+        if not isinstance(entry, dict):
+            continue
+        sid = entry.get("source_id")
+        if not isinstance(sid, str):
+            continue
+        if sid not in states:
+            order.append(sid)
+            states[sid] = {"worst": None, "complete": True,
+                           "groups": {}}
+        fold = states[sid]
+        usable = _row_usable(entry)
+        rank = _evidence_rank(entry.get("status"), usable)
+        candidate = (rank, entry.get("status"), usable)
+        if fold["worst"] is None or candidate < fold["worst"]:
+            fold["worst"] = candidate
+        span = _detail_span(entry)
+        subject = entry.get("subject_id")
+        phase = entry.get("phase")
+        key = (subject if isinstance(subject, str) else "",
+               phase if isinstance(phase, str) else "")
+        fold["groups"].setdefault(key, [])
+        if span is None:
+            fold["complete"] = False
+        else:
+            fold["groups"][key].append(span)
+    out = {}
+    for sid in order:
+        fold = states[sid]
+        _, _, usable = fold["worst"]
+        covered = have_window and bool(fold["groups"]) and all(
+            _spans_cover(spans, start, end)
+            for spans in fold["groups"].values())
+        out[sid] = (usable,
+                    fold["complete"] and covered
+                    and session_clear and gaps_clear)
+    return settled, out
+
+
+def _row_usable(entry):
+    """One row usable, mirroring `coverage_usable` exactly."""
+    window = entry.get("window") or {}
+    try:
+        nonempty = check_u64(window["start_ns"], "window") < \
+            check_u64(window["end_ns"], "window")
+    except (AssertionError, KeyError, TypeError):
+        return False
+    return bool(nonempty) and source_row_valid(entry) \
+        and source_quality_usable(entry.get("quality"))
+
+
+def _evidence_rank(status, usable):
+    """Worst-first rank, mirroring `evidence_rank` exactly."""
+    if status == "available":
+        return 2 if usable else 0
+    if status == "partial":
+        return 2 if usable else 1
+    return 0
+
+
+def _detail_span(entry):
+    """The observed span of a detail-complete row, when it is one.
+
+    Mirrors `coverage_detail_span` exactly: valid row, nonempty
+    window, detail complete with known-zero loss.
+    """
+    window = entry.get("window") or {}
+    try:
+        start = check_u64(window["start_ns"], "window")
+        end = check_u64(window["end_ns"], "window")
+    except (AssertionError, KeyError, TypeError):
+        return None
+    if not start < end:
+        return None
+    if not source_row_valid(entry):
+        return None
+    quality = entry.get("quality") or {}
+    detail = quality.get("detail") or {}
+    if detail.get("status") != "complete_for_scope":
+        return None
+    try:
+        if check_u64(detail.get("loss_count"), "loss") != 0:
+            return None
+    except (AssertionError, KeyError, TypeError):
+        return None
+    return (start, end)
+
+
+def _spans_cover(spans, start, end):
+    """True when spans cover [start, end), mirroring Rust."""
+    if not start < end:
+        return False
+    covered = start
+    for (wstart, wend) in sorted(spans):
+        if wstart > covered:
+            return False
+        covered = max(covered, wend)
+        if covered >= end:
+            return True
+    return covered >= end
+
+
+def _detail_gaps_clear(lines, start, end):
+    """No blocking in-window detail gap, mirroring Rust."""
+    for line in lines:
+        if not isinstance(line, str):
+            continue
+        try:
+            event = loads_strict(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("kind") != "gap":
+            continue
+        data = event.get("data")
+        if not isinstance(data, dict) or not gap_valid(data):
+            continue
+        if data.get("channel") != "detail":
+            continue
+        lost = data.get("lost_count")
+        if lost is not None and lost == "0":
+            continue
+        try:
+            wstart = check_u64(data["window_start_ns"], "gap")
+            wend = check_u64(data["window_end_ns"], "gap")
+        except (AssertionError, KeyError, TypeError):
+            continue
+        if not wstart < wend or (wstart < end and start < wend):
+            return False
+    return True
+
+
 def rule_satisfied(snapshot, required_sources):
     """A rule is satisfied only by sealed, settled, covering evidence.
 
@@ -2961,6 +3133,33 @@ def test_legacy_session_refuses_verdict_with_shape_error():
         rule_satisfied(snapshot, ["sharing-census"])
     with pytest.raises(ValueError, match="exposure"):
         snapshot_verdict(snapshot, ["sharing-census"])
+
+
+def test_scope_mirror_matches_rust_bits():
+    # Bit-equality with the Rust scope readers (see the Rust
+    # twin of this test): (settled, {source: (usable,
+    # detail)}) per fixture, hand-derived from the bytes.
+    cases = [
+        ("sealed_snapshot.json", True, {"sharing-census": (True, True)}),
+        ("sealed_empty_stream.json", True, {"sharing-census": (True, True)}),
+        ("sealed_detail_denied.json", True, {"sharing-census": (True, False)}),
+        ("sealed_empty_detail_denied.json", True,
+         {"sharing-census": (True, False)}),
+        ("sealed_unfinalized_stream.json", False,
+         {"sharing-census": (True, True)}),
+        ("sealed_gap_detail_lost.json", True,
+         {"sharing-census": (True, False)}),
+        ("sealed_gap_detail_unknown.json", True,
+         {"sharing-census": (True, False)}),
+        ("sealed_gap_detail_zero.json", True, {"sharing-census": (True, True)}),
+        ("missing_terminal.json", False, {"sharing-census": (True, True)}),
+        ("duplicate_sources.json", True, {"sharing-census": (False, False)}),
+        ("mixed_sources.json", True, {"sharing-census": (False, False)}),
+        ("multi_usable_sources.json", True, {"sharing-census": (True, True)}),
+    ]
+    for (name, settled, sources) in cases:
+        got = scope_bits(load(name))
+        assert got == (settled, sources), "%s bits %r" % (name, got)
 
 
 def test_persisted_source_scope_needs_matching_facts():

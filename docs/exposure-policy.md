@@ -94,14 +94,16 @@ can conform, and every source the rule reasons over —
 required, explicitly selected, capability-implied, or
 class-global — additionally needs a complete detail stream:
 complete status with known-zero loss over rows covering the
-capture window. Usable-but-lossy evidence proves presence,
-never absence, whether the loss is reported, unknown, or
-outside the observed window; objects the session itself
-marks uncertain stay out of verdicts the same way. An empty
-evaluation is inconclusive, never a vacuous pass. (The
-snapshot verdict answers the complementary question —
-whether the collection ran — not whether the policy holds.)
-Every emitted result re-validates before
+capture window within each observed subject. Usable-but-lossy
+evidence proves presence, never absence, whether the loss is
+reported, unknown, outside the observed window, or recorded
+only at session level (session detail channel, sealed
+detail gaps); objects the session itself marks uncertain
+stay out of verdicts the same way. An empty evaluation is
+inconclusive, never a vacuous pass. (The snapshot verdict
+answers the complementary question — whether the collection
+ran — not whether the policy holds.) Every emitted result
+re-validates before
 return, so even a mutated policy cannot smuggle out an
 invalid result.
 

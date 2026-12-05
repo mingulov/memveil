@@ -20,6 +20,16 @@ use memveil::platform::hash::sha256_hex;
 const SEALED: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
 const SEALED_EMPTY_STREAM: &str =
     include_str!("exposure/fixtures/contracts/sealed_empty_stream.json");
+const SEALED_GAP_LOST: &str =
+    include_str!("exposure/fixtures/contracts/sealed_gap_detail_lost.json");
+const SEALED_GAP_UNKNOWN: &str =
+    include_str!("exposure/fixtures/contracts/sealed_gap_detail_unknown.json");
+const SEALED_GAP_ZERO: &str =
+    include_str!("exposure/fixtures/contracts/sealed_gap_detail_zero.json");
+const SEALED_DETAIL_DENIED: &str =
+    include_str!("exposure/fixtures/contracts/sealed_detail_denied.json");
+const SEALED_EMPTY_DETAIL_DENIED: &str =
+    include_str!("exposure/fixtures/contracts/sealed_empty_detail_denied.json");
 const UNSEALED: &str = include_str!("exposure/fixtures/contracts/unsealed_snapshot.json");
 const DUPLICATE: &str = include_str!("exposure/fixtures/contracts/duplicate_evidence.json");
 const CROSS_EPOCH: &str = include_str!("exposure/fixtures/contracts/cross_epoch_evidence.json");
@@ -762,6 +772,68 @@ fn unlisted_source_fact_fails_the_seal() {
         !report.verified(),
         "unlisted-source fact must fail the seal"
     );
+}
+
+#[test]
+fn detail_gaps_block_absence_on_both_sides() {
+    // Mirrors the oracle test of the same name: sealed detail
+    // gaps with positive or unknown loss fail detail while
+    // leaving the seal and usability untouched; an explicit
+    // zero-loss gap changes nothing.
+    for (snapshot, expect_detail, label) in [
+        (SEALED_GAP_LOST, false, "lost gap"),
+        (SEALED_GAP_UNKNOWN, false, "unknown gap"),
+        (SEALED_GAP_ZERO, true, "zero gap"),
+    ] {
+        let report = verify_sealed_snapshot(snapshot).expect("gap snapshot parses");
+        assert!(report.verified(), "{label} seals");
+        let evidence = snapshot_source_evidence(snapshot, "sharing-census").expect("source reads");
+        assert!(evidence.quality_usable, "{label} stays usable");
+        assert_eq!(evidence.detail_complete, expect_detail, "{label}");
+    }
+}
+
+#[test]
+fn scope_bits_match_oracle_mirror() {
+    // Bit-equality twin of the oracle's scope-mirror test:
+    // (settled, per-source (usable, detail)) per fixture,
+    // hand-derived from the bytes. Settlement recomputes the
+    // attested rule (complete terminal, known-zero loss,
+    // finalized capture) over the read inputs.
+    for (name, snapshot, settled, usable, detail) in [
+        ("sealed", SEALED, true, true, true),
+        ("empty", SEALED_EMPTY_STREAM, true, true, true),
+        ("denied", SEALED_DETAIL_DENIED, true, true, false),
+        (
+            "empty-denied",
+            SEALED_EMPTY_DETAIL_DENIED,
+            true,
+            true,
+            false,
+        ),
+        ("unfinalized", UNFINALIZED_STREAM, false, true, true),
+        ("gap-lost", SEALED_GAP_LOST, true, true, false),
+        ("gap-unknown", SEALED_GAP_UNKNOWN, true, true, false),
+        ("gap-zero", SEALED_GAP_ZERO, true, true, true),
+        ("missing-terminal", MISSING_TERMINAL, false, true, true),
+        ("duplicate", DUPLICATE_SOURCES, true, false, false),
+        ("mixed", MIXED_SOURCES, true, false, false),
+        ("multi", MULTI_USABLE_SOURCES, true, true, true),
+    ] {
+        let inputs = snapshot_scope_inputs(snapshot).expect("scope reads");
+        assert_eq!(
+            inputs.terminal_status == "complete_for_scope"
+                && inputs.terminal_loss == Some(0)
+                && inputs.finalized,
+            settled,
+            "{name} settled"
+        );
+        assert_eq!(inputs.sources.len(), 1, "{name} one source");
+        let (id, evidence) = &inputs.sources[0];
+        assert_eq!(id, "sharing-census", "{name} source");
+        assert_eq!(evidence.quality_usable, usable, "{name} usable");
+        assert_eq!(evidence.detail_complete, detail, "{name} detail");
+    }
 }
 
 #[test]
