@@ -127,11 +127,12 @@ binding of each snapshot, never equal opaque ids.
 ## Bounds
 
 A policy file is at most 1 MiB with at most 1,024
-rules and 64 exceptions per rule; identifiers are at
-most 64 ASCII characters. These are initial
-constraints, not permission to relax budgets after a
-failure. See [exposure coverage](exposure-coverage.md)
-for the capabilities a policy can require.
+rules, 64 exceptions per rule, and 64 admitted labels
+per exception; identifiers are at most 64 ASCII
+characters. These are initial constraints, not
+permission to relax budgets after a failure. See
+[exposure coverage](exposure-coverage.md) for the
+capabilities a policy can require.
 
 ## Worked policies
 

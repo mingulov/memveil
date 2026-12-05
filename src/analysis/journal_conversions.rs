@@ -148,9 +148,9 @@ impl JournalAnalyzer {
     /// session's `complete_for_scope` Detail while hiding observed
     /// loss, and gap accounting belongs to the ordinary reducer, not
     /// to an invented journal Detail adjustment here. A repeated
-    /// nonzero token within one epoch refuses; a zero token
-    /// (unmatched exit) needs no history. Callers never affect
-    /// counts: unknown callers are not findings.
+    /// nonzero token within one epoch refuses; tokenless exits
+    /// need no history. Callers never affect counts: unknown
+    /// callers are not findings.
     pub fn consume(&mut self, ev: &Event) -> Result<(), JournalError> {
         if !ev.has_journal || !ev.journal_version {
             return Err(JournalError::new(JOURNAL_MIXED_EVIDENCE.to_string()));
@@ -164,6 +164,10 @@ impl JournalAnalyzer {
         if token != 0 {
             self.claim_token(ev.journal.epoch, token)?;
         } else {
+            // Defensive guard: validated input never carries a
+            // present zero token (admitted rows need nonzero,
+            // unmatched rows carry absent), so this counts the
+            // row unmatched rather than claiming token zero.
             self.unmatched += 1;
             return Ok(());
         }

@@ -26,7 +26,7 @@
 //! likewise parse wider than the schema admits.
 //!
 use crate::model::exposure::{
-    CLOCK_DOMAINS, EXPOSURE_SOURCES, PLATFORM_CELLS, POLICY_MAX_BYTES,
+    CLOCK_DOMAINS, EXPOSURE_SOURCES, PLATFORM_CELLS, POLICY_MAX_BYTES, POLICY_MAX_EXCEPTION_VALUES,
     POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_ID_LEN, POLICY_MAX_ROLE_BINDINGS, POLICY_MAX_RULES,
     POLICY_MAX_SOURCES, is_opaque_id,
 };
@@ -45,8 +45,6 @@ pub const MAX_JSON_DEPTH: usize = 64;
 pub const MAX_NOTE_CHARS: usize = 1024;
 /// Workload-note cap in chars.
 pub const MAX_WORKLOAD_CHARS: usize = 256;
-/// Admitted-label cap per exception.
-pub const MAX_EXCEPTION_VALUES: usize = 64;
 
 /// One parsed JSON value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1031,11 +1029,11 @@ fn build_exception(entry: &Json) -> Result<Exception, ReadError> {
             "exception values must not be empty".to_string(),
         ));
     }
-    if values.len() > MAX_EXCEPTION_VALUES {
+    if values.len() > POLICY_MAX_EXCEPTION_VALUES {
         return Err(ReadError::new(
             "too-many-values",
             format!(
-                "{} exception values exceed {MAX_EXCEPTION_VALUES}",
+                "{} exception values exceed {POLICY_MAX_EXCEPTION_VALUES}",
                 values.len()
             ),
         ));

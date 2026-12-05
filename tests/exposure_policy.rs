@@ -420,6 +420,27 @@ fn reader_enforces_document_bounds() {
         r#"{{"schema": "policy", "schema_version": "0.1.0", "policy_id": "p", "subject_scope": "s", "applies_to": {{"platform": "ordinary-linux", "profile": "x"}}, "required_sources": ["dma-virtio-paths"], "clock": "guest_monotonic_active", "role_bindings": {{}}, "rules": [{single}], "exceptions": {excs}}}"#
     );
     assert_eq!(refuse_code(&crowded), "too-many-exceptions");
+    let policy_with = |exceptions: &str| {
+        format!(
+            r#"{{"schema": "policy", "schema_version": "0.1.0", "policy_id": "p", "subject_scope": "s", "applies_to": {{"platform": "ordinary-linux", "profile": "x"}}, "required_sources": ["dma-virtio-paths"], "clock": "guest_monotonic_active", "role_bindings": {{}}, "rules": [{single}], "exceptions": {exceptions}}}"#
+        )
+    };
+    let empty_values = policy_with(
+        r#"[{"exception_id": "e0", "rule_id": "r0", "field": "peer_class", "values": [], "reason": "x"}]"#,
+    );
+    assert_eq!(refuse_code(&empty_values), "empty-values");
+    let mut many_values = String::from("[");
+    for n in 0..65 {
+        if n > 0 {
+            many_values.push(',');
+        }
+        many_values.push_str(&format!(r#""label-{n}""#));
+    }
+    many_values.push(']');
+    let crowded_values = policy_with(&format!(
+        r#"[{{"exception_id": "e0", "rule_id": "r0", "field": "peer_class", "values": {many_values}, "reason": "x"}}]"#
+    ));
+    assert_eq!(refuse_code(&crowded_values), "too-many-values");
     let deep = "[".repeat(65) + &"]".repeat(65);
     assert_eq!(
         parse_json(&deep).expect_err("deep nests").code.to_string(),

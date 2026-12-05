@@ -9,9 +9,9 @@
 
 use memveil::model::exposure::{
     ALL_CAPABILITIES, CLOCK_DOMAINS, EXPOSURE_SOURCES, MAX_ID_LEN, OBJECT_CLASSES, PEER_CLASSES,
-    PLATFORM_CELLS, POLICY_MAX_ID_LEN, POLICY_MAX_ROLE_BINDINGS, POLICY_MAX_RULES,
-    POLICY_MAX_SOURCES, POLICY_REASON_MAX_BYTES, POLICY_RESULT_MAX_ITEMS, POLICY_RESULTS,
-    SEMANTICS,
+    PLATFORM_CELLS, POLICY_MAX_EXCEPTION_VALUES, POLICY_MAX_ID_LEN, POLICY_MAX_ROLE_BINDINGS,
+    POLICY_MAX_RULES, POLICY_MAX_SOURCES, POLICY_REASON_MAX_BYTES, POLICY_RESULT_MAX_ITEMS,
+    POLICY_RESULTS, SEMANTICS,
 };
 use memveil::model::policy::{
     EXCEPTION_FIELDS, FACT_SELECTOR_FIELDS, OBJECT_SELECTOR_FIELDS, OBLIGATION_STATUSES,
@@ -341,6 +341,18 @@ fn policy_schema_mirrors_model_tables() {
             "exception field enum"
         )),
         table(&EXCEPTION_FIELDS)
+    );
+    let exc_values = field(exc_props, "values", "exception");
+    let exc_values_obj = obj(exc_values, "values");
+    assert_eq!(
+        number(field(exc_values_obj, "minItems", "values"), "values floor"),
+        1,
+        "exception values refuse empty like the gates"
+    );
+    assert_eq!(
+        number(field(exc_values_obj, "maxItems", "values"), "values cap"),
+        POLICY_MAX_EXCEPTION_VALUES,
+        "exception values mirror the model bound"
     );
 }
 

@@ -7,8 +7,8 @@
 use memveil::analysis::exposure_quality::{RuleOutcome, evaluate_all, rule_outcome_with_facts};
 use memveil::capture::exposure_records::{
     EvidenceKey, SNAPSHOT_MAX_LINE_BYTES, SealedEvidenceKey, check_evidence_keys, normalize_record,
-    parse_policy_file, sealed_evidence_keys, snapshot_facts, snapshot_objects,
-    snapshot_scope_inputs, snapshot_source_evidence, snapshot_terminal_status,
+    parse_policy_file, sealed_evidence_keys, snapshot_bundle_data, snapshot_facts,
+    snapshot_objects, snapshot_scope_inputs, snapshot_source_evidence, snapshot_terminal_status,
     verify_sealed_snapshot,
 };
 use memveil::model::exposure::{
@@ -951,4 +951,20 @@ fn snapshot_scope_inputs_match_single_shot_readers() {
             &snapshot_source_evidence(SEALED, id).expect("source reads")
         );
     }
+}
+
+#[test]
+fn snapshot_bundle_data_matches_single_shot_readers() {
+    // The combined read parses once but yields exactly what the
+    // three single-shot readers yield on their own parses.
+    let bundle = snapshot_bundle_data(SEALED).expect("bundle reads");
+    assert_eq!(
+        bundle.inputs,
+        snapshot_scope_inputs(SEALED).expect("scope reads")
+    );
+    assert_eq!(bundle.facts, snapshot_facts(SEALED).expect("facts read"));
+    assert_eq!(
+        bundle.objects,
+        snapshot_objects(SEALED).expect("objects read")
+    );
 }

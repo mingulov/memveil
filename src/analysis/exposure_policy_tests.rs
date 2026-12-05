@@ -1600,6 +1600,20 @@ fn code_built_policy_faces_the_reader_gate() {
         "{}",
         err.message
     );
+    // Empty and over-long value lists refuse with the reader's
+    // codes: the match-by-exception loop scans at most 64
+    // values, so code-built policies cannot smuggle an
+    // unbounded scan past the gate.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.exceptions[0].values.clear();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("empty values refuse");
+    assert!(err.message.contains("empty-values"), "{}", err.message);
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.exceptions[0].values = (0..65).map(|n| format!("label-{n}")).collect();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("over-long values refuse");
+    assert!(err.message.contains("too-many-values"), "{}", err.message);
     // Obligation clocks face the frozen vocabulary: a code-built
     // clock no reader would admit cannot manufacture a duration
     // violation.

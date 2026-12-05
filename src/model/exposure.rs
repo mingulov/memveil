@@ -47,6 +47,8 @@ pub const POLICY_MAX_SOURCES: usize = 1024;
 pub const POLICY_MAX_ROLE_BINDINGS: usize = 1024;
 /// Exceptions per rule.
 pub const POLICY_MAX_EXCEPTIONS_PER_RULE: usize = 64;
+/// Admitted labels per exception.
+pub const POLICY_MAX_EXCEPTION_VALUES: usize = 64;
 /// Policy identifier length cap in ASCII characters.
 pub const POLICY_MAX_ID_LEN: usize = 64;
 /// Opaque identifier length cap in characters.
@@ -1166,6 +1168,7 @@ mod tests {
         assert_eq!(POLICY_MAX_SOURCES, 1024);
         assert_eq!(POLICY_MAX_ROLE_BINDINGS, 1024);
         assert_eq!(POLICY_MAX_EXCEPTIONS_PER_RULE, 64);
+        assert_eq!(POLICY_MAX_EXCEPTION_VALUES, 64);
         assert_eq!(POLICY_MAX_ID_LEN, 64);
         assert_eq!(POLICY_REASON_MAX_BYTES, 1024);
         assert_eq!(POLICY_RESULT_MAX_ITEMS, 4096);

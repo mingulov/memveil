@@ -185,8 +185,9 @@ impl std::fmt::Display for PolicyError {
 /// are never empty, selectors carry only their kind's fields
 /// (fact rules take [`FACT_SELECTOR_FIELDS`], obligation rules
 /// take [`OBJECT_SELECTOR_FIELDS`]), exceptions discriminate only
-/// on [`EXCEPTION_FIELDS`] with unique ids and per-rule counts in
-/// bounds and name existing fact rules, and obligations target
+/// on [`EXCEPTION_FIELDS`] with unique ids, per-rule counts in
+/// bounds, nonempty value lists within the label bound, and names
+/// of existing fact rules, and obligations target
 /// closed [`OBLIGATION_STATUSES`] with vocabulary-checked clocks.
 /// Anything listed here refuses with the same code the reader
 /// would report, so file and API policies face one language.
@@ -301,6 +302,26 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
             return Err(PolicyError::new(
                 "unknown-field",
                 format!("exception field {:?} is unknown", exception.field),
+            ));
+        }
+        // Order mirrors the reader: values bounds are judged
+        // while building, before cross-references. The bound
+        // keeps the evaluator's match-by-exception loop linear
+        // in records for code-built policies too.
+        if exception.values.is_empty() {
+            return Err(PolicyError::new(
+                "empty-values",
+                "exception values must not be empty".to_string(),
+            ));
+        }
+        if exception.values.len() > super::exposure::POLICY_MAX_EXCEPTION_VALUES {
+            return Err(PolicyError::new(
+                "too-many-values",
+                format!(
+                    "{} exception values exceed {}",
+                    exception.values.len(),
+                    super::exposure::POLICY_MAX_EXCEPTION_VALUES
+                ),
             ));
         }
         if !policy

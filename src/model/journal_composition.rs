@@ -198,17 +198,18 @@ fn compose_one(
         .map_err(|err| CompositionError::new("window", err.to_string()))?;
     let direction = direction_label(result.direction)?.to_string();
     let caller_class = caller_label(result.caller_class)?.to_string();
-    // Zero entry means unobserved by wire convention, even on
-    // matched rows; the admission check above already placed any
-    // nonzero entry inside the admission window. A proved window
-    // starting at zero degenerately admits a zero entry, which
-    // still bounds at the observed exit: the wire cannot state
-    // an observed-at-zero entry distinctly from an unobserved
-    // one, so claiming [0, exit] would fabricate a start.
-    let (start, end) = if result.entry_ns == 0 {
-        (result.exit_ns, result.exit_ns)
-    } else {
+    // Matched entries passed admission above, so the entry sits
+    // inside the proved window: a matched zero entry with
+    // admission start zero is observed at zero, and [0, exit] is
+    // the proved enclosing bound. (A matched zero entry under a
+    // later admission start never reaches this line: admission
+    // refuses entry below its start.) Unmatched rows carry no
+    // entry observation at all, so they stay point intervals at
+    // the observed exit.
+    let (start, end) = if result.matched {
         (result.entry_ns, result.exit_ns)
+    } else {
+        (result.exit_ns, result.exit_ns)
     };
     if result.pages < 0 {
         return Err(CompositionError::new(
@@ -398,6 +399,25 @@ mod tests {
         exit.entry_ns = 0;
         let err = compose_journal_facts(&context(), &[exit]).expect_err("refuses");
         assert!(err.message.contains("window"), "{}", err.message);
+    }
+
+    #[test]
+    fn zero_entry_matched_at_zero_start_bounds_from_zero() {
+        // Admission starting at zero proves the entry observation
+        // at zero: [0, exit] is the proved enclosing bound, not a
+        // point at the exit.
+        let mut window = admitted_window();
+        window.capture_start = 0;
+        window.start.value = 0;
+        let ctx = JournalSessionContext {
+            window,
+            quality: example_quality(),
+        };
+        let mut exit = matched_result();
+        exit.entry_ns = 0;
+        let facts = compose_journal_facts(&ctx, &[exit]).expect("compose");
+        assert_eq!(facts[0].observed_start, 0);
+        assert_eq!(facts[0].observed_end, 1_100_000_000);
     }
 
     #[test]

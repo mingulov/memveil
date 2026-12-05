@@ -57,8 +57,7 @@
 
 use super::exposure_quality::{COMPLETE, source_complete};
 use crate::capture::exposure_records::{
-    RequiredSourceEvidence, SealError, SealReport, snapshot_facts, snapshot_objects,
-    snapshot_scope_inputs, verify_sealed_snapshot,
+    RequiredSourceEvidence, SealError, SealReport, snapshot_bundle_data, verify_sealed_snapshot,
 };
 use crate::model::exposure::{
     ALL_CAPABILITIES, CHANNEL_STATUSES, CLOCK_DOMAINS, EXPOSURE_SOURCES, ExposureFact,
@@ -66,7 +65,7 @@ use crate::model::exposure::{
     POLICY_RESULTS, PolicyResult, SEMANTICS, WINDOW_CLOCK_DOMAIN, capability_sources,
     is_exposure_version, is_opaque_id, source_capability,
 };
-use crate::model::policy::{DEFERRED_SELECTOR_FIELDS, Policy, Rule, validate_policy};
+use crate::model::policy::{DEFERRED_SELECTOR_FIELDS, Exception, Policy, Rule, validate_policy};
 use std::collections::HashSet;
 
 /// Evidence ids carried per result; longer lists note the rest.
@@ -409,6 +408,8 @@ impl EvalInput {
     /// run has no single run context, so it refuses rather than
     /// letting the caller pick one. The only caller input is
     /// `scope_id`, the policy identity for the evaluation join.
+    /// The snapshot parses twice total: once for the seal, once
+    /// for the combined scope/facts/objects read.
     pub fn from_snapshot(snapshot: &str, scope_id: String) -> Result<Self, ScopeError> {
         let seal = verify_sealed_snapshot(snapshot).map_err(|err| seal_scope_error(&err))?;
         if !seal.verified() {
@@ -416,7 +417,8 @@ impl EvalInput {
                 message: "snapshot unverified: records cannot bind".to_string(),
             });
         }
-        let inputs = snapshot_scope_inputs(snapshot).map_err(|err| seal_scope_error(&err))?;
+        let bundle = snapshot_bundle_data(snapshot).map_err(|err| seal_scope_error(&err))?;
+        let inputs = bundle.inputs;
         if !is_exposure_version(&inputs.session_version) {
             return Err(ScopeError {
                 message: format!(
@@ -443,12 +445,12 @@ impl EvalInput {
             evidence,
         )?;
         let mut facts = Vec::new();
-        for fact in snapshot_facts(snapshot).map_err(|err| seal_scope_error(&err))? {
-            facts.push(Fact::from_sealed(&fact, &inputs.session_id));
+        for fact in &bundle.facts {
+            facts.push(Fact::from_sealed(fact, &inputs.session_id));
         }
         let mut objects = Vec::new();
-        for object in snapshot_objects(snapshot).map_err(|err| seal_scope_error(&err))? {
-            objects.push(Object::from_sealed(&object, &inputs.session_id));
+        for object in &bundle.objects {
+            objects.push(Object::from_sealed(object, &inputs.session_id));
         }
         Ok(Self {
             scope,
@@ -758,13 +760,33 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
         .collect();
     detail_gaps.sort();
     detail_gaps.dedup();
+    // Required-source membership settles once: per-rule resolution
+    // probes the set instead of scanning the list, so evaluation
+    // stays linear in rules times records.
+    let required: HashSet<&str> = policy.required_sources.iter().map(String::as_str).collect();
     let mut results = Vec::with_capacity(policy.rules.len());
     let mut matched_all: Vec<String> = Vec::new();
     for rule in &policy.rules {
         let (result, matched) = if rule.obligation.is_some() {
-            eval_obligation_rule(policy, input, &objects, &missing, &detail_gaps, rule)
+            eval_obligation_rule(
+                policy,
+                input,
+                &objects,
+                &missing,
+                &detail_gaps,
+                &required,
+                rule,
+            )
         } else {
-            eval_fact_rule(policy, input, &facts, &missing, &detail_gaps, rule)
+            eval_fact_rule(
+                policy,
+                input,
+                &facts,
+                &missing,
+                &detail_gaps,
+                &required,
+                rule,
+            )
         };
         matched_all.extend(matched);
         results.push(result);
@@ -887,6 +909,7 @@ fn eval_fact_rule(
     facts: &[&Fact],
     missing: &[String],
     detail_gaps: &[String],
+    required: &HashSet<&str>,
     rule: &Rule,
 ) -> (PolicyResult, Vec<String>) {
     let clock_bad = policy.clock != WINDOW_CLOCK_DOMAIN;
@@ -914,7 +937,7 @@ fn eval_fact_rule(
         }
         if field == "source_id"
             && EXPOSURE_SOURCES.contains(&value.as_str())
-            && !policy.required_sources.contains(value)
+            && !required.contains(value.as_str())
             && !input.scope.usable(value)
         {
             selector_details.push(format!("unresolved source '{value}'"));
@@ -940,13 +963,9 @@ fn eval_fact_rule(
         (None, false) => EXPOSURE_SOURCES.to_vec(),
     };
     let source_resolved = !implied.is_empty()
-        && implied.iter().all(|source| {
-            policy
-                .required_sources
-                .iter()
-                .any(|want| want.as_str() == *source)
-                || input.scope.usable(source)
-        });
+        && implied
+            .iter()
+            .all(|source| required.contains(source) || input.scope.usable(source));
     if (has_capability || explicit_source.is_none()) && !source_resolved {
         capability_unresolved.push("unresolved rule source dimension".to_string());
     }
@@ -1032,13 +1051,18 @@ fn eval_fact_rule(
             matched.push(fact);
         }
     }
+    // This rule's exceptions filter once: per-record matching then
+    // scans at most 64 exceptions of 64 values each (both gated),
+    // so the loop stays linear in records.
+    let rule_exceptions: Vec<&Exception> = policy
+        .exceptions
+        .iter()
+        .filter(|exc| exc.rule_id == rule.rule_id)
+        .collect();
     let mut covered: Vec<&&Fact> = Vec::new();
     let mut applied: Vec<String> = Vec::new();
     for fact in &matched {
-        for exc in &policy.exceptions {
-            if exc.rule_id != rule.rule_id {
-                continue;
-            }
+        for exc in &rule_exceptions {
             match fact_field(fact, &exc.field) {
                 Some(have) if exc.values.iter().any(|v| v == have) => {
                     covered.push(fact);
@@ -1226,6 +1250,7 @@ fn eval_obligation_rule(
     objects: &[&Object],
     missing: &[String],
     detail_gaps: &[String],
+    required: &HashSet<&str>,
     rule: &Rule,
 ) -> (PolicyResult, Vec<String>) {
     let obligation = rule.obligation.as_ref().expect("obligation rule");
@@ -1243,7 +1268,7 @@ fn eval_obligation_rule(
             has_source = true;
             if !EXPOSURE_SOURCES.contains(&value.as_str()) {
                 selector_details.push(format!("unknown selector value '{value}' for '{field}'"));
-            } else if !policy.required_sources.contains(value) && !input.scope.usable(value) {
+            } else if !required.contains(value.as_str()) && !input.scope.usable(value) {
                 selector_details.push(format!("unresolved source '{value}'"));
             }
         }
@@ -1256,9 +1281,9 @@ fn eval_obligation_rule(
     // class must not hide a matched violation (presence wins),
     // only an absence claim.
     let class_unresolved = !has_source
-        && !EXPOSURE_SOURCES.iter().all(|source| {
-            policy.required_sources.iter().any(|want| want == source) || input.scope.usable(source)
-        });
+        && !EXPOSURE_SOURCES
+            .iter()
+            .all(|source| required.contains(source) || input.scope.usable(source));
     if !selector_details.is_empty() {
         if !missing.is_empty() {
             let result = PolicyResult {

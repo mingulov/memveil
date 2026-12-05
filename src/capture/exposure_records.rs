@@ -437,30 +437,57 @@ fn hex_lo(value: u8) -> u8 {
 
 /// Append one canonically quoted string: short escapes for the seven
 /// named controls, `\u00XX` for the rest, raw UTF-8 otherwise.
-fn quote_into(out: &mut Vec<u8>, text: &str) {
-    out.push(b'"');
+/// A byte sink for canonical rendering: a buffer or a discard.
+///
+/// Validation and rendering share one implementation: the check
+/// path renders into [`Discard`], so the seal validates a line
+/// without allocating bytes it drops.
+trait RenderSink {
+    fn push_byte(&mut self, byte: u8);
+    fn extend_bytes(&mut self, bytes: &[u8]);
+}
+
+impl RenderSink for Vec<u8> {
+    fn push_byte(&mut self, byte: u8) {
+        self.push(byte);
+    }
+    fn extend_bytes(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
+/// A sink that validates without keeping bytes.
+struct Discard;
+
+impl RenderSink for Discard {
+    fn push_byte(&mut self, _byte: u8) {}
+    fn extend_bytes(&mut self, _bytes: &[u8]) {}
+}
+
+fn quote_into(out: &mut impl RenderSink, text: &str) {
+    out.push_byte(b'"');
     for byte in text.bytes() {
         if byte >= 0x20 && byte != b'"' && byte != b'\\' {
-            out.push(byte);
+            out.push_byte(byte);
             continue;
         }
-        out.push(b'\\');
+        out.push_byte(b'\\');
         match byte {
-            b'"' => out.push(b'"'),
-            b'\\' => out.push(b'\\'),
-            0x08 => out.push(b'b'),
-            0x09 => out.push(b't'),
-            0x0A => out.push(b'n'),
-            0x0C => out.push(b'f'),
-            0x0D => out.push(b'r'),
+            b'"' => out.push_byte(b'"'),
+            b'\\' => out.push_byte(b'\\'),
+            0x08 => out.push_byte(b'b'),
+            0x09 => out.push_byte(b't'),
+            0x0A => out.push_byte(b'n'),
+            0x0C => out.push_byte(b'f'),
+            0x0D => out.push_byte(b'r'),
             _ => {
-                out.extend_from_slice(b"u00");
-                out.push(hex_lo(byte >> 4));
-                out.push(hex_lo(byte & 15));
+                out.extend_bytes(b"u00");
+                out.push_byte(hex_lo(byte >> 4));
+                out.push_byte(hex_lo(byte & 15));
             }
         }
     }
-    out.push(b'"');
+    out.push_byte(b'"');
 }
 
 fn render_fields(fields: &[(&str, FieldValue)], out: &mut Vec<u8>) -> Result<(), RecordError> {
@@ -474,7 +501,7 @@ fn render_fields(fields: &[(&str, FieldValue)], out: &mut Vec<u8>) -> Result<(),
         if index > 0 {
             out.push(b',');
         }
-        quote_into(out, key);
+        quote_into(&mut *out, key);
         out.push(b':');
         render_value(value, out)?;
     }
@@ -484,7 +511,7 @@ fn render_fields(fields: &[(&str, FieldValue)], out: &mut Vec<u8>) -> Result<(),
 
 fn render_value(value: &FieldValue, out: &mut Vec<u8>) -> Result<(), RecordError> {
     match value {
-        FieldValue::Text(text) => quote_into(out, text),
+        FieldValue::Text(text) => quote_into(&mut *out, text),
         FieldValue::Int(number) => out.extend_from_slice(number.to_string().as_bytes()),
         FieldValue::UInt(number) => {
             out.push(b'"');
@@ -799,7 +826,11 @@ fn check_keys(
     Ok(())
 }
 
-fn render_scalar(key: &str, value: &JsonValue, out: &mut Vec<u8>) -> Result<(), RecordError> {
+fn render_scalar(
+    key: &str,
+    value: &JsonValue,
+    out: &mut impl RenderSink,
+) -> Result<(), RecordError> {
     match value {
         JsonValue::Str(text) => {
             if U64_LEAVES.contains(&key) {
@@ -809,7 +840,7 @@ fn render_scalar(key: &str, value: &JsonValue, out: &mut Vec<u8>) -> Result<(), 
             } else if I64_LEAVES.contains(&key) || BOOL_LEAVES.contains(&key) {
                 return Err(RecordError::new(key, "unexpected string"));
             }
-            quote_into(out, text);
+            quote_into(&mut *out, text);
             Ok(())
         }
         JsonValue::Num(number) => {
@@ -819,26 +850,26 @@ fn render_scalar(key: &str, value: &JsonValue, out: &mut Vec<u8>) -> Result<(), 
             if !I64_LEAVES.contains(&key) {
                 return Err(RecordError::new(key, "unexpected number"));
             }
-            out.extend_from_slice(number.as_bytes());
+            out.extend_bytes(number.as_bytes());
             Ok(())
         }
         JsonValue::Bool(true) => {
             if !BOOL_LEAVES.contains(&key) {
                 return Err(RecordError::new(key, "unexpected boolean"));
             }
-            out.extend_from_slice(b"true");
+            out.extend_bytes(b"true");
             Ok(())
         }
         JsonValue::Bool(false) => {
             if !BOOL_LEAVES.contains(&key) {
                 return Err(RecordError::new(key, "unexpected boolean"));
             }
-            out.extend_from_slice(b"false");
+            out.extend_bytes(b"false");
             Ok(())
         }
         JsonValue::Null => {
             if NULLABLE_KEYS.contains(&key) {
-                out.extend_from_slice(b"null");
+                out.extend_bytes(b"null");
                 Ok(())
             } else {
                 Err(RecordError::new(key, "unexpected null"))
@@ -850,18 +881,22 @@ fn render_scalar(key: &str, value: &JsonValue, out: &mut Vec<u8>) -> Result<(), 
     }
 }
 
-fn render_array(key: &str, items: &[JsonValue], out: &mut Vec<u8>) -> Result<(), RecordError> {
-    out.push(b'[');
+fn render_array(
+    key: &str,
+    items: &[JsonValue],
+    out: &mut impl RenderSink,
+) -> Result<(), RecordError> {
+    out.push_byte(b'[');
     for (index, item) in items.iter().enumerate() {
         if index > 0 {
-            out.push(b',');
+            out.push_byte(b',');
         }
         match item {
-            JsonValue::Str(text) => quote_into(out, text),
+            JsonValue::Str(text) => quote_into(&mut *out, text),
             _ => return Err(RecordError::new(key, "unexpected array item")),
         }
     }
-    out.push(b']');
+    out.push_byte(b']');
     Ok(())
 }
 
@@ -869,7 +904,7 @@ fn render_shaped_object(
     key: &str,
     value: &JsonValue,
     order: &[&str],
-    out: &mut Vec<u8>,
+    out: &mut impl RenderSink,
 ) -> Result<(), RecordError> {
     let JsonValue::Object(fields) = value else {
         return Err(RecordError::new(key, "expected object"));
@@ -878,32 +913,36 @@ fn render_shaped_object(
     // Nested shaped objects hold scalar leaves only; routing them
     // through the top-level field dispatch would confuse same-named
     // keys such as the interval uncertainty with the object one.
-    out.push(b'{');
+    out.push_byte(b'{');
     let mut first = true;
     for leaf in order {
         let Some(value) = find_field(fields, leaf) else {
             continue;
         };
         if !first {
-            out.push(b',');
+            out.push_byte(b',');
         }
         first = false;
-        quote_into(out, leaf);
-        out.push(b':');
-        render_scalar(leaf, value, out)?;
+        quote_into(&mut *out, leaf);
+        out.push_byte(b':');
+        render_scalar(leaf, value, &mut *out)?;
     }
-    out.push(b'}');
+    out.push_byte(b'}');
     Ok(())
 }
 
 /// Counter maps canonicalize by sorted counter name.
-fn render_counts(key: &str, value: &JsonValue, out: &mut Vec<u8>) -> Result<(), RecordError> {
+fn render_counts(
+    key: &str,
+    value: &JsonValue,
+    out: &mut impl RenderSink,
+) -> Result<(), RecordError> {
     let JsonValue::Object(fields) = value else {
         return Err(RecordError::new(key, "expected object"));
     };
     let mut names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
     names.sort_unstable();
-    out.push(b'{');
+    out.push_byte(b'{');
     for (index, name) in names.iter().enumerate() {
         let Some(JsonValue::Str(text)) = find_field(fields, name) else {
             return Err(RecordError::new(key, "counter must be a decimal string"));
@@ -912,49 +951,59 @@ fn render_counts(key: &str, value: &JsonValue, out: &mut Vec<u8>) -> Result<(), 
             return Err(RecordError::new(key, "non-canonical u64"));
         }
         if index > 0 {
-            out.push(b',');
+            out.push_byte(b',');
         }
-        quote_into(out, name);
-        out.push(b':');
-        quote_into(out, text);
+        quote_into(&mut *out, name);
+        out.push_byte(b':');
+        quote_into(&mut *out, text);
     }
-    out.push(b'}');
+    out.push_byte(b'}');
     Ok(())
 }
 
-fn render_quality(key: &str, value: &JsonValue, out: &mut Vec<u8>) -> Result<(), RecordError> {
+fn render_quality(
+    key: &str,
+    value: &JsonValue,
+    out: &mut impl RenderSink,
+) -> Result<(), RecordError> {
     let JsonValue::Object(channels) = value else {
         return Err(RecordError::new(key, "expected object"));
     };
     check_keys(channels, &QUALITY_FIELDS, &QUALITY_FIELDS, key)?;
-    out.push(b'{');
+    out.push_byte(b'{');
     for (index, channel) in QUALITY_FIELDS.iter().enumerate() {
         if index > 0 {
-            out.push(b',');
+            out.push_byte(b',');
         }
-        quote_into(out, channel);
-        out.push(b':');
+        quote_into(&mut *out, channel);
+        out.push_byte(b':');
         let Some(node) = find_field(channels, channel) else {
             return Err(RecordError::new(*channel, "missing channel"));
         };
-        render_shaped_object(channel, node, &CHANNEL_FIELDS, out)?;
+        render_shaped_object(channel, node, &CHANNEL_FIELDS, &mut *out)?;
     }
-    out.push(b'}');
+    out.push_byte(b'}');
     Ok(())
 }
 
-fn render_field(key: &str, value: &JsonValue, out: &mut Vec<u8>) -> Result<(), RecordError> {
+fn render_field(
+    key: &str,
+    value: &JsonValue,
+    out: &mut impl RenderSink,
+) -> Result<(), RecordError> {
     match key {
-        "window" => render_shaped_object(key, value, &WINDOW_FIELDS, out),
-        "observed_interval" => render_shaped_object(key, value, &OBSERVED_INTERVAL_FIELDS, out),
-        "quality" => render_quality(key, value, out),
-        "uncertainty" => render_shaped_object(key, value, &UNCERTAINTY_FIELDS, out),
-        "expected_boundary" => render_shaped_object(key, value, &BOUNDARY_FIELDS, out),
-        "source" => render_shaped_object(key, value, &SOURCE_FIELDS, out),
-        "counts" => render_counts(key, value, out),
+        "window" => render_shaped_object(key, value, &WINDOW_FIELDS, &mut *out),
+        "observed_interval" => {
+            render_shaped_object(key, value, &OBSERVED_INTERVAL_FIELDS, &mut *out)
+        }
+        "quality" => render_quality(key, value, &mut *out),
+        "uncertainty" => render_shaped_object(key, value, &UNCERTAINTY_FIELDS, &mut *out),
+        "expected_boundary" => render_shaped_object(key, value, &BOUNDARY_FIELDS, &mut *out),
+        "source" => render_shaped_object(key, value, &SOURCE_FIELDS, &mut *out),
+        "counts" => render_counts(key, value, &mut *out),
         _ => match value {
             JsonValue::Array(items) if STRING_ARRAY_KEYS.contains(&key) => {
-                render_array(key, items, out)
+                render_array(key, items, &mut *out)
             }
             JsonValue::Array(_) => Err(RecordError::new(key, "unexpected composite")),
             JsonValue::Object(_) => Err(RecordError::new(key, "no canonical order")),
@@ -969,27 +1018,27 @@ fn render_field(key: &str, value: &JsonValue, out: &mut Vec<u8>) -> Result<(), R
 fn render_ordered(
     fields: &[(String, JsonValue)],
     order: &[&str],
-    out: &mut Vec<u8>,
+    out: &mut impl RenderSink,
 ) -> Result<(), RecordError> {
-    out.push(b'{');
+    out.push_byte(b'{');
     let mut first = true;
     for key in order {
         let Some(value) = find_field(fields, key) else {
             continue;
         };
         if !first {
-            out.push(b',');
+            out.push_byte(b',');
         }
         first = false;
-        quote_into(out, key);
-        out.push(b':');
-        render_field(key, value, out)?;
+        quote_into(&mut *out, key);
+        out.push_byte(b':');
+        render_field(key, value, &mut *out)?;
     }
-    out.push(b'}');
+    out.push_byte(b'}');
     Ok(())
 }
 
-fn render_fact_data(data: &JsonValue, out: &mut Vec<u8>) -> Result<(), RecordError> {
+fn render_fact_data(data: &JsonValue, out: &mut impl RenderSink) -> Result<(), RecordError> {
     let JsonValue::Object(fields) = data else {
         return Err(RecordError::new("data", "expected object"));
     };
@@ -1014,11 +1063,34 @@ pub fn normalize_record(text: &str) -> Result<String, RecordError> {
     let JsonValue::Object(fields) = &value else {
         return Err(RecordError::new("record", "expected object"));
     };
+    let mut out = Vec::new();
+    normalize_fields(fields, &mut out)?;
+    String::from_utf8(out).map_err(|_| RecordError::new("record", "invalid text"))
+}
+
+/// Check one parsed record's canonical shape without rendering.
+///
+/// The seal validates each fact line on its loop parse through
+/// this check: same dispatch and errors as
+/// [`normalize_record`], no re-parse, no discarded buffer.
+fn check_normalized(fields: &[(String, JsonValue)]) -> Result<(), RecordError> {
+    normalize_fields(fields, &mut Discard)
+}
+
+/// Shared normalize dispatch over parsed fields.
+///
+/// Detecting the shape from the key set and rendering into the
+/// sink keeps the check and render paths one implementation:
+/// callers that need bytes pass a buffer, the seal passes a
+/// discard.
+fn normalize_fields(
+    fields: &[(String, JsonValue)],
+    out: &mut impl RenderSink,
+) -> Result<(), RecordError> {
     let keys: Vec<&str> = fields.iter().map(|(key, _)| key.as_str()).collect();
     let matches = |required: &[&str], full: &[&str]| {
         required.iter().all(|key| keys.contains(key)) && keys.iter().all(|key| full.contains(key))
     };
-    let mut out = Vec::new();
     if matches(&ENVELOPE_FIELDS, &ENVELOPE_FIELDS) {
         let Some(JsonValue::Str(version)) = find_field(fields, "schema_version") else {
             return Err(RecordError::new("schema_version", "expected string"));
@@ -1032,23 +1104,23 @@ pub fn normalize_record(text: &str) -> Result<String, RecordError> {
         if kind != EXPOSURE_FACT_KIND {
             return Err(RecordError::new("kind", "no canonical order"));
         }
-        out.push(b'{');
+        out.push_byte(b'{');
         for (index, key) in ENVELOPE_FIELDS.iter().enumerate() {
             if index > 0 {
-                out.push(b',');
+                out.push_byte(b',');
             }
-            quote_into(&mut out, key);
-            out.push(b':');
+            quote_into(&mut *out, key);
+            out.push_byte(b':');
             let Some(value) = find_field(fields, key) else {
                 return Err(RecordError::new(*key, "missing field"));
             };
             if *key == "data" {
-                render_fact_data(value, &mut out)?;
+                render_fact_data(value, &mut *out)?;
             } else {
-                render_field(key, value, &mut out)?;
+                render_field(key, value, &mut *out)?;
             }
         }
-        out.push(b'}');
+        out.push_byte(b'}');
     } else if matches(&EXPOSURE_FACT_REQUIRED, &EXPOSURE_FACT_FIELDS) {
         check_keys(
             fields,
@@ -1056,9 +1128,9 @@ pub fn normalize_record(text: &str) -> Result<String, RecordError> {
             &EXPOSURE_FACT_REQUIRED,
             "record",
         )?;
-        render_ordered(fields, &EXPOSURE_FACT_FIELDS, &mut out)?;
+        render_ordered(fields, &EXPOSURE_FACT_FIELDS, &mut *out)?;
     } else if matches(&COVERAGE_SOURCE_FIELDS, &COVERAGE_SOURCE_FIELDS) {
-        render_ordered(fields, &COVERAGE_SOURCE_FIELDS, &mut out)?;
+        render_ordered(fields, &COVERAGE_SOURCE_FIELDS, &mut *out)?;
     } else if matches(&EXPOSURE_OBJECT_REQUIRED, &EXPOSURE_OBJECT_FIELDS) {
         check_keys(
             fields,
@@ -1066,11 +1138,11 @@ pub fn normalize_record(text: &str) -> Result<String, RecordError> {
             &EXPOSURE_OBJECT_REQUIRED,
             "record",
         )?;
-        render_ordered(fields, &EXPOSURE_OBJECT_FIELDS, &mut out)?;
+        render_ordered(fields, &EXPOSURE_OBJECT_FIELDS, &mut *out)?;
     } else if matches(&BASELINE_SAMPLE_FIELDS, &BASELINE_SAMPLE_FIELDS) {
-        render_ordered(fields, &BASELINE_SAMPLE_FIELDS, &mut out)?;
+        render_ordered(fields, &BASELINE_SAMPLE_FIELDS, &mut *out)?;
     } else if matches(&POLICY_RESULT_FIELDS, &POLICY_RESULT_FIELDS) {
-        render_ordered(fields, &POLICY_RESULT_FIELDS, &mut out)?;
+        render_ordered(fields, &POLICY_RESULT_FIELDS, &mut *out)?;
     } else if matches(&COMPARISON_RESULT_REQUIRED, &COMPARISON_RESULT_FIELDS) {
         check_keys(
             fields,
@@ -1078,11 +1150,11 @@ pub fn normalize_record(text: &str) -> Result<String, RecordError> {
             &COMPARISON_RESULT_REQUIRED,
             "record",
         )?;
-        render_ordered(fields, &COMPARISON_RESULT_FIELDS, &mut out)?;
+        render_ordered(fields, &COMPARISON_RESULT_FIELDS, &mut *out)?;
     } else {
         return Err(RecordError::new("record", "unknown record shape"));
     }
-    String::from_utf8(out).map_err(|_| RecordError::new("record", "invalid text"))
+    Ok(())
 }
 
 /// Committed-byte seal over one sealed record stream.
@@ -1240,9 +1312,10 @@ pub fn parse_integrity_seal(text: &str) -> Result<IntegritySeal, SealError> {
 /// scalar types and canonical numerics), its envelope source
 /// carries frozen labels, and its data builds an [`ExposureFact`]
 /// passing the model validator. Well-typed-but-unknown labels fail
-/// exactly like a malformed field. Parsing once keeps the seal
-/// linear in the stream instead of re-reading every fact line per
-/// check.
+/// exactly like a malformed field. The check runs on the seal
+/// loop's own parse: each fact line parses exactly twice per
+/// bundle, once here at seal verification and once at typed
+/// replay, and never re-parses within either pass.
 struct FactLine {
     key: SealedEvidenceKey,
     clock: String,
@@ -1251,8 +1324,8 @@ struct FactLine {
     profile: Option<String>,
 }
 
-fn parse_fact_line(text: &str, fields: &[(String, JsonValue)]) -> Option<FactLine> {
-    if normalize_record(text).is_err() {
+fn parse_fact_line(fields: &[(String, JsonValue)]) -> Option<FactLine> {
+    if check_normalized(fields).is_err() {
         return None;
     }
     let JsonValue::Str(kind) = find_field(fields, "kind")? else {
@@ -2602,7 +2675,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                             // parse: identity, model validity,
                             // clock, interval, timestamp, and
                             // profile without re-reading the line.
-                            match parse_fact_line(text, fields) {
+                            match parse_fact_line(fields) {
                                 Some(view) => {
                                     // Payload intervals stay inside
                                     // the half-open capture window,
@@ -3060,6 +3133,14 @@ pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
     let JsonValue::Object(top) = &value else {
         return Err(SealError::new("snapshot", "expected object"));
     };
+    scope_inputs_in(top)
+}
+
+/// Scope inputs from one parsed snapshot top object.
+///
+/// Shared by the single-shot reader and the combined bundle
+/// read, so both parse once and combine rows identically.
+fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError> {
     let Some(JsonValue::Object(session)) = find_field(top, "session") else {
         return Err(SealError::new("session", "expected object"));
     };
@@ -3157,6 +3238,14 @@ pub fn snapshot_facts(text: &str) -> Result<Vec<ExposureFact>, SealError> {
     let JsonValue::Object(top) = &value else {
         return Err(SealError::new("snapshot", "expected object"));
     };
+    facts_in(top)
+}
+
+/// Exposure facts from one parsed snapshot top object.
+///
+/// Shared by the single-shot reader and the combined bundle
+/// read, so both parse once and replay identically.
+fn facts_in(top: &[(String, JsonValue)]) -> Result<Vec<ExposureFact>, SealError> {
     let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
         return Err(SealError::new("event_lines", "expected array"));
     };
@@ -3200,6 +3289,14 @@ pub fn snapshot_objects(text: &str) -> Result<Vec<ExposureObject>, SealError> {
     let JsonValue::Object(top) = &value else {
         return Err(SealError::new("snapshot", "expected object"));
     };
+    objects_in(top)
+}
+
+/// Session exposure objects from one parsed snapshot top object.
+///
+/// Shared by the single-shot reader and the combined bundle
+/// read, so both parse once and validate identically.
+fn objects_in(top: &[(String, JsonValue)]) -> Result<Vec<ExposureObject>, SealError> {
     let Some(JsonValue::Object(session)) = find_field(top, "session") else {
         return Err(SealError::new("session", "expected object"));
     };
@@ -3223,6 +3320,37 @@ pub fn snapshot_objects(text: &str) -> Result<Vec<ExposureObject>, SealError> {
         out.push(object);
     }
     Ok(out)
+}
+
+/// Scope inputs, facts, and objects from one snapshot parse.
+///
+/// The evaluation bundle reads everything in one pass after the
+/// seal verifies, so a snapshot parses twice per bundle total:
+/// once for the seal, once here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleData {
+    /// Scope inputs for attestation.
+    pub inputs: ScopeInputs,
+    /// Replayed exposure facts.
+    pub facts: Vec<ExposureFact>,
+    /// Validated session objects.
+    pub objects: Vec<ExposureObject>,
+}
+
+/// Read scope inputs, facts, and objects in one snapshot parse.
+///
+/// Order matches the single-shot reads (scope, facts, objects),
+/// so the first refusal is identical either way.
+pub fn snapshot_bundle_data(text: &str) -> Result<BundleData, SealError> {
+    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
+    let JsonValue::Object(top) = &value else {
+        return Err(SealError::new("snapshot", "expected object"));
+    };
+    Ok(BundleData {
+        inputs: scope_inputs_in(top)?,
+        facts: facts_in(top)?,
+        objects: objects_in(top)?,
+    })
 }
 
 fn sealed_flag(fields: &[(String, JsonValue)], key: &str) -> Option<bool> {
@@ -3481,7 +3609,7 @@ fn render_ordered_for_seal(
             out.push(b',');
         }
         first = false;
-        quote_into(out, key);
+        quote_into(&mut *out, key);
         out.push(b':');
         render_seal_value(value, out)?;
     }
@@ -3491,7 +3619,7 @@ fn render_ordered_for_seal(
 
 fn render_seal_value(value: &JsonValue, out: &mut Vec<u8>) -> Result<(), SealError> {
     match value {
-        JsonValue::Str(text) => quote_into(out, text),
+        JsonValue::Str(text) => quote_into(&mut *out, text),
         JsonValue::Null => out.extend_from_slice(b"null"),
         JsonValue::Object(fields) => {
             out.push(b'{');
@@ -3499,7 +3627,7 @@ fn render_seal_value(value: &JsonValue, out: &mut Vec<u8>) -> Result<(), SealErr
                 if index > 0 {
                     out.push(b',');
                 }
-                quote_into(out, key);
+                quote_into(&mut *out, key);
                 out.push(b':');
                 render_seal_value(item, out)?;
             }
