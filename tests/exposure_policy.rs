@@ -68,6 +68,8 @@ const SEALED_UNFINALIZED_STREAM: &str =
     include_str!("exposure/fixtures/contracts/sealed_unfinalized_stream.json");
 const SEALED_LEGACY_EXPOSURE: &str =
     include_str!("exposure/fixtures/contracts/sealed_legacy_exposure.json");
+const MULTI_USABLE_SOURCES: &str =
+    include_str!("exposure/fixtures/contracts/multi_usable_sources.json");
 
 fn capability_policy(selector: &str, required: &str) -> String {
     CLOSED_POLICY
@@ -1169,6 +1171,91 @@ fn version_gate_precedes_record_content_on_both_paths() {
     let err =
         EvalInput::from_snapshot(&nulled, SCOPE.to_string()).expect_err("null boundary refuses");
     assert!(err.message.contains("snapshot object"), "{}", err.message);
+    let missing = SEALED_SNAPSHOT.replace(BOUNDARY, "");
+    EvalInput::from_snapshot(&missing, SCOPE.to_string()).expect("absent boundary binds");
+    // A non-object entry refuses like the oracle's `[5]`
+    // mutation: replace the whole objects array.
+    const OBJECTS: &str = "\"objects\": [";
+    assert_eq!(SEALED_SNAPSHOT.matches(OBJECTS).count(), 1);
+    let start = SEALED_SNAPSHOT.find(OBJECTS).expect("objects array") + OBJECTS.len();
+    let mut depth = 1usize;
+    let mut end = start;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (offset, byte) in SEALED_SNAPSHOT[start..].bytes().enumerate() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => quoted = true,
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = start + offset;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_ne!(end, start, "objects array closes");
+    let numeric = format!("{}5{}", &SEALED_SNAPSHOT[..start], &SEALED_SNAPSHOT[end..]);
+    let err =
+        EvalInput::from_snapshot(&numeric, SCOPE.to_string()).expect_err("numeric entry refuses");
+    assert!(err.message.contains("snapshot object"), "{}", err.message);
+}
+
+#[test]
+fn bundle_admission_refuses_like_oracle() {
+    // Mirrors the oracle admission test: unknown source ids,
+    // mixed run context, and non-opaque ids refuse bundle
+    // construction instead of degrading to a verdict.
+    const ROW: &str = "\"sources\": [\n        {\n          \"source_id\": \"sharing-census\",";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(ROW).count(), 1);
+    let unknown = SEALED_EMPTY_STREAM.replace(
+        ROW,
+        "\"sources\": [\n        {\n          \"source_id\": \"no-such-source\",",
+    );
+    let err =
+        EvalInput::from_snapshot(&unknown, SCOPE.to_string()).expect_err("unknown source refuses");
+    assert!(
+        err.message.contains("outside the catalog"),
+        "{}",
+        err.message
+    );
+    const PLATFORM: &str = "\"platform_cell\": \"ordinary-linux\"";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(PLATFORM).count(), 1);
+    let shapeless = SEALED_EMPTY_STREAM.replace(PLATFORM, "\"platform_cell\": \"has space\"");
+    let err = EvalInput::from_snapshot(&shapeless, SCOPE.to_string())
+        .expect_err("shapeless platform refuses");
+    assert!(err.message.contains("is not opaque"), "{}", err.message);
+    // Mixed run context across two rows refuses unanimity
+    // (session bytes sit outside the seal, so the taint
+    // reaches admission with the seal green).
+    const CELL: &str = "\"platform_cell\": \"ordinary-linux\"";
+    assert_eq!(MULTI_USABLE_SOURCES.matches(CELL).count(), 2);
+    let first = MULTI_USABLE_SOURCES.find(CELL).expect("two rows");
+    let second = MULTI_USABLE_SOURCES[first + CELL.len()..]
+        .find(CELL)
+        .expect("two rows")
+        + first
+        + CELL.len();
+    let mixed = format!(
+        "{}\"platform_cell\": \"sev-snp\"{}",
+        &MULTI_USABLE_SOURCES[..second],
+        &MULTI_USABLE_SOURCES[second + CELL.len()..]
+    );
+    let err =
+        EvalInput::from_snapshot(&mixed, SCOPE.to_string()).expect_err("mixed platforms refuse");
+    assert!(err.message.contains("is not unanimous"), "{}", err.message);
 }
 
 #[test]

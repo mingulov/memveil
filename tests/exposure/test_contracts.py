@@ -281,6 +281,7 @@ def snapshot_settled(session):
 
 def check_source_capability(entry):
     """The source's capability must be its catalog owner."""
+    assert isinstance(entry["source_id"], str), "source id must be a string"
     assert entry["source_id"] in SOURCE_CAPABILITIES, "unknown source"
     assert SOURCE_CAPABILITIES[entry["source_id"]] == entry["capability"], \
         "source mismatch"
@@ -291,6 +292,7 @@ def check_missing_sources(entry):
     missing = entry["missing_sources"]
     assert isinstance(missing, list), "missing_sources must be an array"
     for source in missing:
+        assert isinstance(source, str), "missing source must be a string"
         assert source in SOURCE_CAPABILITIES, \
             "unknown missing source %r" % source
 
@@ -300,6 +302,7 @@ def check_detail_gaps(entry):
     gaps = entry["detail_gaps"]
     assert isinstance(gaps, list), "detail_gaps must be an array"
     for source in gaps:
+        assert isinstance(source, str), "detail gap must be a string"
         assert source in SOURCE_CAPABILITIES, \
             "unknown detail gap %r" % source
 
@@ -1559,15 +1562,19 @@ def attest_bits(snapshot):
     """(settled, {source: (usable, detail)}) mirroring Rust attestation.
 
     `scope_bits` plus the `VerifiedScope::attest` per-source
-    rule: usability needs a present source with an available
-    or partial status and usable quality, and complete detail
-    without usable evidence refuses instead of degrading.
-    Raises on contradiction like the Rust attestation.
+    rule: catalog sources only, usability needs a present
+    source with an available or partial status and usable
+    quality, and complete detail without usable evidence
+    refuses instead of degrading. Raises like the Rust
+    attestation.
     """
     (settled, start, end, have_window, session_clear,
      gaps_clear, order, states) = _scope_folded(snapshot)
     out = {}
     for sid in order:
+        if sid not in SOURCE_CAPABILITIES:
+            raise ValueError(
+                "source %r is outside the catalog" % sid)
         fold = states[sid]
         _, status, usable = fold["worst"]
         attested = status in ("available", "partial") and usable
@@ -1580,6 +1587,52 @@ def attest_bits(snapshot):
                 "without usable evidence" % sid)
         out[sid] = (attested, detail)
     return settled, out
+
+
+def require_bundle_admission(snapshot):
+    """Refuse exactly the bundles Rust refuses before evaluation.
+
+    Mirrors `from_snapshot` admission after the seal, in the
+    same order: sole opaque platform and profile run context,
+    an opaque session id, then per-source catalog membership
+    and the attestation rule (via `attest_bits`, whose raise
+    effect is the point here; verdict bits stay with the
+    combined source states below). Callers run the shape,
+    version, and objects guards first.
+    """
+    session = snapshot.get("session")
+    if not isinstance(session, dict):
+        raise ValueError("session must be an object")
+    exposure = session.get("exposure")
+    if not isinstance(exposure, dict):
+        raise ValueError("exposure must be an object")
+    sources = exposure.get("sources")
+    if not isinstance(sources, list):
+        raise ValueError("sources must be an array")
+    platforms = []
+    profiles = []
+    for entry in sources:
+        if not isinstance(entry, dict):
+            continue
+        cell = entry.get("platform_cell")
+        if isinstance(cell, str) and cell not in platforms:
+            platforms.append(cell)
+        profile = entry.get("profile_id")
+        if isinstance(profile, str) and profile not in profiles:
+            profiles.append(profile)
+    # Rust admission order: sole run context first, then id
+    # shapes, then per-source catalog and attestation.
+    if len(platforms) != 1:
+        raise ValueError("platform_cell must be unanimous")
+    if len(profiles) != 1:
+        raise ValueError("profile_id must be unanimous")
+    try:
+        check_opaque_id(session.get("session_id"), "session_id")
+        check_opaque_id(platforms[0], "platform_cell")
+        check_opaque_id(profiles[0], "profile_id")
+    except AssertionError as err:
+        raise ValueError("run context id must be opaque: %s" % err)
+    attest_bits(snapshot)
 
 
 def _row_usable(entry):
@@ -1714,14 +1767,18 @@ def require_objects_shape(session):
                 raise ValueError("object must be an object")
             check_opaque_id(entry.get("object_token"), "object_token")
             check_u64(entry.get("generation"), "generation")
-            if entry.get("object_class") not in FROZEN_OBJECT_CLASS:
-                raise ValueError("object_class outside frozen classes")
-            if entry.get("namespace") not in FROZEN_NAMESPACE:
-                raise ValueError("namespace outside frozen namespaces")
-            if entry.get("origin_source") not in SOURCE_CAPABILITIES:
+            for field, vocab, label in (
+                    ("object_class", FROZEN_OBJECT_CLASS, "classes"),
+                    ("namespace", FROZEN_NAMESPACE, "namespaces"),
+                    ("lifecycle_status", FROZEN_LIFECYCLE, "states")):
+                value = entry.get(field)
+                if not isinstance(value, str) or value not in vocab:
+                    raise ValueError(
+                        "%s outside frozen %s" % (field, label))
+            origin = entry.get("origin_source")
+            if not isinstance(origin, str) \
+                    or origin not in SOURCE_CAPABILITIES:
                 raise ValueError("origin_source outside the catalog")
-            if entry.get("lifecycle_status") not in FROZEN_LIFECYCLE:
-                raise ValueError("lifecycle_status outside frozen states")
             check_opaque_id(entry.get("state"), "state")
             handles = entry.get("state_evidence")
             if not isinstance(handles, list):
@@ -1754,8 +1811,9 @@ def rule_satisfied(snapshot, required_sources):
     least one sealed fact whose ``source_id`` equals it. Refusal
     order mirrors the Rust bundle path: seal, terminal and
     finalization shape, scope shape, version gate, objects
-    shapes, then the vacuous and settled checks, so malformed
-    inputs refuse on both sides instead of degrading here.
+    shapes, run-context and attestation admission, then the
+    vacuous and settled checks, so malformed inputs refuse on
+    both sides instead of degrading here.
     """
     if not seal_verified(snapshot):
         return False
@@ -1766,6 +1824,7 @@ def rule_satisfied(snapshot, required_sources):
     sources = require_scope_shape(session)
     require_exposure_version(session)
     require_objects_shape(session)
+    require_bundle_admission(snapshot)
     if not required_sources:
         return False
     if not settled:
@@ -1801,6 +1860,7 @@ def evidence_incomplete(snapshot, required_sources):
     sources = require_scope_shape(session)
     require_exposure_version(session)
     require_objects_shape(session)
+    require_bundle_admission(snapshot)
     if not required_sources:
         return False
     states = [combined_source_state(sources, source)
@@ -3357,6 +3417,24 @@ def test_version_gate_precedes_record_content_on_both_sides():
         mutated["session"]["exposure"]["objects"] = [bad]
         with pytest.raises(ValueError):
             rule_satisfied(mutated, ["sharing-census"])
+    # Unhashable vocabulary values refuse as ValueError, never
+    # escaping as TypeError from the membership checks.
+    for field in ("object_class", "namespace", "origin_source",
+                  "lifecycle_status"):
+        mutated = json.loads(json.dumps(load("sealed_snapshot.json")))
+        mutated["session"]["exposure"]["objects"][0][field] = []
+        with pytest.raises(ValueError):
+            rule_satisfied(mutated, ["sharing-census"])
+    # Mistyped leaves refuse like the Rust bundle test of the
+    # same name: a numeric token and a numeric generation.
+    mistyped = json.loads(json.dumps(load("sealed_snapshot.json")))
+    mistyped["session"]["exposure"]["objects"][0]["object_token"] = 5
+    with pytest.raises(ValueError):
+        rule_satisfied(mistyped, ["sharing-census"])
+    mistyped = json.loads(json.dumps(load("sealed_snapshot.json")))
+    mistyped["session"]["exposure"]["objects"][0]["generation"] = 1
+    with pytest.raises(ValueError):
+        rule_satisfied(mistyped, ["sharing-census"])
 
 
 def test_scope_mirror_matches_rust_bits():
@@ -3487,6 +3565,53 @@ def test_attest_mirror_refuses_contradiction():
         (True, {"sharing-census": (True, True)})
     with pytest.raises(ValueError, match="without usable evidence"):
         attest_bits(tainted)
+
+
+def test_verdict_path_enforces_bundle_admission():
+    # Bundle admission runs inside the verdict path, not just
+    # the standalone mirror (mirrors the Rust twin of this
+    # test): contradiction, unknown sources, mixed run
+    # context, and non-opaque ids refuse instead of
+    # degrading to a verdict.
+    control = load("sealed_empty_stream.json")
+    assert snapshot_verdict(control, ["sharing-census"]) == \
+        "inconclusive"
+    rows = control["session"]["exposure"]["sources"]
+    assert len(rows) == 1
+    contradiction = json.loads(json.dumps(control))
+    contradiction["session"]["exposure"]["sources"][0][
+        "status"] = "unavailable"
+    assert seal_verified(contradiction)
+    with pytest.raises(ValueError, match="without usable evidence"):
+        rule_satisfied(contradiction, ["sharing-census"])
+    with pytest.raises(ValueError, match="without usable evidence"):
+        snapshot_verdict(contradiction, ["sharing-census"])
+    unknown = json.loads(json.dumps(control))
+    unknown["session"]["exposure"]["sources"][0][
+        "source_id"] = "no-such-source"
+    assert seal_verified(unknown)
+    with pytest.raises(ValueError, match="outside the catalog"):
+        rule_satisfied(unknown, ["sharing-census"])
+    with pytest.raises(ValueError, match="outside the catalog"):
+        snapshot_verdict(unknown, ["sharing-census"])
+    mixed = json.loads(json.dumps(control))
+    second = json.loads(json.dumps(rows[0]))
+    second["subject_id"] = "guest-kernel-allocator"
+    second["platform_cell"] = "sev-snp"
+    mixed["session"]["exposure"]["sources"].append(second)
+    assert seal_verified(mixed)
+    with pytest.raises(ValueError, match="must be unanimous"):
+        rule_satisfied(mixed, ["sharing-census"])
+    with pytest.raises(ValueError, match="must be unanimous"):
+        snapshot_verdict(mixed, ["sharing-census"])
+    shapeless = json.loads(json.dumps(control))
+    shapeless["session"]["exposure"]["sources"][0][
+        "platform_cell"] = "has space"
+    assert seal_verified(shapeless)
+    with pytest.raises(ValueError, match="must be opaque"):
+        rule_satisfied(shapeless, ["sharing-census"])
+    with pytest.raises(ValueError, match="must be opaque"):
+        snapshot_verdict(shapeless, ["sharing-census"])
 
 
 def test_persisted_source_scope_needs_matching_facts():
