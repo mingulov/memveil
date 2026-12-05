@@ -298,10 +298,12 @@ fn inconclusive_keeps_within_limit_unexpected_visible() {
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
     assert_eq!(result.evidence_ids, vec!["ev-1".to_string()]);
+    // The count rides the reason suffix (`; ` prefix), never
+    // the truncated details.
     assert!(
         result
             .reason
-            .contains("1 unexpected records (1 of max 1 allowed)"),
+            .contains("; 1 unexpected records (1 of max 1 allowed)"),
         "{}",
         result.reason
     );
@@ -318,6 +320,84 @@ fn inconclusive_keeps_within_limit_unexpected_visible() {
     assert_eq!(
         result.evidence_ids,
         vec!["ev-1".to_string(), "ev-2".to_string()]
+    );
+}
+
+#[test]
+fn inconclusive_count_suffix_cannot_evict_causes() {
+    // The within-limit count rides outside the truncated
+    // details: with an unsettled capture, a clock mismatch,
+    // and one allowed unexpected record, both causal notes
+    // still render beside the count instead of losing to its
+    // leading digit under the byte budget.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].limit_max = 1;
+    policy.clock = "guest_boottime_elapsed".to_string();
+    let input = input_bundle(true, false, &[SOURCE], vec![fact("ev-1", "device")], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("capture unsealed or unsettled"),
+        "{}",
+        result.reason
+    );
+    assert!(
+        result.reason.contains("lacks the policy clock"),
+        "{}",
+        result.reason
+    );
+    assert!(
+        result
+            .reason
+            .contains("; 1 unexpected records (1 of max 1 allowed)"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn inconclusive_obligation_keeps_within_limit_hits() {
+    // An uncertain object keeps the hits the rule did
+    // resolve: the outcome stays partial, but the proved
+    // miss stays in evidence and reason instead of vanishing
+    // with the empty-evidence arm.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.rules[0].limit_max = 1;
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![
+        ("object_class".to_string(), "queue".to_string()),
+        ("source_id".to_string(), SOURCE.to_string()),
+    ];
+    let mut uncertain = object("tok-2", "live");
+    uncertain.uncertain = true;
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![],
+        vec![object("tok-1", "live"), uncertain],
+    );
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert_eq!(result.evidence_ids, vec!["obj-tok-1-1".to_string()]);
+    assert!(
+        result.reason.contains("uncertain object state"),
+        "{}",
+        result.reason
+    );
+    assert!(
+        result
+            .reason
+            .contains("; 1 missing 'released' (1 of max 1 allowed)"),
+        "{}",
+        result.reason
     );
 }
 
@@ -2187,7 +2267,7 @@ fn inconclusive_gaps_survive_detail_truncation() {
     use super::inconclusive_reason;
     let details: Vec<String> = (0..35).map(|n| format!("aaa-note-{n:02}")).collect();
     let gaps = vec!["dma-virtio-paths".to_string()];
-    let reason = inconclusive_reason("r1", details, &gaps, 0);
+    let reason = inconclusive_reason("r1", details, &gaps, 0, "");
     assert!(reason.contains("more)"), "{reason}");
     assert!(
         reason.contains("complete detail missing for: [dma-virtio-paths]"),

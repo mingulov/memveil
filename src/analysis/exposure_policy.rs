@@ -612,7 +612,10 @@ const MAX_RENDER_ITEM_BYTES: usize = 128;
 // closed status), `limit_max` at 20 digits (u64 author
 // input), and record counts at 10 digits each (past that is
 // billions of live structs; the output backstop still
-// refuses any reason that exceeds the bound). The assert
+// refuses any reason that exceeds the bound). The
+// inconclusive arm renders at most two lists, so its
+// within-limit hit suffix (83 bytes worst case at the same
+// digit bounds) stays inside the 367 envelope. The assert
 // trips when the per-list budget constant changes; a fifth
 // list, longer template text, looser id bounds, or wider
 // vocabularies need a manual recount here, with the
@@ -978,6 +981,7 @@ fn inconclusive_reason(
     mut details: Vec<String>,
     gaps: &[String],
     unreportable: u64,
+    hits: &str,
 ) -> String {
     details.sort();
     details.dedup();
@@ -985,8 +989,15 @@ fn inconclusive_reason(
     details.truncate(MAX_REASON_DETAILS);
     let rendered = render_list(&details, rest);
     // Gaps render outside the truncated details so diagnostic
-    // notes can never squeeze them under `(+N more)`.
-    let tail = format!("{}{}", unreportable_suffix(unreportable), gap_suffix(gaps));
+    // notes can never squeeze them under `(+N more)`. The
+    // within-limit hit count rides along for the same reason:
+    // its leading digit would otherwise sort first and evict
+    // the causal notes that explain this outcome.
+    let tail = format!(
+        "{hits}{}{}",
+        unreportable_suffix(unreportable),
+        gap_suffix(gaps)
+    );
     if rendered.is_empty() {
         format!(
             "rule '{rule_id}': cannot resolve{tail}; next: re-run with complete observation or narrow the rule to frozen labels"
@@ -1019,6 +1030,28 @@ fn gap_suffix(gaps: &[String]) -> String {
         String::new()
     } else {
         format!("; complete detail missing for: [{}]", render_list(gaps, 0))
+    }
+}
+
+/// Within-limit unexpected records for an inconclusive fact
+/// reason; empty when every record was expected. Rendered
+/// outside the truncated details (see [`inconclusive_reason`]).
+fn unexpected_suffix(unexpected: usize, limit_max: u64) -> String {
+    if unexpected == 0 {
+        String::new()
+    } else {
+        format!("; {unexpected} unexpected records ({unexpected} of max {limit_max} allowed)")
+    }
+}
+
+/// Within-limit obligation misses for an inconclusive
+/// obligation reason; empty when nothing missed. Rendered
+/// outside the truncated details like the fact suffix.
+fn obligation_hits_suffix(hits: u64, status: &str, limit_max: u64) -> String {
+    if hits == 0 {
+        String::new()
+    } else {
+        format!("; {hits} missing '{status}' ({hits} of max {limit_max} allowed)")
     }
 }
 
@@ -1147,7 +1180,7 @@ fn eval_fact_rule(
             detail_gaps: ctx.detail_gaps.to_vec(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: inconclusive_reason(&rule.rule_id, details, ctx.detail_gaps, 0),
+            reason: inconclusive_reason(&rule.rule_id, details, ctx.detail_gaps, 0, ""),
         };
         return (result, Vec::new());
     }
@@ -1368,15 +1401,11 @@ fn eval_fact_rule(
             // the outcome stays partial, but the allowlist match
             // is still supporting evidence for this result.
             // Within-limit unexpected records join them: each
-            // group keeps its capped share either way.
-            if !unexpected.is_empty() {
-                details.push(format!(
-                    "{} unexpected records ({} of max {} allowed)",
-                    unexpected.len(),
-                    unexpected.len(),
-                    rule.limit_max
-                ));
-            }
+            // group keeps its capped share either way. Their
+            // count rides the reason suffix, never the
+            // truncated details, so it cannot evict the notes
+            // that explain this outcome.
+            let hits_note = unexpected_suffix(unexpected.len(), rule.limit_max);
             let unknown_ids: Vec<String> = unknown.iter().map(|(id, _)| id.clone()).collect();
             PolicyResult {
                 rule_id: rule.rule_id.clone(),
@@ -1387,7 +1416,7 @@ fn eval_fact_rule(
                 detail_gaps: gaps.clone(),
                 exceptions_applied: cap_list(applied, MAX_EVIDENCE_IDS).0,
                 clock_domain: policy.clock.clone(),
-                reason: inconclusive_reason(&rule.rule_id, details, &gaps, 0),
+                reason: inconclusive_reason(&rule.rule_id, details, &gaps, 0, &hits_note),
             }
         }
         "deviates_known" => {
@@ -1527,7 +1556,7 @@ fn eval_obligation_rule(
             detail_gaps: ctx.detail_gaps.to_vec(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: inconclusive_reason(&rule.rule_id, details, ctx.detail_gaps, 0),
+            reason: inconclusive_reason(&rule.rule_id, details, ctx.detail_gaps, 0, ""),
         };
         return (result, Vec::new());
     }
@@ -1756,16 +1785,30 @@ fn eval_obligation_rule(
                     WINDOW_CLOCK_DOMAIN, policy.clock
                 ));
             }
+            // An uncertain object keeps the hits the rule did
+            // resolve: the outcome stays partial, but a proved
+            // miss is still supporting evidence for this
+            // result. The ids cap like every evidence list
+            // while the suffix keeps the exact hit count, so
+            // truncation never hides a within-limit miss.
+            let (ids, _) = cap_list(nonconforming, MAX_EVIDENCE_IDS);
+            let hits_note = obligation_hits_suffix(hits, &obligation.status, rule.limit_max);
             PolicyResult {
                 rule_id: rule.rule_id.clone(),
                 scope_id: policy.subject_scope.clone(),
                 result: outcome.to_string(),
-                evidence_ids: Vec::new(),
+                evidence_ids: ids,
                 missing_sources: ctx.missing.to_vec(),
                 detail_gaps: gaps.clone(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
-                reason: inconclusive_reason(&rule.rule_id, details, &gaps, unreportable),
+                reason: inconclusive_reason(
+                    &rule.rule_id,
+                    details,
+                    &gaps,
+                    unreportable,
+                    &hits_note,
+                ),
             }
         }
         _ => {
