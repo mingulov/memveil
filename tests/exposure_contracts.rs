@@ -645,7 +645,7 @@ fn reseal_round_trip_preserves_the_seal() {
 
 #[test]
 fn noncanonical_line_numbers_fail_the_seal() {
-    // Mirrors the oracle test of the same name over the same
+    // Mirrors the oracle test twin over the same
     // re-sealed bytes: the digest matches, so only the strict
     // parse refusal fails the seal on either side.
     let base = control_line0();
@@ -670,7 +670,7 @@ fn noncanonical_line_numbers_fail_the_seal() {
 
 #[test]
 fn lone_surrogate_line_fails_the_seal() {
-    // Mirrors the oracle test of the same name: the line carries
+    // Mirrors the oracle twin: the line carries
     // a lone-surrogate escape the seal parser refuses.
     let base = control_line0();
     assert_eq!(base.matches("\"hook\":\"synthetic:exposure\"").count(), 1);
@@ -705,7 +705,7 @@ fn normalize_pins_the_depth_boundary() {
 
 #[test]
 fn deep_line_fails_the_seal() {
-    // Mirrors the oracle test of the same name: the envelope is
+    // Mirrors the oracle twin: the envelope is
     // otherwise well-formed (valid kind and sequence), so depth
     // is the refusal under test. (Content would fail next if
     // the limit were lifted; the exact boundary pins live in
@@ -728,7 +728,7 @@ fn deep_line_fails_the_seal() {
 
 #[test]
 fn sequence_raise_precedes_later_framing() {
-    // Mirrors the oracle test of the same name: the line-0
+    // Mirrors the oracle twin: the line-0
     // sequence mismatch errors before line-1 framing runs.
     let spans = entry_spans(SEALED);
     let mut entries: Vec<String> = spans
@@ -755,7 +755,7 @@ fn sequence_raise_precedes_later_framing() {
 
 #[test]
 fn unlisted_source_fact_fails_the_seal() {
-    // Mirrors the oracle test of the same name: a fact from a
+    // Mirrors the oracle twin: a fact from a
     // source with no coverage rows binds nothing, so the seal
     // fails instead of admitting a second profile.
     let base = control_line0();
@@ -783,7 +783,7 @@ fn unlisted_source_fact_fails_the_seal() {
 
 #[test]
 fn detail_gaps_block_absence_on_both_sides() {
-    // Mirrors the oracle test of the same name: sealed detail
+    // Mirrors the oracle twin: sealed detail
     // gaps with positive or unknown loss fail detail while
     // leaving the seal and usability untouched; an explicit
     // zero-loss gap changes nothing.
@@ -845,7 +845,7 @@ fn scope_bits_match_oracle_mirror() {
 
 #[test]
 fn scope_window_rules_match_oracle_mirror() {
-    // Mirrors the oracle test of the same name: a reversed
+    // Mirrors the oracle twin: a reversed
     // capture window is incoherent and a baseline cut past
     // window start fails the window closed (detail false,
     // usability untouched); a cut at start keeps the window.
@@ -883,7 +883,7 @@ fn scope_window_rules_match_oracle_mirror() {
 
 #[test]
 fn scope_session_channel_branches_match_oracle_mirror() {
-    // Mirrors the oracle test of the same name: a partial,
+    // Mirrors the oracle twin: a partial,
     // lossy, or missing session detail channel fails detail
     // for every source while usability stays untouched.
     const BLOCK: &str = "      \"detail\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      },\n";
@@ -914,7 +914,7 @@ fn scope_session_channel_branches_match_oracle_mirror() {
 
 #[test]
 fn scope_group_cover_branches_match_oracle_mirror() {
-    // Mirrors the oracle test of the same name: jointly
+    // Mirrors the oracle twin: jointly
     // covering rows settle detail only within one (subject,
     // phase) group; a split subject or a split phase leaves
     // every group short of the window.
@@ -962,7 +962,7 @@ fn scope_group_cover_branches_match_oracle_mirror() {
 
 #[test]
 fn malformed_row_status_refuses_on_both_sides() {
-    // Mirrors the oracle test of the same name: a row naming a
+    // Mirrors the oracle twin: a row naming a
     // source without a string status refuses the scope read
     // instead of degrading to a verdict.
     assert_eq!(
@@ -978,7 +978,7 @@ fn malformed_row_status_refuses_on_both_sides() {
 
 #[test]
 fn session_block_depth_refuses_on_both_sides() {
-    // Mirrors the oracle test of the same name: depth past the
+    // Mirrors the oracle twin: depth past the
     // limit refuses the whole snapshot parse, whatever the
     // bytes would otherwise prove.
     assert_eq!(SEALED.matches("\"session\": {").count(), 1);
@@ -997,7 +997,7 @@ fn session_block_depth_refuses_on_both_sides() {
 
 #[test]
 fn session_block_float_refuses() {
-    // Mirrors the oracle test of the same name: a float in the
+    // Mirrors the oracle twin: a float in the
     // session block refuses the whole snapshot parse.
     assert_eq!(SEALED.matches("\"line_count\": \"3\"").count(), 1);
     let floated = SEALED.replace("\"line_count\": \"3\"", "\"line_count\": 3.0");

@@ -285,10 +285,10 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
     // Document order: scope, platform/profile, sources,
     // clock, bindings, rules, exceptions. The gate owns every
     // check over data the evaluator reads (join keys, echoed
-    // identities, structural bounds); file-only metadata
-    // (policy id, binding keys/targets, notes, findings) and
-    // matched label values stay reader-only, with the output
-    // backstop covering anything echoed.
+    // identities, matched labels, structural bounds); only
+    // file-only metadata stays reader-only (policy id,
+    // binding keys/targets, notes, findings: never
+    // evaluated).
     if policy.subject_scope.is_empty() {
         return Err(PolicyError::new(
             "empty-scope",

@@ -1458,11 +1458,13 @@ def _scope_folded(snapshot):
     """Shared per-source fold for the scope and attest mirrors.
 
     Returns (settled, start, end, have_window, session_clear,
-    gaps_clear, order, states) where each state carries the
-    worst-first (rank, status, usable) candidate, the
-    all-rows-complete flag, and the per-(subject, phase) span
-    groups. Raises on malformed scope inputs like the Rust
-    readers.
+    gaps_clear, order, states, platforms, profiles) where each
+    state carries the worst-first (rank, status, usable)
+    candidate, the all-rows-complete flag, and the
+    per-(subject, phase) span groups, and the run-context
+    lists carry the distinct string cells and profiles of
+    rows with a string id (exactly like the Rust fold).
+    Raises on malformed scope inputs like the Rust readers.
     """
     session = snapshot.get("session")
     if not isinstance(session, dict):
@@ -1497,12 +1499,20 @@ def _scope_folded(snapshot):
     gaps_clear = have_window and _detail_gaps_clear(lines, start, end)
     states = {}
     order = []
+    platforms = []
+    profiles = []
     for entry in sources:
         if not isinstance(entry, dict):
             continue
         sid = entry.get("source_id")
         if not isinstance(sid, str):
             continue
+        cell = entry.get("platform_cell")
+        if isinstance(cell, str) and cell not in platforms:
+            platforms.append(cell)
+        profile = entry.get("profile_id")
+        if isinstance(profile, str) and profile not in profiles:
+            profiles.append(profile)
         if sid not in states:
             order.append(sid)
             states[sid] = {"worst": None, "complete": True,
@@ -1524,7 +1534,7 @@ def _scope_folded(snapshot):
         else:
             fold["groups"][key].append(span)
     return (settled, start, end, have_window, session_clear,
-            gaps_clear, order, states)
+            gaps_clear, order, states, platforms, profiles)
 
 
 def _fold_covered(fold, start, end, have_window):
@@ -1546,7 +1556,7 @@ def scope_bits(snapshot):
     derivation bugs fail here, not just in Rust tests.
     """
     (settled, start, end, have_window, session_clear,
-     gaps_clear, order, states) = _scope_folded(snapshot)
+     gaps_clear, order, states, _, _) = _scope_folded(snapshot)
     out = {}
     for sid in order:
         fold = states[sid]
@@ -1558,18 +1568,10 @@ def scope_bits(snapshot):
     return settled, out
 
 
-def attest_bits(snapshot):
-    """(settled, {source: (usable, detail)}) mirroring Rust attestation.
-
-    `scope_bits` plus the `VerifiedScope::attest` per-source
-    rule: catalog sources only, usability needs a present
-    source with an available or partial status and usable
-    quality, and complete detail without usable evidence
-    refuses instead of degrading. Raises like the Rust
-    attestation.
-    """
+def _attest_folded(folded):
+    """Attestation bits over one shared fold (see `attest_bits`)."""
     (settled, start, end, have_window, session_clear,
-     gaps_clear, order, states) = _scope_folded(snapshot)
+     gaps_clear, order, states, _, _) = folded
     out = {}
     for sid in order:
         if sid not in SOURCE_CAPABILITIES:
@@ -1589,16 +1591,29 @@ def attest_bits(snapshot):
     return settled, out
 
 
+def attest_bits(snapshot):
+    """(settled, {source: (usable, detail)}) mirroring Rust attestation.
+
+    `scope_bits` plus the `VerifiedScope::attest` per-source
+    rule: catalog sources only, usability needs a present
+    source with an available or partial status and usable
+    quality, and complete detail without usable evidence
+    refuses instead of degrading. Raises like the Rust
+    attestation.
+    """
+    return _attest_folded(_scope_folded(snapshot))
+
+
 def require_bundle_admission(snapshot):
     """Refuse exactly the bundles Rust refuses before evaluation.
 
     Mirrors `from_snapshot` admission after the seal, in the
-    same order: sole opaque platform and profile run context,
-    an opaque session id, then per-source catalog membership
-    and the attestation rule (via `attest_bits`, whose raise
-    effect is the point here; verdict bits stay with the
-    combined source states below). Callers run the shape,
-    version, and objects guards first.
+    same order: event lines, sole platform and profile run
+    context, terminal vocabulary, opaque ids, then per-source
+    catalog membership and the attestation rule. The fold
+    runs once and serves every check below; verdict bits
+    stay with the combined source states. Callers run the
+    shape, version, and objects guards first.
     """
     session = snapshot.get("session")
     if not isinstance(session, dict):
@@ -1609,22 +1624,8 @@ def require_bundle_admission(snapshot):
     sources = exposure.get("sources")
     if not isinstance(sources, list):
         raise ValueError("sources must be an array")
-    platforms = []
-    profiles = []
-    for entry in sources:
-        # Rows without a string id never reach the Rust fold
-        # or its run context; skipping them here keeps both
-        # readers blind to the same rows.
-        if not isinstance(entry, dict):
-            continue
-        if not isinstance(entry.get("source_id"), str):
-            continue
-        cell = entry.get("platform_cell")
-        if isinstance(cell, str) and cell not in platforms:
-            platforms.append(cell)
-        profile = entry.get("profile_id")
-        if isinstance(profile, str) and profile not in profiles:
-            profiles.append(profile)
+    folded = _scope_folded(snapshot)
+    (_, _, _, _, _, _, _, _, platforms, profiles) = folded
     # Rust admission order: sole run context, terminal
     # vocabulary, id shapes, then per-source catalog and
     # attestation.
@@ -1646,7 +1647,7 @@ def require_bundle_admission(snapshot):
         check_opaque_id(profiles[0], "profile_id")
     except AssertionError as err:
         raise ValueError("run context id must be opaque: %s" % err)
-    attest_bits(snapshot)
+    _attest_folded(folded)
 
 
 def _row_usable(entry):
@@ -2146,7 +2147,7 @@ def test_fact_interval_and_profile_bind_to_session():
 def test_unlisted_source_fact_fails_the_seal():
     # A fact from a source with no coverage rows binds nothing:
     # it must not smuggle a second profile past run-context
-    # derivation. Mirrors the Rust seal test of the same name.
+    # derivation. Mirrors the Rust seal test twin.
     def unlisted(event):
         event["data"]["source_id"] = "dma-virtio-paths"
         event["source"]["profile_id"] = "second-profile"
@@ -2253,7 +2254,7 @@ def test_lone_surrogate_line_fails_the_seal():
 
 
 def test_deep_line_fails_the_seal():
-    # Mirrors the Rust seal test of the same name: the envelope
+    # Mirrors the Rust seal twin: the envelope
     # is otherwise well-formed (valid kind and sequence), so
     # depth is the refusal under test. (Content would fail next
     # if the limit were lifted; the exact boundary pins live in
@@ -2334,7 +2335,7 @@ def test_session_block_float_refuses():
 
 
 def test_session_block_depth_refuses_on_both_sides():
-    # Mirrors the Rust seal test of the same name: depth past
+    # Mirrors the Rust seal twin: depth past
     # the limit refuses the whole snapshot parse.
     with open(os.path.join(FIX, "sealed_snapshot.json"),
               encoding="utf-8") as handle:
@@ -3417,7 +3418,7 @@ def test_persisted_shape_refusals_refused():
 
 
 def test_malformed_row_status_refuses_on_both_sides():
-    # Mirrors the Rust scope test of the same name: a row
+    # Mirrors the Rust scope twin: a row
     # naming a source without a string status refuses the
     # verdict path instead of degrading to a verdict.
     for mutate, label in ((lambda row: row.pop("status"),
@@ -3469,7 +3470,7 @@ def test_verdict_guards_precede_settled_and_vacuous_checks():
 def test_version_gate_precedes_record_content_on_both_sides():
     # Refusal order is seal, shapes, version, content: a legacy
     # bundle with malformed objects raises at the version gate
-    # (mirrors the Rust bundle test of the same name), while
+    # (mirrors the Rust bundle test twin), while
     # the same malformed objects on a current bundle raise at
     # the objects read instead of satisfying.
     legacy = json.loads(json.dumps(load("sealed_legacy_exposure.json")))

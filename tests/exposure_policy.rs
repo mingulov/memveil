@@ -797,7 +797,7 @@ fn detail_denied_blocks_absence_but_keeps_presence() {
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
     assert!(
-        result.reason.contains("lacks complete detail"),
+        result.reason.contains("complete detail missing for:"),
         "{}",
         result.reason
     );
@@ -901,7 +901,7 @@ fn coverage_must_cover_the_capture_window() {
         let result = only(&out.results);
         assert_eq!(result.result, "inconclusive", "{label}");
         assert!(
-            result.reason.contains("lacks complete detail evidence"),
+            result.reason.contains("complete detail missing for:"),
             "{label}: {}",
             result.reason
         );
@@ -971,7 +971,7 @@ fn detail_loss_blocks_absence() {
         let result = only(&out.results);
         assert_eq!(result.result, "inconclusive", "{label}");
         assert!(
-            result.reason.contains("lacks complete detail evidence"),
+            result.reason.contains("complete detail missing for:"),
             "{label}: {}",
             result.reason
         );
@@ -1048,7 +1048,7 @@ fn sealed_gaps_gate_absence_by_loss() {
         assert_eq!(result.result, expect, "{label}");
         if expect == "inconclusive" {
             assert!(
-                result.reason.contains("lacks complete detail evidence"),
+                result.reason.contains("complete detail missing for:"),
                 "{label}: {}",
                 result.reason
             );
@@ -1080,7 +1080,7 @@ fn session_detail_loss_blocks_absence() {
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
     assert!(
-        result.reason.contains("lacks complete detail evidence"),
+        result.reason.contains("complete detail missing for:"),
         "{}",
         result.reason
     );
@@ -1128,7 +1128,7 @@ fn split_subjects_do_not_cover_together() {
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
     assert!(
-        result.reason.contains("lacks complete detail evidence"),
+        result.reason.contains("complete detail missing for:"),
         "{}",
         result.reason
     );
@@ -1327,7 +1327,7 @@ fn bundle_admission_refuses_like_oracle() {
 
 #[test]
 fn admission_ignores_id_less_rows_like_oracle() {
-    // Mirrors the oracle test of the same name: rows without
+    // Mirrors the oracle twin: rows without
     // a string source id never reach run context, so an
     // id-less row carrying a second platform changes
     // nothing, while an id-less only row leaves no platform
@@ -1352,7 +1352,7 @@ fn admission_ignores_id_less_rows_like_oracle() {
 
 #[test]
 fn admission_refuses_unknown_terminal_status_like_oracle() {
-    // Mirrors the oracle test of the same name: an unknown
+    // Mirrors the oracle twin: an unknown
     // terminal status refuses admission instead of binding
     // an unsettled scope.
     const TERMINAL: &str = "\"terminal\": {\n        \"status\": \"complete_for_scope\",";
@@ -1665,6 +1665,11 @@ fn compound_gate_defects_follow_document_order_on_both_paths() {
     assert_eq!(refuse_code(&text), "bad-id");
     let text = CLOSED_POLICY.replace(
         r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        r#""selector": {"semantics": "café"}"#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
         "\"selector\": {\"semantics\": \"a\\u0001b\"}",
     );
     assert_eq!(refuse_code(&text), "control-in-label");
@@ -1675,6 +1680,13 @@ fn compound_gate_defects_follow_document_order_on_both_paths() {
         "\"values\": [\"a\\u0001b\"]",
     );
     assert_eq!(refuse_code(&text), "control-in-label");
+    let text = CLOSED_POLICY.replace(
+        r#""values": ["host-device"]"#,
+        &format!(r#""values": ["{}"]"#, "x".repeat(65)),
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(r#""values": ["host-device"]"#, r#""values": ["café"]"#);
+    assert_eq!(refuse_code(&text), "bad-id");
     // Label defects compound in document order on the file
     // path too: scope before labels, join keys before rules.
     let text = CLOSED_POLICY
@@ -1697,6 +1709,16 @@ fn compound_gate_defects_follow_document_order_on_both_paths() {
             "\"values\": [\"a\\u0001b\"]",
         );
     assert_eq!(refuse_code(&text), "unknown-platform");
+    let text = CLOSED_POLICY
+        .replace(
+            r#""subject_scope": "virtio-queue-lifetimes""#,
+            r#""subject_scope": """#,
+        )
+        .replace(
+            r#""profile": "synthetic-offline""#,
+            r#""profile": "has space""#,
+        );
+    assert_eq!(refuse_code(&text), "empty-scope");
 }
 
 #[test]

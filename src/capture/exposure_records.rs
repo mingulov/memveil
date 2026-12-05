@@ -3398,16 +3398,19 @@ impl UngatedScope {
 fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError> {
     let shaped = scope_inputs_shaped(top)?;
     let window = shaped.window;
-    Ok(shaped.apply(session_gaps_clear(top, window)))
+    // A closed session channel already fails the gate: skip
+    // the line scan whose verdict cannot affect any bit.
+    let session_clear = shaped.session_clear;
+    Ok(shaped.apply(session_clear && session_gaps_clear(top, window)))
 }
 
 /// Scope shapes, folds, and run context without the sealed
 /// gap verdict.
 ///
-/// Shared by the single-shot reader (which scans lines for
-/// gaps alone) and the combined bundle read (which replays
-/// lines once for facts and gaps together), so both combine
-/// rows identically.
+/// Shared by the single-shot reader (which visits lines for
+/// the gap verdict alone) and the combined bundle read
+/// (which visits lines once for facts and gaps together),
+/// so both combine rows identically.
 fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, SealError> {
     let Some(JsonValue::Object(session)) = find_field(top, "session") else {
         return Err(SealError::new("session", "expected object"));

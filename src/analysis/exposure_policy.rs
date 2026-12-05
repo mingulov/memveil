@@ -613,10 +613,10 @@ const MAX_RENDER_ITEM_BYTES: usize = 128;
 // input), and record counts at 10 digits each (past that is
 // billions of live structs; the output backstop still
 // refuses any reason that exceeds the bound). The assert
-// trips on list-count and list-budget changes; longer
-// template text, looser id bounds, and wider vocabularies
-// need a manual recount here, with the backstop enforcing
-// at runtime meanwhile.
+// trips when the per-list budget constant changes; a fifth
+// list, longer template text, looser id bounds, or wider
+// vocabularies need a manual recount here, with the
+// backstop enforcing at runtime meanwhile.
 const _: () = assert!(4 * MAX_RENDER_LIST_BYTES + 367 <= POLICY_REASON_MAX_BYTES);
 
 /// Render capped ids within a byte budget, folding overflow into
@@ -842,8 +842,11 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
     // Required-source membership settles once: per-rule resolution
     // probes the set instead of scanning the list, and exceptions
     // index by rule once, so evaluation stays linear in rules
-    // times records up to log factors from id sorting and one
-    // binary search per unexpected id against its covered set.
+    // times records up to log factors from id sorting (per-rule
+    // covered, unknown, unexpected, duration, gap, exception,
+    // evidence, and reason-details lists; pass-level missing,
+    // detail, result, and unselected lists) and one binary
+    // search per matched id against its covered set.
     let required: HashSet<&str> = policy.required_sources.iter().map(String::as_str).collect();
     let mut by_rule: HashMap<&str, Vec<&Exception>> = HashMap::new();
     for exc in &policy.exceptions {
@@ -970,16 +973,29 @@ fn unavailable_reason(
     )
 }
 
-fn inconclusive_reason(rule_id: &str, mut details: Vec<String>, unreportable: u64) -> String {
+fn inconclusive_reason(
+    rule_id: &str,
+    mut details: Vec<String>,
+    gaps: &[String],
+    unreportable: u64,
+) -> String {
     details.sort();
     details.dedup();
     let rest = details.len().saturating_sub(MAX_REASON_DETAILS);
     details.truncate(MAX_REASON_DETAILS);
     let rendered = render_list(&details, rest);
-    format!(
-        "rule '{rule_id}': cannot resolve: {rendered}{}; next: re-run with complete observation or narrow the rule to frozen labels",
-        unreportable_suffix(unreportable)
-    )
+    // Gaps render outside the truncated details so diagnostic
+    // notes can never squeeze them under `(+N more)`.
+    let tail = format!("{}{}", unreportable_suffix(unreportable), gap_suffix(gaps));
+    if rendered.is_empty() {
+        format!(
+            "rule '{rule_id}': cannot resolve{tail}; next: re-run with complete observation or narrow the rule to frozen labels"
+        )
+    } else {
+        format!(
+            "rule '{rule_id}': cannot resolve: {rendered}{tail}; next: re-run with complete observation or narrow the rule to frozen labels"
+        )
+    }
 }
 
 fn missing_suffix(missing: &[String]) -> String {
@@ -1121,10 +1137,7 @@ fn eval_fact_rule(
             };
             return (result, Vec::new());
         }
-        let mut details = selector_details;
-        for gap in ctx.detail_gaps {
-            details.push(format!("source '{gap}' lacks complete detail evidence"));
-        }
+        let details = selector_details;
         let result = PolicyResult {
             rule_id: rule.rule_id.clone(),
             scope_id: policy.subject_scope.clone(),
@@ -1134,7 +1147,7 @@ fn eval_fact_rule(
             detail_gaps: ctx.detail_gaps.to_vec(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: inconclusive_reason(&rule.rule_id, details, 0),
+            reason: inconclusive_reason(&rule.rule_id, details, ctx.detail_gaps, 0),
         };
         return (result, Vec::new());
     }
@@ -1326,9 +1339,6 @@ fn eval_fact_rule(
         },
         "inconclusive" => {
             let mut details: Vec<String> = Vec::new();
-            for gap in &gaps {
-                details.push(format!("source '{gap}' lacks complete detail evidence"));
-            }
             details.extend(capability_unresolved.clone());
             if !input.scope.absence_proved() {
                 details.push("capture unsealed or unsettled; absence unproved".to_string());
@@ -1377,7 +1387,7 @@ fn eval_fact_rule(
                 detail_gaps: gaps.clone(),
                 exceptions_applied: cap_list(applied, MAX_EVIDENCE_IDS).0,
                 clock_domain: policy.clock.clone(),
-                reason: inconclusive_reason(&rule.rule_id, details, 0),
+                reason: inconclusive_reason(&rule.rule_id, details, &gaps, 0),
             }
         }
         "deviates_known" => {
@@ -1507,10 +1517,7 @@ fn eval_obligation_rule(
             };
             return (result, Vec::new());
         }
-        let mut details = selector_details;
-        for gap in ctx.detail_gaps {
-            details.push(format!("source '{gap}' lacks complete detail evidence"));
-        }
+        let details = selector_details;
         let result = PolicyResult {
             rule_id: rule.rule_id.clone(),
             scope_id: policy.subject_scope.clone(),
@@ -1520,7 +1527,7 @@ fn eval_obligation_rule(
             detail_gaps: ctx.detail_gaps.to_vec(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
-            reason: inconclusive_reason(&rule.rule_id, details, 0),
+            reason: inconclusive_reason(&rule.rule_id, details, ctx.detail_gaps, 0),
         };
         return (result, Vec::new());
     }
@@ -1737,9 +1744,6 @@ fn eval_obligation_rule(
             reason: unavailable_reason(&rule.rule_id, ctx.missing, &gaps, unreportable),
         },
         "inconclusive" => {
-            for gap in &gaps {
-                details.push(format!("source '{gap}' lacks complete detail evidence"));
-            }
             if class_unresolved {
                 details.push("unresolved object class without a source dimension".to_string());
             }
@@ -1761,7 +1765,7 @@ fn eval_obligation_rule(
                 detail_gaps: gaps.clone(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
-                reason: inconclusive_reason(&rule.rule_id, details, unreportable),
+                reason: inconclusive_reason(&rule.rule_id, details, &gaps, unreportable),
             }
         }
         _ => {

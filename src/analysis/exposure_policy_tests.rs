@@ -1923,6 +1923,7 @@ fn code_built_join_keys_face_the_gate_in_document_order() {
     for (value, code, label) in [
         ("".to_string(), "bad-id", "empty selector label"),
         ("s".repeat(65), "bad-id", "long selector label"),
+        ("café".to_string(), "bad-id", "non-ascii selector label"),
         ("a\x01b".to_string(), "control-in-label", "control selector"),
     ] {
         let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
@@ -1932,6 +1933,8 @@ fn code_built_join_keys_face_the_gate_in_document_order() {
     }
     for (value, code, label) in [
         ("".to_string(), "bad-id", "empty exception label"),
+        ("x".repeat(65), "bad-id", "long exception label"),
+        ("café".to_string(), "bad-id", "non-ascii exception label"),
         (
             "a\x01b".to_string(),
             "control-in-label",
@@ -1998,6 +2001,11 @@ fn compound_gate_defects_follow_document_order_on_both_paths() {
     policy.exceptions[0].values = vec!["a\x01b".to_string()];
     let err = validate_policy(&policy).expect_err("platform first");
     assert_eq!(err.code, "unknown-platform");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.subject_scope = String::new();
+    policy.profile = "has space".to_string();
+    let err = validate_policy(&policy).expect_err("scope first");
+    assert_eq!(err.code, "empty-scope");
 }
 
 #[test]
@@ -2172,6 +2180,22 @@ fn selector_key_order_never_decides_unknown_vs_no_hit() {
 }
 
 #[test]
+fn inconclusive_gaps_survive_detail_truncation() {
+    // Gaps render outside the truncated details list: even
+    // when 35 diagnostic notes squeeze under `(+N more)`,
+    // the required gap stays named in full.
+    use super::inconclusive_reason;
+    let details: Vec<String> = (0..35).map(|n| format!("aaa-note-{n:02}")).collect();
+    let gaps = vec!["dma-virtio-paths".to_string()];
+    let reason = inconclusive_reason("r1", details, &gaps, 0);
+    assert!(reason.contains("more)"), "{reason}");
+    assert!(
+        reason.contains("complete detail missing for: [dma-virtio-paths]"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn unresolved_selector_keeps_known_required_gaps_visible() {
     // Pre-resolution returns still report the required gaps:
     // they are catalog-validated and selector independent,
@@ -2193,7 +2217,7 @@ fn unresolved_selector_keeps_known_required_gaps_visible() {
     assert_eq!(result.missing_sources, Vec::<String>::new());
     assert_eq!(result.detail_gaps, vec![SOURCE.to_string()]);
     assert!(
-        result.reason.contains("lacks complete detail evidence"),
+        result.reason.contains("complete detail missing for:"),
         "{}",
         result.reason
     );
@@ -2620,7 +2644,7 @@ fn detail_incomplete_origin_blocks_obligation() {
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
     assert!(
-        result.reason.contains("lacks complete detail evidence"),
+        result.reason.contains("complete detail missing for:"),
         "{}",
         result.reason
     );
@@ -2644,7 +2668,7 @@ fn usable_without_complete_detail_blocks_absence() {
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
     assert!(
-        result.reason.contains("lacks complete detail"),
+        result.reason.contains("complete detail missing for:"),
         "{}",
         result.reason
     );
