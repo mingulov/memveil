@@ -1451,17 +1451,15 @@ def require_scope_shape(session):
     return sources
 
 
-def scope_bits(snapshot):
-    """(settled, {source: (usable, detail)}) mirroring Rust scope readers.
+def _scope_folded(snapshot):
+    """Shared per-source fold for the scope and attest mirrors.
 
-    Independent reimplementation of `snapshot_scope_inputs`
-    plus attestation bits: settlement from terminal,
-    finalization and loss; usability worst-first; detail from
-    complete rows with known-zero loss covering the capture
-    window per (subject, phase), gated by session detail and
-    sealed detail gaps. Raises on malformed scope inputs like
-    the Rust readers. This mirror exists so derivation bugs
-    fail here, not just in Rust tests.
+    Returns (settled, start, end, have_window, session_clear,
+    gaps_clear, order, states) where each state carries the
+    worst-first (rank, status, usable) candidate, the
+    all-rows-complete flag, and the per-(subject, phase) span
+    groups. Raises on malformed scope inputs like the Rust
+    readers.
     """
     session = snapshot.get("session")
     if not isinstance(session, dict):
@@ -1472,7 +1470,13 @@ def scope_bits(snapshot):
     try:
         start = check_u64(window["start_ns"], "window")
         end = check_u64(window["end_ns"], "window")
-        have_window = True
+        baseline = check_u64(window["baseline_start_ns"], "window") \
+            if "baseline_start_ns" in window else None
+        # Mirrors the Rust session-window rule exactly: a
+        # reversed window is incoherent, and a baseline cut
+        # past window start fails the window closed.
+        have_window = not (start > end or
+                            (baseline is not None and baseline > start))
     except (AssertionError, KeyError, TypeError):
         start, end, have_window = 0, 0, False
     sources = require_scope_shape(session)
@@ -1516,16 +1520,65 @@ def scope_bits(snapshot):
             fold["complete"] = False
         else:
             fold["groups"][key].append(span)
+    return (settled, start, end, have_window, session_clear,
+            gaps_clear, order, states)
+
+
+def _fold_covered(fold, start, end, have_window):
+    """True when every observed group covers the window."""
+    return have_window and bool(fold["groups"]) and all(
+        _spans_cover(spans, start, end)
+        for spans in fold["groups"].values())
+
+
+def scope_bits(snapshot):
+    """(settled, {source: (usable, detail)}) mirroring Rust scope readers.
+
+    Independent reimplementation of `snapshot_scope_inputs`:
+    settlement from terminal, finalization and loss; usability
+    worst-first; detail from complete rows with known-zero loss
+    covering the capture window per (subject, phase), gated by
+    session detail and sealed detail gaps. Raises on malformed
+    scope inputs like the Rust readers. This mirror exists so
+    derivation bugs fail here, not just in Rust tests.
+    """
+    (settled, start, end, have_window, session_clear,
+     gaps_clear, order, states) = _scope_folded(snapshot)
     out = {}
     for sid in order:
         fold = states[sid]
         _, _, usable = fold["worst"]
-        covered = have_window and bool(fold["groups"]) and all(
-            _spans_cover(spans, start, end)
-            for spans in fold["groups"].values())
+        covered = _fold_covered(fold, start, end, have_window)
         out[sid] = (usable,
                     fold["complete"] and covered
                     and session_clear and gaps_clear)
+    return settled, out
+
+
+def attest_bits(snapshot):
+    """(settled, {source: (usable, detail)}) mirroring Rust attestation.
+
+    `scope_bits` plus the `VerifiedScope::attest` per-source
+    rule: usability needs a present source with an available
+    or partial status and usable quality, and complete detail
+    without usable evidence refuses instead of degrading.
+    Raises on contradiction like the Rust attestation.
+    """
+    (settled, start, end, have_window, session_clear,
+     gaps_clear, order, states) = _scope_folded(snapshot)
+    out = {}
+    for sid in order:
+        fold = states[sid]
+        _, status, usable = fold["worst"]
+        attested = status in ("available", "partial") and usable
+        covered = _fold_covered(fold, start, end, have_window)
+        detail = fold["complete"] and covered \
+            and session_clear and gaps_clear
+        if detail and not attested:
+            raise ValueError(
+                "source %r claims complete detail "
+                "without usable evidence" % sid)
+        out[sid] = (attested, detail)
     return settled, out
 
 
@@ -1633,6 +1686,66 @@ def require_exposure_version(session):
         raise ValueError("snapshot is not the exposure session version")
 
 
+FROZEN_BOUNDARY_TYPE = ("revert_boundary", "declared_duration")
+UNCERTAINTY_FLAGS = ("alias_unknown", "reuse_unknown",
+                      "loss_unknown", "events_missed")
+
+
+def require_objects_shape(session):
+    """Session objects in bundle-reading shape, or raise like Rust.
+
+    Mirrors the Rust objects reader exactly: the objects array
+    must exist, every entry must be an object with the required
+    string fields, opaque ids, a canonical in-range generation,
+    closed vocabularies, and a four-flag uncertainty block. An
+    absent expected boundary is fine; a present one must carry
+    a closed type and an opaque reference. Entry counts stay
+    uncapped like the Rust read (no row cap at runtime).
+    """
+    exposure = session.get("exposure")
+    if not isinstance(exposure, dict):
+        raise ValueError("exposure must be an object")
+    objects = exposure.get("objects")
+    if not isinstance(objects, list):
+        raise ValueError("objects must be an array")
+    try:
+        for entry in objects:
+            if not isinstance(entry, dict):
+                raise ValueError("object must be an object")
+            check_opaque_id(entry.get("object_token"), "object_token")
+            check_u64(entry.get("generation"), "generation")
+            if entry.get("object_class") not in FROZEN_OBJECT_CLASS:
+                raise ValueError("object_class outside frozen classes")
+            if entry.get("namespace") not in FROZEN_NAMESPACE:
+                raise ValueError("namespace outside frozen namespaces")
+            if entry.get("origin_source") not in SOURCE_CAPABILITIES:
+                raise ValueError("origin_source outside the catalog")
+            if entry.get("lifecycle_status") not in FROZEN_LIFECYCLE:
+                raise ValueError("lifecycle_status outside frozen states")
+            check_opaque_id(entry.get("state"), "state")
+            handles = entry.get("state_evidence")
+            if not isinstance(handles, list):
+                raise ValueError("state_evidence must be an array")
+            for handle in handles:
+                check_opaque_id(handle, "state_evidence")
+            boundary = entry.get("expected_boundary")
+            if boundary is not None:
+                if not isinstance(boundary, dict):
+                    raise ValueError("expected_boundary must be an object")
+                if boundary.get("boundary_type") not in FROZEN_BOUNDARY_TYPE:
+                    raise ValueError("boundary_type outside frozen types")
+                check_opaque_id(boundary.get("reference"), "reference")
+            flags = entry.get("uncertainty")
+            if not isinstance(flags, dict):
+                raise ValueError("uncertainty must be an object")
+            for name in UNCERTAINTY_FLAGS:
+                if not isinstance(flags.get(name), bool):
+                    raise ValueError(
+                        "uncertainty flag %r must be a boolean" % name)
+    except AssertionError as err:
+        raise ValueError("malformed objects entry: %s" % err)
+
+
 def rule_satisfied(snapshot, required_sources):
     """A rule is satisfied only by sealed, settled, covering evidence.
 
@@ -1640,9 +1753,9 @@ def rule_satisfied(snapshot, required_sources):
     metadata alone never satisfies: every required source needs at
     least one sealed fact whose ``source_id`` equals it. Refusal
     order mirrors the Rust bundle path: seal, terminal and
-    finalization shape, scope shape, version gate, then the
-    vacuous and settled checks, so malformed inputs refuse on
-    both sides instead of degrading here.
+    finalization shape, scope shape, version gate, objects
+    shapes, then the vacuous and settled checks, so malformed
+    inputs refuse on both sides instead of degrading here.
     """
     if not seal_verified(snapshot):
         return False
@@ -1652,6 +1765,7 @@ def rule_satisfied(snapshot, required_sources):
     settled = snapshot_settled(session)
     sources = require_scope_shape(session)
     require_exposure_version(session)
+    require_objects_shape(session)
     if not required_sources:
         return False
     if not settled:
@@ -1686,6 +1800,7 @@ def evidence_incomplete(snapshot, required_sources):
         raise ValueError("session must be an object")
     sources = require_scope_shape(session)
     require_exposure_version(session)
+    require_objects_shape(session)
     if not required_sources:
         return False
     states = [combined_source_state(sources, source)
@@ -3195,6 +3310,43 @@ def test_verdict_guards_precede_settled_and_vacuous_checks():
         snapshot_verdict(legacy, ["sharing-census"])
 
 
+def test_version_gate_precedes_record_content_on_both_sides():
+    # Refusal order is seal, shapes, version, content: a legacy
+    # bundle with malformed objects raises at the version gate
+    # (mirrors the Rust bundle test of the same name), while
+    # the same malformed objects on a current bundle raise at
+    # the objects read instead of satisfying.
+    legacy = json.loads(json.dumps(load("sealed_legacy_exposure.json")))
+    assert seal_verified(legacy), "legacy seal verifies its lines"
+    legacy["session"]["exposure"]["objects"] = [5]
+    with pytest.raises(ValueError, match="exposure session version"):
+        rule_satisfied(legacy, ["sharing-census"])
+    with pytest.raises(ValueError, match="exposure session version"):
+        snapshot_verdict(legacy, ["sharing-census"])
+    current = json.loads(json.dumps(load("sealed_snapshot.json")))
+    assert seal_verified(current), "control seals"
+    current["session"]["exposure"]["objects"] = [5]
+    with pytest.raises(ValueError, match="object"):
+        rule_satisfied(current, ["sharing-census"])
+    with pytest.raises(ValueError, match="object"):
+        snapshot_verdict(current, ["sharing-census"])
+    # Entry content mirrors the Rust object reader: an empty
+    # entry and a bad-vocabulary entry refuse like Rust.
+    for bad in ({}, {"object_token": "tok-9", "generation": "1",
+                     "object_class": "queue", "namespace": "session_token",
+                     "origin_source": "no-such-source",
+                     "lifecycle_status": "live", "state": "shared",
+                     "state_evidence": [],
+                     "uncertainty": {"alias_unknown": False,
+                                     "reuse_unknown": False,
+                                     "loss_unknown": False,
+                                     "events_missed": False}}):
+        mutated = json.loads(json.dumps(load("sealed_snapshot.json")))
+        mutated["session"]["exposure"]["objects"] = [bad]
+        with pytest.raises(ValueError):
+            rule_satisfied(mutated, ["sharing-census"])
+
+
 def test_scope_mirror_matches_rust_bits():
     # Bit-equality with the Rust scope readers (see the Rust
     # twin of this test): (settled, {source: (usable,
@@ -3220,6 +3372,109 @@ def test_scope_mirror_matches_rust_bits():
     for (name, settled, sources) in cases:
         got = scope_bits(load(name))
         assert got == (settled, sources), "%s bits %r" % (name, got)
+        attested = attest_bits(load(name))
+        assert attested == (settled, sources), \
+            "%s attested bits %r" % (name, attested)
+
+
+def test_scope_mirror_window_rules():
+    # The window rule mirrors the Rust session window exactly:
+    # a reversed window is incoherent and a baseline cut past
+    # window start fails the window closed (detail false,
+    # usability untouched). Mirrors the Rust twin of this test.
+    control = load("sealed_empty_stream.json")
+    window = control["session"]["capture"]["window"]
+    start = int(window["start_ns"])
+    end = int(window["end_ns"])
+    assert start <= end
+    assert scope_bits(control) == \
+        (True, {"sharing-census": (True, True)})
+    reversed_window = json.loads(json.dumps(control))
+    reversed_window["session"]["capture"]["window"]["start_ns"] = str(end)
+    reversed_window["session"]["capture"]["window"]["end_ns"] = str(start)
+    assert scope_bits(reversed_window) == \
+        (True, {"sharing-census": (True, False)})
+    late_baseline = json.loads(json.dumps(control))
+    late_baseline["session"]["capture"]["window"][
+        "baseline_start_ns"] = str(start + 1)
+    assert scope_bits(late_baseline) == \
+        (True, {"sharing-census": (True, False)})
+    ok_baseline = json.loads(json.dumps(control))
+    ok_baseline["session"]["capture"]["window"][
+        "baseline_start_ns"] = str(start)
+    assert scope_bits(ok_baseline) == \
+        (True, {"sharing-census": (True, True)})
+
+
+def test_scope_mirror_session_channel_branches():
+    # The 7A session-channel branches, pinned on both sides
+    # (mirrors the Rust twin of this test): a partial, lossy,
+    # or missing session detail channel fails detail for
+    # every source while usability stays untouched.
+    control = load("sealed_empty_stream.json")
+    assert scope_bits(control) == \
+        (True, {"sharing-census": (True, True)})
+    variants = []
+    partial = json.loads(json.dumps(control))
+    partial["session"]["quality"]["detail"]["status"] = "partial"
+    partial["session"]["quality"]["detail"]["loss_count"] = "7"
+    variants.append(("partial/7", partial))
+    null_loss = json.loads(json.dumps(control))
+    null_loss["session"]["quality"]["detail"]["loss_count"] = None
+    variants.append(("complete/null", null_loss))
+    nonzero = json.loads(json.dumps(control))
+    nonzero["session"]["quality"]["detail"]["loss_count"] = "3"
+    variants.append(("complete/3", nonzero))
+    missing = json.loads(json.dumps(control))
+    del missing["session"]["quality"]["detail"]
+    variants.append(("missing block", missing))
+    for (label, snapshot) in variants:
+        assert scope_bits(snapshot) == \
+            (True, {"sharing-census": (True, False)}), label
+
+
+def test_scope_mirror_group_cover_branches():
+    # The 7A per-group cover branches, pinned on both sides
+    # (mirrors the Rust twin of this test): jointly covering
+    # rows settle detail only within one (subject, phase)
+    # group; a split subject or a split phase leaves every
+    # group short of the window.
+    control = load("multi_usable_sources.json")
+    assert scope_bits(control) == \
+        (True, {"sharing-census": (True, True)})
+    rows = control["session"]["exposure"]["sources"]
+    assert len(rows) == 2
+    split_subject = json.loads(json.dumps(control))
+    split_subject["session"]["exposure"]["sources"][1][
+        "subject_id"] = "guest-kernel-allocator"
+    assert scope_bits(split_subject) == \
+        (True, {"sharing-census": (True, False)}), "split subject"
+    split_phase = json.loads(json.dumps(control))
+    split_phase["session"]["exposure"]["sources"][1][
+        "phase"] = "observed"
+    assert scope_bits(split_phase) == \
+        (True, {"sharing-census": (True, False)}), "split phase"
+
+
+def test_attest_mirror_refuses_contradiction():
+    # Complete detail without usable evidence refuses like the
+    # Rust attestation (mirrors the Rust twin of this test): a
+    # row with an unavailable status but complete channels
+    # seals yet never attests.
+    control = load("sealed_empty_stream.json")
+    rows = control["session"]["exposure"]["sources"]
+    assert len(rows) == 1
+    assert scope_bits(control) == \
+        (True, {"sharing-census": (True, True)})
+    assert attest_bits(control) == \
+        (True, {"sharing-census": (True, True)})
+    tainted = json.loads(json.dumps(control))
+    tainted["session"]["exposure"]["sources"][0]["status"] = \
+        "unavailable"
+    assert scope_bits(tainted) == \
+        (True, {"sharing-census": (True, True)})
+    with pytest.raises(ValueError, match="without usable evidence"):
+        attest_bits(tainted)
 
 
 def test_persisted_source_scope_needs_matching_facts():

@@ -64,8 +64,8 @@ use crate::capture::exposure_records::{
 use crate::model::exposure::{
     ALL_CAPABILITIES, CHANNEL_STATUSES, CLOCK_DOMAINS, EXPOSURE_SOURCES, ExposureFact,
     ExposureObject, LIFECYCLE_STATUSES, OBJECT_CLASSES, PEER_CLASSES, POLICY_REASON_MAX_BYTES,
-    POLICY_RESULTS, PolicyResult, SEMANTICS, WINDOW_CLOCK_DOMAIN, capability_sources,
-    is_exposure_version, is_opaque_id, source_capability,
+    POLICY_RESULTS, PolicyResult, SEMANTICS, WINDOW_CLOCK_DOMAIN, capability_sources, is_opaque_id,
+    source_capability,
 };
 use crate::model::policy::{DEFERRED_SELECTOR_FIELDS, Exception, Policy, Rule, validate_policy};
 use std::collections::{HashMap, HashSet};
@@ -433,16 +433,11 @@ impl EvalInput {
                 message: "snapshot unverified: records cannot bind".to_string(),
             });
         }
+        // The bundle reader owns the version gate (between
+        // shapes and record content); anything returned here
+        // already carries the exposure session version.
         let bundle = snapshot_bundle_data(snapshot).map_err(|err| seal_scope_error(&err))?;
         let inputs = bundle.inputs;
-        if !is_exposure_version(&inputs.session_version) {
-            return Err(ScopeError {
-                message: format!(
-                    "snapshot session version {:?} is not the exposure session version",
-                    inputs.session_version
-                ),
-            });
-        }
         let platform_cell = sole_string(&inputs.platforms, "platform_cell")?;
         let profile = sole_string(&inputs.profiles, "profile")?;
         let evidence = inputs

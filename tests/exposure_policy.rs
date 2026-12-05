@@ -1107,6 +1107,84 @@ fn legacy_session_with_exposure_refuses_bundle() {
 }
 
 #[test]
+fn version_gate_precedes_record_content_on_both_paths() {
+    // Refusal order is seal, shapes, version, content: a legacy
+    // bundle with malformed objects refuses at the version
+    // gate, while the same malformed objects on a current
+    // bundle refuse at the objects read. (Session bytes sit
+    // outside the seal digest, so tainting them keeps the seal
+    // green and reaches the bundle reader.)
+    assert_eq!(
+        SEALED_LEGACY_EXPOSURE
+            .matches("\"object_token\": \"tok-1\"")
+            .count(),
+        1
+    );
+    let tainted_legacy =
+        SEALED_LEGACY_EXPOSURE.replace("\"object_token\": \"tok-1\"", "\"object_token\": 5");
+    let err = EvalInput::from_snapshot(&tainted_legacy, SCOPE.to_string())
+        .expect_err("legacy refuses first");
+    assert!(
+        err.message.contains("not the exposure session version"),
+        "{}",
+        err.message
+    );
+    assert_eq!(
+        SEALED_SNAPSHOT
+            .matches("\"object_token\": \"tok-1\"")
+            .count(),
+        1
+    );
+    let tainted = SEALED_SNAPSHOT.replace("\"object_token\": \"tok-1\"", "\"object_token\": 5");
+    let err = EvalInput::from_snapshot(&tainted, SCOPE.to_string())
+        .expect_err("malformed objects refuse");
+    assert!(err.message.contains("snapshot object"), "{}", err.message);
+    // Entry content refuses like the oracle guard: a mistyped
+    // generation and an out-of-catalog origin both fail the
+    // objects read on a current bundle.
+    assert_eq!(SEALED_SNAPSHOT.matches("\"generation\": \"1\"").count(), 1);
+    let mistyped = SEALED_SNAPSHOT.replace("\"generation\": \"1\"", "\"generation\": 1");
+    let err = EvalInput::from_snapshot(&mistyped, SCOPE.to_string())
+        .expect_err("mistyped generation refuses");
+    assert!(err.message.contains("snapshot object"), "{}", err.message);
+    assert_eq!(
+        SEALED_SNAPSHOT
+            .matches("\"origin_source\": \"heap-dmabuf-objects\"")
+            .count(),
+        1
+    );
+    let bad_origin = SEALED_SNAPSHOT.replace(
+        "\"origin_source\": \"heap-dmabuf-objects\"",
+        "\"origin_source\": \"no-such-source\"",
+    );
+    let err =
+        EvalInput::from_snapshot(&bad_origin, SCOPE.to_string()).expect_err("bad origin refuses");
+    assert!(err.message.contains("snapshot object"), "{}", err.message);
+}
+
+#[test]
+fn contradictory_detail_claim_refuses_bundle_like_oracle() {
+    // Mirrors the oracle attest test: a row with an unavailable
+    // status but complete channels seals yet refuses to attest,
+    // since complete detail implies usable evidence.
+    assert_eq!(
+        SEALED_EMPTY_STREAM
+            .matches("\"status\": \"available\"")
+            .count(),
+        1
+    );
+    let tainted =
+        SEALED_EMPTY_STREAM.replace("\"status\": \"available\"", "\"status\": \"unavailable\"");
+    let err =
+        EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect_err("contradiction refuses");
+    assert!(
+        err.message.contains("without usable evidence"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
 fn reader_reports_backstop_codes() {
     // Structural checks live in the model gate: the file path
     // reports the same codes through the shared backstop.

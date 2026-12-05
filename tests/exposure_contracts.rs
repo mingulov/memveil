@@ -837,6 +837,123 @@ fn scope_bits_match_oracle_mirror() {
 }
 
 #[test]
+fn scope_window_rules_match_oracle_mirror() {
+    // Mirrors the oracle test of the same name: a reversed
+    // capture window is incoherent and a baseline cut past
+    // window start fails the window closed (detail false,
+    // usability untouched); a cut at start keeps the window.
+    const WINDOW: &str = "\"window\": {\n        \"start_ns\": \"1000000000\",\n        \"end_ns\": \"4000000000\"\n      }";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(WINDOW).count(), 1);
+    let reversed = SEALED_EMPTY_STREAM.replace(
+        WINDOW,
+        "\"window\": {\n        \"start_ns\": \"4000000000\",\n        \"end_ns\": \"1000000000\"\n      }",
+    );
+    let inputs = snapshot_scope_inputs(&reversed).expect("scope reads");
+    assert_eq!(inputs.sources.len(), 1);
+    assert!(inputs.sources[0].1.quality_usable, "reversed stays usable");
+    assert!(
+        !inputs.sources[0].1.detail_complete,
+        "reversed clears detail"
+    );
+    let late = SEALED_EMPTY_STREAM.replace(
+        WINDOW,
+        "\"window\": {\n        \"start_ns\": \"1000000000\",\n        \"end_ns\": \"4000000000\",\n        \"baseline_start_ns\": \"1000000001\"\n      }",
+    );
+    let inputs = snapshot_scope_inputs(&late).expect("scope reads");
+    assert!(inputs.sources[0].1.quality_usable, "late cut stays usable");
+    assert!(
+        !inputs.sources[0].1.detail_complete,
+        "late cut clears detail"
+    );
+    let cut = SEALED_EMPTY_STREAM.replace(
+        WINDOW,
+        "\"window\": {\n        \"start_ns\": \"1000000000\",\n        \"end_ns\": \"4000000000\",\n        \"baseline_start_ns\": \"1000000000\"\n      }",
+    );
+    let inputs = snapshot_scope_inputs(&cut).expect("scope reads");
+    assert!(inputs.sources[0].1.quality_usable, "cut keeps usable");
+    assert!(inputs.sources[0].1.detail_complete, "cut keeps detail");
+}
+
+#[test]
+fn scope_session_channel_branches_match_oracle_mirror() {
+    // Mirrors the oracle test of the same name: a partial,
+    // lossy, or missing session detail channel fails detail
+    // for every source while usability stays untouched.
+    const BLOCK: &str = "      \"detail\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      },\n";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(BLOCK).count(), 1);
+    for (label, block) in [
+        (
+            "partial/7",
+            "      \"detail\": {\n        \"status\": \"partial\",\n        \"loss_count\": \"7\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      },\n",
+        ),
+        (
+            "complete/null",
+            "      \"detail\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": null,\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      },\n",
+        ),
+        (
+            "complete/3",
+            "      \"detail\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"3\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      },\n",
+        ),
+        ("missing block", ""),
+    ] {
+        let tainted = SEALED_EMPTY_STREAM.replace(BLOCK, block);
+        assert_ne!(tainted, SEALED_EMPTY_STREAM, "{label}");
+        let inputs = snapshot_scope_inputs(&tainted).expect("scope reads");
+        assert_eq!(inputs.sources.len(), 1, "{label}");
+        assert!(inputs.sources[0].1.quality_usable, "{label} usable");
+        assert!(!inputs.sources[0].1.detail_complete, "{label} detail");
+    }
+}
+
+#[test]
+fn scope_group_cover_branches_match_oracle_mirror() {
+    // Mirrors the oracle test of the same name: jointly
+    // covering rows settle detail only within one (subject,
+    // phase) group; a split subject or a split phase leaves
+    // every group short of the window.
+    fn replace_second(haystack: &str, pat: &str, rep: &str) -> String {
+        let first = haystack.find(pat).expect("two rows");
+        let second = haystack[first + pat.len()..].find(pat).expect("two rows") + first + pat.len();
+        format!(
+            "{}{}{}",
+            &haystack[..second],
+            rep,
+            &haystack[second + pat.len()..]
+        )
+    }
+    assert_eq!(
+        MULTI_USABLE_SOURCES
+            .matches("\"subject_id\": \"guest-direct-map\"")
+            .count(),
+        2
+    );
+    assert_eq!(
+        MULTI_USABLE_SOURCES
+            .matches("\"phase\": \"pre_attach\"")
+            .count(),
+        2
+    );
+    for (label, pat, rep) in [
+        (
+            "split subject",
+            "\"subject_id\": \"guest-direct-map\"",
+            "\"subject_id\": \"guest-kernel-allocator\"",
+        ),
+        (
+            "split phase",
+            "\"phase\": \"pre_attach\"",
+            "\"phase\": \"observed\"",
+        ),
+    ] {
+        let tainted = replace_second(MULTI_USABLE_SOURCES, pat, rep);
+        let inputs = snapshot_scope_inputs(&tainted).expect("scope reads");
+        assert_eq!(inputs.sources.len(), 1, "{label}");
+        assert!(inputs.sources[0].1.quality_usable, "{label} usable");
+        assert!(!inputs.sources[0].1.detail_complete, "{label} detail");
+    }
+}
+
+#[test]
 fn malformed_row_status_refuses_on_both_sides() {
     // Mirrors the oracle test of the same name: a row naming a
     // source without a string status refuses the scope read

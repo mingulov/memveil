@@ -21,7 +21,7 @@
 use crate::model::exposure::{
     CHANNELS, ChannelQuality, CoverageSource, DETAIL, ExpectedBoundary, ExposureFact,
     ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_correlation,
-    is_measurement, is_opaque_id,
+    is_exposure_version, is_measurement, is_opaque_id,
 };
 use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
 use crate::model::session::is_legacy_seal_version;
@@ -3523,8 +3523,22 @@ pub fn snapshot_bundle_data(text: &str) -> Result<BundleData, SealError> {
     let JsonValue::Object(top) = &value else {
         return Err(SealError::new("snapshot", "expected object"));
     };
+    let inputs = scope_inputs_in(top)?;
+    // The version gate sits between session/scope shapes and
+    // record content: a legacy bundle refuses here whatever
+    // its facts and objects carry, matching the oracle order
+    // (seal, shapes, version, content).
+    if !is_exposure_version(&inputs.session_version) {
+        return Err(SealError::new(
+            "version",
+            format!(
+                "snapshot session version {:?} is not the exposure session version",
+                inputs.session_version
+            ),
+        ));
+    }
     Ok(BundleData {
-        inputs: scope_inputs_in(top)?,
+        inputs,
         facts: facts_in(top)?,
         objects: objects_in(top)?,
     })

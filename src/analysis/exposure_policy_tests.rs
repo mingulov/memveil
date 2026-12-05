@@ -2479,3 +2479,53 @@ fn class_only_obligation_needs_a_global_scope() {
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "conforms");
 }
+
+#[test]
+fn resolved_global_violation_keeps_one_lossy_source_visible() {
+    // A resolved global scope with exactly one detail gap: the
+    // proved class-only violation still reports, with the gap
+    // visible in its own field.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
+    let all = [
+        "sharing-census",
+        "object-lineage",
+        "dma-virtio-paths",
+        "heap-dmabuf-objects",
+        "ghcb-exceptions",
+        "tdx-conversions",
+        "tdx-ve-metadata",
+        "vmbus-channels",
+        "mapping-inventory-scan",
+        "egress-controls",
+        "conversion-requests",
+    ];
+    policy.required_sources = all.iter().map(|name| name.to_string()).collect();
+    let detail: Vec<(&str, bool, bool)> = all
+        .iter()
+        .map(|name| (*name, true, *name != "conversion-requests"))
+        .collect();
+    let input = EvalInput {
+        scope: scope_bundle_detail(true, true, &detail),
+        facts: vec![],
+        objects: vec![object("tok-1", "live")],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "violates");
+    assert_eq!(result.missing_sources, Vec::<String>::new());
+    assert_eq!(result.detail_gaps, vec!["conversion-requests".to_string()]);
+    assert!(
+        result
+            .reason
+            .contains("complete detail missing for: [conversion-requests]"),
+        "{}",
+        result.reason
+    );
+}
