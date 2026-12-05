@@ -943,6 +943,26 @@ fn reader_refuses_malformed_policies() {
     );
     assert_eq!(
         refuse_code(&CLOSED_POLICY.replace(
+            r#""platform": "ordinary-linux""#,
+            r#""platform": "future-cell""#
+        )),
+        "unknown-platform"
+    );
+    assert_eq!(
+        refuse_code(&CLOSED_POLICY.replace(
+            r#""profile": "synthetic-offline""#,
+            r#""profile": "not opaque!!""#
+        )),
+        "bad-id-shape"
+    );
+    assert_eq!(
+        refuse_code(
+            &CLOSED_POLICY.replace(r#""values": ["host-device"]"#, r#""values": ["a\nb"]"#)
+        ),
+        "control-in-label"
+    );
+    assert_eq!(
+        refuse_code(&CLOSED_POLICY.replace(
             r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
             r#""selector": {"wiggle": "x"}"#
         )),

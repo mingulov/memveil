@@ -22,9 +22,9 @@ use crate::model::exposure::{
     CHANNELS, ChannelQuality, CoverageSource, ExposureFact, Maybe, Quality, WINDOW_CLOCK_DOMAIN,
     is_correlation, is_measurement, is_opaque_id,
 };
-use crate::model::integrity::{INTEGRITY_KINDS, integrity_kind_index};
+use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
 use crate::model::session::is_legacy_seal_version;
-use crate::platform::hash::{EMPTY_SHA256, Sha256};
+use crate::platform::hash::Sha256;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::hash_map::Entry;

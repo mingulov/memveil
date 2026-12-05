@@ -253,6 +253,21 @@ impl VerifiedScope {
                 ),
             });
         }
+        // Join keys carry opaque shapes: they route evaluations
+        // and echo into mismatch errors, so free-form text refuses
+        // here rather than smuggling controls downstream.
+        for (field, value) in [
+            ("scope_id", scope_id.as_str()),
+            ("capture_id", capture_id.as_str()),
+            ("platform_cell", platform_cell.as_str()),
+            ("profile", profile.as_str()),
+        ] {
+            if !is_opaque_id(value) {
+                return Err(ScopeError {
+                    message: format!("scope {field} {value:?} is not opaque"),
+                });
+            }
+        }
         let mut resolved: Vec<(String, bool)> = Vec::with_capacity(sources.len());
         for entry in &sources {
             if !EXPOSURE_SOURCES.contains(&entry.source.as_str()) {

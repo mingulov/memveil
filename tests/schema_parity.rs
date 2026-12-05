@@ -8,9 +8,9 @@
 //! here, not in review.
 
 use memveil::model::exposure::{
-    ALL_CAPABILITIES, CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, OBJECT_CLASSES,
-    PEER_CLASSES, POLICY_MAX_RULES, POLICY_MAX_SOURCES, POLICY_REASON_MAX_BYTES,
-    POLICY_RESULT_MAX_ITEMS, POLICY_RESULTS, SEMANTICS,
+    ALL_CAPABILITIES, CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, MAX_ID_LEN,
+    OBJECT_CLASSES, PEER_CLASSES, PLATFORM_CELLS, POLICY_MAX_RULES, POLICY_MAX_SOURCES,
+    POLICY_REASON_MAX_BYTES, POLICY_RESULT_MAX_ITEMS, POLICY_RESULTS, SEMANTICS,
 };
 use memveil::model::policy::{EXCEPTION_FIELDS, FACT_SELECTOR_FIELDS, OBJECT_SELECTOR_FIELDS};
 use memveil::platform::policy_reader::{Json, parse_json};
@@ -77,12 +77,67 @@ fn policy_schema_mirrors_model_tables() {
         POLICY_MAX_RULES
     );
     let sources = field(props, "required_sources", "properties");
+    let sources_obj = obj(sources, "sources");
+    assert_eq!(
+        number(field(sources_obj, "maxItems", "sources"), "sources cap"),
+        POLICY_MAX_SOURCES
+    );
+    let source_items = field(sources_obj, "items", "sources");
+    assert_eq!(
+        sorted(strings(
+            field(obj(source_items, "items"), "enum", "items"),
+            "sources enum"
+        )),
+        table(&EXPOSURE_SOURCES)
+    );
+    let clock = field(props, "clock", "properties");
+    assert_eq!(
+        sorted(strings(
+            field(obj(clock, "clock"), "enum", "clock"),
+            "clock enum"
+        )),
+        table(&CLOCK_DOMAINS)
+    );
+    let applies = field(props, "applies_to", "properties");
+    let applies_props = obj(
+        field(obj(applies, "applies"), "properties", "applies"),
+        "applies properties",
+    );
+    let platform = field(applies_props, "platform", "applies");
+    assert_eq!(
+        sorted(strings(
+            field(obj(platform, "platform"), "enum", "platform"),
+            "platform enum"
+        )),
+        table(&PLATFORM_CELLS)
+    );
+    let profile = field(applies_props, "profile", "applies");
     assert_eq!(
         number(
-            field(obj(sources, "sources"), "maxItems", "sources"),
-            "sources cap"
+            field(obj(profile, "profile"), "maxLength", "profile"),
+            "profile cap"
         ),
-        POLICY_MAX_SOURCES
+        MAX_ID_LEN,
+        "profile pins match the opaque bound"
+    );
+    // role_bindings, prerequisites, and expected_findings are
+    // optional documents; only their presence here is pinned,
+    // with required-ness pinned on the required list.
+    for key in ["role_bindings", "prerequisites", "expected_findings"] {
+        field(props, key, "properties");
+    }
+    let top_required = strings(
+        field(obj(&root, "schema"), "required", "schema"),
+        "top required",
+    );
+    assert!(
+        !top_required.contains(&"role_bindings".to_string()),
+        "role_bindings stays optional like the reader"
+    );
+    assert!(
+        !top_required.contains(&"prerequisites".to_string())
+            && !top_required.contains(&"expected_findings".to_string()),
+        "documents stay optional like the reader"
     );
     let rule = field(obj(rules, "rules"), "items", "rules");
     let rule_obj = obj(rule, "rule");
@@ -230,6 +285,14 @@ fn policy_schema_mirrors_model_tables() {
             "status enum"
         )),
         table(&LIFECYCLE_STATUSES)
+    );
+    let obligation_clock = field(shape_props, "clock", "obligation");
+    assert_eq!(
+        sorted(strings(
+            field(obj(obligation_clock, "clock"), "enum", "clock"),
+            "obligation clock enum"
+        )),
+        table(&CLOCK_DOMAINS)
     );
     let exceptions = field(props, "exceptions", "properties");
     let exc = field(obj(exceptions, "exceptions"), "items", "exceptions");

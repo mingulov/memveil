@@ -21,8 +21,9 @@
 
 /// Policy file schema marker.
 pub const POLICY_SCHEMA: &str = "policy";
-/// Policy file schema version this lane reads.
-pub const POLICY_SCHEMA_VERSION: &str = "0.1.0";
+/// Policy file schema version this lane reads: the exposure
+/// policy contract version, not a second copy of it.
+pub const POLICY_SCHEMA_VERSION: &str = super::exposure::EXPOSURE_POLICY_VERSION;
 
 /// Selector fields a fact (non-obligation) rule may constrain.
 ///

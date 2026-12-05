@@ -2055,7 +2055,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::hash::EMPTY_SHA256;
+    use crate::model::integrity::EMPTY_SHA256;
     use std::path::PathBuf;
 
     const EV012: &str = include_str!("../../tests/fixtures/reader/ev012/session.json");

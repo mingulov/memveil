@@ -8,15 +8,10 @@
 //! identity binding checks and committed capture event bytes.
 //!
 //! The hasher lives in platform (not model) because the build
-//! script path-includes this file to hash staged BPF objects;
-//! model and capture import it as the single digest owner
-//! rather than carrying their own copies.
-
-/// Digest of the empty byte string.
-// The build script path-includes this file without reading the
-// digest, so the allow covers that compilation only.
-#[allow(dead_code)]
-pub const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+//! script path-includes this file to hash staged BPF objects.
+//! The empty-stream digest constant lives in model::integrity,
+//! which owns integrity checks, so model never reaches down
+//! into platform.
 
 /// Render bytes as lowercase hex with no separator.
 pub fn bytes_to_hex(data: &[u8]) -> String {

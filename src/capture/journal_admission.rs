@@ -27,7 +27,7 @@
 
 use super::collector::EXIT_REFUSAL;
 use super::run::ZLIB as GUNZIP_LIB;
-use crate::model::journal::{JournalSelection, journal_admission};
+use crate::model::journal::{JOURNAL_STATUS_ADMITTED, JournalSelection, journal_admission};
 use crate::platform::artifact_files::join_root;
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::hash::sha256_hex;
@@ -193,7 +193,7 @@ pub fn admit_journal(
     let declared = journal_admission(
         selection,
         attempts_admitted,
-        "admitted",
+        JOURNAL_STATUS_ADMITTED,
         binding.callers_admitted,
     );
     if declared.exit_code != 0 {

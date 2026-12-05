@@ -125,6 +125,11 @@ pub struct JournalAdmission {
     pub reason: String,
 }
 
+/// Declared journal-gate status that admits attachment.
+/// Callers pass this (never a literal) once the runtime legs
+/// prove the journal side.
+pub const JOURNAL_STATUS_ADMITTED: &str = "admitted";
+
 /// Check declared admission only; attachment remains a separate gate.
 ///
 /// Every explicitly requested channel must admit or the request refuses
@@ -136,7 +141,7 @@ pub fn journal_admission(
     journal_status: &str,
     callers_admitted: bool,
 ) -> JournalAdmission {
-    if selection.journal && journal_status != "admitted" {
+    if selection.journal && journal_status != JOURNAL_STATUS_ADMITTED {
         return JournalAdmission {
             exit_code: 3,
             reason: "journal_profile_not_admitted".to_string(),

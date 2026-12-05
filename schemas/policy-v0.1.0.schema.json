@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "policy-v0.1.0.schema.json",
   "title": "MemVeil authored sharing policy",
-  "description": "Local authored policy file, immutable for a run. Selectors constrain finite enumerated fields and exact labels; there are no arbitrary expressions and no unrestricted patterns. All applicable rules intersect; an exception names one rule, one field, and the admitted values and cannot bypass others.",
+  "description": "Local authored policy file, immutable for a run. Selectors constrain finite enumerated fields and exact labels; there are no arbitrary expressions and no unrestricted patterns. All applicable rules intersect; an exception names one rule, one field, and the admitted values and cannot bypass others. This schema is the strict interchange format: the typed reader accepts a documented superset (unknown selector values evaluate inconclusive, never match), so every schema-valid file reads cleanly while API-built policies stay total.",
   "type": "object",
   "required": [
     "schema",
@@ -12,7 +12,6 @@
     "applies_to",
     "required_sources",
     "clock",
-    "role_bindings",
     "rules",
     "exceptions"
   ],
@@ -61,7 +60,12 @@
         "profile": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
+          "description": "Opaque profile pin, matched against coverage pins.",
+          "not": {
+            "pattern": "\n"
+          }
         }
       }
     },
@@ -96,7 +100,7 @@
     "role_bindings": {
       "type": "object",
       "propertyNames": {
-        "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+        "pattern": "^[!-~]{1,64}$",
         "not": {
           "pattern": "\n"
         }
@@ -105,12 +109,55 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 64,
-        "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+        "pattern": "^[!-~]{1,64}$",
         "not": {
           "pattern": "\n"
         }
       },
-      "description": "Logical-role bindings; cross-capture selectors use these, never equal opaque ids."
+      "description": "Optional logical-role bindings; cross-capture selectors use these, never equal opaque ids."
+    },
+    "prerequisites": {
+      "type": "object",
+      "required": [
+        "platform_cell",
+        "workload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "platform_cell": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[!-~]{1,64}$",
+          "not": {
+            "pattern": "\n"
+          }
+        },
+        "workload": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\u0000-\u001f]{1,256}$",
+          "description": "Documented prerequisite, not evaluated.",
+          "not": {
+            "pattern": "\n"
+          }
+        }
+      }
+    },
+    "expected_findings": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024,
+        "pattern": "^[^\u0000-\u001f]{1,1024}$",
+        "not": {
+          "pattern": "\n"
+        }
+      },
+      "description": "Documented expected findings, not evaluated."
     },
     "rules": {
       "type": "array",
@@ -407,14 +454,20 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 64,
-              "pattern": "^[\u0000-\u007f]{1,64}$"
+              "pattern": "^[!-~]{1,64}$",
+              "not": {
+                "pattern": "\n"
+              }
             }
           },
           "reason": {
             "type": "string",
             "minLength": 1,
             "maxLength": 1024,
-            "pattern": "^[^\u0000-\u001f]{1,1024}$"
+            "pattern": "^[^\u0000-\u001f]{1,1024}$",
+            "not": {
+              "pattern": "\n"
+            }
           }
         }
       },

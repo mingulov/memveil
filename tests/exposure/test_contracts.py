@@ -927,52 +927,34 @@ def seal_verified(snapshot):
     newline, carries its position as its sequence number, and
     belongs to the snapshot's own session; one entry holds exactly
     one physical line under the reader's 64 KiB bound. Framing
-    violations raise, and integrity-shape violations raise ahead of
-    any content failure, mirroring Rust's dominance of loop errors
-    over content falsehoods. A foreign-session line, a duplicated
-    key, a malformed line, an exposure fact whose envelope, source
-    labels or fields fail validation, or a non-fact line whose
-    envelope, source labels or payload loses its shape verifies
-    false, like a containment break: none can support a verdict.
-    Every line timestamp proves capture-window membership (start
-    inclusive, end exclusive), mirroring Rust. Window-frame fact
-    intervals stay inside the half-open window; facts on other
-    closed domains skip the comparison as incommensurable. Each
-    fact line binds to a coverage row with its source and profile
-    over its timestamp, and device-carrying payloads name catalog
-    devices.
+    violations raise first, ahead of any session check, and
+    integrity-shape violations raise ahead of any content failure,
+    mirroring Rust's dominance of loop errors over content
+    falsehoods. A missing session or session id raises like Rust's
+    snapshot errors. A foreign-session line, a duplicated key, a
+    malformed line, an exposure fact whose envelope, source labels
+    or fields fail validation, or a non-fact line whose envelope,
+    source labels or payload loses its shape verifies false, like
+    a containment break: none can support a verdict. Every line
+    timestamp proves capture-window membership (start inclusive,
+    end exclusive), mirroring Rust. Window-frame fact intervals
+    stay inside the half-open window; facts on other closed
+    domains skip the comparison as incommensurable. Each fact line
+    binds to a coverage row with its source and profile over its
+    timestamp, and device-carrying payloads name catalog devices.
     """
-    expected_session = snapshot["session"].get("session_id")
-    if not isinstance(expected_session, str):
-        return False
-    contract = snapshot_contract(snapshot["session"])
-    if contract is None:
-        return False
-    try:
-        window = snapshot["session"]["capture"]["window"]
-        start = check_u64(window["start_ns"], "window start")
-        end = check_u64(window["end_ns"], "window end")
-    except (AssertionError, KeyError, TypeError):
-        return False
-    if start > end:
-        return False
-    baseline = None
-    if "baseline_start_ns" in window:
-        try:
-            baseline = check_u64(window["baseline_start_ns"],
-                                 "window baseline")
-        except (AssertionError, KeyError, TypeError):
-            return False
-        if baseline > start:
-            return False
-    capture = snapshot["session"]["capture"]
-    missing = object()
-    integrity = capture.get("integrity", missing)
-    # Pass 1: framing raises. Lines that fail to parse (duplicated
-    # keys or malformed JSON) defer as None: Rust verifies those
-    # false, never errors.
+    if not isinstance(snapshot, dict):
+        raise ValueError("snapshot must be an object")
+    lines = snapshot.get("event_lines")
+    if not isinstance(lines, list):
+        raise ValueError("event_lines must be an array")
+    # Pass 1: framing raises before any session check. Lines that
+    # fail to parse (duplicated keys or malformed JSON) defer as
+    # None: Rust verifies those false, never errors.
     events = []
-    for position, line in enumerate(snapshot["event_lines"]):
+    for position, line in enumerate(lines):
+        if not isinstance(line, str):
+            raise ValueError("line %d must be a string" % position)
         if not line.endswith("\n"):
             raise ValueError("line %d lacks trailing newline" % position)
         if len(line.split("\n")) != 2:
@@ -990,6 +972,35 @@ def seal_verified(snapshot):
             continue
         if event.get("seq") != str(position):
             raise ValueError("line %d sequence mismatch" % position)
+    session = snapshot.get("session")
+    if not isinstance(session, dict):
+        raise ValueError("session must be an object")
+    expected_session = session.get("session_id")
+    if not isinstance(expected_session, str):
+        raise ValueError("session_id must be a string")
+    contract = snapshot_contract(session)
+    if contract is None:
+        return False
+    try:
+        window = session["capture"]["window"]
+        start = check_u64(window["start_ns"], "window start")
+        end = check_u64(window["end_ns"], "window end")
+    except (AssertionError, KeyError, TypeError):
+        return False
+    if start > end:
+        return False
+    baseline = None
+    if "baseline_start_ns" in window:
+        try:
+            baseline = check_u64(window["baseline_start_ns"],
+                                 "window baseline")
+        except (AssertionError, KeyError, TypeError):
+            return False
+        if baseline > start:
+            return False
+    capture = session["capture"]
+    missing = object()
+    integrity = capture.get("integrity", missing)
     # Pass 2: integrity presence and shape dominate content, as in
     # Rust: an unknown integrity field raises even when a line
     # would already fail content checks.
@@ -1005,7 +1016,7 @@ def seal_verified(snapshot):
     # its (profile, window) rows; rows with a missing, malformed,
     # or reversed window keep their profile claim but bind no
     # timestamp, degrading to profile-only matching like Rust.
-    exposure = snapshot["session"].get("exposure")
+    exposure = session.get("exposure")
     coverage = {}
     if isinstance(exposure, dict) \
             and isinstance(exposure.get("sources"), list):
@@ -1034,7 +1045,7 @@ def seal_verified(snapshot):
                     span = (wstart, wend)
             rows.append((profile, span))
     devices = set()
-    catalog = snapshot["session"].get("device_catalog")
+    catalog = session.get("device_catalog")
     if isinstance(catalog, dict) \
             and isinstance(catalog.get("devices"), list):
         for item in catalog["devices"]:
@@ -1495,6 +1506,20 @@ def test_seal_failures_dominate_in_rust_order():
     broken["event_lines"][0] = "{not json}\n"
     assert not seal_verified(broken), \
         "malformed lines must fail the seal, not raise"
+    # Framing raises ahead of session checks: a reversed capture
+    # window plus an unterminated line raises like Rust.
+    bad_window = json.loads(json.dumps(sealed))
+    bad_window["session"]["capture"]["window"] = {
+        "start_ns": "4000000000", "end_ns": "1000000000"}
+    bad_window["event_lines"][0] = \
+        bad_window["event_lines"][0].rstrip("\n")
+    with pytest.raises(ValueError):
+        seal_verified(bad_window)
+    # A missing session id raises like Rust's snapshot error.
+    no_id = json.loads(json.dumps(sealed))
+    del no_id["session"]["session_id"]
+    with pytest.raises(ValueError):
+        seal_verified(no_id)
 
 
 def test_device_membership_binds_like_the_reader():
@@ -2381,8 +2406,8 @@ def test_empty_seal_requires_session_id():
                      kinds=dict.fromkeys(integrity["kinds"], "0"))
     assert seal_verified(snapshot), "empty control must verify"
     del snapshot["session"]["session_id"]
-    assert not seal_verified(snapshot), \
-        "empty seal without a session id must fail"
+    with pytest.raises(ValueError):
+        seal_verified(snapshot)
 
 
 def test_empty_window_matches_nothing_but_coheres():
@@ -2775,6 +2800,7 @@ def test_policy_bounds_enforced():
 def test_policy_obligation_shape_matches_reader():
     schema = load_schema("policy-v0.1.0.schema.json")
     good = load("policy_valid.json")
+    good["rules"][0]["selector"] = {"object_class": "queue"}
     good["rules"][0]["obligation"] = {"status": "released"}
     jsonschema.validate(good, schema)
     good["rules"][0]["obligation"] = {
@@ -2792,6 +2818,16 @@ def test_policy_obligation_shape_matches_reader():
         mutated["rules"][0]["obligation"] = shape
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(mutated, schema)
+    # Placement matches the reader both ways: obligation rules
+    # refuse fact fields, fact rules refuse object_class.
+    misplaced = json.loads(json.dumps(good))
+    misplaced["rules"][0]["selector"] = {"capability": "dma-paths"}
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(misplaced, schema)
+    fact = load("policy_valid.json")
+    fact["rules"][0]["selector"] = {"object_class": "queue"}
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(fact, schema)
 
 
 def test_policy_ids_reject_trailing_newline():

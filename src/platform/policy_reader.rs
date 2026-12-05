@@ -16,8 +16,17 @@
 //! small enough for a strict purpose-built reader with
 //! duplicate-key detection and a nesting cap.
 //!
+//! The policy schema is the strict interchange format; this
+//! reader accepts a documented superset. Structure, placement,
+//! required keys, bounds, and the closed top-level enums
+//! agree exactly, while selector label values stay lenient:
+//! unknown labels parse and evaluate inconclusive (never
+//! match), so old readers fail closed on new policies instead
+//! of refusing them. Cosmetic labels (policy ids, notes)
+//! likewise parse wider than the schema admits.
+//!
 use crate::model::exposure::{
-    CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, POLICY_MAX_BYTES,
+    CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, PLATFORM_CELLS, POLICY_MAX_BYTES,
     POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_ID_LEN, POLICY_MAX_RULES, POLICY_MAX_SOURCES,
     is_opaque_id,
 };
@@ -506,6 +515,19 @@ fn identifier(value: &Json, what: &str) -> Result<String, ReadError> {
     Ok(raw.to_string())
 }
 
+/// Opaque-shape check shared by [`pair_identifier`] and
+/// [`output_identifier`]: anything the evaluator echoes into
+/// results must already validate there.
+fn check_opaque_shape(raw: &str, what: &str) -> Result<(), ReadError> {
+    if !is_opaque_id(raw) {
+        return Err(ReadError::new(
+            "bad-id-shape",
+            format!("{what} must be an opaque identifier (echoed into evaluated output)"),
+        ));
+    }
+    Ok(())
+}
+
 /// Rule/exception identifier: [`identifier`] plus a colon ban.
 /// The evaluator joins applied exceptions as `rule:exception`
 /// and the model validates that exact pair shape, so a colon
@@ -523,12 +545,7 @@ fn pair_identifier(value: &Json, what: &str) -> Result<String, ReadError> {
             format!("{what} must not contain ':' (exception references join on ':')"),
         ));
     }
-    if !is_opaque_id(&raw) {
-        return Err(ReadError::new(
-            "bad-id-shape",
-            format!("{what} must be an opaque identifier (echoed into evaluated output)"),
-        ));
-    }
+    check_opaque_shape(&raw, what)?;
     Ok(raw)
 }
 
@@ -537,12 +554,7 @@ fn pair_identifier(value: &Json, what: &str) -> Result<String, ReadError> {
 /// already validate there; anything else stays on [`identifier`].
 fn output_identifier(value: &Json, what: &str) -> Result<String, ReadError> {
     let raw = identifier(value, what)?;
-    if !is_opaque_id(&raw) {
-        return Err(ReadError::new(
-            "bad-id-shape",
-            format!("{what} must be an opaque identifier (echoed into evaluated output)"),
-        ));
-    }
+    check_opaque_shape(&raw, what)?;
     Ok(raw)
 }
 
@@ -606,7 +618,22 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
     let applies = obj(field(top, "applies_to", "policy")?, "applies_to")?;
     unknown_fields(applies, &["platform", "profile"], "applies_to")?;
     let platform = identifier(field(applies, "platform", "applies_to")?, "platform")?;
-    let profile = identifier(field(applies, "profile", "applies_to")?, "profile")?;
+    if !PLATFORM_CELLS.contains(&platform.as_str()) {
+        return Err(ReadError::new(
+            "unknown-platform",
+            format!("platform {platform:?} is outside the frozen cells"),
+        ));
+    }
+    // Profile pins match coverage profile ids: opaque, up to the
+    // opaque bound, never a bare printable run.
+    let profile_raw = text(field(applies, "profile", "applies_to")?, "profile")?;
+    if !is_opaque_id(profile_raw) {
+        return Err(ReadError::new(
+            "bad-id-shape",
+            "profile must be an opaque identifier (matched against coverage pins)".to_string(),
+        ));
+    }
+    let profile = profile_raw.to_string();
     let sources = arr(
         field(top, "required_sources", "policy")?,
         "required_sources",
@@ -1013,6 +1040,14 @@ fn build_exception(entry: &Json) -> Result<Exception, ReadError> {
             return Err(ReadError::new(
                 "bad-id",
                 "exception value is not a bounded ASCII label".to_string(),
+            ));
+        }
+        // Values match record fields that never carry controls;
+        // refusing them here mirrors the selector-value rule.
+        if label.bytes().any(|byte| byte.is_ascii_control()) {
+            return Err(ReadError::new(
+                "control-in-label",
+                "exception value carries control characters".to_string(),
             ));
         }
         labels.push(label.to_string());

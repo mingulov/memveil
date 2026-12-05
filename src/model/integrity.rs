@@ -12,7 +12,13 @@ use super::scan::{
     Scanner, expect_colon, object_is_empty, object_next, parse_nullable_u64, parse_u64_field,
 };
 use super::validate::{ValidationError, checked_add};
-use crate::platform::hash::EMPTY_SHA256;
+
+/// Digest of the empty byte string.
+///
+/// The model owns this constant so integrity checks never reach
+/// down into platform; the hasher itself stays in platform
+/// because the build script path-includes it.
+pub const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /// Integrity kind table: exactly the ten event kinds, in census order.
 pub const INTEGRITY_KINDS: [&str; 10] = [

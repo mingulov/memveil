@@ -33,7 +33,7 @@
 //! count total with a unit, never an interpreted verdict.
 //! Closed vocabularies import from the model contract.
 
-use crate::model::exposure::UNITS;
+use crate::model::exposure::{ATOMICITIES, UNITS};
 
 /// One observed class inside a census snapshot.
 ///
@@ -312,10 +312,6 @@ fn is_known_unit(unit: &str) -> bool {
     UNITS.contains(&unit)
 }
 
-/// Frozen atomicity modes: a single atomic read, a sweep
-/// over the window, or unknown. Unknown never compares.
-const ATOMICITY_MODES: [&str; 3] = ["atomic", "interval", "unknown"];
-
 fn validate_snapshot(snapshot: &CensusSnapshot) -> Result<(), SnapshotRefusal> {
     let mut seen: Vec<&str> = Vec::new();
     for count in snapshot.counts.iter() {
@@ -347,7 +343,7 @@ fn validate_snapshot(snapshot: &CensusSnapshot) -> Result<(), SnapshotRefusal> {
     if is_blank(&snapshot.journal.scope_id) || has_control(&snapshot.journal.scope_id) {
         return Err(refuse_input("invalid-journal"));
     }
-    if !ATOMICITY_MODES.contains(&snapshot.atomicity.mode.as_str())
+    if !ATOMICITIES.contains(&snapshot.atomicity.mode.as_str())
         || snapshot.atomicity.races_observed != snapshot.atomicity.uncertainty_bound.is_some()
     {
         return Err(refuse_input("invalid-atomicity"));
