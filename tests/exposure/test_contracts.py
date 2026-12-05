@@ -236,8 +236,8 @@ def check_session_quality(quality):
                                              "not_applicable")
 
 
-def terminal_status(session):
-    """The session terminal-channel status, loss-shape checked.
+def terminal_reading(session):
+    """The session terminal (status, loss-count-or-None) pair.
 
     Mirrors the Rust terminal reader exactly: the terminal block
     carries a string status plus a canonical-or-null loss count,
@@ -252,12 +252,30 @@ def terminal_status(session):
         raise ValueError("terminal block must carry status and loss")
     if not isinstance(status, str):
         raise ValueError("terminal status must be a string")
-    if loss is not None:
-        try:
-            check_u64(loss, "terminal loss_count")
-        except AssertionError as err:
-            raise ValueError("terminal loss_count: %s" % err)
-    return status
+    if loss is None:
+        return status, None
+    try:
+        return status, check_u64(loss, "terminal loss_count")
+    except AssertionError as err:
+        raise ValueError("terminal loss_count: %s" % err)
+
+
+def snapshot_settled(session):
+    """True only for a settled capture, mirroring Rust exactly.
+
+    Settlement needs a complete terminal with known-zero loss
+    on a finalized capture; anything else (including unknown
+    loss) settles nothing. Malformed terminal blocks and
+    non-boolean finalization raise like the Rust readers.
+    """
+    status, loss = terminal_reading(session)
+    try:
+        finalized = session["capture"]["finalized"]
+    except (KeyError, TypeError):
+        raise ValueError("capture must carry finalized")
+    if not isinstance(finalized, bool):
+        raise ValueError("finalized must be a boolean")
+    return status == "complete_for_scope" and loss == 0 and finalized
 
 
 def check_source_capability(entry):
@@ -1383,7 +1401,7 @@ def rule_satisfied(snapshot, required_sources):
     if not seal_verified(snapshot):
         return False
     session = snapshot["session"]
-    if terminal_status(session) != "complete_for_scope":
+    if not snapshot_settled(session):
         return False
     sources = session["exposure"]["sources"]
     for source in required_sources:
@@ -1424,7 +1442,7 @@ def snapshot_verdict(snapshot, required_sources):
     if rule_satisfied(snapshot, required_sources):
         return "satisfied"
     session = snapshot["session"]
-    if terminal_status(session) != "complete_for_scope":
+    if not snapshot_settled(session):
         return "partial"
     if evidence_incomplete(snapshot, required_sources):
         return "incomplete"
@@ -1728,12 +1746,45 @@ def test_sequence_raise_precedes_later_framing():
 
 def test_malformed_terminal_loss_raises():
     snapshot = load("sealed_snapshot.json")
-    assert terminal_status(snapshot["session"]) == "complete_for_scope"
+    assert terminal_reading(snapshot["session"]) == \
+        ("complete_for_scope", 0)
     snapshot["session"]["quality"]["terminal"]["loss_count"] = "bogus"
     with pytest.raises(ValueError, match="loss"):
-        terminal_status(snapshot["session"])
+        terminal_reading(snapshot["session"])
     with pytest.raises(ValueError, match="loss"):
         snapshot_verdict(snapshot, ["sharing-census"])
+
+
+def test_settlement_needs_zero_loss_and_finalization():
+    # Mirrors the Rust settled rule on both verdict paths: a
+    # complete terminal with known-zero loss on a finalized
+    # capture settles; reported, unknown, or missing loss and
+    # an open capture do not.
+    snapshot = load("sealed_snapshot.json")
+    assert snapshot_settled(snapshot["session"])
+    assert snapshot_verdict(snapshot, ["sharing-census"]) == "satisfied"
+    terminal = snapshot["session"]["quality"]["terminal"]
+    for loss, label in (("1", "reported loss"),
+                        (None, "unknown loss")):
+        terminal["loss_count"] = loss
+        assert not snapshot_settled(snapshot["session"]), label
+        assert snapshot_verdict(snapshot, ["sharing-census"]) \
+            == "partial", label
+    terminal["loss_count"] = "0"
+    snapshot["session"]["capture"]["finalized"] = False
+    assert not snapshot_settled(snapshot["session"]), "open capture"
+    assert snapshot_verdict(snapshot, ["sharing-census"]) == "partial"
+    snapshot["session"]["capture"]["finalized"] = "yes"
+    with pytest.raises(ValueError, match="finalized"):
+        snapshot_settled(snapshot["session"])
+
+
+def test_unfinalized_fixture_stays_unsettled_in_oracle():
+    snapshot = load("sealed_unfinalized_stream.json")
+    assert seal_verified(snapshot), "open capture still seals"
+    assert not snapshot_settled(snapshot["session"])
+    assert not rule_satisfied(snapshot, ["sharing-census"])
+    assert snapshot_verdict(snapshot, ["sharing-census"]) == "partial"
 
 
 def test_session_block_float_refuses():

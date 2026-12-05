@@ -216,12 +216,16 @@ def test_input_shape():
     for name in fixture_files(".input.json"):
         doc = load_json(os.path.join(FIX, name))
         for key in ("scope_id", "capture_id", "seal_verified",
-                    "terminal_status", "finalized",
-                    "platform_cell",
+                    "terminal_status", "terminal_loss",
+                    "finalized", "platform_cell",
                     "profile", "sources", "facts", "objects"):
             assert key in doc, "%s lacks %s" % (name, key)
         assert isinstance(doc["seal_verified"], bool), name
         assert isinstance(doc["finalized"], bool), name
+        assert doc["terminal_loss"] is None \
+            or (isinstance(doc["terminal_loss"], int)
+                and not isinstance(doc["terminal_loss"], bool)
+                and doc["terminal_loss"] >= 0), name
         assert doc["terminal_status"] in ("complete_for_scope",
                                           "partial",
                                           "unavailable"), name
@@ -242,9 +246,11 @@ def test_input_shape():
         for obj in doc["objects"]:
             for key in ("object_token", "generation",
                         "capture_id", "object_class",
-                        "origin_source", "lifecycle_status"):
+                        "origin_source", "lifecycle_status",
+                        "uncertain"):
                 assert key in obj, \
                     "%s object lacks %s" % (name, key)
+            assert isinstance(obj["uncertain"], bool), name
 
 
 def test_single_capture_inputs():
@@ -313,6 +319,7 @@ def test_golden_conforms_needs_complete():
         bundle = load_json(os.path.join(FIX, gold["input"]))
         assert bundle["seal_verified"] \
             and bundle["terminal_status"] == "complete_for_scope" \
+            and bundle["terminal_loss"] == 0 \
             and bundle["finalized"], \
             "%s conforms on an unsealed or unsettled capture" % name
         usable = {entry["source"] for entry in bundle["sources"]

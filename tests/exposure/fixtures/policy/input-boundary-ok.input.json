@@ -4,6 +4,7 @@
   "seal_verified": true,
   "terminal_status": "complete_for_scope",
   "finalized": true,
+  "terminal_loss": 0,
   "platform_cell": "ordinary-linux",
   "profile": "synthetic-offline",
   "sources": [
@@ -23,7 +24,8 @@
       "capture_id": "cap-1",
       "object_class": "queue",
       "origin_source": "dma-virtio-paths",
-      "lifecycle_status": "released"
+      "lifecycle_status": "released",
+      "uncertain": false
     }
   ]
 }

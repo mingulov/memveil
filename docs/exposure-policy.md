@@ -75,9 +75,10 @@ verifies the seal, replays the fact lines and session objects
 bound to the snapshot's own capture, and derives seal,
 settlement, usability, platform, and profile by fixed rules,
 refusing incoherent or mixed-run snapshots. Settlement needs
-a complete terminal plus finalization, and the session must
-carry the exposure session version: a legacy session with a
-borrowed exposure section evaluates nothing. The scope
+a complete terminal with known-zero loss plus finalization,
+and the session must carry the exposure session version: a
+legacy session with a borrowed exposure section evaluates
+nothing. The scope
 constructor takes verification artifacts for tests and
 drivers holding them; the scope id stays a join key naming
 which policy evaluates the run. Scopes run on the
@@ -87,15 +88,21 @@ violation, a clock mismatch is inconclusive (presence is
 frame-free, so a matched violation still reports); a required
 source without usable evidence is missing; a capability selector
 whose owning sources are not all required or usable stays
-unresolved on the absence path.
+unresolved on the absence path, as does an explicit source
+the named capability does not own.
 Only a sealed, settled capture with complete usable sources
-can conform, and every required source additionally needs an
-exactly completed detail stream: usable-but-lossy evidence
-proves presence, never absence. An empty evaluation is
-inconclusive, never a vacuous pass. (The snapshot verdict
-answers the complementary question — whether the collection
-ran — not whether the policy holds.) Every emitted result
-re-validates before
+can conform, and every source the rule reasons over —
+required, explicitly selected, capability-implied, or
+class-global — additionally needs a complete detail stream:
+complete status with known-zero loss over rows covering the
+capture window. Usable-but-lossy evidence proves presence,
+never absence, whether the loss is reported, unknown, or
+outside the observed window; objects the session itself
+marks uncertain stay out of verdicts the same way. An empty
+evaluation is inconclusive, never a vacuous pass. (The
+snapshot verdict answers the complementary question —
+whether the collection ran — not whether the policy holds.)
+Every emitted result re-validates before
 return, so even a mutated policy cannot smuggle out an
 invalid result.
 

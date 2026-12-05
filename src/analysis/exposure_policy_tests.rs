@@ -15,7 +15,7 @@ use super::{EvalInput, Fact, Object, SourceEvidence, VerifiedScope, evaluate, st
 use crate::capture::exposure_records::{
     RequiredSourceEvidence, SealReport, verify_sealed_snapshot,
 };
-use crate::model::exposure::PolicyResult;
+use crate::model::exposure::{ExposureObject, PolicyResult};
 use crate::platform::policy_reader::{
     Json, parse_decimal_u64, parse_json, parse_policy_text, read_policy_file,
 };
@@ -120,6 +120,7 @@ fn scope_bundle_detail(
         CAPTURE.to_string(),
         &seal_report(sealed),
         terminal,
+        Some(0),
         true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
@@ -142,6 +143,7 @@ fn scope_bundle(sealed: bool, settled: bool, usable: &[(&str, bool)]) -> Verifie
         CAPTURE.to_string(),
         &seal_report(sealed),
         terminal,
+        Some(0),
         true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
@@ -174,6 +176,7 @@ fn other_cell_scope(platform: &str, profile: &str) -> VerifiedScope {
         CAPTURE.to_string(),
         &seal_report(true),
         "complete_for_scope",
+        Some(0),
         true,
         platform.to_string(),
         profile.to_string(),
@@ -192,6 +195,7 @@ fn object(token: &str, status: &str) -> Object {
         lifecycle_status: status.to_string(),
         elapsed: None,
         elapsed_clock: None,
+        uncertain: false,
     }
 }
 
@@ -388,6 +392,7 @@ fn scope_attestation_refuses_incoherence() {
             CAPTURE.to_string(),
             &seal_report(true),
             "complete_for_scope",
+            Some(0),
             true,
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
@@ -403,6 +408,7 @@ fn scope_attestation_refuses_incoherence() {
             CAPTURE.to_string(),
             &seal_report(true),
             "wall_clock",
+            Some(0),
             true,
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
@@ -418,6 +424,7 @@ fn scope_attestation_refuses_incoherence() {
             CAPTURE.to_string(),
             &seal_report(true),
             "complete_for_scope",
+            Some(0),
             true,
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
@@ -431,6 +438,7 @@ fn scope_attestation_refuses_incoherence() {
         CAPTURE.to_string(),
         &seal_report(true),
         "complete_for_scope",
+        Some(0),
         true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
@@ -446,6 +454,7 @@ fn scope_attestation_refuses_incoherence() {
         CAPTURE.to_string(),
         &seal_report(false),
         "partial",
+        Some(0),
         true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
@@ -475,6 +484,7 @@ fn not_applicable_terminal_attests_unsettled() {
         CAPTURE.to_string(),
         &seal_report(true),
         "not_applicable",
+        Some(0),
         true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
@@ -509,6 +519,7 @@ fn scope_mismatch_refuses() {
         CAPTURE.to_string(),
         &seal_report(true),
         "complete_for_scope",
+        Some(0),
         true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
@@ -1048,6 +1059,7 @@ fn control_characters_refuse_before_reasons_render() {
             CAPTURE.to_string(),
             &seal_report(true),
             "bad\nterminal",
+            Some(0),
             true,
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
@@ -1208,6 +1220,17 @@ fn flag(value: &Json, what: &str) -> bool {
     }
 }
 
+fn loss(value: &Json, what: &str) -> Option<u64> {
+    match value {
+        Json::Null => None,
+        Json::Num(raw) => Some(
+            raw.parse::<u64>()
+                .unwrap_or_else(|_| panic!("{what} must be a u64")),
+        ),
+        _ => panic!("{what} must be a count or null"),
+    }
+}
+
 fn items<'a>(value: &'a Json, what: &str) -> &'a [Json] {
     match value {
         Json::Arr(list) => list,
@@ -1277,6 +1300,7 @@ fn eval_input_from(path: &Path) -> EvalInput {
                     .find(|(k, _)| k == "elapsed")
                     .map(|(_, v)| parse_decimal_u64(text(v, "elapsed")).expect("elapsed")),
                 elapsed_clock: opt_field(o, "elapsed_clock"),
+                uncertain: flag(field(o, "uncertain", &what), "uncertain"),
             }
         })
         .collect();
@@ -1286,6 +1310,7 @@ fn eval_input_from(path: &Path) -> EvalInput {
             text(field(top, "capture_id", &what), "capture_id").to_string(),
             &seal_report(flag(field(top, "seal_verified", &what), "seal")),
             text(field(top, "terminal_status", &what), "terminal"),
+            loss(field(top, "terminal_loss", &what), "terminal loss"),
             flag(field(top, "finalized", &what), "finalized"),
             text(field(top, "platform_cell", &what), "platform").to_string(),
             text(field(top, "profile", &what), "profile").to_string(),
@@ -1684,6 +1709,225 @@ fn explicit_source_narrows_capability_resolution() {
 }
 
 #[test]
+fn mismatched_narrowing_stays_unresolved() {
+    // capability=attempt-trace plus source_id=sharing-census
+    // selects an empty intersection (no fact carries both), so
+    // the rule stays unresolved instead of conforming
+    // vacuously; ownership, not mere usability, settles it.
+    let text = capability_policy(
+        r#""selector": {"capability": "attempt-trace", "source_id": "sharing-census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let policy = parse_policy_text(&text).expect("parse");
+    let input = input_bundle(true, true, &["sharing-census"], vec![], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("unresolved rule source dimension"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn non_required_lossy_source_blocks_absence() {
+    // Detail gaps cover every source the rule reasons over, not
+    // just required ones: a usable-but-lossy non-required source
+    // selected explicitly (or via capability) blocks absence,
+    // while a matched violation still wins.
+    let text = capability_policy(
+        r#""selector": {"source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let policy = parse_policy_text(&text).expect("parse");
+    let scope = scope_bundle_detail(
+        true,
+        true,
+        &[
+            ("sharing-census", true, true),
+            ("dma-virtio-paths", true, false),
+        ],
+    );
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("dma-virtio-paths"),
+        "{}",
+        result.reason
+    );
+    let text = capability_policy(
+        r#""selector": {"capability": "dma-paths", "semantics": "request"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let policy = parse_policy_text(&text).expect("parse");
+    let scope = scope_bundle_detail(
+        true,
+        true,
+        &[
+            ("sharing-census", true, true),
+            ("dma-virtio-paths", true, false),
+        ],
+    );
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "inconclusive");
+    let mut present = fact("ev-9", "device");
+    present.capability = Some("dma-paths".to_string());
+    present.source_id = "dma-virtio-paths".to_string();
+    present.semantics = "request".to_string();
+    let scope = scope_bundle_detail(
+        true,
+        true,
+        &[
+            ("sharing-census", true, true),
+            ("dma-virtio-paths", true, false),
+        ],
+    );
+    let input = EvalInput {
+        scope,
+        facts: vec![present],
+        objects: vec![],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "violates");
+}
+
+#[test]
+fn terminal_loss_blocks_settlement() {
+    // Settlement needs known-zero terminal loss: reported or
+    // unknown loss leaves absence unproved like an open
+    // capture does.
+    for (loss, label) in [(Some(1), "reported loss"), (None, "unknown loss")] {
+        let scope = VerifiedScope::attest(
+            SCOPE.to_string(),
+            CAPTURE.to_string(),
+            &seal_report(true),
+            "complete_for_scope",
+            loss,
+            true,
+            "ordinary-linux".to_string(),
+            "synthetic-offline".to_string(),
+            vec![evidence(SOURCE, true)],
+        )
+        .expect("lossy terminal attests");
+        let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+        let out = evaluate(
+            &policy,
+            &EvalInput {
+                scope,
+                facts: vec![],
+                objects: vec![],
+            },
+        )
+        .expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, "inconclusive", "{label}");
+        assert!(
+            result.reason.contains("unsealed or unsettled"),
+            "{label}: {}",
+            result.reason
+        );
+    }
+}
+
+#[test]
+fn uncertain_objects_prove_no_verdict() {
+    // A status the session itself doubts proves nothing either
+    // way: an uncertain live queue stays inconclusive instead
+    // of violating, like an unknown status does.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![
+        ("object_class".to_string(), "queue".to_string()),
+        ("source_id".to_string(), SOURCE.to_string()),
+    ];
+    let mut queue = object("tok-1", "live");
+    queue.uncertain = true;
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![queue]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("uncertain object state"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn sealed_uncertainty_projects_to_objects() {
+    // Any recorded gap (identity, loss, missed events) marks
+    // the projected object uncertain; a clean object stays
+    // certain.
+    let clean = ExposureObject::example();
+    assert!(!Object::from_sealed(&clean, CAPTURE).uncertain);
+    for gaps in [
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, false, false, true),
+    ] {
+        let mut tainted = ExposureObject::example();
+        tainted.uncertainty.alias_unknown = gaps.0;
+        tainted.uncertainty.reuse_unknown = gaps.1;
+        tainted.uncertainty.loss_unknown = gaps.2;
+        tainted.uncertainty.events_missed = gaps.3;
+        assert!(
+            Object::from_sealed(&tainted, CAPTURE).uncertain,
+            "gaps {gaps:?} mark uncertainty"
+        );
+    }
+}
+
+#[test]
+fn detail_incomplete_origin_blocks_obligation() {
+    // Objects from usable-but-lossy origins stay out of
+    // verdicts: a live queue from a detail-incomplete source
+    // cannot prove its teardown was missed.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![
+        ("object_class".to_string(), "queue".to_string()),
+        ("source_id".to_string(), SOURCE.to_string()),
+    ];
+    let scope = scope_bundle_detail(true, true, &[(SOURCE, true, false)]);
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![object("tok-1", "live")],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("lacks complete detail evidence"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
 fn usable_without_complete_detail_blocks_absence() {
     // A usable source with an incomplete detail stream proves
     // presence but never absence: loss is never converted to
@@ -1724,6 +1968,7 @@ fn contradictory_detail_claims_refuse() {
         CAPTURE.to_string(),
         &seal_report(true),
         "complete_for_scope",
+        Some(0),
         true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),

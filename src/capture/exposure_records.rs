@@ -2919,7 +2919,7 @@ pub fn snapshot_terminal_status(text: &str) -> Result<String, SealError> {
     let Some(JsonValue::Object(terminal)) = find_field(quality, "terminal") else {
         return Err(SealError::new("terminal", "expected object"));
     };
-    terminal_status_in(terminal)
+    terminal_read_in(terminal).map(|(status, _)| status)
 }
 
 /// Read and validate a terminal channel block: a string status
@@ -2927,16 +2927,21 @@ pub fn snapshot_terminal_status(text: &str) -> Result<String, SealError> {
 ///
 /// Shared by the single-shot and batch readers; a malformed
 /// terminal block refuses rather than settling on a guess.
-fn terminal_status_in(terminal: &[(String, JsonValue)]) -> Result<String, SealError> {
+/// Canonical loss text always parses (the shape check is
+/// range-checked), so the count rides along parsed.
+fn terminal_read_in(terminal: &[(String, JsonValue)]) -> Result<(String, Option<u64>), SealError> {
     let Some(JsonValue::Str(status)) = find_field(terminal, "status") else {
         return Err(SealError::new("terminal", "expected status"));
     };
-    match find_field(terminal, "loss_count") {
-        Some(JsonValue::Str(count)) if is_canonical_u64(count) => {}
-        Some(JsonValue::Null) => {}
+    let loss = match find_field(terminal, "loss_count") {
+        Some(JsonValue::Str(count)) if is_canonical_u64(count) => count
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| SealError::new("terminal", "expected loss count"))?,
+        Some(JsonValue::Null) => None,
         _ => return Err(SealError::new("terminal", "expected loss count")),
-    }
-    Ok(status.clone())
+    };
+    Ok((status.clone(), loss))
 }
 
 /// One required source's verdict inputs read from a snapshot.
@@ -2948,9 +2953,10 @@ pub struct RequiredSourceEvidence {
     pub status: String,
     /// True when at least one quality channel carries usable evidence.
     pub quality_usable: bool,
-    /// True when the detail channel is complete for every
-    /// covering row. Absence claims need this; usability alone
-    /// (any usable channel) cannot prove that nothing happened.
+    /// True when complete-detail rows (known-zero loss) cover
+    /// the capture window with no conflicting row. Absence
+    /// claims need this; usability alone (any usable channel)
+    /// cannot prove that nothing happened.
     pub detail_complete: bool,
 }
 
@@ -2995,7 +3001,8 @@ pub fn snapshot_source_evidence(
         quality_usable: false,
         detail_complete: false,
     };
-    match fold_source_evidence(sources, source_id)? {
+    let window = session_window(session).map(|(start, end, _)| (start, end));
+    match fold_source_evidence(sources, source_id, window)? {
         Some((status, usable, detail)) => Ok(RequiredSourceEvidence {
             present: true,
             status,
@@ -3006,18 +3013,23 @@ pub fn snapshot_source_evidence(
     }
 }
 
-/// Fold one source's coverage rows worst-first: usability takes
-/// the worst rank, detail needs every row complete.
+/// Fold one source's coverage rows worst-first in one pass.
 ///
+/// Usability takes the worst rank; detail-complete needs every
+/// row complete with known-zero loss AND the complete spans
+/// covering the capture window (a conflicting incomplete row,
+/// a missing or empty window, and gaps all fail closed).
 /// Shared by the single-shot and batch readers so both combine
 /// rows identically. Returns `None` when no row names the
 /// source; rows without a string id never match.
 fn fold_source_evidence(
     sources: &[JsonValue],
     source_id: &str,
+    window: Option<(u64, u64)>,
 ) -> Result<Option<(String, bool, bool)>, SealError> {
     let mut worst: Option<(u8, String, bool)> = None;
-    let mut detail = true;
+    let mut all_complete = true;
+    let mut spans: Vec<(u64, u64)> = Vec::new();
     let mut seen = false;
     for entry in sources {
         let JsonValue::Object(fields) = entry else {
@@ -3034,14 +3046,18 @@ fn fold_source_evidence(
             return Err(SealError::new("status", "expected string"));
         };
         let usable = coverage_usable(fields);
-        detail &= coverage_detail_complete(fields);
+        match coverage_detail_span(fields) {
+            Some(span) => spans.push(span),
+            None => all_complete = false,
+        }
         let candidate = (evidence_rank(status, usable), status.clone(), usable);
         if worst.as_ref().is_none_or(|current| candidate < *current) {
             worst = Some(candidate);
         }
     }
+    let covered = window.is_some_and(|(start, end)| spans_cover(&spans, start, end));
     match (seen, worst) {
-        (true, Some((_, status, usable))) => Ok(Some((status, usable, detail))),
+        (true, Some((_, status, usable))) => Ok(Some((status, usable, all_complete && covered))),
         _ => Ok(None),
     }
 }
@@ -3116,6 +3132,8 @@ pub struct ScopeInputs {
     pub session_version: String,
     /// Terminal channel status.
     pub terminal_status: String,
+    /// Terminal lost records, or `None` when unobservable.
+    pub terminal_loss: Option<u64>,
     /// True once session/window/health finalization ran.
     pub finalized: bool,
     /// Per-source evidence in first-encounter order.
@@ -3155,14 +3173,14 @@ fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError
         Some(JsonValue::Str(version)) => version.clone(),
         _ => return Err(SealError::new("schema_version", "expected string")),
     };
-    let terminal_status = (|| {
+    let (terminal_status, terminal_loss) = (|| {
         let JsonValue::Object(quality) = find_field(session, "quality")? else {
             return None;
         };
         let JsonValue::Object(terminal) = find_field(quality, "terminal")? else {
             return None;
         };
-        terminal_status_in(terminal).ok()
+        terminal_read_in(terminal).ok()
     })()
     .ok_or_else(|| SealError::new("terminal", "expected status"))?;
     let finalized = match find_field(session, "capture").and_then(|capture| match capture {
@@ -3204,9 +3222,11 @@ fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError
     }
     // Per-source evidence folds through the shared core, so the
     // single-shot and batch readers combine rows identically.
+    // The capture window rides along for the cover check.
+    let window = session_window(session).map(|(start, end, _)| (start, end));
     let mut sources = Vec::with_capacity(ids.len());
     for id in &ids {
-        let Some((status, usable, detail)) = fold_source_evidence(entries, id)? else {
+        let Some((status, usable, detail)) = fold_source_evidence(entries, id, window)? else {
             continue;
         };
         sources.push((
@@ -3223,6 +3243,7 @@ fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError
         session_id,
         session_version,
         terminal_status,
+        terminal_loss,
         finalized,
         sources,
         platforms,
@@ -3489,23 +3510,53 @@ fn coverage_usable(fields: &[(String, JsonValue)]) -> bool {
         .any(|channel| channel.status == "complete_for_scope" || channel.status == "partial")
 }
 
-/// True when one row's detail channel exactly completes it.
+/// The observed span of a detail-complete row, when it is one.
 ///
 /// Absence claims need the detail stream complete for the whole
-/// row: a partial or denied detail channel leaves loss
+/// row with known-zero loss: a partial or denied channel, a
+/// stated nonzero loss, or an unknown (null) loss leaves loss
 /// unaccounted, and loss is never converted to zero. Like
 /// usability, this needs a valid row over a nonempty window.
-fn coverage_detail_complete(fields: &[(String, JsonValue)]) -> bool {
-    let Some(coverage) = coverage_from_entry(fields) else {
-        return false;
-    };
+/// A row counts toward cover exactly when it counts here.
+fn coverage_detail_span(fields: &[(String, JsonValue)]) -> Option<(u64, u64)> {
+    let coverage = coverage_from_entry(fields)?;
     if coverage.validate().is_err() {
-        return false;
+        return None;
     }
     if coverage.window_start_ns >= coverage.window_end_ns {
+        return None;
+    }
+    let detail = &coverage.quality[DETAIL];
+    if detail.status != "complete_for_scope" || detail.loss != Some(0) {
+        return None;
+    }
+    Some((coverage.window_start_ns, coverage.window_end_ns))
+}
+
+/// True when detail-complete spans cover the capture window.
+///
+/// Absence over `[start, end)` needs every instant observed by
+/// a complete-detail row: a row outside the window, or a narrow
+/// row beside a gap, vouches nothing beyond its own span. An
+/// empty or reversed capture window covers nothing: absence
+/// over it would be vacuous, never proved.
+fn spans_cover(spans: &[(u64, u64)], start: u64, end: u64) -> bool {
+    if start >= end {
         return false;
     }
-    coverage.quality[DETAIL].status == "complete_for_scope"
+    let mut ordered = spans.to_vec();
+    ordered.sort();
+    let mut covered = start;
+    for (from, to) in ordered {
+        if from > covered {
+            return false;
+        }
+        covered = covered.max(to);
+        if covered >= end {
+            return true;
+        }
+    }
+    covered >= end
 }
 
 /// Worst-first rank for one matching row: absent 0, incomplete 1, complete 2.

@@ -162,6 +162,10 @@ pub struct Object {
     pub elapsed: Option<u64>,
     /// Clock the elapsed duration is measured in.
     pub elapsed_clock: Option<String>,
+    /// True when the session records identity, loss, or missed
+    /// events against this object: its observed status cannot
+    /// prove a verdict either way.
+    pub uncertain: bool,
 }
 
 impl Object {
@@ -173,6 +177,7 @@ impl Object {
     /// projected objects report missing elapsed time
     /// (inconclusive) until the lineage pipeline measures them.
     pub fn from_sealed(object: &ExposureObject, capture_id: &str) -> Self {
+        let gaps = &object.uncertainty;
         Self {
             object_token: object.object_token.clone(),
             generation: object.generation,
@@ -182,6 +187,10 @@ impl Object {
             lifecycle_status: object.lifecycle_status.clone(),
             elapsed: None,
             elapsed_clock: None,
+            uncertain: gaps.alias_unknown
+                || gaps.reuse_unknown
+                || gaps.loss_unknown
+                || gaps.events_missed,
         }
     }
 }
@@ -255,15 +264,17 @@ impl VerifiedScope {
     /// usability for one source). Unsealed or unsettled captures
     /// attest fine with their weaker bits: the evaluator, not the
     /// constructor, decides what weaker scopes can prove.
-    /// Settlement needs both a complete terminal and a finalized
-    /// capture: a complete reading on an open capture settles
-    /// nothing.
+    /// Settlement needs a complete terminal with known-zero
+    /// loss on a finalized capture: a complete reading on an
+    /// open capture, or one that reports (or hides) loss,
+    /// settles nothing.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn attest(
         scope_id: String,
         capture_id: String,
         seal: &SealReport,
         terminal_status: &str,
+        terminal_loss: Option<u64>,
         finalized: bool,
         platform_cell: String,
         profile: String,
@@ -335,7 +346,7 @@ impl VerifiedScope {
             scope_id,
             capture_id,
             sealed: seal.verified(),
-            settled: terminal_status == COMPLETE && finalized,
+            settled: terminal_status == COMPLETE && terminal_loss == Some(0) && finalized,
             platform_cell,
             profile,
             sources: resolved,
@@ -439,6 +450,7 @@ impl EvalInput {
             inputs.session_id.clone(),
             &seal,
             &inputs.terminal_status,
+            inputs.terminal_loss,
             inputs.finalized,
             platform_cell,
             profile,
@@ -458,6 +470,26 @@ impl EvalInput {
             objects,
         })
     }
+}
+
+/// Detail gaps blocking one rule's absence claim.
+///
+/// The required gaps plus every resolution source usable
+/// without complete detail: absence needs complete evidence
+/// from each source the rule reasons over, not just the
+/// required ones. Order is deterministic (required first,
+/// then resolution order) and duplicates collapse.
+fn rule_detail_gaps(input: &EvalInput, detail_gaps: &[String], implied: &[&str]) -> Vec<String> {
+    let mut gaps: Vec<String> = detail_gaps.to_vec();
+    for source in implied {
+        if input.scope.usable(source)
+            && !input.scope.detail_complete(source)
+            && !gaps.iter().any(|gap| gap == source)
+        {
+            gaps.push(source.to_string());
+        }
+    }
+    gaps
 }
 
 fn sole_string(values: &[String], what: &str) -> Result<String, ScopeError> {
@@ -966,7 +998,19 @@ fn eval_fact_rule(
         && implied
             .iter()
             .all(|source| required.contains(source) || input.scope.usable(source));
-    if (has_capability || explicit_source.is_none()) && !source_resolved {
+    // Narrowing keeps ownership: an explicit source beside a
+    // capability it does not own selects an empty intersection,
+    // which stays unresolved rather than conforming vacuously.
+    let ownership_ok = match (
+        explicit_source,
+        rule.selector
+            .iter()
+            .find(|(field, _)| field == "capability"),
+    ) {
+        (Some(only), Some((_, capability))) => capability_sources(capability).contains(&only),
+        _ => true,
+    };
+    if (has_capability || explicit_source.is_none()) && (!source_resolved || !ownership_ok) {
         capability_unresolved.push("unresolved rule source dimension".to_string());
     }
     if !selector_details.is_empty() {
@@ -1087,11 +1131,12 @@ fn eval_fact_rule(
         .map(|fact| fact.evidence_id.clone())
         .filter(|id| covered_sorted.binary_search(id).is_err())
         .collect();
+    let gaps = rule_detail_gaps(input, detail_gaps, &implied);
     let outcome = if unexpected.len() as u64 > rule.limit_max {
         "violates"
     } else if !missing.is_empty() {
         "unavailable"
-    } else if !detail_gaps.is_empty() {
+    } else if !gaps.is_empty() {
         // Usable but detail-incomplete sources block absence
         // before rule-level gaps: loss is never converted to
         // zero, however the selector resolves.
@@ -1162,7 +1207,7 @@ fn eval_fact_rule(
         },
         "inconclusive" => {
             let mut details: Vec<String> = Vec::new();
-            for gap in detail_gaps {
+            for gap in &gaps {
                 details.push(format!("source '{gap}' lacks complete detail evidence"));
             }
             details.extend(capability_unresolved.clone());
@@ -1376,6 +1421,21 @@ fn eval_obligation_rule(
             ));
             continue;
         }
+        // A status the session itself doubts proves nothing
+        // either way: recorded gaps (missed events, loss,
+        // identity doubt) and a detail-incomplete origin keep
+        // the object out of verdicts, like an unknown status.
+        if object.uncertain {
+            details.push(format!("uncertain object state ({reference})"));
+            continue;
+        }
+        if !input.scope.detail_complete(&object.origin_source) {
+            details.push(format!(
+                "object origin '{}' lacks complete detail evidence ({reference})",
+                object.origin_source
+            ));
+            continue;
+        }
         // A status not yet reached proves nothing while the
         // capture is censored: teardown is unproved, so the
         // outcome below stays inconclusive. Only a sealed,
@@ -1413,11 +1473,16 @@ fn eval_obligation_rule(
             }
         }
     }
+    let implied: Vec<&str> = match source_want {
+        Some(only) => vec![only],
+        None => EXPOSURE_SOURCES.to_vec(),
+    };
+    let gaps = rule_detail_gaps(input, detail_gaps, &implied);
     let outcome = if nonconforming.len() as u64 > rule.limit_max {
         "violates"
     } else if !missing.is_empty() {
         "unavailable"
-    } else if !detail_gaps.is_empty()
+    } else if !gaps.is_empty()
         || class_unresolved
         || !input.scope.absence_proved()
         || clock_bad
@@ -1476,7 +1541,7 @@ fn eval_obligation_rule(
             reason: unavailable_reason(&rule.rule_id, missing),
         },
         "inconclusive" => {
-            for gap in detail_gaps {
+            for gap in &gaps {
                 details.push(format!("source '{gap}' lacks complete detail evidence"));
             }
             if class_unresolved {

@@ -4,6 +4,7 @@
   "seal_verified": true,
   "terminal_status": "complete_for_scope",
   "finalized": true,
+  "terminal_loss": 0,
   "platform_cell": "ordinary-linux",
   "profile": "synthetic-offline",
   "sources": [

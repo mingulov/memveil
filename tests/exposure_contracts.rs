@@ -330,6 +330,7 @@ fn required_sources_need_matching_sealed_facts() {
     let outcome = rule_outcome_with_facts(
         true,
         &terminal,
+        Some(0),
         true,
         &[("sharing-census", "available", true, true)],
         &sources,
@@ -343,6 +344,7 @@ fn required_sources_need_matching_sealed_facts() {
         let outcome = rule_outcome_with_facts(
             true,
             "complete_for_scope",
+            Some(0),
             true,
             &[("sharing-census", "available", true, true)],
             &facts,
@@ -374,9 +376,7 @@ fn replayed_sources(snapshot: &str) -> Vec<String> {
 fn seal_verdict(snapshot: &str) -> RuleOutcome {
     let report = verify_sealed_snapshot(snapshot).expect("snapshot parses");
     let terminal = snapshot_terminal_status(snapshot).expect("snapshot carries terminal");
-    let finalized = snapshot_scope_inputs(snapshot)
-        .expect("snapshot carries scope")
-        .finalized;
+    let scope = snapshot_scope_inputs(snapshot).expect("snapshot carries scope");
     let owned = replayed_sources(snapshot);
     let sources: Vec<&str> = owned.iter().map(String::as_str).collect();
     let evidence =
@@ -384,7 +384,8 @@ fn seal_verdict(snapshot: &str) -> RuleOutcome {
     rule_outcome_with_facts(
         report.verified(),
         &terminal,
-        finalized,
+        scope.terminal_loss,
+        scope.finalized,
         &[(
             "sharing-census",
             evidence.status.as_str(),

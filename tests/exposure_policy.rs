@@ -813,6 +813,150 @@ fn unfinalized_capture_proves_no_absence() {
 }
 
 #[test]
+fn coverage_must_cover_the_capture_window() {
+    // Absence over the capture window needs complete-detail rows
+    // covering every instant of it: a row outside the window or
+    // beside a gap vouches nothing, while split rows that
+    // jointly cover settle the claim.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let window = "\"window\": {\n            \"start_ns\": \"1000000000\",\n            \"end_ns\": \"4000000000\"\n          }";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(window).count(), 1);
+    for (start, end, label) in [
+        ("0", "1", "row outside the window"),
+        ("1000000000", "2000000000", "narrow row beside a gap"),
+    ] {
+        let shifted = SEALED_EMPTY_STREAM.replace(
+            window,
+            &format!(
+                "\"window\": {{\n            \"start_ns\": \"{start}\",\n            \"end_ns\": \"{end}\"\n          }}"
+            ),
+        );
+        let bundle =
+            EvalInput::from_snapshot(&shifted, SCOPE.to_string()).expect("shifted bytes bind");
+        assert!(bundle.facts().is_empty());
+        let out = evaluate(&policy, &bundle).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, "inconclusive", "{label}");
+        assert!(
+            result.reason.contains("lacks complete detail evidence"),
+            "{label}: {}",
+            result.reason
+        );
+    }
+    // Split complete rows that jointly cover the window settle.
+    let start = SEALED_EMPTY_STREAM
+        .find("\"sources\": [")
+        .expect("sources block")
+        + "\"sources\": [".len();
+    let end = SEALED_EMPTY_STREAM
+        .find("],\n      \"objects\"")
+        .expect("sources end");
+    let row = SEALED_EMPTY_STREAM[start..end].to_string();
+    let first = row.replace("\"end_ns\": \"4000000000\"", "\"end_ns\": \"2000000000\"");
+    let second = row.replace(
+        "\"start_ns\": \"1000000000\"",
+        "\"start_ns\": \"2000000000\"",
+    );
+    let split = format!(
+        "{}{first},{second}{}",
+        &SEALED_EMPTY_STREAM[..start],
+        &SEALED_EMPTY_STREAM[end..]
+    );
+    let bundle = EvalInput::from_snapshot(&split, SCOPE.to_string()).expect("split bytes bind");
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    assert_eq!(only(&out.results).result, "conforms");
+}
+
+#[test]
+fn detail_loss_blocks_absence() {
+    // A complete detail status with reported or unknown loss
+    // proves nothing: absence needs known-zero loss.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    // Mutate inside the sources section only: object quality
+    // blocks share the row shape.
+    let start = SEALED_EMPTY_STREAM
+        .find("\"sources\": [")
+        .expect("sources block");
+    let end = SEALED_EMPTY_STREAM
+        .find("],\n      \"objects\"")
+        .expect("sources end");
+    let section = SEALED_EMPTY_STREAM[start..end].to_string();
+    let detail = "\"detail\": {\n              \"status\": \"complete_for_scope\",\n              \"loss_count\": \"0\"\n            }";
+    assert_eq!(section.matches(detail).count(), 1);
+    for (loss, label) in [("\"1\"", "reported loss"), ("null", "unknown loss")] {
+        let tainted = format!(
+            "{}{}{}",
+            &SEALED_EMPTY_STREAM[..start],
+            section.replace(
+                detail,
+                &format!(
+                    "\"detail\": {{\n              \"status\": \"complete_for_scope\",\n              \"loss_count\": {loss}\n            }}"
+                ),
+            ),
+            &SEALED_EMPTY_STREAM[end..]
+        );
+        let bundle =
+            EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect("tainted bytes bind");
+        let out = evaluate(&policy, &bundle).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, "inconclusive", "{label}");
+        assert!(
+            result.reason.contains("lacks complete detail evidence"),
+            "{label}: {}",
+            result.reason
+        );
+    }
+}
+
+#[test]
+fn terminal_loss_blocks_absence() {
+    // Settlement needs known-zero terminal loss: a complete
+    // terminal reporting (or hiding) loss settles nothing.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let needle = "\"terminal\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(needle).count(), 1);
+    for (loss, label) in [("\"1\"", "reported loss"), ("null", "unknown loss")] {
+        let tainted = SEALED_EMPTY_STREAM.replace(
+            needle,
+            &format!(
+                "\"terminal\": {{\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": {loss},"
+            ),
+        );
+        let bundle =
+            EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect("tainted bytes bind");
+        let out = evaluate(&policy, &bundle).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, "inconclusive", "{label}");
+        assert!(
+            result.reason.contains("unsealed or unsettled"),
+            "{label}: {}",
+            result.reason
+        );
+    }
+}
+
+#[test]
 fn legacy_session_with_exposure_refuses_bundle() {
     // A legacy session carrying a fabricated exposure section
     // refuses at the version gate: it is not an exposure
