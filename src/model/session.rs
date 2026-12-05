@@ -43,6 +43,26 @@ pub const SESSION_SCHEMA_VERSION: &str = "0.1.3";
 pub const SESSION_SCHEMA_VERSION_PREV: &str = "0.1.2";
 /// Oldest accepted session schema.
 pub const SESSION_SCHEMA_VERSION_PREV2: &str = "0.1.1";
+
+/// Every accepted session schema version, journal included: the
+/// single table behind version admission. Adding a version extends
+/// this table; no call site may list versions by hand.
+pub const ACCEPTED_SESSION_VERSIONS: [&str; 6] = [
+    SESSION_SCHEMA_VERSION_PREV2,
+    SESSION_SCHEMA_VERSION_PREV,
+    SESSION_SCHEMA_VERSION,
+    SESSION_SCHEMA_VERSION_INTEGRITY,
+    SESSION_SCHEMA_VERSION_FILTERED,
+    JOURNAL_SCHEMA_VERSION,
+];
+
+/// True for the legacy 0.1.x line contract: every accepted version
+/// except the journal family. The sealed-snapshot verifier admits
+/// exactly these; a version missing here silently unseals its
+/// captures, so the table above is the only list.
+pub fn is_legacy_seal_version(version: &str) -> bool {
+    ACCEPTED_SESSION_VERSIONS.contains(&version) && version != JOURNAL_SCHEMA_VERSION
+}
 /// Frozen product name echoed into every session document.
 pub(crate) const PRODUCT_NAME: &str = "memveil";
 const CORR_RELATION_MAPPING: &str = "mapping_release";
@@ -1809,13 +1829,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                     return Err(ValidationError::new("schema_version", "duplicate"));
                 }
                 let v = scan.parse_string("session")?;
-                if v != JOURNAL_SCHEMA_VERSION
-                    && v != SESSION_SCHEMA_VERSION_INTEGRITY
-                    && v != SESSION_SCHEMA_VERSION_FILTERED
-                    && v != SESSION_SCHEMA_VERSION
-                    && v != SESSION_SCHEMA_VERSION_PREV
-                    && v != SESSION_SCHEMA_VERSION_PREV2
-                {
+                if !ACCEPTED_SESSION_VERSIONS.contains(&v.as_str()) {
                     return Err(ValidationError::new("schema_version", "bad const"));
                 }
                 out_version = v;
@@ -2323,6 +2337,22 @@ mod tests {
             ("journal".to_string(), "requires schema 0.2.0".to_string()),
             "0.2.0 without journal refuses at the journal gate"
         );
+    }
+
+    #[test]
+    fn legacy_seal_versions_cover_every_non_journal_accept() {
+        // The sealed-snapshot legacy contract admits exactly the
+        // accepted non-journal versions: a version missing here
+        // silently unseals its captures.
+        for version in ACCEPTED_SESSION_VERSIONS {
+            assert_eq!(
+                is_legacy_seal_version(version),
+                version != JOURNAL_SCHEMA_VERSION,
+                "version {version}"
+            );
+        }
+        assert!(!is_legacy_seal_version("0.1.6"));
+        assert!(!is_legacy_seal_version(""));
     }
 
     #[test]

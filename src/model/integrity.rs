@@ -13,43 +13,39 @@ use super::scan::{
 };
 use super::validate::{ValidationError, checked_add};
 
-/// Digest of the empty event stream.
+/// Digest of the empty byte string.
+///
+/// The model owns this constant so integrity checks never reach
+/// down into platform; the hasher itself stays in platform
+/// because the build script path-includes it.
 pub const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-/// Integrity kind table size: exactly the ten event kinds.
-pub const INTEGRITY_KIND_COUNT: usize = 10;
+
+/// Integrity kind table: exactly the ten event kinds, in census order.
+pub const INTEGRITY_KINDS: [&str; 10] = [
+    "bounce_attempt",
+    "map_result",
+    "unmap",
+    "copy",
+    "sync_request",
+    "transition_result",
+    "pool_sample",
+    "gap",
+    "marker",
+    "counter_snapshot",
+];
+
+/// Integrity kind table size, derived from the table itself so the
+/// two cannot drift when a kind is added.
+pub const INTEGRITY_KIND_COUNT: usize = INTEGRITY_KINDS.len();
 
 /// Name one integrity kind by table index; empty when out of range.
 pub fn integrity_kind(index: usize) -> &'static str {
-    match index {
-        0 => "bounce_attempt",
-        1 => "map_result",
-        2 => "unmap",
-        3 => "copy",
-        4 => "sync_request",
-        5 => "transition_result",
-        6 => "pool_sample",
-        7 => "gap",
-        8 => "marker",
-        9 => "counter_snapshot",
-        _ => "",
-    }
+    INTEGRITY_KINDS.get(index).copied().unwrap_or("")
 }
 
 /// Map one kind name to its integrity table index.
 pub fn integrity_kind_index(name: &str) -> Option<usize> {
-    match name {
-        "bounce_attempt" => Some(0),
-        "map_result" => Some(1),
-        "unmap" => Some(2),
-        "copy" => Some(3),
-        "sync_request" => Some(4),
-        "transition_result" => Some(5),
-        "pool_sample" => Some(6),
-        "gap" => Some(7),
-        "marker" => Some(8),
-        "counter_snapshot" => Some(9),
-        _ => None,
-    }
+    INTEGRITY_KINDS.iter().position(|kind| *kind == name)
 }
 
 /// Committed-byte snapshot; presence does not establish verification.

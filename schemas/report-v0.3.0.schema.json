@@ -469,7 +469,10 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
+      "not": {
+        "pattern": "\n"
+      }
     },
     "evidence_item": {
       "type": "object",
@@ -788,6 +791,7 @@
         "result",
         "evidence_ids",
         "missing_sources",
+        "detail_gaps",
         "exceptions_applied",
         "clock_domain",
         "reason"
@@ -799,7 +803,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$"
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+          "not": {
+            "pattern": "\n"
+          }
         },
         "scope_id": {
           "$ref": "#/$defs/opaque_id"
@@ -824,17 +831,52 @@
           "type": "array",
           "maxItems": 4096,
           "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"
+            "enum": [
+              "sharing-census",
+              "object-lineage",
+              "dma-virtio-paths",
+              "heap-dmabuf-objects",
+              "ghcb-exceptions",
+              "tdx-conversions",
+              "tdx-ve-metadata",
+              "vmbus-channels",
+              "mapping-inventory-scan",
+              "egress-controls",
+              "conversion-requests"
+            ]
+          }
+        },
+        "detail_gaps": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "enum": [
+              "sharing-census",
+              "object-lineage",
+              "dma-virtio-paths",
+              "heap-dmabuf-objects",
+              "ghcb-exceptions",
+              "tdx-conversions",
+              "tdx-ve-metadata",
+              "vmbus-channels",
+              "mapping-inventory-scan",
+              "egress-controls",
+              "conversion-requests"
+            ]
           }
         },
         "exceptions_applied": {
           "type": "array",
           "maxItems": 4096,
           "items": {
-            "$ref": "#/$defs/opaque_id"
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 129,
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+            "description": "Applied-exception reference rule:exception of at most 64+1+64 bytes; mirrors model is_exception_ref, not opaque_id.",
+            "not": {
+              "pattern": "\n"
+            }
           }
         },
         "clock_domain": {
@@ -847,7 +889,11 @@
         "reason": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "description": "Necessary but insufficient: maxLength counts characters while the model bounds 1024 bytes, so multibyte text passing here can still fail model validation, which decides.",
+          "not": {
+            "pattern": "[\u0000-\u001f\u007f]"
+          }
         }
       }
     },

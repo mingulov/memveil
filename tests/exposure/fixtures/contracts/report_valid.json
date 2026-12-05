@@ -67,6 +67,7 @@
         "ev-1"
       ],
       "missing_sources": [],
+      "detail_gaps": [],
       "exceptions_applied": [],
       "clock_domain": "guest_monotonic_active",
       "reason": "No unexpected queue appeared; next check the ledger."

@@ -376,7 +376,8 @@
         {"name": "scope_id", "optional": false, "nullable": false, "type": "string", "notes": "Scope the rule was evaluated against."},
         {"name": "result", "optional": false, "nullable": false, "type": "enum", "notes": "One of conforms, deviates_known, violates, inconclusive, unavailable."},
         {"name": "evidence_ids", "optional": false, "nullable": false, "type": "array", "notes": "Evidence supporting this result."},
-        {"name": "missing_sources", "optional": false, "nullable": false, "type": "array", "notes": "Required sources absent from the capture."},
+        {"name": "missing_sources", "optional": false, "nullable": false, "type": "array", "notes": "Required sources without usable evidence (absent or unusable)."},
+        {"name": "detail_gaps", "optional": false, "nullable": false, "type": "array", "notes": "Sources the rule reasons over that lack complete detail evidence."},
         {"name": "exceptions_applied", "optional": false, "nullable": false, "type": "array", "notes": "Bounded exceptions that applied, each naming its rule."},
         {"name": "clock_domain", "optional": false, "nullable": false, "type": "label", "notes": "Clock domain of the temporal evaluation."},
         {"name": "reason", "optional": false, "nullable": false, "type": "string", "notes": "Human-readable rule/outcome explanation with a next investigation."}

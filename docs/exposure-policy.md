@@ -10,6 +10,22 @@ policy option and the offline compare verb do not exist,
 and requesting policy evaluation refuses until they
 land with test evidence.
 
+## Status
+
+The evaluator is an experimental offline library API in
+the 0.x series. No command-line verb calls it yet;
+experiments reach it only through the test and example
+harnesses. Refusal codes and reason text are unstable
+and may change between 0.x releases; only the verdict
+ladder (violates, inconclusive, deviates_known,
+conforms, unavailable) and the fail-closed direction are
+promised. The session block is protected only by an
+unkeyed digest, which detects accidents but proves no
+authenticity: record capture hashes outside the capture
+file before citing a result. Deferred hardening and the
+review rule for later changes live in
+[exposure-review-backlog.md](exposure-review-backlog.md).
+
 ## File format
 
 A policy file carries schema and version, a policy id, a
@@ -48,8 +64,10 @@ fields come from the frozen catalog vocabularies; kind,
 direction, caller and counter labels stay unusable until
 their deferred freeze. There are no arbitrary
 expressions and no unrestricted patterns. All applicable
-rules intersect; an exception names one rule and one
-constraint and cannot bypass others.
+rules intersect; an exception names one rule, one field,
+and the admitted values, and cannot bypass others.
+Applied exceptions render as `rule:exception` references;
+neither half may contain a colon.
 
 ## Evaluation
 
@@ -63,18 +81,69 @@ shown separately. Result precedence is violates, then
 inconclusive, then deviates_known, then conforms, and
 an unavailable required source counts as inconclusive.
 Known positive findings survive unrelated data loss
-with the remaining gaps visible. Capture validity,
+with the remaining gaps visible. Hits count toward
+limits even when their references cannot fit the
+bounded output; those disclose themselves by count in
+every arm. Capture validity,
 source quality, policy outcome and external trust
 context stay separate fields.
+
+Evaluation takes a verified scope, never bare caller flags:
+production builds the whole bundle from sealed bytes, which
+verifies the seal, replays the fact lines and session objects
+bound to the snapshot's own capture, and derives seal,
+settlement, usability, platform, and profile by fixed rules,
+refusing incoherent or mixed-run snapshots. Settlement needs
+a complete terminal with known-zero loss plus finalization,
+and the session must carry the exposure session version: a
+legacy session with a borrowed exposure section evaluates
+nothing. Scopes attest inside the crate from genuine
+verification artifacts; the scope id stays a join key
+naming which policy evaluates the run. Scopes run on the
+schema-defined capture-window frame.
+A scope, platform, or profile mismatch refuses; with no proved
+violation, a clock mismatch is inconclusive (presence is
+frame-free, so a matched violation still reports); a required
+source without usable evidence is missing; a capability selector
+whose owning sources are not all required or usable stays
+unresolved on the absence path, as does an explicit source
+the named capability does not own.
+Only a sealed, settled capture with complete usable sources
+can conform, and every source the rule reasons over —
+required, explicitly selected, capability-implied, or
+class-global — additionally needs a complete detail stream:
+complete status with known-zero loss over rows covering the
+capture window within each observed (subject, phase) group.
+Rows never pool time across groups: a handoff split over two
+groups, or a group with no in-window observation at all,
+fails closed rather than proving absence. Usable-but-lossy
+evidence proves presence, never absence, whether the loss is
+reported, unknown, or recorded only at session level
+(session detail channel, sealed detail gaps); an ordered
+nonempty gap wholly outside the capture window blocks
+nothing, while a gap that cannot state a span (equal or
+reversed endpoints) blocks wherever it sits. Objects the
+session itself marks uncertain stay out of verdicts the same
+way. An empty evaluation is inconclusive, never a vacuous
+pass. (The snapshot verdict answers the complementary
+question — whether the collection ran — not whether the
+policy holds.) Results keep absent and lossy sources in
+separate fields: `missing_sources` names required sources
+without usable evidence, while `detail_gaps` names sources
+the rule reasons over whose detail stream is incomplete. A
+proved violation carries both, and reasons narrate both.
+Every emitted result re-validates before
+return, so even a mutated policy cannot smuggle out an
+invalid result.
 
 ## Exits
 
 Invalid capture, policy, schema or output refuses
 without a guessed result. Explicitly requested but
 unavailable required collection refuses naming the
-missing capability. A recovered unfinalized capture
-stays partial. A valid finalized strict evaluation
-with a proved violation reports the violation; without
+missing capability. A recovered unsealed or unsettled
+capture stays partial. A valid sealed, settled strict
+evaluation with a proved violation reports the violation; without
 a violation but with required evidence incomplete it
 reports incomplete, never conforming; complete scope
 with no violation conforms or explicitly permits a
@@ -95,11 +164,12 @@ binding of each snapshot, never equal opaque ids.
 ## Bounds
 
 A policy file is at most 1 MiB with at most 1,024
-rules and 64 exceptions per rule; identifiers are at
-most 64 ASCII characters. These are initial
-constraints, not permission to relax budgets after a
-failure. See [exposure coverage](exposure-coverage.md)
-for the capabilities a policy can require.
+rules, 64 exceptions per rule, and 64 admitted labels
+per exception; identifiers are at most 64 ASCII
+characters. These are initial constraints, not
+permission to relax budgets after a failure. See
+[exposure coverage](exposure-coverage.md) for the
+capabilities a policy can require.
 
 ## Worked policies
 

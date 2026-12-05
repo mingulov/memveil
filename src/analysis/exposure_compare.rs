@@ -18,6 +18,7 @@
 //! the whole comparison with [`InputRefusal`] before any
 //! row runs, so there is never a repaired or guessed row.
 
+use crate::model::exposure::UNITS;
 use std::collections::BTreeMap;
 
 /// One observed metric inside a persisted capture.
@@ -231,14 +232,10 @@ fn has_control(value: &str) -> bool {
         .any(|c| matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}'))
 }
 
-/// Frozen unit vocabulary from the exposure catalog:
-/// only these labels compare; anything else (a blank
-/// label included) refuses as unknown and records the
-/// catalog `unknown` result unit.
-const KNOWN_UNITS: [&str; 2] = ["bytes", "unknown"];
-
+/// True for a frozen catalog unit; anything else (a blank label
+/// included) refuses as unknown.
 fn is_known_unit(unit: &str) -> bool {
-    KNOWN_UNITS.contains(&unit)
+    UNITS.contains(&unit)
 }
 
 fn validate_capture(capture: &Capture) -> Result<(), InputRefusal> {

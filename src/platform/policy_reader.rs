@@ -3,47 +3,52 @@
 //!
 //! Reads one `policy-v0.1.0` document (frozen public text
 //! `docs/exposure-policy.md`) into the evaluator model. The
-//! reader enforces every documented bound — at most 1 MiB,
-//! 1,024 rules, 64 exceptions per rule, 64-char ASCII
-//! identifiers — and refuses duplicate keys, conflicting
-//! rule ids, unknown kinds, and empty scopes, so no
-//! malformed policy can produce a vacuous pass. Selectors
-//! stay finite enumerated fields with exact labels; there
-//! are no expressions and no patterns.
+//! reader parses shapes with strict bounds — at most 1 MiB,
+//! duplicate-key detection, 64-char ASCII identifiers — while
+//! the model gate it calls as a backstop owns every
+//! structural check, so file and code-built policies face one
+//! language and no malformed policy can produce a vacuous
+//! pass. Selectors stay finite enumerated fields with exact
+//! labels; there are no expressions and no patterns.
 //!
 //! The JSON parser below is dependency-free on purpose: the
 //! crate carries no JSON library, and the policy surface is
 //! small enough for a strict purpose-built reader with
 //! duplicate-key detection and a nesting cap.
 //!
-use crate::analysis::exposure_policy::{
-    Exception, KNOWN_CLOCK_DOMAINS, KNOWN_LIFECYCLE_STATUSES, Obligation, POLICY_SCHEMA,
-    POLICY_SCHEMA_VERSION, Policy, Prerequisites, Rule,
+//! The policy schema is the strict interchange format; this
+//! reader accepts a documented superset. Structure, placement,
+//! required keys, bounds, and the closed top-level enums
+//! agree exactly, while selector label values stay lenient:
+//! unknown labels parse and evaluate inconclusive (never
+//! match), so old readers fail closed on new policies instead
+//! of refusing them. Cosmetic labels (policy ids, notes)
+//! likewise parse wider than the schema admits. No check has
+//! two code implementations: this reader owns JSON shapes,
+//! the 1 MiB file cap, and file-only identifier/note bounds,
+//! while the model gate owns every check over data the
+//! evaluator reads — including ones the schema also states
+//! (scope, platform, profile, required shape, clock,
+//! selector floors, value lists, grants, windows, pairing,
+//! count caps, echoed identities), which files need because
+//! the reader never consults the schema, and ones only code
+//! can express (duplicate ids, references, per-rule counts).
+//!
+use crate::model::exposure::{POLICY_MAX_BYTES, is_id};
+use crate::model::policy::{
+    Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy, Prerequisites, Rule,
+    validate_policy,
 };
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 
-/// Policy file cap in bytes (1 MiB).
-pub const MAX_POLICY_BYTES: usize = 1_048_576;
-/// Policy rule cap.
-pub const MAX_RULES: usize = 1024;
-/// Exception cap per rule.
-pub const MAX_EXCEPTIONS_PER_RULE: usize = 64;
-/// Identifier cap in bytes (ASCII only).
-pub const MAX_ID_BYTES: usize = 64;
 /// JSON nesting cap.
 pub const MAX_JSON_DEPTH: usize = 64;
 /// Human-note cap in chars.
 pub const MAX_NOTE_CHARS: usize = 1024;
 /// Workload-note cap in chars.
 pub const MAX_WORKLOAD_CHARS: usize = 256;
-/// Required-source cap.
-pub const MAX_SOURCES: usize = 1024;
-/// Logical-role binding cap.
-pub const MAX_ROLE_BINDINGS: usize = 1024;
-/// Admitted-label cap per exception.
-pub const MAX_EXCEPTION_VALUES: usize = 64;
 
 /// One parsed JSON value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,16 +99,16 @@ pub fn read_policy_file(path: &Path) -> Result<Policy, ReadError> {
         ReadError::new("io-error", format!("cannot read {}: {err}", path.display()))
     })?;
     let mut bytes = Vec::new();
-    file.take(MAX_POLICY_BYTES as u64 + 1)
+    file.take(POLICY_MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| {
             ReadError::new("io-error", format!("cannot read {}: {err}", path.display()))
         })?;
-    if bytes.len() > MAX_POLICY_BYTES {
+    if bytes.len() > POLICY_MAX_BYTES {
         return Err(ReadError::new(
             "too-big",
             format!(
-                "policy file is {} bytes, cap is {MAX_POLICY_BYTES}",
+                "policy file is {} bytes, cap is {POLICY_MAX_BYTES}",
                 bytes.len()
             ),
         ));
@@ -115,11 +120,11 @@ pub fn read_policy_file(path: &Path) -> Result<Policy, ReadError> {
 
 /// Parse and validate one policy document held in memory.
 pub fn parse_policy_text(text: &str) -> Result<Policy, ReadError> {
-    if text.len() > MAX_POLICY_BYTES {
+    if text.len() > POLICY_MAX_BYTES {
         return Err(ReadError::new(
             "too-big",
             format!(
-                "policy text is {} bytes, cap is {MAX_POLICY_BYTES}",
+                "policy text is {} bytes, cap is {POLICY_MAX_BYTES}",
                 text.len()
             ),
         ));
@@ -493,12 +498,6 @@ fn unknown_fields(pairs: &[(String, Json)], known: &[&str], what: &str) -> Resul
     Ok(())
 }
 
-fn is_id(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= MAX_ID_BYTES
-        && text.bytes().all(|b| (0x21..=0x7E).contains(&b))
-}
-
 fn identifier(value: &Json, what: &str) -> Result<String, ReadError> {
     let raw = text(value, what)?;
     if !is_id(raw) {
@@ -559,53 +558,27 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         ));
     }
     let policy_id = identifier(field(top, "policy_id", "policy")?, "policy_id")?;
-    let scope_raw = text(field(top, "subject_scope", "policy")?, "subject_scope")?;
-    if scope_raw.is_empty() {
-        return Err(ReadError::new(
-            "empty-scope",
-            "subject_scope is empty".to_string(),
-        ));
-    }
-    let subject_scope = identifier(field(top, "subject_scope", "policy")?, "subject_scope")?;
+    // Scope identity reads as text; the model backstop owns its
+    // shape, like every structural check.
+    let subject_scope = text(field(top, "subject_scope", "policy")?, "subject_scope")?.to_string();
     let applies = obj(field(top, "applies_to", "policy")?, "applies_to")?;
     unknown_fields(applies, &["platform", "profile"], "applies_to")?;
-    let platform = identifier(field(applies, "platform", "applies_to")?, "platform")?;
-    let profile = identifier(field(applies, "profile", "applies_to")?, "profile")?;
+    // Join keys read as text; the model backstop owns their
+    // shapes and vocabularies, so file and code-built
+    // policies report the same first code in document order.
+    let platform = text(field(applies, "platform", "applies_to")?, "platform")?.to_string();
+    let profile = text(field(applies, "profile", "applies_to")?, "profile")?.to_string();
     let sources = arr(
         field(top, "required_sources", "policy")?,
         "required_sources",
     )?;
-    if sources.is_empty() {
-        return Err(ReadError::new(
-            "empty-scope",
-            "required_sources is empty".to_string(),
-        ));
-    }
-    if sources.len() > MAX_SOURCES {
-        return Err(ReadError::new(
-            "too-many-sources",
-            format!("{} required sources exceed {MAX_SOURCES}", sources.len()),
-        ));
-    }
+    // Entries read as text; emptiness, bounds, shapes,
+    // catalog, and duplicates belong to the model backstop.
     let mut required_sources = Vec::with_capacity(sources.len());
-    let mut seen_sources = HashSet::new();
     for entry in sources {
-        let source = identifier(entry, "required source")?;
-        if !seen_sources.insert(source.clone()) {
-            return Err(ReadError::new(
-                "duplicate-source",
-                format!("required source {source:?} repeats"),
-            ));
-        }
-        required_sources.push(source);
+        required_sources.push(text(entry, "required source")?.to_string());
     }
-    let clock = text(field(top, "clock", "policy")?, "clock")?;
-    if !KNOWN_CLOCK_DOMAINS.contains(&clock) {
-        return Err(ReadError::new(
-            "unknown-clock",
-            format!("clock {clock:?} is outside the frozen domains"),
-        ));
-    }
+    let clock = text(field(top, "clock", "policy")?, "clock")?.to_string();
     let mut role_bindings = Vec::new();
     if let Some(bindings) = top
         .iter()
@@ -613,12 +586,8 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         .map(|(_, v)| v)
     {
         let pairs = obj(bindings, "role_bindings")?;
-        if pairs.len() > MAX_ROLE_BINDINGS {
-            return Err(ReadError::new(
-                "too-many-bindings",
-                format!("{} role bindings exceed {MAX_ROLE_BINDINGS}", pairs.len()),
-            ));
-        }
+        // Keys and targets parse here; the count belongs to the
+        // model backstop.
         for (key, value) in pairs {
             if !is_id(key) {
                 return Err(ReadError::new(
@@ -632,74 +601,16 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         role_bindings.sort();
     }
     let rules = arr(field(top, "rules", "policy")?, "rules")?;
-    if rules.is_empty() {
-        return Err(ReadError::new("empty-scope", "rules are empty".to_string()));
-    }
-    if rules.len() > MAX_RULES {
-        return Err(ReadError::new(
-            "too-many-rules",
-            format!("{} rules exceed {MAX_RULES}", rules.len()),
-        ));
-    }
+    // Rules and exceptions parse here; emptiness, bounds, ids,
+    // references, and counts belong to the model backstop below.
     let mut parsed_rules = Vec::with_capacity(rules.len());
-    let mut seen_rules = HashSet::new();
     for entry in rules {
-        let rule = build_rule(entry)?;
-        if !seen_rules.insert(rule.rule_id.clone()) {
-            return Err(ReadError::new(
-                "duplicate-rule",
-                format!("rule id {:?} repeats", rule.rule_id),
-            ));
-        }
-        parsed_rules.push(rule);
+        parsed_rules.push(build_rule(entry)?);
     }
     let exceptions = arr(field(top, "exceptions", "policy")?, "exceptions")?;
     let mut parsed_exceptions = Vec::with_capacity(exceptions.len());
-    let mut seen_exceptions = HashSet::new();
-    let mut per_rule: Vec<(String, usize)> = Vec::new();
     for entry in exceptions {
-        let exc = build_exception(entry)?;
-        if !parsed_rules.iter().any(|rule| rule.rule_id == exc.rule_id) {
-            return Err(ReadError::new(
-                "dangling-exception",
-                format!("exception {:?} names no rule", exc.exception_id),
-            ));
-        }
-        let target = parsed_rules
-            .iter()
-            .find(|rule| rule.rule_id == exc.rule_id)
-            .expect("rule exists");
-        if target.obligation.is_some() {
-            return Err(ReadError::new(
-                "obligation-exception",
-                format!(
-                    "exception {:?} names obligation rule {:?}",
-                    exc.exception_id, exc.rule_id
-                ),
-            ));
-        }
-        if !seen_exceptions.insert(exc.exception_id.clone()) {
-            return Err(ReadError::new(
-                "duplicate-exception",
-                format!("exception id {:?} repeats", exc.exception_id),
-            ));
-        }
-        match per_rule.iter_mut().find(|(id, _)| *id == exc.rule_id) {
-            Some((_, count)) => {
-                *count += 1;
-                if *count > MAX_EXCEPTIONS_PER_RULE {
-                    return Err(ReadError::new(
-                        "too-many-exceptions",
-                        format!(
-                            "rule {:?} exceeds {MAX_EXCEPTIONS_PER_RULE} exceptions",
-                            exc.rule_id
-                        ),
-                    ));
-                }
-            }
-            None => per_rule.push((exc.rule_id.clone(), 1)),
-        }
-        parsed_exceptions.push(exc);
+        parsed_exceptions.push(build_exception(entry)?);
     }
     let prerequisites = top
         .iter()
@@ -728,7 +639,7 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
             )?);
         }
     }
-    Ok(Policy {
+    let policy = Policy {
         policy_id,
         subject_scope,
         platform,
@@ -740,7 +651,13 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         exceptions: parsed_exceptions,
         prerequisites,
         expected_findings,
-    })
+    };
+    // Shared backstop: the only structural enforcement on the
+    // file path. The reader parses shapes above; the model gate
+    // judges the built policy, so both paths share one
+    // implementation with identical codes.
+    validate_policy(&policy).map_err(|err| ReadError::new(err.code, err.message))?;
+    Ok(policy)
 }
 
 fn build_prerequisites(value: &Json) -> Result<Prerequisites, ReadError> {
@@ -784,100 +701,56 @@ fn build_rule(entry: &Json) -> Result<Rule, ReadError> {
         &["rule_id", "selector", "permitted", "limit", "obligation"],
         "rule",
     )?;
-    let rule_id = identifier(field(pairs, "rule_id", "rule")?, "rule_id")?;
+    // Echoed identity reads as text; the model backstop owns
+    // its shape, like every evaluated check.
+    let rule_id = text(field(pairs, "rule_id", "rule")?, "rule_id")?.to_string();
+    // Document order (selector before obligation) so layered
+    // refusals agree with the model gate's compound order.
+    let selector = build_selector(field(pairs, "selector", "rule")?)?;
+    // Grant and window read as text here; the model backstop
+    // owns their vocabularies.
+    let permitted = text(field(pairs, "permitted", "rule")?, "permitted")?.to_string();
+    let limit = obj(field(pairs, "limit", "rule")?, "limit")?;
+    unknown_fields(limit, &["window", "max"], "limit")?;
+    let limit_window = text(field(limit, "window", "limit")?, "window")?.to_string();
+    let limit_max = parse_decimal_u64(text(field(limit, "max", "limit")?, "max")?)?;
     let obligation = match field(pairs, "obligation", "rule")? {
         Json::Null => None,
         value => Some(build_obligation(value)?),
     };
-    let selector = build_selector(field(pairs, "selector", "rule")?, obligation.is_some())?;
-    if text(field(pairs, "permitted", "rule")?, "permitted")? != "allowlisted-only" {
-        return Err(ReadError::new(
-            "unknown-permitted",
-            "permitted must be \"allowlisted-only\"".to_string(),
-        ));
-    }
-    let limit = obj(field(pairs, "limit", "rule")?, "limit")?;
-    unknown_fields(limit, &["window", "max"], "limit")?;
-    if text(field(limit, "window", "limit")?, "window")? != "capture" {
-        return Err(ReadError::new(
-            "unknown-window",
-            "limit window must be \"capture\"".to_string(),
-        ));
-    }
-    let limit_max = parse_decimal_u64(text(field(limit, "max", "limit")?, "max")?)?;
     Ok(Rule {
         rule_id,
         selector,
-        permitted: "allowlisted-only".to_string(),
-        limit_window: "capture".to_string(),
+        permitted,
+        limit_window,
         limit_max,
         obligation,
     })
 }
 
-fn build_selector(value: &Json, obligation: bool) -> Result<Vec<(String, String)>, ReadError> {
+fn build_selector(value: &Json) -> Result<Vec<(String, String)>, ReadError> {
     let pairs = obj(value, "selector")?;
-    if pairs.is_empty() {
-        return Err(ReadError::new(
-            "empty-selector",
-            "selector must name at least one constraint".to_string(),
-        ));
-    }
+    // Fields and labels parse here; emptiness, duplicates,
+    // known fields, and placement belong to the model backstop.
     let mut selector = Vec::with_capacity(pairs.len());
     for (field, value) in pairs {
-        let known_fact = matches!(
-            field.as_str(),
-            "capability"
-                | "source_id"
-                | "semantics"
-                | "peer_class"
-                | "clock_domain"
-                | "kind"
-                | "direction"
-                | "caller_class"
-        );
-        let known_object = matches!(field.as_str(), "object_class" | "source_id");
-        if field != "object_class" && field != "source_id" && !known_fact {
-            return Err(ReadError::new(
-                "unknown-field",
-                format!("selector carries unknown field {field:?}"),
-            ));
-        }
-        if obligation && !known_object {
-            return Err(ReadError::new(
-                "selector-misplaced",
-                format!("obligation selector cannot use {field:?}"),
-            ));
-        }
-        if !obligation && field == "object_class" {
-            return Err(ReadError::new(
-                "selector-misplaced",
-                "fact selector cannot use \"object_class\"".to_string(),
-            ));
-        }
+        // Labels read as text; shapes and controls belong to
+        // the model backstop with every other evaluated check.
         let label = text(value, "selector value")?;
-        if label.is_empty() || label.len() > MAX_ID_BYTES || !label.is_ascii() {
-            return Err(ReadError::new(
-                "bad-id",
-                format!("selector value for {field:?} is not a bounded ASCII label"),
-            ));
-        }
         selector.push((field.clone(), label.to_string()));
     }
-    selector.sort();
+    // Document order is preserved: the model gate reads fields
+    // in vec order, so sorting here would report a different
+    // first code than the code-built path for the same defect.
     Ok(selector)
 }
 
 fn build_obligation(value: &Json) -> Result<Obligation, ReadError> {
     let pairs = obj(value, "obligation")?;
     unknown_fields(pairs, &["status", "within", "clock"], "obligation")?;
-    let status = text(field(pairs, "status", "obligation")?, "status")?;
-    if !KNOWN_LIFECYCLE_STATUSES.contains(&status) {
-        return Err(ReadError::new(
-            "unknown-status",
-            format!("obligation status {status:?} is outside the frozen statuses"),
-        ));
-    }
+    // Status, clock, and pairing read here; their vocabularies
+    // belong to the model backstop.
+    let status = text(field(pairs, "status", "obligation")?, "status")?.to_string();
     let within = pairs
         .iter()
         .find(|(k, _)| k == "within")
@@ -886,34 +759,10 @@ fn build_obligation(value: &Json) -> Result<Obligation, ReadError> {
     let clock = pairs
         .iter()
         .find(|(k, _)| k == "clock")
-        .map(|(_, v)| {
-            let name = text(v, "obligation clock")?;
-            if !KNOWN_CLOCK_DOMAINS.contains(&name) {
-                return Err(ReadError::new(
-                    "unknown-clock",
-                    format!("obligation clock {name:?} is outside the frozen domains"),
-                ));
-            }
-            Ok(name.to_string())
-        })
+        .map(|(_, v)| text(v, "obligation clock").map(str::to_string))
         .transpose()?;
-    match (&within, &clock) {
-        (Some(_), None) => {
-            return Err(ReadError::new(
-                "within-needs-clock",
-                "a duration obligation needs its declared clock".to_string(),
-            ));
-        }
-        (None, Some(_)) => {
-            return Err(ReadError::new(
-                "clock-without-duration",
-                "an obligation clock needs a declared duration".to_string(),
-            ));
-        }
-        _ => {}
-    }
     Ok(Obligation {
-        status: status.to_string(),
+        status,
         within,
         clock,
     })
@@ -926,49 +775,20 @@ fn build_exception(entry: &Json) -> Result<Exception, ReadError> {
         &["exception_id", "rule_id", "field", "values", "reason"],
         "exception",
     )?;
-    let exception_id = identifier(field(pairs, "exception_id", "exception")?, "exception_id")?;
-    let rule_id = identifier(field(pairs, "rule_id", "exception")?, "exception rule")?;
+    // Echoed identities read as text; the model backstop owns
+    // their shapes, like every evaluated check.
+    let exception_id =
+        text(field(pairs, "exception_id", "exception")?, "exception_id")?.to_string();
+    let rule_id = text(field(pairs, "rule_id", "exception")?, "exception rule")?.to_string();
+    // Field and value counts read here; their vocabularies
+    // belong to the model backstop.
     let field_name = text(field(pairs, "field", "exception")?, "exception field")?;
-    match field_name {
-        "capability" | "source_id" | "semantics" | "peer_class" | "clock_domain" => {}
-        "kind" | "direction" | "caller_class" => {
-            return Err(ReadError::new(
-                "deferred-field",
-                format!("exception field {field_name:?} is deferred vocabulary"),
-            ));
-        }
-        _ => {
-            return Err(ReadError::new(
-                "unknown-field",
-                format!("exception field {field_name:?} is unknown"),
-            ));
-        }
-    }
     let values = arr(field(pairs, "values", "exception")?, "exception values")?;
-    if values.is_empty() {
-        return Err(ReadError::new(
-            "empty-values",
-            "exception values must not be empty".to_string(),
-        ));
-    }
-    if values.len() > MAX_EXCEPTION_VALUES {
-        return Err(ReadError::new(
-            "too-many-values",
-            format!(
-                "{} exception values exceed {MAX_EXCEPTION_VALUES}",
-                values.len()
-            ),
-        ));
-    }
     let mut labels = Vec::with_capacity(values.len());
     for value in values {
+        // Labels read as text; shapes and controls belong to
+        // the model backstop with every other evaluated check.
         let label = text(value, "exception value")?;
-        if label.is_empty() || label.len() > MAX_ID_BYTES || !label.is_ascii() {
-            return Err(ReadError::new(
-                "bad-id",
-                "exception value is not a bounded ASCII label".to_string(),
-            ));
-        }
         labels.push(label.to_string());
     }
     let reason = plain_note(

@@ -1,10 +1,31 @@
 {
   "scope_id": "virtio-queue-lifetimes",
   "capture_id": "cap-1",
+  "seal_verified": true,
+  "terminal_status": "complete_for_scope",
   "finalized": true,
-  "available_sources": ["dma-virtio-paths"],
+  "terminal_loss": 0,
+  "platform_cell": "ordinary-linux",
+  "profile": "synthetic-offline",
+  "sources": [
+    {
+      "source": "dma-virtio-paths",
+      "status": "available",
+      "present": true,
+      "quality_usable": true,
+      "detail_complete": true
+    }
+  ],
   "facts": [],
   "objects": [
-    {"object_token": "tok-1", "generation": "1", "capture_id": "cap-1", "object_class": "queue", "origin_source": "dma-virtio-paths", "lifecycle_status": "released"}
+    {
+      "object_token": "tok-1",
+      "generation": "1",
+      "capture_id": "cap-1",
+      "object_class": "queue",
+      "origin_source": "dma-virtio-paths",
+      "lifecycle_status": "released",
+      "uncertain": false
+    }
   ]
 }

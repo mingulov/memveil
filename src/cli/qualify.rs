@@ -22,6 +22,7 @@ use crate::cli::report::{
     CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
     invalid_capability_message, sanitize_diagnostic, write_capture_location, write_stderr,
 };
+use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::model::session::parse_session;
 use crate::platform::artifact_files::{
     BridgeSnapshot, join_root, open_bridge_snapshot, open_object_snapshot,
@@ -451,7 +452,7 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
             return refuse_plan("capability conversion-observe has no record channel".to_string());
         }
         if cap == JOURNAL {
-            return refuse_plan("journal_profile_not_admitted".to_string());
+            return refuse_plan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
         }
     }
     let reader = match open_evidence_reader(root) {
@@ -882,7 +883,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         Err(e) => return qualify_failed(&e.to_string()),
     };
     if selection.journal {
-        return qualify_failed("journal_profile_not_admitted");
+        return qualify_failed(JOURNAL_PROFILE_NOT_ADMITTED);
     }
     let output = opts.output.clone();
     let mut bridge = resolve_bridge(&opts.bridge, opts.has_bridge);

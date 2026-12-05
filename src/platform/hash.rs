@@ -6,6 +6,12 @@
 //! Used to hash kernel config bytes, BTF, hook format
 //! text, the BPF object, and the boot image for narrow
 //! identity binding checks and committed capture event bytes.
+//!
+//! The hasher lives in platform (not model) because the build
+//! script path-includes this file to hash staged BPF objects.
+//! The empty-stream digest constant lives in model::integrity,
+//! which owns integrity checks, so model never reaches down
+//! into platform.
 
 /// Render bytes as lowercase hex with no separator.
 pub fn bytes_to_hex(data: &[u8]) -> String {

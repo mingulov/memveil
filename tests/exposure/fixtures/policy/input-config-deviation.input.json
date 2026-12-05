@@ -1,10 +1,31 @@
 {
   "scope_id": "virtio-queue-lifetimes",
   "capture_id": "cap-1",
+  "seal_verified": true,
+  "terminal_status": "complete_for_scope",
   "finalized": true,
-  "available_sources": ["egress-controls"],
+  "terminal_loss": 0,
+  "platform_cell": "ordinary-linux",
+  "profile": "synthetic-offline",
+  "sources": [
+    {
+      "source": "egress-controls",
+      "status": "available",
+      "present": true,
+      "quality_usable": true,
+      "detail_complete": true
+    }
+  ],
   "facts": [
-    {"evidence_id": "ev-cfg-1", "capture_id": "cap-1", "source_id": "egress-controls", "capability": "exposure-context", "semantics": "state", "peer_class": "none-observed", "clock_domain": "guest_monotonic_active"}
+    {
+      "evidence_id": "ev-cfg-1",
+      "capture_id": "cap-1",
+      "source_id": "egress-controls",
+      "capability": "exposure-context",
+      "semantics": "state",
+      "peer_class": "none-observed",
+      "clock_domain": "guest_monotonic_active"
+    }
   ],
   "objects": []
 }

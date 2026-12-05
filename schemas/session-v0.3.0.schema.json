@@ -531,7 +531,10 @@
       "minLength": 1,
       "maxLength": 128,
       "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
-      "description": "Session-local opaque identifier. Carries no address identity across namespaces."
+      "description": "Session-local opaque identifier. Carries no address identity across namespaces.",
+      "not": {
+        "pattern": "\n"
+      }
     },
     "evidence_item": {
       "type": "object",
@@ -1000,7 +1003,8 @@
             "tdx-ve-metadata",
             "vmbus-channels",
             "mapping-inventory-scan",
-            "egress-controls"
+            "egress-controls",
+            "conversion-requests"
           ]
         },
         "capability": {
@@ -1011,7 +1015,8 @@
             "shared-buffers",
             "host-interfaces",
             "mapping-inventory",
-            "exposure-context"
+            "exposure-context",
+            "conversion-journal"
           ]
         },
         "profile_id": {
@@ -1149,7 +1154,8 @@
             "tdx-ve-metadata",
             "vmbus-channels",
             "mapping-inventory-scan",
-            "egress-controls"
+            "egress-controls",
+            "conversion-requests"
           ]
         },
         "lifecycle_status": {
@@ -1250,7 +1256,8 @@
             "tdx-ve-metadata",
             "vmbus-channels",
             "mapping-inventory-scan",
-            "egress-controls"
+            "egress-controls",
+            "conversion-requests"
           ]
         },
         "start_time": {

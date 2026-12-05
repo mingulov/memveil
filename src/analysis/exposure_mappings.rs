@@ -28,6 +28,7 @@
 //! Its JSON parser is intentionally small and duplicated per
 //! reader rather than shared, so no wiring change is needed.
 
+use crate::model::exposure::PEER_CLASSES;
 use std::fmt;
 
 /// Snapshot format marker this reader accepts.
@@ -38,17 +39,6 @@ pub const SOURCE_ID: &str = "mapping-inventory-scan";
 pub const ADDRESS_NAMESPACE: &str = "guest_physical";
 /// Entries refused above this count rather than truncated.
 pub const MAX_ENTRIES: usize = 4096;
-
-/// Frozen peer classes (exposure catalog vocabularies).
-pub const KNOWN_PEER_CLASSES: &[&str] = &[
-    "none-observed",
-    "host-device",
-    "device-or-subsystem",
-    "device",
-    "host-hypervisor",
-    "host-tdx-module",
-    "host-or-paravisor",
-];
 
 /// Mapping classes this reader reports; anything else refuses the entry.
 pub const KNOWN_MAPPING_CLASSES: &[&str] = &["mmio", "dax"];
@@ -718,7 +708,7 @@ fn read_entry_usable(
         _ => return None,
     };
     let peer = match find_field(entry_fields, "peer_class") {
-        Some(JsonValue::Str(text)) if KNOWN_PEER_CLASSES.contains(&text.as_str()) => text.clone(),
+        Some(JsonValue::Str(text)) if PEER_CLASSES.contains(&text.as_str()) => text.clone(),
         _ => return None,
     };
     let boundary = match find_field(entry_fields, "trust_boundary") {

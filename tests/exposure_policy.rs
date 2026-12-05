@@ -12,9 +12,8 @@
 //! gap visible; cross-capture opaque-id equality is
 //! refused.
 
-use memveil::analysis::exposure_policy::{
-    EvalInput, Fact, Object, PolicyResult, evaluate, strict_exit,
-};
+use memveil::analysis::exposure_policy::{EvalInput, Fact, Object, evaluate, strict_exit};
+use memveil::model::exposure::{ExposureFact, ExposureObject, PolicyResult};
 use memveil::platform::policy_reader::{
     Json, parse_decimal_u64, parse_json, parse_policy_text, read_policy_file,
 };
@@ -22,9 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const SCOPE: &str = "virtio-queue-lifetimes";
-const CAPTURE: &str = "cap-1";
 const SOURCE: &str = "dma-virtio-paths";
-const CONFIG_SOURCE: &str = "egress-controls";
 const CLOCK: &str = "guest_monotonic_active";
 
 const CLOSED_POLICY: &str = r#"{
@@ -50,549 +47,76 @@ const CLOSED_POLICY: &str = r#"{
   ]
 }"#;
 
-fn fact(evidence: &str, peer: &str) -> Fact {
-    Fact {
-        evidence_id: evidence.to_string(),
-        capture_id: CAPTURE.to_string(),
-        source_id: SOURCE.to_string(),
-        capability: Some("dma-paths".to_string()),
-        semantics: "request".to_string(),
-        peer_class: peer.to_string(),
-        clock_domain: CLOCK.to_string(),
-        kind: None,
-        direction: None,
-        caller_class: None,
-    }
-}
-
-fn input_bundle(
-    finalized: bool,
-    available: &[&str],
-    facts: Vec<Fact>,
-    objects: Vec<Object>,
-) -> EvalInput {
-    EvalInput {
-        scope_id: SCOPE.to_string(),
-        capture_id: CAPTURE.to_string(),
-        finalized,
-        available_sources: available.iter().map(|s| s.to_string()).collect(),
-        facts,
-        objects,
-    }
-}
-
-fn object(token: &str, status: &str) -> Object {
-    Object {
-        object_token: token.to_string(),
-        generation: 1,
-        capture_id: CAPTURE.to_string(),
-        object_class: "queue".to_string(),
-        origin_source: SOURCE.to_string(),
-        lifecycle_status: status.to_string(),
-        elapsed: None,
-        elapsed_clock: None,
-    }
-}
-
 fn only(results: &[PolicyResult]) -> &PolicyResult {
     assert_eq!(results.len(), 1, "want one rule result");
     &results[0]
 }
 
-#[test]
-fn closed_policy_parses() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("valid policy parses");
-    assert_eq!(policy.policy_id, "closed-scope");
-    assert_eq!(policy.subject_scope, SCOPE);
-    assert_eq!(policy.platform, "ordinary-linux");
-    assert_eq!(policy.profile, "synthetic-offline");
-    assert_eq!(policy.required_sources, vec![SOURCE.to_string()]);
-    assert_eq!(policy.clock, CLOCK);
-    assert!(policy.role_bindings.is_empty());
-    assert_eq!(policy.rules.len(), 1);
-    assert_eq!(policy.rules[0].permitted, "allowlisted-only");
-    assert_eq!(policy.rules[0].limit_window, "capture");
-    assert_eq!(policy.exceptions.len(), 1);
-    assert_eq!(policy.exceptions[0].reason, "admitted device path");
-    assert!(policy.prerequisites.is_none());
-    assert!(policy.expected_findings.is_empty());
+/// Snapshot bytes with the session objects array replaced by
+/// `inner`. The bracket scan skips string literals, so
+/// brackets inside labels cannot misalign the splice.
+fn splice_objects(snapshot: &str, inner: &str) -> String {
+    const OBJECTS: &str = "\"objects\": [";
+    assert_eq!(snapshot.matches(OBJECTS).count(), 1);
+    let start = snapshot.find(OBJECTS).expect("objects array") + OBJECTS.len();
+    let mut depth = 1usize;
+    let mut end = start;
+    let mut quoted = false;
+    let mut escaped = false;
+    for (offset, byte) in snapshot[start..].bytes().enumerate() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => quoted = true,
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = start + offset;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_ne!(end, start, "objects array closes");
+    format!("{}{}{}", &snapshot[..start], inner, &snapshot[end..])
 }
 
-#[test]
-fn empty_match_conforms_when_complete() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "conforms");
-    assert_eq!(result.scope_id, SCOPE);
-    assert_eq!(result.clock_domain, CLOCK);
-    assert!(result.reason.contains("next:"));
-    assert_eq!(out.overall, "conforms");
-    assert_eq!(strict_exit(&out.overall), 0);
-}
+const SEALED_SNAPSHOT: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
+const UNSEALED_SNAPSHOT: &str = include_str!("exposure/fixtures/contracts/unsealed_snapshot.json");
+const SEALED_EMPTY_STREAM: &str =
+    include_str!("exposure/fixtures/contracts/sealed_empty_stream.json");
+const SEALED_MIXED_PROFILES: &str =
+    include_str!("exposure/fixtures/contracts/sealed_mixed_profiles.json");
+const SEALED_DETAIL_DENIED: &str =
+    include_str!("exposure/fixtures/contracts/sealed_detail_denied.json");
+const SEALED_EMPTY_DETAIL_DENIED: &str =
+    include_str!("exposure/fixtures/contracts/sealed_empty_detail_denied.json");
+const SEALED_EMPTY_ZERO_WINDOW: &str =
+    include_str!("exposure/fixtures/contracts/sealed_empty_zero_window.json");
+const SEALED_UNFINALIZED_STREAM: &str =
+    include_str!("exposure/fixtures/contracts/sealed_unfinalized_stream.json");
+const SEALED_LEGACY_EXPOSURE: &str =
+    include_str!("exposure/fixtures/contracts/sealed_legacy_exposure.json");
+const MULTI_USABLE_SOURCES: &str =
+    include_str!("exposure/fixtures/contracts/multi_usable_sources.json");
 
-#[test]
-fn covered_operation_deviates_known() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![fact("ev-1", "host-device")], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "deviates_known");
-    assert_eq!(result.evidence_ids, vec!["ev-1".to_string()]);
-    assert_eq!(
-        result.exceptions_applied,
-        vec!["no-unexpected-queue:admitted-device-path".to_string()]
-    );
-    assert_eq!(strict_exit(&out.overall), 0);
-}
-
-#[test]
-fn unfinalized_capture_with_covered_fact_is_inconclusive() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(false, &[SOURCE], vec![fact("ev-1", "host-device")], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "inconclusive");
-    assert_eq!(result.evidence_ids, vec!["ev-1".to_string()]);
-    assert_eq!(
-        result.exceptions_applied,
-        vec!["no-unexpected-queue:admitted-device-path".to_string()]
-    );
-    assert!(result.reason.contains("unfinalized"));
-    assert_eq!(out.overall, "inconclusive");
-    assert_eq!(strict_exit(&out.overall), 4);
-}
-
-#[test]
-fn uncovered_operation_violates() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(
-        true,
-        &[SOURCE],
-        vec![fact("ev-9", "host-hypervisor")],
-        vec![],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "violates");
-    assert_eq!(result.evidence_ids, vec!["ev-9".to_string()]);
-    assert!(result.exceptions_applied.is_empty());
-    assert_eq!(out.overall, "violates");
-    assert_eq!(strict_exit(&out.overall), 5);
-}
-
-#[test]
-fn violation_keeps_unrelated_loss_visible() {
-    let text = CLOSED_POLICY.replace(
-        r#""required_sources": ["dma-virtio-paths"]"#,
-        r#""required_sources": ["dma-virtio-paths", "sharing-census"]"#,
-    );
-    let policy = parse_policy_text(&text).expect("parse");
-    let input = input_bundle(
-        true,
-        &[SOURCE],
-        vec![fact("ev-9", "host-hypervisor")],
-        vec![],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "violates");
-    assert_eq!(result.evidence_ids, vec!["ev-9".to_string()]);
-    assert_eq!(result.missing_sources, vec!["sharing-census".to_string()]);
-    assert_eq!(strict_exit(&out.overall), 5);
-}
-
-#[test]
-fn missing_required_source_is_unavailable() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(true, &[], vec![], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "unavailable");
-    assert_eq!(result.missing_sources, vec![SOURCE.to_string()]);
-    assert!(result.evidence_ids.is_empty());
-    assert_eq!(strict_exit(&out.overall), 4);
-}
-
-#[test]
-fn unknown_peer_is_inconclusive() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![fact("ev-2", "future-peer")], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "inconclusive");
-    assert!(result.reason.contains("future-peer"));
-    assert_eq!(strict_exit(&out.overall), 4);
-}
-
-#[test]
-fn missing_selected_field_is_inconclusive() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let mut thin = fact("ev-3", "host-device");
-    thin.capability = None;
-    let input = input_bundle(true, &[SOURCE], vec![thin], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "inconclusive");
-}
-
-#[test]
-fn deferred_selector_field_is_inconclusive() {
-    let text = CLOSED_POLICY.replace(
-        r#""semantics": "request""#,
-        r#""semantics": "request", "kind": "some-kind""#,
-    );
-    let policy = parse_policy_text(&text).expect("deferred field parses");
-    let input = input_bundle(true, &[SOURCE], vec![fact("ev-1", "host-device")], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "inconclusive");
-    assert!(result.reason.contains("kind"));
-}
-
-#[test]
-fn unfinalized_capture_never_conforms() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(false, &[SOURCE], vec![], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "inconclusive");
-}
-
-#[test]
-fn unfinalized_capture_keeps_proved_violation() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let input = input_bundle(
-        false,
-        &[SOURCE],
-        vec![fact("ev-9", "host-hypervisor")],
-        vec![],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "violates");
-}
-
-#[test]
-fn scope_mismatch_refuses() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let mut input = input_bundle(true, &[SOURCE], vec![], vec![]);
-    input.scope_id = "other-scope".to_string();
-    let err = evaluate(&policy, &input).expect_err("scope must match");
-    assert!(err.to_string().contains("other-scope"));
-}
-
-#[test]
-fn cross_capture_records_are_refused() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let mut foreign = fact("ev-x", "host-hypervisor");
-    foreign.capture_id = "cap-2".to_string();
-    let input = input_bundle(true, &[SOURCE], vec![foreign], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(out.refused_cross_capture, 1);
-    assert_eq!(only(&out.results).result, "conforms");
-}
-
-#[test]
-fn equal_tokens_across_captures_never_merge() {
-    let text = CLOSED_POLICY
-        .replace("\"obligation\": null", "\"obligation\": {\"status\": \"released\"}")
+fn capability_policy(selector: &str, required: &str) -> String {
+    CLOSED_POLICY
         .replace(
-            r#"{"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
-            r#"{"source_id": "dma-virtio-paths"}"#,
-        );
-    let text = text.replace(
-        r#""exceptions": [
-    {"exception_id": "admitted-device-path", "rule_id": "no-unexpected-queue", "field": "peer_class", "values": ["host-device"], "reason": "admitted device path"}
-  ]"#,
-        r#""exceptions": []"#,
-    );
-    let policy = parse_policy_text(&text).expect("boundary policy parses");
-    let mut live_elsewhere = object("tok-1", "live");
-    live_elsewhere.capture_id = "cap-2".to_string();
-    let input = input_bundle(
-        true,
-        &[SOURCE],
-        vec![],
-        vec![object("tok-1", "released"), live_elsewhere],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(out.refused_cross_capture, 1);
-    assert_eq!(only(&out.results).result, "conforms");
-}
-
-const LIMIT_POLICY: &str = r#"{
-  "schema": "policy",
-  "schema_version": "0.1.0",
-  "policy_id": "limit-scope",
-  "subject_scope": "virtio-queue-lifetimes",
-  "applies_to": {"platform": "ordinary-linux", "profile": "synthetic-offline"},
-  "required_sources": ["dma-virtio-paths"],
-  "clock": "guest_monotonic_active",
-  "role_bindings": {},
-  "rules": [
-    {
-      "rule_id": "at-most-two-queues",
-      "selector": {"source_id": "dma-virtio-paths", "semantics": "request"},
-      "permitted": "allowlisted-only",
-      "limit": {"window": "capture", "max": "2"},
-      "obligation": null
-    }
-  ],
-  "exceptions": []
-}"#;
-
-#[test]
-fn limit_within_max_conforms() {
-    let policy = parse_policy_text(LIMIT_POLICY).expect("parse");
-    let input = input_bundle(
-        true,
-        &[SOURCE],
-        vec![fact("ev-1", "host-device"), fact("ev-2", "host-device")],
-        vec![],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "conforms");
-    assert_eq!(strict_exit(&out.overall), 0);
-}
-
-#[test]
-fn limit_breach_violates() {
-    let policy = parse_policy_text(LIMIT_POLICY).expect("parse");
-    let input = input_bundle(
-        true,
-        &[SOURCE],
-        vec![
-            fact("ev-1", "host-device"),
-            fact("ev-2", "host-device"),
-            fact("ev-3", "host-device"),
-        ],
-        vec![],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "violates");
-    assert_eq!(result.evidence_ids.len(), 3);
-    assert_eq!(strict_exit(&out.overall), 5);
-}
-
-#[test]
-fn limit_breach_with_unknowns_still_violates() {
-    let policy = parse_policy_text(LIMIT_POLICY).expect("parse");
-    let input = input_bundle(
-        true,
-        &[SOURCE],
-        vec![
-            fact("ev-1", "host-device"),
-            fact("ev-2", "host-device"),
-            fact("ev-3", "host-device"),
-            fact("ev-4", "future-peer"),
-        ],
-        vec![],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "violates");
-    assert!(result.reason.contains("unknown"));
-}
-
-#[test]
-fn limit_with_unknowns_below_max_is_inconclusive() {
-    let policy = parse_policy_text(LIMIT_POLICY).expect("parse");
-    let input = input_bundle(
-        true,
-        &[SOURCE],
-        vec![fact("ev-1", "host-device"), fact("ev-4", "future-peer")],
-        vec![],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "inconclusive");
-}
-
-const BOUNDARY_POLICY: &str = r#"{
-  "schema": "policy",
-  "schema_version": "0.1.0",
-  "policy_id": "boundary-scope",
-  "subject_scope": "virtio-queue-lifetimes",
-  "applies_to": {"platform": "ordinary-linux", "profile": "synthetic-offline"},
-  "required_sources": ["dma-virtio-paths"],
-  "clock": "guest_monotonic_active",
-  "role_bindings": {},
-  "rules": [
-    {
-      "rule_id": "queues-released",
-      "selector": {"object_class": "queue", "source_id": "dma-virtio-paths"},
-      "permitted": "allowlisted-only",
-      "limit": {"window": "capture", "max": "0"},
-      "obligation": {"status": "released"}
-    }
-  ],
-  "exceptions": []
-}"#;
-
-#[test]
-fn released_objects_conform() {
-    let policy = parse_policy_text(BOUNDARY_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![], vec![object("tok-1", "released")]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "conforms");
-}
-
-#[test]
-fn live_objects_violate_boundary() {
-    let policy = parse_policy_text(BOUNDARY_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![], vec![object("tok-1", "live")]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "violates");
-    assert_eq!(result.evidence_ids, vec!["object:tok-1#1".to_string()]);
-}
-
-#[test]
-fn censored_capture_is_not_teardown() {
-    let policy = parse_policy_text(BOUNDARY_POLICY).expect("parse");
-    let input = input_bundle(
-        false,
-        &[SOURCE],
-        vec![],
-        vec![object("tok-1", "released"), object("tok-2", "live")],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "inconclusive");
-    assert!(result.reason.contains("unfinalized"));
-    assert_eq!(out.overall, "inconclusive");
-    assert_eq!(strict_exit(&out.overall), 4);
-}
-
-#[test]
-fn exceeded_duration_proves_in_censored_capture() {
-    let text = BOUNDARY_POLICY.replace(
-        r#""obligation": {"status": "released"}"#,
-        r#""obligation": {"status": "released", "within": "5000", "clock": "guest_monotonic_active"}"#,
-    );
-    let policy = parse_policy_text(&text).expect("parse");
-    let mut slow = object("tok-1", "released");
-    slow.elapsed = Some(6000);
-    slow.elapsed_clock = Some("guest_monotonic_active".to_string());
-    let input = input_bundle(false, &[SOURCE], vec![], vec![slow]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "violates");
-    assert!(
-        result.reason.contains(
-            "tok-1 reached released after 6000 in guest_monotonic_active, exceeding limit 5000"
-        ),
-        "duration reason names token, status, measured duration, clock and limit: {}",
-        result.reason
-    );
-    assert_eq!(strict_exit(&out.overall), 5);
-}
-
-#[test]
-fn unknown_lifecycle_status_is_inconclusive() {
-    let policy = parse_policy_text(BOUNDARY_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![], vec![object("tok-1", "unknown")]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "inconclusive");
-}
-
-#[test]
-fn duration_rule_needs_its_declared_clock() {
-    let text = BOUNDARY_POLICY.replace(
-        r#""obligation": {"status": "released"}"#,
-        r#""obligation": {"status": "released", "within": "5000", "clock": "guest_monotonic_active"}"#,
-    );
-    let policy = parse_policy_text(&text).expect("parse");
-    let mut quick = object("tok-1", "released");
-    quick.elapsed = Some(100);
-    quick.elapsed_clock = Some("guest_monotonic_active".to_string());
-    let input = input_bundle(true, &[SOURCE], vec![], vec![quick]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "conforms");
-    let mut other_clock = object("tok-2", "released");
-    other_clock.elapsed = Some(100);
-    other_clock.elapsed_clock = Some("guest_boottime_elapsed".to_string());
-    let input = input_bundle(true, &[SOURCE], vec![], vec![other_clock]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    let result = only(&out.results);
-    assert_eq!(result.result, "inconclusive");
-    assert!(result.reason.contains("guest_boottime_elapsed"));
-    let mut slow = object("tok-3", "released");
-    slow.elapsed = Some(6000);
-    slow.elapsed_clock = Some("guest_monotonic_active".to_string());
-    let input = input_bundle(true, &[SOURCE], vec![], vec![slow]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "violates");
-}
-
-const CONFIG_POLICY: &str = r#"{
-  "schema": "policy",
-  "schema_version": "0.1.0",
-  "policy_id": "config-scope",
-  "subject_scope": "virtio-queue-lifetimes",
-  "applies_to": {"platform": "ordinary-linux", "profile": "synthetic-offline"},
-  "required_sources": ["egress-controls"],
-  "clock": "guest_monotonic_active",
-  "role_bindings": {},
-  "rules": [
-    {
-      "rule_id": "no-unexpected-config",
-      "selector": {"source_id": "egress-controls", "semantics": "state"},
-      "permitted": "allowlisted-only",
-      "limit": {"window": "capture", "max": "0"},
-      "obligation": null
-    }
-  ],
-  "exceptions": []
-}"#;
-
-fn config_fact(evidence: &str) -> Fact {
-    Fact {
-        evidence_id: evidence.to_string(),
-        capture_id: CAPTURE.to_string(),
-        source_id: CONFIG_SOURCE.to_string(),
-        capability: Some("exposure-context".to_string()),
-        semantics: "state".to_string(),
-        peer_class: "none-observed".to_string(),
-        clock_domain: CLOCK.to_string(),
-        kind: None,
-        direction: None,
-        caller_class: None,
-    }
-}
-
-#[test]
-fn unexpected_config_state_violates() {
-    let policy = parse_policy_text(CONFIG_POLICY).expect("parse");
-    let input = input_bundle(
-        true,
-        &[CONFIG_SOURCE],
-        vec![config_fact("ev-cfg-1")],
-        vec![],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "violates");
-}
-
-#[test]
-fn evaluation_is_stateless_across_runs() {
-    let policy = parse_policy_text(CONFIG_POLICY).expect("parse");
-    let input = input_bundle(
-        true,
-        &[CONFIG_SOURCE],
-        vec![config_fact("ev-cfg-1")],
-        vec![],
-    );
-    let first = evaluate(&policy, &input).expect("first");
-    let second = evaluate(&policy, &input).expect("second");
-    assert_eq!(first.results, second.results);
-    let grown = input_bundle(
-        true,
-        &[CONFIG_SOURCE],
-        vec![config_fact("ev-cfg-1"), config_fact("ev-cfg-2")],
-        vec![],
-    );
-    let third = evaluate(&policy, &grown).expect("third");
-    assert_eq!(only(&third.results).evidence_ids.len(), 2);
+            r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+            selector,
+        )
+        .replace(r#""required_sources": ["dma-virtio-paths"]"#, required)
 }
 
 const PAIR_POLICY: &str = r#"{
@@ -625,57 +149,50 @@ const PAIR_POLICY: &str = r#"{
   ]
 }"#;
 
+const BOUNDARY_POLICY: &str = r#"{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "boundary-scope",
+  "subject_scope": "virtio-queue-lifetimes",
+  "applies_to": {"platform": "ordinary-linux", "profile": "synthetic-offline"},
+  "required_sources": ["dma-virtio-paths"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "queues-released",
+      "selector": {"object_class": "queue", "source_id": "dma-virtio-paths"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": {"status": "released"}
+    }
+  ],
+  "exceptions": []
+}"#;
+
 #[test]
-fn rule_order_does_not_change_results() {
-    let mut policy = parse_policy_text(PAIR_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![fact("ev-1", "host-device")], vec![]);
-    let before = evaluate(&policy, &input).expect("before");
-    policy.rules.reverse();
-    let after = evaluate(&policy, &input).expect("after");
-    assert_eq!(before.results, after.results);
-    let ids: Vec<&str> = before.results.iter().map(|r| r.rule_id.as_str()).collect();
-    assert_eq!(ids, vec!["a-first", "b-second"]);
+fn closed_policy_parses() {
+    let policy = parse_policy_text(CLOSED_POLICY).expect("valid policy parses");
+    assert_eq!(policy.policy_id, "closed-scope");
+    assert_eq!(policy.subject_scope, SCOPE);
+    assert_eq!(policy.platform, "ordinary-linux");
+    assert_eq!(policy.profile, "synthetic-offline");
+    assert_eq!(policy.required_sources, vec![SOURCE.to_string()]);
+    assert_eq!(policy.clock, CLOCK);
+    assert!(policy.role_bindings.is_empty());
+    assert_eq!(policy.rules.len(), 1);
+    assert_eq!(policy.rules[0].permitted, "allowlisted-only");
+    assert_eq!(policy.rules[0].limit_window, "capture");
+    assert_eq!(policy.exceptions.len(), 1);
+    assert_eq!(policy.exceptions[0].reason, "admitted device path");
+    assert!(policy.prerequisites.is_none());
+    assert!(policy.expected_findings.is_empty());
 }
 
 #[test]
-fn overlapping_rules_intersect() {
-    let policy = parse_policy_text(PAIR_POLICY).expect("parse");
-    let input = input_bundle(
-        true,
-        &[SOURCE],
-        vec![fact("ev-1", "host-hypervisor")],
-        vec![],
-    );
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(out.results.len(), 2);
-    assert_eq!(out.results[0].rule_id, "a-first");
-    assert_eq!(out.results[0].result, "conforms");
-    assert_eq!(out.results[1].rule_id, "b-second");
-    assert_eq!(out.results[1].result, "violates");
-    assert_eq!(out.overall, "violates");
-}
-
-#[test]
-fn exception_covers_only_its_named_rule() {
-    let policy = parse_policy_text(PAIR_POLICY).expect("parse");
-    let input = input_bundle(true, &[SOURCE], vec![fact("ev-1", "host-device")], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(out.results[0].result, "deviates_known");
-    assert_eq!(out.results[1].result, "violates");
-    assert_eq!(out.overall, "violates");
-    assert_eq!(strict_exit(&out.overall), 5);
-}
-
-#[test]
-fn unmatched_activity_is_shown_separately() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let mut stray = fact("ev-stray", "host-device");
-    stray.source_id = "sharing-census".to_string();
-    stray.semantics = "inventory".to_string();
-    let input = input_bundle(true, &[SOURCE, "sharing-census"], vec![stray], vec![]);
-    let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "conforms");
-    assert_eq!(out.unselected_evidence, vec!["ev-stray".to_string()]);
+fn empty_evaluation_is_inconclusive() {
+    use memveil::analysis::exposure_policy::aggregate;
+    assert_eq!(aggregate(&[]), "inconclusive");
 }
 
 #[test]
@@ -693,6 +210,10 @@ fn refuse_code(text: &str) -> String {
         .expect_err("must refuse")
         .code
         .to_string()
+}
+
+fn refuse_message(text: &str) -> String {
+    parse_policy_text(text).expect_err("must refuse").message
 }
 
 #[test]
@@ -723,6 +244,26 @@ fn reader_refuses_malformed_policies() {
             r#""clock": "wallclock""#
         )),
         "unknown-clock"
+    );
+    assert_eq!(
+        refuse_code(&CLOSED_POLICY.replace(
+            r#""platform": "ordinary-linux""#,
+            r#""platform": "future-cell""#
+        )),
+        "unknown-platform"
+    );
+    assert_eq!(
+        refuse_code(&CLOSED_POLICY.replace(
+            r#""profile": "synthetic-offline""#,
+            r#""profile": "not opaque!!""#
+        )),
+        "bad-id-shape"
+    );
+    assert_eq!(
+        refuse_code(
+            &CLOSED_POLICY.replace(r#""values": ["host-device"]"#, r#""values": ["a\nb"]"#)
+        ),
+        "control-in-label"
     );
     assert_eq!(
         refuse_code(&CLOSED_POLICY.replace(
@@ -813,6 +354,52 @@ fn reader_refuses_dangling_and_misplaced_exceptions() {
 }
 
 #[test]
+fn reader_refuses_non_catalog_sources_and_wide_ids() {
+    // Required sources echo into missing_sources, and rule and
+    // scope ids echo into results: all three must already be
+    // model-valid, so accepted policies always evaluate into
+    // model-valid output.
+    let source = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        r#""required_sources": ["future-source"]"#,
+    );
+    assert_eq!(refuse_code(&source), "unknown-source");
+    let scope = CLOSED_POLICY.replace(
+        r#""subject_scope": "virtio-queue-lifetimes""#,
+        r#""subject_scope": ".virtio""#,
+    );
+    assert_eq!(refuse_code(&scope), "bad-id-shape");
+    let rule = CLOSED_POLICY.replace(
+        r#""rule_id": "no-unexpected-queue""#,
+        r#""rule_id": "no unexpected queue""#,
+    );
+    assert_eq!(refuse_code(&rule), "bad-id");
+    let dot_rule = CLOSED_POLICY.replace(
+        r#""rule_id": "no-unexpected-queue""#,
+        r#""rule_id": ".rule""#,
+    );
+    assert_eq!(refuse_code(&dot_rule), "bad-id-shape");
+}
+
+#[test]
+fn reader_refuses_colons_in_rule_and_exception_ids() {
+    // Applied exceptions render as `rule:exception` and the
+    // model validates that pair shape, so neither half may
+    // carry a colon: reader-accepted policies must stay
+    // evaluable into model-valid output.
+    let rule = CLOSED_POLICY.replace(
+        r#""rule_id": "no-unexpected-queue""#,
+        r#""rule_id": "no:unexpected-queue""#,
+    );
+    assert_eq!(refuse_code(&rule), "colon-in-id");
+    let exc = CLOSED_POLICY.replace(
+        r#""exception_id": "admitted-device-path""#,
+        r#""exception_id": "admitted:device-path""#,
+    );
+    assert_eq!(refuse_code(&exc), "colon-in-id");
+}
+
+#[test]
 fn reader_refuses_bad_obligations_and_integers() {
     let no_clock = BOUNDARY_POLICY.replace(
         r#""obligation": {"status": "released"}"#,
@@ -841,6 +428,17 @@ fn reader_refuses_bad_obligations_and_integers() {
 fn reader_enforces_document_bounds() {
     let big = "x".repeat(1024 * 1024 + 1);
     assert_eq!(refuse_code(&big), "too-big");
+    // The cap is reader-only: a schema-valid document past it
+    // (see the oracle's separately constructed oversized
+    // policy) still refuses.
+    let entry = format!("\"{}\"", "x".repeat(1024));
+    let findings = vec![entry.as_str(); 1025].join(",");
+    let single = r#"{"rule_id": "r0", "selector": {"source_id": "dma-virtio-paths"}, "permitted": "allowlisted-only", "limit": {"window": "capture", "max": "0"}, "obligation": null}"#;
+    let oversized = format!(
+        r#"{{"schema": "policy", "schema_version": "0.1.0", "policy_id": "p", "subject_scope": "s", "applies_to": {{"platform": "ordinary-linux", "profile": "x"}}, "required_sources": ["dma-virtio-paths"], "clock": "guest_monotonic_active", "role_bindings": {{}}, "rules": [{single}], "exceptions": [], "expected_findings": [{findings}]}}"#
+    );
+    assert!(oversized.len() > 1024 * 1024);
+    assert_eq!(refuse_code(&oversized), "too-big");
     let id65 = "i".repeat(65);
     let text = CLOSED_POLICY
         .replace("closed-scope", &id65)
@@ -878,6 +476,27 @@ fn reader_enforces_document_bounds() {
         r#"{{"schema": "policy", "schema_version": "0.1.0", "policy_id": "p", "subject_scope": "s", "applies_to": {{"platform": "ordinary-linux", "profile": "x"}}, "required_sources": ["dma-virtio-paths"], "clock": "guest_monotonic_active", "role_bindings": {{}}, "rules": [{single}], "exceptions": {excs}}}"#
     );
     assert_eq!(refuse_code(&crowded), "too-many-exceptions");
+    let policy_with = |exceptions: &str| {
+        format!(
+            r#"{{"schema": "policy", "schema_version": "0.1.0", "policy_id": "p", "subject_scope": "s", "applies_to": {{"platform": "ordinary-linux", "profile": "x"}}, "required_sources": ["dma-virtio-paths"], "clock": "guest_monotonic_active", "role_bindings": {{}}, "rules": [{single}], "exceptions": {exceptions}}}"#
+        )
+    };
+    let empty_values = policy_with(
+        r#"[{"exception_id": "e0", "rule_id": "r0", "field": "peer_class", "values": [], "reason": "x"}]"#,
+    );
+    assert_eq!(refuse_code(&empty_values), "empty-values");
+    let mut many_values = String::from("[");
+    for n in 0..65 {
+        if n > 0 {
+            many_values.push(',');
+        }
+        many_values.push_str(&format!(r#""label-{n}""#));
+    }
+    many_values.push(']');
+    let crowded_values = policy_with(&format!(
+        r#"[{{"exception_id": "e0", "rule_id": "r0", "field": "peer_class", "values": {many_values}, "reason": "x"}}]"#
+    ));
+    assert_eq!(refuse_code(&crowded_values), "too-many-values");
     let deep = "[".repeat(65) + &"]".repeat(65);
     assert_eq!(
         parse_json(&deep).expect_err("deep nests").code.to_string(),
@@ -1085,196 +704,1064 @@ fn corpus_policies_match_their_names() {
 }
 
 #[test]
-fn worked_examples_parse() {
-    let dir = PathBuf::from("examples/policies");
-    let names = sorted_names(&dir, ".json");
-    assert_eq!(
-        names,
-        vec![
-            "closed-scope.json".to_string(),
-            "config-deviation.json".to_string(),
-            "lifecycle-boundary.json".to_string(),
-        ]
-    );
-    for name in names {
-        let policy = read_policy_file(&dir.join(&name)).unwrap_or_else(|_| panic!("{name} parses"));
-        assert!(
-            policy.prerequisites.is_some(),
-            "{name} must state prerequisites"
-        );
-        assert!(
-            !policy.expected_findings.is_empty(),
-            "{name} must state expected findings"
-        );
-    }
-}
-
-fn obj<'a>(value: &'a Json, what: &str) -> &'a Vec<(String, Json)> {
-    match value {
-        Json::Obj(pairs) => pairs,
-        _ => panic!("{what} must be an object"),
-    }
-}
-
-fn field<'a>(pairs: &'a [(String, Json)], key: &str, what: &str) -> &'a Json {
-    pairs
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v)
-        .unwrap_or_else(|| panic!("{what} lacks {key}"))
-}
-
-fn text<'a>(value: &'a Json, what: &str) -> &'a str {
-    match value {
-        Json::Str(s) => s,
-        _ => panic!("{what} must be a string"),
-    }
-}
-
-fn opt_text(value: &Json) -> Option<String> {
-    match value {
-        Json::Null => None,
-        Json::Str(s) => Some(s.clone()),
-        _ => panic!("optional text must be string or null"),
-    }
-}
-
-fn opt_field(pairs: &[(String, Json)], key: &str) -> Option<String> {
-    pairs
-        .iter()
-        .find(|(k, _)| k == key)
-        .and_then(|(_, v)| opt_text(v))
-}
-
-fn flag(value: &Json, what: &str) -> bool {
-    match value {
-        Json::Bool(b) => *b,
-        _ => panic!("{what} must be a boolean"),
-    }
-}
-
-fn items<'a>(value: &'a Json, what: &str) -> &'a [Json] {
-    match value {
-        Json::Arr(list) => list,
-        _ => panic!("{what} must be an array"),
-    }
-}
-
-fn eval_input_from(path: &Path) -> EvalInput {
-    let raw = fs::read_to_string(path).expect("input readable");
-    let root = parse_json(&raw).expect("input parses");
-    let top = obj(&root, "input");
-    let what = path.display().to_string();
-    let facts = items(field(top, "facts", &what), "facts")
-        .iter()
-        .map(|entry| {
-            let f = obj(entry, "fact");
-            Fact {
-                evidence_id: text(field(f, "evidence_id", &what), "evidence_id").to_string(),
-                capture_id: text(field(f, "capture_id", &what), "capture_id").to_string(),
-                source_id: text(field(f, "source_id", &what), "source_id").to_string(),
-                capability: opt_field(f, "capability"),
-                semantics: text(field(f, "semantics", &what), "semantics").to_string(),
-                peer_class: text(field(f, "peer_class", &what), "peer_class").to_string(),
-                clock_domain: text(field(f, "clock_domain", &what), "clock_domain").to_string(),
-                kind: opt_field(f, "kind"),
-                direction: opt_field(f, "direction"),
-                caller_class: opt_field(f, "caller_class"),
-            }
-        })
-        .collect();
-    let objects = items(field(top, "objects", &what), "objects")
-        .iter()
-        .map(|entry| {
-            let o = obj(entry, "object");
-            Object {
-                object_token: text(field(o, "object_token", &what), "token").to_string(),
-                generation: parse_decimal_u64(text(field(o, "generation", &what), "generation"))
-                    .expect("canonical generation"),
-                capture_id: text(field(o, "capture_id", &what), "capture_id").to_string(),
-                object_class: text(field(o, "object_class", &what), "class").to_string(),
-                origin_source: text(field(o, "origin_source", &what), "origin").to_string(),
-                lifecycle_status: text(field(o, "lifecycle_status", &what), "status").to_string(),
-                elapsed: o
-                    .iter()
-                    .find(|(k, _)| k == "elapsed")
-                    .map(|(_, v)| parse_decimal_u64(text(v, "elapsed")).expect("elapsed")),
-                elapsed_clock: opt_field(o, "elapsed_clock"),
-            }
-        })
-        .collect();
-    EvalInput {
-        scope_id: text(field(top, "scope_id", &what), "scope_id").to_string(),
-        capture_id: text(field(top, "capture_id", &what), "capture_id").to_string(),
-        finalized: flag(field(top, "finalized", &what), "finalized"),
-        available_sources: items(field(top, "available_sources", &what), "sources")
-            .iter()
-            .map(|s| text(s, "source").to_string())
-            .collect(),
-        facts,
-        objects,
-    }
-}
-
-fn strings(value: &Json, what: &str) -> Vec<String> {
-    items(value, what)
-        .iter()
-        .map(|s| text(s, what).to_string())
-        .collect()
-}
-
-fn golden_from(path: &Path) -> (String, String, Vec<PolicyResult>, i32) {
-    let raw = fs::read_to_string(path).expect("golden readable");
-    let root = parse_json(&raw).expect("golden parses");
-    let top = obj(&root, "golden");
-    let what = path.display().to_string();
-    let results = items(field(top, "results", &what), "results")
-        .iter()
-        .map(|entry| {
-            let r = obj(entry, "result");
-            PolicyResult {
-                rule_id: text(field(r, "rule_id", &what), "rule_id").to_string(),
-                scope_id: text(field(r, "scope_id", &what), "scope_id").to_string(),
-                result: text(field(r, "result", &what), "result").to_string(),
-                evidence_ids: strings(field(r, "evidence_ids", &what), "evidence"),
-                missing_sources: strings(field(r, "missing_sources", &what), "missing"),
-                exceptions_applied: strings(field(r, "exceptions_applied", &what), "applied"),
-                clock_domain: text(field(r, "clock_domain", &what), "clock").to_string(),
-                reason: text(field(r, "reason", &what), "reason").to_string(),
-            }
-        })
-        .collect();
-    let exit = match field(top, "strict_exit", &what) {
-        Json::Num(raw) => raw.parse::<i32>().expect("exit parses"),
-        _ => panic!("strict_exit must be a number"),
-    };
-    (
-        text(field(top, "policy", &what), "policy").to_string(),
-        text(field(top, "input", &what), "input").to_string(),
-        results,
-        exit,
-    )
+fn aggregate_ranks_unknown_as_inconclusive() {
+    use memveil::analysis::exposure_policy::aggregate;
+    let mut bogus = PolicyResult::example();
+    bogus.result = "bogus".to_string();
+    assert_eq!(aggregate(&[bogus]), "inconclusive");
+    let mut mixed = vec![PolicyResult::example(), PolicyResult::example()];
+    mixed[1].result = "bogus".to_string();
+    assert_eq!(aggregate(&mixed), "inconclusive");
 }
 
 #[test]
-fn golden_evaluations_match() {
-    let dir = fixture_dir();
-    let names = sorted_names(&dir, ".expected.json");
-    assert!(names.len() >= 5, "goldens must cover all five outcomes");
-    for name in names {
-        let (policy_name, input_name, want_results, want_exit) = golden_from(&dir.join(&name));
-        let policy = read_policy_file(&dir.join(&policy_name))
-            .unwrap_or_else(|_| panic!("{name} policy parses"));
-        let input = eval_input_from(&dir.join(&input_name));
-        let out = evaluate(&policy, &input).unwrap_or_else(|_| panic!("{name} evaluates"));
-        assert_eq!(out.results, want_results, "{name} results");
-        assert_eq!(strict_exit(&out.overall), want_exit, "{name} exit");
-        for result in &out.results {
+fn sealed_views_project_to_evaluation_records() {
+    let sealed_fact = ExposureFact::example("ev-9", "sharing-census", 3);
+    let fact = Fact::from_sealed(&sealed_fact, "cap-7");
+    assert_eq!(fact.evidence_id, "ev-9");
+    assert_eq!(fact.capture_id, "cap-7");
+    assert_eq!(fact.source_id, "sharing-census");
+    assert_eq!(fact.capability.as_deref(), Some("census"));
+    assert_eq!(fact.semantics, "inventory");
+    assert_eq!(fact.kind.as_deref(), Some("census-entry"));
+    let sealed_object = ExposureObject::example();
+    let object = Object::from_sealed(&sealed_object, "cap-7");
+    assert_eq!(object.object_token, "tok-1");
+    assert_eq!(object.capture_id, "cap-7");
+    assert_eq!(object.object_class, "buffer");
+    assert_eq!(object.origin_source, "heap-dmabuf-objects");
+    assert_eq!(object.elapsed, None);
+}
+
+#[test]
+fn bundle_from_snapshot_replays_verified_records() {
+    // The sealed fixture holds two sharing-census inventory
+    // facts and one heap buffer object: the bundle replays
+    // them bound to the snapshot's own capture, and the
+    // census max-0 rule violates on the replayed evidence.
+    let bundle =
+        EvalInput::from_snapshot(SEALED_SNAPSHOT, SCOPE.to_string()).expect("sealed bytes bind");
+    assert_eq!(bundle.facts().len(), 2);
+    assert_eq!(bundle.objects().len(), 1);
+    assert!(
+        bundle
+            .facts()
+            .iter()
+            .all(|fact| fact.capture_id == "exposure-sealed-1")
+    );
+    assert_eq!(bundle.objects()[0].capture_id, "exposure-sealed-1");
+    assert_eq!(bundle.objects()[0].object_class, "buffer");
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    assert_eq!(only(&out.results).result, "violates");
+    // Unverified bytes refuse: records never bind to a seal
+    // that did not verify.
+    let err = EvalInput::from_snapshot(UNSEALED_SNAPSHOT, SCOPE.to_string())
+        .expect_err("unsealed bytes refuse");
+    assert!(err.message.contains("unverified"), "{}", err.message);
+    // Mixed run contexts refuse rather than letting the caller
+    // pick a platform or profile.
+    let err = EvalInput::from_snapshot(SEALED_MIXED_PROFILES, SCOPE.to_string())
+        .expect_err("mixed profiles refuse");
+    assert!(err.message.contains("unanimous"), "{}", err.message);
+}
+
+#[test]
+fn detail_denied_blocks_absence_but_keeps_presence() {
+    // Baseline-complete detail-denied coverage replays its
+    // facts (violation reports) but proves no absence.
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let bundle = EvalInput::from_snapshot(SEALED_DETAIL_DENIED, SCOPE.to_string())
+        .expect("detail-denied bytes bind");
+    assert_eq!(bundle.facts().len(), 2);
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    assert_eq!(only(&out.results).result, "violates");
+    let bundle = EvalInput::from_snapshot(SEALED_EMPTY_DETAIL_DENIED, SCOPE.to_string())
+        .expect("empty detail-denied bytes bind");
+    assert!(bundle.facts().is_empty());
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("complete detail missing for:"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn zero_width_coverage_is_unusable() {
+    // A row observing an empty window vouches nothing: the
+    // source reads missing even with complete channels.
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let bundle = EvalInput::from_snapshot(SEALED_EMPTY_ZERO_WINDOW, SCOPE.to_string())
+        .expect("zero-width bytes bind");
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "unavailable");
+    assert_eq!(result.missing_sources, vec!["sharing-census".to_string()]);
+}
+
+#[test]
+fn empty_sealed_stream_proves_absence() {
+    // A sealed, settled, usable capture with zero lines replays
+    // zero records: proved absence conforms.
+    let bundle = EvalInput::from_snapshot(SEALED_EMPTY_STREAM, SCOPE.to_string())
+        .expect("empty sealed bytes bind");
+    assert!(bundle.facts().is_empty());
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    assert_eq!(only(&out.results).result, "conforms");
+}
+
+#[test]
+fn unfinalized_capture_proves_no_absence() {
+    // A complete terminal on an open capture settles nothing:
+    // the bundle binds to the verified seal, but the census
+    // max-0 rule stays inconclusive instead of conforming.
+    let bundle = EvalInput::from_snapshot(SEALED_UNFINALIZED_STREAM, SCOPE.to_string())
+        .expect("unfinalized bytes bind");
+    assert!(bundle.facts().is_empty());
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("unsealed or unsettled"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn coverage_must_cover_the_capture_window() {
+    // Absence over the capture window needs complete-detail rows
+    // covering every instant of it: a row outside the window or
+    // beside a gap vouches nothing, while split rows that
+    // jointly cover settle the claim.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let window = "\"window\": {\n            \"start_ns\": \"1000000000\",\n            \"end_ns\": \"4000000000\"\n          }";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(window).count(), 1);
+    for (start, end, label) in [
+        ("0", "1", "row outside the window"),
+        ("1000000000", "2000000000", "narrow row beside a gap"),
+    ] {
+        let shifted = SEALED_EMPTY_STREAM.replace(
+            window,
+            &format!(
+                "\"window\": {{\n            \"start_ns\": \"{start}\",\n            \"end_ns\": \"{end}\"\n          }}"
+            ),
+        );
+        let bundle =
+            EvalInput::from_snapshot(&shifted, SCOPE.to_string()).expect("shifted bytes bind");
+        assert!(bundle.facts().is_empty());
+        let out = evaluate(&policy, &bundle).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, "inconclusive", "{label}");
+        assert!(
+            result.reason.contains("complete detail missing for:"),
+            "{label}: {}",
+            result.reason
+        );
+    }
+    // Split complete rows that jointly cover the window settle.
+    let start = SEALED_EMPTY_STREAM
+        .find("\"sources\": [")
+        .expect("sources block")
+        + "\"sources\": [".len();
+    let end = SEALED_EMPTY_STREAM
+        .find("],\n      \"objects\"")
+        .expect("sources end");
+    let row = SEALED_EMPTY_STREAM[start..end].to_string();
+    let first = row.replace("\"end_ns\": \"4000000000\"", "\"end_ns\": \"2000000000\"");
+    let second = row.replace(
+        "\"start_ns\": \"1000000000\"",
+        "\"start_ns\": \"2000000000\"",
+    );
+    let split = format!(
+        "{}{first},{second}{}",
+        &SEALED_EMPTY_STREAM[..start],
+        &SEALED_EMPTY_STREAM[end..]
+    );
+    let bundle = EvalInput::from_snapshot(&split, SCOPE.to_string()).expect("split bytes bind");
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    assert_eq!(only(&out.results).result, "conforms");
+}
+
+#[test]
+fn detail_loss_blocks_absence() {
+    // A complete detail status with reported or unknown loss
+    // proves nothing: absence needs known-zero loss.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    // Mutate inside the sources section only: object quality
+    // blocks share the row shape.
+    let start = SEALED_EMPTY_STREAM
+        .find("\"sources\": [")
+        .expect("sources block");
+    let end = SEALED_EMPTY_STREAM
+        .find("],\n      \"objects\"")
+        .expect("sources end");
+    let section = SEALED_EMPTY_STREAM[start..end].to_string();
+    let detail = "\"detail\": {\n              \"status\": \"complete_for_scope\",\n              \"loss_count\": \"0\"\n            }";
+    assert_eq!(section.matches(detail).count(), 1);
+    for (loss, label) in [("\"1\"", "reported loss"), ("null", "unknown loss")] {
+        let tainted = format!(
+            "{}{}{}",
+            &SEALED_EMPTY_STREAM[..start],
+            section.replace(
+                detail,
+                &format!(
+                    "\"detail\": {{\n              \"status\": \"complete_for_scope\",\n              \"loss_count\": {loss}\n            }}"
+                ),
+            ),
+            &SEALED_EMPTY_STREAM[end..]
+        );
+        let bundle =
+            EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect("tainted bytes bind");
+        let out = evaluate(&policy, &bundle).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, "inconclusive", "{label}");
+        assert!(
+            result.reason.contains("complete detail missing for:"),
+            "{label}: {}",
+            result.reason
+        );
+    }
+}
+
+#[test]
+fn terminal_loss_blocks_absence() {
+    // Settlement needs known-zero terminal loss: a complete
+    // terminal reporting (or hiding) loss settles nothing.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let needle = "\"terminal\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(needle).count(), 1);
+    for (loss, label) in [("\"1\"", "reported loss"), ("null", "unknown loss")] {
+        let tainted = SEALED_EMPTY_STREAM.replace(
+            needle,
+            &format!(
+                "\"terminal\": {{\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": {loss},"
+            ),
+        );
+        let bundle =
+            EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect("tainted bytes bind");
+        let out = evaluate(&policy, &bundle).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, "inconclusive", "{label}");
+        assert!(
+            result.reason.contains("unsealed or unsettled"),
+            "{label}: {}",
+            result.reason
+        );
+    }
+}
+
+#[test]
+fn sealed_gaps_gate_absence_by_loss() {
+    // Sealed detail gaps join the detail gate: positive or
+    // unknown loss blocks absence while the seal still holds;
+    // an explicit zero-loss gap changes nothing.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    for (snapshot, expect, label) in [
+        (
+            include_str!("exposure/fixtures/contracts/sealed_gap_detail_lost.json"),
+            "inconclusive",
+            "lost gap",
+        ),
+        (
+            include_str!("exposure/fixtures/contracts/sealed_gap_detail_unknown.json"),
+            "inconclusive",
+            "unknown gap",
+        ),
+        (
+            include_str!("exposure/fixtures/contracts/sealed_gap_detail_zero.json"),
+            "conforms",
+            "zero gap",
+        ),
+    ] {
+        let bundle = EvalInput::from_snapshot(snapshot, SCOPE.to_string()).expect("gap bytes bind");
+        let out = evaluate(&policy, &bundle).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, expect, "{label}");
+        if expect == "inconclusive" {
             assert!(
-                result.reason.contains("next:"),
-                "{name} {} lacks a next step",
-                result.rule_id
+                result.reason.contains("complete detail missing for:"),
+                "{label}: {}",
+                result.reason
             );
         }
     }
+}
+
+#[test]
+fn session_detail_loss_blocks_absence() {
+    // Session-level detail loss fails every source: a partial
+    // session detail channel with recorded loss blocks absence
+    // even when every row is clean.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let needle = "\"detail\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      }";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(needle).count(), 1);
+    let tainted = SEALED_EMPTY_STREAM.replace(
+        needle,
+        "\"detail\": {\n        \"status\": \"partial\",\n        \"loss_count\": \"7\",\n        \"scope\": \"synthetic census snapshot\",\n        \"reason\": \"Synthetic control; this capture is synthetic.\"\n      }",
+    );
+    let bundle = EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect("tainted bytes bind");
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("complete detail missing for:"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn split_subjects_do_not_cover_together() {
+    // Cover never joins across observation scopes: two
+    // complete rows for different subjects over adjacent
+    // windows leave each subject uncovered, unlike the
+    // same-subject split which settles.
+    let policy_text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&policy_text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let start = SEALED_EMPTY_STREAM
+        .find("\"sources\": [")
+        .expect("sources block")
+        + "\"sources\": [".len();
+    let end = SEALED_EMPTY_STREAM
+        .find("],\n      \"objects\"")
+        .expect("sources end");
+    let row = SEALED_EMPTY_STREAM[start..end].to_string();
+    let first = row.replace("\"end_ns\": \"4000000000\"", "\"end_ns\": \"2000000000\"");
+    let second = row
+        .replace(
+            "\"start_ns\": \"1000000000\"",
+            "\"start_ns\": \"2000000000\"",
+        )
+        .replace(
+            "\"subject_id\": \"guest-direct-map\"",
+            "\"subject_id\": \"guest-kernel-allocator\"",
+        );
+    let split = format!(
+        "{}{first},{second}{}",
+        &SEALED_EMPTY_STREAM[..start],
+        &SEALED_EMPTY_STREAM[end..]
+    );
+    let bundle = EvalInput::from_snapshot(&split, SCOPE.to_string()).expect("split binds");
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("complete detail missing for:"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn legacy_session_with_exposure_refuses_bundle() {
+    // A legacy session carrying a fabricated exposure section
+    // refuses at the version gate: it is not an exposure
+    // capture, so no bundle binds to its rows.
+    let err = EvalInput::from_snapshot(SEALED_LEGACY_EXPOSURE, SCOPE.to_string())
+        .expect_err("legacy exposure refuses");
+    assert!(
+        err.message.contains("not the exposure session version"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn version_gate_precedes_record_content_on_both_paths() {
+    // Refusal order is seal, shapes, version, content: a legacy
+    // bundle with malformed objects refuses at the version
+    // gate, while the same malformed objects on a current
+    // bundle refuse at the objects read. (Session bytes sit
+    // outside the seal digest, so tainting them keeps the seal
+    // green and reaches the bundle reader.)
+    // Identical `[5]` mutation to the oracle leg: the
+    // version gate wins over malformed objects either way.
+    let tainted_legacy = splice_objects(SEALED_LEGACY_EXPOSURE, "5");
+    let err = EvalInput::from_snapshot(&tainted_legacy, SCOPE.to_string())
+        .expect_err("legacy refuses first");
+    assert!(
+        err.message.contains("not the exposure session version"),
+        "{}",
+        err.message
+    );
+    assert_eq!(
+        SEALED_SNAPSHOT
+            .matches("\"object_token\": \"tok-1\"")
+            .count(),
+        1
+    );
+    let tainted = SEALED_SNAPSHOT.replace("\"object_token\": \"tok-1\"", "\"object_token\": 5");
+    let err = EvalInput::from_snapshot(&tainted, SCOPE.to_string())
+        .expect_err("malformed objects refuse");
+    assert!(err.message.contains("snapshot object"), "{}", err.message);
+    // Entry content refuses like the oracle guard: a mistyped
+    // generation and an out-of-catalog origin both fail the
+    // objects read on a current bundle.
+    assert_eq!(SEALED_SNAPSHOT.matches("\"generation\": \"1\"").count(), 1);
+    let mistyped = SEALED_SNAPSHOT.replace("\"generation\": \"1\"", "\"generation\": 1");
+    let err = EvalInput::from_snapshot(&mistyped, SCOPE.to_string())
+        .expect_err("mistyped generation refuses");
+    assert!(err.message.contains("snapshot object"), "{}", err.message);
+    assert_eq!(
+        SEALED_SNAPSHOT
+            .matches("\"origin_source\": \"heap-dmabuf-objects\"")
+            .count(),
+        1
+    );
+    let bad_origin = SEALED_SNAPSHOT.replace(
+        "\"origin_source\": \"heap-dmabuf-objects\"",
+        "\"origin_source\": \"no-such-source\"",
+    );
+    let err =
+        EvalInput::from_snapshot(&bad_origin, SCOPE.to_string()).expect_err("bad origin refuses");
+    assert!(err.message.contains("snapshot object"), "{}", err.message);
+    // Compound vocabulary defects report check order: origin
+    // before lifecycle (mirrors the oracle twin).
+    let compound = SEALED_SNAPSHOT
+        .replace(
+            "\"origin_source\": \"heap-dmabuf-objects\"",
+            "\"origin_source\": \"no-such-source\"",
+        )
+        .replace(
+            "\"lifecycle_status\": \"live\"",
+            "\"lifecycle_status\": \"no-such-status\"",
+        );
+    let err = EvalInput::from_snapshot(&compound, SCOPE.to_string()).expect_err("compound refuses");
+    assert!(err.message.contains("origin_source"), "{}", err.message);
+    assert!(!err.message.contains("lifecycle_status"), "{}", err.message);
+    // An explicit null boundary refuses like the oracle guard:
+    // absence is fine, null is malformed.
+    const BOUNDARY: &str = "\"expected_boundary\": {\n            \"boundary_type\": \"revert_boundary\",\n            \"reference\": \"release\"\n          },";
+    assert_eq!(SEALED_SNAPSHOT.matches(BOUNDARY).count(), 1);
+    let nulled = SEALED_SNAPSHOT.replace(BOUNDARY, "\"expected_boundary\": null,");
+    let err =
+        EvalInput::from_snapshot(&nulled, SCOPE.to_string()).expect_err("null boundary refuses");
+    assert!(err.message.contains("snapshot object"), "{}", err.message);
+    let missing = SEALED_SNAPSHOT.replace(BOUNDARY, "");
+    EvalInput::from_snapshot(&missing, SCOPE.to_string()).expect("absent boundary binds");
+    // A non-object entry refuses like the oracle's `[5]`
+    // mutation, and an empty entry refuses like its `{}`.
+    for (inner, label) in [("5", "numeric entry"), ("{}", "empty entry")] {
+        let numeric = splice_objects(SEALED_SNAPSHOT, inner);
+        let err = EvalInput::from_snapshot(&numeric, SCOPE.to_string()).expect_err(label);
+        assert!(
+            err.message.contains("snapshot object"),
+            "{label}: {}",
+            err.message
+        );
+    }
+    // Unhashable vocabulary values refuse like the oracle
+    // twin: each leaf tainted to `[]` in turn.
+    for (leaf, label) in [
+        ("\"object_class\": \"buffer\"", "class"),
+        ("\"namespace\": \"session_token\"", "namespace"),
+        ("\"origin_source\": \"heap-dmabuf-objects\"", "origin"),
+        ("\"lifecycle_status\": \"live\"", "lifecycle"),
+    ] {
+        assert_eq!(SEALED_SNAPSHOT.matches(leaf).count(), 1, "{label}");
+        let head = leaf.split_at(leaf.find(':').expect("colon") + 1).0;
+        let tainted = SEALED_SNAPSHOT.replacen(leaf, &format!("{head} []"), 1);
+        let err = EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect_err(label);
+        assert!(
+            err.message.contains("snapshot object"),
+            "{label}: {}",
+            err.message
+        );
+    }
+    // Guard order matches the oracle twin: a malformed
+    // terminal block plus malformed objects reports the
+    // terminal first (shapes before content).
+    const TERMINAL: &str = "\"terminal\": {\n        \"status\": \"complete_for_scope\",";
+    assert_eq!(SEALED_SNAPSHOT.matches(TERMINAL).count(), 1);
+    let doubly = splice_objects(
+        &SEALED_SNAPSHOT.replace(TERMINAL, "\"terminal\": {\n        \"status\": [],"),
+        "5",
+    );
+    let err = EvalInput::from_snapshot(&doubly, SCOPE.to_string()).expect_err("terminal first");
+    assert!(err.message.contains("terminal"), "{}", err.message);
+    assert!(!err.message.contains("snapshot object"), "{}", err.message);
+}
+
+#[test]
+fn bundle_admission_refuses_like_oracle() {
+    // Mirrors the oracle admission test: unknown source ids,
+    // mixed run context, non-opaque ids, and contradictory
+    // detail claims refuse bundle construction instead of
+    // degrading to a verdict.
+    assert_eq!(
+        SEALED_EMPTY_STREAM
+            .matches("\"status\": \"available\"")
+            .count(),
+        1
+    );
+    let tainted =
+        SEALED_EMPTY_STREAM.replace("\"status\": \"available\"", "\"status\": \"unavailable\"");
+    let err =
+        EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect_err("contradiction refuses");
+    assert!(
+        err.message.contains("without usable evidence"),
+        "{}",
+        err.message
+    );
+    const ROW: &str = "\"sources\": [\n        {\n          \"source_id\": \"sharing-census\",";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(ROW).count(), 1);
+    let unknown = SEALED_EMPTY_STREAM.replace(
+        ROW,
+        "\"sources\": [\n        {\n          \"source_id\": \"no-such-source\",",
+    );
+    let err =
+        EvalInput::from_snapshot(&unknown, SCOPE.to_string()).expect_err("unknown source refuses");
+    assert!(
+        err.message.contains("outside the catalog"),
+        "{}",
+        err.message
+    );
+    const PLATFORM: &str = "\"platform_cell\": \"ordinary-linux\"";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(PLATFORM).count(), 1);
+    let shapeless = SEALED_EMPTY_STREAM.replace(PLATFORM, "\"platform_cell\": \"has space\"");
+    let err = EvalInput::from_snapshot(&shapeless, SCOPE.to_string())
+        .expect_err("shapeless platform refuses");
+    assert!(err.message.contains("is not opaque"), "{}", err.message);
+    // Mixed run context across two rows refuses unanimity
+    // (session bytes sit outside the seal, so the taint
+    // reaches admission with the seal green).
+    const CELL: &str = "\"platform_cell\": \"ordinary-linux\"";
+    assert_eq!(MULTI_USABLE_SOURCES.matches(CELL).count(), 2);
+    let first = MULTI_USABLE_SOURCES.find(CELL).expect("two rows");
+    let second = MULTI_USABLE_SOURCES[first + CELL.len()..]
+        .find(CELL)
+        .expect("two rows")
+        + first
+        + CELL.len();
+    let mixed = format!(
+        "{}\"platform_cell\": \"sev-snp\"{}",
+        &MULTI_USABLE_SOURCES[..second],
+        &MULTI_USABLE_SOURCES[second + CELL.len()..]
+    );
+    let err =
+        EvalInput::from_snapshot(&mixed, SCOPE.to_string()).expect_err("mixed platforms refuse");
+    assert!(err.message.contains("is not unanimous"), "{}", err.message);
+}
+
+#[test]
+fn admission_ignores_id_less_rows_like_oracle() {
+    // Mirrors the oracle twin: rows without
+    // a string source id never reach run context, so an
+    // id-less row carrying a second platform changes
+    // nothing, while an id-less only row leaves no platform
+    // to attest and refuses.
+    const SOURCES: &str = "\"sources\": [\n        {";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(SOURCES).count(), 1);
+    let extra = SEALED_EMPTY_STREAM.replace(
+        SOURCES,
+        "\"sources\": [\n        {\"platform_cell\": \"sev-snp\", \"profile_id\": \"other-profile\"},\n        {",
+    );
+    EvalInput::from_snapshot(&extra, SCOPE.to_string()).expect("id-less row skipped");
+    const ROW: &str = "\"sources\": [\n        {\n          \"source_id\": \"sharing-census\",";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(ROW).count(), 1);
+    let lonely = SEALED_EMPTY_STREAM.replace(
+        ROW,
+        "\"sources\": [\n        {\n          \"source_id\": [],",
+    );
+    let err =
+        EvalInput::from_snapshot(&lonely, SCOPE.to_string()).expect_err("no platform refuses");
+    assert!(err.message.contains("is not unanimous"), "{}", err.message);
+}
+
+#[test]
+fn admission_refuses_unknown_terminal_status_like_oracle() {
+    // Mirrors the oracle twin: an unknown
+    // terminal status refuses admission instead of binding
+    // an unsettled scope.
+    const TERMINAL: &str = "\"terminal\": {\n        \"status\": \"complete_for_scope\",";
+    assert_eq!(SEALED_EMPTY_STREAM.matches(TERMINAL).count(), 1);
+    let tainted = SEALED_EMPTY_STREAM.replace(
+        TERMINAL,
+        "\"terminal\": {\n        \"status\": \"bogus-status\",",
+    );
+    let err =
+        EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect_err("bogus terminal refuses");
+    assert!(err.message.contains("frozen statuses"), "{}", err.message);
+}
+
+#[test]
+fn reader_reports_backstop_codes() {
+    // Structural checks live in the model gate: the file path
+    // reports the same codes through the shared backstop.
+    let text = CLOSED_POLICY.replace(
+        r#""permitted": "allowlisted-only""#,
+        r#""permitted": "anything-goes""#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-permitted");
+    let text = CLOSED_POLICY.replace(
+        r#""limit": {"window": "capture", "max": "0"}"#,
+        r#""limit": {"window": "per-hour", "max": "0"}"#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-window");
+    let text = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        r#""required_sources": ["unknown-source"]"#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-source");
+    let text = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        r#""required_sources": ["dma-virtio-paths", "dma-virtio-paths"]"#,
+    );
+    assert_eq!(refuse_code(&text), "duplicate-source");
+    let mut many = String::from("[");
+    for n in 0..1025 {
+        if n > 0 {
+            many.push(',');
+        }
+        many.push_str(&format!(r#""source-{n}""#));
+    }
+    many.push(']');
+    let text = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        &format!(r#""required_sources": {many}"#),
+    );
+    assert_eq!(refuse_code(&text), "too-many-sources");
+    let text = CLOSED_POLICY.replace(
+        r#""subject_scope": "virtio-queue-lifetimes""#,
+        &format!(r#""subject_scope": "{}""#, "s".repeat(65)),
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(
+        r#""subject_scope": "virtio-queue-lifetimes""#,
+        r#""subject_scope": """#,
+    );
+    assert_eq!(refuse_code(&text), "empty-scope");
+    let text = CLOSED_POLICY.replace(
+        r#""subject_scope": "virtio-queue-lifetimes""#,
+        r#""subject_scope": "-leading-dash""#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id-shape");
+    let mut bindings = String::from("{");
+    for n in 0..1025 {
+        if n > 0 {
+            bindings.push(',');
+        }
+        bindings.push_str(&format!(r#""r{n}": "x""#));
+    }
+    bindings.push('}');
+    let text = CLOSED_POLICY.replace(
+        r#""role_bindings": {}"#,
+        &format!(r#""role_bindings": {bindings}"#),
+    );
+    assert_eq!(refuse_code(&text), "too-many-bindings");
+    // Sources catalog before rules counts: an unknown source
+    // plus empty rules reports the source first.
+    let text = CLOSED_POLICY
+        .replace(
+            r#""required_sources": ["dma-virtio-paths"]"#,
+            r#""required_sources": ["no-such-source"]"#,
+        )
+        .replace(
+            "  \"rules\": [\n    {\n      \"rule_id\": \"no-unexpected-queue\",\n      \"selector\": {\"capability\": \"dma-paths\", \"source_id\": \"dma-virtio-paths\", \"semantics\": \"request\"},\n      \"permitted\": \"allowlisted-only\",\n      \"limit\": {\"window\": \"capture\", \"max\": \"0\"},\n      \"obligation\": null\n    }\n  ],",
+            "  \"rules\": [],",
+        );
+    assert_ne!(text, CLOSED_POLICY);
+    assert_eq!(refuse_code(&text), "unknown-source");
+    // Source entry shapes refuse with the reader's code.
+    let text = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        r#""required_sources": [""]"#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    // Join-key vocabularies refuse with the reader's codes.
+    let text = CLOSED_POLICY.replace(
+        r#""clock": "guest_monotonic_active""#,
+        r#""clock": "bogus-clock""#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-clock");
+    let text = CLOSED_POLICY.replace(
+        r#""platform": "ordinary-linux""#,
+        r#""platform": "bogus-platform""#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-platform");
+    let text = CLOSED_POLICY.replace(
+        r#""profile": "synthetic-offline""#,
+        r#""profile": "has space""#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id-shape");
+    // Echoed rule identity refuses with the reader's code.
+    let text = CLOSED_POLICY.replace(
+        r#""rule_id": "no-unexpected-queue""#,
+        r#""rule_id": "has space""#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+}
+
+#[test]
+fn gate_stays_linear_at_bounds() {
+    // The structural gate hashes its sets: a bound-sized
+    // code-built policy (1,024 rules x 64 exceptions) validates
+    // in seconds even unoptimized, not a minute.
+    let base = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let mut policy = base.clone();
+    policy.rules = Vec::with_capacity(1024);
+    for n in 0..1024 {
+        let mut rule = base.rules[0].clone();
+        rule.rule_id = format!("r{n:04}");
+        policy.rules.push(rule);
+    }
+    policy.exceptions = Vec::with_capacity(1024 * 64);
+    for n in 0..1024 {
+        for k in 0..64 {
+            let mut exc = base.exceptions[0].clone();
+            exc.exception_id = format!("e{n:04}-{k:02}");
+            exc.rule_id = format!("r{n:04}");
+            policy.exceptions.push(exc);
+        }
+    }
+    let start = std::time::Instant::now();
+    memveil::model::policy::validate_policy(&policy).expect("at-bound policy validates");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "bound-sized gate took {elapsed:?}"
+    );
+}
+
+#[test]
+fn evaluation_scales_at_bounds() {
+    // The evaluator indexes exceptions by rule once: a
+    // bound-sized policy (1,024 rules x 64 exceptions) over a
+    // zero-fact capture evaluates in milliseconds even
+    // unoptimized (the per-rule filter this replaced took
+    // 4 s in debug builds); the 5 s ceiling below carries
+    // wide margin for slow runners.
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let base = parse_policy_text(&text).expect("parse");
+    let mut policy = base.clone();
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    policy.rules = Vec::with_capacity(1024);
+    for n in 0..1024 {
+        let mut rule = base.rules[0].clone();
+        rule.rule_id = format!("r{n:04}");
+        policy.rules.push(rule);
+    }
+    policy.exceptions = Vec::with_capacity(1024 * 64);
+    for n in 0..1024 {
+        for k in 0..64 {
+            let mut exc = base.exceptions[0].clone();
+            exc.exception_id = format!("e{n:04}-{k:02}");
+            exc.rule_id = format!("r{n:04}");
+            policy.exceptions.push(exc);
+        }
+    }
+    let bundle = EvalInput::from_snapshot(SEALED_EMPTY_STREAM, SCOPE.to_string())
+        .expect("empty sealed bytes bind");
+    let start = std::time::Instant::now();
+    let out = evaluate(&policy, &bundle).expect("at-bound evaluation runs");
+    let elapsed = start.elapsed();
+    assert_eq!(out.results.len(), 1024);
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "bound-sized evaluation took {elapsed:?}"
+    );
+}
+
+#[test]
+fn compound_selector_defects_report_first_code_on_both_paths() {
+    // Document order is authoritative on both paths: an unknown
+    // field first reports unknown-field whether the policy came
+    // from a file or from code.
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        r#""selector": {"zzz": "x", "source_id": "dma-virtio-paths"}"#,
+    );
+    assert_ne!(text, CLOSED_POLICY);
+    assert_eq!(refuse_code(&text), "unknown-field");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].selector = vec![
+        ("zzz".to_string(), "x".to_string()),
+        ("source_id".to_string(), "dma-virtio-paths".to_string()),
+    ];
+    let err = memveil::model::policy::validate_policy(&policy).expect_err("refuses");
+    assert_eq!(err.code, "unknown-field");
+}
+
+#[test]
+fn compound_unknown_fields_report_authored_order_on_both_paths() {
+    // Authored order, not sorted order, decides which defect
+    // reports first: zzz precedes mmm in the document but
+    // follows it alphabetically.
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        r#""selector": {"zzz": "x", "mmm": "y"}"#,
+    );
+    assert_ne!(text, CLOSED_POLICY);
+    let message = refuse_message(&text);
+    assert!(message.contains("\"zzz\""), "{message}");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].selector = vec![
+        ("zzz".to_string(), "x".to_string()),
+        ("mmm".to_string(), "y".to_string()),
+    ];
+    let err = memveil::model::policy::validate_policy(&policy).expect_err("refuses");
+    assert_eq!(err.code, "unknown-field");
+    assert!(err.message.contains("\"zzz\""), "{}", err.message);
+}
+
+#[test]
+fn compound_gate_defects_follow_document_order_on_both_paths() {
+    // Twin of the in-crate gate test: one gate judges both
+    // paths, so the file legs below report the same
+    // document-first codes as the code-built legs.
+    let text = CLOSED_POLICY
+        .replace(
+            r#""subject_scope": "virtio-queue-lifetimes""#,
+            r#""subject_scope": """#,
+        )
+        .replace(
+            r#""platform": "ordinary-linux""#,
+            r#""platform": "bogus-platform""#,
+        );
+    assert_eq!(refuse_code(&text), "empty-scope");
+    let text = CLOSED_POLICY
+        .replace(
+            r#""subject_scope": "virtio-queue-lifetimes""#,
+            r#""subject_scope": """#,
+        )
+        .replace(
+            r#""clock": "guest_monotonic_active""#,
+            r#""clock": "bogus-clock""#,
+        );
+    assert_eq!(refuse_code(&text), "empty-scope");
+    let text = CLOSED_POLICY
+        .replace(
+            r#""required_sources": ["dma-virtio-paths"]"#,
+            r#""required_sources": ["no-such-source"]"#,
+        )
+        .replace(
+            r#""clock": "guest_monotonic_active""#,
+            r#""clock": "bogus-clock""#,
+        );
+    assert_eq!(refuse_code(&text), "unknown-source");
+    let text = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        r#""required_sources": ["no-such-source", ""]"#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-source");
+    let text = CLOSED_POLICY
+        .replace(
+            r#""required_sources": ["dma-virtio-paths"]"#,
+            r#""required_sources": ["no-such-source"]"#,
+        )
+        .replace(
+            r#""rule_id": "no-unexpected-queue""#,
+            r#""rule_id": "has space""#,
+        );
+    assert_eq!(refuse_code(&text), "unknown-source");
+    // Colons refuse with the paired-identity code on the file
+    // path too (previously the reader's own check).
+    let text = CLOSED_POLICY.replace(r#""rule_id": "no-unexpected-queue""#, r#""rule_id": "a:b""#);
+    assert_eq!(refuse_code(&text), "colon-in-id");
+    let text = CLOSED_POLICY.replace(
+        r#""exception_id": "admitted-device-path""#,
+        r#""exception_id": "x:y""#,
+    );
+    assert_eq!(refuse_code(&text), "colon-in-id");
+    // Matched labels face the gate like code-built policies:
+    // empty, long, and control-carrying values refuse with
+    // the same codes on the file path.
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        r#""selector": {"semantics": ""}"#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        &format!(r#""selector": {{"semantics": "{}"}}"#, "s".repeat(65)),
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        r#""selector": {"semantics": "café"}"#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(
+        r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+        "\"selector\": {\"semantics\": \"a\\u0001b\"}",
+    );
+    assert_eq!(refuse_code(&text), "control-in-label");
+    let text = CLOSED_POLICY.replace(r#""values": ["host-device"]"#, r#""values": [""]"#);
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(
+        r#""values": ["host-device"]"#,
+        "\"values\": [\"a\\u0001b\"]",
+    );
+    assert_eq!(refuse_code(&text), "control-in-label");
+    let text = CLOSED_POLICY.replace(
+        r#""values": ["host-device"]"#,
+        &format!(r#""values": ["{}"]"#, "x".repeat(65)),
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(r#""values": ["host-device"]"#, r#""values": ["café"]"#);
+    assert_eq!(refuse_code(&text), "bad-id");
+    // Label defects compound in document order on the file
+    // path too: scope before labels, join keys before rules.
+    let text = CLOSED_POLICY
+        .replace(
+            r#""subject_scope": "virtio-queue-lifetimes""#,
+            r#""subject_scope": """#,
+        )
+        .replace(
+            r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+            r#""selector": {"semantics": ""}"#,
+        );
+    assert_eq!(refuse_code(&text), "empty-scope");
+    let text = CLOSED_POLICY
+        .replace(
+            r#""platform": "ordinary-linux""#,
+            r#""platform": "bogus-platform""#,
+        )
+        .replace(
+            r#""values": ["host-device"]"#,
+            "\"values\": [\"a\\u0001b\"]",
+        );
+    assert_eq!(refuse_code(&text), "unknown-platform");
+    let text = CLOSED_POLICY
+        .replace(
+            r#""subject_scope": "virtio-queue-lifetimes""#,
+            r#""subject_scope": """#,
+        )
+        .replace(
+            r#""profile": "synthetic-offline""#,
+            r#""profile": "has space""#,
+        );
+    assert_eq!(refuse_code(&text), "empty-scope");
+}
+
+#[test]
+fn malformed_rule_sections_refuse_in_document_order() {
+    // The reader builds in document order (selector before
+    // obligation), so a doubly malformed rule names the
+    // selector first. File-only: typed policies cannot
+    // express JSON shape defects.
+    let text = CLOSED_POLICY
+        .replace(
+            r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+            r#""selector": 5"#,
+        )
+        .replace(r#""obligation": null"#, r#""obligation": 5"#);
+    assert_ne!(text, CLOSED_POLICY);
+    let message = refuse_message(&text);
+    assert!(message.contains("selector must be an object"), "{message}");
+}
+
+#[test]
+fn compound_section_defects_follow_document_order_on_both_paths() {
+    // The scope precedes rules in the document, so a bad scope
+    // plus empty rules reports the scope first on both paths.
+    let text = CLOSED_POLICY
+        .replace(
+            r#""subject_scope": "virtio-queue-lifetimes""#,
+            &format!(r#""subject_scope": "{}""#, "s".repeat(65)),
+        )
+        .replace(
+            "  \"rules\": [\n    {\n      \"rule_id\": \"no-unexpected-queue\",\n      \"selector\": {\"capability\": \"dma-paths\", \"source_id\": \"dma-virtio-paths\", \"semantics\": \"request\"},\n      \"permitted\": \"allowlisted-only\",\n      \"limit\": {\"window\": \"capture\", \"max\": \"0\"},\n      \"obligation\": null\n    }\n  ],",
+            "  \"rules\": [],",
+        );
+    assert_ne!(text, CLOSED_POLICY);
+    assert_eq!(refuse_code(&text), "bad-id");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.subject_scope = "s".repeat(65);
+    policy.rules.clear();
+    let err = memveil::model::policy::validate_policy(&policy).expect_err("refuses");
+    assert_eq!(err.code, "bad-id");
+}
+
+#[test]
+fn reader_refuses_limit_past_u64() {
+    let text = CLOSED_POLICY.replace(r#""max": "0""#, r#""max": "18446744073709551616""#);
+    assert_eq!(refuse_code(&text), "bad-integer");
 }

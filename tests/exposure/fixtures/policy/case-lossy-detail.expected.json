@@ -1,0 +1,18 @@
+{
+  "policy": "ok-closed.policy.json",
+  "input": "input-lossy-detail.input.json",
+  "results": [
+    {
+      "rule_id": "no-unexpected-queue",
+      "scope_id": "virtio-queue-lifetimes",
+      "result": "inconclusive",
+      "evidence_ids": [],
+      "missing_sources": [],
+      "detail_gaps": ["dma-virtio-paths"],
+      "exceptions_applied": [],
+      "clock_domain": "guest_monotonic_active",
+      "reason": "rule 'no-unexpected-queue': cannot resolve; complete detail missing for: [dma-virtio-paths]; next: re-run with complete observation or narrow the rule to frozen labels"
+    }
+  ],
+  "strict_exit": 4
+}

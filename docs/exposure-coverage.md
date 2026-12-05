@@ -89,6 +89,19 @@ bounded: 65,536 live objects, 262,144 reference edges,
 per inventory scan, with census inside one second on
 its admitted reference cell.
 
+Policy evaluation binds records to the snapshot's own
+capture id and requires a sealed stream, a settled
+capture (complete terminal with known-zero loss plus
+finalization), unanimous platform and profile rows, and
+the exposure session version. The seal is unkeyed
+consistency over the event
+stream, not authenticity: session objects, terminal
+status and loss counts, coverage rows, the session detail
+channel, and the finalization bit come from
+the session block the digest does not cover, so
+evaluation consistency-checks them without
+authenticating them against a rewriter.
+
 Session, event and report 0.3.0 plus standalone policy
 0.1.0 are reserved for this milestone; their schema files
 ship for contract review and offline validation only,
@@ -188,7 +201,7 @@ terminal). Only a row with an exact delta reports
 | `unavailable` | `refused`, except identity is `unknown` |
 
 Incomplete journal events never enter a delta: the
-comparator reads finalized metric values only. A
+comparator reads sealed, settled metric values only. A
 comparison whose requested metrics include refused rows
 exits 4 with per-metric reasons; counts stay counts and
 never become verdicts about the guest.

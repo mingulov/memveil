@@ -53,6 +53,17 @@ not observed memory contents. It detects accidental edits and truncation;
 an actor able to rewrite both stream and digest defeats it.
 It supplies no authenticity, attestation or host-access verdict.
 
+The digest covers the literal event lines and their kind
+census only: the session block itself (objects, terminal
+status, coverage rows, finalization bit) is read and
+consistency-checked, never digested. Exposure evaluation
+binds replayed records to the snapshot's own capture id,
+requires the exposure session version, and derives
+sealed, settled and usability bits from the same bytes —
+but none of this authenticates the session block against
+an actor who rewrites it alongside the stream. The seal
+is unkeyed consistency evidence, not authenticity.
+
 ## Reader and report behavior
 
 Replay inputs are regular files: this applies to session metadata and event

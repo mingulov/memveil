@@ -26,7 +26,7 @@ EX = os.path.join(ROOT, "examples", "policies")
 CATALOG = os.path.join(
     ROOT, "profiles", "exposure", "catalog.json")
 MODEL = os.path.join(
-    ROOT, "src", "analysis", "exposure_policy.rs")
+    ROOT, "src", "model", "exposure.rs")
 
 POLICY_RESULTS = (
     "conforms", "deviates_known", "violates",
@@ -53,7 +53,7 @@ TOP_REQUIRED = (
 
 RESULT_FIELDS = (
     "rule_id", "scope_id", "result", "evidence_ids",
-    "missing_sources", "exceptions_applied",
+    "missing_sources", "detail_gaps", "exceptions_applied",
     "clock_domain", "reason",
 )
 
@@ -215,11 +215,28 @@ def test_policy_corpus_bounds():
 def test_input_shape():
     for name in fixture_files(".input.json"):
         doc = load_json(os.path.join(FIX, name))
-        for key in ("scope_id", "capture_id", "finalized",
-                    "available_sources", "facts", "objects"):
+        for key in ("scope_id", "capture_id", "seal_verified",
+                    "terminal_status", "terminal_loss",
+                    "finalized", "platform_cell",
+                    "profile", "sources", "facts", "objects"):
             assert key in doc, "%s lacks %s" % (name, key)
+        assert isinstance(doc["seal_verified"], bool), name
         assert isinstance(doc["finalized"], bool), name
-        assert isinstance(doc["available_sources"], list), name
+        assert doc["terminal_loss"] is None \
+            or (isinstance(doc["terminal_loss"], int)
+                and not isinstance(doc["terminal_loss"], bool)
+                and doc["terminal_loss"] >= 0), name
+        assert doc["terminal_status"] in ("complete_for_scope",
+                                          "partial",
+                                          "unavailable"), name
+        assert isinstance(doc["sources"], list), name
+        for entry in doc["sources"]:
+            assert set(entry) == {"source", "status", "present",
+                                  "quality_usable",
+                                  "detail_complete"}, name
+            assert isinstance(entry["present"], bool), name
+            assert isinstance(entry["quality_usable"], bool), name
+            assert isinstance(entry["detail_complete"], bool), name
         for fact in doc["facts"]:
             for key in ("evidence_id", "capture_id",
                         "source_id", "semantics",
@@ -229,9 +246,11 @@ def test_input_shape():
         for obj in doc["objects"]:
             for key in ("object_token", "generation",
                         "capture_id", "object_class",
-                        "origin_source", "lifecycle_status"):
+                        "origin_source", "lifecycle_status",
+                        "uncertain"):
                 assert key in obj, \
                     "%s object lacks %s" % (name, key)
+            assert isinstance(obj["uncertain"], bool), name
 
 
 def test_single_capture_inputs():
@@ -298,17 +317,24 @@ def test_golden_conforms_needs_complete():
             continue
         policy = load_json(os.path.join(FIX, gold["policy"]))
         bundle = load_json(os.path.join(FIX, gold["input"]))
-        assert bundle["finalized"], \
-            "%s conforms on an unfinalized capture" % name
-        missing = set(policy["required_sources"]) - \
-            set(bundle["available_sources"])
+        assert bundle["seal_verified"] \
+            and bundle["terminal_status"] == "complete_for_scope" \
+            and bundle["terminal_loss"] == 0 \
+            and bundle["finalized"], \
+            "%s conforms on an unsealed or unsettled capture" % name
+        usable = {entry["source"] for entry in bundle["sources"]
+                  if entry["present"]
+                  and entry["status"] in ("available", "partial")
+                  and entry["quality_usable"]
+                  and entry["detail_complete"]}
+        missing = set(policy["required_sources"]) - usable
         assert not missing, \
             "%s conforms with %s absent" % (name, missing)
 
 
 def rust_string_list(text, name):
     match = re.search(
-        r"pub const %s: &\[&str\]\s*=\s*&\s*\[(.*?)\];" % name,
+        r"pub const %s: \[&str[^\]]*\]\s*=\s*\[(.*?)\];" % name,
         text, re.S)
     assert match, "model lacks %s" % name
     return re.findall(r'"([^"]*)"', match.group(1))
@@ -319,22 +345,22 @@ def test_model_lists_match_catalog():
     with open(MODEL, encoding="utf-8") as handle:
         text = handle.read()
     assert catalog()["exposure_catalog_version"] == "0.1.1"
-    assert sorted(rust_string_list(text, "KNOWN_SEMANTICS")) == \
+    assert sorted(rust_string_list(text, "SEMANTICS")) == \
         sorted(catalog_vocab("semantics"))
-    assert sorted(rust_string_list(text, "KNOWN_PEER_CLASSES")) == \
+    assert sorted(rust_string_list(text, "PEER_CLASSES")) == \
         sorted(catalog_vocab("peer_classes"))
-    assert sorted(rust_string_list(text, "KNOWN_CLOCK_DOMAINS")) == \
+    assert sorted(rust_string_list(text, "CLOCK_DOMAINS")) == \
         sorted(catalog_vocab("clock_domains"))
-    assert sorted(rust_string_list(text, "KNOWN_OBJECT_CLASSES")) == \
+    assert sorted(rust_string_list(text, "OBJECT_CLASSES")) == \
         sorted(catalog_vocab("object_classes"))
     assert sorted(rust_string_list(
-        text, "KNOWN_LIFECYCLE_STATUSES")) == \
+        text, "LIFECYCLE_STATUSES")) == \
         sorted(catalog_vocab("lifecycle_statuses"))
-    assert sorted(rust_string_list(text, "KNOWN_POLICY_RESULTS")) == \
+    assert sorted(rust_string_list(text, "POLICY_RESULTS")) == \
         sorted(catalog_vocab("policy_result"))
-    assert sorted(rust_string_list(text, "KNOWN_CAPABILITIES")) == \
+    assert sorted(rust_string_list(text, "ALL_CAPABILITIES")) == \
         sorted(entry["id"] for entry in catalog()["capabilities"])
-    assert sorted(rust_string_list(text, "KNOWN_SOURCES")) == \
+    assert sorted(rust_string_list(text, "EXPOSURE_SOURCES")) == \
         sorted(entry["source_id"]
                for entry in catalog()["sources"])
 

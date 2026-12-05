@@ -90,8 +90,8 @@ def test_offline_evaluation_is_deterministic_and_sidecar_free():
             # jsonschema is an offline document validator, not a live
             # dependency; everything else stays standard library.
             assert statement.split()[1].split(".")[0] in \
-                ("hashlib", "json", "jsonschema", "os", "re",
-                 "pytest"), statement
+                ("bisect", "hashlib", "json", "jsonschema", "os",
+                 "re", "pytest"), statement
 
 
 if __name__ == "__main__":
