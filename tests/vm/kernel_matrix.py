@@ -6216,7 +6216,7 @@ def _rederive_pass_evidence(row, doc, entry=None):
             lock_omitted = entry["oracle"]["omitted"]
         except (KeyError, TypeError):
             return "lock entry cannot support the verdict"
-        if sorted(omitted) != sorted(lock_omitted):
+        if set(omitted) != set(lock_omitted):
             return "hooks omissions drift from the lock"
     kept = kept_oracle_probes(admitted, omitted)
     try:

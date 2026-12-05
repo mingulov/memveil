@@ -1708,10 +1708,17 @@ def _publish_swap(staged, tmptar, final, tarball, trash,
     try:
         os.replace(tmptar, tarball)
     except OSError:
-        _drop_path(final)
-        _restore_or_raise(final, trash)
-        _restore_or_raise(tarball, trashtar)
-        _drop_path(marker)
+        # A hand-rolled drop/restore here cannot fail safe: a
+        # stuck dir drop would skip the dir restore, restore
+        # the tarball side, clear the marker, and leave a
+        # mixed live pair while recovery deletes the moved-aside
+        # old dir as stale; a stuck marker drop would leave an
+        # ambiguous `swap` marker that recovery misreads. The
+        # full rollback records phase bits first and checks
+        # every drop, so either failure raises _RestoreFailed
+        # with recovery state kept instead.
+        _rollback_publish(final, tarball, trash, trashtar,
+                          marker)
         raise
 
 

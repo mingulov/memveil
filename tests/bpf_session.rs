@@ -612,6 +612,21 @@ fn live_attach_rollback_and_reattach() {
     attempt.load().expect("load attempt");
     lifecycle.load().expect("load lifecycle");
     copy.load().expect("load copy");
+    // Pin the info gate's LRU arm live: the retired-proofs
+    // map must report its frozen geometry through map_info.
+    // (`BPF_MAP_TYPE_LRU_HASH` is 9; the const is crate-only.)
+    let retired = lifecycle
+        .map_info("mv_lc_retired")
+        .expect("retired map info");
+    assert_eq!(
+        (
+            retired.map_type,
+            retired.key_size,
+            retired.value_size,
+            retired.max_entries
+        ),
+        (9, 16, 8, 1024)
+    );
     let offsets = resolve_attempt_offsets().expect("resolve attempt offsets");
     attempt.install_offsets(&offsets.table).expect("install");
     let Some(table) = live_copy_table_or_skip("live_attach_rollback_and_reattach") else {

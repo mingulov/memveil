@@ -156,9 +156,14 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Full history: the audited selection includes the
+      # stress-consumer self-test, whose baseline pins are
+      # extracted from history objects a depth-1 checkout
+      # lacks (it fails, not skips, without them).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
       # Fail fast on an armed environment before any build:
       # this job runs the offline selection unarmed, so any
       # MEMVEIL_* arming variable (anything outside the

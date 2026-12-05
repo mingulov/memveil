@@ -59,8 +59,8 @@ BASELINE_CP_SHA = "ae91c9f35676b54ef8b0c5561ebb33bcdd7f6e7c22bc76584c26605b42361
 # Current pair: the committed Aya fixtures, digest-pinned
 # here. The runner measures the fixture bytes at load and
 # refuses drift; experiments rebind paths, never bytes.
-FIXTURE_LC_SHA256 = "01e60dd6fc25277e04cb9af3b1ee8371" \
-    "c59df6fd4a0d2941354e88ceaf4b76d0"
+FIXTURE_LC_SHA256 = "7aa2670d78f06554d14ca4a4ce7ce2ad" \
+    "4e02ac85795e3277bb5d9accf9033c0a"
 FIXTURE_CP_SHA256 = "21a91a9b16f2140c9b2365c6deedf43e4b47aec8" \
     "6132ab8229fa23ef7c443a83"
 FIXTURE_ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \

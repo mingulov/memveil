@@ -287,7 +287,7 @@ accepted rare residuals: idle-context (`pid_tgid` 0)
 cleanups are never synthesized, unassigned cleanups on
 bypassing kernels go unobserved by design (no mark table),
 inlined free-path releases retire nothing, a missed release
-or a full retired table suppresses the assigned synth, and
+or an LRU-evicted proof suppresses the assigned synth, and
 foreign fills or a full pending table fall back without a
 miss.
 Each undercounts only, so the lower-bound direction always

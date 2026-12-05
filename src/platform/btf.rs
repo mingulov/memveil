@@ -1424,10 +1424,10 @@ fn read_aya_map_bytes(data: &[u8], walk: &BtfWalk, sec: usize) -> ObjectMapBytes
 /// Lower-bound map bytes over every map in .maps.
 ///
 /// Ringbuf counts max_entries; array counts max_entries
-/// times the rounded value size; hash counts max_entries
-/// times the rounded key and value sizes. Any other map
-/// type refuses; an object without a maps DATASEC holds
-/// zero bytes. Aya objects (DATASEC `maps` plus ELF
+/// times the rounded value size; hash and LRU hash count
+/// max_entries times the rounded key and value sizes. Any
+/// other map type refuses; an object without a maps DATASEC
+/// holds zero bytes. Aya objects (DATASEC `maps` plus ELF
 /// definition bytes) count the same bound through the
 /// Aya lane; a `.maps` DATASEC keeps the libbpf loop
 /// below whatever else the object carries.

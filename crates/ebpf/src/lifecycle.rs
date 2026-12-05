@@ -101,6 +101,8 @@ struct GenKey {
     tlb: u64,
 }
 
+const _: () = assert!(size_of::<GenKey>() == 16);
+
 #[map(name = "mv_gen_table")]
 static MV_GEN_TABLE: HashMap<GenKey, u64> = HashMap::with_max_entries(32768, 0);
 
@@ -508,8 +510,8 @@ fn try_mv_release(ctx: &FEntryContext) {
             // Won the retire: record the proof the outer fexit
             // spends. BPF_ANY: a stale predecessor is garbage
             // (gens never repeat, so it can never match a live
-            // pending); a full table refuses and the fexit
-            // stays silent.
+            // pending); under pressure LRU evicts a proof and
+            // the fexit stays silent for one synth.
             let _ = MV_LC_RETIRED.insert(&key, &current, BPF_ANY as u64);
         }
     }

@@ -535,3 +535,89 @@ def test_publish_swap_restore_failure_preserves(tmp_path,
     assert _read(os.path.join(n["trash"], "old")) == b"old"
     assert os.path.isfile(n["marker"])
     assert not os.path.lexists(n["final"])
+
+
+def test_publish_swap_replace_stuck_dir_preserves(tmp_path,
+                                                  monkeypatch):
+    # Replace failure plus a stuck NEW-dir drop: the full
+    # rollback refuses with _RestoreFailed and rollback bits
+    # kept. The OLD trash survives (never stale-cleaned),
+    # and recovery refuses loudly instead of deleting the
+    # only OLD copy.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "old"), b"old")
+    _touch(n["tarball"], b"old-tar")
+    _touch(os.path.join(n["staged"], "new"), b"new")
+    _touch(n["tmptar"], b"new-tar")
+    real_drop = pkg._drop_path
+
+    def fail_replace(src, dst):
+        raise OSError("replace failure")
+
+    def stuck_dir(path):
+        if path == n["final"]:
+            return
+        return real_drop(path)
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    monkeypatch.setattr(pkg, "_drop_path", stuck_dir)
+    with pytest.raises(pkg._RestoreFailed):
+        pkg._publish_swap(n["staged"], n["tmptar"],
+                          n["final"], n["tarball"],
+                          n["trash"], n["trashtar"],
+                          n["marker"])
+    assert _read(n["marker"]) == b"rollback:11\n"
+    assert _read(os.path.join(n["trash"], "old")) == b"old"
+    assert _read(n["trashtar"]) == b"old-tar"
+    assert _read(os.path.join(n["final"], "new")) == b"new"
+    assert not os.path.lexists(n["tarball"])
+    with pytest.raises(SystemExit):
+        pkg._recover_crashed_swap(
+            n["staged"], n["tmptar"], n["final"],
+            n["tarball"], n["trash"], n["trashtar"],
+            n["marker"])
+    assert _read(os.path.join(n["trash"], "old")) == b"old"
+    assert _read(n["trashtar"]) == b"old-tar"
+
+
+def test_publish_swap_replace_stuck_marker_keeps(tmp_path,
+                                                 monkeypatch):
+    # Replace failure plus a stuck marker drop after
+    # successful restores: the rollback bits disambiguate
+    # the retry, so recovery keeps the restored OLD pair
+    # instead of mistaking it for NEW.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "old"), b"old")
+    _touch(n["tarball"], b"old-tar")
+    _touch(os.path.join(n["staged"], "new"), b"new")
+    _touch(n["tmptar"], b"new-tar")
+    real_drop = pkg._drop_path
+
+    def fail_replace(src, dst):
+        raise OSError("replace failure")
+
+    def stuck_marker(path):
+        if path == n["marker"]:
+            return
+        return real_drop(path)
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    monkeypatch.setattr(pkg, "_drop_path", stuck_marker)
+    with pytest.raises(OSError):
+        pkg._publish_swap(n["staged"], n["tmptar"],
+                          n["final"], n["tarball"],
+                          n["trash"], n["trashtar"],
+                          n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["trashtar"])
+    assert _read(n["marker"]) == b"rollback:11\n"
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"],
+        n["tarball"], n["trash"], n["trashtar"],
+        n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"

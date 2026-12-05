@@ -73,8 +73,8 @@ MODULES_MANIFEST_SHA256 = "921ffc5864bff7d52b128f907d8f439" \
 # digest-pinned here for the synthetic judgments. The
 # live legs measure the dev-tree build instead; the
 # fixtures only ever feed offline self-tests.
-FIXTURE_LC_SHA256 = "01e60dd6fc25277e04cb9af3b1ee8371" \
-    "c59df6fd4a0d2941354e88ceaf4b76d0"
+FIXTURE_LC_SHA256 = "7aa2670d78f06554d14ca4a4ce7ce2ad" \
+    "4e02ac85795e3277bb5d9accf9033c0a"
 FIXTURE_CP_SHA256 = "21a91a9b16f2140c9b2365c6deedf43e4b47aec8" \
     "6132ab8229fa23ef7c443a83"
 FIXTURE_ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
@@ -101,8 +101,8 @@ PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
 # with 4 KiB rings, and the saturation guest flow and judges
 # consume them by digest. Only these two constants plus the
 # loader gate name the artifact.
-TEST_LC_SHA256 = "e6375424bbad803425a190dbc9ea9f6c" \
-    "0c9a3bf31a40ea0920fbc4099e2b86ab"
+TEST_LC_SHA256 = "28b27cc94a288b92786a87423cbd1b57" \
+    "379b806e8fb5605c8156caaab86f123f"
 TEST_CP_SHA256 = "c5eed61a8632a0df53deee45bd2968b6" \
     "53e2c7f4a162141135e0fa82827080f9"
 TEST_LC_REL = os.path.join(
