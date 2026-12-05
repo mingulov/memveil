@@ -78,10 +78,9 @@ refusing incoherent or mixed-run snapshots. Settlement needs
 a complete terminal with known-zero loss plus finalization,
 and the session must carry the exposure session version: a
 legacy session with a borrowed exposure section evaluates
-nothing. The scope
-constructor takes verification artifacts for tests and
-drivers holding them; the scope id stays a join key naming
-which policy evaluates the run. Scopes run on the
+nothing. Scopes attest inside the crate from genuine
+verification artifacts; the scope id stays a join key
+naming which policy evaluates the run. Scopes run on the
 schema-defined capture-window frame.
 A scope, platform, or profile mismatch refuses; with no proved
 violation, a clock mismatch is inconclusive (presence is

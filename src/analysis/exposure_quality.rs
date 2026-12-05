@@ -91,15 +91,6 @@ enum SourceState {
     Absent,
 }
 
-/// Classify one required source's evidence.
-///
-/// An available source carries usable evidence only when its
-/// quality block validates with a usable channel; without one the
-/// availability claim stays unconfirmed. A partial source does
-/// only when at least one quality channel stays usable; a
-/// partial source with no usable channel is incomplete evidence.
-/// Anything else (a missing entry, an unavailable, disabled,
-/// not-applicable or unknown status) is absent.
 /// True when one required source carries complete usable evidence.
 ///
 /// This is the single usability rule behind [`SourceState`]: present
@@ -110,6 +101,15 @@ pub(crate) fn source_complete(status: &str, present: bool, quality_usable: bool)
     source_state(status, present, quality_usable) == SourceState::Complete
 }
 
+/// Classify one required source's evidence.
+///
+/// An available source carries usable evidence only when its
+/// quality block validates with a usable channel; without one the
+/// availability claim stays unconfirmed. A partial source does
+/// only when at least one quality channel stays usable; a
+/// partial source with no usable channel is incomplete evidence.
+/// Anything else (a missing entry, an unavailable, disabled,
+/// not-applicable or unknown status) is absent.
 fn source_state(status: &str, present: bool, quality_usable: bool) -> SourceState {
     if !present {
         return SourceState::Absent;

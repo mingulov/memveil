@@ -210,24 +210,9 @@ pub(crate) struct SourceEvidence {
     pub evidence: RequiredSourceEvidence,
 }
 
-/// Verified capture scope: seal, settlement, applicability,
-/// and per-source usability derived from verification artifacts
-/// — never bare caller flags. Fields are private so a scope only
-/// exists through [`VerifiedScope::attest`], which derives every
-/// trust bit by fixed rules: `sealed` from the seal report,
-/// `settled` from the terminal status, usability from the
-/// per-source evidence. `attest` is the flexible constructor for
-/// tests and drivers holding verified artifacts; production
-/// builds bundles through [`EvalInput::from_snapshot`], which
-/// binds records to the verified bytes. The remaining parameters
-/// (`scope_id`, `capture_id`, `platform_cell`, `profile`) are join
-/// keys naming which policy evaluates which run, not trust bits;
-/// forging them misroutes an evaluation but can never upgrade its
-/// trust. Scopes run on the schema-defined capture-window frame,
-/// which needs no field because no other frame can occur.
 /// One source's standing in a verified scope: usable means
-/// some channel carries evidence; detail-complete means the
-/// detail stream exactly completed every covering row, which
+/// some channel carries evidence; detail-complete means
+/// complete-detail rows cover the capture window, which
 /// absence claims additionally need.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ScopeStanding {
@@ -235,6 +220,22 @@ struct ScopeStanding {
     detail_complete: bool,
 }
 
+/// Verified capture scope: seal, settlement, applicability,
+/// and per-source usability derived from verification artifacts
+/// — never bare caller flags. Fields are private so a scope only
+/// exists through [`VerifiedScope::attest`], which derives every
+/// trust bit by fixed rules: `sealed` from the seal report,
+/// `settled` from a complete terminal with known-zero loss on a
+/// finalized capture, usability from the per-source evidence.
+/// `attest` is crate-private: in-crate tests build scopes from
+/// genuine verification artifacts, while production builds
+/// bundles through [`EvalInput::from_snapshot`], which binds
+/// records to the verified bytes. The remaining parameters
+/// (`scope_id`, `capture_id`, `platform_cell`, `profile`) are join
+/// keys naming which policy evaluates which run, not trust bits;
+/// forging them misroutes an evaluation but can never upgrade its
+/// trust. Scopes run on the schema-defined capture-window frame,
+/// which needs no field because no other frame can occur.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VerifiedScope {
     scope_id: String,
@@ -797,7 +798,9 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
     // stays linear in rules times records.
     let required: HashSet<&str> = policy.required_sources.iter().map(String::as_str).collect();
     let mut results = Vec::with_capacity(policy.rules.len());
-    let mut matched_all: Vec<String> = Vec::new();
+    // Matched ids hash as they arrive: membership only feeds
+    // the unselected filter below, so no ordering survives.
+    let mut matched_all: HashSet<String> = HashSet::new();
     for rule in &policy.rules {
         let (result, matched) = if rule.obligation.is_some() {
             eval_obligation_rule(
@@ -824,12 +827,10 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
         results.push(result);
     }
     results.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
-    matched_all.sort();
-    matched_all.dedup();
     let mut unselected: Vec<String> = facts
         .iter()
         .map(|fact| fact.evidence_id.clone())
-        .filter(|id| matched_all.binary_search(id).is_err())
+        .filter(|id| !matched_all.contains(id))
         .collect();
     unselected.sort();
     // Output backstop: every result validates before return, so a

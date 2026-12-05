@@ -201,7 +201,7 @@ impl std::fmt::Display for PolicyError {
 /// (results).
 pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
     use super::exposure::{EXPOSURE_SOURCES, POLICY_MAX_RULES, POLICY_MAX_SOURCES};
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     if policy.rules.is_empty() {
         return Err(PolicyError::new(
@@ -247,15 +247,14 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
             ));
         }
     }
-    let mut seen_rules: Vec<&str> = Vec::with_capacity(policy.rules.len());
+    let mut seen_rules: HashSet<&str> = HashSet::with_capacity(policy.rules.len());
     for rule in &policy.rules {
-        if seen_rules.contains(&rule.rule_id.as_str()) {
+        if !seen_rules.insert(rule.rule_id.as_str()) {
             return Err(PolicyError::new(
                 "duplicate-rule",
                 format!("rule id {:?} repeats", rule.rule_id),
             ));
         }
-        seen_rules.push(rule.rule_id.as_str());
         if rule.selector.is_empty() {
             return Err(PolicyError::new(
                 "empty-selector",
@@ -344,8 +343,15 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
             }
         }
     }
-    let mut seen_exceptions: Vec<&str> = Vec::with_capacity(policy.exceptions.len());
-    let mut per_rule: Vec<(&str, usize)> = Vec::new();
+    let mut seen_exceptions: HashSet<&str> = HashSet::with_capacity(policy.exceptions.len());
+    let mut per_rule: HashMap<&str, usize> = HashMap::new();
+    // Rule lookup hashes once: the exception loop below must not
+    // rescan the rule list per exception.
+    let rule_obligations: HashMap<&str, bool> = policy
+        .rules
+        .iter()
+        .map(|rule| (rule.rule_id.as_str(), rule.obligation.is_some()))
+        .collect();
     for exception in &policy.exceptions {
         // Order mirrors the reader: the field shape is checked
         // while building, before cross-references are judged.
@@ -384,51 +390,41 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
                 ),
             ));
         }
-        if !policy
-            .rules
-            .iter()
-            .any(|rule| rule.rule_id == exception.rule_id)
-        {
-            return Err(PolicyError::new(
-                "dangling-exception",
-                format!("exception {:?} names no rule", exception.exception_id),
-            ));
+        match rule_obligations.get(exception.rule_id.as_str()) {
+            None => {
+                return Err(PolicyError::new(
+                    "dangling-exception",
+                    format!("exception {:?} names no rule", exception.exception_id),
+                ));
+            }
+            Some(true) => {
+                return Err(PolicyError::new(
+                    "obligation-exception",
+                    format!(
+                        "exception {:?} names obligation rule {:?}",
+                        exception.exception_id, exception.rule_id
+                    ),
+                ));
+            }
+            Some(false) => {}
         }
-        if policy
-            .rules
-            .iter()
-            .any(|rule| rule.rule_id == exception.rule_id && rule.obligation.is_some())
-        {
-            return Err(PolicyError::new(
-                "obligation-exception",
-                format!(
-                    "exception {:?} names obligation rule {:?}",
-                    exception.exception_id, exception.rule_id
-                ),
-            ));
-        }
-        if seen_exceptions.contains(&exception.exception_id.as_str()) {
+        if !seen_exceptions.insert(exception.exception_id.as_str()) {
             return Err(PolicyError::new(
                 "duplicate-exception",
                 format!("exception id {:?} repeats", exception.exception_id),
             ));
         }
-        seen_exceptions.push(exception.exception_id.as_str());
-        match per_rule.iter_mut().find(|(id, _)| *id == exception.rule_id) {
-            Some((_, count)) => {
-                *count += 1;
-                if *count > super::exposure::POLICY_MAX_EXCEPTIONS_PER_RULE {
-                    return Err(PolicyError::new(
-                        "too-many-exceptions",
-                        format!(
-                            "rule {:?} exceeds {} exceptions",
-                            exception.rule_id,
-                            super::exposure::POLICY_MAX_EXCEPTIONS_PER_RULE
-                        ),
-                    ));
-                }
-            }
-            None => per_rule.push((exception.rule_id.as_str(), 1)),
+        let count = per_rule.entry(exception.rule_id.as_str()).or_insert(0);
+        *count += 1;
+        if *count > super::exposure::POLICY_MAX_EXCEPTIONS_PER_RULE {
+            return Err(PolicyError::new(
+                "too-many-exceptions",
+                format!(
+                    "rule {:?} exceeds {} exceptions",
+                    exception.rule_id,
+                    super::exposure::POLICY_MAX_EXCEPTIONS_PER_RULE
+                ),
+            ));
         }
     }
     Ok(())

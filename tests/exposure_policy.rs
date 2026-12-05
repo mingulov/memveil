@@ -1020,6 +1020,37 @@ fn reader_reports_backstop_codes() {
 }
 
 #[test]
+fn gate_stays_linear_at_bounds() {
+    // The structural gate hashes its sets: a bound-sized
+    // code-built policy (1,024 rules x 64 exceptions) validates
+    // in well under a second even unoptimized, not a minute.
+    let base = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let mut policy = base.clone();
+    policy.rules = Vec::with_capacity(1024);
+    for n in 0..1024 {
+        let mut rule = base.rules[0].clone();
+        rule.rule_id = format!("r{n:04}");
+        policy.rules.push(rule);
+    }
+    policy.exceptions = Vec::with_capacity(1024 * 64);
+    for n in 0..1024 {
+        for k in 0..64 {
+            let mut exc = base.exceptions[0].clone();
+            exc.exception_id = format!("e{n:04}-{k:02}");
+            exc.rule_id = format!("r{n:04}");
+            policy.exceptions.push(exc);
+        }
+    }
+    let start = std::time::Instant::now();
+    memveil::model::policy::validate_policy(&policy).expect("at-bound policy validates");
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(10),
+        "bound-sized gate took {elapsed:?}"
+    );
+}
+
+#[test]
 fn reader_refuses_limit_past_u64() {
     let text = CLOSED_POLICY.replace(r#""max": "0""#, r#""max": "18446744073709551616""#);
     assert_eq!(refuse_code(&text), "bad-integer");

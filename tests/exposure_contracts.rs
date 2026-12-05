@@ -63,6 +63,10 @@ const LEGACY_EXPOSURE: &str =
     include_str!("exposure/fixtures/contracts/sealed_legacy_exposure.json");
 
 /// Decode a JSON string literal body (no surrounding quotes).
+///
+/// This codec round-trips (decode for mutation, re-encode for
+/// resealing), unlike the in-crate emit-only escaping helper,
+/// which cannot serve integration tests.
 fn decode_entry(body: &str) -> String {
     let mut out = String::new();
     let mut chars = body.chars();

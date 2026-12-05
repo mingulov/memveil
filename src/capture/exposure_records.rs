@@ -2347,19 +2347,24 @@ fn line_session(fields: &[(String, JsonValue)]) -> Option<String> {
     }
 }
 
-/// One source's coverage claims, pre-split for binding: every
-/// claimed profile for profile-only fallback, plus the rows
-/// stating an ordered half-open window for timed binding.
+/// One source's coverage claims, indexed for binding: every
+/// claimed profile for profile-only fallback, plus merged
+/// disjoint spans per profile for timed binding.
 ///
 /// Rows with a missing, malformed, or reversed window claim
 /// their profile but bind no timestamp. Row validity itself
 /// stays with the usability reader; the seal only binds lines
-/// to claims. Rows per source are bounded by the coverage array,
-/// so the timed scan stays linear; indexing would cost more
-/// than it saves at these sizes.
+/// to claims. Spans merge once per snapshot so per-fact
+/// binding binary-searches instead of rescanning rows.
 struct SourceClaims {
     profiles: HashSet<String>,
-    windowed: Vec<(String, u64, u64)>,
+    spans: Vec<(String, Vec<(u64, u64)>)>,
+}
+
+/// True when sorted disjoint spans cover one instant.
+fn span_hits(spans: &[(u64, u64)], ts: u64) -> bool {
+    let idx = spans.partition_point(|(from, _)| *from <= ts);
+    idx > 0 && ts < spans[idx - 1].1
 }
 
 /// Coverage claims indexed once per snapshot: each source maps to
@@ -2403,11 +2408,29 @@ fn coverage_index(session: &[(String, JsonValue)]) -> HashMap<String, SourceClai
         };
         let claims = index.entry(source.clone()).or_insert_with(|| SourceClaims {
             profiles: HashSet::new(),
-            windowed: Vec::new(),
+            spans: Vec::new(),
         });
         claims.profiles.insert(profile.clone());
         if let Some((from, to)) = window {
-            claims.windowed.push((profile.clone(), from, to));
+            match claims.spans.iter_mut().find(|(p, _)| *p == *profile) {
+                Some((_, spans)) => spans.push((from, to)),
+                None => claims.spans.push((profile.clone(), vec![(from, to)])),
+            }
+        }
+    }
+    for claims in index.values_mut() {
+        for (_, spans) in &mut claims.spans {
+            spans.sort();
+            let mut merged: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
+            for (from, to) in spans.drain(..) {
+                match merged.last_mut() {
+                    Some(last) if from <= last.1 => {
+                        last.1 = last.1.max(to);
+                    }
+                    _ => merged.push((from, to)),
+                }
+            }
+            *spans = merged;
         }
     }
     index
@@ -2717,13 +2740,18 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                                         None => false,
                                         Some(claims) => match (view.ts, view.profile) {
                                             (Some(ts), Some(profile))
-                                                if !claims.windowed.is_empty() =>
+                                                if !claims.spans.is_empty() =>
                                             {
-                                                claims.windowed.iter().any(|(claimed, from, to)| {
-                                                    *claimed == profile && *from <= ts && ts < *to
-                                                })
+                                                match claims
+                                                    .spans
+                                                    .iter()
+                                                    .find(|(claimed, _)| *claimed == profile)
+                                                {
+                                                    Some((_, spans)) => span_hits(spans, ts),
+                                                    None => false,
+                                                }
                                             }
-                                            (_, Some(profile)) if claims.windowed.is_empty() => {
+                                            (_, Some(profile)) if claims.spans.is_empty() => {
                                                 claims.profiles.contains(&profile)
                                             }
                                             _ => false,
@@ -3013,23 +3041,74 @@ pub fn snapshot_source_evidence(
     }
 }
 
+/// One source's accumulating fold state.
+struct SourceFold {
+    /// Worst (rank, status, usable) seen so far.
+    worst: Option<(u8, String, bool)>,
+    /// False once any matching row misses detail-complete.
+    all_complete: bool,
+    /// Complete-detail spans for the cover check.
+    spans: Vec<(u64, u64)>,
+}
+
+impl Default for SourceFold {
+    /// Empty fold: completeness holds vacuously until a row denies it.
+    fn default() -> Self {
+        Self {
+            worst: None,
+            all_complete: true,
+            spans: Vec::new(),
+        }
+    }
+}
+
+/// Fold one matching row into its source state.
+///
+/// Worst rank, completeness, and span accumulate; a row naming
+/// a source without a string status errors exactly as before.
+/// Shared step behind the single-shot and batch folds.
+fn fold_row(fold: &mut SourceFold, fields: &[(String, JsonValue)]) -> Result<(), SealError> {
+    let Some(JsonValue::Str(status)) = find_field(fields, "status") else {
+        return Err(SealError::new("status", "expected string"));
+    };
+    let usable = coverage_usable(fields);
+    match coverage_detail_span(fields) {
+        Some(span) => fold.spans.push(span),
+        None => fold.all_complete = false,
+    }
+    let candidate = (evidence_rank(status, usable), status.clone(), usable);
+    if fold
+        .worst
+        .as_ref()
+        .is_none_or(|current| candidate < *current)
+    {
+        fold.worst = Some(candidate);
+    }
+    Ok(())
+}
+
+/// Settle one source's fold: worst status and usability plus
+/// detail-complete (every row complete with known-zero loss
+/// AND complete spans covering the capture window; a
+/// conflicting incomplete row, a missing or empty window, and
+/// gaps all fail closed).
+fn finish_fold(fold: &SourceFold, window: Option<(u64, u64)>) -> Option<(String, bool, bool)> {
+    let (_, status, usable) = fold.worst.clone()?;
+    let covered = window.is_some_and(|(start, end)| spans_cover(&fold.spans, start, end));
+    Some((status, usable, fold.all_complete && covered))
+}
+
 /// Fold one source's coverage rows worst-first in one pass.
 ///
-/// Usability takes the worst rank; detail-complete needs every
-/// row complete with known-zero loss AND the complete spans
-/// covering the capture window (a conflicting incomplete row,
-/// a missing or empty window, and gaps all fail closed).
-/// Shared by the single-shot and batch readers so both combine
-/// rows identically. Returns `None` when no row names the
-/// source; rows without a string id never match.
+/// Shared step and settling with the batch reader, so both
+/// combine rows identically. Returns `None` when no row names
+/// the source; rows without a string id never match.
 fn fold_source_evidence(
     sources: &[JsonValue],
     source_id: &str,
     window: Option<(u64, u64)>,
 ) -> Result<Option<(String, bool, bool)>, SealError> {
-    let mut worst: Option<(u8, String, bool)> = None;
-    let mut all_complete = true;
-    let mut spans: Vec<(u64, u64)> = Vec::new();
+    let mut fold = SourceFold::default();
     let mut seen = false;
     for entry in sources {
         let JsonValue::Object(fields) = entry else {
@@ -3042,80 +3121,13 @@ fn fold_source_evidence(
             continue;
         };
         seen = true;
-        let Some(JsonValue::Str(status)) = find_field(fields, "status") else {
-            return Err(SealError::new("status", "expected string"));
-        };
-        let usable = coverage_usable(fields);
-        match coverage_detail_span(fields) {
-            Some(span) => spans.push(span),
-            None => all_complete = false,
-        }
-        let candidate = (evidence_rank(status, usable), status.clone(), usable);
-        if worst.as_ref().is_none_or(|current| candidate < *current) {
-            worst = Some(candidate);
-        }
+        fold_row(&mut fold, fields)?;
     }
-    let covered = window.is_some_and(|(start, end)| spans_cover(&spans, start, end));
-    match (seen, worst) {
-        (true, Some((_, status, usable))) => Ok(Some((status, usable, all_complete && covered))),
-        _ => Ok(None),
+    if seen {
+        Ok(finish_fold(&fold, window))
+    } else {
+        Ok(None)
     }
-}
-
-/// Read the snapshot's own session id.
-///
-/// The scope constructor binds evaluated records to this id; a
-/// missing or mistyped session id refuses rather than binding to a
-/// guess.
-pub fn snapshot_session_id(text: &str) -> Result<String, SealError> {
-    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
-    let JsonValue::Object(top) = &value else {
-        return Err(SealError::new("snapshot", "expected object"));
-    };
-    let Some(JsonValue::Object(session)) = find_field(top, "session") else {
-        return Err(SealError::new("session", "expected object"));
-    };
-    match find_field(session, "session_id") {
-        Some(JsonValue::Str(id)) => Ok(id.clone()),
-        _ => Err(SealError::new("session_id", "expected string")),
-    }
-}
-
-/// List the distinct coverage source ids in encounter order.
-///
-/// The scope constructor derives per-source usability by feeding
-/// each id back through [`snapshot_source_evidence`]; listing and
-/// reading stay separate so callers can audit the source set before
-/// trusting any single row. Non-object rows and rows without a
-/// string source id are skipped, exactly as the evidence reader
-/// skips them.
-pub fn snapshot_coverage_sources(text: &str) -> Result<Vec<String>, SealError> {
-    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
-    let JsonValue::Object(top) = &value else {
-        return Err(SealError::new("snapshot", "expected object"));
-    };
-    let Some(JsonValue::Object(session)) = find_field(top, "session") else {
-        return Err(SealError::new("session", "expected object"));
-    };
-    let Some(JsonValue::Object(exposure)) = find_field(session, "exposure") else {
-        return Err(SealError::new("exposure", "expected object"));
-    };
-    let Some(JsonValue::Array(sources)) = find_field(exposure, "sources") else {
-        return Err(SealError::new("sources", "expected array"));
-    };
-    let mut ids = Vec::new();
-    for entry in sources {
-        let JsonValue::Object(fields) = entry else {
-            continue;
-        };
-        let Some(JsonValue::Str(id)) = find_field(fields, "source_id") else {
-            continue;
-        };
-        if !ids.contains(id) {
-            ids.push(id.clone());
-        }
-    }
-    Ok(ids)
 }
 
 /// Scope inputs read from a snapshot in one parse: the session
@@ -3196,9 +3208,17 @@ fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError
     let Some(JsonValue::Array(entries)) = find_field(exposure, "sources") else {
         return Err(SealError::new("sources", "expected array"));
     };
-    let mut ids: Vec<String> = Vec::new();
+    // One pass over the rows: distinct ids in encounter order,
+    // run context, and every per-source fold accumulate
+    // together, so rows never rescan per id. Membership probes
+    // hash; only the emitted orderings stay vectors.
+    let window = session_window(session).map(|(start, end, _)| (start, end));
+    let mut order: Vec<String> = Vec::new();
+    let mut folds: HashMap<&str, SourceFold> = HashMap::new();
     let mut platforms: Vec<String> = Vec::new();
+    let mut platform_seen: HashSet<&str> = HashSet::new();
     let mut profiles: Vec<String> = Vec::new();
+    let mut profile_seen: HashSet<&str> = HashSet::new();
     for entry in entries {
         let JsonValue::Object(fields) = entry else {
             continue;
@@ -3206,27 +3226,29 @@ fn scope_inputs_in(top: &[(String, JsonValue)]) -> Result<ScopeInputs, SealError
         let Some(JsonValue::Str(id)) = find_field(fields, "source_id") else {
             continue;
         };
-        if !ids.contains(id) {
-            ids.push(id.clone());
+        if !folds.contains_key(id.as_str()) {
+            order.push(id.clone());
+            folds.insert(id.as_str(), SourceFold::default());
         }
+        fold_row(folds.get_mut(id.as_str()).expect("fold inserted"), fields)?;
         if let Some(JsonValue::Str(cell)) = find_field(fields, "platform_cell")
-            && !platforms.contains(cell)
+            && platform_seen.insert(cell.as_str())
         {
             platforms.push(cell.clone());
         }
         if let Some(JsonValue::Str(profile)) = find_field(fields, "profile_id")
-            && !profiles.contains(profile)
+            && profile_seen.insert(profile.as_str())
         {
             profiles.push(profile.clone());
         }
     }
-    // Per-source evidence folds through the shared core, so the
-    // single-shot and batch readers combine rows identically.
-    // The capture window rides along for the cover check.
-    let window = session_window(session).map(|(start, end, _)| (start, end));
-    let mut sources = Vec::with_capacity(ids.len());
-    for id in &ids {
-        let Some((status, usable, detail)) = fold_source_evidence(entries, id, window)? else {
+    // Per-source evidence settles through the shared core, so
+    // the single-shot and batch readers combine rows
+    // identically.
+    let mut sources = Vec::with_capacity(order.len());
+    for id in &order {
+        let fold = folds.get(id.as_str()).expect("folded source");
+        let Some((status, usable, detail)) = finish_fold(fold, window) else {
             continue;
         };
         sources.push((

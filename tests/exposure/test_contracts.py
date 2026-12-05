@@ -12,6 +12,7 @@ partial. The Rust modules implement the same contract;
 this file is their independent oracle.
 """
 
+import bisect
 import hashlib
 import json
 import os
@@ -1166,11 +1167,29 @@ def seal_verified(snapshot):
                 if wstart is not None and wstart <= wend:
                     span = (wstart, wend)
             rows.append((profile, span))
-    # Windowed rows precompute once per snapshot, not once per
-    # fact: binding only looks up its source below.
-    windowed = {source: [(profile, span) for (profile, span) in rows
-                         if span is not None]
-                for source, rows in coverage.items()}
+    # Per-profile merged spans precompute once per snapshot:
+    # binding binary-searches instead of rescanning rows per
+    # fact, like the Rust index.
+    windowed = {}
+    for source, rows in coverage.items():
+        by_profile = {}
+        for (profile, span) in rows:
+            if span is not None:
+                by_profile.setdefault(profile, []).append(span)
+        merged = {}
+        for profile, spans in by_profile.items():
+            spans.sort()
+            runs = []
+            for (wstart, wend) in spans:
+                if runs and wstart <= runs[-1][1]:
+                    runs[-1][1] = max(runs[-1][1], wend)
+                else:
+                    runs.append([wstart, wend])
+            merged[profile] = (
+                [start for (start, _) in runs],
+                [(start, end) for (start, end) in runs],
+            )
+        windowed[source] = merged
     devices = set()
     catalog = session.get("device_catalog")
     if isinstance(catalog, dict) \
@@ -1218,10 +1237,14 @@ def seal_verified(snapshot):
             source = event.get("source")
             got = source.get("profile_id") \
                 if isinstance(source, dict) else None
-            spans = windowed[data.get("source_id")]
-            if spans:
-                if not any(profile == got and wstart <= stamp < wend
-                           for (profile, (wstart, wend)) in spans):
+            by_profile = windowed[data.get("source_id")]
+            if by_profile:
+                hit = False
+                if got in by_profile:
+                    starts, spans = by_profile[got]
+                    at = bisect.bisect_right(starts, stamp) - 1
+                    hit = at >= 0 and stamp < spans[at][1]
+                if not hit:
                     return False
             elif not any(profile == got for (profile, _) in rows):
                 return False
