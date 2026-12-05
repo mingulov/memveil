@@ -38,14 +38,20 @@
 //! suite pins them against `profiles/exposure/catalog.json`
 //! so drift fails loudly.
 //!
-//! This file takes `std` plus the sibling model contract types
-//! (`crate::model::exposure`, itself dependency-free) so the
-//! evaluator cannot shadow the catalog shapes it emits.
+//! This file takes `std`, the sibling model contract types
+//! (`crate::model::exposure` and `crate::model::policy`,
+//! themselves dependency-free), the verdict's usability rule,
+//! and the capture layer's seal plus snapshot readers. Catalog
+//! shapes still come only from the model, never shadowed here;
+//! the capture imports feed the scope constructors with
+//! verification artifacts (seal reports, terminal outcomes,
+//! coverage evidence), which the constructors derive trust bits
+//! from by fixed rules.
 
 use super::exposure_quality::{COMPLETE, source_complete};
 use crate::capture::exposure_records::{
-    SealError, SealReport, snapshot_coverage_sources, snapshot_session_id,
-    snapshot_source_evidence, snapshot_terminal_status, verify_sealed_snapshot,
+    RequiredSourceEvidence, SealError, SealReport, snapshot_facts, snapshot_objects,
+    snapshot_scope_inputs, verify_sealed_snapshot,
 };
 use crate::model::exposure::{
     ALL_CAPABILITIES, CLOCK_DOMAINS, EXPOSURE_SOURCES, ExposureFact, ExposureObject,
@@ -175,44 +181,40 @@ impl Object {
 
 /// One source's verification evidence feeding a scope.
 ///
-/// This mirrors the snapshot's per-source coverage outcome: the
-/// status the session claims, whether the source is present at
-/// all, and whether at least one quality channel carries usable
-/// evidence. Usability is derived from these three through the
-/// single [`source_complete`](super::exposure_quality::source_complete)
+/// The catalog source plus the snapshot's per-source coverage
+/// outcome, reused (not copied) from the seal layer. Usability
+/// derives from status, presence, and channel usability through
+/// the single [`source_complete`](super::exposure_quality::source_complete)
 /// rule, never passed as a bare flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceEvidence {
     /// Catalog source entry.
     pub source: String,
-    /// Claimed source status (`available`, `partial`, ...).
-    pub status: String,
-    /// True when the source appears in session coverage.
-    pub present: bool,
-    /// True when a quality channel carries usable evidence.
-    pub quality_usable: bool,
+    /// Snapshot coverage outcome for that source.
+    pub evidence: RequiredSourceEvidence,
 }
 
-/// Verified capture scope: seal, settlement, clock,
-/// applicability, and per-source usability derived from
-/// verification artifacts — never bare caller flags. Fields are
-/// private so a scope only exists through [`VerifiedScope::attest`]
-/// or [`VerifiedScope::attest_snapshot`], which derive every
+/// Verified capture scope: seal, settlement, applicability,
+/// and per-source usability derived from verification artifacts
+/// — never bare caller flags. Fields are private so a scope only
+/// exists through [`VerifiedScope::attest`], which derives every
 /// trust bit by fixed rules: `sealed` from the seal report,
 /// `settled` from the terminal status, usability from the
-/// per-source evidence. The remaining parameters (`scope_id`,
-/// `capture_id`, `platform_cell`, `profile`) are join keys naming
-/// which policy evaluates which run, not trust bits; forging them
-/// misroutes an evaluation but can never upgrade its trust. The
-/// scope clock is the schema-defined capture-window frame, not a
-/// caller choice.
+/// per-source evidence. `attest` is the flexible constructor for
+/// tests and drivers holding verified artifacts; production
+/// builds bundles through [`EvalInput::from_snapshot`], which
+/// binds records to the verified bytes. The remaining parameters
+/// (`scope_id`, `capture_id`, `platform_cell`, `profile`) are join
+/// keys naming which policy evaluates which run, not trust bits;
+/// forging them misroutes an evaluation but can never upgrade its
+/// trust. Scopes run on the schema-defined capture-window frame,
+/// which needs no field because no other frame can occur.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedScope {
     scope_id: String,
     capture_id: String,
     sealed: bool,
     settled: bool,
-    clock_domain: String,
     platform_cell: String,
     profile: String,
     sources: Vec<(String, bool)>,
@@ -275,7 +277,11 @@ impl VerifiedScope {
                     message: format!("source {:?} is outside the catalog", entry.source),
                 });
             }
-            let usable = source_complete(&entry.status, entry.present, entry.quality_usable);
+            let usable = source_complete(
+                &entry.evidence.status,
+                entry.evidence.present,
+                entry.evidence.quality_usable,
+            );
             match resolved.iter().find(|(name, _)| name == &entry.source) {
                 Some((_, known)) if *known != usable => {
                     return Err(ScopeError {
@@ -294,50 +300,10 @@ impl VerifiedScope {
             capture_id,
             sealed: seal.verified,
             settled: terminal_status == COMPLETE,
-            clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
             platform_cell,
             profile,
             sources: resolved,
         })
-    }
-
-    /// Attest a capture scope straight from sealed snapshot bytes.
-    ///
-    /// This is the bytes-to-scope production seam: it verifies the
-    /// seal over the bytes, then derives the capture id, terminal
-    /// status, and per-source evidence through the snapshot readers
-    /// and attests from those artifacts. Unverified bytes attest
-    /// with `sealed` false rather than refusing: weaker scopes stay
-    /// evaluable, and only sealed, settled scopes can prove absence.
-    pub fn attest_snapshot(
-        snapshot: &str,
-        scope_id: String,
-        platform_cell: String,
-        profile: String,
-    ) -> Result<Self, ScopeError> {
-        let seal = verify_sealed_snapshot(snapshot).map_err(|err| seal_scope_error(&err))?;
-        let capture_id = snapshot_session_id(snapshot).map_err(|err| seal_scope_error(&err))?;
-        let terminal = snapshot_terminal_status(snapshot).map_err(|err| seal_scope_error(&err))?;
-        let mut evidence = Vec::new();
-        for id in snapshot_coverage_sources(snapshot).map_err(|err| seal_scope_error(&err))? {
-            let read =
-                snapshot_source_evidence(snapshot, &id).map_err(|err| seal_scope_error(&err))?;
-            evidence.push(SourceEvidence {
-                source: id,
-                status: read.status,
-                present: read.present,
-                quality_usable: read.quality_usable,
-            });
-        }
-        Self::attest(
-            scope_id,
-            capture_id,
-            &seal,
-            &terminal,
-            platform_cell,
-            profile,
-            evidence,
-        )
     }
 
     /// True when the source is present with usable evidence.
@@ -369,6 +335,69 @@ pub struct EvalInput {
     pub facts: Vec<Fact>,
     /// Object records.
     pub objects: Vec<Object>,
+}
+
+impl EvalInput {
+    /// Build an evaluation bundle straight from snapshot bytes.
+    ///
+    /// This is the production seam from sealed evidence to
+    /// evaluation: it verifies the seal over the bytes, replays
+    /// the fact lines and session objects into records bound to
+    /// the snapshot's own capture id, and derives the scope
+    /// (seal, settlement, usability, platform, profile) from the
+    /// same bytes. Unverified bytes refuse: records never bind
+    /// to a seal that did not verify. Platform and profile must
+    /// be unanimous across coverage rows; a mixed run has no
+    /// single run context, so it refuses rather than letting the
+    /// caller pick one. The only caller input is `scope_id`, the
+    /// policy identity for the evaluation join.
+    pub fn from_snapshot(snapshot: &str, scope_id: String) -> Result<Self, ScopeError> {
+        let seal = verify_sealed_snapshot(snapshot).map_err(|err| seal_scope_error(&err))?;
+        if !seal.verified {
+            return Err(ScopeError {
+                message: "snapshot unverified: records cannot bind".to_string(),
+            });
+        }
+        let inputs = snapshot_scope_inputs(snapshot).map_err(|err| seal_scope_error(&err))?;
+        let platform_cell = sole_string(&inputs.platforms, "platform_cell")?;
+        let profile = sole_string(&inputs.profiles, "profile")?;
+        let evidence = inputs
+            .sources
+            .into_iter()
+            .map(|(source, evidence)| SourceEvidence { source, evidence })
+            .collect();
+        let scope = VerifiedScope::attest(
+            scope_id,
+            inputs.session_id.clone(),
+            &seal,
+            &inputs.terminal_status,
+            platform_cell,
+            profile,
+            evidence,
+        )?;
+        let mut facts = Vec::new();
+        for fact in snapshot_facts(snapshot).map_err(|err| seal_scope_error(&err))? {
+            facts.push(Fact::from_sealed(&fact, &inputs.session_id));
+        }
+        let mut objects = Vec::new();
+        for object in snapshot_objects(snapshot).map_err(|err| seal_scope_error(&err))? {
+            objects.push(Object::from_sealed(&object, &inputs.session_id));
+        }
+        Ok(Self {
+            scope,
+            facts,
+            objects,
+        })
+    }
+}
+
+fn sole_string(values: &[String], what: &str) -> Result<String, ScopeError> {
+    if let [only] = values {
+        return Ok(only.clone());
+    }
+    Err(ScopeError {
+        message: format!("snapshot {what} is not unanimous across coverage rows"),
+    })
 }
 
 /// Full evaluation: per-rule results plus capture-level notes.
@@ -758,9 +787,13 @@ fn missing_suffix(missing: &[String]) -> String {
 }
 
 fn object_ref(object: &Object) -> String {
-    // Opaque evidence handle: tokens are boundary-validated
-    // opaque and generations are digits, so the joined form
-    // always passes model validation.
+    // Opaque evidence handle joining a boundary-validated token
+    // with its generation. Tokens near the opaque bound can push
+    // the joined form past the output bound; those echoes fail
+    // loudly at the output backstop rather than emitting invalid
+    // output or hiding the finding. Input validity (any
+    // model-valid token guards clean) and output capacity (128
+    // bytes per handle) are separate bounds on purpose.
     format!("obj-{}-{}", object.object_token, object.generation)
 }
 
@@ -771,7 +804,7 @@ fn eval_fact_rule(
     missing: &[String],
     rule: &Rule,
 ) -> (PolicyResult, Vec<String>) {
-    let clock_bad = policy.clock != input.scope.clock_domain;
+    let clock_bad = policy.clock != WINDOW_CLOCK_DOMAIN;
     let mut selector_details = Vec::new();
     // Capability resolution stays out of the early return: an
     // unresolved capability must not hide a matched violation
@@ -997,7 +1030,7 @@ fn eval_fact_rule(
             if clock_bad {
                 details.push(format!(
                     "capture clock '{}' lacks the policy clock '{}'",
-                    input.scope.clock_domain, policy.clock
+                    WINDOW_CLOCK_DOMAIN, policy.clock
                 ));
             }
             let mut groups: Vec<(String, Vec<String>)> = Vec::new();
@@ -1077,7 +1110,7 @@ fn eval_obligation_rule(
     rule: &Rule,
 ) -> (PolicyResult, Vec<String>) {
     let obligation = rule.obligation.as_ref().expect("obligation rule");
-    let clock_bad = policy.clock != input.scope.clock_domain;
+    let clock_bad = policy.clock != WINDOW_CLOCK_DOMAIN;
     // Placement is gated at the evaluate boundary (validate_policy
     // mirrors the reader), so only object_class and source_id reach
     // this loop.
@@ -1297,7 +1330,7 @@ fn eval_obligation_rule(
             if clock_bad {
                 details.push(format!(
                     "capture clock '{}' lacks the policy clock '{}'",
-                    input.scope.clock_domain, policy.clock
+                    WINDOW_CLOCK_DOMAIN, policy.clock
                 ));
             }
             PolicyResult {

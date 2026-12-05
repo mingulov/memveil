@@ -19,8 +19,8 @@
 //! without a canonical order is refused.
 
 use crate::model::exposure::{
-    CHANNELS, ChannelQuality, CoverageSource, ExposureFact, Maybe, Quality, WINDOW_CLOCK_DOMAIN,
-    is_correlation, is_measurement, is_opaque_id,
+    CHANNELS, ChannelQuality, CoverageSource, ExpectedBoundary, ExposureFact, ExposureObject,
+    Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_correlation, is_measurement, is_opaque_id,
 };
 use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
 use crate::model::session::is_legacy_seal_version;
@@ -2972,6 +2972,250 @@ pub fn snapshot_coverage_sources(text: &str) -> Result<Vec<String>, SealError> {
         }
     }
     Ok(ids)
+}
+
+/// Scope inputs read from a snapshot in one parse: the session
+/// id, the terminal status, per-source evidence folded
+/// worst-first exactly like [`snapshot_source_evidence`], and
+/// the distinct coverage platforms and profiles in encounter
+/// order for run-context derivation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeInputs {
+    /// Snapshot session id; records bind to this capture.
+    pub session_id: String,
+    /// Terminal channel status.
+    pub terminal_status: String,
+    /// Per-source evidence in first-encounter order.
+    pub sources: Vec<(String, RequiredSourceEvidence)>,
+    /// Distinct row platform cells in encounter order.
+    pub platforms: Vec<String>,
+    /// Distinct row profiles in encounter order.
+    pub profiles: Vec<String>,
+}
+
+/// Read every scope input in one snapshot parse.
+///
+/// Mirrors the single-shot readers exactly (same missing-shape
+/// errors, same worst-first folding); the scope constructor
+/// uses this instead of re-parsing per source.
+pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
+    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
+    let JsonValue::Object(top) = &value else {
+        return Err(SealError::new("snapshot", "expected object"));
+    };
+    let Some(JsonValue::Object(session)) = find_field(top, "session") else {
+        return Err(SealError::new("session", "expected object"));
+    };
+    let session_id = match find_field(session, "session_id") {
+        Some(JsonValue::Str(id)) => id.clone(),
+        _ => return Err(SealError::new("session_id", "expected string")),
+    };
+    let terminal_status = (|| {
+        let JsonValue::Object(quality) = find_field(session, "quality")? else {
+            return None;
+        };
+        let JsonValue::Object(terminal) = find_field(quality, "terminal")? else {
+            return None;
+        };
+        match find_field(terminal, "status") {
+            Some(JsonValue::Str(status)) => Some(status.clone()),
+            _ => None,
+        }
+    })()
+    .ok_or_else(|| SealError::new("terminal", "expected status"))?;
+    let Some(JsonValue::Object(exposure)) = find_field(session, "exposure") else {
+        return Err(SealError::new("exposure", "expected object"));
+    };
+    let Some(JsonValue::Array(entries)) = find_field(exposure, "sources") else {
+        return Err(SealError::new("sources", "expected array"));
+    };
+    let mut folded: Vec<(String, (u8, String, bool))> = Vec::new();
+    let mut platforms: Vec<String> = Vec::new();
+    let mut profiles: Vec<String> = Vec::new();
+    for entry in entries {
+        let JsonValue::Object(fields) = entry else {
+            continue;
+        };
+        let Some(JsonValue::Str(id)) = find_field(fields, "source_id") else {
+            continue;
+        };
+        if let Some(JsonValue::Str(cell)) = find_field(fields, "platform_cell")
+            && !platforms.contains(cell)
+        {
+            platforms.push(cell.clone());
+        }
+        if let Some(JsonValue::Str(profile)) = find_field(fields, "profile_id")
+            && !profiles.contains(profile)
+        {
+            profiles.push(profile.clone());
+        }
+        let Some(JsonValue::Str(status)) = find_field(fields, "status") else {
+            return Err(SealError::new("status", "expected string"));
+        };
+        let usable = coverage_usable(fields);
+        let candidate = (evidence_rank(status, usable), status.clone(), usable);
+        match folded.iter_mut().find(|(name, _)| name == id) {
+            Some((_, current)) if candidate < *current => *current = candidate,
+            Some(_) => {}
+            None => folded.push((id.clone(), candidate)),
+        }
+    }
+    let sources = folded
+        .into_iter()
+        .map(|(id, (_, status, usable))| {
+            (
+                id,
+                RequiredSourceEvidence {
+                    present: true,
+                    status,
+                    quality_usable: usable,
+                },
+            )
+        })
+        .collect();
+    Ok(ScopeInputs {
+        session_id,
+        terminal_status,
+        sources,
+        platforms,
+        profiles,
+    })
+}
+
+/// Replay sealed exposure facts from snapshot bytes.
+///
+/// Every `exposure_fact` line must build a model-valid fact;
+/// other lines are skipped. Call only on verified snapshots:
+/// the seal enforces shape and containment, this replays the
+/// verified records into evaluation input.
+pub fn snapshot_facts(text: &str) -> Result<Vec<ExposureFact>, SealError> {
+    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
+    let JsonValue::Object(top) = &value else {
+        return Err(SealError::new("snapshot", "expected object"));
+    };
+    let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
+        return Err(SealError::new("event_lines", "expected array"));
+    };
+    let mut facts = Vec::new();
+    for line in lines {
+        let JsonValue::Str(text) = line else {
+            continue;
+        };
+        let Ok(value) = parse_value(text) else {
+            continue;
+        };
+        let JsonValue::Object(fields) = &value else {
+            continue;
+        };
+        let Some(JsonValue::Str(kind)) = find_field(fields, "kind") else {
+            continue;
+        };
+        if kind != EXPOSURE_FACT_KIND {
+            continue;
+        }
+        let Some(JsonValue::Object(data)) = find_field(fields, "data") else {
+            return Err(SealError::new("fact", "expected object"));
+        };
+        let Some(fact) = fact_from_data(data) else {
+            return Err(SealError::new("fact", "unbuildable fact"));
+        };
+        fact.validate()
+            .map_err(|err| SealError::new("fact", err.to_string()))?;
+        facts.push(fact);
+    }
+    Ok(facts)
+}
+
+/// Read and validate session exposure objects.
+///
+/// Objects live in the session, which the seal does not digest:
+/// they bind by shape validation plus the capture id, weaker
+/// than sealed lines. Call only on verified snapshots.
+pub fn snapshot_objects(text: &str) -> Result<Vec<ExposureObject>, SealError> {
+    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
+    let JsonValue::Object(top) = &value else {
+        return Err(SealError::new("snapshot", "expected object"));
+    };
+    let Some(JsonValue::Object(session)) = find_field(top, "session") else {
+        return Err(SealError::new("session", "expected object"));
+    };
+    let Some(JsonValue::Object(exposure)) = find_field(session, "exposure") else {
+        return Err(SealError::new("exposure", "expected object"));
+    };
+    let Some(JsonValue::Array(objects)) = find_field(exposure, "objects") else {
+        return Err(SealError::new("objects", "expected array"));
+    };
+    let mut out = Vec::with_capacity(objects.len());
+    for entry in objects {
+        let JsonValue::Object(fields) = entry else {
+            return Err(SealError::new("object", "expected object"));
+        };
+        let Some(object) = object_from_entry(fields) else {
+            return Err(SealError::new("object", "unbuildable object"));
+        };
+        object
+            .validate()
+            .map_err(|err| SealError::new("object", err.to_string()))?;
+        out.push(object);
+    }
+    Ok(out)
+}
+
+fn sealed_flag(fields: &[(String, JsonValue)], key: &str) -> Option<bool> {
+    match find_field(fields, key) {
+        Some(JsonValue::Bool(flag)) => Some(*flag),
+        _ => None,
+    }
+}
+
+fn sealed_id_list(data: &[(String, JsonValue)], key: &str) -> Option<Vec<String>> {
+    let JsonValue::Array(items) = find_field(data, key)? else {
+        return None;
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let JsonValue::Str(handle) = item else {
+            return None;
+        };
+        out.push(handle.clone());
+    }
+    Some(out)
+}
+
+/// Build one [`ExposureObject`] from a session object entry.
+///
+/// Returns `None` for any shape the model cannot take; callers
+/// fail closed rather than guessing a value.
+fn object_from_entry(fields: &[(String, JsonValue)]) -> Option<ExposureObject> {
+    let uncertainty = match find_field(fields, "uncertainty") {
+        Some(JsonValue::Object(leaves)) => Uncertainty {
+            alias_unknown: sealed_flag(leaves, "alias_unknown")?,
+            reuse_unknown: sealed_flag(leaves, "reuse_unknown")?,
+            loss_unknown: sealed_flag(leaves, "loss_unknown")?,
+            events_missed: sealed_flag(leaves, "events_missed")?,
+        },
+        _ => return None,
+    };
+    let expected_boundary = match find_field(fields, "expected_boundary") {
+        None => None,
+        Some(JsonValue::Object(leaves)) => Some(ExpectedBoundary {
+            boundary_type: sealed_str(leaves, "boundary_type")?.to_string(),
+            reference: sealed_str(leaves, "reference")?.to_string(),
+        }),
+        _ => return None,
+    };
+    Some(ExposureObject {
+        object_token: sealed_str(fields, "object_token")?.to_string(),
+        generation: sealed_u64(fields, "generation")?,
+        object_class: sealed_str(fields, "object_class")?.to_string(),
+        namespace: sealed_str(fields, "namespace")?.to_string(),
+        origin_source: sealed_str(fields, "origin_source")?.to_string(),
+        lifecycle_status: sealed_str(fields, "lifecycle_status")?.to_string(),
+        state: sealed_str(fields, "state")?.to_string(),
+        state_evidence: sealed_id_list(fields, "state_evidence")?,
+        expected_boundary,
+        uncertainty,
+    })
 }
 
 /// Build one [`CoverageSource`] from a coverage entry.

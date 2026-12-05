@@ -15,7 +15,7 @@
 use memveil::analysis::exposure_policy::{
     EvalInput, Fact, Object, SourceEvidence, VerifiedScope, evaluate, strict_exit,
 };
-use memveil::capture::exposure_records::SealReport;
+use memveil::capture::exposure_records::{RequiredSourceEvidence, SealReport};
 use memveil::model::exposure::{ExposureFact, ExposureObject, PolicyResult};
 use memveil::platform::policy_reader::{
     Json, parse_decimal_u64, parse_json, parse_policy_text, read_policy_file,
@@ -79,16 +79,20 @@ fn evidence(source: &str, usable: bool) -> SourceEvidence {
     if usable {
         SourceEvidence {
             source: source.to_string(),
-            status: "available".to_string(),
-            present: true,
-            quality_usable: true,
+            evidence: RequiredSourceEvidence {
+                present: true,
+                status: "available".to_string(),
+                quality_usable: true,
+            },
         }
     } else {
         SourceEvidence {
             source: source.to_string(),
-            status: "unavailable".to_string(),
-            present: true,
-            quality_usable: false,
+            evidence: RequiredSourceEvidence {
+                present: true,
+                status: "unavailable".to_string(),
+                quality_usable: false,
+            },
         }
     }
 }
@@ -1686,9 +1690,14 @@ fn eval_input_from(path: &Path) -> EvalInput {
                     let e = obj(entry, "source");
                     SourceEvidence {
                         source: text(field(e, "source", &what), "source").to_string(),
-                        status: text(field(e, "status", &what), "status").to_string(),
-                        present: flag(field(e, "present", &what), "present"),
-                        quality_usable: flag(field(e, "quality_usable", &what), "quality_usable"),
+                        evidence: RequiredSourceEvidence {
+                            present: flag(field(e, "present", &what), "present"),
+                            status: text(field(e, "status", &what), "status").to_string(),
+                            quality_usable: flag(
+                                field(e, "quality_usable", &what),
+                                "quality_usable",
+                            ),
+                        },
                     }
                 })
                 .collect(),
@@ -1769,6 +1778,10 @@ fn golden_evaluations_match() {
 
 const SEALED_SNAPSHOT: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
 const UNSEALED_SNAPSHOT: &str = include_str!("exposure/fixtures/contracts/unsealed_snapshot.json");
+const SEALED_EMPTY_STREAM: &str =
+    include_str!("exposure/fixtures/contracts/sealed_empty_stream.json");
+const SEALED_MIXED_PROFILES: &str =
+    include_str!("exposure/fixtures/contracts/sealed_mixed_profiles.json");
 
 fn capability_policy(selector: &str, required: &str) -> String {
     CLOSED_POLICY
@@ -2027,51 +2040,62 @@ fn sealed_views_project_to_evaluation_records() {
 }
 
 #[test]
-fn attest_snapshot_derives_scope_from_bytes() {
-    let scope = VerifiedScope::attest_snapshot(
-        SEALED_SNAPSHOT,
-        SCOPE.to_string(),
-        "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
-    )
-    .expect("sealed bytes attest");
+fn bundle_from_snapshot_replays_verified_records() {
+    // The sealed fixture holds two sharing-census inventory
+    // facts and one heap buffer object: the bundle replays
+    // them bound to the snapshot's own capture, and the
+    // census max-0 rule violates on the replayed evidence.
+    let bundle =
+        EvalInput::from_snapshot(SEALED_SNAPSHOT, SCOPE.to_string()).expect("sealed bytes bind");
+    assert_eq!(bundle.facts.len(), 2);
+    assert_eq!(bundle.objects.len(), 1);
+    assert!(
+        bundle
+            .facts
+            .iter()
+            .all(|fact| fact.capture_id == "exposure-sealed-1")
+    );
+    assert_eq!(bundle.objects[0].capture_id, "exposure-sealed-1");
+    assert_eq!(bundle.objects[0].object_class, "buffer");
     let text = capability_policy(
         r#""selector": {"capability": "census", "semantics": "inventory"}"#,
         r#""required_sources": ["sharing-census"]"#,
     );
     let mut policy = parse_policy_text(&text).expect("parse");
     policy.subject_scope = SCOPE.to_string();
-    let out = evaluate(
-        &policy,
-        &EvalInput {
-            scope,
-            facts: vec![],
-            objects: vec![],
-        },
-    )
-    .expect("evaluate");
-    // Sealed, settled, usable sharing-census with zero facts:
-    // proved absence conforms.
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    assert_eq!(only(&out.results).result, "violates");
+    // Unverified bytes refuse: records never bind to a seal
+    // that did not verify.
+    let err = EvalInput::from_snapshot(UNSEALED_SNAPSHOT, SCOPE.to_string())
+        .expect_err("unsealed bytes refuse");
+    assert!(err.message.contains("unverified"), "{}", err.message);
+    // Mixed run contexts refuse rather than letting the caller
+    // pick a platform or profile.
+    let err = EvalInput::from_snapshot(SEALED_MIXED_PROFILES, SCOPE.to_string())
+        .expect_err("mixed profiles refuse");
+    assert!(err.message.contains("unanimous"), "{}", err.message);
+}
+
+#[test]
+fn empty_sealed_stream_proves_absence() {
+    // A sealed, settled, usable capture with zero lines replays
+    // zero records: proved absence conforms.
+    let bundle = EvalInput::from_snapshot(SEALED_EMPTY_STREAM, SCOPE.to_string())
+        .expect("empty sealed bytes bind");
+    assert!(bundle.facts.is_empty());
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let out = evaluate(&policy, &bundle).expect("evaluate");
     assert_eq!(only(&out.results).result, "conforms");
-    // Unsealed bytes attest weaker and stay evaluable without
-    // ever proving absence.
-    let scope = VerifiedScope::attest_snapshot(
-        UNSEALED_SNAPSHOT,
-        SCOPE.to_string(),
-        "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
-    )
-    .expect("unsealed bytes attest weaker");
-    let out = evaluate(
-        &policy,
-        &EvalInput {
-            scope,
-            facts: vec![],
-            objects: vec![],
-        },
-    )
-    .expect("evaluate");
-    assert_eq!(only(&out.results).result, "inconclusive");
 }
 
 #[test]

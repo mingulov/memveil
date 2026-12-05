@@ -2408,6 +2408,10 @@ def test_empty_seal_requires_session_id():
     del snapshot["session"]["session_id"]
     with pytest.raises(ValueError):
         seal_verified(snapshot)
+    assert seal_verified(load("sealed_empty_stream.json")), \
+        "persisted empty stream must verify"
+    assert seal_verified(load("sealed_mixed_profiles.json")), \
+        "mixed profiles keep the byte seal; run-context unanimity is the scope's verdict, not the seal's"
 
 
 def test_empty_window_matches_nothing_but_coheres():

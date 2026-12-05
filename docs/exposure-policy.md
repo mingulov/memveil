@@ -70,12 +70,15 @@ source quality, policy outcome and external trust
 context stay separate fields.
 
 Evaluation takes a verified scope, never bare caller flags:
-the seal report, the terminal status, and per-source quality
-evidence go in, and the constructor derives seal, settlement,
-and usability by fixed rules, refusing incoherent scopes.
-Scope id, capture id, platform, and profile are join keys
-naming which policy evaluates which run, not trust bits;
-the scope clock is the schema-defined capture-window frame.
+production builds the whole bundle from sealed bytes, which
+verifies the seal, replays the fact lines and session objects
+bound to the snapshot's own capture, and derives seal,
+settlement, usability, platform, and profile by fixed rules,
+refusing incoherent or mixed-run snapshots. The scope
+constructor takes verification artifacts for tests and
+drivers holding them; the scope id stays a join key naming
+which policy evaluates the run. Scopes run on the
+schema-defined capture-window frame.
 A scope, platform, or profile mismatch refuses; with no proved
 violation, a clock mismatch is inconclusive (presence is
 frame-free, so a matched violation still reports); a required

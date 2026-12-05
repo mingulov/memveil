@@ -17,21 +17,19 @@
 //! The context carries the reader's own [`JournalWindow`], and
 //! every row passes [`JournalWindow::validate_result`]: epoch
 //! binding, observation membership, admission membership, and
-//! readiness refusal are reused, never mirrored. The journal clock
-//! is the capture clock (monotonic frame), so the context clock
-//! must be the window frame; anything else refuses rather than
-//! relabeling timestamps. Emitted evidence ids are unique per
-//! batch: typed rows without transport sequences cannot
-//! disambiguate two same-CPU unmatched exits, so the pipeline
-//! must compose from transport rows.
+//! readiness refusal are reused, never mirrored. Journal
+//! timestamps are capture-clock values stamped on the window
+//! frame; no clock travels with the context, so relabeling is
+//! unrepresentable. Emitted evidence ids are unique per batch:
+//! typed rows without transport sequences cannot disambiguate
+//! two same-CPU unmatched exits, so the pipeline must compose
+//! from transport rows.
 //!
 //! The emitted facts still need a seal (see
 //! `capture::exposure_records`) before any policy use; composition
 //! proves shape and provenance, not capture integrity.
 
-use super::exposure::{
-    ExposureFact, Maybe, Quality, WINDOW_CLOCK_DOMAIN, is_clock_domain, is_exposure_source,
-};
+use super::exposure::{EXPOSURE_SOURCES, ExposureFact, Maybe, Quality, WINDOW_CLOCK_DOMAIN};
 use super::journal::{
     JOURNAL_PAGE_SIZE, JOURNAL_SCHEMA_VERSION, JournalResult, JournalWindow, caller_label_class,
 };
@@ -44,12 +42,44 @@ pub const COMPOSITION_OUTPUT_CONTRACT: &str = "0.3.0";
 /// Catalog source carried by composed rows.
 pub const COMPOSED_SOURCE_ID: &str = "conversion-requests";
 
+const fn const_str_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn const_str_in(table: &[&str], needle: &str) -> bool {
+    let mut i = 0;
+    while i < table.len() {
+        if const_str_eq(table[i], needle) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+// Contract pins checked at compile time, not per batch: the
+// journal mapping only bridges the contracts it names.
+const _: () = assert!(const_str_eq(
+    JOURNAL_SCHEMA_VERSION,
+    COMPOSITION_INPUT_CONTRACT
+));
+const _: () = assert!(const_str_in(&EXPOSURE_SOURCES, COMPOSED_SOURCE_ID));
+
 /// Verified journal session context for one composition batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalSessionContext {
-    /// Clock domain of the capture window: always the window
-    /// frame, since journal timestamps are capture-clock values.
-    pub clock_domain: String,
     /// Verified admission state; every row must verify against it.
     pub window: JournalWindow,
     /// Per-record quality derived from seal and settlement.
@@ -207,7 +237,7 @@ fn compose_one(
         native_result_reason: String::new(),
         caller_class,
         peer_class: "none-observed".to_string(),
-        clock_domain: ctx.clock_domain.clone(),
+        clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
         observed_start: start,
         observed_end: end,
         observed_uncertainty: 0,
@@ -229,37 +259,10 @@ pub fn compose_journal_facts(
     ctx: &JournalSessionContext,
     results: &[JournalResult],
 ) -> Result<Vec<ExposureFact>, CompositionError> {
-    if JOURNAL_SCHEMA_VERSION != COMPOSITION_INPUT_CONTRACT {
-        return Err(CompositionError::new(
-            "contract",
-            format!(
-                "journal contract drifted to {JOURNAL_SCHEMA_VERSION}, mapping pins {COMPOSITION_INPUT_CONTRACT}"
-            ),
-        ));
-    }
-    if !is_exposure_source(COMPOSED_SOURCE_ID) {
-        return Err(CompositionError::new(
-            "contract",
-            format!("{COMPOSED_SOURCE_ID} left the closed source table"),
-        ));
-    }
-    if !is_clock_domain(&ctx.clock_domain) {
-        return Err(CompositionError::new(
-            "clock",
-            "capture clock is outside the frozen domains".to_string(),
-        ));
-    }
-    // Journal timestamps are capture-clock values: only the window
-    // frame may label them, never a relabeled foreign domain.
-    if ctx.clock_domain != WINDOW_CLOCK_DOMAIN {
-        return Err(CompositionError::new(
-            "clock",
-            format!(
-                "journal timestamps need {}, not {}",
-                WINDOW_CLOCK_DOMAIN, ctx.clock_domain
-            ),
-        ));
-    }
+    // Contract pins live in the const asserts above; only the
+    // caller-supplied window is checked at runtime. Journal
+    // timestamps stamp the window frame below; no caller passes
+    // a clock, so no foreign domain can relabel them.
     ctx.window
         .validate()
         .map_err(|err| CompositionError::new("window", err.to_string()))?;
@@ -305,7 +308,6 @@ mod tests {
 
     fn context() -> JournalSessionContext {
         JournalSessionContext {
-            clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
             window: admitted_window(),
             quality: example_quality(),
         }
@@ -385,15 +387,9 @@ mod tests {
     }
 
     #[test]
-    fn crossed_clocks_and_windows_refuse() {
-        let mut bad_clock = context();
-        bad_clock.clock_domain = "guest_boottime_elapsed".to_string();
-        let err =
-            compose_journal_facts(&bad_clock, &[matched_result()]).expect_err("relabel refuses");
-        assert!(err.message.contains("clock"), "{}", err.message);
-        let mut bad_clock = context();
-        bad_clock.clock_domain = "wall_clock".to_string();
-        assert!(compose_journal_facts(&bad_clock, &[matched_result()]).is_err());
+    fn incoherent_windows_refuse() {
+        // No clock travels with the context: facts always stamp
+        // the window frame, so relabeling is unrepresentable.
         let mut bad_window = context();
         bad_window.window.epoch = 0;
         assert!(compose_journal_facts(&bad_window, &[matched_result()]).is_err());

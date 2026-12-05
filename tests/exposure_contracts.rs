@@ -8,7 +8,8 @@ use memveil::analysis::exposure_quality::{RuleOutcome, evaluate_all, rule_outcom
 use memveil::capture::exposure_records::{
     EvidenceKey, POLICY_FILE_MAX_BYTES, POLICY_FILE_MAX_EXCEPTIONS_PER_RULE, POLICY_FILE_MAX_RULES,
     SNAPSHOT_MAX_LINE_BYTES, SealedEvidenceKey, check_evidence_keys, normalize_record,
-    parse_policy_file, sealed_evidence_keys, snapshot_source_evidence, snapshot_terminal_status,
+    parse_policy_file, sealed_evidence_keys, snapshot_facts, snapshot_objects,
+    snapshot_scope_inputs, snapshot_source_evidence, snapshot_terminal_status,
     verify_sealed_snapshot,
 };
 use memveil::model::exposure::{
@@ -628,5 +629,38 @@ fn quality_channels_stay_independent() {
                 "channel {channel} must not move channel {index}"
             );
         }
+    }
+}
+
+#[test]
+fn snapshot_readers_replay_verified_records() {
+    let facts = snapshot_facts(SEALED).expect("facts replay");
+    assert_eq!(facts.len(), 2);
+    assert!(facts.iter().all(|fact| fact.source_id == "sharing-census"));
+    for fact in &facts {
+        fact.validate().expect("replayed fact validates");
+    }
+    let objects = snapshot_objects(SEALED).expect("objects replay");
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0].object_token, "tok-1");
+    assert_eq!(objects[0].generation, 1);
+}
+
+#[test]
+fn snapshot_scope_inputs_match_single_shot_readers() {
+    let batch = snapshot_scope_inputs(SEALED).expect("batch reads");
+    assert_eq!(batch.session_id, "exposure-sealed-1");
+    assert_eq!(
+        batch.terminal_status,
+        snapshot_terminal_status(SEALED).expect("terminal reads")
+    );
+    assert_eq!(batch.platforms, vec!["ordinary-linux".to_string()]);
+    assert_eq!(batch.profiles, vec!["synthetic-census-1".to_string()]);
+    assert_eq!(batch.sources.len(), 1);
+    for (id, evidence) in &batch.sources {
+        assert_eq!(
+            evidence,
+            &snapshot_source_evidence(SEALED, id).expect("source reads")
+        );
     }
 }
