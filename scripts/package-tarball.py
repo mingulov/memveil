@@ -1668,6 +1668,24 @@ def _drop_path_checked(path):
     return not os.path.lexists(path)
 
 
+def _drop_temps_unless_preserved(preserve, staged, tmptar):
+    """Drop publish scratch unless recovery preserved state.
+
+    Staged and the temp archive are disambiguating evidence
+    for the swap branch, not just scratch: dropping them
+    after a failed recovery would let a retry misread a
+    `swap` marker with restored finals as a staged-absent
+    NEW state and delete the only OLD copies. A preserved
+    run keeps them for the operator (and the retry); the
+    next staging setup wipes them after its own recovery.
+    """
+    if preserve:
+        return
+    for path in (staged, tmptar):
+        if path is not None:
+            _drop_path(path)
+
+
 def _publish_swap(staged, tmptar, final, tarball, trash,
                   trashtar, marker):
     """Validated staging becomes the live tag outputs.
@@ -2899,7 +2917,9 @@ def main(argv):
         # back to priors, preserves loudly when
         # unrestorable). Verified publishes already removed
         # it. Preserve-first: a second fault mid-recovery
-        # must not clean what the first left behind.
+        # must not clean what the first left behind — that
+        # includes staged/tmptar, which the swap branch
+        # reads as evidence.
         if marker is not None:
             preserve_trash = True
             try:
@@ -2912,12 +2932,10 @@ def main(argv):
             preserve_trash = False
         raise
     finally:
-        if staged is not None:
-            _drop_path(staged)
+        _drop_temps_unless_preserved(
+            preserve_trash, staged, tmptar)
         if provider_work is not None:
             _drop_path(provider_work)
-        if tmptar is not None:
-            _drop_path(tmptar)
         if not preserve_trash:
             if trash is not None:
                 _drop_path(trash)

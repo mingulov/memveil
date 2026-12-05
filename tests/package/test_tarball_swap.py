@@ -13,6 +13,7 @@ here, never main().
 """
 
 import importlib.util
+import inspect
 import os
 import sys
 
@@ -644,3 +645,78 @@ def test_recover_archive_only_crash_drops_new_dir(tmp_path):
     assert not os.path.lexists(n["trashtar"])
     assert not os.path.lexists(n["tmptar"])
     assert not os.path.lexists(n["marker"])
+
+
+def test_drop_temps_unless_preserved(tmp_path):
+    # Preserved runs keep staged/tmptar as swap-branch
+    # evidence; clean runs drop them; Nones are safe.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["staged"], "new"), b"new")
+    _touch(n["tmptar"], b"new-tar")
+    pkg._drop_temps_unless_preserved(
+        True, n["staged"], n["tmptar"])
+    assert os.path.isfile(
+        os.path.join(n["staged"], "new"))
+    assert os.path.isfile(n["tmptar"])
+    pkg._drop_temps_unless_preserved(
+        False, n["staged"], n["tmptar"])
+    assert not os.path.lexists(n["staged"])
+    assert not os.path.lexists(n["tmptar"])
+    pkg._drop_temps_unless_preserved(False, None, None)
+    pkg._drop_temps_unless_preserved(True, None, None)
+
+
+def test_recover_stuck_marker_after_restore_refuses(tmp_path,
+                                                    monkeypatch):
+    # The stuck-marker corner: staged-present recovery
+    # restored OLD, the marker drop sticks, and kept goes
+    # unrecorded — main preserves staged/tmptar, so the
+    # retry still sees staged-present and refuses loudly
+    # with finals untouched instead of misreading swap as
+    # staged-absent NEW.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["staged"], "new"), b"new")
+    _touch(os.path.join(n["final"], "old"), b"old")
+    _touch(n["tarball"], b"old-tar")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"swap\n")
+    real_drop = pkg._drop_path
+
+    def stuck_marker(path):
+        if path == n["marker"]:
+            return
+        return real_drop(path)
+
+    monkeypatch.setattr(pkg, "_drop_path", stuck_marker)
+    with pytest.raises(SystemExit):
+        pkg._recover_crashed_swap(
+            n["staged"], n["tmptar"], n["final"],
+            n["tarball"], n["trash"], n["trashtar"],
+            n["marker"])
+    assert _read(os.path.join(n["final"], "old")) == b"old"
+    assert _read(n["tarball"]) == b"old-tar"
+    assert os.path.isfile(
+        os.path.join(n["staged"], "new"))
+    assert os.path.isfile(n["tmptar"])
+    assert _read(n["marker"]) == b"swap\n"
+
+
+def test_main_finally_routes_temps_through_preserve():
+    # White-box: main() never runs here, so the finally
+    # wiring is pinned by source. Staged/tmptar must drop
+    # only through the preserve helper keyed on
+    # preserve_trash — a bare drop would reintroduce the
+    # stuck-marker corner (evidence dropped, OLD finals
+    # misread as NEW on retry).
+    src = inspect.getsource(pkg.main)
+    tail = src.rsplit("finally:", 1)[1]
+    assert "_drop_temps_unless_preserved(" in tail, \
+        "finally must route temps through the preserve helper"
+    assert "preserve_trash, staged, tmptar" in tail, \
+        "preserve helper must key on preserve_trash"
+    assert "_drop_path(staged)" not in tail, \
+        "bare staged drop in finally reintroduces the corner"
+    assert "_drop_path(tmptar)" not in tail, \
+        "bare tmptar drop in finally reintroduces the corner"
