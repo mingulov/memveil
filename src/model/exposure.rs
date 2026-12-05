@@ -43,6 +43,8 @@ pub const POLICY_MAX_BYTES: usize = 1_048_576;
 pub const POLICY_MAX_RULES: usize = 1024;
 /// Required sources per policy file.
 pub const POLICY_MAX_SOURCES: usize = 1024;
+/// Logical-role bindings per policy file.
+pub const POLICY_MAX_ROLE_BINDINGS: usize = 1024;
 /// Exceptions per rule.
 pub const POLICY_MAX_EXCEPTIONS_PER_RULE: usize = 64;
 /// Policy identifier length cap in ASCII characters.
@@ -1149,6 +1151,7 @@ mod tests {
         assert_eq!(POLICY_MAX_BYTES, 1_048_576);
         assert_eq!(POLICY_MAX_RULES, 1024);
         assert_eq!(POLICY_MAX_SOURCES, 1024);
+        assert_eq!(POLICY_MAX_ROLE_BINDINGS, 1024);
         assert_eq!(POLICY_MAX_EXCEPTIONS_PER_RULE, 64);
         assert_eq!(POLICY_MAX_ID_LEN, 64);
         assert_eq!(POLICY_REASON_MAX_BYTES, 1024);

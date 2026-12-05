@@ -27,8 +27,8 @@
 //!
 use crate::model::exposure::{
     CLOCK_DOMAINS, EXPOSURE_SOURCES, PLATFORM_CELLS, POLICY_MAX_BYTES,
-    POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_ID_LEN, POLICY_MAX_RULES, POLICY_MAX_SOURCES,
-    is_opaque_id,
+    POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_ID_LEN, POLICY_MAX_ROLE_BINDINGS, POLICY_MAX_RULES,
+    POLICY_MAX_SOURCES, is_opaque_id,
 };
 use crate::model::policy::{
     DEFERRED_SELECTOR_FIELDS, EXCEPTION_FIELDS, Exception, FACT_SELECTOR_FIELDS,
@@ -45,8 +45,6 @@ pub const MAX_JSON_DEPTH: usize = 64;
 pub const MAX_NOTE_CHARS: usize = 1024;
 /// Workload-note cap in chars.
 pub const MAX_WORKLOAD_CHARS: usize = 256;
-/// Logical-role binding cap.
-pub const MAX_ROLE_BINDINGS: usize = 1024;
 /// Admitted-label cap per exception.
 pub const MAX_EXCEPTION_VALUES: usize = 64;
 
@@ -685,10 +683,13 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         .map(|(_, v)| v)
     {
         let pairs = obj(bindings, "role_bindings")?;
-        if pairs.len() > MAX_ROLE_BINDINGS {
+        if pairs.len() > POLICY_MAX_ROLE_BINDINGS {
             return Err(ReadError::new(
                 "too-many-bindings",
-                format!("{} role bindings exceed {MAX_ROLE_BINDINGS}", pairs.len()),
+                format!(
+                    "{} role bindings exceed {POLICY_MAX_ROLE_BINDINGS}",
+                    pairs.len()
+                ),
             ));
         }
         for (key, value) in pairs {

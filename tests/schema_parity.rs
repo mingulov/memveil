@@ -8,11 +8,14 @@
 //! here, not in review.
 
 use memveil::model::exposure::{
-    ALL_CAPABILITIES, CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, MAX_ID_LEN,
-    OBJECT_CLASSES, PEER_CLASSES, PLATFORM_CELLS, POLICY_MAX_RULES, POLICY_MAX_SOURCES,
-    POLICY_REASON_MAX_BYTES, POLICY_RESULT_MAX_ITEMS, POLICY_RESULTS, SEMANTICS,
+    ALL_CAPABILITIES, CLOCK_DOMAINS, EXPOSURE_SOURCES, MAX_ID_LEN, OBJECT_CLASSES, PEER_CLASSES,
+    PLATFORM_CELLS, POLICY_MAX_ID_LEN, POLICY_MAX_ROLE_BINDINGS, POLICY_MAX_RULES,
+    POLICY_MAX_SOURCES, POLICY_REASON_MAX_BYTES, POLICY_RESULT_MAX_ITEMS, POLICY_RESULTS,
+    SEMANTICS,
 };
-use memveil::model::policy::{EXCEPTION_FIELDS, FACT_SELECTOR_FIELDS, OBJECT_SELECTOR_FIELDS};
+use memveil::model::policy::{
+    EXCEPTION_FIELDS, FACT_SELECTOR_FIELDS, OBJECT_SELECTOR_FIELDS, OBLIGATION_STATUSES,
+};
 use memveil::platform::policy_reader::{Json, parse_json};
 
 const POLICY_SCHEMA: &str = include_str!("../schemas/policy-v0.1.0.schema.json");
@@ -55,6 +58,13 @@ fn number(value: &Json, what: &str) -> usize {
     }
 }
 
+fn flag(value: &Json, what: &str) -> bool {
+    match value {
+        Json::Bool(set) => *set,
+        _ => panic!("{what} must be a boolean"),
+    }
+}
+
 fn sorted(mut values: Vec<String>) -> Vec<String> {
     values.sort();
     values
@@ -89,6 +99,21 @@ fn policy_schema_mirrors_model_tables() {
             "sources enum"
         )),
         table(&EXPOSURE_SOURCES)
+    );
+    assert!(
+        flag(
+            field(sources_obj, "uniqueItems", "sources"),
+            "sources unique"
+        ),
+        "required sources refuse duplicates like the reader"
+    );
+    let bindings = field(props, "role_bindings", "properties");
+    assert_eq!(
+        number(
+            field(obj(bindings, "bindings"), "maxProperties", "bindings"),
+            "bindings cap"
+        ),
+        POLICY_MAX_ROLE_BINDINGS
     );
     let clock = field(props, "clock", "properties");
     assert_eq!(
@@ -161,6 +186,15 @@ fn policy_schema_mirrors_model_tables() {
     let mut schema_fields: Vec<String> = sel_props.iter().map(|(name, _)| name.clone()).collect();
     schema_fields.sort();
     assert_eq!(schema_fields, fields, "selector fields mirror the model");
+    let selector_source = field(sel_props, "source_id", "selector");
+    assert_eq!(
+        number(
+            field(obj(selector_source, "source"), "maxLength", "source"),
+            "source cap"
+        ),
+        POLICY_MAX_ID_LEN,
+        "selector source ids match the reader bound"
+    );
     let capability = field(sel_props, "capability", "selector");
     assert_eq!(
         sorted(strings(
@@ -284,7 +318,7 @@ fn policy_schema_mirrors_model_tables() {
             field(obj(status, "status"), "enum", "status"),
             "status enum"
         )),
-        table(&LIFECYCLE_STATUSES)
+        table(&OBLIGATION_STATUSES)
     );
     let obligation_clock = field(shape_props, "clock", "obligation");
     assert_eq!(

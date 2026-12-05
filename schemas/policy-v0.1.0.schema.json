@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "policy-v0.1.0.schema.json",
   "title": "MemVeil authored sharing policy",
-  "description": "Local authored policy file, immutable for a run. Selectors constrain finite enumerated fields and exact labels; there are no arbitrary expressions and no unrestricted patterns. All applicable rules intersect; an exception names one rule, one field, and the admitted values and cannot bypass others. This schema is the strict interchange format: the typed reader accepts a documented superset (unknown selector values evaluate inconclusive, never match), so every schema-valid file reads cleanly while API-built policies stay total.",
+  "description": "Local authored policy file, immutable for a run. Selectors constrain finite enumerated fields and exact labels; there are no arbitrary expressions and no unrestricted patterns. All applicable rules intersect; an exception names one rule, one field, and the admitted values and cannot bypass others. This schema is the strict interchange format: the typed reader accepts a documented superset (unknown selector values evaluate inconclusive, never match), so every schema-valid file reads cleanly, except canonical-integer range, which the typed reader enforces per the u64 convention; API-built policies stay total.",
   "type": "object",
   "required": [
     "schema",
@@ -73,6 +73,7 @@
       "type": "array",
       "minItems": 1,
       "maxItems": 1024,
+      "uniqueItems": true,
       "items": {
         "enum": [
           "sharing-census",
@@ -99,6 +100,7 @@
     },
     "role_bindings": {
       "type": "object",
+      "maxProperties": 1024,
       "propertyNames": {
         "pattern": "^[!-~]{1,64}$",
         "not": {
@@ -245,8 +247,8 @@
               "source_id": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128,
-                "pattern": "^[a-z0-9][a-z0-9-]{0,127}$",
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
                 "not": {
                   "pattern": "\n"
                 }
@@ -375,9 +377,9 @@
                       "created",
                       "live",
                       "released",
-                      "quarantined",
-                      "unknown"
-                    ]
+                      "quarantined"
+                    ],
+                    "description": "Target statuses only; unknown is an observed object status, never an obligation target."
                   },
                   "within": {
                     "type": "string",
