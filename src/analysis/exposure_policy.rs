@@ -578,23 +578,35 @@ fn cap_list(mut ids: Vec<String>, max: usize) -> (Vec<String>, usize) {
     (ids, rest)
 }
 
-/// Rendered evidence-list budget in bytes: every reason carries
-/// at most three lists plus fixed template text, so 200 per list
-/// keeps every reason under [`POLICY_REASON_MAX_BYTES`]. Bytes,
-/// not chars: the model bound counts bytes, and labels may carry
-/// multibyte text.
-const MAX_RENDER_LIST_BYTES: usize = 200;
+/// Rendered evidence-list budget in bytes, suffix included:
+/// every reason carries at most four lists plus measured
+/// fixed text (see the proof below), so 160 per list keeps
+/// every reason under [`POLICY_REASON_MAX_BYTES`]. Bytes,
+/// not chars: the model bound counts bytes, and labels may
+/// carry multibyte text.
+const MAX_RENDER_LIST_BYTES: usize = 160;
 /// Longest single rendered item in bytes; longer items cut with a
 /// marker at a character boundary.
 const MAX_RENDER_ITEM_BYTES: usize = 128;
 
-// Three budgeted lists plus fixed template text must fit the
-// model reason bound; raising a list budget breaks this first.
-const _: () = assert!(3 * MAX_RENDER_LIST_BYTES + 424 <= POLICY_REASON_MAX_BYTES);
+// Budget proof: four capped lists plus 367 measured fixed
+// bytes fit the model reason bound. Fixed counts rule ids at
+// their 64-byte gate bound, status labels at 11 (longest
+// closed status), `limit_max` at 20 digits (u64 author
+// input), and record counts at 10 digits each (past that is
+// billions of live structs; the output backstop still
+// refuses any reason that exceeds the bound, so this assert
+// guards the shape while the backstop guards the physics).
+// Adding a list, a suffix, or template text breaks this
+// first; loosening an id bound or vocabulary needs a
+// recount here.
+const _: () = assert!(4 * MAX_RENDER_LIST_BYTES + 367 <= POLICY_REASON_MAX_BYTES);
 
 /// Render capped ids within a byte budget, folding overflow into
 /// `(+N more)`. Count caps alone cannot bound reasons: 1024
-/// capped ids still exceed the model reason bound.
+/// capped ids still exceed the model reason bound. The total
+/// never exceeds the budget, suffix included: shown ids give
+/// way so the overflow count keeps full precision.
 fn render_list(ids: &[String], rest: usize) -> String {
     fn cut(item: &str) -> String {
         if item.len() <= MAX_RENDER_ITEM_BYTES {
@@ -606,26 +618,33 @@ fn render_list(ids: &[String], rest: usize) -> String {
         }
         format!("{}[...]", &item[..end])
     }
-    let mut out = String::new();
-    let mut shown = 0usize;
+    let mut pieces: Vec<String> = Vec::new();
+    let mut used = 0usize;
     for id in ids {
         let piece = cut(id);
-        let extra = piece.len() + if shown == 0 { 0 } else { 2 };
+        let extra = piece.len() + if pieces.is_empty() { 0 } else { 2 };
         // Reserve room for a " (+N more)" suffix.
-        if out.len() + extra + 16 > MAX_RENDER_LIST_BYTES {
+        if used + extra + 16 > MAX_RENDER_LIST_BYTES {
             break;
         }
-        if shown > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(&piece);
-        shown += 1;
+        used += extra;
+        pieces.push(piece);
     }
-    let more = rest + (ids.len() - shown);
+    let mut more = rest + (ids.len() - pieces.len());
     if more == 0 {
-        return out;
+        return pieces.join(", ");
     }
-    format!("{out} (+{more} more)")
+    loop {
+        let joined = pieces.join(", ");
+        let rendered = format!("{joined} (+{more} more)");
+        if rendered.len() <= MAX_RENDER_LIST_BYTES {
+            return rendered;
+        }
+        if pieces.pop().is_none() {
+            return rendered;
+        }
+        more += 1;
+    }
 }
 
 /// Evaluate every rule of `policy` against one capture bundle.

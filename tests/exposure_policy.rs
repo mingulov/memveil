@@ -1324,6 +1324,50 @@ fn gate_stays_linear_at_bounds() {
 }
 
 #[test]
+fn evaluation_stays_linear_at_bounds() {
+    // The evaluator indexes exceptions by rule once: a
+    // bound-sized policy (1,024 rules x 64 exceptions) over a
+    // zero-fact capture evaluates in milliseconds even
+    // unoptimized (the per-rule filter this replaced took
+    // 4 s in debug builds); the 5 s ceiling below carries
+    // wide margin for slow runners.
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let base = parse_policy_text(&text).expect("parse");
+    let mut policy = base.clone();
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    policy.rules = Vec::with_capacity(1024);
+    for n in 0..1024 {
+        let mut rule = base.rules[0].clone();
+        rule.rule_id = format!("r{n:04}");
+        policy.rules.push(rule);
+    }
+    policy.exceptions = Vec::with_capacity(1024 * 64);
+    for n in 0..1024 {
+        for k in 0..64 {
+            let mut exc = base.exceptions[0].clone();
+            exc.exception_id = format!("e{n:04}-{k:02}");
+            exc.rule_id = format!("r{n:04}");
+            policy.exceptions.push(exc);
+        }
+    }
+    let bundle = EvalInput::from_snapshot(SEALED_EMPTY_STREAM, SCOPE.to_string())
+        .expect("empty sealed bytes bind");
+    let start = std::time::Instant::now();
+    let out = evaluate(&policy, &bundle).expect("at-bound evaluation runs");
+    let elapsed = start.elapsed();
+    assert_eq!(out.results.len(), 1024);
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "bound-sized evaluation took {elapsed:?}"
+    );
+}
+
+#[test]
 fn compound_selector_defects_report_first_code_on_both_paths() {
     // Document order is authoritative on both paths: an unknown
     // field first reports unknown-field whether the policy came

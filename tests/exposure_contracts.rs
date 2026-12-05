@@ -6,10 +6,10 @@
 
 use memveil::analysis::exposure_quality::{RuleOutcome, evaluate_all, rule_outcome_with_facts};
 use memveil::capture::exposure_records::{
-    EvidenceKey, SNAPSHOT_MAX_LINE_BYTES, SealedEvidenceKey, check_evidence_keys, normalize_record,
-    sealed_evidence_keys, snapshot_bundle_data, snapshot_facts, snapshot_objects,
-    snapshot_scope_inputs, snapshot_source_evidence, snapshot_terminal_status,
-    verify_sealed_snapshot,
+    EvidenceKey, RequiredSourceEvidence, SNAPSHOT_MAX_LINE_BYTES, SealedEvidenceKey,
+    check_evidence_keys, normalize_record, sealed_evidence_keys, snapshot_bundle_data,
+    snapshot_facts, snapshot_objects, snapshot_scope_inputs, snapshot_source_evidence,
+    snapshot_terminal_status, verify_sealed_snapshot,
 };
 use memveil::model::exposure::{
     BaselineSample, CLOCK_DOMAINS, ComparisonResult, CoverageSource, ExposureFact, ExposureObject,
@@ -395,8 +395,20 @@ fn seal_verdict(snapshot: &str) -> RuleOutcome {
     let terminal = scope.terminal_status.clone();
     let owned = replayed_sources(snapshot);
     let sources: Vec<&str> = owned.iter().map(String::as_str).collect();
-    let evidence =
-        snapshot_source_evidence(snapshot, "sharing-census").expect("snapshot carries sources");
+    // The batch scope read above already carries every source;
+    // no second single-shot read is needed (their equality is
+    // pinned by the shared-core test).
+    let evidence = scope
+        .sources
+        .iter()
+        .find(|(id, _)| id == "sharing-census")
+        .map(|(_, evidence)| evidence.clone())
+        .unwrap_or(RequiredSourceEvidence {
+            present: false,
+            status: String::new(),
+            quality_usable: false,
+            detail_complete: false,
+        });
     rule_outcome_with_facts(
         report.verified(),
         &terminal,
