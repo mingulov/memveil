@@ -161,8 +161,9 @@ pub const PEER_CLASSES: [&str; 7] = [
 ];
 /// Frozen units.
 pub const UNITS: [&str; 2] = ["bytes", "unknown"];
-/// Planned exposure capability identifiers, plus the reserved
-/// journal-composition capability that feeds composed rows.
+/// Planned exposure capability identifiers: [`PLANNED_CAPABILITIES`]
+/// plus the reserved journal-composition capability that feeds
+/// composed rows. The family test below pins the exact relation.
 pub const EXPOSURE_CAPABILITIES: [&str; 8] = [
     "census",
     "object-lifetimes",
@@ -173,6 +174,24 @@ pub const EXPOSURE_CAPABILITIES: [&str; 8] = [
     "exposure-context",
     "conversion-journal",
 ];
+/// Implemented collection channels; the selection stage admits these.
+pub const ORDINARY_CAPABILITIES: [&str; 3] = ["attempt-trace", "mapping-lifecycle", "copy-actual"];
+/// Reserved conversion channels; they parse but refuse as channel-less.
+pub const JOURNAL_CAPABILITIES: [&str; 2] = ["conversion-observe", "conversion-journal"];
+/// Planned exposure channels; they refuse as unknown until their
+/// collection adapter ships. Closed exposure validation adds the
+/// reserved journal-composition feed (see [`EXPOSURE_CAPABILITIES`]).
+pub const PLANNED_CAPABILITIES: [&str; 7] = [
+    "census",
+    "object-lifetimes",
+    "dma-paths",
+    "shared-buffers",
+    "host-interfaces",
+    "mapping-inventory",
+    "exposure-context",
+];
+/// Default selection when the capability list is absent.
+pub const DEFAULT_CAPABILITY: &str = "attempt-trace";
 /// Every catalog capability: ordinary, conversion, and exposure.
 /// Selector matching spans all three families; closed exposure
 /// validation uses [`EXPOSURE_CAPABILITIES`] instead.
@@ -346,6 +365,21 @@ pub fn is_unit(value: &str) -> bool {
 /// True for a planned exposure capability identifier.
 pub fn is_exposure_capability(value: &str) -> bool {
     is_one_of(value, &EXPOSURE_CAPABILITIES)
+}
+
+/// True for an implemented collection channel.
+pub fn is_ordinary_capability(value: &str) -> bool {
+    is_one_of(value, &ORDINARY_CAPABILITIES)
+}
+
+/// True for a reserved conversion channel.
+pub fn is_journal_capability(value: &str) -> bool {
+    is_one_of(value, &JOURNAL_CAPABILITIES)
+}
+
+/// True for a planned exposure channel.
+pub fn is_planned_capability(value: &str) -> bool {
+    is_one_of(value, &PLANNED_CAPABILITIES)
 }
 
 /// True for a planned exposure source identifier.
@@ -1314,6 +1348,112 @@ mod tests {
             assert!(is_correlation(value));
         }
         assert!(!is_correlation("guess"));
+        for value in ORDINARY_CAPABILITIES {
+            assert!(is_ordinary_capability(value));
+        }
+        assert!(!is_ordinary_capability("census"));
+        for value in JOURNAL_CAPABILITIES {
+            assert!(is_journal_capability(value));
+        }
+        assert!(!is_journal_capability("census"));
+        for value in PLANNED_CAPABILITIES {
+            assert!(is_planned_capability(value));
+        }
+        assert!(!is_planned_capability("attempt-trace"));
+    }
+
+    #[test]
+    fn capability_families_partition_all() {
+        // The three families partition every catalog id, and
+        // closed exposure validation is exactly the planned
+        // seven plus the journal-composition feed.
+        for id in ALL_CAPABILITIES {
+            let kinds = [
+                is_ordinary_capability(id),
+                is_journal_capability(id),
+                is_planned_capability(id),
+            ];
+            assert_eq!(kinds.iter().filter(|kind| **kind).count(), 1, "id {id}");
+        }
+        assert!(ORDINARY_CAPABILITIES.contains(&DEFAULT_CAPABILITY));
+        let mut exposure: Vec<&str> = PLANNED_CAPABILITIES.to_vec();
+        exposure.push("conversion-journal");
+        assert_eq!(EXPOSURE_CAPABILITIES.to_vec(), exposure);
+        let mut all: Vec<&str> = ORDINARY_CAPABILITIES.to_vec();
+        all.extend(JOURNAL_CAPABILITIES.iter());
+        all.extend(PLANNED_CAPABILITIES.iter());
+        assert_eq!(ALL_CAPABILITIES.to_vec(), all);
+    }
+
+    #[test]
+    fn capability_families_match_frozen_catalog() {
+        // The frozen catalog is the documented source for
+        // capability ids; the model lists must match it by
+        // kind, in order, with the frozen statuses.
+        use crate::platform::policy_reader::{Json, parse_json};
+        let catalog = include_str!("../../profiles/exposure/catalog.json");
+        let parsed = parse_json(catalog).expect("catalog parses");
+        let Json::Obj(top) = parsed else {
+            panic!("catalog top level is an object");
+        };
+        let Some(Json::Str(version)) = top
+            .iter()
+            .find(|(name, _)| name == "exposure_catalog_version")
+            .map(|(_, value)| value)
+        else {
+            panic!("catalog carries a version string");
+        };
+        assert_eq!(version, EXPOSURE_CATALOG_VERSION);
+        let Some(Json::Arr(entries)) = top
+            .iter()
+            .find(|(name, _)| name == "capabilities")
+            .map(|(_, value)| value)
+        else {
+            panic!("catalog carries a capabilities array");
+        };
+        let mut ordinary = Vec::new();
+        let mut journal = Vec::new();
+        let mut planned = Vec::new();
+        for entry in entries {
+            let Json::Obj(fields) = entry else {
+                panic!("capability entry is an object");
+            };
+            let get = |key: &str| {
+                fields
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .unwrap_or_else(|| panic!("entry lacks '{key}'"))
+                    .1
+                    .clone()
+            };
+            let Json::Str(id) = get("id") else {
+                panic!("entry id is a string");
+            };
+            let Json::Str(kind) = get("kind") else {
+                panic!("entry kind is a string");
+            };
+            let Json::Str(status) = get("status") else {
+                panic!("entry status is a string");
+            };
+            match kind.as_str() {
+                "ordinary" => {
+                    assert_eq!(status, "implemented", "id {id}");
+                    ordinary.push(id);
+                }
+                "journal" => {
+                    assert_eq!(status, "reserved", "id {id}");
+                    journal.push(id);
+                }
+                "exposure" => {
+                    assert_eq!(status, "planned", "id {id}");
+                    planned.push(id);
+                }
+                other => panic!("unknown catalog kind '{other}'"),
+            }
+        }
+        assert_eq!(ordinary, ORDINARY_CAPABILITIES.to_vec());
+        assert_eq!(journal, JOURNAL_CAPABILITIES.to_vec());
+        assert_eq!(planned, PLANNED_CAPABILITIES.to_vec());
     }
 
     #[test]

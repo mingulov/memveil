@@ -38,9 +38,15 @@
 //! policy flags.
 //!
 //! It takes no live input and performs no I/O; closed
-//! vocabularies import from the model contract.
+//! vocabularies import from the model contract, which is
+//! the single owner of capability ids and family
+//! classifiers. This stage owns only the selection rules
+//! and exits.
 
-use crate::model::exposure::COMPATIBILITIES;
+use crate::model::exposure::{
+    COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, is_journal_capability,
+    is_ordinary_capability,
+};
 
 /// Clean exit: the stage accepted its input.
 pub const EXIT_OK: i64 = 0;
@@ -53,22 +59,6 @@ pub const EXIT_PARTIAL: i64 = 4;
 /// Finalized strict proved policy violation.
 pub const EXIT_POLICY_VIOLATION: i64 = 5;
 
-/// Ordinary collection channels (implemented).
-pub const ORDINARY_CAPABILITIES: &[&str] = &["attempt-trace", "mapping-lifecycle", "copy-actual"];
-/// Opt-in journal channels (reserved; no record channel yet).
-pub const JOURNAL_CAPABILITIES: &[&str] = &["conversion-observe", "conversion-journal"];
-/// Planned exposure channels (refuse until their adapter ships).
-pub const PLANNED_CAPABILITIES: &[&str] = &[
-    "census",
-    "object-lifetimes",
-    "dma-paths",
-    "shared-buffers",
-    "host-interfaces",
-    "mapping-inventory",
-    "exposure-context",
-];
-/// Default selection when the list is absent.
-pub const DEFAULT_CAPABILITY: &str = "attempt-trace";
 /// Longest accepted device filter, in characters.
 pub const MAX_DEVICE_CHARS: usize = 256;
 
@@ -164,14 +154,6 @@ pub struct CompareOutcome {
     pub reason: Option<String>,
 }
 
-fn is_ordinary(id: &str) -> bool {
-    ORDINARY_CAPABILITIES.contains(&id)
-}
-
-fn is_journal(id: &str) -> bool {
-    JOURNAL_CAPABILITIES.contains(&id)
-}
-
 /// Split a comma list strictly: no trimming, so a spaced
 /// item stays a distinct (unknown) name.
 fn split_list(text: &str) -> Vec<&str> {
@@ -215,7 +197,7 @@ pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
                 // Planned ids refuse as unknown through the
                 // general check below (they are neither
                 // ordinary nor journal).
-                if !is_ordinary(item) && !is_journal(item) {
+                if !is_ordinary_capability(item) && !is_journal_capability(item) {
                     return parse_refusal("unknown-capability");
                 }
                 if !ids.contains(&item.to_string()) {
@@ -225,8 +207,8 @@ pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
             ids
         }
     };
-    let has_ordinary = ids.iter().any(|id| is_ordinary(id));
-    let has_journal = ids.iter().any(|id| is_journal(id));
+    let has_ordinary = ids.iter().any(|id| is_ordinary_capability(id));
+    let has_journal = ids.iter().any(|id| is_journal_capability(id));
     if has_ordinary && !ids.iter().any(|id| id == DEFAULT_CAPABILITY) {
         return parse_refusal("attempt-trace-required");
     }
@@ -347,23 +329,11 @@ pub fn resolve_compare(request: &CompareRequest) -> CompareOutcome {
 mod tests {
     use super::*;
 
-    fn is_planned(id: &str) -> bool {
-        PLANNED_CAPABILITIES.contains(&id)
-    }
-
     #[test]
     fn split_keeps_spacing_and_empties() {
         assert_eq!(split_list("a,b"), vec!["a", "b"]);
         assert_eq!(split_list("a,"), vec!["a", ""]);
         assert_eq!(split_list("a, b"), vec!["a", " b"]);
-    }
-
-    #[test]
-    fn kinds_partition_the_known_ids() {
-        for id in crate::model::exposure::ALL_CAPABILITIES {
-            let kinds = [is_ordinary(id), is_journal(id), is_planned(id)];
-            assert_eq!(kinds.iter().filter(|kind| **kind).count(), 1, "id {id}");
-        }
     }
 
     #[test]
