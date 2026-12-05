@@ -4451,7 +4451,12 @@ mod tests {
     ///
     /// Rows arrive as rendered sources-array JSON: most probes use
     /// the default probe row, while binding tests state their own.
-    fn sealed_lines_snapshot_with_rows(lines: &[String], facts: u64, markers: u64, rows: &str) -> String {
+    fn sealed_lines_snapshot_with_rows(
+        lines: &[String],
+        facts: u64,
+        markers: u64,
+        rows: &str,
+    ) -> String {
         sealed_counted_snapshot_with_rows(lines, facts, markers, 0, rows)
     }
 
@@ -4815,9 +4820,8 @@ mod tests {
     #[test]
     fn fact_profile_must_match_coverage_claim() {
         let line = fact_line(0, default_fact_data("inventory", "guest_monotonic_active"));
-        let cover = |rows: &str| {
-            sealed_lines_snapshot_with_rows(std::slice::from_ref(&line), 1, 0, rows)
-        };
+        let cover =
+            |rows: &str| sealed_lines_snapshot_with_rows(std::slice::from_ref(&line), 1, 0, rows);
         let row = |profile: &str, start: &str, end: &str| {
             format!(
                 r#"{{"source_id":"sharing-census","profile_id":"{profile}","window":{{"start_ns":"{start}","end_ns":"{end}"}}}}"#
