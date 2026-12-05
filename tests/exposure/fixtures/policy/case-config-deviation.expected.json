@@ -11,7 +11,7 @@
       "detail_gaps": [],
       "exceptions_applied": [],
       "clock_domain": "guest_monotonic_active",
-      "reason": "rule 'no-unexpected-config': 1 unexpected operations exceed max 0 (evidence [ev-cfg-1]); next: compare the listed evidence against the authored allowlist"
+      "reason": "rule 'no-unexpected-config': 1 unexpected records exceed max 0 (evidence [ev-cfg-1]); next: compare the listed evidence against the authored allowlist"
     }
   ],
   "strict_exit": 5

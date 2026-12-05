@@ -580,6 +580,21 @@ fn cap_list(mut ids: Vec<String>, max: usize) -> (Vec<String>, usize) {
     (ids, rest)
 }
 
+/// Merge capped evidence groups without letting one group
+/// displace another: each group keeps its capped share,
+/// then the union sorts and dedupes like a single list.
+/// Reason counts stay exact regardless of truncation.
+fn merge_evidence(groups: Vec<Vec<String>>) -> Vec<String> {
+    let mut out = Vec::new();
+    for group in groups {
+        let (capped, _) = cap_list(group, MAX_EVIDENCE_IDS);
+        out.extend(capped);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Rendered evidence-list budget in bytes, suffix included:
 /// every reason carries at most four lists plus measured
 /// fixed text (see the proof below), so 160 per list keeps
@@ -1269,7 +1284,7 @@ fn eval_fact_rule(
         "violates" => {
             let (ids, rest) = cap_list(unexpected, MAX_EVIDENCE_IDS);
             let mut reason = format!(
-                "rule '{}': {} unexpected operations exceed max {} (evidence [{}]); next: compare the listed evidence against the authored allowlist",
+                "rule '{}': {} unexpected records exceed max {} (evidence [{}]); next: compare the listed evidence against the authored allowlist",
                 rule.rule_id,
                 ids.len() + rest,
                 rule.limit_max,
@@ -1342,13 +1357,22 @@ fn eval_fact_rule(
             // exceptions that applied and the covered evidence:
             // the outcome stays partial, but the allowlist match
             // is still supporting evidence for this result.
-            let mut evs: Vec<String> = unknown.iter().map(|(id, _)| id.clone()).collect();
-            evs.extend(covered_ids);
+            // Within-limit unexpected records join them: each
+            // group keeps its capped share either way.
+            if !unexpected.is_empty() {
+                details.push(format!(
+                    "{} unexpected records ({} of max {} allowed)",
+                    unexpected.len(),
+                    unexpected.len(),
+                    rule.limit_max
+                ));
+            }
+            let unknown_ids: Vec<String> = unknown.iter().map(|(id, _)| id.clone()).collect();
             PolicyResult {
                 rule_id: rule.rule_id.clone(),
                 scope_id: policy.subject_scope.clone(),
                 result: outcome.to_string(),
-                evidence_ids: cap_list(evs, MAX_EVIDENCE_IDS).0,
+                evidence_ids: merge_evidence(vec![unknown_ids, covered_ids, unexpected]),
                 missing_sources: ctx.missing.to_vec(),
                 detail_gaps: gaps.clone(),
                 exceptions_applied: cap_list(applied, MAX_EVIDENCE_IDS).0,
@@ -1357,25 +1381,22 @@ fn eval_fact_rule(
             }
         }
         "deviates_known" => {
-            // Within-limit unexpected operations are known
+            // Within-limit unexpected records are known
             // evidence too: they join the covered ids and the
             // reason instead of disappearing.
             let covered_total = covered_ids.len();
-            let mut evs = covered_ids;
-            evs.extend(unexpected.iter().cloned());
-            // Overflow folds away; the counts below stay exact.
-            let (ids, _) = cap_list(evs, MAX_EVIDENCE_IDS);
+            let unexpected_total = unexpected.len();
+            let ids = merge_evidence(vec![covered_ids, unexpected]);
             let (names, names_rest) = cap_list(applied, MAX_EVIDENCE_IDS);
             let mut reason = format!(
-                "rule '{}': {} covered operations under exceptions [{}]",
+                "rule '{}': {} covered records under exceptions [{}]",
                 rule.rule_id,
                 covered_total,
                 render_list(&names, names_rest)
             );
-            if !unexpected.is_empty() {
+            if unexpected_total > 0 {
                 reason.push_str(&format!(
-                    " with {} unexpected within max {}",
-                    unexpected.len(),
+                    " with {unexpected_total} unexpected ({unexpected_total} of max {} allowed)",
                     rule.limit_max
                 ));
             }
@@ -1384,7 +1405,7 @@ fn eval_fact_rule(
                 rule_id: rule.rule_id.clone(),
                 scope_id: policy.subject_scope.clone(),
                 result: outcome.to_string(),
-                evidence_ids: ids.clone(),
+                evidence_ids: ids,
                 missing_sources: ctx.missing.to_vec(),
                 detail_gaps: gaps.clone(),
                 exceptions_applied: names.clone(),
@@ -1393,7 +1414,7 @@ fn eval_fact_rule(
             }
         }
         _ => {
-            // Within-limit unexpected operations conform, but
+            // Within-limit unexpected records conform, but
             // the reason states them instead of claiming none.
             let reason = if unexpected.is_empty() {
                 format!(
@@ -1404,10 +1425,11 @@ fn eval_fact_rule(
                 )
             } else {
                 format!(
-                    "rule '{}': {} of {} records matched with {} unexpected within max {}; next: re-evaluate on the next capture",
+                    "rule '{}': {} of {} records matched with {} unexpected ({} of max {} allowed); next: re-evaluate on the next capture",
                     rule.rule_id,
                     matched_ids.len(),
                     facts.len(),
+                    unexpected.len(),
                     unexpected.len(),
                     rule.limit_max
                 )

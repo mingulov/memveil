@@ -253,7 +253,7 @@ fn within_limit_unexpected_operations_report_in_conforms() {
     assert!(
         result
             .reason
-            .contains("1 of 1 records matched with 1 unexpected within max 1"),
+            .contains("1 of 1 records matched with 1 unexpected (1 of max 1 allowed)"),
         "{}",
         result.reason
     );
@@ -272,16 +272,95 @@ fn within_limit_unexpected_operations_report_in_conforms() {
         vec!["ev-1".to_string(), "ev-2".to_string()]
     );
     assert!(
-        result
-            .reason
-            .contains("1 covered operations under exceptions"),
+        result.reason.contains("1 covered records under exceptions"),
         "{}",
         result.reason
     );
     assert!(
-        result.reason.contains("with 1 unexpected within max 1"),
+        result
+            .reason
+            .contains("with 1 unexpected (1 of max 1 allowed)"),
         "{}",
         result.reason
+    );
+}
+
+#[test]
+fn inconclusive_keeps_within_limit_unexpected_visible() {
+    // The inconclusive arm carries within-limit unexpected
+    // records in evidence and reason, like deviates does: an
+    // unsettled capture hides neither the allowlisted match
+    // nor the operation outside the allowlist.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].limit_max = 1;
+    let input = input_bundle(true, false, &[SOURCE], vec![fact("ev-1", "device")], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert_eq!(result.evidence_ids, vec!["ev-1".to_string()]);
+    assert!(
+        result
+            .reason
+            .contains("1 unexpected records (1 of max 1 allowed)"),
+        "{}",
+        result.reason
+    );
+    let input = input_bundle(
+        true,
+        false,
+        &[SOURCE],
+        vec![fact("ev-1", "device"), fact("ev-2", "host-device")],
+        vec![],
+    );
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert_eq!(
+        result.evidence_ids,
+        vec!["ev-1".to_string(), "ev-2".to_string()]
+    );
+}
+
+#[test]
+fn deviates_evidence_cap_protects_both_groups() {
+    // Capped evidence keeps both groups: 1,024 unexpected
+    // records cannot displace the covered one, and 1,024
+    // covered records cannot displace the unexpected one.
+    // Counts stay exact either way.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].limit_max = 1024;
+    let mut facts: Vec<Fact> = (0..1024)
+        .map(|n| fact(&format!("a-{n:04}"), "device"))
+        .collect();
+    facts.push(fact("z-covered", "host-device"));
+    let input = input_bundle(true, true, &[SOURCE], facts, vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "deviates_known");
+    assert!(
+        result.evidence_ids.contains(&"z-covered".to_string()),
+        "covered survives: {:?}…",
+        &result.evidence_ids[..3]
+    );
+    assert!(
+        result
+            .reason
+            .contains("with 1024 unexpected (1024 of max 1024 allowed)"),
+        "{}",
+        result.reason
+    );
+    let mut facts: Vec<Fact> = (0..1024)
+        .map(|n| fact(&format!("a-{n:04}"), "host-device"))
+        .collect();
+    facts.push(fact("zz-unexpected", "device"));
+    let input = input_bundle(true, true, &[SOURCE], facts, vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "deviates_known");
+    assert!(
+        result.evidence_ids.contains(&"zz-unexpected".to_string()),
+        "unexpected survives: {:?}…",
+        &result.evidence_ids[..3]
     );
 }
 
