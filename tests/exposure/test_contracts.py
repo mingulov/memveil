@@ -1819,19 +1819,44 @@ def _require_object_entry_shape(entry):
             raise ValueError("state_evidence must hold strings")
 
 
+def _check_frozen(value, vocab, field, label):
+    """One closed-vocabulary leaf, or raise like Rust."""
+    if not isinstance(value, str) or value not in vocab:
+        raise ValueError("%s outside frozen %s" % (field, label))
+
+
+def _check_catalog(value):
+    """One catalog leaf, or raise like Rust."""
+    if not isinstance(value, str) or value not in SOURCE_CAPABILITIES:
+        raise ValueError("origin_source outside the catalog")
+
+
+# One entry's closed vocabularies in Rust's exact check
+# order: each row names the field, the check kind, and the
+# frozen set when one applies. Every row guards unhashable
+# values first, so malformed leaves refuse as ValueError
+# however this phase is reached.
+OBJECT_VOCAB_ORDER = (
+    ("object_token", "opaque", None),
+    ("object_class", "frozen", (FROZEN_OBJECT_CLASS, "classes")),
+    ("namespace", "frozen", (FROZEN_NAMESPACE, "namespaces")),
+    ("origin_source", "catalog", None),
+    ("lifecycle_status", "frozen", (FROZEN_LIFECYCLE, "states")),
+    ("state", "opaque", None),
+)
+
+
 def _require_object_entry_vocab(entry):
     """One entry's closed vocabularies, in Rust check order."""
-    check_opaque_id(entry.get("object_token"), "object_token")
-    for field, vocab, label in (
-            ("object_class", FROZEN_OBJECT_CLASS, "classes"),
-            ("namespace", FROZEN_NAMESPACE, "namespaces")):
-        if entry.get(field) not in vocab:
-            raise ValueError("%s outside frozen %s" % (field, label))
-    if entry.get("origin_source") not in SOURCE_CAPABILITIES:
-        raise ValueError("origin_source outside the catalog")
-    if entry.get("lifecycle_status") not in FROZEN_LIFECYCLE:
-        raise ValueError("lifecycle_status outside frozen states")
-    check_opaque_id(entry.get("state"), "state")
+    for field, kind, extra in OBJECT_VOCAB_ORDER:
+        value = entry.get(field)
+        if kind == "opaque":
+            check_opaque_id(value, field)
+        elif kind == "catalog":
+            _check_catalog(value)
+        else:
+            vocab, label = extra
+            _check_frozen(value, vocab, field, label)
     for handle in entry.get("state_evidence"):
         check_opaque_id(handle, "state_evidence")
     if "expected_boundary" in entry:
@@ -3513,6 +3538,16 @@ def test_version_gate_precedes_record_content_on_both_sides():
         "lifecycle_status"] = "no-such-status"
     with pytest.raises(ValueError, match="origin_source"):
         rule_satisfied(compound, ["sharing-census"])
+    # Guard order matches Rust shapes-before-content: a
+    # malformed terminal block plus malformed objects
+    # reports the terminal first (mirrors the Rust twin).
+    doubly = json.loads(json.dumps(load("sealed_snapshot.json")))
+    doubly["session"]["quality"]["terminal"]["status"] = []
+    doubly["session"]["exposure"]["objects"] = [5]
+    with pytest.raises(ValueError, match="terminal status"):
+        rule_satisfied(doubly, ["sharing-census"])
+    with pytest.raises(ValueError, match="terminal status"):
+        evidence_incomplete(doubly, ["sharing-census"])
 
 
 def test_scope_mirror_matches_rust_bits():

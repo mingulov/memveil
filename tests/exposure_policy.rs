@@ -1232,6 +1232,36 @@ fn version_gate_precedes_record_content_on_both_paths() {
             err.message
         );
     }
+    // Unhashable vocabulary values refuse like the oracle
+    // twin: each leaf tainted to `[]` in turn.
+    for (leaf, label) in [
+        ("\"object_class\": \"buffer\"", "class"),
+        ("\"namespace\": \"session_token\"", "namespace"),
+        ("\"origin_source\": \"heap-dmabuf-objects\"", "origin"),
+        ("\"lifecycle_status\": \"live\"", "lifecycle"),
+    ] {
+        assert_eq!(SEALED_SNAPSHOT.matches(leaf).count(), 1, "{label}");
+        let head = leaf.split_at(leaf.find(':').expect("colon") + 1).0;
+        let tainted = SEALED_SNAPSHOT.replacen(leaf, &format!("{head} []"), 1);
+        let err = EvalInput::from_snapshot(&tainted, SCOPE.to_string()).expect_err(label);
+        assert!(
+            err.message.contains("snapshot object"),
+            "{label}: {}",
+            err.message
+        );
+    }
+    // Guard order matches the oracle twin: a malformed
+    // terminal block plus malformed objects reports the
+    // terminal first (shapes before content).
+    const TERMINAL: &str = "\"terminal\": {\n        \"status\": \"complete_for_scope\",";
+    assert_eq!(SEALED_SNAPSHOT.matches(TERMINAL).count(), 1);
+    let doubly = splice_objects(
+        &SEALED_SNAPSHOT.replace(TERMINAL, "\"terminal\": {\n        \"status\": [],"),
+        "5",
+    );
+    let err = EvalInput::from_snapshot(&doubly, SCOPE.to_string()).expect_err("terminal first");
+    assert!(err.message.contains("terminal"), "{}", err.message);
+    assert!(!err.message.contains("snapshot object"), "{}", err.message);
 }
 
 #[test]
