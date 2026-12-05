@@ -34,8 +34,7 @@
 //! can express (duplicate ids, references, per-rule counts).
 //!
 use crate::model::exposure::{
-    CLOCK_DOMAINS, PLATFORM_CELLS, POLICY_MAX_BYTES, POLICY_MAX_ID_LEN, POLICY_MAX_ROLE_BINDINGS,
-    is_opaque_id,
+    CLOCK_DOMAINS, PLATFORM_CELLS, POLICY_MAX_BYTES, POLICY_MAX_ID_LEN, is_opaque_id,
 };
 use crate::model::policy::{
     Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy, Prerequisites, Rule,
@@ -517,9 +516,8 @@ fn identifier(value: &Json, what: &str) -> Result<String, ReadError> {
     Ok(raw.to_string())
 }
 
-/// Opaque-shape check shared by [`pair_identifier`] and
-/// [`output_identifier`]: anything the evaluator echoes into
-/// results must already validate there.
+/// Opaque-shape check behind [`pair_identifier`]: anything the
+/// evaluator echoes into results must already validate there.
 fn check_opaque_shape(raw: &str, what: &str) -> Result<(), ReadError> {
     if !is_opaque_id(raw) {
         return Err(ReadError::new(
@@ -547,15 +545,6 @@ fn pair_identifier(value: &Json, what: &str) -> Result<String, ReadError> {
             format!("{what} must not contain ':' (exception references join on ':')"),
         ));
     }
-    check_opaque_shape(&raw, what)?;
-    Ok(raw)
-}
-
-/// Evaluated-output identifier: [`identifier`] narrowed to the model
-/// opaque shape. Anything the evaluator echoes into results must
-/// already validate there; anything else stays on [`identifier`].
-fn output_identifier(value: &Json, what: &str) -> Result<String, ReadError> {
-    let raw = identifier(value, what)?;
     check_opaque_shape(&raw, what)?;
     Ok(raw)
 }
@@ -609,14 +598,9 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         ));
     }
     let policy_id = identifier(field(top, "policy_id", "policy")?, "policy_id")?;
-    let scope_raw = text(field(top, "subject_scope", "policy")?, "subject_scope")?;
-    if scope_raw.is_empty() {
-        return Err(ReadError::new(
-            "empty-scope",
-            "subject_scope is empty".to_string(),
-        ));
-    }
-    let subject_scope = output_identifier(field(top, "subject_scope", "policy")?, "subject_scope")?;
+    // Scope identity reads as text; the model backstop owns its
+    // shape, like every structural check.
+    let subject_scope = text(field(top, "subject_scope", "policy")?, "subject_scope")?.to_string();
     let applies = obj(field(top, "applies_to", "policy")?, "applies_to")?;
     unknown_fields(applies, &["platform", "profile"], "applies_to")?;
     let platform = identifier(field(applies, "platform", "applies_to")?, "platform")?;
@@ -660,15 +644,8 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         .map(|(_, v)| v)
     {
         let pairs = obj(bindings, "role_bindings")?;
-        if pairs.len() > POLICY_MAX_ROLE_BINDINGS {
-            return Err(ReadError::new(
-                "too-many-bindings",
-                format!(
-                    "{} role bindings exceed {POLICY_MAX_ROLE_BINDINGS}",
-                    pairs.len()
-                ),
-            ));
-        }
+        // Keys and targets parse here; the count belongs to the
+        // model backstop.
         for (key, value) in pairs {
             if !is_id(key) {
                 return Err(ReadError::new(
@@ -733,10 +710,10 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         prerequisites,
         expected_findings,
     };
-    // Shared backstop: the reader's inline checks give precise
-    // positions while building; the model gate re-verifies the
-    // built policy so both paths enforce one language. This
-    // never fires unless the builder drifts from the gate.
+    // Shared backstop: the only structural enforcement on the
+    // file path. The reader parses shapes above; the model gate
+    // judges the built policy, so both paths share one
+    // implementation with identical codes.
     validate_policy(&policy).map_err(|err| ReadError::new(err.code, err.message))?;
     Ok(policy)
 }

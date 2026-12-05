@@ -391,8 +391,8 @@ fn replayed_sources(snapshot: &str) -> Vec<String> {
 /// incomplete persisted source reaches the gate unchanged.
 fn seal_verdict(snapshot: &str) -> RuleOutcome {
     let report = verify_sealed_snapshot(snapshot).expect("snapshot parses");
-    let terminal = snapshot_terminal_status(snapshot).expect("snapshot carries terminal");
     let scope = snapshot_scope_inputs(snapshot).expect("snapshot carries scope");
+    let terminal = scope.terminal_status.clone();
     let owned = replayed_sources(snapshot);
     let sources: Vec<&str> = owned.iter().map(String::as_str).collect();
     let evidence =

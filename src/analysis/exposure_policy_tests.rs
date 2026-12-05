@@ -1691,6 +1691,31 @@ fn code_built_policy_faces_the_reader_gate() {
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
     let err = evaluate(&policy, &input).expect_err("duplicate required refuses");
     assert!(err.message.contains("duplicate-source"), "{}", err.message);
+    // Scopes echo into evaluated output, so the gate owns
+    // their shape; role bindings stay count-bounded. Both
+    // refuse with the reader's codes on either path.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.subject_scope = "s".repeat(65);
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("long scope refuses");
+    assert!(err.message.contains("bad-id"), "{}", err.message);
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.subject_scope = String::new();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("empty scope refuses");
+    assert!(err.message.contains("empty-scope"), "{}", err.message);
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.subject_scope = "-leading-dash".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("shapeless scope refuses");
+    assert!(err.message.contains("bad-id-shape"), "{}", err.message);
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.role_bindings = (0..1025)
+        .map(|n| (format!("r{n}"), "x".to_string()))
+        .collect();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("crowded bindings refuse");
+    assert!(err.message.contains("too-many-bindings"), "{}", err.message);
     // Obligation clocks face the frozen vocabulary: a code-built
     // clock no reader would admit cannot manufacture a duration
     // violation.
@@ -1814,6 +1839,7 @@ fn non_required_lossy_source_blocks_absence() {
         "{}",
         result.reason
     );
+    assert_eq!(result.missing_sources, vec!["dma-virtio-paths".to_string()]);
     let text = capability_policy(
         r#""selector": {"capability": "dma-paths", "semantics": "request"}"#,
         r#""required_sources": ["sharing-census"]"#,
@@ -1852,7 +1878,18 @@ fn non_required_lossy_source_blocks_absence() {
         objects: vec![],
     };
     let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "violates");
+    let result = only(&out.results);
+    assert_eq!(result.result, "violates");
+    // The proved violation keeps the remaining gap visible in
+    // the field and the reason alike.
+    assert_eq!(result.missing_sources, vec!["dma-virtio-paths".to_string()]);
+    assert!(
+        result
+            .reason
+            .contains("complete detail missing for: [dma-virtio-paths]"),
+        "{}",
+        result.reason
+    );
 }
 
 #[test]
@@ -2105,6 +2142,7 @@ fn detail_incomplete_origin_blocks_obligation() {
         "{}",
         result.reason
     );
+    assert_eq!(result.missing_sources, vec![SOURCE.to_string()]);
 }
 
 #[test]
@@ -2136,7 +2174,16 @@ fn usable_without_complete_detail_blocks_absence() {
         objects: vec![],
     };
     let out = evaluate(&policy, &input).expect("evaluate");
-    assert_eq!(only(&out.results).result, "violates");
+    let result = only(&out.results);
+    assert_eq!(result.result, "violates");
+    assert_eq!(result.missing_sources, vec![SOURCE.to_string()]);
+    assert!(
+        result
+            .reason
+            .contains("complete detail missing for: [dma-virtio-paths]"),
+        "{}",
+        result.reason
+    );
 }
 
 #[test]
@@ -2199,6 +2246,45 @@ fn class_only_violation_survives_unresolved_scope() {
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![object("tok-1", "live")]);
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "violates");
+}
+
+#[test]
+fn class_only_violation_keeps_one_lossy_source_visible() {
+    // An otherwise-complete scope with one lossy source: the
+    // proved class-only violation still reports, with the
+    // remaining gap visible in the field and the reason.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
+    let scope = scope_bundle_detail(
+        true,
+        true,
+        &[
+            ("dma-virtio-paths", true, true),
+            ("sharing-census", true, false),
+        ],
+    );
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![object("tok-1", "live")],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "violates");
+    assert_eq!(result.missing_sources, vec!["sharing-census".to_string()]);
+    assert!(
+        result
+            .reason
+            .contains("complete detail missing for: [sharing-census]"),
+        "{}",
+        result.reason
+    );
 }
 
 #[test]

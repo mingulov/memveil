@@ -2358,7 +2358,7 @@ fn line_session(fields: &[(String, JsonValue)]) -> Option<String> {
 /// binding binary-searches instead of rescanning rows.
 struct SourceClaims {
     profiles: HashSet<String>,
-    spans: Vec<(String, Vec<(u64, u64)>)>,
+    spans: HashMap<String, Vec<(u64, u64)>>,
 }
 
 /// True when sorted disjoint spans cover one instant.
@@ -2408,18 +2408,19 @@ fn coverage_index(session: &[(String, JsonValue)]) -> HashMap<String, SourceClai
         };
         let claims = index.entry(source.clone()).or_insert_with(|| SourceClaims {
             profiles: HashSet::new(),
-            spans: Vec::new(),
+            spans: HashMap::new(),
         });
         claims.profiles.insert(profile.clone());
         if let Some((from, to)) = window {
-            match claims.spans.iter_mut().find(|(p, _)| *p == *profile) {
-                Some((_, spans)) => spans.push((from, to)),
-                None => claims.spans.push((profile.clone(), vec![(from, to)])),
-            }
+            claims
+                .spans
+                .entry(profile.clone())
+                .or_default()
+                .push((from, to));
         }
     }
     for claims in index.values_mut() {
-        for (_, spans) in &mut claims.spans {
+        for spans in claims.spans.values_mut() {
             spans.sort();
             let mut merged: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
             for (from, to) in spans.drain(..) {
@@ -2742,12 +2743,8 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                                             (Some(ts), Some(profile))
                                                 if !claims.spans.is_empty() =>
                                             {
-                                                match claims
-                                                    .spans
-                                                    .iter()
-                                                    .find(|(claimed, _)| *claimed == profile)
-                                                {
-                                                    Some((_, spans)) => span_hits(spans, ts),
+                                                match claims.spans.get(&profile) {
+                                                    Some(spans) => span_hits(spans, ts),
                                                     None => false,
                                                 }
                                             }
@@ -2932,7 +2929,10 @@ pub fn sealed_evidence_keys(text: &str) -> Result<Vec<SealedEvidenceKey>, SealEr
 /// Read the session terminal-channel status from a snapshot.
 ///
 /// The status names the snapshot's own settlement; callers compare
-/// it against the settled label rather than assuming it.
+/// it against the settled label rather than assuming it. Status
+/// alone never settles (settlement also needs known-zero loss
+/// plus finalization): callers deciding settlement use
+/// [`snapshot_scope_inputs`], which reads the bundle once.
 pub fn snapshot_terminal_status(text: &str) -> Result<String, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -3172,7 +3172,7 @@ fn fold_row(fold: &mut SourceFold, fields: &[(String, JsonValue)]) -> Result<(),
     let Some(JsonValue::Str(status)) = find_field(fields, "status") else {
         return Err(SealError::new("status", "expected string"));
     };
-    let usable = coverage_usable(fields);
+    let (usable, span) = decode_coverage_row(fields);
     // Spans group by observed (subject, phase): time never joins
     // across different observation scopes.
     let subject = match find_field(fields, "subject_id") {
@@ -3184,7 +3184,7 @@ fn fold_row(fold: &mut SourceFold, fields: &[(String, JsonValue)]) -> Result<(),
         _ => String::new(),
     };
     let spans = fold.groups.entry((subject, phase)).or_default();
-    match coverage_detail_span(fields) {
+    match span {
         Some(span) => spans.push(span),
         None => fold.all_complete = false,
     }
@@ -3279,7 +3279,10 @@ pub struct ScopeInputs {
 ///
 /// Mirrors the single-shot readers exactly (same missing-shape
 /// errors, same worst-first folding); the scope constructor
-/// uses this instead of re-parsing per source.
+/// uses this instead of re-parsing per source. Row count stays
+/// uncapped by design (the schema's 64-row authoring cap is not
+/// a runtime refusal): the fold is linear in input, one pass
+/// with hashed membership, like the seal over lines.
 pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -3634,51 +3637,41 @@ fn coverage_from_entry(fields: &[(String, JsonValue)]) -> Option<CoverageSource>
 
 /// True when a coverage entry validates with a usable quality channel.
 ///
-/// The entry builds a [`CoverageSource`] passing
-/// the model validator — catalog membership, capability pairing,
-/// identifier shapes, window order, and channel statuses — and at
-/// least one channel reports a usable status. Anything else counts
-/// as unusable, failing closed rather than satisfying. Membership
-/// reuses the model validator's frozen tables, never a copy.
-fn coverage_usable(fields: &[(String, JsonValue)]) -> bool {
+/// Decode one coverage row once for usability and detail.
+///
+/// The entry builds a [`CoverageSource`] passing the model
+/// validator — catalog membership, capability pairing,
+/// identifier shapes, window order, and channel statuses —
+/// over a nonempty window; a zero-width row observes nothing,
+/// however its channels read. Usability needs at least one
+/// usable-status channel. The detail span additionally needs
+/// the detail channel complete with known-zero loss: a
+/// partial or denied channel, a stated nonzero loss, or an
+/// unknown (null) loss leaves loss unaccounted, and loss is
+/// never converted to zero. A row counts toward cover exactly
+/// when it counts here. Membership reuses the model
+/// validator's frozen tables, never a copy.
+fn decode_coverage_row(fields: &[(String, JsonValue)]) -> (bool, Option<(u64, u64)>) {
     let Some(coverage) = coverage_from_entry(fields) else {
-        return false;
+        return (false, None);
     };
     if coverage.validate().is_err() {
-        return false;
+        return (false, None);
     }
-    // A zero-width row observes no window and vouches nothing,
-    // however its channels read.
     if coverage.window_start_ns >= coverage.window_end_ns {
-        return false;
+        return (false, None);
     }
-    coverage
+    let usable = coverage
         .quality
         .iter()
-        .any(|channel| channel.status == "complete_for_scope" || channel.status == "partial")
-}
-
-/// The observed span of a detail-complete row, when it is one.
-///
-/// Absence claims need the detail stream complete for the whole
-/// row with known-zero loss: a partial or denied channel, a
-/// stated nonzero loss, or an unknown (null) loss leaves loss
-/// unaccounted, and loss is never converted to zero. Like
-/// usability, this needs a valid row over a nonempty window.
-/// A row counts toward cover exactly when it counts here.
-fn coverage_detail_span(fields: &[(String, JsonValue)]) -> Option<(u64, u64)> {
-    let coverage = coverage_from_entry(fields)?;
-    if coverage.validate().is_err() {
-        return None;
-    }
-    if coverage.window_start_ns >= coverage.window_end_ns {
-        return None;
-    }
+        .any(|channel| channel.status == "complete_for_scope" || channel.status == "partial");
     let detail = &coverage.quality[DETAIL];
-    if detail.status != "complete_for_scope" || detail.loss != Some(0) {
-        return None;
-    }
-    Some((coverage.window_start_ns, coverage.window_end_ns))
+    let span = if detail.status == "complete_for_scope" && detail.loss == Some(0) {
+        Some((coverage.window_start_ns, coverage.window_end_ns))
+    } else {
+        None
+    };
+    (usable, span)
 }
 
 /// True when detail-complete spans cover the capture window.

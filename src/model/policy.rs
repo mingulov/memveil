@@ -180,9 +180,11 @@ impl std::fmt::Display for PolicyError {
 
 /// Check a parsed or code-built policy's structure.
 ///
-/// Rules number within the file bound with unique ids and
-/// nonempty selectors without repeated fields; required sources
-/// are nonempty, bounded, catalogued, and unique; selectors
+/// Scopes stay nonempty opaque identifiers within the id bound
+/// and role bindings within their count bound; rules number
+/// within the file bound with unique ids and nonempty
+/// selectors without repeated fields; required sources are
+/// nonempty, bounded, catalogued, and unique; selectors
 /// carry only their kind's fields (fact rules take
 /// [`FACT_SELECTOR_FIELDS`], obligation rules take
 /// [`OBJECT_SELECTOR_FIELDS`]); grants and windows stay on
@@ -207,16 +209,31 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
     use super::exposure::{EXPOSURE_SOURCES, POLICY_MAX_RULES, POLICY_MAX_SOURCES};
     use std::collections::{HashMap, HashSet};
 
-    if policy.rules.is_empty() {
+    // Document order: scope, then sources, bindings, rules,
+    // exceptions. The scope echoes into evaluated output, so
+    // the gate owns its shape; keys and notes stay reader-only
+    // (never evaluated).
+    if policy.subject_scope.is_empty() {
         return Err(PolicyError::new(
             "empty-scope",
-            "rules are empty".to_string(),
+            "subject_scope is empty".to_string(),
         ));
     }
-    if policy.rules.len() > POLICY_MAX_RULES {
+    if policy.subject_scope.len() > super::exposure::POLICY_MAX_ID_LEN
+        || !policy
+            .subject_scope
+            .bytes()
+            .all(|byte| (0x21..=0x7E).contains(&byte))
+    {
         return Err(PolicyError::new(
-            "too-many-rules",
-            format!("{} rules exceed {POLICY_MAX_RULES}", policy.rules.len()),
+            "bad-id",
+            "subject_scope must be 1..=64 ASCII identifier bytes".to_string(),
+        ));
+    }
+    if !super::exposure::is_opaque_id(&policy.subject_scope) {
+        return Err(PolicyError::new(
+            "bad-id-shape",
+            "subject_scope must be an opaque identifier (echoed into evaluated output)".to_string(),
         ));
     }
     if policy.required_sources.is_empty() {
@@ -234,8 +251,31 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
             ),
         ));
     }
-    // Order mirrors the reader minus identifier shapes (those
-    // stay reader-only): catalog membership, then duplicates.
+    if policy.role_bindings.len() > super::exposure::POLICY_MAX_ROLE_BINDINGS {
+        return Err(PolicyError::new(
+            "too-many-bindings",
+            format!(
+                "{} role bindings exceed {}",
+                policy.role_bindings.len(),
+                super::exposure::POLICY_MAX_ROLE_BINDINGS
+            ),
+        ));
+    }
+    if policy.rules.is_empty() {
+        return Err(PolicyError::new(
+            "empty-scope",
+            "rules are empty".to_string(),
+        ));
+    }
+    if policy.rules.len() > POLICY_MAX_RULES {
+        return Err(PolicyError::new(
+            "too-many-rules",
+            format!("{} rules exceed {POLICY_MAX_RULES}", policy.rules.len()),
+        ));
+    }
+    // Required sources follow catalog membership, then
+    // duplicates (rule ids, binding keys, and notes keep their
+    // reader-only shape checks).
     let mut seen_sources: HashSet<&str> = HashSet::with_capacity(policy.required_sources.len());
     for source in &policy.required_sources {
         if !EXPOSURE_SOURCES.contains(&source.as_str()) {

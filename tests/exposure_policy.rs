@@ -1139,13 +1139,41 @@ fn reader_reports_backstop_codes() {
         &format!(r#""required_sources": {many}"#),
     );
     assert_eq!(refuse_code(&text), "too-many-sources");
+    let text = CLOSED_POLICY.replace(
+        r#""subject_scope": "virtio-queue-lifetimes""#,
+        &format!(r#""subject_scope": "{}""#, "s".repeat(65)),
+    );
+    assert_eq!(refuse_code(&text), "bad-id");
+    let text = CLOSED_POLICY.replace(
+        r#""subject_scope": "virtio-queue-lifetimes""#,
+        r#""subject_scope": """#,
+    );
+    assert_eq!(refuse_code(&text), "empty-scope");
+    let text = CLOSED_POLICY.replace(
+        r#""subject_scope": "virtio-queue-lifetimes""#,
+        r#""subject_scope": "-leading-dash""#,
+    );
+    assert_eq!(refuse_code(&text), "bad-id-shape");
+    let mut bindings = String::from("{");
+    for n in 0..1025 {
+        if n > 0 {
+            bindings.push(',');
+        }
+        bindings.push_str(&format!(r#""r{n}": "x""#));
+    }
+    bindings.push('}');
+    let text = CLOSED_POLICY.replace(
+        r#""role_bindings": {}"#,
+        &format!(r#""role_bindings": {bindings}"#),
+    );
+    assert_eq!(refuse_code(&text), "too-many-bindings");
 }
 
 #[test]
 fn gate_stays_linear_at_bounds() {
     // The structural gate hashes its sets: a bound-sized
     // code-built policy (1,024 rules x 64 exceptions) validates
-    // in well under a second even unoptimized, not a minute.
+    // in seconds even unoptimized, not a minute.
     let base = parse_policy_text(CLOSED_POLICY).expect("parse");
     let mut policy = base.clone();
     policy.rules = Vec::with_capacity(1024);
@@ -1167,7 +1195,7 @@ fn gate_stays_linear_at_bounds() {
     memveil::model::policy::validate_policy(&policy).expect("at-bound policy validates");
     let elapsed = start.elapsed();
     assert!(
-        elapsed < std::time::Duration::from_secs(10),
+        elapsed < std::time::Duration::from_secs(5),
         "bound-sized gate took {elapsed:?}"
     );
 }
@@ -1190,6 +1218,28 @@ fn compound_selector_defects_report_first_code_on_both_paths() {
     ];
     let err = memveil::model::policy::validate_policy(&policy).expect_err("refuses");
     assert_eq!(err.code, "unknown-field");
+}
+
+#[test]
+fn compound_section_defects_follow_document_order_on_both_paths() {
+    // The scope precedes rules in the document, so a bad scope
+    // plus empty rules reports the scope first on both paths.
+    let text = CLOSED_POLICY
+        .replace(
+            r#""subject_scope": "virtio-queue-lifetimes""#,
+            &format!(r#""subject_scope": "{}""#, "s".repeat(65)),
+        )
+        .replace(
+            "  \"rules\": [\n    {\n      \"rule_id\": \"no-unexpected-queue\",\n      \"selector\": {\"capability\": \"dma-paths\", \"source_id\": \"dma-virtio-paths\", \"semantics\": \"request\"},\n      \"permitted\": \"allowlisted-only\",\n      \"limit\": {\"window\": \"capture\", \"max\": \"0\"},\n      \"obligation\": null\n    }\n  ],",
+            "  \"rules\": [],",
+        );
+    assert_ne!(text, CLOSED_POLICY);
+    assert_eq!(refuse_code(&text), "bad-id");
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.subject_scope = "s".repeat(65);
+    policy.rules.clear();
+    let err = memveil::model::policy::validate_policy(&policy).expect_err("refuses");
+    assert_eq!(err.code, "bad-id");
 }
 
 #[test]

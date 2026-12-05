@@ -1170,9 +1170,13 @@ def seal_verified(snapshot):
             rows.append((profile, span))
     # Per-profile merged spans precompute once per snapshot:
     # binding binary-searches instead of rescanning rows per
-    # fact, like the Rust index.
+    # fact, like the Rust index. Windowless fallbacks hash
+    # claimed profiles per source for the same reason.
     windowed = {}
+    claimed = {}
     for source, rows in coverage.items():
+        claimed[source] = set(
+            profile for (profile, _) in rows if profile is not None)
         by_profile = {}
         for (profile, span) in rows:
             if span is not None:
@@ -1247,7 +1251,7 @@ def seal_verified(snapshot):
                     hit = at >= 0 and stamp < spans[at][1]
                 if not hit:
                     return False
-            elif not any(profile == got for (profile, _) in rows):
+            elif got not in claimed[data.get("source_id")]:
                 return False
         elif not non_fact_fields_valid(event, contract, devices):
             return False
