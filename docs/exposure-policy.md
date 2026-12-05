@@ -86,8 +86,13 @@ source without usable evidence is missing; a capability selector
 whose owning sources are not all required or usable stays
 unresolved on the absence path.
 Only a sealed, settled capture with complete usable sources
-can conform, and an empty evaluation is inconclusive, never
-a vacuous pass. Every emitted result re-validates before
+can conform, and every required source additionally needs an
+exactly completed detail stream: usable-but-lossy evidence
+proves presence, never absence. An empty evaluation is
+inconclusive, never a vacuous pass. (The snapshot verdict
+answers the complementary question — whether the collection
+ran — not whether the policy holds.) Every emitted result
+re-validates before
 return, so even a mutated policy cannot smuggle out an
 invalid result.
 

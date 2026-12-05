@@ -58,6 +58,12 @@ const SEALED_EMPTY_STREAM: &str =
     include_str!("exposure/fixtures/contracts/sealed_empty_stream.json");
 const SEALED_MIXED_PROFILES: &str =
     include_str!("exposure/fixtures/contracts/sealed_mixed_profiles.json");
+const SEALED_DETAIL_DENIED: &str =
+    include_str!("exposure/fixtures/contracts/sealed_detail_denied.json");
+const SEALED_EMPTY_DETAIL_DENIED: &str =
+    include_str!("exposure/fixtures/contracts/sealed_empty_detail_denied.json");
+const SEALED_EMPTY_ZERO_WINDOW: &str =
+    include_str!("exposure/fixtures/contracts/sealed_empty_zero_window.json");
 
 fn capability_policy(selector: &str, required: &str) -> String {
     CLOSED_POLICY
@@ -684,6 +690,56 @@ fn bundle_from_snapshot_replays_verified_records() {
     let err = EvalInput::from_snapshot(SEALED_MIXED_PROFILES, SCOPE.to_string())
         .expect_err("mixed profiles refuse");
     assert!(err.message.contains("unanimous"), "{}", err.message);
+}
+
+#[test]
+fn detail_denied_blocks_absence_but_keeps_presence() {
+    // Baseline-complete detail-denied coverage replays its
+    // facts (violation reports) but proves no absence.
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let bundle = EvalInput::from_snapshot(SEALED_DETAIL_DENIED, SCOPE.to_string())
+        .expect("detail-denied bytes bind");
+    assert_eq!(bundle.facts().len(), 2);
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    assert_eq!(only(&out.results).result, "violates");
+    let bundle = EvalInput::from_snapshot(SEALED_EMPTY_DETAIL_DENIED, SCOPE.to_string())
+        .expect("empty detail-denied bytes bind");
+    assert!(bundle.facts().is_empty());
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("lacks complete detail"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn zero_width_coverage_is_unusable() {
+    // A row observing an empty window vouches nothing: the
+    // source reads missing even with complete channels.
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let bundle = EvalInput::from_snapshot(SEALED_EMPTY_ZERO_WINDOW, SCOPE.to_string())
+        .expect("zero-width bytes bind");
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "unavailable");
+    assert_eq!(result.missing_sources, vec!["sharing-census".to_string()]);
 }
 
 #[test]

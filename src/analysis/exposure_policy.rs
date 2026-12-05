@@ -33,6 +33,13 @@
 //! emitted result against internal bugs. The layers overlap on
 //! purpose; no single layer trusts another.
 //!
+//! This evaluator proves policy compliance (no unexpected
+//! operations), never collection liveness: that is the snapshot
+//! verdict's job (`exposure_quality`). Conformance additionally
+//! needs exactly completed detail on every required source,
+//! since a usable-but-lossy stream cannot prove absence; only
+//! matched violations escape that gate.
+//!
 //! The frozen label lists below transcribe catalog
 //! `exposure_catalog_version 0.1.1`; the Python artifact
 //! suite pins them against `profiles/exposure/catalog.json`
@@ -210,6 +217,16 @@ pub(crate) struct SourceEvidence {
 /// forging them misroutes an evaluation but can never upgrade its
 /// trust. Scopes run on the schema-defined capture-window frame,
 /// which needs no field because no other frame can occur.
+/// One source's standing in a verified scope: usable means
+/// some channel carries evidence; detail-complete means the
+/// detail stream exactly completed every covering row, which
+/// absence claims additionally need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScopeStanding {
+    usable: bool,
+    detail_complete: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VerifiedScope {
     scope_id: String,
@@ -218,7 +235,7 @@ pub(crate) struct VerifiedScope {
     settled: bool,
     platform_cell: String,
     profile: String,
-    sources: Vec<(String, bool)>,
+    sources: Vec<(String, ScopeStanding)>,
 }
 
 /// Scope attestation refusal.
@@ -271,7 +288,7 @@ impl VerifiedScope {
                 });
             }
         }
-        let mut resolved: Vec<(String, bool)> = Vec::with_capacity(sources.len());
+        let mut resolved: Vec<(String, ScopeStanding)> = Vec::with_capacity(sources.len());
         for entry in &sources {
             if !EXPOSURE_SOURCES.contains(&entry.source.as_str()) {
                 return Err(ScopeError {
@@ -283,17 +300,32 @@ impl VerifiedScope {
                 entry.evidence.present,
                 entry.evidence.quality_usable,
             );
+            let detail_complete = entry.evidence.detail_complete;
+            // Detail-complete implies usable (detail is a
+            // channel): anything else is incoherent evidence.
+            if detail_complete && !usable {
+                return Err(ScopeError {
+                    message: format!(
+                        "source {:?} claims complete detail without usable evidence",
+                        entry.source
+                    ),
+                });
+            }
+            let standing = ScopeStanding {
+                usable,
+                detail_complete,
+            };
             match resolved.iter().find(|(name, _)| name == &entry.source) {
-                Some((_, known)) if *known != usable => {
+                Some((_, known)) if *known != standing => {
                     return Err(ScopeError {
                         message: format!(
-                            "source {:?} attested both usable and unusable",
+                            "source {:?} attested contradictory standings",
                             entry.source
                         ),
                     });
                 }
                 Some(_) => {}
-                None => resolved.push((entry.source.clone(), usable)),
+                None => resolved.push((entry.source.clone(), standing)),
             }
         }
         Ok(Self {
@@ -311,7 +343,15 @@ impl VerifiedScope {
     fn usable(&self, source: &str) -> bool {
         self.sources
             .iter()
-            .any(|(name, usable)| name == source && *usable)
+            .any(|(name, standing)| name == source && standing.usable)
+    }
+
+    /// True when the source's detail stream exactly completed
+    /// every covering row: the absence-soundness gate.
+    fn detail_complete(&self, source: &str) -> bool {
+        self.sources
+            .iter()
+            .any(|(name, standing)| name == source && standing.detail_complete)
     }
 
     /// Absence is proved only by a sealed, settled capture;
@@ -690,13 +730,25 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
         .collect();
     missing.sort();
     missing.dedup();
+    // Detail gaps: required sources usable enough to observe but
+    // without an exactly completed detail stream. Absence claims
+    // cannot settle over them (loss is never converted to zero),
+    // while proved violations still report.
+    let mut detail_gaps: Vec<String> = policy
+        .required_sources
+        .iter()
+        .filter(|source| input.scope.usable(source) && !input.scope.detail_complete(source))
+        .cloned()
+        .collect();
+    detail_gaps.sort();
+    detail_gaps.dedup();
     let mut results = Vec::with_capacity(policy.rules.len());
     let mut matched_all: Vec<String> = Vec::new();
     for rule in &policy.rules {
         let (result, matched) = if rule.obligation.is_some() {
-            eval_obligation_rule(policy, input, &objects, &missing, rule)
+            eval_obligation_rule(policy, input, &objects, &missing, &detail_gaps, rule)
         } else {
-            eval_fact_rule(policy, input, &facts, &missing, rule)
+            eval_fact_rule(policy, input, &facts, &missing, &detail_gaps, rule)
         };
         matched_all.extend(matched);
         results.push(result);
@@ -707,16 +759,22 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
     let mut unselected: Vec<String> = facts
         .iter()
         .map(|fact| fact.evidence_id.clone())
-        .filter(|id| !matched_all.contains(id))
+        .filter(|id| matched_all.binary_search(id).is_err())
         .collect();
     unselected.sort();
     // Output backstop: every result validates before return, so a
     // mutated policy or record can never smuggle an invalid result
-    // past the input checks. A failure here is an internal
-    // invariant break, never a verdict.
+    // past the input checks. A failure names the rule and the
+    // model rejection: the usual cause is a record handle that
+    // passes input validation but exceeds the output bound, which
+    // refuses loudly here rather than emitting invalid output or
+    // hiding the finding.
     for result in &results {
         result.validate().map_err(|err| EvalError {
-            message: format!("evaluator emitted invalid output: {err}"),
+            message: format!(
+                "result for rule '{}' failed output validation ({err})",
+                result.rule_id
+            ),
         })?;
     }
     Ok(Evaluation {
@@ -812,6 +870,7 @@ fn eval_fact_rule(
     input: &EvalInput,
     facts: &[&Fact],
     missing: &[String],
+    detail_gaps: &[String],
     rule: &Rule,
 ) -> (PolicyResult, Vec<String>) {
     let clock_bad = policy.clock != WINDOW_CLOCK_DOMAIN;
@@ -820,7 +879,15 @@ fn eval_fact_rule(
     // unresolved capability must not hide a matched violation
     // (presence wins), only an absence claim.
     let mut capability_unresolved = Vec::new();
+    let mut has_capability = false;
+    let mut explicit_source: Option<&str> = None;
     for (field, value) in &rule.selector {
+        if field == "capability" {
+            has_capability = true;
+        }
+        if field == "source_id" {
+            explicit_source = Some(value);
+        }
         if is_deferred(field) {
             selector_details.push(format!("deferred selector field '{field}'"));
             continue;
@@ -836,24 +903,36 @@ fn eval_fact_rule(
         {
             selector_details.push(format!("unresolved source '{value}'"));
         }
-        // A known capability resolves only when every owning
-        // source is required or usable: an absence claim over the
-        // capability needs the whole capability observed, and a
-        // capability with no owning source stays unresolved.
-        if field == "capability" && ALL_CAPABILITIES.contains(&value.as_str()) {
-            let implied = capability_sources(value);
-            let resolved = !implied.is_empty()
-                && implied.iter().all(|source| {
-                    policy
-                        .required_sources
-                        .iter()
-                        .any(|want| want.as_str() == *source)
-                        || input.scope.usable(source)
-                });
-            if !resolved {
-                capability_unresolved.push(format!("unresolved capability '{value}'"));
+    }
+    // An explicit source narrows any capability to itself (the
+    // rule selects the intersection); a lone capability needs
+    // every owning source observed; a rule with no source
+    // dimension at all claims every source and needs a globally
+    // observed scope. A capability with no owning source stays
+    // unresolved.
+    let implied: Vec<&str> = match (explicit_source, has_capability) {
+        (Some(only), _) => vec![only],
+        (None, true) => {
+            let mut owned = Vec::new();
+            for (field, value) in &rule.selector {
+                if field == "capability" && ALL_CAPABILITIES.contains(&value.as_str()) {
+                    owned.extend(capability_sources(value));
+                }
             }
+            owned
         }
+        (None, false) => EXPOSURE_SOURCES.to_vec(),
+    };
+    let source_resolved = !implied.is_empty()
+        && implied.iter().all(|source| {
+            policy
+                .required_sources
+                .iter()
+                .any(|want| want.as_str() == *source)
+                || input.scope.usable(source)
+        });
+    if (has_capability || explicit_source.is_none()) && !source_resolved {
+        capability_unresolved.push("unresolved rule source dimension".to_string());
     }
     if !selector_details.is_empty() {
         if !missing.is_empty() {
@@ -958,15 +1037,25 @@ fn eval_fact_rule(
         .iter()
         .map(|fact| fact.evidence_id.clone())
         .collect();
+    // Membership checks run against a sorted copy; the emitted
+    // list keeps matched order for stable output.
+    let mut covered_sorted = covered_ids.clone();
+    covered_sorted.sort();
+    covered_sorted.dedup();
     let unexpected: Vec<String> = matched
         .iter()
         .map(|fact| fact.evidence_id.clone())
-        .filter(|id| !covered_ids.contains(id))
+        .filter(|id| covered_sorted.binary_search(id).is_err())
         .collect();
     let outcome = if unexpected.len() as u64 > rule.limit_max {
         "violates"
     } else if !missing.is_empty() {
         "unavailable"
+    } else if !detail_gaps.is_empty() {
+        // Usable but detail-incomplete sources block absence
+        // before rule-level gaps: loss is never converted to
+        // zero, however the selector resolves.
+        "inconclusive"
     } else if !capability_unresolved.is_empty() {
         // An unresolved capability outranks unknown records and
         // unproved absence on the no-violation path: the rule
@@ -1033,6 +1122,9 @@ fn eval_fact_rule(
         },
         "inconclusive" => {
             let mut details: Vec<String> = Vec::new();
+            for gap in detail_gaps {
+                details.push(format!("source '{gap}' lacks complete detail evidence"));
+            }
             details.extend(capability_unresolved.clone());
             if !input.scope.absence_proved() {
                 details.push("capture unsealed or unsettled; absence unproved".to_string());
@@ -1117,6 +1209,7 @@ fn eval_obligation_rule(
     input: &EvalInput,
     objects: &[&Object],
     missing: &[String],
+    detail_gaps: &[String],
     rule: &Rule,
 ) -> (PolicyResult, Vec<String>) {
     let obligation = rule.obligation.as_ref().expect("obligation rule");
@@ -1142,14 +1235,14 @@ fn eval_obligation_rule(
     // An object class without a source dimension claims every
     // origin at once: without an object-class-to-source map, that
     // global claim resolves only under a globally observed scope,
-    // where absence is genuinely proved.
-    if !has_source
+    // where absence is genuinely proved. Like capability
+    // resolution, it stays out of the early return: an unresolved
+    // class must not hide a matched violation (presence wins),
+    // only an absence claim.
+    let class_unresolved = !has_source
         && !EXPOSURE_SOURCES.iter().all(|source| {
             policy.required_sources.iter().any(|want| want == source) || input.scope.usable(source)
-        })
-    {
-        selector_details.push("unresolved object class without a source dimension".to_string());
-    }
+        });
     if !selector_details.is_empty() {
         if !missing.is_empty() {
             let result = PolicyResult {
@@ -1248,7 +1341,9 @@ fn eval_obligation_rule(
         // settled capture can miss an obligation status. An
         // already exceeded duration still proves a violation
         // either way.
-        if input.scope.absence_proved() && object.lifecycle_status != obligation.status {
+        let mut flagged =
+            input.scope.absence_proved() && object.lifecycle_status != obligation.status;
+        if flagged {
             nonconforming.push(reference.clone());
         }
         if let Some(within) = obligation.within {
@@ -1260,7 +1355,8 @@ fn eval_obligation_rule(
                             "{} reached {} after {} in {}, exceeding limit {}",
                             object.object_token, object.lifecycle_status, elapsed, clock, within
                         ));
-                        if !nonconforming.contains(&reference) {
+                        if !flagged {
+                            flagged = true;
                             nonconforming.push(reference.clone());
                         }
                     }
@@ -1280,7 +1376,12 @@ fn eval_obligation_rule(
         "violates"
     } else if !missing.is_empty() {
         "unavailable"
-    } else if !input.scope.absence_proved() || clock_bad || !details.is_empty() {
+    } else if !detail_gaps.is_empty()
+        || class_unresolved
+        || !input.scope.absence_proved()
+        || clock_bad
+        || !details.is_empty()
+    {
         "inconclusive"
     } else {
         "conforms"
@@ -1334,6 +1435,12 @@ fn eval_obligation_rule(
             reason: unavailable_reason(&rule.rule_id, missing),
         },
         "inconclusive" => {
+            for gap in detail_gaps {
+                details.push(format!("source '{gap}' lacks complete detail evidence"));
+            }
+            if class_unresolved {
+                details.push("unresolved object class without a source dimension".to_string());
+            }
             if !input.scope.absence_proved() {
                 details.push("capture unsealed or unsettled; teardown unproved".to_string());
             }

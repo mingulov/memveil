@@ -161,17 +161,14 @@ pub struct Policy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyError {
     /// Machine-stable refusal code, mirroring the reader.
-    pub code: String,
+    pub code: &'static str,
     /// Human detail.
     pub message: String,
 }
 
 impl PolicyError {
-    fn new(code: &str, message: String) -> Self {
-        Self {
-            code: code.to_string(),
-            message,
-        }
+    fn new(code: &'static str, message: String) -> Self {
+        Self { code, message }
     }
 }
 
@@ -183,15 +180,20 @@ impl std::fmt::Display for PolicyError {
 
 /// Check a parsed or code-built policy's structure.
 ///
-/// Rules number within the file bound with unique ids, required
-/// sources are never empty, selectors carry only their kind's
-/// fields (fact rules take [`FACT_SELECTOR_FIELDS`], obligation
-/// rules take [`OBJECT_SELECTOR_FIELDS`]), exceptions discriminate
-/// only on [`EXCEPTION_FIELDS`], and obligations target closed
-/// [`OBLIGATION_STATUSES`]. Anything else refuses with the same
-/// code the reader would report, so file and API policies face
-/// one language. Value vocabularies, id shapes, bounds on notes,
-/// and per-rule exception counts stay with the reader (files) and
+/// Rules number within the file bound with unique ids and
+/// nonempty selectors without repeated fields, required sources
+/// are never empty, selectors carry only their kind's fields
+/// (fact rules take [`FACT_SELECTOR_FIELDS`], obligation rules
+/// take [`OBJECT_SELECTOR_FIELDS`]), exceptions discriminate only
+/// on [`EXCEPTION_FIELDS`] with unique ids and per-rule counts in
+/// bounds and name existing fact rules, and obligations target
+/// closed [`OBLIGATION_STATUSES`] with vocabulary-checked clocks.
+/// Anything listed here refuses with the same code the reader
+/// would report, so file and API policies face one language.
+/// The reader calls this as a backstop after building, so both
+/// paths share the function, not just the codes. Value
+/// vocabularies, id shapes, note bounds, and duration pairing
+/// stay with the reader (files) plus fail-closed evaluation and
 /// the output backstop (results).
 pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
     use super::exposure::POLICY_MAX_RULES;
@@ -223,8 +225,22 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
             ));
         }
         seen_rules.push(rule.rule_id.as_str());
+        if rule.selector.is_empty() {
+            return Err(PolicyError::new(
+                "empty-selector",
+                "selector must name at least one constraint".to_string(),
+            ));
+        }
         let obligation = rule.obligation.is_some();
+        let mut seen_fields: Vec<&str> = Vec::with_capacity(rule.selector.len());
         for (field, _) in &rule.selector {
+            if seen_fields.contains(&field.as_str()) {
+                return Err(PolicyError::new(
+                    "duplicate-key",
+                    format!("duplicate selector field {field:?}"),
+                ));
+            }
+            seen_fields.push(field.as_str());
             // Order mirrors the reader: unknown fields refuse
             // before placement is judged.
             let known = field == "object_class" || FACT_SELECTOR_FIELDS.contains(&field.as_str());
@@ -247,35 +263,92 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
                 ));
             }
         }
-        if let Some(obligation) = rule.obligation.as_ref()
-            && !OBLIGATION_STATUSES.contains(&obligation.status.as_str())
-        {
-            return Err(PolicyError::new(
-                "unknown-status",
-                format!(
-                    "obligation status {:?} is outside the frozen statuses",
-                    obligation.status
-                ),
-            ));
+        if let Some(obligation) = rule.obligation.as_ref() {
+            if !OBLIGATION_STATUSES.contains(&obligation.status.as_str()) {
+                return Err(PolicyError::new(
+                    "unknown-status",
+                    format!(
+                        "obligation status {:?} is outside the frozen statuses",
+                        obligation.status
+                    ),
+                ));
+            }
+            if let Some(clock) = obligation.clock.as_deref()
+                && !super::exposure::CLOCK_DOMAINS.contains(&clock)
+            {
+                return Err(PolicyError::new(
+                    "unknown-clock",
+                    format!("obligation clock {clock:?} is outside the frozen domains"),
+                ));
+            }
         }
     }
+    let mut seen_exceptions: Vec<&str> = Vec::with_capacity(policy.exceptions.len());
+    let mut per_rule: Vec<(&str, usize)> = Vec::new();
     for exception in &policy.exceptions {
-        if EXCEPTION_FIELDS.contains(&exception.field.as_str()) {
-            continue;
-        }
-        if DEFERRED_SELECTOR_FIELDS.contains(&exception.field.as_str()) {
+        // Order mirrors the reader: the field shape is checked
+        // while building, before cross-references are judged.
+        if !EXCEPTION_FIELDS.contains(&exception.field.as_str()) {
+            if DEFERRED_SELECTOR_FIELDS.contains(&exception.field.as_str()) {
+                return Err(PolicyError::new(
+                    "deferred-field",
+                    format!(
+                        "exception field {:?} is deferred vocabulary",
+                        exception.field
+                    ),
+                ));
+            }
             return Err(PolicyError::new(
-                "deferred-field",
+                "unknown-field",
+                format!("exception field {:?} is unknown", exception.field),
+            ));
+        }
+        if !policy
+            .rules
+            .iter()
+            .any(|rule| rule.rule_id == exception.rule_id)
+        {
+            return Err(PolicyError::new(
+                "dangling-exception",
+                format!("exception {:?} names no rule", exception.exception_id),
+            ));
+        }
+        if policy
+            .rules
+            .iter()
+            .any(|rule| rule.rule_id == exception.rule_id && rule.obligation.is_some())
+        {
+            return Err(PolicyError::new(
+                "obligation-exception",
                 format!(
-                    "exception field {:?} is deferred vocabulary",
-                    exception.field
+                    "exception {:?} names obligation rule {:?}",
+                    exception.exception_id, exception.rule_id
                 ),
             ));
         }
-        return Err(PolicyError::new(
-            "unknown-field",
-            format!("exception field {:?} is unknown", exception.field),
-        ));
+        if seen_exceptions.contains(&exception.exception_id.as_str()) {
+            return Err(PolicyError::new(
+                "duplicate-exception",
+                format!("exception id {:?} repeats", exception.exception_id),
+            ));
+        }
+        seen_exceptions.push(exception.exception_id.as_str());
+        match per_rule.iter_mut().find(|(id, _)| *id == exception.rule_id) {
+            Some((_, count)) => {
+                *count += 1;
+                if *count > super::exposure::POLICY_MAX_EXCEPTIONS_PER_RULE {
+                    return Err(PolicyError::new(
+                        "too-many-exceptions",
+                        format!(
+                            "rule {:?} exceeds {} exceptions",
+                            exception.rule_id,
+                            super::exposure::POLICY_MAX_EXCEPTIONS_PER_RULE
+                        ),
+                    ));
+                }
+            }
+            None => per_rule.push((exception.rule_id.as_str(), 1)),
+        }
     }
     Ok(())
 }

@@ -226,9 +226,11 @@ def test_input_shape():
         assert isinstance(doc["sources"], list), name
         for entry in doc["sources"]:
             assert set(entry) == {"source", "status", "present",
-                                  "quality_usable"}, name
+                                  "quality_usable",
+                                  "detail_complete"}, name
             assert isinstance(entry["present"], bool), name
             assert isinstance(entry["quality_usable"], bool), name
+            assert isinstance(entry["detail_complete"], bool), name
         for fact in doc["facts"]:
             for key in ("evidence_id", "capture_id",
                         "source_id", "semantics",
@@ -313,7 +315,8 @@ def test_golden_conforms_needs_complete():
         usable = {entry["source"] for entry in bundle["sources"]
                   if entry["present"]
                   and entry["status"] in ("available", "partial")
-                  and entry["quality_usable"]}
+                  and entry["quality_usable"]
+                  and entry["detail_complete"]}
         missing = set(policy["required_sources"]) - usable
         assert not missing, \
             "%s conforms with %s absent" % (name, missing)

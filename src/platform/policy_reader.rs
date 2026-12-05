@@ -33,7 +33,7 @@ use crate::model::exposure::{
 use crate::model::policy::{
     DEFERRED_SELECTOR_FIELDS, EXCEPTION_FIELDS, Exception, FACT_SELECTOR_FIELDS,
     OBJECT_SELECTOR_FIELDS, OBLIGATION_STATUSES, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION,
-    Policy, Prerequisites, Rule,
+    Policy, Prerequisites, Rule, validate_policy,
 };
 use std::collections::HashSet;
 use std::io::Read;
@@ -801,7 +801,7 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
             )?);
         }
     }
-    Ok(Policy {
+    let policy = Policy {
         policy_id,
         subject_scope,
         platform,
@@ -813,7 +813,13 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         exceptions: parsed_exceptions,
         prerequisites,
         expected_findings,
-    })
+    };
+    // Shared backstop: the reader's inline checks give precise
+    // positions while building; the model gate re-verifies the
+    // built policy so both paths enforce one language. This
+    // never fires unless the builder drifts from the gate.
+    validate_policy(&policy).map_err(|err| ReadError::new(err.code, err.message))?;
+    Ok(policy)
 }
 
 fn build_prerequisites(value: &Json) -> Result<Prerequisites, ReadError> {

@@ -19,9 +19,9 @@
 //! without a canonical order is refused.
 
 use crate::model::exposure::{
-    CHANNELS, ChannelQuality, CoverageSource, ExpectedBoundary, ExposureFact, ExposureObject,
-    Maybe, POLICY_MAX_BYTES, POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_RULES, Quality,
-    Uncertainty, WINDOW_CLOCK_DOMAIN, is_correlation, is_measurement, is_opaque_id,
+    CHANNELS, ChannelQuality, CoverageSource, DETAIL, ExpectedBoundary, ExposureFact,
+    ExposureObject, Maybe, POLICY_MAX_BYTES, POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_RULES,
+    Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_correlation, is_measurement, is_opaque_id,
 };
 use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
 use crate::model::policy::{POLICY_SCHEMA, POLICY_SCHEMA_VERSION};
@@ -2858,6 +2858,10 @@ pub struct RequiredSourceEvidence {
     pub status: String,
     /// True when at least one quality channel carries usable evidence.
     pub quality_usable: bool,
+    /// True when the detail channel is complete for every
+    /// covering row. Absence claims need this; usability alone
+    /// (any usable channel) cannot prove that nothing happened.
+    pub detail_complete: bool,
 }
 
 /// Read one required source's status and quality usability.
@@ -2899,8 +2903,32 @@ pub fn snapshot_source_evidence(
         present: false,
         status: String::new(),
         quality_usable: false,
+        detail_complete: false,
     };
+    match fold_source_evidence(sources, source_id)? {
+        Some((status, usable, detail)) => Ok(RequiredSourceEvidence {
+            present: true,
+            status,
+            quality_usable: usable,
+            detail_complete: detail,
+        }),
+        None => Ok(absent),
+    }
+}
+
+/// Fold one source's coverage rows worst-first: usability takes
+/// the worst rank, detail needs every row complete.
+///
+/// Shared by the single-shot and batch readers so both combine
+/// rows identically. Returns `None` when no row names the
+/// source; rows without a string id never match.
+fn fold_source_evidence(
+    sources: &[JsonValue],
+    source_id: &str,
+) -> Result<Option<(String, bool, bool)>, SealError> {
     let mut worst: Option<(u8, String, bool)> = None;
+    let mut detail = true;
+    let mut seen = false;
     for entry in sources {
         let JsonValue::Object(fields) = entry else {
             continue;
@@ -2910,23 +2938,21 @@ pub fn snapshot_source_evidence(
         };
         if id != source_id {
             continue;
-        }
+        };
+        seen = true;
         let Some(JsonValue::Str(status)) = find_field(fields, "status") else {
             return Err(SealError::new("status", "expected string"));
         };
         let usable = coverage_usable(fields);
+        detail &= coverage_detail_complete(fields);
         let candidate = (evidence_rank(status, usable), status.clone(), usable);
         if worst.as_ref().is_none_or(|current| candidate < *current) {
             worst = Some(candidate);
         }
     }
-    match worst {
-        Some((_, status, usable)) => Ok(RequiredSourceEvidence {
-            present: true,
-            status,
-            quality_usable: usable,
-        }),
-        None => Ok(absent),
+    match (seen, worst) {
+        (true, Some((_, status, usable))) => Ok(Some((status, usable, detail))),
+        _ => Ok(None),
     }
 }
 
@@ -3041,7 +3067,7 @@ pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
     let Some(JsonValue::Array(entries)) = find_field(exposure, "sources") else {
         return Err(SealError::new("sources", "expected array"));
     };
-    let mut folded: Vec<(String, (u8, String, bool))> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
     let mut platforms: Vec<String> = Vec::new();
     let mut profiles: Vec<String> = Vec::new();
     for entry in entries {
@@ -3051,6 +3077,9 @@ pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
         let Some(JsonValue::Str(id)) = find_field(fields, "source_id") else {
             continue;
         };
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
         if let Some(JsonValue::Str(cell)) = find_field(fields, "platform_cell")
             && !platforms.contains(cell)
         {
@@ -3061,30 +3090,24 @@ pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
         {
             profiles.push(profile.clone());
         }
-        let Some(JsonValue::Str(status)) = find_field(fields, "status") else {
-            return Err(SealError::new("status", "expected string"));
-        };
-        let usable = coverage_usable(fields);
-        let candidate = (evidence_rank(status, usable), status.clone(), usable);
-        match folded.iter_mut().find(|(name, _)| name == id) {
-            Some((_, current)) if candidate < *current => *current = candidate,
-            Some(_) => {}
-            None => folded.push((id.clone(), candidate)),
-        }
     }
-    let sources = folded
-        .into_iter()
-        .map(|(id, (_, status, usable))| {
-            (
-                id,
-                RequiredSourceEvidence {
-                    present: true,
-                    status,
-                    quality_usable: usable,
-                },
-            )
-        })
-        .collect();
+    // Per-source evidence folds through the shared core, so the
+    // single-shot and batch readers combine rows identically.
+    let mut sources = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let Some((status, usable, detail)) = fold_source_evidence(entries, id)? else {
+            continue;
+        };
+        sources.push((
+            id.clone(),
+            RequiredSourceEvidence {
+                present: true,
+                status,
+                quality_usable: usable,
+                detail_complete: detail,
+            },
+        ));
+    }
     Ok(ScopeInputs {
         session_id,
         terminal_status,
@@ -3295,10 +3318,34 @@ fn coverage_usable(fields: &[(String, JsonValue)]) -> bool {
     if coverage.validate().is_err() {
         return false;
     }
+    // A zero-width row observes no window and vouches nothing,
+    // however its channels read.
+    if coverage.window_start_ns >= coverage.window_end_ns {
+        return false;
+    }
     coverage
         .quality
         .iter()
         .any(|channel| channel.status == "complete_for_scope" || channel.status == "partial")
+}
+
+/// True when one row's detail channel exactly completes it.
+///
+/// Absence claims need the detail stream complete for the whole
+/// row: a partial or denied detail channel leaves loss
+/// unaccounted, and loss is never converted to zero. Like
+/// usability, this needs a valid row over a nonempty window.
+fn coverage_detail_complete(fields: &[(String, JsonValue)]) -> bool {
+    let Some(coverage) = coverage_from_entry(fields) else {
+        return false;
+    };
+    if coverage.validate().is_err() {
+        return false;
+    }
+    if coverage.window_start_ns >= coverage.window_end_ns {
+        return false;
+    }
+    coverage.quality[DETAIL].status == "complete_for_scope"
 }
 
 /// Worst-first rank for one matching row: absent 0, incomplete 1, complete 2.

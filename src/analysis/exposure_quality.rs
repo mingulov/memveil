@@ -7,6 +7,13 @@
 //! A rule is satisfied only by sealed, settled evidence over present,
 //! usable required sources; anything weaker fails closed.
 //!
+//! This verdict proves collection liveness (the capture ran and
+//! carried evidence), never policy compliance: a satisfied rule
+//! says nothing about unexpected operations. The policy
+//! evaluator (`exposure_policy`) separately demands exactly
+//! completed detail for absence claims, since usability alone
+//! cannot prove that nothing happened.
+//!
 //! The module declares no parent items and takes no live input;
 //! offline replay consumes persisted records only.
 

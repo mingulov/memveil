@@ -78,6 +78,10 @@ fn seal_report(verified: bool) -> SealReport {
 }
 
 fn evidence(source: &str, usable: bool) -> SourceEvidence {
+    evidence_full(source, usable, usable)
+}
+
+fn evidence_full(source: &str, usable: bool, detail_complete: bool) -> SourceEvidence {
     if usable {
         SourceEvidence {
             source: source.to_string(),
@@ -85,6 +89,7 @@ fn evidence(source: &str, usable: bool) -> SourceEvidence {
                 present: true,
                 status: "available".to_string(),
                 quality_usable: true,
+                detail_complete,
             },
         }
     } else {
@@ -94,9 +99,35 @@ fn evidence(source: &str, usable: bool) -> SourceEvidence {
                 present: true,
                 status: "unavailable".to_string(),
                 quality_usable: false,
+                detail_complete: false,
             },
         }
     }
+}
+
+fn scope_bundle_detail(
+    sealed: bool,
+    settled: bool,
+    usable: &[(&str, bool, bool)],
+) -> VerifiedScope {
+    let terminal = if settled {
+        "complete_for_scope"
+    } else {
+        "partial"
+    };
+    VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        &seal_report(sealed),
+        terminal,
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+        usable
+            .iter()
+            .map(|(s, usable, detail)| evidence_full(s, *usable, *detail))
+            .collect(),
+    )
+    .expect("fixture scope attests")
 }
 
 fn scope_bundle(sealed: bool, settled: bool, usable: &[(&str, bool)]) -> VerifiedScope {
@@ -928,6 +959,7 @@ fn proved_violation_survives_a_clock_mismatch() {
         within: None,
         clock: None,
     });
+    policy.exceptions.clear();
     policy.rules[0].selector = vec![
         ("object_class".to_string(), "queue".to_string()),
         ("source_id".to_string(), SOURCE.to_string()),
@@ -1224,6 +1256,10 @@ fn eval_input_from(path: &Path) -> EvalInput {
                                 field(e, "quality_usable", &what),
                                 "quality_usable",
                             ),
+                            detail_complete: flag(
+                                field(e, "detail_complete", &what),
+                                "detail_complete",
+                            ),
                         },
                     }
                 })
@@ -1350,7 +1386,7 @@ fn capability_selector_resolves_to_owning_sources() {
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
     assert!(
-        result.reason.contains("unresolved capability"),
+        result.reason.contains("unresolved rule source dimension"),
         "{}",
         result.reason
     );
@@ -1455,6 +1491,82 @@ fn code_built_policy_faces_the_reader_gate() {
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
     let err = evaluate(&policy, &input).expect_err("duplicate refuses");
     assert!(err.message.contains("duplicate-rule"), "{}", err.message);
+    // Empty and self-contradicting selectors refuse like the
+    // reader's shape checks.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].selector.clear();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("empty refuses");
+    assert!(err.message.contains("empty-selector"), "{}", err.message);
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].selector = vec![
+        ("semantics".to_string(), "request".to_string()),
+        ("semantics".to_string(), "result".to_string()),
+    ];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("repeated field refuses");
+    assert!(err.message.contains("duplicate-key"), "{}", err.message);
+    // Dangling, misplaced, duplicated, and over-count
+    // exceptions refuse with the reader's codes.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.exceptions[0].rule_id = "no-such-rule".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("dangling refuses");
+    assert!(
+        err.message.contains("dangling-exception"),
+        "{}",
+        err.message
+    );
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("obligation target refuses");
+    assert!(
+        err.message.contains("obligation-exception"),
+        "{}",
+        err.message
+    );
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let dupe = policy.exceptions[0].clone();
+    policy.exceptions.push(dupe);
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("duplicate refuses");
+    assert!(
+        err.message.contains("duplicate-exception"),
+        "{}",
+        err.message
+    );
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    for index in 0..64 {
+        let mut extra = policy.exceptions[0].clone();
+        extra.exception_id = format!("extra-{index}");
+        policy.exceptions.push(extra);
+    }
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("over-count refuses");
+    assert!(
+        err.message.contains("too-many-exceptions"),
+        "{}",
+        err.message
+    );
+    // Obligation clocks face the frozen vocabulary: a code-built
+    // clock no reader would admit cannot manufacture a duration
+    // violation.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: Some(10),
+        clock: Some("bogus-clock".to_string()),
+    });
+    policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("bad clock refuses");
+    assert!(err.message.contains("unknown-clock"), "{}", err.message);
 }
 
 #[test]
@@ -1471,7 +1583,7 @@ fn capability_needs_every_owning_source_but_keeps_violations() {
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
     assert!(
-        result.reason.contains("unresolved capability"),
+        result.reason.contains("unresolved rule source dimension"),
         "{}",
         result.reason
     );
@@ -1497,6 +1609,113 @@ fn capability_needs_every_owning_source_but_keeps_violations() {
 }
 
 #[test]
+fn explicit_source_narrows_capability_resolution() {
+    // capability=host-interfaces plus source_id=vmbus-channels
+    // selects the intersection: complete VMBus coverage settles
+    // the rule without observing the sibling sources.
+    let text = capability_policy(
+        r#""selector": {"capability": "host-interfaces", "source_id": "vmbus-channels", "semantics": "request"}"#,
+        r#""required_sources": ["vmbus-channels"]"#,
+    );
+    let policy = parse_policy_text(&text).expect("parse");
+    let input = input_bundle(true, true, &["vmbus-channels"], vec![], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "conforms");
+}
+
+#[test]
+fn usable_without_complete_detail_blocks_absence() {
+    // A usable source with an incomplete detail stream proves
+    // presence but never absence: loss is never converted to
+    // zero.
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let scope = scope_bundle_detail(true, true, &[(SOURCE, true, false)]);
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("lacks complete detail"),
+        "{}",
+        result.reason
+    );
+    let mut present = fact("ev-9", "device");
+    present.capability = Some("dma-paths".to_string());
+    let scope = scope_bundle_detail(true, true, &[(SOURCE, true, false)]);
+    let input = EvalInput {
+        scope,
+        facts: vec![present],
+        objects: vec![],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "violates");
+}
+
+#[test]
+fn contradictory_detail_claims_refuse() {
+    // Detail-complete implies usable (detail is a channel), so
+    // the combination refuses as incoherent evidence.
+    let err = VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        &seal_report(true),
+        "complete_for_scope",
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+        vec![SourceEvidence {
+            source: SOURCE.to_string(),
+            evidence: RequiredSourceEvidence {
+                present: true,
+                status: "unavailable".to_string(),
+                quality_usable: false,
+                detail_complete: true,
+            },
+        }],
+    )
+    .expect_err("contradiction refuses");
+    assert!(
+        err.message.contains("without usable evidence"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn fact_rule_without_source_dimension_needs_a_global_scope() {
+    // A semantics-only rule claims every source: partial
+    // observation stays unresolved, like class-only obligations.
+    let text = capability_policy(
+        r#""selector": {"semantics": "request"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let policy = parse_policy_text(&text).expect("parse");
+    let input = input_bundle(true, true, &["sharing-census"], vec![], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "inconclusive");
+}
+
+#[test]
+fn class_only_violation_survives_unresolved_scope() {
+    // Presence wins for obligations too: an observed live queue
+    // violates even when the class-only claim cannot resolve.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![object("tok-1", "live")]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "violates");
+}
+
+#[test]
 fn class_only_obligation_needs_a_global_scope() {
     let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     policy.rules[0].obligation = Some(crate::model::policy::Obligation {
@@ -1504,6 +1723,7 @@ fn class_only_obligation_needs_a_global_scope() {
         within: None,
         clock: None,
     });
+    policy.exceptions.clear();
     policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
     // One usable source cannot prove a global absence claim.
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);

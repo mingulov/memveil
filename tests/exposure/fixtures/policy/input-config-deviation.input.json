@@ -10,7 +10,8 @@
       "source": "egress-controls",
       "status": "available",
       "present": true,
-      "quality_usable": true
+      "quality_usable": true,
+      "detail_complete": true
     }
   ],
   "facts": [

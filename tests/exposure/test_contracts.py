@@ -1229,7 +1229,16 @@ def source_evidence_state(entry):
     if entry is None:
         return "absent"
     status = entry.get("status")
-    usable = source_row_valid(entry) \
+    window = (entry.get("window") or {}) if isinstance(entry, dict) else {}
+    try:
+        nonempty = check_u64(window["start_ns"], "window") < check_u64(
+            window["end_ns"], "window")
+    except (AssertionError, KeyError, TypeError):
+        nonempty = False
+    # A zero-width row observes no window and vouches nothing,
+    # however its channels read; validity still allows it, but
+    # usability does not. Mirrors the Rust coverage reader.
+    usable = nonempty and source_row_valid(entry) \
         and source_quality_usable(entry.get("quality"))
     if status == "available":
         return "complete" if usable else "absent"
@@ -2450,6 +2459,9 @@ def test_empty_seal_requires_session_id():
         "persisted empty stream must verify"
     assert seal_verified(load("sealed_mixed_profiles.json")), \
         "mixed profiles keep the byte seal; run-context unanimity is the scope's verdict, not the seal's"
+    assert snapshot_verdict(load("sealed_empty_zero_window.json"),
+                            ["sharing-census"]) == "inconclusive", \
+        "zero-width rows vouch no usability"
 
 
 def test_empty_window_matches_nothing_but_coheres():
