@@ -1612,7 +1612,12 @@ def require_bundle_admission(snapshot):
     platforms = []
     profiles = []
     for entry in sources:
+        # Rows without a string id never reach the Rust fold
+        # or its run context; skipping them here keeps both
+        # readers blind to the same rows.
         if not isinstance(entry, dict):
+            continue
+        if not isinstance(entry.get("source_id"), str):
             continue
         cell = entry.get("platform_cell")
         if isinstance(cell, str) and cell not in platforms:
@@ -1620,12 +1625,21 @@ def require_bundle_admission(snapshot):
         profile = entry.get("profile_id")
         if isinstance(profile, str) and profile not in profiles:
             profiles.append(profile)
-    # Rust admission order: sole run context first, then id
-    # shapes, then per-source catalog and attestation.
+    # Rust admission order: sole run context, terminal
+    # vocabulary, id shapes, then per-source catalog and
+    # attestation.
     if len(platforms) != 1:
         raise ValueError("platform_cell must be unanimous")
     if len(profiles) != 1:
         raise ValueError("profile_id must be unanimous")
+    quality = session.get("quality")
+    terminal = quality.get("terminal") \
+        if isinstance(quality, dict) else None
+    if isinstance(terminal, dict) \
+            and isinstance(terminal.get("status"), str):
+        if terminal["status"] not in FROZEN_CHANNEL_STATUS:
+            raise ValueError(
+                "terminal status outside the frozen statuses")
     try:
         check_opaque_id(session.get("session_id"), "session_id")
         check_opaque_id(platforms[0], "platform_cell")
@@ -1740,6 +1754,8 @@ def require_exposure_version(session):
 
 
 FROZEN_BOUNDARY_TYPE = ("revert_boundary", "declared_duration")
+FROZEN_CHANNEL_STATUS = ("complete_for_scope", "partial",
+                         "unavailable", "not_applicable")
 UNCERTAINTY_FLAGS = ("alias_unknown", "reuse_unknown",
                       "loss_unknown", "events_missed")
 
@@ -1747,13 +1763,13 @@ UNCERTAINTY_FLAGS = ("alias_unknown", "reuse_unknown",
 def require_objects_shape(session):
     """Session objects in bundle-reading shape, or raise like Rust.
 
-    Mirrors the Rust objects reader exactly: the objects array
-    must exist, every entry must be an object with the required
-    string fields, opaque ids, a canonical in-range generation,
-    closed vocabularies, and a four-flag uncertainty block. An
-    absent expected boundary is fine; a present one must carry
-    a closed type and an opaque reference. Entry counts stay
-    uncapped like the Rust read (no row cap at runtime).
+    Mirrors the Rust objects reader exactly, in its two-phase
+    order: entry shapes first (uncertainty block, boundary
+    shape, string fields, canonical generation, evidence
+    array), then closed vocabularies (token, class,
+    namespace, origin, lifecycle, state, handles, boundary
+    type). An absent expected boundary is fine. Entry counts
+    stay uncapped like the Rust read (no row cap at runtime).
     """
     exposure = session.get("exposure")
     if not isinstance(exposure, dict):
@@ -1765,42 +1781,64 @@ def require_objects_shape(session):
         for entry in objects:
             if not isinstance(entry, dict):
                 raise ValueError("object must be an object")
-            check_opaque_id(entry.get("object_token"), "object_token")
-            check_u64(entry.get("generation"), "generation")
-            for field, vocab, label in (
-                    ("object_class", FROZEN_OBJECT_CLASS, "classes"),
-                    ("namespace", FROZEN_NAMESPACE, "namespaces"),
-                    ("lifecycle_status", FROZEN_LIFECYCLE, "states")):
-                value = entry.get(field)
-                if not isinstance(value, str) or value not in vocab:
-                    raise ValueError(
-                        "%s outside frozen %s" % (field, label))
-            origin = entry.get("origin_source")
-            if not isinstance(origin, str) \
-                    or origin not in SOURCE_CAPABILITIES:
-                raise ValueError("origin_source outside the catalog")
-            check_opaque_id(entry.get("state"), "state")
-            handles = entry.get("state_evidence")
-            if not isinstance(handles, list):
-                raise ValueError("state_evidence must be an array")
-            for handle in handles:
-                check_opaque_id(handle, "state_evidence")
-            if "expected_boundary" in entry:
-                boundary = entry["expected_boundary"]
-                if not isinstance(boundary, dict):
-                    raise ValueError("expected_boundary must be an object")
-                if boundary.get("boundary_type") not in FROZEN_BOUNDARY_TYPE:
-                    raise ValueError("boundary_type outside frozen types")
-                check_opaque_id(boundary.get("reference"), "reference")
-            flags = entry.get("uncertainty")
-            if not isinstance(flags, dict):
-                raise ValueError("uncertainty must be an object")
-            for name in UNCERTAINTY_FLAGS:
-                if not isinstance(flags.get(name), bool):
-                    raise ValueError(
-                        "uncertainty flag %r must be a boolean" % name)
+            _require_object_entry_shape(entry)
+            _require_object_entry_vocab(entry)
     except AssertionError as err:
         raise ValueError("malformed objects entry: %s" % err)
+
+
+def _require_object_entry_shape(entry):
+    """One entry's JSON shapes, in Rust field order."""
+    flags = entry.get("uncertainty")
+    if not isinstance(flags, dict):
+        raise ValueError("uncertainty must be an object")
+    for name in UNCERTAINTY_FLAGS:
+        if not isinstance(flags.get(name), bool):
+            raise ValueError(
+                "uncertainty flag %r must be a boolean" % name)
+    if "expected_boundary" in entry:
+        boundary = entry["expected_boundary"]
+        if not isinstance(boundary, dict):
+            raise ValueError("expected_boundary must be an object")
+        for field in ("boundary_type", "reference"):
+            if not isinstance(boundary.get(field), str):
+                raise ValueError(
+                    "expected_boundary.%s must be a string" % field)
+    if not isinstance(entry.get("object_token"), str):
+        raise ValueError("object_token must be a string")
+    check_u64(entry.get("generation"), "generation")
+    for field in ("object_class", "namespace", "origin_source",
+                  "lifecycle_status", "state"):
+        if not isinstance(entry.get(field), str):
+            raise ValueError("%s must be a string" % field)
+    handles = entry.get("state_evidence")
+    if not isinstance(handles, list):
+        raise ValueError("state_evidence must be an array")
+    for handle in handles:
+        if not isinstance(handle, str):
+            raise ValueError("state_evidence must hold strings")
+
+
+def _require_object_entry_vocab(entry):
+    """One entry's closed vocabularies, in Rust check order."""
+    check_opaque_id(entry.get("object_token"), "object_token")
+    for field, vocab, label in (
+            ("object_class", FROZEN_OBJECT_CLASS, "classes"),
+            ("namespace", FROZEN_NAMESPACE, "namespaces")):
+        if entry.get(field) not in vocab:
+            raise ValueError("%s outside frozen %s" % (field, label))
+    if entry.get("origin_source") not in SOURCE_CAPABILITIES:
+        raise ValueError("origin_source outside the catalog")
+    if entry.get("lifecycle_status") not in FROZEN_LIFECYCLE:
+        raise ValueError("lifecycle_status outside frozen states")
+    check_opaque_id(entry.get("state"), "state")
+    for handle in entry.get("state_evidence"):
+        check_opaque_id(handle, "state_evidence")
+    if "expected_boundary" in entry:
+        boundary = entry["expected_boundary"]
+        if boundary.get("boundary_type") not in FROZEN_BOUNDARY_TYPE:
+            raise ValueError("boundary_type outside frozen types")
+        check_opaque_id(boundary.get("reference"), "reference")
 
 
 def rule_satisfied(snapshot, required_sources):
@@ -3404,19 +3442,17 @@ def test_version_gate_precedes_record_content_on_both_sides():
     del missing["session"]["exposure"]["objects"][0]["expected_boundary"]
     assert rule_satisfied(missing, ["sharing-census"]), \
         "absent boundary stays fine"
-    for bad in ({}, {"object_token": "tok-9", "generation": "1",
-                     "object_class": "queue", "namespace": "session_token",
-                     "origin_source": "no-such-source",
-                     "lifecycle_status": "live", "state": "shared",
-                     "state_evidence": [],
-                     "uncertainty": {"alias_unknown": False,
-                                     "reuse_unknown": False,
-                                     "loss_unknown": False,
-                                     "events_missed": False}}):
-        mutated = json.loads(json.dumps(load("sealed_snapshot.json")))
-        mutated["session"]["exposure"]["objects"] = [bad]
-        with pytest.raises(ValueError):
-            rule_satisfied(mutated, ["sharing-census"])
+    emptied = json.loads(json.dumps(load("sealed_snapshot.json")))
+    emptied["session"]["exposure"]["objects"] = [{}]
+    with pytest.raises(ValueError):
+        rule_satisfied(emptied, ["sharing-census"])
+    # Single-field taints identical to the Rust twin: only the
+    # named leaf differs from the sealed control.
+    bad_origin = json.loads(json.dumps(load("sealed_snapshot.json")))
+    bad_origin["session"]["exposure"]["objects"][0][
+        "origin_source"] = "no-such-source"
+    with pytest.raises(ValueError, match="origin_source"):
+        rule_satisfied(bad_origin, ["sharing-census"])
     # Unhashable vocabulary values refuse as ValueError, never
     # escaping as TypeError from the membership checks.
     for field in ("object_class", "namespace", "origin_source",
@@ -3435,6 +3471,15 @@ def test_version_gate_precedes_record_content_on_both_sides():
     mistyped["session"]["exposure"]["objects"][0]["generation"] = 1
     with pytest.raises(ValueError):
         rule_satisfied(mistyped, ["sharing-census"])
+    # Compound vocabulary defects report Rust's check order:
+    # origin before lifecycle (mirrors the Rust twin).
+    compound = json.loads(json.dumps(load("sealed_snapshot.json")))
+    compound["session"]["exposure"]["objects"][0][
+        "origin_source"] = "no-such-source"
+    compound["session"]["exposure"]["objects"][0][
+        "lifecycle_status"] = "no-such-status"
+    with pytest.raises(ValueError, match="origin_source"):
+        rule_satisfied(compound, ["sharing-census"])
 
 
 def test_scope_mirror_matches_rust_bits():
@@ -3612,6 +3657,46 @@ def test_verdict_path_enforces_bundle_admission():
         rule_satisfied(shapeless, ["sharing-census"])
     with pytest.raises(ValueError, match="must be opaque"):
         snapshot_verdict(shapeless, ["sharing-census"])
+
+
+def test_admission_ignores_id_less_rows_like_rust():
+    # Rows without a string source id never reach run
+    # context on either side (mirrors the Rust twin): an
+    # id-less row carrying a second platform changes
+    # nothing, while an id-less only row leaves no
+    # platform to attest and refuses.
+    control = load("sealed_empty_stream.json")
+    extra = json.loads(json.dumps(control))
+    extra["session"]["exposure"]["sources"].append(
+        {"platform_cell": "sev-snp", "profile_id": "other-profile"})
+    assert seal_verified(extra)
+    assert snapshot_verdict(extra, ["sharing-census"]) == \
+        "inconclusive"
+    assert snapshot_verdict(control, ["sharing-census"]) == \
+        snapshot_verdict(extra, ["sharing-census"])
+    lonely = json.loads(json.dumps(control))
+    lonely["session"]["exposure"]["sources"][0]["source_id"] = []
+    assert seal_verified(lonely)
+    with pytest.raises(ValueError, match="must be unanimous"):
+        rule_satisfied(lonely, ["sharing-census"])
+    with pytest.raises(ValueError, match="must be unanimous"):
+        snapshot_verdict(lonely, ["sharing-census"])
+
+
+def test_admission_refuses_unknown_terminal_status():
+    # Terminal vocabulary gates admission like Rust
+    # attestation (mirrors the Rust twin): an unknown
+    # terminal status refuses instead of degrading to a
+    # verdict.
+    control = load("sealed_empty_stream.json")
+    tainted = json.loads(json.dumps(control))
+    tainted["session"]["quality"]["terminal"]["status"] = \
+        "bogus-status"
+    assert seal_verified(tainted)
+    with pytest.raises(ValueError, match="frozen statuses"):
+        rule_satisfied(tainted, ["sharing-census"])
+    with pytest.raises(ValueError, match="frozen statuses"):
+        snapshot_verdict(tainted, ["sharing-census"])
 
 
 def test_persisted_source_scope_needs_matching_facts():
