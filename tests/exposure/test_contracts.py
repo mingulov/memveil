@@ -1583,7 +1583,7 @@ def attest_bits(snapshot):
 
 
 def _row_usable(entry):
-    """One row usable, mirroring `coverage_usable` exactly."""
+    """One row usable, mirroring `decode_coverage_row` exactly."""
     window = entry.get("window") or {}
     try:
         nonempty = check_u64(window["start_ns"], "window") < \
@@ -1606,7 +1606,7 @@ def _evidence_rank(status, usable):
 def _detail_span(entry):
     """The observed span of a detail-complete row, when it is one.
 
-    Mirrors `coverage_detail_span` exactly: valid row, nonempty
+    Mirrors `decode_coverage_row` exactly: valid row, nonempty
     window, detail complete with known-zero loss.
     """
     window = entry.get("window") or {}
@@ -1728,8 +1728,8 @@ def require_objects_shape(session):
                 raise ValueError("state_evidence must be an array")
             for handle in handles:
                 check_opaque_id(handle, "state_evidence")
-            boundary = entry.get("expected_boundary")
-            if boundary is not None:
+            if "expected_boundary" in entry:
+                boundary = entry["expected_boundary"]
                 if not isinstance(boundary, dict):
                     raise ValueError("expected_boundary must be an object")
                 if boundary.get("boundary_type") not in FROZEN_BOUNDARY_TYPE:
@@ -3331,7 +3331,19 @@ def test_version_gate_precedes_record_content_on_both_sides():
     with pytest.raises(ValueError, match="object"):
         snapshot_verdict(current, ["sharing-census"])
     # Entry content mirrors the Rust object reader: an empty
-    # entry and a bad-vocabulary entry refuse like Rust.
+    # entry, a bad-vocabulary entry, and an explicit null
+    # boundary refuse like Rust (absence stays fine).
+    good_entry = load("sealed_snapshot.json")["session"]["exposure"][
+        "objects"][0]
+    assert "expected_boundary" in good_entry
+    nulled = json.loads(json.dumps(load("sealed_snapshot.json")))
+    nulled["session"]["exposure"]["objects"][0]["expected_boundary"] = None
+    with pytest.raises(ValueError, match="object"):
+        rule_satisfied(nulled, ["sharing-census"])
+    missing = json.loads(json.dumps(load("sealed_snapshot.json")))
+    del missing["session"]["exposure"]["objects"][0]["expected_boundary"]
+    assert rule_satisfied(missing, ["sharing-census"]), \
+        "absent boundary stays fine"
     for bad in ({}, {"object_token": "tok-9", "generation": "1",
                      "object_class": "queue", "namespace": "session_token",
                      "origin_source": "no-such-source",

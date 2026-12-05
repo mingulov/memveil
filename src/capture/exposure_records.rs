@@ -3338,8 +3338,9 @@ pub struct ScopeInputs {
 /// errors, same worst-first folding); the scope constructor
 /// uses this instead of re-parsing per source. Row count stays
 /// uncapped by design (the schema's 64-row authoring cap is not
-/// a runtime refusal): the fold is linear in input, one pass
-/// with hashed membership, like the seal over lines.
+/// a runtime refusal): the fold costs O(n log n) worst case
+/// (per-group span sorts over one pass with hashed
+/// membership), like the seal over lines.
 pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -3731,8 +3732,6 @@ fn coverage_from_entry(fields: &[(String, JsonValue)]) -> Option<CoverageSource>
     })
 }
 
-/// True when a coverage entry validates with a usable quality channel.
-///
 /// Decode one coverage row once for usability and detail.
 ///
 /// The entry builds a [`CoverageSource`] passing the model

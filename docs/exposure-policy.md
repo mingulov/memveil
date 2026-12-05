@@ -97,16 +97,24 @@ can conform, and every source the rule reasons over —
 required, explicitly selected, capability-implied, or
 class-global — additionally needs a complete detail stream:
 complete status with known-zero loss over rows covering the
-capture window within each observed subject. Usable-but-lossy
+capture window within each observed (subject, phase) group.
+Rows never pool time across groups: a handoff split over two
+groups, or a group with no in-window observation at all,
+fails closed rather than proving absence. Usable-but-lossy
 evidence proves presence, never absence, whether the loss is
-reported, unknown, outside the observed window, or recorded
-only at session level (session detail channel, sealed
-detail gaps); objects the session itself marks uncertain
-stay out of verdicts the same way. An empty evaluation is
-inconclusive, never a vacuous pass. (The snapshot verdict
-answers the complementary question — whether the collection
-ran — not whether the policy holds.) Every emitted result
-re-validates before
+reported, unknown, or recorded only at session level
+(session detail channel, sealed detail gaps); a gap wholly
+outside the capture window blocks nothing. Objects the
+session itself marks uncertain stay out of verdicts the same
+way. An empty evaluation is inconclusive, never a vacuous
+pass. (The snapshot verdict answers the complementary
+question — whether the collection ran — not whether the
+policy holds.) Results keep absent and lossy sources in
+separate fields: `missing_sources` names required sources
+without usable evidence, while `detail_gaps` names sources
+the rule reasons over whose detail stream is incomplete. A
+proved violation carries both, and reasons narrate both.
+Every emitted result re-validates before
 return, so even a mutated policy cannot smuggle out an
 invalid result.
 

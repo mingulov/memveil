@@ -388,7 +388,8 @@ fn reader_enforces_document_bounds() {
     let big = "x".repeat(1024 * 1024 + 1);
     assert_eq!(refuse_code(&big), "too-big");
     // The cap is reader-only: a schema-valid document past it
-    // (see the oracle's identical construction) still refuses.
+    // (see the oracle's separately constructed oversized
+    // policy) still refuses.
     let entry = format!("\"{}\"", "x".repeat(1024));
     let findings = vec![entry.as_str(); 1025].join(",");
     let single = r#"{"rule_id": "r0", "selector": {"source_id": "dma-virtio-paths"}, "permitted": "allowlisted-only", "limit": {"window": "capture", "max": "0"}, "obligation": null}"#;
@@ -1160,6 +1161,14 @@ fn version_gate_precedes_record_content_on_both_paths() {
     let err =
         EvalInput::from_snapshot(&bad_origin, SCOPE.to_string()).expect_err("bad origin refuses");
     assert!(err.message.contains("snapshot object"), "{}", err.message);
+    // An explicit null boundary refuses like the oracle guard:
+    // absence is fine, null is malformed.
+    const BOUNDARY: &str = "\"expected_boundary\": {\n            \"boundary_type\": \"revert_boundary\",\n            \"reference\": \"release\"\n          },";
+    assert_eq!(SEALED_SNAPSHOT.matches(BOUNDARY).count(), 1);
+    let nulled = SEALED_SNAPSHOT.replace(BOUNDARY, "\"expected_boundary\": null,");
+    let err =
+        EvalInput::from_snapshot(&nulled, SCOPE.to_string()).expect_err("null boundary refuses");
+    assert!(err.message.contains("snapshot object"), "{}", err.message);
 }
 
 #[test]
@@ -1324,7 +1333,7 @@ fn gate_stays_linear_at_bounds() {
 }
 
 #[test]
-fn evaluation_stays_linear_at_bounds() {
+fn evaluation_scales_at_bounds() {
     // The evaluator indexes exceptions by rule once: a
     // bound-sized policy (1,024 rules x 64 exceptions) over a
     // zero-fact capture evaluates in milliseconds even

@@ -27,18 +27,22 @@
 //! * Records from another capture never match: opaque ids
 //!   compare only through the capture they arrive with.
 //!
-//! Invariants are enforced in three deliberate layers: the policy
-//! reader parses file shapes, the shared model gate judges
-//! structure for file and code-built policies alike, and the
-//! output backstop re-validates every emitted result against
-//! internal bugs. Parsing, structure, and output each have one
-//! owner; no layer re-implements another.
+//! Invariants are enforced in deliberate layers: the policy
+//! reader parses file shapes, the evaluation boundary refuses
+//! incoherent records, the shared model gate judges structure
+//! for file and code-built policies alike, and the output
+//! backstop re-validates every emitted result against internal
+//! bugs. Parsing, boundary, structure, and output each have
+//! one owner; shared predicates live in exactly one place
+//! (the printable-id shape sits in the model, used by reader
+//! and gate alike).
 //!
 //! This evaluator proves policy compliance (no unexpected
 //! operations), never collection liveness: that is the snapshot
 //! verdict's job (`exposure_quality`). Conformance additionally
 //! needs complete detail (known-zero loss, window cover per
-//! observed subject) from every source the rule reasons over;
+//! observed subject and phase) from every source the rule
+//! reasons over;
 //! usable-but-lossy streams prove presence, never absence,
 //! while matched violations escape that gate.
 //!
@@ -365,8 +369,8 @@ impl VerifiedScope {
 
     /// True when the source's detail stream completed cleanly:
     /// known-zero loss over window-covering rows per observed
-    /// subject, with no conflicting row and no session-level
-    /// detail loss. The absence-soundness gate.
+    /// (subject, phase) group, with no conflicting row and no
+    /// session-level detail loss. The absence-soundness gate.
     fn detail_complete(&self, source: &str) -> bool {
         self.sources
             .iter()
@@ -823,9 +827,9 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
     detail_gaps.sort();
     detail_gaps.dedup();
     // Required-source membership settles once: per-rule resolution
-    // probes the set instead of scanning the list, so evaluation
-    // stays linear in rules times records. Exceptions index by
-    // rule once for the same reason.
+    // probes the set instead of scanning the list, and exceptions
+    // index by rule once, so evaluation stays linear in rules
+    // times records up to the per-rule matched-id sorts.
     let required: HashSet<&str> = policy.required_sources.iter().map(String::as_str).collect();
     let mut by_rule: HashMap<&str, Vec<&Exception>> = HashMap::new();
     for exc in &policy.exceptions {
@@ -863,10 +867,10 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
     // Output backstop: every result validates before return, so a
     // mutated policy or record can never smuggle an invalid result
     // past the input checks. A failure names the rule and the
-    // model rejection: the usual cause is a record handle that
-    // passes input validation but exceeds the output bound, which
-    // refuses loudly here rather than emitting invalid output or
-    // hiding the finding.
+    // model rejection. Too-wide references degrade to counted
+    // notes upstream instead of failing here; this catches
+    // whatever the layers above missed (mutated inputs, reason
+    // overflow) loudly rather than emitting invalid output.
     for result in &results {
         result.validate().map_err(|err| EvalError {
             message: format!(

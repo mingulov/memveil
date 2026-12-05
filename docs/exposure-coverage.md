@@ -96,7 +96,8 @@ finalization), unanimous platform and profile rows, and
 the exposure session version. The seal is unkeyed
 consistency over the event
 stream, not authenticity: session objects, terminal
-status, coverage rows and the finalization bit come from
+status and loss counts, coverage rows, the session detail
+channel, and the finalization bit come from
 the session block the digest does not cover, so
 evaluation consistency-checks them without
 authenticating them against a rewriter.
