@@ -14,12 +14,28 @@
 //! the batch: a corrupt or foreign row must never become partial
 //! exposure evidence, and no row is silently skipped.
 //!
+//! The context carries the reader's own [`JournalWindow`], and
+//! every row passes [`JournalWindow::validate_result`]: epoch
+//! binding, observation membership, admission membership, and
+//! readiness refusal are reused, never mirrored. The journal clock
+//! is the capture clock (monotonic frame), so the context clock
+//! must be the window frame; anything else refuses rather than
+//! relabeling timestamps. Emitted evidence ids are unique per
+//! batch: typed rows without transport sequences cannot
+//! disambiguate two same-CPU unmatched exits, so the pipeline
+//! must compose from transport rows.
+//!
 //! The emitted facts still need a seal (see
 //! `capture::exposure_records`) before any policy use; composition
 //! proves shape and provenance, not capture integrity.
 
-use super::exposure::{ExposureFact, Maybe, Quality, is_clock_domain, is_exposure_source};
-use super::journal::{JOURNAL_PAGE_SIZE, JOURNAL_SCHEMA_VERSION, JournalResult};
+use super::exposure::{
+    ExposureFact, Maybe, Quality, WINDOW_CLOCK_DOMAIN, is_clock_domain, is_exposure_source,
+};
+use super::journal::{
+    JOURNAL_PAGE_SIZE, JOURNAL_SCHEMA_VERSION, JournalResult, JournalWindow, caller_label_class,
+};
+use std::collections::HashSet;
 
 /// Journal contract this mapping consumes.
 pub const COMPOSITION_INPUT_CONTRACT: &str = "0.2.0";
@@ -31,12 +47,11 @@ pub const COMPOSED_SOURCE_ID: &str = "conversion-requests";
 /// Verified journal session context for one composition batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalSessionContext {
-    /// Clock domain of the capture window.
+    /// Clock domain of the capture window: always the window
+    /// frame, since journal timestamps are capture-clock values.
     pub clock_domain: String,
-    /// Capture window start, inclusive.
-    pub window_start_ns: u64,
-    /// Capture window end, exclusive.
-    pub window_end_ns: u64,
+    /// Verified admission state; every row must verify against it.
+    pub window: JournalWindow,
     /// Per-record quality derived from seal and settlement.
     pub quality: Quality,
 }
@@ -86,20 +101,15 @@ fn direction_label(direction: u16) -> Result<&'static str, CompositionError> {
     }
 }
 
-fn compose_one(
-    ctx: &JournalSessionContext,
-    result: &JournalResult,
-) -> Result<ExposureFact, CompositionError> {
-    if result.epoch == 0 {
-        return Err(CompositionError::new(
-            "epoch",
-            "epoch must be nonzero".to_string(),
-        ));
-    }
-    // Mirror the wire decoder exactly: matched rows need a nonzero
-    // token with entry at or before exit (entry zero means the
-    // entry timestamp went unobserved, not a mismatch);
-    // unmatched rows need zero token and zero entry.
+/// Mirror the wire decoder's shape relations: matched rows need
+/// a nonzero token with entry at or before exit (entry zero means
+/// the entry timestamp went unobserved, not a mismatch);
+/// unmatched rows need zero token and zero entry; caller triples
+/// follow the decoder's resolved/unresolved rule, refusing
+/// contradictory triples. Wire-encoding limits (token/counter
+/// ranges, magic, versions) do not apply: decoded rows carry no
+/// bytes, and the window path verifies them without those checks.
+fn decoder_shape(result: &JournalResult) -> Result<(), CompositionError> {
     if result.matched {
         if result.token == 0 || result.entry_ns > result.exit_ns {
             return Err(CompositionError::new(
@@ -113,27 +123,51 @@ fn compose_one(
             "unmatched results need zero token and entry time".to_string(),
         ));
     }
-    if result.caller_status != 1 && (result.caller_class != 0 || result.caller_label != 0) {
+    if result.caller_status > 4 {
+        return Err(CompositionError::new(
+            "caller",
+            format!("caller status {} outside 0..=4", result.caller_status),
+        ));
+    }
+    if result.caller_status == 1 {
+        if result.caller_class == 0
+            || caller_label_class(result.caller_label) != result.caller_class
+        {
+            return Err(CompositionError::new(
+                "caller",
+                "resolved caller needs a nonzero class matching its label".to_string(),
+            ));
+        }
+    } else if result.caller_class != 0 || result.caller_label != 0 {
         return Err(CompositionError::new(
             "caller",
             "unresolved caller requires zero class and label".to_string(),
         ));
     }
+    Ok(())
+}
+
+fn compose_one(
+    ctx: &JournalSessionContext,
+    result: &JournalResult,
+) -> Result<ExposureFact, CompositionError> {
+    decoder_shape(result)?;
+    // Epoch, observation, admission, and readiness come straight
+    // from the reader: a row the window cannot verify never
+    // becomes exposure evidence.
+    ctx.window
+        .validate_result(result)
+        .map_err(|err| CompositionError::new("window", err.to_string()))?;
     let direction = direction_label(result.direction)?.to_string();
     let caller_class = caller_label(result.caller_class)?.to_string();
-    // Zero entry means unobserved, even on matched rows; the checks
-    // above already ordered any nonzero entry at or before exit.
+    // Zero entry means unobserved, even on matched rows; the
+    // admission check above already placed any nonzero entry
+    // inside the admission window.
     let (start, end) = if result.entry_ns == 0 {
         (result.exit_ns, result.exit_ns)
     } else {
         (result.entry_ns, result.exit_ns)
     };
-    if start < ctx.window_start_ns || end >= ctx.window_end_ns {
-        return Err(CompositionError::new(
-            "interval",
-            "observation outside the capture window".to_string(),
-        ));
-    }
     if result.pages < 0 {
         return Err(CompositionError::new(
             "length",
@@ -188,8 +222,9 @@ fn compose_one(
 /// Compose journal results into exposure facts under a verified context.
 ///
 /// Refuses the batch (never a partial list) when the contracts
-/// mismatch, the context is incoherent, or any row is unmappable.
-/// Every emitted fact passes [`ExposureFact::validate`].
+/// mismatch, the context is incoherent, any row is unmappable, or
+/// two rows would share one evidence id. Every emitted fact
+/// passes [`ExposureFact::validate`].
 pub fn compose_journal_facts(
     ctx: &JournalSessionContext,
     results: &[JournalResult],
@@ -208,32 +243,40 @@ pub fn compose_journal_facts(
             format!("{COMPOSED_SOURCE_ID} left the closed source table"),
         ));
     }
-    if ctx.window_start_ns > ctx.window_end_ns {
-        return Err(CompositionError::new(
-            "window",
-            "reversed capture window".to_string(),
-        ));
-    }
     if !is_clock_domain(&ctx.clock_domain) {
         return Err(CompositionError::new(
             "clock",
             "capture clock is outside the frozen domains".to_string(),
         ));
     }
-    // One batch, one epoch: mixed epochs would seal facts that never
-    // shared a measurement generation.
-    let mut epochs = results.iter().map(|row| row.epoch);
-    if let Some(first) = epochs.next()
-        && epochs.any(|epoch| epoch != first)
-    {
+    // Journal timestamps are capture-clock values: only the window
+    // frame may label them, never a relabeled foreign domain.
+    if ctx.clock_domain != WINDOW_CLOCK_DOMAIN {
         return Err(CompositionError::new(
-            "epoch",
-            "mixed epochs refuse as one batch".to_string(),
+            "clock",
+            format!(
+                "journal timestamps need {}, not {}",
+                WINDOW_CLOCK_DOMAIN, ctx.clock_domain
+            ),
         ));
     }
+    ctx.window
+        .validate()
+        .map_err(|err| CompositionError::new("window", err.to_string()))?;
     let mut facts = Vec::with_capacity(results.len());
+    let mut seen: HashSet<String> = HashSet::with_capacity(results.len());
     for result in results {
-        facts.push(compose_one(ctx, result)?);
+        let fact = compose_one(ctx, result)?;
+        if !seen.insert(fact.evidence_id.clone()) {
+            return Err(CompositionError::new(
+                "evidence_id",
+                format!(
+                    "duplicate evidence id {}: rows without transport sequences cannot disambiguate",
+                    fact.evidence_id
+                ),
+            ));
+        }
+        facts.push(fact);
     }
     Ok(facts)
 }
@@ -241,13 +284,29 @@ pub fn compose_journal_facts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::common::MaybeU64;
     use crate::model::exposure::example_quality;
+
+    fn admitted_window() -> JournalWindow {
+        JournalWindow {
+            epoch: 9,
+            capture_start: 1_000_000_000,
+            observation_end: 4_000_000_000,
+            start: MaybeU64 {
+                has: true,
+                value: 1_000_000_000,
+            },
+            cutoff: MaybeU64::absent(),
+            start_reason: String::new(),
+            end_reason: "admission_open".to_string(),
+            finalized: false,
+        }
+    }
 
     fn context() -> JournalSessionContext {
         JournalSessionContext {
-            clock_domain: "guest_monotonic_active".to_string(),
-            window_start_ns: 1_000_000_000,
-            window_end_ns: 4_000_000_000,
+            clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
+            window: admitted_window(),
             quality: example_quality(),
         }
     }
@@ -286,7 +345,7 @@ mod tests {
         assert_eq!(fact.observed_end, 1_100_000_000);
         assert_eq!(fact.length_bytes, 8192);
         assert_eq!(fact.native_result, Some(0));
-        assert_eq!(fact.clock_domain, "guest_monotonic_active");
+        assert_eq!(fact.clock_domain, WINDOW_CLOCK_DOMAIN);
         fact.validate().expect("composed fact validates");
     }
 
@@ -296,22 +355,103 @@ mod tests {
         exit.token = 0;
         exit.entry_ns = 0;
         exit.matched = false;
+        exit.caller_status = 0;
+        exit.caller_class = 0;
+        exit.caller_label = 0;
         let facts = compose_journal_facts(&context(), &[exit]).expect("compose");
         assert_eq!(facts[0].operation_id, "unmatched-3-7");
         assert_eq!(facts[0].observed_start, facts[0].observed_end);
     }
 
     #[test]
-    fn matched_zero_entry_composes_at_exit_point() {
+    fn zero_entry_matched_refuses_under_proved_admission() {
         // The decoder admits matched rows with unobserved (zero)
-        // entry time; composition mirrors it and bounds the row
-        // at the observed exit instead of refusing.
+        // entry time, but admission cannot place them: the reader
+        // refuses entry 0 below admission start, and composition
+        // reuses that verdict instead of bounding at the exit.
         let mut exit = matched_result();
         exit.entry_ns = 0;
-        let facts = compose_journal_facts(&context(), &[exit]).expect("compose");
-        assert_eq!(facts[0].operation_id, "op-42-3");
-        assert_eq!(facts[0].observed_start, 1_100_000_000);
-        assert_eq!(facts[0].observed_end, 1_100_000_000);
+        let err = compose_journal_facts(&context(), &[exit]).expect_err("refuses");
+        assert!(err.message.contains("window"), "{}", err.message);
+    }
+
+    #[test]
+    fn foreign_epoch_refuses() {
+        let mut other = matched_result();
+        other.epoch = 10;
+        let err = compose_journal_facts(&context(), &[matched_result(), other])
+            .expect_err("foreign epoch refuses");
+        assert!(err.message.contains("window"), "{}", err.message);
+    }
+
+    #[test]
+    fn crossed_clocks_and_windows_refuse() {
+        let mut bad_clock = context();
+        bad_clock.clock_domain = "guest_boottime_elapsed".to_string();
+        let err =
+            compose_journal_facts(&bad_clock, &[matched_result()]).expect_err("relabel refuses");
+        assert!(err.message.contains("clock"), "{}", err.message);
+        let mut bad_clock = context();
+        bad_clock.clock_domain = "wall_clock".to_string();
+        assert!(compose_journal_facts(&bad_clock, &[matched_result()]).is_err());
+        let mut bad_window = context();
+        bad_window.window.epoch = 0;
+        assert!(compose_journal_facts(&bad_window, &[matched_result()]).is_err());
+        // Empty batches compose: nothing to refuse.
+        assert!(compose_journal_facts(&context(), &[]).is_ok());
+    }
+
+    #[test]
+    fn readiness_gates_match_the_reader() {
+        let mut closed = context();
+        closed.window.start = MaybeU64::absent();
+        closed.window.start_reason = "not_opened".to_string();
+        closed.window.end_reason = "not_opened".to_string();
+        let mut exit = matched_result();
+        exit.token = 0;
+        exit.entry_ns = 0;
+        exit.matched = false;
+        exit.caller_status = 0;
+        exit.caller_class = 0;
+        exit.caller_label = 0;
+        assert!(
+            compose_journal_facts(&closed, &[exit]).is_err(),
+            "nothing composes before readiness"
+        );
+        // Unproved (but not refused) admission verifies unmatched
+        // exits while holding matched rows, exactly like the
+        // reader.
+        let mut unproved = context();
+        unproved.window.start = MaybeU64::absent();
+        unproved.window.start_reason = "readiness_unproved".to_string();
+        unproved.window.end_reason = "close_unproved".to_string();
+        assert!(
+            compose_journal_facts(&unproved, std::slice::from_ref(&exit)).is_ok(),
+            "unmatched exits verify without admission"
+        );
+        assert!(
+            compose_journal_facts(&unproved, &[matched_result()]).is_err(),
+            "matched rows need proved admission"
+        );
+    }
+
+    #[test]
+    fn duplicate_evidence_ids_refuse_the_batch() {
+        // Two same-CPU unmatched exits without transport
+        // sequences (token 0, sequence 0, as `to_result` builds)
+        // would seal the same evidence id twice.
+        let mut first = matched_result();
+        first.token = 0;
+        first.entry_ns = 0;
+        first.matched = false;
+        first.sequence = 0;
+        first.caller_status = 0;
+        first.caller_class = 0;
+        first.caller_label = 0;
+        let second = first;
+        let err =
+            compose_journal_facts(&context(), &[first, second]).expect_err("duplicate ids refuse");
+        assert!(err.message.contains("evidence_id"), "{}", err.message);
     }
 
     #[test]
@@ -327,25 +467,6 @@ mod tests {
     }
 
     #[test]
-    fn batch_rules_reject_mixed_epochs_and_bad_clocks() {
-        let ctx = context();
-        let mut other = matched_result();
-        other.epoch = 10;
-        assert!(compose_journal_facts(&ctx, &[matched_result(), other]).is_err());
-        let mut bad_clock = context();
-        bad_clock.clock_domain = "wall_clock".to_string();
-        assert!(compose_journal_facts(&bad_clock, &[matched_result()]).is_err());
-        let mut empty = context();
-        empty.window_start_ns = 1_100_000_000;
-        empty.window_end_ns = 1_100_000_000;
-        assert!(compose_journal_facts(&empty, &[]).is_ok());
-        let mut reversed = context();
-        reversed.window_start_ns = 2_000_000_000;
-        reversed.window_end_ns = 1_000_000_000;
-        assert!(compose_journal_facts(&reversed, &[matched_result()]).is_err());
-    }
-
-    #[test]
     fn unmappable_rows_refuse_loudly() {
         let ctx = context();
         let mut bad_token = matched_result();
@@ -357,6 +478,15 @@ mod tests {
         let mut bad_caller = matched_result();
         bad_caller.caller_status = 2;
         assert!(compose_journal_facts(&ctx, &[bad_caller]).is_err());
+        // Resolved callers need the decoder's class/label pairing:
+        // status 1 with class 0 refuses, and a label outside its
+        // class refuses too.
+        let mut zero_class = matched_result();
+        zero_class.caller_class = 0;
+        assert!(compose_journal_facts(&ctx, &[zero_class]).is_err());
+        let mut bad_label = matched_result();
+        bad_label.caller_label = 9;
+        assert!(compose_journal_facts(&ctx, &[bad_label]).is_err());
         let mut bad_pages = matched_result();
         bad_pages.pages = -1;
         assert!(compose_journal_facts(&ctx, &[bad_pages]).is_err());
@@ -366,14 +496,17 @@ mod tests {
         let mut bad_window = matched_result();
         bad_window.exit_ns = 9_000_000_000;
         assert!(compose_journal_facts(&ctx, &[bad_window]).is_err());
+        // Entry after exit breaks decoder order even inside
+        // the windows.
         let mut bad_entry = matched_result();
         bad_entry.entry_ns = 2_000_000_000;
+        bad_entry.exit_ns = 1_500_000_000;
         assert!(compose_journal_facts(&ctx, &[bad_entry]).is_err());
-        let mut bad_ctx = context();
-        bad_ctx.window_start_ns = bad_ctx.window_end_ns;
-        assert!(compose_journal_facts(&bad_ctx, &[matched_result()]).is_err());
-        let mut bad_clock = context();
-        bad_clock.clock_domain = "wall_clock".to_string();
-        assert!(compose_journal_facts(&bad_clock, &[matched_result()]).is_err());
+        // An entry below admission start breaks admission even
+        // with an observed exit.
+        let mut early = matched_result();
+        early.entry_ns = 999_999_999;
+        early.exit_ns = 1_000_000_000;
+        assert!(compose_journal_facts(&ctx, &[early]).is_err());
     }
 }

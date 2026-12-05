@@ -26,6 +26,13 @@
 //! * Records from another capture never match: opaque ids
 //!   compare only through the capture they arrive with.
 //!
+//! Invariants are enforced in three deliberate layers: the policy
+//! reader gives file authors precise refusal codes at parse, the
+//! evaluation boundary gives API callers refusal errors for
+//! code-built input, and the output backstop re-validates every
+//! emitted result against internal bugs. The layers overlap on
+//! purpose; no single layer trusts another.
+//!
 //! The frozen label lists below transcribe catalog
 //! `exposure_catalog_version 0.1.1`; the Python artifact
 //! suite pins them against `profiles/exposure/catalog.json`

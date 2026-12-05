@@ -122,9 +122,48 @@
           "rule_id",
           "selector",
           "permitted",
-          "limit"
+          "limit",
+          "obligation"
         ],
         "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "obligation": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "obligation"
+              ]
+            },
+            "then": {
+              "properties": {
+                "selector": {
+                  "properties": {
+                    "capability": false,
+                    "semantics": false,
+                    "peer_class": false,
+                    "clock_domain": false,
+                    "kind": false,
+                    "direction": false,
+                    "caller_class": false
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "selector": {
+                  "properties": {
+                    "object_class": false
+                  }
+                }
+              }
+            }
+          }
+        ],
         "properties": {
           "rule_id": {
             "type": "string",
@@ -174,14 +213,72 @@
                   "state",
                   "native_rejection"
                 ]
+              },
+              "object_class": {
+                "enum": [
+                  "queue",
+                  "buffer",
+                  "channel",
+                  "mapping",
+                  "heap_object"
+                ],
+                "description": "Obligation rules only; fact selectors refuse this field."
+              },
+              "peer_class": {
+                "enum": [
+                  "none-observed",
+                  "host-device",
+                  "device-or-subsystem",
+                  "device",
+                  "host-hypervisor",
+                  "host-tdx-module",
+                  "host-or-paravisor"
+                ]
+              },
+              "clock_domain": {
+                "enum": [
+                  "guest_monotonic_active",
+                  "guest_boottime_elapsed",
+                  "external_trusted_interval"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[\\x20-\\x7E]+$",
+                "description": "Deferred vocabulary: parses, never matches until adapter admission freezes the labels.",
+                "not": {
+                  "pattern": "\n"
+                }
+              },
+              "direction": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[\\x20-\\x7E]+$",
+                "description": "Deferred vocabulary: parses, never matches until adapter admission freezes the labels.",
+                "not": {
+                  "pattern": "\n"
+                }
+              },
+              "caller_class": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[\\x20-\\x7E]+$",
+                "description": "Deferred vocabulary: parses, never matches until adapter admission freezes the labels.",
+                "not": {
+                  "pattern": "\n"
+                }
               }
             }
           },
           "permitted": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64,
-            "description": "Permitted operation and direction grant; the grant vocabulary freezes with adapter admission."
+            "enum": [
+              "allowlisted-only"
+            ],
+            "description": "The single permitted-operation grant; only allowlisted-only exists."
           },
           "limit": {
             "type": "object",

@@ -16,7 +16,11 @@
 //! small enough for a strict purpose-built reader with
 //! duplicate-key detection and a nesting cap.
 //!
-use crate::model::exposure::{CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, is_opaque_id};
+use crate::model::exposure::{
+    CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, POLICY_MAX_BYTES,
+    POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_ID_LEN, POLICY_MAX_RULES, POLICY_MAX_SOURCES,
+    is_opaque_id,
+};
 use crate::model::policy::{
     DEFERRED_SELECTOR_FIELDS, EXCEPTION_FIELDS, Exception, FACT_SELECTOR_FIELDS,
     OBJECT_SELECTOR_FIELDS, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy,
@@ -26,22 +30,12 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 
-/// Policy file cap in bytes (1 MiB).
-pub const MAX_POLICY_BYTES: usize = 1_048_576;
-/// Policy rule cap.
-pub const MAX_RULES: usize = 1024;
-/// Exception cap per rule.
-pub const MAX_EXCEPTIONS_PER_RULE: usize = 64;
-/// Identifier cap in bytes (ASCII only).
-pub const MAX_ID_BYTES: usize = 64;
 /// JSON nesting cap.
 pub const MAX_JSON_DEPTH: usize = 64;
 /// Human-note cap in chars.
 pub const MAX_NOTE_CHARS: usize = 1024;
 /// Workload-note cap in chars.
 pub const MAX_WORKLOAD_CHARS: usize = 256;
-/// Required-source cap.
-pub const MAX_SOURCES: usize = 1024;
 /// Logical-role binding cap.
 pub const MAX_ROLE_BINDINGS: usize = 1024;
 /// Admitted-label cap per exception.
@@ -96,16 +90,16 @@ pub fn read_policy_file(path: &Path) -> Result<Policy, ReadError> {
         ReadError::new("io-error", format!("cannot read {}: {err}", path.display()))
     })?;
     let mut bytes = Vec::new();
-    file.take(MAX_POLICY_BYTES as u64 + 1)
+    file.take(POLICY_MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| {
             ReadError::new("io-error", format!("cannot read {}: {err}", path.display()))
         })?;
-    if bytes.len() > MAX_POLICY_BYTES {
+    if bytes.len() > POLICY_MAX_BYTES {
         return Err(ReadError::new(
             "too-big",
             format!(
-                "policy file is {} bytes, cap is {MAX_POLICY_BYTES}",
+                "policy file is {} bytes, cap is {POLICY_MAX_BYTES}",
                 bytes.len()
             ),
         ));
@@ -117,11 +111,11 @@ pub fn read_policy_file(path: &Path) -> Result<Policy, ReadError> {
 
 /// Parse and validate one policy document held in memory.
 pub fn parse_policy_text(text: &str) -> Result<Policy, ReadError> {
-    if text.len() > MAX_POLICY_BYTES {
+    if text.len() > POLICY_MAX_BYTES {
         return Err(ReadError::new(
             "too-big",
             format!(
-                "policy text is {} bytes, cap is {MAX_POLICY_BYTES}",
+                "policy text is {} bytes, cap is {POLICY_MAX_BYTES}",
                 text.len()
             ),
         ));
@@ -497,7 +491,7 @@ fn unknown_fields(pairs: &[(String, Json)], known: &[&str], what: &str) -> Resul
 
 fn is_id(text: &str) -> bool {
     !text.is_empty()
-        && text.len() <= MAX_ID_BYTES
+        && text.len() <= POLICY_MAX_ID_LEN
         && text.bytes().all(|b| (0x21..=0x7E).contains(&b))
 }
 
@@ -623,10 +617,13 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
             "required_sources is empty".to_string(),
         ));
     }
-    if sources.len() > MAX_SOURCES {
+    if sources.len() > POLICY_MAX_SOURCES {
         return Err(ReadError::new(
             "too-many-sources",
-            format!("{} required sources exceed {MAX_SOURCES}", sources.len()),
+            format!(
+                "{} required sources exceed {POLICY_MAX_SOURCES}",
+                sources.len()
+            ),
         ));
     }
     let mut required_sources = Vec::with_capacity(sources.len());
@@ -683,10 +680,10 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
     if rules.is_empty() {
         return Err(ReadError::new("empty-scope", "rules are empty".to_string()));
     }
-    if rules.len() > MAX_RULES {
+    if rules.len() > POLICY_MAX_RULES {
         return Err(ReadError::new(
             "too-many-rules",
-            format!("{} rules exceed {MAX_RULES}", rules.len()),
+            format!("{} rules exceed {POLICY_MAX_RULES}", rules.len()),
         ));
     }
     let mut parsed_rules = Vec::with_capacity(rules.len());
@@ -735,11 +732,11 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         match per_rule.iter_mut().find(|(id, _)| *id == exc.rule_id) {
             Some((_, count)) => {
                 *count += 1;
-                if *count > MAX_EXCEPTIONS_PER_RULE {
+                if *count > POLICY_MAX_EXCEPTIONS_PER_RULE {
                     return Err(ReadError::new(
                         "too-many-exceptions",
                         format!(
-                            "rule {:?} exceeds {MAX_EXCEPTIONS_PER_RULE} exceptions",
+                            "rule {:?} exceeds {POLICY_MAX_EXCEPTIONS_PER_RULE} exceptions",
                             exc.rule_id
                         ),
                     ));
@@ -898,7 +895,7 @@ fn build_selector(value: &Json, obligation: bool) -> Result<Vec<(String, String)
             ));
         }
         let label = text(value, "selector value")?;
-        if label.is_empty() || label.len() > MAX_ID_BYTES || !label.is_ascii() {
+        if label.is_empty() || label.len() > POLICY_MAX_ID_LEN || !label.is_ascii() {
             return Err(ReadError::new(
                 "bad-id",
                 format!("selector value for {field:?} is not a bounded ASCII label"),
@@ -1012,7 +1009,7 @@ fn build_exception(entry: &Json) -> Result<Exception, ReadError> {
     let mut labels = Vec::with_capacity(values.len());
     for value in values {
         let label = text(value, "exception value")?;
-        if label.is_empty() || label.len() > MAX_ID_BYTES || !label.is_ascii() {
+        if label.is_empty() || label.len() > POLICY_MAX_ID_LEN || !label.is_ascii() {
             return Err(ReadError::new(
                 "bad-id",
                 "exception value is not a bounded ASCII label".to_string(),

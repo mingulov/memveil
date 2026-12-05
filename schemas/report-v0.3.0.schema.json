@@ -870,6 +870,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 1024,
+          "description": "Necessary but insufficient: maxLength counts characters while the model bounds 1024 bytes, so multibyte text passing here can still fail model validation, which decides.",
           "not": {
             "pattern": "[\u0000-\u001f\u007f]"
           }

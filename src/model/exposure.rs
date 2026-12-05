@@ -41,6 +41,8 @@ pub const MAX_RETURNED: u64 = 65_536;
 pub const POLICY_MAX_BYTES: usize = 1_048_576;
 /// Rules per policy file.
 pub const POLICY_MAX_RULES: usize = 1024;
+/// Required sources per policy file.
+pub const POLICY_MAX_SOURCES: usize = 1024;
 /// Exceptions per rule.
 pub const POLICY_MAX_EXCEPTIONS_PER_RULE: usize = 64;
 /// Policy identifier length cap in ASCII characters.
@@ -1146,6 +1148,7 @@ mod tests {
         assert_eq!(MAX_RETURNED, 65_536);
         assert_eq!(POLICY_MAX_BYTES, 1_048_576);
         assert_eq!(POLICY_MAX_RULES, 1024);
+        assert_eq!(POLICY_MAX_SOURCES, 1024);
         assert_eq!(POLICY_MAX_EXCEPTIONS_PER_RULE, 64);
         assert_eq!(POLICY_MAX_ID_LEN, 64);
         assert_eq!(POLICY_REASON_MAX_BYTES, 1024);
@@ -1290,6 +1293,17 @@ mod tests {
         assert!(is_bounded_text("next: check the ledger.", 1024));
         assert!(!is_bounded_text("", 1024));
         assert!(!is_bounded_text("has\nnewline", 1024));
+        // The bound counts bytes: 512 two-byte characters fit
+        // 1024 bytes exactly, 513 exceed it even though both are
+        // under 1024 characters (the schema's maxLength counts
+        // characters, so the schema cannot express this bound).
+        assert!(is_bounded_text(&"é".repeat(512), 1024));
+        assert!(!is_bounded_text(&"é".repeat(513), 1024));
+        let wide = PolicyResult {
+            reason: "é".repeat(513),
+            ..PolicyResult::example()
+        };
+        assert!(wide.validate().is_err());
     }
 
     #[test]

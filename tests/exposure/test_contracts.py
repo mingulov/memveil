@@ -2918,6 +2918,15 @@ def test_policy_result_closed_fields():
         mutated["policy_results"][0][field] = bad
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(mutated, schema)
+    for field, fill in (("evidence_ids", "ev-1"),
+                         ("missing_sources", "sharing-census"),
+                         ("exceptions_applied", "r:e")):
+        capped = json.loads(json.dumps(good))
+        capped["policy_results"][0][field] = [fill] * 4096
+        jsonschema.validate(capped, schema)
+        capped["policy_results"][0][field] = [fill] * 4097
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(capped, schema)
 
 
 def test_report_records_shape():
