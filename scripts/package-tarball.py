@@ -1838,10 +1838,11 @@ def _recover_crashed_swap(staged, tmptar, final, tarball,
     staged present: the directory rename never ran (restore
     a moved-aside trash, drop the marker first, then the
     rest). `swap` with staged absent: it ran; drop the new
-    dir unless trash-absent plus trashtar-present proves a
-    failed-restore keep, drop the tarball unless
-    tarball-present without trashtar and with tmptar proves
-    it is still OLD, record `restoring`, then restore.
+    dir unconditionally (a live final here is always NEW —
+    no restore runs under `swap` with staged absent), drop
+    the tarball unless tarball-present without trashtar and
+    with tmptar proves it is still OLD, record `restoring`,
+    then restore.
     Unknown marker content with staged present takes the
     staged path (finals untouched); without staged it
     refuses like `kept`. Every drop that gates a state
@@ -1912,13 +1913,20 @@ def _recover_crashed_swap(staged, tmptar, final, tarball,
         _drop_path(staged)
         _drop_path(tmptar)
         return
-    have_trash = os.path.lexists(trash)
+    # No keep rule for the dir: only the swap writes `swap`,
+    # staged-absent proves the dir rename ran, and no restore
+    # runs under `swap` with staged absent (the staged-rename
+    # failure restores with staged present; the rollback
+    # helpers overwrite the marker first) — so a live final
+    # here is always NEW. A trash-absent plus trashtar-present
+    # keep would misread an archive-only crash (no prior dir,
+    # tarball backed up) and leave a mixed NEW-dir/OLD-tarball
+    # pair.
     have_trashtar = os.path.lexists(trashtar)
     have_tmptar = os.path.lexists(tmptar)
-    if not (not have_trash and have_trashtar):
-        if not _drop_path_checked(final):
-            fail("crashed-swap rollback failed: "
-                 "cannot drop swapped dir")
+    if not _drop_path_checked(final):
+        fail("crashed-swap rollback failed: "
+             "cannot drop swapped dir")
     if have_trashtar or not have_tmptar:
         if not _drop_path_checked(tarball):
             fail("crashed-swap rollback failed: "

@@ -967,6 +967,16 @@ def test_lock_v2_boot_append_allow_list(tmp_path):
     entry["boot_append"] = "lockdown=confidentiality"
     with pytest.raises(km.LockError):
         km.parse_lock(_write_lock(tmp_path, _lock_doc([entry])))
+    # Round 5: unhashable entries refuse as LockError (never
+    # TypeError from set membership), so the CLI reports a
+    # bad lock instead of a traceback.
+    for bad in (["lockdown=confidentiality", {}],
+                [["lockdown=confidentiality"]],
+                [None]):
+        entry = _lock_entry()
+        entry["boot_append"] = bad
+        with pytest.raises(km.LockError):
+            km.parse_lock(_write_lock(tmp_path, _lock_doc([entry])))
 
 
 def test_release_dot_zero_mapping(tmp_path):
@@ -9372,6 +9382,42 @@ def test_rederive_refuses_hooks_omission_drift(tmp_path):
                                _row_ctx())
     km.validate_row_receipt(doc, entry)
     ok, detail = km.rederive_row(row, rec, entry)
+    assert ok is False
+    assert "hooks omissions drift from the lock" in detail
+
+
+def test_rederive_refuses_busy_progs_without_leg(tmp_path):
+    # Round 5: the busy anchor covers every busy evidence
+    # file, not just the session: dropping the leg plus the
+    # session while keeping progs/times still refuses.
+    row = _admitted_pass_row(
+        tmp_path,
+        **{"busy/progs0.json": json.dumps(
+            _row_oracle_progs()),
+            "busy/times.json": json.dumps(
+                {"spawn_ns": 1, "exit_ns": 2})})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "busy evidence without a receipt leg" in detail
+
+
+def test_rederive_refuses_omission_drift_unadmitted(tmp_path):
+    # Round 5: omission equality binds every bound row, not
+    # only admitted passes: an all-refused row with
+    # lock-drifted omissions refuses, matching live
+    # check_omitted (which runs before any admission
+    # branch).
+    refused = _refused_entry()
+    job = dict(_row_job(), admitted=[])
+    row = _admitted_row(
+        tmp_path, **{"job.json": json.dumps(job)})
+    rec = _row_rec()
+    doc = km.write_row_receipt(row, rec, refused,
+                               _row_ctx())
+    km.validate_row_receipt(doc)
+    drifted = _refused_entry()
+    drifted["oracle"]["omitted"] = ["rel"]
+    ok, detail = km.rederive_row(row, rec, drifted)
     assert ok is False
     assert "hooks omissions drift from the lock" in detail
 

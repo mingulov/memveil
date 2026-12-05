@@ -380,10 +380,10 @@ detail unreadable: ...` without a copy channel).
 - Fallback accounting: when the outer exit cannot
   correlate (a missed inner or enter, a full arming table, a
   same-key overwrite, a snapshot/remove race, a missed
-  release or full retired table (no proof to spend), or
-  pid_tgid 0, including softirq/NAPI mapping on an idle
-  CPU), it falls back to pre-synth behavior instead of
-  synthesizing. On
+  release or an absent or evicted matching proof (nothing
+  to spend), or pid_tgid 0, including softirq/NAPI mapping
+  on an idle CPU), it falls back to pre-synth behavior
+  instead of synthesizing. On
   bypassing kernels the map record stands while the cleanup
   unmap is missing, and the unpaired generation sits open
   at the horizon, indistinguishable from a live mapping:

@@ -406,7 +406,8 @@ def parse_lock_bytes(data):
         if "boot_append" in entry:
             extra = entry["boot_append"]
             _need(isinstance(extra, list) and extra
-                  and all(arg in BOOT_APPEND_ALLOW
+                  and all(isinstance(arg, str)
+                          and arg in BOOT_APPEND_ALLOW
                           for arg in extra),
                   "bad boot_append for " + ident)
         source = entry.get("source")
@@ -6211,13 +6212,9 @@ def _rederive_pass_evidence(row, doc, entry=None):
     omitted = (hooks or {}).get("omitted")
     if not isinstance(omitted, list):
         return "hooks.json cannot support the verdict"
-    if entry is not None:
-        try:
-            lock_omitted = entry["oracle"]["omitted"]
-        except (KeyError, TypeError):
-            return "lock entry cannot support the verdict"
-        if set(omitted) != set(lock_omitted):
-            return "hooks omissions drift from the lock"
+    # Lock-vs-receipt omission equality lives in the
+    # cross-check (every bound matrix row needs it, not only
+    # measured admitted passes).
     kept = kept_oracle_probes(admitted, omitted)
     try:
         fails = check_prog_presence(snap_lists, channels, kept)
@@ -6278,10 +6275,17 @@ def _rederive_pass_evidence(row, doc, entry=None):
                     "outside record" % prog
         if _row_text(row, "busy/times.json") is None:
             return "busy/times.json missing for the verdict"
-    elif _row_text(row, "busy/cap/session.json") is not None:
+    elif any(_row_text(row, name) is not None for name in (
+            "busy/cap/session.json", "busy/progs0.json",
+            "busy/progs1.json", "busy/progs2.json",
+            "busy/times.json")):
         # Busy evidence without a receipt leg: the row ran
         # busy but the receipt drops it to dodge the busy
-        # checks.
+        # checks. Anchoring on the session alone lets a
+        # receipt drop the leg plus the session while
+        # keeping the other busy files; live always sets
+        # the leg when busy evaluation succeeds, so any
+        # surviving busy file without a leg refuses.
         return "busy evidence without a receipt leg"
     return None
 
@@ -6363,6 +6367,22 @@ def _rederive_cross_check(row, doc, entry=None):
         return "hooks.json drifts from the receipt"
     if hooks is not None and hooks != kernel["hooks"]:
         return "hooks.json drifts from the receipt"
+    if mode == "matrix" and entry is not None:
+        # Live fails omission drift on every row: check_omitted
+        # runs before any admission branch, even for all-refused
+        # rows. Bound replay must match, including rows that
+        # never reach pass-evidence (unadmitted, unmeasured).
+        try:
+            lock_omitted = entry["oracle"]["omitted"]
+        except (KeyError, TypeError):
+            return "lock entry cannot support the verdict"
+        if not isinstance(lock_omitted, list):
+            return "lock entry cannot support the verdict"
+        omitted = (hooks or {}).get("omitted")
+        if not isinstance(omitted, list):
+            return "hooks.json cannot support the verdict"
+        if set(omitted) != set(lock_omitted):
+            return "hooks omissions drift from the lock"
     oracle = doc["oracle"]
     if oracle["present"]:
         text = _row_text(row, "oracle.txt")

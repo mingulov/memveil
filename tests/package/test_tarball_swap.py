@@ -621,3 +621,26 @@ def test_publish_swap_replace_stuck_marker_keeps(tmp_path,
         n["marker"])
     assert _read(os.path.join(n["final"], "old")) == b"old"
     assert _read(n["tarball"]) == b"old-tar"
+
+
+def test_recover_archive_only_crash_drops_new_dir(tmp_path):
+    # Archive-only crash after the tarball backup (no prior
+    # dir, so no trash): the live dir is NEW and must drop
+    # even with trashtar present — keeping it would leave a
+    # mixed NEW-dir/OLD-tarball pair.
+    out = str(tmp_path)
+    n = _names(out)
+    _touch(os.path.join(n["final"], "new"), b"new")
+    _touch(n["trashtar"], b"old-tar")
+    _touch(n["tmptar"], b"new-tar")
+    _touch(n["marker"], b"swap\n")
+    pkg._recover_crashed_swap(
+        n["staged"], n["tmptar"], n["final"],
+        n["tarball"], n["trash"], n["trashtar"],
+        n["marker"])
+    assert not os.path.lexists(n["final"])
+    assert _read(n["tarball"]) == b"old-tar"
+    assert not os.path.lexists(n["trash"])
+    assert not os.path.lexists(n["trashtar"])
+    assert not os.path.lexists(n["tmptar"])
+    assert not os.path.lexists(n["marker"])
