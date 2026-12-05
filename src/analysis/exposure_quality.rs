@@ -138,9 +138,11 @@ fn source_state(status: &str, present: bool, quality_usable: bool) -> SourceStat
 /// `quality_usable` is true when at least one quality channel
 /// carries usable evidence. The outcome is
 /// [`RuleOutcome::Satisfied`] only for sealed evidence with a
-/// settled terminal channel and every required source present with
-/// complete evidence; an empty required scope never satisfies. An
-/// unsettled terminal channel yields [`RuleOutcome::Partial`].
+/// settled capture and every required source present with
+/// complete evidence; an empty required scope never satisfies.
+/// Settlement needs a complete terminal channel plus capture
+/// finalization: a complete reading on an open capture yields
+/// [`RuleOutcome::Partial`], like any other unsettled terminal.
 /// Sealed, settled evidence with every required source present and
 /// at least one incomplete yields [`RuleOutcome::Incomplete`];
 /// anything else is [`RuleOutcome::Inconclusive`]. Unknown statuses
@@ -151,9 +153,10 @@ fn source_state(status: &str, present: bool, quality_usable: bool) -> SourceStat
 fn metadata_gate(
     sealed: bool,
     terminal_status: &str,
+    finalized: bool,
     required: &[(&str, &str, bool, bool)],
 ) -> RuleOutcome {
-    let settled = terminal_status == COMPLETE;
+    let settled = terminal_status == COMPLETE && finalized;
     let states: Vec<SourceState> = required
         .iter()
         .map(|(_, status, present, usable)| source_state(status, *present, *usable))
@@ -189,14 +192,16 @@ fn metadata_gate(
 /// `source_id` equals it. Usable metadata alone never satisfies,
 /// and facts from other catalog sources never satisfy a required
 /// source. Anything weaker keeps the metadata gate's weaker
-/// outcome.
+/// outcome; a complete terminal on an unfinalized capture stays
+/// [`RuleOutcome::Partial`], never satisfied.
 pub fn rule_outcome_with_facts(
     sealed: bool,
     terminal_status: &str,
+    finalized: bool,
     required: &[(&str, &str, bool, bool)],
     fact_sources: &[&str],
 ) -> RuleOutcome {
-    let outcome = metadata_gate(sealed, terminal_status, required);
+    let outcome = metadata_gate(sealed, terminal_status, finalized, required);
     if outcome != RuleOutcome::Satisfied {
         return outcome;
     }
@@ -231,43 +236,47 @@ mod tests {
         let full = [("sharing-census", "available", true, true)];
         let covering = ["sharing-census"];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &full, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &full, &covering),
             RuleOutcome::Satisfied
         );
         assert_eq!(
-            rule_outcome_with_facts(false, COMPLETE, &full, &covering),
+            rule_outcome_with_facts(false, COMPLETE, true, &full, &covering),
             RuleOutcome::Inconclusive
         );
         assert_eq!(
-            rule_outcome_with_facts(true, PARTIAL, &full, &covering),
+            rule_outcome_with_facts(true, PARTIAL, true, &full, &covering),
             RuleOutcome::Partial
         );
         assert_eq!(
-            rule_outcome_with_facts(true, UNAVAILABLE, &full, &covering),
+            rule_outcome_with_facts(true, UNAVAILABLE, true, &full, &covering),
             RuleOutcome::Partial
         );
         assert_eq!(
-            rule_outcome_with_facts(true, "made_up", &full, &covering),
+            rule_outcome_with_facts(true, "made_up", true, &full, &covering),
+            RuleOutcome::Partial
+        );
+        assert_eq!(
+            rule_outcome_with_facts(true, COMPLETE, false, &full, &covering),
             RuleOutcome::Partial
         );
         let missing = [("sharing-census", "available", false, false)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &missing, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &missing, &covering),
             RuleOutcome::Inconclusive
         );
         let bad = [("sharing-census", "unavailable", true, false)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &bad, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &bad, &covering),
             RuleOutcome::Inconclusive
         );
         let unknown = [("sharing-census", "made_up", true, false)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &unknown, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &unknown, &covering),
             RuleOutcome::Inconclusive
         );
         let empty: [(&str, &str, bool, bool); 0] = [];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &empty, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &empty, &covering),
             RuleOutcome::Inconclusive
         );
     }
@@ -276,26 +285,26 @@ mod tests {
     fn rule_outcomes_need_facts_from_each_required_source() {
         let full = [("sharing-census", "available", true, true)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &full, &["sharing-census"]),
+            rule_outcome_with_facts(true, COMPLETE, true, &full, &["sharing-census"]),
             RuleOutcome::Satisfied
         );
         // Facts from another catalog source never satisfy.
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &full, &["egress-controls"]),
+            rule_outcome_with_facts(true, COMPLETE, true, &full, &["egress-controls"]),
             RuleOutcome::Inconclusive
         );
         // No facts never satisfy, even over usable metadata.
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &full, &[]),
+            rule_outcome_with_facts(true, COMPLETE, true, &full, &[]),
             RuleOutcome::Inconclusive
         );
         // Weaker metadata outcomes pass through unchanged.
         assert_eq!(
-            rule_outcome_with_facts(false, COMPLETE, &full, &["sharing-census"]),
+            rule_outcome_with_facts(false, COMPLETE, true, &full, &["sharing-census"]),
             RuleOutcome::Inconclusive
         );
         assert_eq!(
-            rule_outcome_with_facts(true, PARTIAL, &full, &["sharing-census"]),
+            rule_outcome_with_facts(true, PARTIAL, true, &full, &["sharing-census"]),
             RuleOutcome::Partial
         );
     }
@@ -307,18 +316,18 @@ mod tests {
         // satisfies.
         let usable = [("sharing-census", "available", true, true)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &usable, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &usable, &covering),
             RuleOutcome::Satisfied
         );
         // An available source without usable quality never
         // satisfies: the availability claim stays unconfirmed.
         let unusable = [("sharing-census", "available", true, false)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &unusable, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &unusable, &covering),
             RuleOutcome::Inconclusive
         );
         assert_ne!(
-            rule_outcome_with_facts(true, COMPLETE, &unusable, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &unusable, &covering),
             RuleOutcome::Satisfied
         );
     }
@@ -339,45 +348,45 @@ mod tests {
         // incomplete, never satisfied and never inconclusive.
         let partial = [("sharing-census", "partial", true, false)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &partial, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &partial, &covering),
             RuleOutcome::Incomplete
         );
         // A partial source with usable quality still satisfies.
         let usable = [("sharing-census", "partial", true, true)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &usable, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &usable, &covering),
             RuleOutcome::Satisfied
         );
         // Weaker outcomes keep their precedence below incomplete.
         assert_eq!(
-            rule_outcome_with_facts(true, PARTIAL, &partial, &covering),
+            rule_outcome_with_facts(true, PARTIAL, true, &partial, &covering),
             RuleOutcome::Partial
         );
         assert_eq!(
-            rule_outcome_with_facts(false, COMPLETE, &partial, &covering),
+            rule_outcome_with_facts(false, COMPLETE, true, &partial, &covering),
             RuleOutcome::Inconclusive
         );
         // Absent sources stay inconclusive, never incomplete.
         let missing = [("sharing-census", "partial", false, false)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &missing, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &missing, &covering),
             RuleOutcome::Inconclusive
         );
         let unavailable = [("sharing-census", "unavailable", true, false)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &unavailable, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &unavailable, &covering),
             RuleOutcome::Inconclusive
         );
         let disabled = [("sharing-census", "disabled", true, false)];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &disabled, &covering),
+            rule_outcome_with_facts(true, COMPLETE, true, &disabled, &covering),
             RuleOutcome::Inconclusive
         );
         // Incomplete is a metadata outcome: it holds even when the
         // facts do not cover, exactly like Partial.
         let bare: [&str; 0] = [];
         assert_eq!(
-            rule_outcome_with_facts(true, COMPLETE, &partial, &bare),
+            rule_outcome_with_facts(true, COMPLETE, true, &partial, &bare),
             RuleOutcome::Incomplete
         );
     }

@@ -61,10 +61,10 @@ use crate::capture::exposure_records::{
     snapshot_scope_inputs, verify_sealed_snapshot,
 };
 use crate::model::exposure::{
-    ALL_CAPABILITIES, CLOCK_DOMAINS, EXPOSURE_SOURCES, ExposureFact, ExposureObject,
-    LIFECYCLE_STATUSES, OBJECT_CLASSES, PEER_CLASSES, POLICY_REASON_MAX_BYTES, POLICY_RESULTS,
-    PolicyResult, QUALITY_STATUSES, SEMANTICS, WINDOW_CLOCK_DOMAIN, capability_sources,
-    is_opaque_id, source_capability,
+    ALL_CAPABILITIES, CHANNEL_STATUSES, CLOCK_DOMAINS, EXPOSURE_SOURCES, ExposureFact,
+    ExposureObject, LIFECYCLE_STATUSES, OBJECT_CLASSES, PEER_CLASSES, POLICY_REASON_MAX_BYTES,
+    POLICY_RESULTS, PolicyResult, SEMANTICS, WINDOW_CLOCK_DOMAIN, capability_sources,
+    is_exposure_version, is_opaque_id, source_capability,
 };
 use crate::model::policy::{DEFERRED_SELECTOR_FIELDS, Policy, Rule, validate_policy};
 use std::collections::HashSet;
@@ -248,25 +248,29 @@ pub struct ScopeError {
 impl VerifiedScope {
     /// Attest a capture scope from verification artifacts.
     ///
-    /// The seal report, terminal status, and per-source evidence
-    /// come from the capture verifier (seal gate, settlement gate,
-    /// quality gate); the constructor derives the trust bits and
-    /// refuses incoherent input (unknown terminal status, unknown
-    /// source, contradictory usability for one source). Unsealed or
-    /// unsettled captures attest fine with their weaker bits: the
-    /// evaluator, not the constructor, decides what weaker scopes
-    /// can prove.
+    /// The seal report, terminal status, finalization bit, and
+    /// per-source evidence come from the capture verifier (seal
+    /// gate, settlement gate, quality gate); the constructor
+    /// derives the trust bits and refuses incoherent input
+    /// (unknown terminal status, unknown source, contradictory
+    /// usability for one source). Unsealed or unsettled captures
+    /// attest fine with their weaker bits: the evaluator, not the
+    /// constructor, decides what weaker scopes can prove.
+    /// Settlement needs both a complete terminal and a finalized
+    /// capture: a complete reading on an open capture settles
+    /// nothing.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn attest(
         scope_id: String,
         capture_id: String,
         seal: &SealReport,
         terminal_status: &str,
+        finalized: bool,
         platform_cell: String,
         profile: String,
         sources: Vec<SourceEvidence>,
     ) -> Result<Self, ScopeError> {
-        if !QUALITY_STATUSES.contains(&terminal_status) {
+        if !CHANNEL_STATUSES.contains(&terminal_status) {
             return Err(ScopeError {
                 message: format!(
                     "terminal status {terminal_status:?} is outside the frozen statuses"
@@ -332,7 +336,7 @@ impl VerifiedScope {
             scope_id,
             capture_id,
             sealed: seal.verified(),
-            settled: terminal_status == COMPLETE,
+            settled: terminal_status == COMPLETE && finalized,
             platform_cell,
             profile,
             sources: resolved,
@@ -397,11 +401,14 @@ impl EvalInput {
     /// the snapshot's own capture id, and derives the scope
     /// (seal, settlement, usability, platform, profile) from the
     /// same bytes. Unverified bytes refuse: records never bind
-    /// to a seal that did not verify. Platform and profile must
-    /// be unanimous across coverage rows; a mixed run has no
-    /// single run context, so it refuses rather than letting the
-    /// caller pick one. The only caller input is `scope_id`, the
-    /// policy identity for the evaluation join.
+    /// to a seal that did not verify. The session must carry the
+    /// exposure session version: a legacy session with a
+    /// fabricated exposure section is not an exposure capture, so
+    /// it refuses rather than evaluating borrowed rows. Platform
+    /// and profile must be unanimous across coverage rows; a mixed
+    /// run has no single run context, so it refuses rather than
+    /// letting the caller pick one. The only caller input is
+    /// `scope_id`, the policy identity for the evaluation join.
     pub fn from_snapshot(snapshot: &str, scope_id: String) -> Result<Self, ScopeError> {
         let seal = verify_sealed_snapshot(snapshot).map_err(|err| seal_scope_error(&err))?;
         if !seal.verified() {
@@ -410,6 +417,14 @@ impl EvalInput {
             });
         }
         let inputs = snapshot_scope_inputs(snapshot).map_err(|err| seal_scope_error(&err))?;
+        if !is_exposure_version(&inputs.session_version) {
+            return Err(ScopeError {
+                message: format!(
+                    "snapshot session version {:?} is not the exposure session version",
+                    inputs.session_version
+                ),
+            });
+        }
         let platform_cell = sole_string(&inputs.platforms, "platform_cell")?;
         let profile = sole_string(&inputs.profiles, "profile")?;
         let evidence = inputs
@@ -422,6 +437,7 @@ impl EvalInput {
             inputs.session_id.clone(),
             &seal,
             &inputs.terminal_status,
+            inputs.finalized,
             platform_cell,
             profile,
             evidence,

@@ -2843,9 +2843,23 @@ pub fn snapshot_terminal_status(text: &str) -> Result<String, SealError> {
     let Some(JsonValue::Object(terminal)) = find_field(quality, "terminal") else {
         return Err(SealError::new("terminal", "expected object"));
     };
+    terminal_status_in(terminal)
+}
+
+/// Read and validate a terminal channel block: a string status
+/// plus a canonical-or-null loss count.
+///
+/// Shared by the single-shot and batch readers; a malformed
+/// terminal block refuses rather than settling on a guess.
+fn terminal_status_in(terminal: &[(String, JsonValue)]) -> Result<String, SealError> {
     let Some(JsonValue::Str(status)) = find_field(terminal, "status") else {
         return Err(SealError::new("terminal", "expected status"));
     };
+    match find_field(terminal, "loss_count") {
+        Some(JsonValue::Str(count)) if is_canonical_u64(count) => {}
+        Some(JsonValue::Null) => {}
+        _ => return Err(SealError::new("terminal", "expected loss count")),
+    }
     Ok(status.clone())
 }
 
@@ -3013,16 +3027,21 @@ pub fn snapshot_coverage_sources(text: &str) -> Result<Vec<String>, SealError> {
 }
 
 /// Scope inputs read from a snapshot in one parse: the session
-/// id, the terminal status, per-source evidence folded
-/// worst-first exactly like [`snapshot_source_evidence`], and
-/// the distinct coverage platforms and profiles in encounter
-/// order for run-context derivation.
+/// id and version, the terminal status, capture finalization,
+/// per-source evidence folded worst-first exactly like
+/// [`snapshot_source_evidence`], and the distinct coverage
+/// platforms and profiles in encounter order for run-context
+/// derivation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopeInputs {
     /// Snapshot session id; records bind to this capture.
     pub session_id: String,
+    /// Session schema version; scopes need exposure snapshots.
+    pub session_version: String,
     /// Terminal channel status.
     pub terminal_status: String,
+    /// True once session/window/health finalization ran.
+    pub finalized: bool,
     /// Per-source evidence in first-encounter order.
     pub sources: Vec<(String, RequiredSourceEvidence)>,
     /// Distinct row platform cells in encounter order.
@@ -3048,6 +3067,10 @@ pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
         Some(JsonValue::Str(id)) => id.clone(),
         _ => return Err(SealError::new("session_id", "expected string")),
     };
+    let session_version = match find_field(session, "schema_version") {
+        Some(JsonValue::Str(version)) => version.clone(),
+        _ => return Err(SealError::new("schema_version", "expected string")),
+    };
     let terminal_status = (|| {
         let JsonValue::Object(quality) = find_field(session, "quality")? else {
             return None;
@@ -3055,12 +3078,16 @@ pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
         let JsonValue::Object(terminal) = find_field(quality, "terminal")? else {
             return None;
         };
-        match find_field(terminal, "status") {
-            Some(JsonValue::Str(status)) => Some(status.clone()),
-            _ => None,
-        }
+        terminal_status_in(terminal).ok()
     })()
     .ok_or_else(|| SealError::new("terminal", "expected status"))?;
+    let finalized = match find_field(session, "capture").and_then(|capture| match capture {
+        JsonValue::Object(block) => find_field(block, "finalized"),
+        _ => None,
+    }) {
+        Some(JsonValue::Bool(done)) => *done,
+        _ => return Err(SealError::new("finalized", "expected boolean")),
+    };
     let Some(JsonValue::Object(exposure)) = find_field(session, "exposure") else {
         return Err(SealError::new("exposure", "expected object"));
     };
@@ -3110,7 +3137,9 @@ pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
     }
     Ok(ScopeInputs {
         session_id,
+        session_version,
         terminal_status,
+        finalized,
         sources,
         platforms,
         profiles,

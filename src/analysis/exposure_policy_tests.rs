@@ -120,6 +120,7 @@ fn scope_bundle_detail(
         CAPTURE.to_string(),
         &seal_report(sealed),
         terminal,
+        true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
         usable
@@ -141,6 +142,7 @@ fn scope_bundle(sealed: bool, settled: bool, usable: &[(&str, bool)]) -> Verifie
         CAPTURE.to_string(),
         &seal_report(sealed),
         terminal,
+        true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
         usable
@@ -172,6 +174,7 @@ fn other_cell_scope(platform: &str, profile: &str) -> VerifiedScope {
         CAPTURE.to_string(),
         &seal_report(true),
         "complete_for_scope",
+        true,
         platform.to_string(),
         profile.to_string(),
         vec![evidence(SOURCE, true)],
@@ -385,6 +388,7 @@ fn scope_attestation_refuses_incoherence() {
             CAPTURE.to_string(),
             &seal_report(true),
             "complete_for_scope",
+            true,
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
             vec![evidence(SOURCE, true)],
@@ -399,6 +403,7 @@ fn scope_attestation_refuses_incoherence() {
             CAPTURE.to_string(),
             &seal_report(true),
             "wall_clock",
+            true,
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
             vec![],
@@ -413,6 +418,7 @@ fn scope_attestation_refuses_incoherence() {
             CAPTURE.to_string(),
             &seal_report(true),
             "complete_for_scope",
+            true,
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
             vec![evidence("unknown-source", true)],
@@ -425,6 +431,7 @@ fn scope_attestation_refuses_incoherence() {
         CAPTURE.to_string(),
         &seal_report(true),
         "complete_for_scope",
+        true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
         vec![evidence(SOURCE, true), evidence(SOURCE, false)],
@@ -439,6 +446,7 @@ fn scope_attestation_refuses_incoherence() {
         CAPTURE.to_string(),
         &seal_report(false),
         "partial",
+        true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
         vec![evidence(SOURCE, true)],
@@ -458,6 +466,41 @@ fn scope_attestation_refuses_incoherence() {
 }
 
 #[test]
+fn not_applicable_terminal_attests_unsettled() {
+    // A not-applicable terminal is coherent (no terminal
+    // reading exists for this capture) but never settled:
+    // absence stays unproved.
+    let scope = VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        &seal_report(true),
+        "not_applicable",
+        true,
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+        vec![evidence(SOURCE, true)],
+    )
+    .expect("not-applicable attests");
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let out = evaluate(
+        &policy,
+        &EvalInput {
+            scope,
+            facts: vec![],
+            objects: vec![],
+        },
+    )
+    .expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("unsealed or unsettled"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
 fn scope_mismatch_refuses() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
@@ -466,6 +509,7 @@ fn scope_mismatch_refuses() {
         CAPTURE.to_string(),
         &seal_report(true),
         "complete_for_scope",
+        true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
         vec![evidence(SOURCE, true)],
@@ -1004,6 +1048,7 @@ fn control_characters_refuse_before_reasons_render() {
             CAPTURE.to_string(),
             &seal_report(true),
             "bad\nterminal",
+            true,
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
             vec![],
@@ -1241,6 +1286,7 @@ fn eval_input_from(path: &Path) -> EvalInput {
             text(field(top, "capture_id", &what), "capture_id").to_string(),
             &seal_report(flag(field(top, "seal_verified", &what), "seal")),
             text(field(top, "terminal_status", &what), "terminal"),
+            flag(field(top, "finalized", &what), "finalized"),
             text(field(top, "platform_cell", &what), "platform").to_string(),
             text(field(top, "profile", &what), "profile").to_string(),
             items(field(top, "sources", &what), "sources")
@@ -1664,6 +1710,7 @@ fn contradictory_detail_claims_refuse() {
         CAPTURE.to_string(),
         &seal_report(true),
         "complete_for_scope",
+        true,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
         vec![SourceEvidence {

@@ -74,7 +74,10 @@ production builds the whole bundle from sealed bytes, which
 verifies the seal, replays the fact lines and session objects
 bound to the snapshot's own capture, and derives seal,
 settlement, usability, platform, and profile by fixed rules,
-refusing incoherent or mixed-run snapshots. The scope
+refusing incoherent or mixed-run snapshots. Settlement needs
+a complete terminal plus finalization, and the session must
+carry the exposure session version: a legacy session with a
+borrowed exposure section evaluates nothing. The scope
 constructor takes verification artifacts for tests and
 drivers holding them; the scope id stays a join key naming
 which policy evaluates the run. Scopes run on the

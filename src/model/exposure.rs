@@ -256,6 +256,17 @@ pub const SOURCE_REASONS: [&str; 8] = [
 pub const BOUNDARY_TYPES: [&str; 2] = ["revert_boundary", "declared_duration"];
 /// Record quality statuses.
 pub const QUALITY_STATUSES: [&str; 3] = ["complete_for_scope", "partial", "unavailable"];
+/// Channel status vocabulary including not-applicable.
+///
+/// Evidence channels validate against [`QUALITY_STATUSES`] (a
+/// not-applicable channel carries no evidence); terminal
+/// readings accept the full four and settle only on complete.
+pub const CHANNEL_STATUSES: [&str; 4] = [
+    "complete_for_scope",
+    "partial",
+    "unavailable",
+    "not_applicable",
+];
 /// Frozen envelope measurement labels.
 pub const MEASUREMENTS: [&str; 3] = ["observed", "derived", "estimated"];
 /// Frozen envelope correlation labels.

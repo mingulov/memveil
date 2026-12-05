@@ -64,6 +64,10 @@ const SEALED_EMPTY_DETAIL_DENIED: &str =
     include_str!("exposure/fixtures/contracts/sealed_empty_detail_denied.json");
 const SEALED_EMPTY_ZERO_WINDOW: &str =
     include_str!("exposure/fixtures/contracts/sealed_empty_zero_window.json");
+const SEALED_UNFINALIZED_STREAM: &str =
+    include_str!("exposure/fixtures/contracts/sealed_unfinalized_stream.json");
+const SEALED_LEGACY_EXPOSURE: &str =
+    include_str!("exposure/fixtures/contracts/sealed_legacy_exposure.json");
 
 fn capability_policy(selector: &str, required: &str) -> String {
     CLOSED_POLICY
@@ -759,6 +763,46 @@ fn empty_sealed_stream_proves_absence() {
     policy.profile = "synthetic-census-1".to_string();
     let out = evaluate(&policy, &bundle).expect("evaluate");
     assert_eq!(only(&out.results).result, "conforms");
+}
+
+#[test]
+fn unfinalized_capture_proves_no_absence() {
+    // A complete terminal on an open capture settles nothing:
+    // the bundle binds to the verified seal, but the census
+    // max-0 rule stays inconclusive instead of conforming.
+    let bundle = EvalInput::from_snapshot(SEALED_UNFINALIZED_STREAM, SCOPE.to_string())
+        .expect("unfinalized bytes bind");
+    assert!(bundle.facts().is_empty());
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    policy.platform = "ordinary-linux".to_string();
+    policy.profile = "synthetic-census-1".to_string();
+    let out = evaluate(&policy, &bundle).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("unsealed or unsettled"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn legacy_session_with_exposure_refuses_bundle() {
+    // A legacy session carrying a fabricated exposure section
+    // refuses at the version gate: it is not an exposure
+    // capture, so no bundle binds to its rows.
+    let err = EvalInput::from_snapshot(SEALED_LEGACY_EXPOSURE, SCOPE.to_string())
+        .expect_err("legacy exposure refuses");
+    assert!(
+        err.message.contains("not the exposure session version"),
+        "{}",
+        err.message
+    );
 }
 
 #[test]

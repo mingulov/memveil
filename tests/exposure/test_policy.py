@@ -216,10 +216,12 @@ def test_input_shape():
     for name in fixture_files(".input.json"):
         doc = load_json(os.path.join(FIX, name))
         for key in ("scope_id", "capture_id", "seal_verified",
-                    "terminal_status", "platform_cell",
+                    "terminal_status", "finalized",
+                    "platform_cell",
                     "profile", "sources", "facts", "objects"):
             assert key in doc, "%s lacks %s" % (name, key)
         assert isinstance(doc["seal_verified"], bool), name
+        assert isinstance(doc["finalized"], bool), name
         assert doc["terminal_status"] in ("complete_for_scope",
                                           "partial",
                                           "unavailable"), name
@@ -310,7 +312,8 @@ def test_golden_conforms_needs_complete():
         policy = load_json(os.path.join(FIX, gold["policy"]))
         bundle = load_json(os.path.join(FIX, gold["input"]))
         assert bundle["seal_verified"] \
-            and bundle["terminal_status"] == "complete_for_scope", \
+            and bundle["terminal_status"] == "complete_for_scope" \
+            and bundle["finalized"], \
             "%s conforms on an unsealed or unsettled capture" % name
         usable = {entry["source"] for entry in bundle["sources"]
                   if entry["present"]

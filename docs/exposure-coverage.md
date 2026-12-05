@@ -89,6 +89,17 @@ bounded: 65,536 live objects, 262,144 reference edges,
 per inventory scan, with census inside one second on
 its admitted reference cell.
 
+Policy evaluation binds records to the snapshot's own
+capture id and requires a sealed stream, a settled
+capture (complete terminal plus finalization), unanimous
+platform and profile rows, and the exposure session
+version. The seal is unkeyed consistency over the event
+stream, not authenticity: session objects, terminal
+status, coverage rows and the finalization bit come from
+the session block the digest does not cover, so
+evaluation consistency-checks them without
+authenticating them against a rewriter.
+
 Session, event and report 0.3.0 plus standalone policy
 0.1.0 are reserved for this milestone; their schema files
 ship for contract review and offline validation only,

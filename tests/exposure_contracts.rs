@@ -54,6 +54,10 @@ const COVERAGE_EXTRA_FIELD: &str =
     include_str!("exposure/fixtures/contracts/coverage_extra_field.json");
 const COVERAGE_EXTRA_WINDOW_FIELD: &str =
     include_str!("exposure/fixtures/contracts/coverage_extra_window_field.json");
+const UNFINALIZED_STREAM: &str =
+    include_str!("exposure/fixtures/contracts/sealed_unfinalized_stream.json");
+const LEGACY_EXPOSURE: &str =
+    include_str!("exposure/fixtures/contracts/sealed_legacy_exposure.json");
 
 fn keys_of(facts: &[ExposureFact]) -> Vec<EvidenceKey<'_>> {
     facts
@@ -192,6 +196,7 @@ fn required_sources_need_matching_sealed_facts() {
     let outcome = rule_outcome_with_facts(
         true,
         &terminal,
+        true,
         &[("sharing-census", "available", true, true)],
         &sources,
     );
@@ -204,6 +209,7 @@ fn required_sources_need_matching_sealed_facts() {
         let outcome = rule_outcome_with_facts(
             true,
             "complete_for_scope",
+            true,
             &[("sharing-census", "available", true, true)],
             &facts,
         );
@@ -234,6 +240,9 @@ fn replayed_sources(snapshot: &str) -> Vec<String> {
 fn seal_verdict(snapshot: &str) -> RuleOutcome {
     let report = verify_sealed_snapshot(snapshot).expect("snapshot parses");
     let terminal = snapshot_terminal_status(snapshot).expect("snapshot carries terminal");
+    let finalized = snapshot_scope_inputs(snapshot)
+        .expect("snapshot carries scope")
+        .finalized;
     let owned = replayed_sources(snapshot);
     let sources: Vec<&str> = owned.iter().map(String::as_str).collect();
     let evidence =
@@ -241,6 +250,7 @@ fn seal_verdict(snapshot: &str) -> RuleOutcome {
     rule_outcome_with_facts(
         report.verified(),
         &terminal,
+        finalized,
         &[(
             "sharing-census",
             evidence.status.as_str(),
@@ -410,6 +420,57 @@ fn missing_terminal_evidence_is_partial() {
     let outcome = seal_verdict(MISSING_TERMINAL);
     assert_eq!(outcome, RuleOutcome::Partial);
     assert_ne!(outcome, RuleOutcome::Satisfied);
+}
+
+#[test]
+fn terminal_loss_shape_refuses_bogus_counts() {
+    // A malformed terminal loss count refuses at both the
+    // single-shot and batch readers: settlement never reads
+    // through a loss it cannot parse.
+    let needle = "\"terminal\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",";
+    assert_eq!(SEALED.matches(needle).count(), 1, "needle anchors terminal");
+    let bogus = SEALED.replace(
+        needle,
+        "\"terminal\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"bogus\",",
+    );
+    let err = snapshot_terminal_status(&bogus).expect_err("bogus loss refuses");
+    assert_eq!(err.what, "terminal");
+    assert!(err.message.contains("loss count"), "{}", err.message);
+    let err = snapshot_scope_inputs(&bogus).expect_err("batch refuses too");
+    assert_eq!(err.what, "terminal");
+}
+
+#[test]
+fn unfinalized_stream_seals_but_carries_open_capture() {
+    // Finalization is not the seal's verdict: the stream seal
+    // verifies, and the scope reader reports the complete
+    // terminal next to the open capture instead of settling.
+    let report = verify_sealed_snapshot(UNFINALIZED_STREAM).expect("unfinalized parses");
+    assert!(report.verified(), "open capture still seals");
+    assert_eq!(
+        snapshot_terminal_status(UNFINALIZED_STREAM).expect("terminal reads"),
+        "complete_for_scope"
+    );
+    let inputs = snapshot_scope_inputs(UNFINALIZED_STREAM).expect("batch reads");
+    assert!(!inputs.finalized);
+    assert!(is_exposure_version(&inputs.session_version));
+    // The snapshot verdict agrees with the evaluator: a
+    // complete terminal on an open capture is partial, never
+    // satisfied.
+    assert_eq!(seal_verdict(UNFINALIZED_STREAM), RuleOutcome::Partial);
+}
+
+#[test]
+fn legacy_session_with_exposure_section_is_not_exposure() {
+    // The legacy seal verifies its own (empty) lines, but the
+    // session version refuses exposure treatment: a legacy
+    // session carrying a fabricated exposure section is not an
+    // exposure capture.
+    let report = verify_sealed_snapshot(LEGACY_EXPOSURE).expect("legacy parses");
+    assert!(report.verified(), "legacy seal verifies legacy lines");
+    let inputs = snapshot_scope_inputs(LEGACY_EXPOSURE).expect("batch reads legacy rows");
+    assert_eq!(inputs.session_version, "0.1.4");
+    assert!(!is_exposure_version(&inputs.session_version));
 }
 
 #[test]
