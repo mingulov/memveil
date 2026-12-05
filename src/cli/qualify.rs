@@ -22,6 +22,10 @@ use crate::cli::report::{
     CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
     invalid_capability_message, sanitize_diagnostic, write_capture_location, write_stderr,
 };
+use crate::model::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
+    CAP_MAPPING_LIFECYCLE,
+};
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::model::session::parse_session;
 use crate::platform::artifact_files::{
@@ -46,11 +50,6 @@ const BTF_PATH: &str = "/sys/kernel/btf/vmlinux";
 const SMOKE_DURATION_S: u64 = 3;
 const SMOKE_NOTE: &str = "smoke: attach/poll/detach, no traffic required";
 const ZLIB: &str = "libz.so.1";
-const ATTEMPT: &str = "attempt-trace";
-const CONVERT: &str = "conversion-observe";
-const JOURNAL: &str = "conversion-journal";
-const LIFECYCLE: &str = "mapping-lifecycle";
-const COPY: &str = "copy-actual";
 
 /// Parsed qualify arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -448,10 +447,10 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
         return refuse_plan(ask.err.clone());
     }
     for cap in &ask.caps {
-        if cap == CONVERT {
+        if cap == CAP_CONVERSION_OBSERVE {
             return refuse_plan("capability conversion-observe has no record channel".to_string());
         }
-        if cap == JOURNAL {
+        if cap == CAP_CONVERSION_JOURNAL {
             return refuse_plan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
         }
     }
@@ -913,10 +912,10 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     let mut want_lc = false;
     let mut want_cp = false;
     for cap in &plan.caps {
-        if cap == LIFECYCLE {
+        if cap == CAP_MAPPING_LIFECYCLE {
             want_lc = true;
         }
-        if cap == COPY {
+        if cap == CAP_COPY_ACTUAL {
             want_cp = true;
         }
     }
@@ -983,7 +982,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     );
     let mut caps: Vec<CapQualification> = Vec::new();
     for cap in &plan.caps {
-        if cap == ATTEMPT {
+        if cap == CAP_ATTEMPT_TRACE {
             caps.push(CapQualification::new(
                 cap.clone(),
                 format!("layout holds; {smoke}"),

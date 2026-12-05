@@ -30,6 +30,10 @@ use super::kernel::AyaKernel;
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
+use crate::model::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
+    CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES, is_journal_capability, is_ordinary_capability,
+};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::EvidenceItem;
 use crate::model::validate::check_opaque_id;
@@ -71,17 +75,14 @@ pub const MAX_RECORD_BYTES: u64 = 4294967296;
 pub const MAX_PROFILE_DOC_BYTES: usize = 1048576;
 pub(crate) const ZLIB: &str = "libz.so.1";
 const PROGRAM: &str = "mv_swiotlb_attempt";
-const ATTEMPT_CAP: &str = "attempt-trace";
-const LIFECYCLE_CAP: &str = "mapping-lifecycle";
-const COPY_CAP: &str = "copy-actual";
-const CONVERT_CAP: &str = "conversion-observe";
-/// Journal selector (`docs/conversion-journal.md`): recognized
-/// by the parser so admission answers it with the frozen
-/// admission code (exit 3) instead of as an unknown id (exit 2).
-/// The record channel behind it admits only on an exact
-/// rebound-evidence match; anything else refuses before native
-/// or output creation.
-const JOURNAL_CAP: &str = "conversion-journal";
+// Capability ids and family classifiers import from the model
+// contract, the single owner (see `model::exposure`). The
+// journal selector (`docs/conversion-journal.md`) stays
+// recognized by the parser so admission answers it with the
+// frozen admission code (exit 3) instead of as an unknown id
+// (exit 2): the record channel behind it admits only on an
+// exact rebound-evidence match, refusing before native or
+// output creation otherwise.
 const RING_LC_MAP: &str = "mv_lifecycle";
 const RING_CP_MAP: &str = "mv_copies";
 
@@ -409,7 +410,7 @@ pub fn collection_selection(
 ) -> Result<JournalSelection, crate::model::validate::ValidationError> {
     let mut selected = capabilities.to_string();
     if selected == "all" {
-        selected = "attempt-trace,mapping-lifecycle,copy-actual".to_string();
+        selected = ORDINARY_CAPABILITIES.join(",");
     }
     select_journal(&selected, callers, device, journal_object)
 }
@@ -429,15 +430,14 @@ pub fn collection_selection(
 pub fn parse_requested_caps(want: &str) -> CapsOut {
     let mut out = CapsOut::default();
     if want == "all" {
-        out.caps.push(ATTEMPT_CAP.to_string());
-        out.caps.push(LIFECYCLE_CAP.to_string());
-        out.caps.push(COPY_CAP.to_string());
+        out.caps
+            .extend(ORDINARY_CAPABILITIES.iter().map(|cap| cap.to_string()));
         out.ok = true;
         return out;
     }
     let mut items = Vec::new();
     if want.is_empty() {
-        items.push(ATTEMPT_CAP.to_string());
+        items.push(CAP_ATTEMPT_TRACE.to_string());
     } else {
         items = split_caps(want);
     }
@@ -446,12 +446,7 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
             out.err = "bad capability list".to_string();
             return out;
         }
-        if item != ATTEMPT_CAP
-            && item != LIFECYCLE_CAP
-            && item != COPY_CAP
-            && item != CONVERT_CAP
-            && item != JOURNAL_CAP
-        {
+        if !is_ordinary_capability(item) && !is_journal_capability(item) {
             out.err = format!("unknown capability: {item}");
             return out;
         }
@@ -466,15 +461,15 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
     let mut has_attempt = false;
     let mut has_ordinary = false;
     for cap in &out.caps {
-        if cap == ATTEMPT_CAP {
+        if cap == CAP_ATTEMPT_TRACE {
             has_attempt = true;
         }
-        if cap == ATTEMPT_CAP || cap == LIFECYCLE_CAP || cap == COPY_CAP {
+        if is_ordinary_capability(cap) {
             has_ordinary = true;
         }
     }
     if has_ordinary && !has_attempt {
-        let mut caps = vec![ATTEMPT_CAP.to_string()];
+        let mut caps = vec![CAP_ATTEMPT_TRACE.to_string()];
         caps.extend(out.caps.iter().cloned());
         out.caps = caps;
     }
@@ -1028,7 +1023,7 @@ fn admit_hook(root: &str, doc: &Profile) -> Result<AdmittedHook, String> {
 /// legacy hook selection and refusals below.
 fn selection_gap(doc: &Profile, caps: &[String]) -> String {
     for cap in caps {
-        if cap == ATTEMPT_CAP {
+        if cap == CAP_ATTEMPT_TRACE {
             continue;
         }
         if !cap_selectable(doc, cap) {
@@ -1163,16 +1158,18 @@ pub fn decide_record(
     let mut want_lc = false;
     let mut want_cp = false;
     for cap in &ask.caps {
-        if cap == LIFECYCLE_CAP {
+        if cap == CAP_MAPPING_LIFECYCLE {
             want_lc = true;
         }
-        if cap == COPY_CAP {
+        if cap == CAP_COPY_ACTUAL {
             want_cp = true;
         }
-        if cap == CONVERT_CAP {
-            return refuse_scan("capability conversion-observe has no record channel".to_string());
+        if cap == CAP_CONVERSION_OBSERVE {
+            return refuse_scan(format!(
+                "capability {CAP_CONVERSION_OBSERVE} has no record channel"
+            ));
         }
-        if cap == JOURNAL_CAP {
+        if cap == CAP_CONVERSION_JOURNAL {
             return refuse_scan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
         }
     }
@@ -1867,7 +1864,7 @@ fn resolve_journal_object(explicit: &str) -> Option<Vec<u8>> {
 fn strip_journal_caps(capabilities: &str) -> String {
     capabilities
         .split(',')
-        .filter(|item| *item != JOURNAL_CAP)
+        .filter(|item| *item != CAP_CONVERSION_JOURNAL)
         .collect::<Vec<_>>()
         .join(",")
 }

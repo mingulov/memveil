@@ -17,6 +17,7 @@
 //! `matched` false with a reason that says so. An unparseable
 //! release covers nothing.
 
+use crate::model::exposure::{CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE};
 use crate::model::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
     parse_nullable_string, parse_u64_field,
@@ -61,12 +62,6 @@ pub const MAX_PROFILE_LAYOUTS: usize = 16;
 pub const MAX_PROFILE_LAYOUTS_V012: usize = 64;
 /// Cap for /proc/kallsyms reads during hook arbitration.
 pub const MAX_KALLSYMS_BYTES: usize = 67_108_864;
-/// Attempt-trace capability id.
-pub const ATTEMPT_TRACE_ID: &str = "attempt-trace";
-/// Mapping-lifecycle capability id.
-pub const LIFECYCLE_CAP_ID: &str = "mapping-lifecycle";
-/// Copy-actual capability id.
-pub const COPY_CAP_ID: &str = "copy-actual";
 
 const MANIFEST_CAP: usize = 65536;
 const PROFILE_CAP: usize = 1_048_576;
@@ -1484,10 +1479,10 @@ pub fn cp_trace() -> Vec<TraceWant> {
 /// tracing bindings.
 pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
     for cap in caps {
-        if cap == ATTEMPT_TRACE_ID {
+        if cap == CAP_ATTEMPT_TRACE {
             continue;
         }
-        let wants = if cap == LIFECYCLE_CAP_ID {
+        let wants = if cap == CAP_MAPPING_LIFECYCLE {
             lc_trace()
         } else {
             cp_trace()
@@ -1562,7 +1557,7 @@ pub fn select_attempt_hook(profile: &Profile) -> HookSelection {
     let mut out = HookSelection::default();
     let mut want = "";
     for c in &profile.caps {
-        if c.id == ATTEMPT_TRACE_ID {
+        if c.id == CAP_ATTEMPT_TRACE {
             if !c.hooks.is_empty() {
                 want = &c.hooks[0];
             }
@@ -2430,7 +2425,7 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
             break;
         }
     }
-    if cap_id == COPY_CAP_ID && !profile.layouts.is_empty() {
+    if cap_id == CAP_COPY_ACTUAL && !profile.layouts.is_empty() {
         needs_btf = true;
     }
     for l in &profile.layouts {
@@ -2517,7 +2512,7 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
             core.evidence = layout_lines;
             return core;
         }
-    } else if cap_id == COPY_CAP_ID {
+    } else if cap_id == CAP_COPY_ACTUAL {
         for lay in &profile.layouts {
             let m = read_btf_member(&btf, &lay.struct_name, &lay.field_name);
             if !m.ok {
@@ -3749,10 +3744,10 @@ pub fn verify_qualification_receipt(
     let mut qualifies_lc = false;
     let mut qualifies_cp = false;
     for cid in &rec.cap_ids {
-        if cid == LIFECYCLE_CAP_ID {
+        if cid == CAP_MAPPING_LIFECYCLE {
             qualifies_lc = true;
         }
-        if cid == COPY_CAP_ID {
+        if cid == CAP_COPY_ACTUAL {
             qualifies_cp = true;
         }
     }
@@ -3850,10 +3845,10 @@ pub fn verify_live_receipt(
     let mut qualifies_lc = false;
     let mut qualifies_cp = false;
     for cid in &rec.cap_ids {
-        if cid == LIFECYCLE_CAP_ID {
+        if cid == CAP_MAPPING_LIFECYCLE {
             qualifies_lc = true;
         }
-        if cid == COPY_CAP_ID {
+        if cid == CAP_COPY_ACTUAL {
             qualifies_cp = true;
         }
     }

@@ -9,6 +9,9 @@ use crate::cli::report::{
     CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
     invalid_capability_message, sanitize_diagnostic, write_stderr,
 };
+use crate::model::exposure::{
+    CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE,
+};
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::platform::artifact_files::join_root;
 use crate::platform::evidence::{KernelInfo, detect_environment, parse_kernel_triple};
@@ -24,10 +27,6 @@ use crate::platform::reader::{open_evidence_reader, read_host_file, readlink_sel
 use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
 
-const LIFECYCLE: &str = "mapping-lifecycle";
-const COPY: &str = "copy-actual";
-const CONVERT: &str = "conversion-observe";
-const JOURNAL: &str = "conversion-journal";
 const ZLIB: &str = "libz.so.1";
 const RING_ATTEMPT: &str = "8388608";
 const RING_EXTRA: &str = "33554432";
@@ -500,7 +499,7 @@ pub fn mint_bound_profile(
     let mut out = MintOut::default();
     let mut want_extra = false;
     for cap in caps {
-        if cap == LIFECYCLE || cap == COPY {
+        if cap == CAP_MAPPING_LIFECYCLE || cap == CAP_COPY_ACTUAL {
             want_extra = true;
         }
     }
@@ -649,10 +648,10 @@ pub fn run_bind_with(root: &str, exe_path: &str, profiles_dir: &str, opts: &Bind
         return bind_failed(&ask.err);
     }
     for cap in &ask.caps {
-        if cap == CONVERT {
+        if cap == CAP_CONVERSION_OBSERVE {
             return bind_failed("capability conversion-observe has no record channel");
         }
-        if cap == JOURNAL {
+        if cap == CAP_CONVERSION_JOURNAL {
             return bind_failed(JOURNAL_PROFILE_NOT_ADMITTED);
         }
     }

@@ -27,6 +27,7 @@
 
 use super::collector::EXIT_REFUSAL;
 use super::run::ZLIB as GUNZIP_LIB;
+use crate::model::exposure::CAP_CONVERSION_JOURNAL;
 use crate::model::journal::{
     JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_PROFILE_NOT_ADMITTED,
     JOURNAL_STATUS_ADMITTED, JournalSelection, journal_admission,
@@ -36,9 +37,6 @@ use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::{JournalDiscoveryFailure, JournalProfileBinding};
 use crate::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_bytes, read_live_config};
-
-/// Journal capability id as judged by the kernel-floor table.
-const JOURNAL_CAP_ID: &str = "conversion-journal";
 
 /// Runtime evidence rebound at dispatch time.
 ///
@@ -132,8 +130,8 @@ pub fn admit_journal(
             "request conversion-journal to use journal admission",
         );
     }
-    if !cap_floor_ok(JOURNAL_CAP_ID, &evidence.release) {
-        let fix = cap_floor_refusal(JOURNAL_CAP_ID, &evidence.release);
+    if !cap_floor_ok(CAP_CONVERSION_JOURNAL, &evidence.release) {
+        let fix = cap_floor_refusal(CAP_CONVERSION_JOURNAL, &evidence.release);
         return refused(JOURNAL_PROFILE_NOT_ADMITTED, &fix);
     }
     if binding.status != JOURNAL_STATUS_ADMITTED {

@@ -29,6 +29,10 @@ use crate::cli::report::{
     invalid_capability_message, no_profiles_lines, profiles_manifest_missing, sanitize_diagnostic,
     write_stderr, write_stderr_trusted,
 };
+use crate::model::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
+    CAP_MAPPING_LIFECYCLE,
+};
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::platform::btf::read_object_map_bytes;
 use crate::platform::capabilities::attempt_loss_exact;
@@ -534,9 +538,9 @@ fn precheck_line(pc: &PreCheck) -> String {
 /// Channel kind for one capability, else `""`.
 fn load_kind(cap_id: &str) -> &str {
     match cap_id {
-        "attempt-trace" => "attempt",
-        "mapping-lifecycle" => "lifecycle",
-        "copy-actual" => "copy",
+        CAP_ATTEMPT_TRACE => "attempt",
+        CAP_MAPPING_LIFECYCLE => "lifecycle",
+        CAP_COPY_ACTUAL => "copy",
         _ => "",
     }
 }
@@ -592,7 +596,7 @@ fn apply_lifecycle_dma_verify(
     mut res: LoadResult,
     verdict: &Result<(), SessionError>,
 ) -> LoadResult {
-    if cap_id != "mapping-lifecycle" || res.state != "loaded" {
+    if cap_id != CAP_MAPPING_LIFECYCLE || res.state != "loaded" {
         return res;
     }
     if let Err(e) = verdict {
@@ -629,7 +633,7 @@ fn apply_copy_preflight(
     mut res: LoadResult,
     verdict: &Result<(), SessionError>,
 ) -> LoadResult {
-    if cap_id != "copy-actual" || res.state != "loaded" {
+    if cap_id != CAP_COPY_ACTUAL || res.state != "loaded" {
         return res;
     }
     if let Err(e) = verdict {
@@ -715,11 +719,11 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     let mut need: i64 = 0;
     for cap in &ask.caps {
         let mut p = object_path.clone();
-        if cap == "mapping-lifecycle" {
+        if cap == CAP_MAPPING_LIFECYCLE {
             p = lc_path.clone();
-        } else if cap == "copy-actual" {
+        } else if cap == CAP_COPY_ACTUAL {
             p = cp_path.clone();
-        } else if cap != "attempt-trace" {
+        } else if cap != CAP_ATTEMPT_TRACE {
             continue;
         }
         if p.is_empty() {
@@ -775,9 +779,9 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             id: cap.clone(),
             ..DoctorCap::default()
         };
-        if cap == "conversion-observe" || cap == "conversion-journal" {
+        if cap == CAP_CONVERSION_OBSERVE || cap == CAP_CONVERSION_JOURNAL {
             entry.status = "unsupported".to_string();
-            entry.reason = if cap == "conversion-journal" {
+            entry.reason = if cap == CAP_CONVERSION_JOURNAL {
                 JOURNAL_PROFILE_NOT_ADMITTED.to_string()
             } else {
                 format!("capability {cap} has no record channel")
@@ -786,8 +790,8 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             out.caps.push(entry);
             continue;
         }
-        let mut want = "attempt-trace".to_string();
-        if cap != "attempt-trace" {
+        let mut want = CAP_ATTEMPT_TRACE.to_string();
+        if cap != CAP_ATTEMPT_TRACE {
             want = format!("attempt-trace,{cap}");
         }
         let pick = decide_record(
@@ -839,7 +843,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 entry.evidence.push(line.clone());
             }
         }
-        if entry.id == "attempt-trace"
+        if entry.id == CAP_ATTEMPT_TRACE
             && entry.status == "available-load-unchecked"
             && !attempt_loss_exact(&env.kernel.release)
             && entry.evidence.len() < 64
@@ -940,7 +944,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             // Record refuses OP_LOAD on DMA-direction drift, so a
             // loaded lifecycle row is not available until the same
             // verify passes here.
-            let res = if cap_id == "mapping-lifecycle" && res.state == "loaded" {
+            let res = if cap_id == CAP_MAPPING_LIFECYCLE && res.state == "loaded" {
                 apply_lifecycle_dma_verify(&cap_id, res, &verify_lifecycle_dirs())
             } else {
                 res
@@ -948,7 +952,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             // Record refuses OP_LOAD when the copy slots pointee
             // mismatches, so a loaded copy row is not available
             // until the same preflight passes here.
-            let res = if cap_id == "copy-actual" && res.state == "loaded" {
+            let res = if cap_id == CAP_COPY_ACTUAL && res.state == "loaded" {
                 apply_copy_preflight(
                     &cap_id,
                     res,

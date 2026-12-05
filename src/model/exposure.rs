@@ -165,63 +165,88 @@ pub const UNITS: [&str; 2] = ["bytes", "unknown"];
 /// plus the reserved journal-composition capability that feeds
 /// composed rows. The family test below pins the exact relation.
 pub const EXPOSURE_CAPABILITIES: [&str; 8] = [
-    "census",
-    "object-lifetimes",
-    "dma-paths",
-    "shared-buffers",
-    "host-interfaces",
-    "mapping-inventory",
-    "exposure-context",
-    "conversion-journal",
+    CAP_CENSUS,
+    CAP_OBJECT_LIFETIMES,
+    CAP_DMA_PATHS,
+    CAP_SHARED_BUFFERS,
+    CAP_HOST_INTERFACES,
+    CAP_MAPPING_INVENTORY,
+    CAP_EXPOSURE_CONTEXT,
+    CAP_CONVERSION_JOURNAL,
 ];
+/// Capability id: bounce-attempt observation; the default channel.
+pub const CAP_ATTEMPT_TRACE: &str = "attempt-trace";
+/// Capability id: internal bounce-allocation results and releases.
+pub const CAP_MAPPING_LIFECYCLE: &str = "mapping-lifecycle";
+/// Capability id: observed actual CPU bounce copies.
+pub const CAP_COPY_ACTUAL: &str = "copy-actual";
+/// Capability id: reserved conversion-observation channel.
+pub const CAP_CONVERSION_OBSERVE: &str = "conversion-observe";
+/// Capability id: opt-in conversion journal; also feeds composed rows.
+pub const CAP_CONVERSION_JOURNAL: &str = "conversion-journal";
+/// Capability id: planned sharing census.
+pub const CAP_CENSUS: &str = "census";
+/// Capability id: planned object lifetimes.
+pub const CAP_OBJECT_LIFETIMES: &str = "object-lifetimes";
+/// Capability id: planned DMA paths.
+pub const CAP_DMA_PATHS: &str = "dma-paths";
+/// Capability id: planned shared buffers.
+pub const CAP_SHARED_BUFFERS: &str = "shared-buffers";
+/// Capability id: planned host interfaces.
+pub const CAP_HOST_INTERFACES: &str = "host-interfaces";
+/// Capability id: planned mapping inventory.
+pub const CAP_MAPPING_INVENTORY: &str = "mapping-inventory";
+/// Capability id: planned exposure context.
+pub const CAP_EXPOSURE_CONTEXT: &str = "exposure-context";
 /// Implemented collection channels; the selection stage admits these.
-pub const ORDINARY_CAPABILITIES: [&str; 3] = ["attempt-trace", "mapping-lifecycle", "copy-actual"];
+pub const ORDINARY_CAPABILITIES: [&str; 3] =
+    [CAP_ATTEMPT_TRACE, CAP_MAPPING_LIFECYCLE, CAP_COPY_ACTUAL];
 /// Reserved conversion channels; they parse but refuse as channel-less.
-pub const JOURNAL_CAPABILITIES: [&str; 2] = ["conversion-observe", "conversion-journal"];
+pub const JOURNAL_CAPABILITIES: [&str; 2] = [CAP_CONVERSION_OBSERVE, CAP_CONVERSION_JOURNAL];
 /// Planned exposure channels; they refuse as unknown until their
 /// collection adapter ships. Closed exposure validation adds the
 /// reserved journal-composition feed (see [`EXPOSURE_CAPABILITIES`]).
 pub const PLANNED_CAPABILITIES: [&str; 7] = [
-    "census",
-    "object-lifetimes",
-    "dma-paths",
-    "shared-buffers",
-    "host-interfaces",
-    "mapping-inventory",
-    "exposure-context",
+    CAP_CENSUS,
+    CAP_OBJECT_LIFETIMES,
+    CAP_DMA_PATHS,
+    CAP_SHARED_BUFFERS,
+    CAP_HOST_INTERFACES,
+    CAP_MAPPING_INVENTORY,
+    CAP_EXPOSURE_CONTEXT,
 ];
 /// Default selection when the capability list is absent.
-pub const DEFAULT_CAPABILITY: &str = "attempt-trace";
+pub const DEFAULT_CAPABILITY: &str = CAP_ATTEMPT_TRACE;
 /// Every catalog capability: ordinary, conversion, and exposure.
 /// Selector matching spans all three families; closed exposure
 /// validation uses [`EXPOSURE_CAPABILITIES`] instead.
 pub const ALL_CAPABILITIES: [&str; 12] = [
-    "attempt-trace",
-    "mapping-lifecycle",
-    "copy-actual",
-    "conversion-observe",
-    "conversion-journal",
-    "census",
-    "object-lifetimes",
-    "dma-paths",
-    "shared-buffers",
-    "host-interfaces",
-    "mapping-inventory",
-    "exposure-context",
+    CAP_ATTEMPT_TRACE,
+    CAP_MAPPING_LIFECYCLE,
+    CAP_COPY_ACTUAL,
+    CAP_CONVERSION_OBSERVE,
+    CAP_CONVERSION_JOURNAL,
+    CAP_CENSUS,
+    CAP_OBJECT_LIFETIMES,
+    CAP_DMA_PATHS,
+    CAP_SHARED_BUFFERS,
+    CAP_HOST_INTERFACES,
+    CAP_MAPPING_INVENTORY,
+    CAP_EXPOSURE_CONTEXT,
 ];
 /// Each catalog source with its owning capability.
 pub const SOURCE_CAPABILITIES: [(&str, &str); 11] = [
-    ("sharing-census", "census"),
-    ("object-lineage", "object-lifetimes"),
-    ("dma-virtio-paths", "dma-paths"),
-    ("heap-dmabuf-objects", "shared-buffers"),
-    ("ghcb-exceptions", "host-interfaces"),
-    ("tdx-conversions", "host-interfaces"),
-    ("tdx-ve-metadata", "host-interfaces"),
-    ("vmbus-channels", "host-interfaces"),
-    ("mapping-inventory-scan", "mapping-inventory"),
-    ("egress-controls", "exposure-context"),
-    ("conversion-requests", "conversion-journal"),
+    ("sharing-census", CAP_CENSUS),
+    ("object-lineage", CAP_OBJECT_LIFETIMES),
+    ("dma-virtio-paths", CAP_DMA_PATHS),
+    ("heap-dmabuf-objects", CAP_SHARED_BUFFERS),
+    ("ghcb-exceptions", CAP_HOST_INTERFACES),
+    ("tdx-conversions", CAP_HOST_INTERFACES),
+    ("tdx-ve-metadata", CAP_HOST_INTERFACES),
+    ("vmbus-channels", CAP_HOST_INTERFACES),
+    ("mapping-inventory-scan", CAP_MAPPING_INVENTORY),
+    ("egress-controls", CAP_EXPOSURE_CONTEXT),
+    ("conversion-requests", CAP_CONVERSION_JOURNAL),
 ];
 
 /// Owning capability for a catalog source, or `None` when unknown.
@@ -1377,7 +1402,7 @@ mod tests {
         }
         assert!(ORDINARY_CAPABILITIES.contains(&DEFAULT_CAPABILITY));
         let mut exposure: Vec<&str> = PLANNED_CAPABILITIES.to_vec();
-        exposure.push("conversion-journal");
+        exposure.push(CAP_CONVERSION_JOURNAL);
         assert_eq!(EXPOSURE_CAPABILITIES.to_vec(), exposure);
         let mut all: Vec<&str> = ORDINARY_CAPABILITIES.to_vec();
         all.extend(JOURNAL_CAPABILITIES.iter());
