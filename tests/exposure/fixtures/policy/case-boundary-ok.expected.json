@@ -8,6 +8,7 @@
       "result": "conforms",
       "evidence_ids": [],
       "missing_sources": [],
+      "detail_gaps": [],
       "exceptions_applied": [],
       "clock_domain": "guest_monotonic_active",
       "reason": "rule 'queues-released': 1 objects reach 'released'; next: re-evaluate on the next capture"

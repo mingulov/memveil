@@ -8,6 +8,7 @@
       "result": "inconclusive",
       "evidence_ids": ["ev-2"],
       "missing_sources": [],
+      "detail_gaps": [],
       "exceptions_applied": [],
       "clock_domain": "guest_monotonic_active",
       "reason": "rule 'no-unexpected-queue': cannot resolve: unknown peer_class 'future-peer' (evidence [ev-2]); next: re-run with complete observation or narrow the rule to frozen labels"

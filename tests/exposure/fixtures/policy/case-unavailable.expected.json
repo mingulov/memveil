@@ -8,6 +8,7 @@
       "result": "unavailable",
       "evidence_ids": [],
       "missing_sources": ["dma-virtio-paths"],
+      "detail_gaps": [],
       "exceptions_applied": [],
       "clock_domain": "guest_monotonic_active",
       "reason": "rule 'no-unexpected-queue': required sources absent: [dma-virtio-paths]; next: re-run with the required collection admitted"

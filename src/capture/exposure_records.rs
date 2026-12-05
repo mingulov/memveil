@@ -216,12 +216,13 @@ pub const BASELINE_SAMPLE_FIELDS: [&str; 12] = [
 ];
 
 /// Canonical policy-result field order.
-pub const POLICY_RESULT_FIELDS: [&str; 8] = [
+pub const POLICY_RESULT_FIELDS: [&str; 9] = [
     "rule_id",
     "scope_id",
     "result",
     "evidence_ids",
     "missing_sources",
+    "detail_gaps",
     "exceptions_applied",
     "clock_domain",
     "reason",
@@ -299,9 +300,10 @@ const BOOL_LEAVES: [&str; 5] = [
 ];
 
 /// Fields carrying arrays of strings; every other array is refused.
-const STRING_ARRAY_KEYS: [&str; 4] = [
+const STRING_ARRAY_KEYS: [&str; 5] = [
     "evidence_ids",
     "missing_sources",
+    "detail_gaps",
     "exceptions_applied",
     "state_evidence",
 ];
@@ -4012,6 +4014,7 @@ mod tests {
                 FieldValue::Array(vec![FieldValue::Text("ev-1")]),
             ),
             ("missing_sources", FieldValue::Array(vec![])),
+            ("detail_gaps", FieldValue::Array(vec![])),
             ("exceptions_applied", FieldValue::Array(vec![])),
             ("clock_domain", FieldValue::Text("guest_monotonic_active")),
             ("reason", FieldValue::Text("quiet ledger.")),
@@ -4041,6 +4044,7 @@ mod tests {
                 FieldValue::Array(vec![FieldValue::Text("ev-1")]),
             ),
             ("missing_sources", FieldValue::Array(vec![])),
+            ("detail_gaps", FieldValue::Array(vec![])),
             ("exceptions_applied", FieldValue::Array(vec![])),
             ("clock_domain", FieldValue::Text("guest_monotonic_active")),
             ("reason", FieldValue::Text("quiet")),
@@ -4198,6 +4202,7 @@ mod tests {
                 FieldValue::Array(vec![FieldValue::Text("ev-1")]),
             ),
             ("missing_sources", FieldValue::Array(vec![])),
+            ("detail_gaps", FieldValue::Array(vec![])),
             ("exceptions_applied", FieldValue::Array(vec![])),
             ("clock_domain", FieldValue::Text("guest_monotonic_active")),
             (

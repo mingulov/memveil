@@ -8,6 +8,7 @@
       "result": "violates",
       "evidence_ids": ["ev-1", "ev-2", "ev-3"],
       "missing_sources": [],
+      "detail_gaps": [],
       "exceptions_applied": [],
       "clock_domain": "guest_monotonic_active",
       "reason": "rule 'at-most-two-queues': 3 unexpected operations exceed max 2 (evidence [ev-1, ev-2, ev-3]); next: compare the listed evidence against the authored allowlist"

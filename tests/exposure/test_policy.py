@@ -53,7 +53,7 @@ TOP_REQUIRED = (
 
 RESULT_FIELDS = (
     "rule_id", "scope_id", "result", "evidence_ids",
-    "missing_sources", "exceptions_applied",
+    "missing_sources", "detail_gaps", "exceptions_applied",
     "clock_domain", "reason",
 )
 

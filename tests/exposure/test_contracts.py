@@ -295,14 +295,23 @@ def check_missing_sources(entry):
             "unknown missing source %r" % source
 
 
+def check_detail_gaps(entry):
+    """Detail gaps name catalog entries, never free slugs."""
+    gaps = entry["detail_gaps"]
+    assert isinstance(gaps, list), "detail_gaps must be an array"
+    for source in gaps:
+        assert source in SOURCE_CAPABILITIES, \
+            "unknown detail gap %r" % source
+
+
 def check_policy_result_arrays(entry):
     """Policy-result array fields hold string arrays, never scalars.
 
-    Mirrors the report schema: each of the three fields is an
+    Mirrors the report schema: each of the four fields is an
     array of strings, so a bare string refuses here as it does
     in the schema and in the Rust normalizer.
     """
-    for field in ("evidence_ids", "missing_sources",
+    for field in ("evidence_ids", "missing_sources", "detail_gaps",
                   "exceptions_applied"):
         values = entry[field]
         assert isinstance(values, list), "%s must be an array" % field
@@ -310,6 +319,7 @@ def check_policy_result_arrays(entry):
             assert isinstance(value, str), \
                 "%s holds strings only" % field
     check_missing_sources(entry)
+    check_detail_gaps(entry)
 
 
 EXPOSURE_FACT_OPTIONAL = ("parent_operation_id",
@@ -3638,6 +3648,7 @@ def test_policy_result_arrays_reject_scalar_strings():
     check_policy_result_arrays(report["policy_results"][0])
     scalars = {"evidence_ids": "ev-1",
                "missing_sources": "sharing-census",
+               "detail_gaps": "dma-virtio-paths",
                "exceptions_applied": "rule-1"}
     for field, scalar in scalars.items():
         mutated = json.loads(json.dumps(report))
@@ -3678,9 +3689,12 @@ def test_policy_result_closed_fields():
     good = load("report_valid.json")
     entry = good["policy_results"][0]
     entry["missing_sources"] = ["sharing-census"]
+    entry["detail_gaps"] = ["dma-virtio-paths"]
     jsonschema.validate(good, schema)
     for field, bad in (("missing_sources", ["future-source"]),
                        ("missing_sources", ["sharing-census\n"]),
+                       ("detail_gaps", ["future-source"]),
+                       ("detail_gaps", ["dma-virtio-paths\n"]),
                        ("reason", "line one\nline two"),
                        ("rule_id", "r-1\n")):
         mutated = json.loads(json.dumps(good))
@@ -3689,6 +3703,7 @@ def test_policy_result_closed_fields():
             jsonschema.validate(mutated, schema)
     for field, fill in (("evidence_ids", "ev-1"),
                          ("missing_sources", "sharing-census"),
+                         ("detail_gaps", "dma-virtio-paths"),
                          ("exceptions_applied", "r:e")):
         capped = json.loads(json.dumps(good))
         capped["policy_results"][0][field] = [fill] * 4096
@@ -3704,11 +3719,13 @@ def test_report_records_shape():
     assert report["policy_results"], "report carries policy results"
     for entry in report["policy_results"]:
         for field in ("rule_id", "scope_id", "result", "evidence_ids",
-                      "missing_sources", "exceptions_applied",
+                      "missing_sources", "detail_gaps",
+                      "exceptions_applied",
                       "clock_domain", "reason"):
             assert field in entry, "policy result field %s" % field
         assert entry["result"] in FROZEN_POLICY_RESULT
         check_missing_sources(entry)
+        check_detail_gaps(entry)
         assert entry["clock_domain"] in FROZEN_CLOCK
     assert report["comparisons"], "report carries comparisons"
     for entry in report["comparisons"]:

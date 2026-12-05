@@ -16,7 +16,8 @@
 //!   exception names exactly one rule, so covering one rule
 //!   never silences another.
 //! * A proved violation outranks unrelated loss but keeps
-//!   the gap visible in `missing_sources`.
+//!   the gap visible in `detail_gaps`, separate from the
+//!   absent sources in `missing_sources`.
 //! * An unknown selector value, a deferred-vocabulary
 //!   field, a record that lacks a selected field, or a
 //!   record carrying an unresolvable label is
@@ -502,6 +503,7 @@ fn rule_detail_gaps(input: &EvalInput, detail_gaps: &[String], implied: &[&str])
             gaps.push(source.to_string());
         }
     }
+    gaps.sort();
     gaps
 }
 
@@ -932,7 +934,7 @@ fn unavailable_reason(
         "rule '{rule_id}': required sources absent: [{}]{}{}; next: re-run with the required collection admitted",
         render_list(missing, 0),
         unreportable_suffix(unreportable),
-        gap_suffix(missing, gaps)
+        gap_suffix(gaps)
     )
 }
 
@@ -956,36 +958,16 @@ fn missing_suffix(missing: &[String]) -> String {
     }
 }
 
-/// Sorted union of absent required sources and detail gaps:
-/// every post-resolution arm reports the same field, so a
-/// proved violation keeps the remaining gaps visible. The
-/// sets are disjoint by construction (absent means unusable,
-/// gapped means usable but detail-incomplete); the dedup
-/// guards future drift, not current callers.
-fn union_sources(missing: &[String], gaps: &[String]) -> Vec<String> {
-    let mut union: Vec<String> = missing.to_vec();
-    union.extend(gaps.iter().cloned());
-    union.sort();
-    union.dedup();
-    union
-}
-
-/// Suffix naming detail gaps beyond the absent sources; empty
-/// when every gap is already reported absent.
-fn gap_suffix(missing: &[String], gaps: &[String]) -> String {
-    let mut extra: Vec<String> = gaps
-        .iter()
-        .filter(|gap| !missing.iter().any(|known| known == *gap))
-        .cloned()
-        .collect();
-    if extra.is_empty() {
+/// Suffix naming the rule's detail gaps; empty when the rule
+/// reasons over fully detailed sources. Gaps are disjoint
+/// from absent sources by construction (absent means
+/// unusable, gapped means usable but detail-incomplete), so
+/// no filtering against the absent list is needed.
+fn gap_suffix(gaps: &[String]) -> String {
+    if gaps.is_empty() {
         String::new()
     } else {
-        extra.sort();
-        format!(
-            "; complete detail missing for: [{}]",
-            render_list(&extra, 0)
-        )
+        format!("; complete detail missing for: [{}]", render_list(gaps, 0))
     }
 }
 
@@ -1095,6 +1077,7 @@ fn eval_fact_rule(
                 result: "unavailable".to_string(),
                 evidence_ids: Vec::new(),
                 missing_sources: ctx.missing.to_vec(),
+                detail_gaps: Vec::new(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
                 reason: unavailable_reason(&rule.rule_id, ctx.missing, &[], 0),
@@ -1107,6 +1090,7 @@ fn eval_fact_rule(
             result: "inconclusive".to_string(),
             evidence_ids: Vec::new(),
             missing_sources: ctx.missing.to_vec(),
+            detail_gaps: Vec::new(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
             reason: inconclusive_reason(&rule.rule_id, selector_details, 0),
@@ -1150,20 +1134,33 @@ fn eval_fact_rule(
             ));
             continue;
         }
+        // AND semantics independent of key order: a mismatch on
+        // any selected field disqualifies the record, and only a
+        // record with no mismatch but missing fields counts as
+        // unknown. Every missing field reports (not just the
+        // first in authored order) so the note set never depends
+        // on key order either; downstream rendering sorts ids
+        // and details, so key order never leaks into reasons.
+        let mut missing: Vec<&str> = Vec::new();
         let mut hit = true;
         for (field, value) in &rule.selector {
             match fact_field(fact, field) {
                 None => {
-                    unknown.push((fact.evidence_id.clone(), format!("missing {field}")));
+                    if !missing.contains(&field.as_str()) {
+                        missing.push(field);
+                    }
                     hit = false;
-                    break;
                 }
                 Some(have) if have != value.as_str() => {
                     hit = false;
+                    missing.clear();
                     break;
                 }
                 Some(_) => {}
             }
+        }
+        for field in missing {
+            unknown.push((fact.evidence_id.clone(), format!("missing {field}")));
         }
         if hit {
             matched.push(fact);
@@ -1253,13 +1250,14 @@ fn eval_fact_rule(
                 ));
             }
             reason.push_str(&missing_suffix(ctx.missing));
-            reason.push_str(&gap_suffix(ctx.missing, &gaps));
+            reason.push_str(&gap_suffix(&gaps));
             PolicyResult {
                 rule_id: rule.rule_id.clone(),
                 scope_id: policy.subject_scope.clone(),
                 result: outcome.to_string(),
                 evidence_ids: ids,
-                missing_sources: union_sources(ctx.missing, &gaps),
+                missing_sources: ctx.missing.to_vec(),
+                detail_gaps: gaps.clone(),
                 exceptions_applied: cap_list(applied, MAX_EVIDENCE_IDS).0,
                 clock_domain: policy.clock.clone(),
                 reason,
@@ -1270,7 +1268,8 @@ fn eval_fact_rule(
             scope_id: policy.subject_scope.clone(),
             result: outcome.to_string(),
             evidence_ids: Vec::new(),
-            missing_sources: union_sources(ctx.missing, &gaps),
+            missing_sources: ctx.missing.to_vec(),
+            detail_gaps: gaps.clone(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
             reason: unavailable_reason(&rule.rule_id, ctx.missing, &gaps, 0),
@@ -1315,7 +1314,8 @@ fn eval_fact_rule(
                 scope_id: policy.subject_scope.clone(),
                 result: outcome.to_string(),
                 evidence_ids: cap_list(evs, MAX_EVIDENCE_IDS).0,
-                missing_sources: union_sources(ctx.missing, &gaps),
+                missing_sources: ctx.missing.to_vec(),
+                detail_gaps: gaps.clone(),
                 exceptions_applied: cap_list(applied, MAX_EVIDENCE_IDS).0,
                 clock_domain: policy.clock.clone(),
                 reason: inconclusive_reason(&rule.rule_id, details, 0),
@@ -1330,6 +1330,7 @@ fn eval_fact_rule(
                 result: outcome.to_string(),
                 evidence_ids: ids.clone(),
                 missing_sources: ctx.missing.to_vec(),
+                detail_gaps: gaps.clone(),
                 exceptions_applied: names.clone(),
                 clock_domain: policy.clock.clone(),
                 reason: format!(
@@ -1346,6 +1347,7 @@ fn eval_fact_rule(
             result: "conforms".to_string(),
             evidence_ids: Vec::new(),
             missing_sources: ctx.missing.to_vec(),
+            detail_gaps: gaps.clone(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
             reason: format!(
@@ -1407,6 +1409,7 @@ fn eval_obligation_rule(
                 result: "unavailable".to_string(),
                 evidence_ids: Vec::new(),
                 missing_sources: ctx.missing.to_vec(),
+                detail_gaps: Vec::new(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
                 reason: unavailable_reason(&rule.rule_id, ctx.missing, &[], 0),
@@ -1419,6 +1422,7 @@ fn eval_obligation_rule(
             result: "inconclusive".to_string(),
             evidence_ids: Vec::new(),
             missing_sources: ctx.missing.to_vec(),
+            detail_gaps: Vec::new(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
             reason: inconclusive_reason(&rule.rule_id, selector_details, 0),
@@ -1542,15 +1546,16 @@ fn eval_obligation_rule(
             }
         }
         // A hit whose reference cannot fit the bounded output
-        // still counts toward the limit; it degrades to one
-        // explicit note plus the emitted count instead of failing
-        // every result at the backstop.
+        // still counts toward the limit; the count suffix in
+        // every arm discloses it. Emission width never lands in
+        // `details`: only resolution-blocking notes drive the
+        // inconclusive outcome below, so a within-limit
+        // observation with a wide reference still conforms.
         if status_hit || overrun_hit {
             if ref_reportable(&reference) {
                 nonconforming.push(reference.clone());
             } else {
                 unreportable += 1;
-                details.push(format!("unreportable object evidence ({reference})"));
             }
         }
     }
@@ -1596,19 +1601,21 @@ fn eval_obligation_rule(
             }
             // Unreportable hits disclose by count below, never as
             // "unknown" records: they are proved, just too wide.
-            let pending = details.len().saturating_sub(unreportable as usize);
+            // `details` carries resolution notes only.
+            let pending = details.len();
             if pending > 0 {
                 reason.push_str(&format!("; {pending} records need resolution (unknown)"));
             }
             reason.push_str(&unreportable_suffix(unreportable));
             reason.push_str(&missing_suffix(ctx.missing));
-            reason.push_str(&gap_suffix(ctx.missing, &gaps));
+            reason.push_str(&gap_suffix(&gaps));
             PolicyResult {
                 rule_id: rule.rule_id.clone(),
                 scope_id: policy.subject_scope.clone(),
                 result: outcome.to_string(),
                 evidence_ids: ids,
-                missing_sources: union_sources(ctx.missing, &gaps),
+                missing_sources: ctx.missing.to_vec(),
+                detail_gaps: gaps.clone(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
                 reason,
@@ -1619,7 +1626,8 @@ fn eval_obligation_rule(
             scope_id: policy.subject_scope.clone(),
             result: outcome.to_string(),
             evidence_ids: Vec::new(),
-            missing_sources: union_sources(ctx.missing, &gaps),
+            missing_sources: ctx.missing.to_vec(),
+            detail_gaps: gaps.clone(),
             exceptions_applied: Vec::new(),
             clock_domain: policy.clock.clone(),
             reason: unavailable_reason(&rule.rule_id, ctx.missing, &gaps, unreportable),
@@ -1645,7 +1653,8 @@ fn eval_obligation_rule(
                 scope_id: policy.subject_scope.clone(),
                 result: outcome.to_string(),
                 evidence_ids: Vec::new(),
-                missing_sources: union_sources(ctx.missing, &gaps),
+                missing_sources: ctx.missing.to_vec(),
+                detail_gaps: gaps.clone(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
                 reason: inconclusive_reason(&rule.rule_id, details, unreportable),
@@ -1662,11 +1671,14 @@ fn eval_obligation_rule(
                 result: "conforms".to_string(),
                 evidence_ids: Vec::new(),
                 missing_sources: ctx.missing.to_vec(),
+                detail_gaps: gaps.clone(),
                 exceptions_applied: Vec::new(),
                 clock_domain: policy.clock.clone(),
                 reason: format!(
-                    "rule '{}': {selected} objects reach '{}'{span}; next: re-evaluate on the next capture",
-                    rule.rule_id, obligation.status
+                    "rule '{}': {selected} objects reach '{}'{span}{}; next: re-evaluate on the next capture",
+                    rule.rule_id,
+                    obligation.status,
+                    unreportable_suffix(unreportable)
                 ),
             }
         }

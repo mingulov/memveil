@@ -791,6 +791,7 @@
         "result",
         "evidence_ids",
         "missing_sources",
+        "detail_gaps",
         "exceptions_applied",
         "clock_domain",
         "reason"
@@ -827,6 +828,25 @@
           }
         },
         "missing_sources": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "enum": [
+              "sharing-census",
+              "object-lineage",
+              "dma-virtio-paths",
+              "heap-dmabuf-objects",
+              "ghcb-exceptions",
+              "tdx-conversions",
+              "tdx-ve-metadata",
+              "vmbus-channels",
+              "mapping-inventory-scan",
+              "egress-controls",
+              "conversion-requests"
+            ]
+          }
+        },
+        "detail_gaps": {
           "type": "array",
           "maxItems": 4096,
           "items": {

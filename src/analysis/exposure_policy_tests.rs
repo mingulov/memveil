@@ -1364,6 +1364,7 @@ fn golden_from(path: &Path) -> (String, String, Vec<PolicyResult>, i32) {
                 result: text(field(r, "result", &what), "result").to_string(),
                 evidence_ids: strings(field(r, "evidence_ids", &what), "evidence"),
                 missing_sources: strings(field(r, "missing_sources", &what), "missing"),
+                detail_gaps: strings(field(r, "detail_gaps", &what), "gaps"),
                 exceptions_applied: strings(field(r, "exceptions_applied", &what), "applied"),
                 clock_domain: text(field(r, "clock_domain", &what), "clock").to_string(),
                 reason: text(field(r, "reason", &what), "reason").to_string(),
@@ -1808,6 +1809,52 @@ fn mismatched_narrowing_stays_unresolved() {
 }
 
 #[test]
+fn selector_key_order_never_decides_unknown_vs_no_hit() {
+    // AND semantics are order-free: a fact missing one selected
+    // field reads unknown under both key orders when the rest
+    // matches, and a mismatching fact matches under neither,
+    // even when the missing field moves across the mismatch.
+    for selector in [
+        r#""selector": {"capability": "dma-paths", "semantics": "request"}"#,
+        r#""selector": {"semantics": "request", "capability": "dma-paths"}"#,
+    ] {
+        let text = capability_policy(selector, r#""required_sources": ["dma-virtio-paths"]"#);
+        let policy = parse_policy_text(&text).expect("parse");
+        let mut unstated = fact("ev-9", "device");
+        unstated.capability = None;
+        let input = EvalInput {
+            scope: scope_bundle_detail(true, true, &[(SOURCE, true, true)]),
+            facts: vec![unstated],
+            objects: vec![],
+        };
+        let out = evaluate(&policy, &input).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, "inconclusive", "{selector}");
+        assert!(
+            result.reason.contains("missing capability"),
+            "{}",
+            result.reason
+        );
+    }
+    for selector in [
+        r#""selector": {"capability": "dma-paths", "semantics": "inventory"}"#,
+        r#""selector": {"semantics": "inventory", "capability": "dma-paths"}"#,
+    ] {
+        let text = capability_policy(selector, r#""required_sources": ["dma-virtio-paths"]"#);
+        let policy = parse_policy_text(&text).expect("parse");
+        let mut unstated = fact("ev-9", "device");
+        unstated.capability = None;
+        let input = EvalInput {
+            scope: scope_bundle_detail(true, true, &[(SOURCE, true, true)]),
+            facts: vec![unstated],
+            objects: vec![],
+        };
+        let out = evaluate(&policy, &input).expect("evaluate");
+        assert_eq!(only(&out.results).result, "conforms", "{selector}");
+    }
+}
+
+#[test]
 fn non_required_lossy_source_blocks_absence() {
     // Detail gaps cover every source the rule reasons over, not
     // just required ones: a usable-but-lossy non-required source
@@ -1839,7 +1886,8 @@ fn non_required_lossy_source_blocks_absence() {
         "{}",
         result.reason
     );
-    assert_eq!(result.missing_sources, vec!["dma-virtio-paths".to_string()]);
+    assert_eq!(result.missing_sources, Vec::<String>::new());
+    assert_eq!(result.detail_gaps, vec!["dma-virtio-paths".to_string()]);
     let text = capability_policy(
         r#""selector": {"capability": "dma-paths", "semantics": "request"}"#,
         r#""required_sources": ["sharing-census"]"#,
@@ -1882,7 +1930,8 @@ fn non_required_lossy_source_blocks_absence() {
     assert_eq!(result.result, "violates");
     // The proved violation keeps the remaining gap visible in
     // the field and the reason alike.
-    assert_eq!(result.missing_sources, vec!["dma-virtio-paths".to_string()]);
+    assert_eq!(result.missing_sources, Vec::<String>::new());
+    assert_eq!(result.detail_gaps, vec!["dma-virtio-paths".to_string()]);
     assert!(
         result
             .reason
@@ -2113,6 +2162,46 @@ fn unreportable_hits_breach_nonzero_limits() {
 }
 
 #[test]
+fn within_limit_wide_reference_still_conforms() {
+    // Emission width is not evidence: one miss within max 1
+    // conforms whether its reference fits the output or not,
+    // with the width disclosed by count.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.rules[0].limit_max = 1;
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![
+        ("object_class".to_string(), "queue".to_string()),
+        ("source_id".to_string(), SOURCE.to_string()),
+    ];
+    for token in ["tok-1".to_string(), format!("t{}", "o".repeat(127))] {
+        let input = input_bundle(true, true, &[SOURCE], vec![], vec![object(&token, "live")]);
+        let out = evaluate(&policy, &input).expect("evaluate");
+        let result = only(&out.results);
+        assert_eq!(result.result, "conforms", "token {token}");
+    }
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![],
+        vec![object(&format!("t{}", "o".repeat(127)), "live")],
+    );
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert!(
+        only(&out.results)
+            .reason
+            .contains("1 unreportable object hits need emission"),
+        "{}",
+        only(&out.results).reason
+    );
+}
+
+#[test]
 fn detail_incomplete_origin_blocks_obligation() {
     // Objects from usable-but-lossy origins stay out of
     // verdicts: a live queue from a detail-incomplete source
@@ -2142,7 +2231,8 @@ fn detail_incomplete_origin_blocks_obligation() {
         "{}",
         result.reason
     );
-    assert_eq!(result.missing_sources, vec![SOURCE.to_string()]);
+    assert_eq!(result.missing_sources, Vec::<String>::new());
+    assert_eq!(result.detail_gaps, vec![SOURCE.to_string()]);
 }
 
 #[test]
@@ -2176,7 +2266,8 @@ fn usable_without_complete_detail_blocks_absence() {
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "violates");
-    assert_eq!(result.missing_sources, vec![SOURCE.to_string()]);
+    assert_eq!(result.missing_sources, Vec::<String>::new());
+    assert_eq!(result.detail_gaps, vec![SOURCE.to_string()]);
     assert!(
         result
             .reason
@@ -2277,7 +2368,8 @@ fn class_only_violation_keeps_one_lossy_source_visible() {
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "violates");
-    assert_eq!(result.missing_sources, vec!["sharing-census".to_string()]);
+    assert_eq!(result.missing_sources, Vec::<String>::new());
+    assert_eq!(result.detail_gaps, vec!["sharing-census".to_string()]);
     assert!(
         result
             .reason

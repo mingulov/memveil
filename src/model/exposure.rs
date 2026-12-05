@@ -1014,6 +1014,9 @@ pub struct PolicyResult {
     pub evidence_ids: Vec<String>,
     /// Required sources absent from the capture.
     pub missing_sources: Vec<String>,
+    /// Sources the rule reasons over that lack complete detail
+    /// evidence (present but lossy, never absent).
+    pub detail_gaps: Vec<String>,
     /// Bounded exceptions that applied, each a `rule:exception`
     /// reference ([`is_exception_ref`]).
     pub exceptions_applied: Vec<String>,
@@ -1032,6 +1035,7 @@ impl PolicyResult {
             result: "conforms".to_string(),
             evidence_ids: vec!["ev-1".to_string()],
             missing_sources: Vec::new(),
+            detail_gaps: Vec::new(),
             exceptions_applied: Vec::new(),
             clock_domain: "guest_monotonic_active".to_string(),
             reason: "No unexpected queue appeared; next check the queue ledger.".to_string(),
@@ -1056,6 +1060,12 @@ impl PolicyResult {
         }
         for source in &self.missing_sources {
             check_closed("missing_sources", source, &EXPOSURE_SOURCES)?;
+        }
+        if self.detail_gaps.len() > POLICY_RESULT_MAX_ITEMS {
+            return Err(ExposureError::new("detail_gaps", "too many sources"));
+        }
+        for source in &self.detail_gaps {
+            check_closed("detail_gaps", source, &EXPOSURE_SOURCES)?;
         }
         if self.exceptions_applied.len() > POLICY_RESULT_MAX_ITEMS {
             return Err(ExposureError::new(
@@ -1431,6 +1441,15 @@ mod tests {
         result.missing_sources = vec!["sharing-census".to_string()];
         result.validate().unwrap();
         result.missing_sources = vec!["unknown-source".to_string()];
+        assert!(result.validate().is_err());
+    }
+
+    #[test]
+    fn detail_gaps_name_catalog_entries() {
+        let mut result = PolicyResult::example();
+        result.detail_gaps = vec!["dma-virtio-paths".to_string()];
+        result.validate().unwrap();
+        result.detail_gaps = vec!["unknown-source".to_string()];
         assert!(result.validate().is_err());
     }
 
