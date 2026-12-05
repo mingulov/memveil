@@ -79,13 +79,13 @@ fn borrowed(keys: &[SealedEvidenceKey]) -> Vec<EvidenceKey<'_>> {
 #[test]
 fn unsealed_snapshot_cannot_satisfy_rule() {
     let sealed = verify_sealed_snapshot(SEALED).expect("positive control seals");
-    assert!(sealed.verified);
+    assert!(sealed.verified());
     let terminal = snapshot_terminal_status(SEALED).expect("control carries terminal");
     assert_eq!(terminal, "complete_for_scope");
     assert_eq!(seal_verdict(SEALED), RuleOutcome::Satisfied);
 
     let unsealed = verify_sealed_snapshot(UNSEALED).expect("unsealed parses");
-    assert!(!unsealed.verified);
+    assert!(!unsealed.verified());
     let outcome = seal_verdict(UNSEALED);
     assert_eq!(outcome, RuleOutcome::Inconclusive);
     assert_ne!(outcome, RuleOutcome::Satisfied);
@@ -117,7 +117,7 @@ fn duplicate_source_and_cross_epoch_evidence_rejected() {
     assert_eq!(err.what, "source_id");
 
     let control = verify_sealed_snapshot(SEALED).expect("positive control seals");
-    assert!(control.verified);
+    assert!(control.verified());
     let owned = sealed_evidence_keys(SEALED).expect("control replays");
     assert!(!owned.is_empty(), "control carries fact identities");
     check_evidence_keys(&borrowed(&owned)).unwrap();
@@ -127,7 +127,7 @@ fn duplicate_source_and_cross_epoch_evidence_rejected() {
         ("mixed epochs", CROSS_EPOCH, "source_id"),
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
-        assert!(!report.verified, "{name} evidence cannot verify");
+        assert!(!report.verified(), "{name} evidence cannot verify");
         let outcome = seal_verdict(snapshot);
         assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
         assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
@@ -145,7 +145,7 @@ fn foreign_session_and_malformed_facts_cannot_verify() {
         ("malformed fact", MALFORMED_FACT),
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
-        assert!(!report.verified, "{name} evidence cannot verify");
+        assert!(!report.verified(), "{name} evidence cannot verify");
         let terminal = snapshot_terminal_status(snapshot).expect("tainted carries terminal");
         assert_eq!(terminal, "complete_for_scope", "{name} stays settled");
         let outcome = seal_verdict(snapshot);
@@ -161,7 +161,7 @@ fn unknown_fact_enums_cannot_verify() {
         ("unknown clock domain", INVALID_CLOCK),
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
-        assert!(!report.verified, "{name} evidence cannot verify");
+        assert!(!report.verified(), "{name} evidence cannot verify");
         let terminal = snapshot_terminal_status(snapshot).expect("tainted carries terminal");
         assert_eq!(terminal, "complete_for_scope", "{name} stays settled");
         let outcome = seal_verdict(snapshot);
@@ -239,7 +239,7 @@ fn seal_verdict(snapshot: &str) -> RuleOutcome {
     let evidence =
         snapshot_source_evidence(snapshot, "sharing-census").expect("snapshot carries sources");
     rule_outcome_with_facts(
-        report.verified,
+        report.verified(),
         &terminal,
         &[(
             "sharing-census",
@@ -262,7 +262,7 @@ fn persisted_seal_refusals_cannot_verify() {
         ("guessed measurement", GUESS_MEASUREMENT),
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
-        assert!(!report.verified, "{name} evidence cannot verify");
+        assert!(!report.verified(), "{name} evidence cannot verify");
         let outcome = seal_verdict(snapshot);
         assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
         assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
@@ -274,14 +274,14 @@ fn persisted_seal_refusals_cannot_verify() {
 #[test]
 fn sealed_bounce_control_verifies_and_satisfies() {
     let report = verify_sealed_snapshot(SEALED_WITH_BOUNCE).expect("bounce control seals");
-    assert!(report.verified);
+    assert!(report.verified());
     assert_eq!(seal_verdict(SEALED_WITH_BOUNCE), RuleOutcome::Satisfied);
 }
 
 #[test]
 fn source_scoped_verdict_needs_matching_facts() {
     let report = verify_sealed_snapshot(SOURCE_SCOPE).expect("scope seals");
-    assert!(report.verified, "well-formed foreign facts still seal");
+    assert!(report.verified(), "well-formed foreign facts still seal");
     let outcome = seal_verdict(SOURCE_SCOPE);
     assert_eq!(
         outcome,
@@ -294,14 +294,14 @@ fn source_scoped_verdict_needs_matching_facts() {
 #[test]
 fn legacy_snapshot_verifies_under_legacy_rules() {
     let report = verify_sealed_snapshot(LEGACY_SEALED).expect("legacy parses");
-    assert!(report.verified, "valid legacy lines must verify");
+    assert!(report.verified(), "valid legacy lines must verify");
 }
 
 #[test]
 fn persisted_shape_refusals_cannot_verify() {
     for (name, snapshot) in [("bad gap payload", BAD_GAP), ("empty hook", EMPTY_HOOK)] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
-        assert!(!report.verified, "{name} cannot verify");
+        assert!(!report.verified(), "{name} cannot verify");
         let outcome = seal_verdict(snapshot);
         assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
         assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
@@ -311,7 +311,7 @@ fn persisted_shape_refusals_cannot_verify() {
 #[test]
 fn incomplete_source_evidence_is_incomplete() {
     let report = verify_sealed_snapshot(INCOMPLETE_SOURCE).expect("partial parses");
-    assert!(report.verified, "incomplete evidence still seals");
+    assert!(report.verified(), "incomplete evidence still seals");
     let outcome = seal_verdict(INCOMPLETE_SOURCE);
     assert_eq!(outcome, RuleOutcome::Incomplete);
     assert_ne!(outcome, RuleOutcome::Satisfied);
@@ -320,7 +320,7 @@ fn incomplete_source_evidence_is_incomplete() {
 #[test]
 fn duplicate_coverage_sources_refused_deterministically() {
     let report = verify_sealed_snapshot(DUPLICATE_SOURCES).expect("tainted parses");
-    assert!(!report.verified, "duplicate sources cannot verify");
+    assert!(!report.verified(), "duplicate sources cannot verify");
     let outcome = seal_verdict(DUPLICATE_SOURCES);
     assert_eq!(outcome, RuleOutcome::Inconclusive);
     assert_ne!(outcome, RuleOutcome::Satisfied);
@@ -329,7 +329,7 @@ fn duplicate_coverage_sources_refused_deterministically() {
 #[test]
 fn available_source_without_quality_cannot_satisfy() {
     let report = verify_sealed_snapshot(AVAILABLE_NO_QUALITY).expect("tainted parses");
-    assert!(report.verified, "session shape stays outside the seal");
+    assert!(report.verified(), "session shape stays outside the seal");
     let outcome = seal_verdict(AVAILABLE_NO_QUALITY);
     assert_eq!(outcome, RuleOutcome::Inconclusive);
     assert_ne!(outcome, RuleOutcome::Satisfied);
@@ -338,7 +338,7 @@ fn available_source_without_quality_cannot_satisfy() {
 #[test]
 fn partial_bogus_quality_is_incomplete() {
     let report = verify_sealed_snapshot(PARTIAL_BOGUS_QUALITY).expect("tainted parses");
-    assert!(report.verified, "bogus quality still seals");
+    assert!(report.verified(), "bogus quality still seals");
     let outcome = seal_verdict(PARTIAL_BOGUS_QUALITY);
     assert_eq!(outcome, RuleOutcome::Incomplete);
     assert_ne!(outcome, RuleOutcome::Satisfied);
@@ -347,7 +347,7 @@ fn partial_bogus_quality_is_incomplete() {
 #[test]
 fn overflow_return_code_cannot_verify() {
     let report = verify_sealed_snapshot(OVERFLOW_RETURN_CODE).expect("tainted parses");
-    assert!(!report.verified, "return_code past i64 cannot verify");
+    assert!(!report.verified(), "return_code past i64 cannot verify");
     let outcome = seal_verdict(OVERFLOW_RETURN_CODE);
     assert_eq!(outcome, RuleOutcome::Inconclusive);
     assert_ne!(outcome, RuleOutcome::Satisfied);
@@ -356,7 +356,7 @@ fn overflow_return_code_cannot_verify() {
 #[test]
 fn multi_usable_sources_satisfy() {
     let report = verify_sealed_snapshot(MULTI_USABLE_SOURCES).expect("control parses");
-    assert!(report.verified, "disjoint usable rows verify");
+    assert!(report.verified(), "disjoint usable rows verify");
     let outcome = seal_verdict(MULTI_USABLE_SOURCES);
     assert_eq!(outcome, RuleOutcome::Satisfied);
 }
@@ -364,7 +364,7 @@ fn multi_usable_sources_satisfy() {
 #[test]
 fn mixed_coverage_sources_are_incomplete() {
     let report = verify_sealed_snapshot(MIXED_SOURCES).expect("tainted parses");
-    assert!(report.verified, "disjoint mixed rows verify");
+    assert!(report.verified(), "disjoint mixed rows verify");
     let outcome = seal_verdict(MIXED_SOURCES);
     assert_eq!(outcome, RuleOutcome::Incomplete);
     assert_ne!(outcome, RuleOutcome::Satisfied);
@@ -373,14 +373,14 @@ fn mixed_coverage_sources_are_incomplete() {
 #[test]
 fn unknown_coverage_fields_cannot_satisfy() {
     let control = verify_sealed_snapshot(SEALED).expect("positive control seals");
-    assert!(control.verified);
+    assert!(control.verified());
     assert_eq!(seal_verdict(SEALED), RuleOutcome::Satisfied);
     for (name, snapshot) in [
         ("extra row field", COVERAGE_EXTRA_FIELD),
         ("extra window field", COVERAGE_EXTRA_WINDOW_FIELD),
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
-        assert!(report.verified, "{name} keeps the byte seal");
+        assert!(report.verified(), "{name} keeps the byte seal");
         let evidence =
             snapshot_source_evidence(snapshot, "sharing-census").expect("snapshot carries sources");
         assert!(evidence.present, "{name} source stays present");
@@ -398,13 +398,13 @@ fn unknown_coverage_fields_cannot_satisfy() {
 #[test]
 fn missing_terminal_evidence_is_partial() {
     let settled = verify_sealed_snapshot(SEALED).expect("positive control seals");
-    assert!(settled.verified);
+    assert!(settled.verified());
     let terminal = snapshot_terminal_status(SEALED).expect("control carries terminal");
     assert_eq!(terminal, "complete_for_scope");
     assert_eq!(seal_verdict(SEALED), RuleOutcome::Satisfied);
 
     let unsettled = verify_sealed_snapshot(MISSING_TERMINAL).expect("partial parses");
-    assert!(unsettled.verified, "partial evidence still seals");
+    assert!(unsettled.verified(), "partial evidence still seals");
     let terminal = snapshot_terminal_status(MISSING_TERMINAL).expect("partial carries terminal");
     assert_ne!(terminal, "complete_for_scope");
     let outcome = seal_verdict(MISSING_TERMINAL);
@@ -486,7 +486,7 @@ fn snapshot_path_refuses_unknown_and_non_object_integrity() {
     assert_eq!(err.message, "expected object");
 
     let unsealed = verify_sealed_snapshot(UNSEALED).expect("unsealed parses");
-    assert!(!unsealed.verified);
+    assert!(!unsealed.verified());
 }
 
 #[test]
@@ -561,7 +561,7 @@ fn snapshot_path_splits_and_bounds_physical_lines() {
     assert!(entry_len < 65536, "fixture entry fits the bound");
     let capped = pad_first_entry(SEALED, 65536 - entry_len);
     let report = verify_sealed_snapshot(&capped).expect("capped line parses");
-    assert!(!report.verified, "edited bytes must fail the seal");
+    assert!(!report.verified(), "edited bytes must fail the seal");
     let oversize = pad_first_entry(SEALED, 65536 - entry_len + 1);
     let err = verify_sealed_snapshot(&oversize).unwrap_err();
     assert_eq!(err.what, "event_lines");
@@ -571,11 +571,11 @@ fn snapshot_path_splits_and_bounds_physical_lines() {
 #[test]
 fn tampered_bytes_fail_the_seal() {
     let report = verify_sealed_snapshot(SEALED).expect("positive control seals");
-    assert!(report.verified);
+    assert!(report.verified());
     let tampered = SEALED.replacen("op-1", "op-2", 1);
     assert_ne!(tampered, SEALED);
     let report = verify_sealed_snapshot(&tampered).expect("tampered parses");
-    assert!(!report.verified, "edited bytes must fail the seal");
+    assert!(!report.verified(), "edited bytes must fail the seal");
 }
 
 #[test]

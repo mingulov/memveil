@@ -188,7 +188,7 @@ impl Object {
 /// the single [`source_complete`](super::exposure_quality::source_complete)
 /// rule, never passed as a bare flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceEvidence {
+pub(crate) struct SourceEvidence {
     /// Catalog source entry.
     pub source: String,
     /// Snapshot coverage outcome for that source.
@@ -211,7 +211,7 @@ pub struct SourceEvidence {
 /// trust. Scopes run on the schema-defined capture-window frame,
 /// which needs no field because no other frame can occur.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VerifiedScope {
+pub(crate) struct VerifiedScope {
     scope_id: String,
     capture_id: String,
     sealed: bool,
@@ -240,7 +240,7 @@ impl VerifiedScope {
     /// evaluator, not the constructor, decides what weaker scopes
     /// can prove.
     #[allow(clippy::too_many_arguments)]
-    pub fn attest(
+    pub(crate) fn attest(
         scope_id: String,
         capture_id: String,
         seal: &SealReport,
@@ -299,7 +299,7 @@ impl VerifiedScope {
         Ok(Self {
             scope_id,
             capture_id,
-            sealed: seal.verified,
+            sealed: seal.verified(),
             settled: terminal_status == COMPLETE,
             platform_cell,
             profile,
@@ -331,14 +331,24 @@ fn seal_scope_error(err: &SealError) -> ScopeError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvalInput {
     /// Verified capture scope.
-    pub scope: VerifiedScope,
+    scope: VerifiedScope,
     /// Operation records.
-    pub facts: Vec<Fact>,
+    facts: Vec<Fact>,
     /// Object records.
-    pub objects: Vec<Object>,
+    objects: Vec<Object>,
 }
 
 impl EvalInput {
+    /// Operation records in replay order (read-only).
+    pub fn facts(&self) -> &[Fact] {
+        &self.facts
+    }
+
+    /// Object records in session order (read-only).
+    pub fn objects(&self) -> &[Object] {
+        &self.objects
+    }
+
     /// Build an evaluation bundle straight from snapshot bytes.
     ///
     /// This is the production seam from sealed evidence to
@@ -354,7 +364,7 @@ impl EvalInput {
     /// policy identity for the evaluation join.
     pub fn from_snapshot(snapshot: &str, scope_id: String) -> Result<Self, ScopeError> {
         let seal = verify_sealed_snapshot(snapshot).map_err(|err| seal_scope_error(&err))?;
-        if !seal.verified {
+        if !seal.verified() {
             return Err(ScopeError {
                 message: "snapshot unverified: records cannot bind".to_string(),
             });
@@ -1366,3 +1376,7 @@ fn eval_obligation_rule(
     };
     (result, Vec::new())
 }
+
+#[cfg(test)]
+#[path = "exposure_policy_tests.rs"]
+mod exposure_policy_tests;

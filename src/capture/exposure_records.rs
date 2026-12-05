@@ -2218,15 +2218,36 @@ fn non_fact_shape_valid(
 }
 
 /// Seal verification outcome over a snapshot's literal bytes.
+///
+/// Reports arise only from [`verify_sealed_snapshot`]: fields are
+/// private with read-only getters, so no caller can forge a
+/// verified report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealReport {
     /// True only when the committed seal matches the literal bytes
     /// and the sealed evidence holds containment.
-    pub verified: bool,
+    verified: bool,
     /// Committed stream bytes; zero when unsealed.
-    pub bytes: u64,
+    bytes: u64,
     /// Committed line count; zero when unsealed.
-    pub lines: u64,
+    lines: u64,
+}
+
+impl SealReport {
+    /// True only when the committed seal matches the literal bytes.
+    pub fn verified(&self) -> bool {
+        self.verified
+    }
+
+    /// Committed stream bytes; zero when unsealed.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Committed line count; zero when unsealed.
+    pub fn lines(&self) -> u64 {
+        self.lines
+    }
 }
 
 /// Identity of one parsed snapshot line: the seal loop parses
