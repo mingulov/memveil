@@ -1,5 +1,5 @@
 {
-  "exposure_catalog_version": "0.1.1",
+  "exposure_catalog_version": "0.1.2",
   "status": "frozen-planning",
   "frozen_against": {
     "product": "0.2.0",
@@ -259,6 +259,7 @@
     }
   ],
   "source_reasons": [
+    {"code": "none", "meaning": "No residual reason; the source is available."},
     {"code": "adapter-unimplemented", "meaning": "No adapter exists yet; the capability is planned or reserved and refuses when requested."},
     {"code": "no-safe-source", "meaning": "Reviewed kernel sources expose no safe observation point for this entry."},
     {"code": "lease-pending", "meaning": "Proof needs a real-cell lease that is not assigned; planning grants no lease."},
@@ -282,7 +283,7 @@
       "lifecycle_statuses": ["created", "live", "released", "quarantined", "unknown"],
       "subject_classes": ["guest-kernel-memory-management", "guest-direct-map", "guest-kernel-allocator", "guest-driver-virtio", "guest-driver-dma", "guest-kernel-cc-platform", "guest-kernel-vmbus", "guest-configuration", "capture-evidence"],
       "peer_classes": ["none-observed", "host-device", "device-or-subsystem", "device", "host-hypervisor", "host-tdx-module", "host-or-paravisor"],
-      "units": ["bytes", "unknown"]
+      "units": ["bytes", "count", "unknown"]
     },
     "deferred": {
       "kinds": {"rule": "Freezes from admitted sources during adapter implementation; unknown kinds refuse. Never invented by adapters."},

@@ -120,11 +120,11 @@ def test_fixture_json_wellformed():
 
 def test_vocab_pinned_to_catalog():
     catalog = load_json(CATALOG)
-    assert catalog["exposure_catalog_version"] == "0.1.1"
+    assert catalog["exposure_catalog_version"] == "0.1.2"
     frozen = catalog["vocabularies"]["frozen"]
     with open(MODEL, encoding="utf-8") as handle:
         model = handle.read()
-    assert "0.1.1" in model, "model must cite the frozen catalog version"
+    assert "0.1.2" in model, "model must cite the frozen catalog version"
     for vocab in ("lifecycle_statuses", "object_classes", "clock_domains"):
         for label in frozen[vocab]:
             assert label in model, \

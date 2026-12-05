@@ -47,7 +47,7 @@
 //! while matched violations escape that gate.
 //!
 //! The frozen label lists below transcribe catalog
-//! `exposure_catalog_version 0.1.1`; the Python artifact
+//! `exposure_catalog_version 0.1.2`; the Python artifact
 //! suite pins them against `profiles/exposure/catalog.json`
 //! so drift fails loudly.
 //!

@@ -22,7 +22,7 @@ pub const EXPOSURE_REPORT_VERSION: &str = "0.3.0";
 /// Standalone authored-policy contract version.
 pub const EXPOSURE_POLICY_VERSION: &str = "0.1.0";
 /// Frozen exposure catalog version these shapes follow.
-pub const EXPOSURE_CATALOG_VERSION: &str = "0.1.1";
+pub const EXPOSURE_CATALOG_VERSION: &str = "0.1.2";
 
 /// True for the session/event/report versions carrying exposure records.
 pub fn is_exposure_version(version: &str) -> bool {
@@ -160,7 +160,7 @@ pub const PEER_CLASSES: [&str; 7] = [
     "host-or-paravisor",
 ];
 /// Frozen units.
-pub const UNITS: [&str; 2] = ["bytes", "unknown"];
+pub const UNITS: [&str; 3] = ["bytes", "count", "unknown"];
 /// Planned exposure capability identifiers: [`PLANNED_CAPABILITIES`]
 /// plus the reserved journal-composition capability that feeds
 /// composed rows. The family test below pins the exact relation.
@@ -289,7 +289,8 @@ pub const EXPOSURE_SOURCES: [&str; 11] = [
 /// Exact platform cells.
 pub const PLATFORM_CELLS: [&str; 4] = ["ordinary-linux", "sev-snp", "tdx-standalone", "hyper-v"];
 /// Source reason codes.
-pub const SOURCE_REASONS: [&str; 8] = [
+pub const SOURCE_REASONS: [&str; 9] = [
+    "none",
     "adapter-unimplemented",
     "no-safe-source",
     "lease-pending",
@@ -1280,7 +1281,7 @@ mod tests {
         assert_eq!(EXPOSURE_EVENT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_REPORT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_POLICY_VERSION, "0.1.0");
-        assert_eq!(EXPOSURE_CATALOG_VERSION, "0.1.1");
+        assert_eq!(EXPOSURE_CATALOG_VERSION, "0.1.2");
         assert_eq!(MAX_OBJECTS, 65_536);
         assert_eq!(MAX_EDGES, 262_144);
         assert_eq!(MAX_VISITED, 1_048_576);

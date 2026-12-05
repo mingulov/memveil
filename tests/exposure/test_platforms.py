@@ -65,7 +65,7 @@ FROZEN_SEMANTICS = ("request", "result", "inventory", "lifecycle",
 FROZEN_PHASE = ("boot", "pre_attach", "observed")
 FROZEN_STATUS = ("available", "partial", "unavailable",
                  "not_applicable", "disabled")
-FROZEN_REASON = ("adapter-unimplemented", "no-safe-source",
+FROZEN_REASON = ("none", "adapter-unimplemented", "no-safe-source",
                  "lease-pending", "access-denied", "hook-absent",
                  "cell-unselected", "quarantined",
                  "not-applicable-platform")

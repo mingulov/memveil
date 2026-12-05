@@ -1070,7 +1070,9 @@
           ]
         },
         "reason": {
+          "description": "Residual reason; none when the source is available.",
           "enum": [
+            "none",
             "adapter-unimplemented",
             "no-safe-source",
             "lease-pending",
@@ -1284,6 +1286,7 @@
         "units": {
           "enum": [
             "bytes",
+            "count",
             "unknown"
           ]
         },

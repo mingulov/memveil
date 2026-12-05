@@ -16,6 +16,10 @@
 //! and the encoder reproduces the array in order.
 
 use super::event::{EVENT_SCHEMA_VERSION, EVENT_SCHEMA_VERSION_PREV, Event};
+use super::exposure::{
+    AGGREGATE, BASELINE, BaselineSample, CoverageSource, DETAIL, ExposureObject, IDENTITY, Quality,
+    TERMINAL,
+};
 use super::integrity::{Integrity, integrity_kind};
 use super::journal::JOURNAL_SCHEMA_VERSION;
 use super::journal_event::encode_journal_event;
@@ -23,7 +27,8 @@ use super::journal_session::encode_journal_session;
 use super::regions::RegionObservation;
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, SESSION_SCHEMA_VERSION,
-    SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_INTEGRITY, Session, StopState,
+    SESSION_SCHEMA_VERSION_EXPOSURE, SESSION_SCHEMA_VERSION_FILTERED,
+    SESSION_SCHEMA_VERSION_INTEGRITY, Session, StopState,
 };
 use std::fmt;
 
@@ -697,12 +702,228 @@ fn put_stop(buf: &mut Vec<u8>, st: &StopState) -> Result<(), EncodeError> {
     Ok(())
 }
 
+fn put_exposure_quality(buf: &mut Vec<u8>, quality: &Quality) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    for (i, (name, channel)) in [
+        ("detail", &quality[DETAIL]),
+        ("aggregate", &quality[AGGREGATE]),
+        ("identity", &quality[IDENTITY]),
+        ("baseline", &quality[BASELINE]),
+        ("terminal", &quality[TERMINAL]),
+    ]
+    .iter()
+    .enumerate()
+    {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_key(buf, name)?;
+        buf.push(b'{');
+        put_key(buf, "status")?;
+        put_str(buf, &channel.status)?;
+        buf.push(b',');
+        put_key(buf, "loss_count")?;
+        match channel.loss {
+            Some(loss) => put_qu64(buf, loss),
+            None => buf.extend_from_slice(b"null"),
+        }
+        buf.push(b'}');
+    }
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_coverage_source(buf: &mut Vec<u8>, source: &CoverageSource) -> Result<(), EncodeError> {
+    source
+        .validate()
+        .map_err(|_| EncodeError::new("exposure.sources", "invalid coverage"))?;
+    buf.push(b'{');
+    put_key(buf, "source_id")?;
+    put_str(buf, &source.source_id)?;
+    buf.push(b',');
+    put_key(buf, "capability")?;
+    put_str(buf, &source.capability)?;
+    buf.push(b',');
+    put_key(buf, "profile_id")?;
+    put_str(buf, &source.profile_id)?;
+    buf.push(b',');
+    put_key(buf, "subject_id")?;
+    put_str(buf, &source.subject_id)?;
+    buf.push(b',');
+    put_key(buf, "platform_cell")?;
+    put_str(buf, &source.platform_cell)?;
+    buf.push(b',');
+    put_key(buf, "address_namespace")?;
+    put_str(buf, &source.address_namespace)?;
+    buf.push(b',');
+    put_key(buf, "phase")?;
+    put_str(buf, &source.phase)?;
+    buf.push(b',');
+    put_key(buf, "status")?;
+    put_str(buf, &source.status)?;
+    buf.push(b',');
+    put_key(buf, "reason")?;
+    put_str(buf, &source.reason)?;
+    buf.push(b',');
+    put_key(buf, "window")?;
+    buf.push(b'{');
+    put_key(buf, "start_ns")?;
+    put_qu64(buf, source.window_start_ns);
+    buf.push(b',');
+    put_key(buf, "end_ns")?;
+    put_qu64(buf, source.window_end_ns);
+    buf.push(b'}');
+    buf.push(b',');
+    put_key(buf, "quality")?;
+    put_exposure_quality(buf, &source.quality)?;
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_exposure_object(buf: &mut Vec<u8>, object: &ExposureObject) -> Result<(), EncodeError> {
+    object
+        .validate()
+        .map_err(|_| EncodeError::new("exposure.objects", "invalid object"))?;
+    buf.push(b'{');
+    put_key(buf, "object_token")?;
+    put_str(buf, &object.object_token)?;
+    buf.push(b',');
+    put_key(buf, "generation")?;
+    put_qu64(buf, object.generation);
+    buf.push(b',');
+    put_key(buf, "object_class")?;
+    put_str(buf, &object.object_class)?;
+    buf.push(b',');
+    put_key(buf, "namespace")?;
+    put_str(buf, &object.namespace)?;
+    buf.push(b',');
+    put_key(buf, "origin_source")?;
+    put_str(buf, &object.origin_source)?;
+    buf.push(b',');
+    put_key(buf, "lifecycle_status")?;
+    put_str(buf, &object.lifecycle_status)?;
+    buf.push(b',');
+    put_key(buf, "state")?;
+    put_str(buf, &object.state)?;
+    buf.push(b',');
+    put_key(buf, "state_evidence")?;
+    buf.push(b'[');
+    for (i, handle) in object.state_evidence.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_str(buf, handle)?;
+    }
+    buf.push(b']');
+    if let Some(boundary) = object.expected_boundary.as_ref() {
+        buf.push(b',');
+        put_key(buf, "expected_boundary")?;
+        buf.push(b'{');
+        put_key(buf, "boundary_type")?;
+        put_str(buf, &boundary.boundary_type)?;
+        buf.push(b',');
+        put_key(buf, "reference")?;
+        put_str(buf, &boundary.reference)?;
+        buf.push(b'}');
+    }
+    buf.push(b',');
+    put_key(buf, "uncertainty")?;
+    buf.push(b'{');
+    put_key(buf, "alias_unknown")?;
+    put_bool(buf, object.uncertainty.alias_unknown);
+    buf.push(b',');
+    put_key(buf, "reuse_unknown")?;
+    put_bool(buf, object.uncertainty.reuse_unknown);
+    buf.push(b',');
+    put_key(buf, "loss_unknown")?;
+    put_bool(buf, object.uncertainty.loss_unknown);
+    buf.push(b',');
+    put_key(buf, "events_missed")?;
+    put_bool(buf, object.uncertainty.events_missed);
+    buf.push(b'}');
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_baseline_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<(), EncodeError> {
+    sample
+        .validate()
+        .map_err(|_| EncodeError::new("exposure.samples", "invalid sample"))?;
+    buf.push(b'{');
+    put_key(buf, "sample_id")?;
+    put_str(buf, &sample.sample_id)?;
+    buf.push(b',');
+    put_key(buf, "source_id")?;
+    put_str(buf, &sample.source_id)?;
+    buf.push(b',');
+    put_key(buf, "start_time")?;
+    put_qu64(buf, sample.start_time);
+    buf.push(b',');
+    put_key(buf, "end_time")?;
+    put_qu64(buf, sample.end_time);
+    buf.push(b',');
+    put_key(buf, "scope")?;
+    put_str(buf, &sample.scope)?;
+    buf.push(b',');
+    put_key(buf, "counts")?;
+    buf.push(b'{');
+    // Canonical order sorts by counter name.
+    let mut counts = sample.counts.clone();
+    counts.sort_by(|left, right| left.0.cmp(&right.0));
+    for (i, (name, value)) in counts.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_key(buf, name)?;
+        put_qu64(buf, *value);
+    }
+    buf.push(b'}');
+    buf.push(b',');
+    put_key(buf, "units")?;
+    put_str(buf, &sample.units)?;
+    buf.push(b',');
+    put_key(buf, "visited")?;
+    put_qu64(buf, sample.visited);
+    buf.push(b',');
+    put_key(buf, "returned")?;
+    put_qu64(buf, sample.returned);
+    buf.push(b',');
+    put_key(buf, "bounded")?;
+    put_bool(buf, sample.bounded);
+    buf.push(b',');
+    put_key(buf, "atomicity")?;
+    put_str(buf, &sample.atomicity)?;
+    buf.push(b',');
+    put_key(buf, "quality")?;
+    put_exposure_quality(buf, &sample.quality)?;
+    buf.push(b'}');
+    Ok(())
+}
+
 /// Encode one session in canonical form (no trailing newline).
 pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     let mut buf = Vec::new();
     buf.push(b'{');
     put_key(&mut buf, "schema_version")?;
-    if s.has_journal {
+    if s.has_exposure {
+        // Exposure 0.3.0 carries neither a journal block
+        // nor a matched filter key (frozen contract):
+        // refuse instead of emitting output the reader
+        // must reject.
+        if s.has_journal {
+            return Err(EncodeError::new(
+                "exposure",
+                "exposure admits no journal block",
+            ));
+        }
+        if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
+            return Err(EncodeError::new(
+                "filters",
+                "exposure admits no nameless filter",
+            ));
+        }
+        put_str(&mut buf, SESSION_SCHEMA_VERSION_EXPOSURE)?;
+    } else if s.has_journal {
         if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
             // Journal 0.2.0 has no matched key (frozen
             // contract): a nameless filter cannot encode
@@ -928,6 +1149,41 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
         buf.push(b',');
         put_key(&mut buf, "delivered")?;
         put_qu64(&mut buf, s.verdict_delivered);
+        buf.push(b'}');
+    }
+    if s.has_exposure {
+        buf.push(b',');
+        put_key(&mut buf, "exposure")?;
+        buf.push(b'{');
+        put_key(&mut buf, "sources")?;
+        buf.push(b'[');
+        for (i, source) in s.exposure.sources.iter().enumerate() {
+            if i > 0 {
+                buf.push(b',');
+            }
+            put_coverage_source(&mut buf, source)?;
+        }
+        buf.push(b']');
+        buf.push(b',');
+        put_key(&mut buf, "objects")?;
+        buf.push(b'[');
+        for (i, object) in s.exposure.objects.iter().enumerate() {
+            if i > 0 {
+                buf.push(b',');
+            }
+            put_exposure_object(&mut buf, object)?;
+        }
+        buf.push(b']');
+        buf.push(b',');
+        put_key(&mut buf, "baseline_samples")?;
+        buf.push(b'[');
+        for (i, sample) in s.exposure.samples.iter().enumerate() {
+            if i > 0 {
+                buf.push(b',');
+            }
+            put_baseline_sample(&mut buf, sample)?;
+        }
+        buf.push(b']');
         buf.push(b'}');
     }
     buf.push(b'}');
@@ -1376,6 +1632,68 @@ mod tests {
         assert_eq!(back.stop.drained_records, 7);
         assert!(back.stop.counters_valid);
         assert_eq!(encode_session(&back).unwrap(), text);
+    }
+
+    #[test]
+    fn session_exposure_roundtrip() {
+        use super::super::exposure::{BaselineSample, CoverageSource, ExposureObject};
+        use super::super::session::SessionExposure;
+        let mut s = base_session();
+        s.has_integrity = true;
+        s.has_exposure = true;
+        s.exposure = SessionExposure {
+            sources: vec![CoverageSource::example()],
+            objects: vec![ExposureObject::example()],
+            samples: vec![BaselineSample::example()],
+        };
+        let text = encode_session(&s).unwrap();
+        assert!(text.contains("\"schema_version\":\"0.3.0\""));
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert!(back.has_exposure);
+        assert_eq!(back.exposure.sources.len(), 1);
+        assert_eq!(back.exposure.sources[0].source_id, "sharing-census");
+        assert_eq!(back.exposure.objects.len(), 1);
+        assert_eq!(back.exposure.objects[0].object_token, "tok-1");
+        assert_eq!(back.exposure.samples.len(), 1);
+        assert_eq!(back.exposure.samples[0].sample_id, "sample-1");
+        assert_eq!(encode_session(&back).unwrap(), text);
+    }
+
+    #[test]
+    fn session_exposure_counts_sort_canonically() {
+        use super::super::exposure::BaselineSample;
+        use super::super::session::SessionExposure;
+        let mut s = base_session();
+        s.has_integrity = true;
+        s.has_exposure = true;
+        let mut sample = BaselineSample::example();
+        sample.counts = vec![("z-last".to_string(), 1), ("a-first".to_string(), 2)];
+        sample.visited = 2;
+        sample.returned = 2;
+        s.exposure = SessionExposure {
+            sources: vec![],
+            objects: vec![],
+            samples: vec![sample],
+        };
+        let text = encode_session(&s).unwrap();
+        let a = text.find("\"a-first\"").expect("a-first emitted");
+        let z = text.find("\"z-last\"").expect("z-last emitted");
+        assert!(a < z, "{text}");
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert_eq!(
+            back.exposure.samples[0].counts,
+            vec![("a-first".to_string(), 2), ("z-last".to_string(), 1)]
+        );
+    }
+
+    #[test]
+    fn session_exposure_refuses_journal_mix() {
+        let mut s = base_session();
+        s.has_integrity = true;
+        s.has_exposure = true;
+        s.has_journal = true;
+        let err = encode_session(&s).unwrap_err();
+        assert!(err.to_string().contains("journal"), "{err}");
     }
 
     #[test]
