@@ -114,7 +114,7 @@
   "request_refusals": {
     "conversion-journal": {"exit": 3, "reason": "Parses; refuses as having no record channel."},
     "conversion-observe": {"exit": 3, "reason": "Parses; refuses as having no record channel."},
-    "planned-exposure": {"exit": 2, "reason": "Rejected as unknown capability until the adapter ships.", "applies_to": ["census", "object-lifetimes", "dma-paths", "shared-buffers", "host-interfaces", "mapping-inventory", "exposure-context"]}
+    "planned-exposure": {"exit": 3, "reason": "Parses; refuses as having no record channel until the adapter ships.", "applies_to": ["census", "object-lifetimes", "dma-paths", "shared-buffers", "host-interfaces", "mapping-inventory", "exposure-context"]}
   },
   "platforms": [
     {

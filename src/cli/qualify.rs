@@ -454,6 +454,9 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
             return refuse_plan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
         }
     }
+    if let Some(cap) = ask.unwired.first() {
+        return refuse_plan(format!("capability {cap} has no record channel"));
+    }
     let reader = match open_evidence_reader(root) {
         Ok(reader) => reader,
         Err(e) => return refuse_plan(format!("cannot open evidence: {e}")),
@@ -1207,7 +1210,7 @@ mod tests {
         assert_eq!(
             err.message,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, conversion-observe, conversion-journal, all"
+             copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
         );
     }
 
@@ -1338,6 +1341,20 @@ mod tests {
             plan.refusal,
             "capability conversion-observe has no record channel"
         );
+    }
+
+    #[test]
+    fn plan_unwired_refuses() {
+        for want in ["census", "attempt-trace,census"] {
+            let mut opts = base_opts();
+            opts.capabilities = want.to_string();
+            let plan = plan_qualification(&host(), &pdir(), &opts);
+            assert!(!plan.ok, "want {want}");
+            assert_eq!(
+                plan.refusal, "capability census has no record channel",
+                "want {want}"
+            );
+        }
     }
 
     #[test]

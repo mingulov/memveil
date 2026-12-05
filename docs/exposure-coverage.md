@@ -221,7 +221,7 @@ differently:
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
 | Journal (opt-in) | `conversion-observe`, `conversion-journal` | Never required, and never implied by the default or `all` | Parses, then refuses: no record channel exists yet |
-| Planned exposure | `census`, `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces`, `mapping-inventory`, `exposure-context` | None yet | Refuses as unknown until its collection adapter ships |
+| Planned exposure | `census`, `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces`, `mapping-inventory`, `exposure-context` | None yet | Parses, then refuses: no record channel exists yet |
 
 Any selection containing an ordinary channel keeps the
 existing attempt dependency, as does legacy input on an
@@ -248,14 +248,14 @@ Refusal reasons:
 
 | Reason | Meaning |
 | --- | --- |
-| `unknown-capability` | A name outside the catalog, or a catalog name whose adapter is unshipped |
+| `unknown-capability` | A name outside the catalog |
 | `bad-capability-list` | An empty item in the list |
 | `empty-capability-list` | An explicitly empty list; the default applies only when absent |
 | `attempt-trace-required` | An ordinary channel without the attempt base |
 | `invalid-device` | An empty or overlong device filter |
 | `device-hides-global-evidence` | A device filter with a journal selection |
 | `legacy-input` | Legacy input with a journal selection |
-| `no-record-channel` | A parsed journal selection with nowhere to record |
+| `no-record-channel` | A parsed journal or planned selection with nowhere to record |
 | `invalid-capture` | A comparison side that failed validation |
 | `no-requested-metrics` | A comparison with no requested rows |
 | `duplicate-metric` | A comparison naming one metric twice |

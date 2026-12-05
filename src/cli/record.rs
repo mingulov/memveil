@@ -754,7 +754,7 @@ mod tests {
         assert_eq!(
             err.message,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, conversion-observe, conversion-journal, all"
+             copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
         );
         // Ordinary channels without the base resolve it implicitly.
         let opts = parse_record_args(&base(&["--capability", "copy-actual"]))
@@ -773,6 +773,12 @@ mod tests {
         assert_eq!(opts.capabilities, "");
         for good in ["all", "attempt-trace", "attempt-trace,copy-actual"] {
             let opts = parse_record_args(&base(&["--capability", good])).expect("good list parses");
+            assert_eq!(opts.capabilities, good);
+        }
+        // Planned ids parse at the CLI (exit-3 channel refusal
+        // lands later, at admission, never as unknown here).
+        for good in ["census", "attempt-trace,census"] {
+            let opts = parse_record_args(&base(&["--capability", good])).expect("planned parses");
             assert_eq!(opts.capabilities, good);
         }
     }

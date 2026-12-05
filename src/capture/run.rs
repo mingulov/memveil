@@ -32,7 +32,8 @@ use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal}
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES, is_journal_capability, is_ordinary_capability,
+    CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES, is_ordinary_capability, is_planned_capability,
+    split_capability_items,
 };
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::EvidenceItem;
@@ -249,10 +250,22 @@ pub struct ScanDecision {
     pub selected_caps: String,
     /// One line per checked layout item.
     pub layout_evidence: Vec<String>,
-    /// Admitted lifecycle channel.
-    pub lc: ExtraChannel,
-    /// Admitted copy channel.
-    pub cp: ExtraChannel,
+    /// Admitted extra channels as (word, channel) pairs in
+    /// admission order ("lc", "cp"); later batches append
+    /// exposure channels here instead of growing fields.
+    pub channels: Vec<(String, ExtraChannel)>,
+}
+
+impl ScanDecision {
+    /// Admitted extra channel by word, or a default absent
+    /// channel when the word was not admitted.
+    pub fn channel(&self, name: &str) -> ExtraChannel {
+        self.channels
+            .iter()
+            .find(|(word, _)| word == name)
+            .map(|(_, channel)| channel.clone())
+            .unwrap_or_default()
+    }
 }
 
 impl Default for ScanDecision {
@@ -304,17 +317,38 @@ impl Default for ScanDecision {
             },
             selected_caps: String::new(),
             layout_evidence: Vec::new(),
-            lc: ExtraChannel::default(),
-            cp: ExtraChannel::default(),
+            channels: Vec::new(),
         }
     }
 }
 
+/// One admitted extra channel from its verified object.
+///
+/// The caller verified the object already (unwanted
+/// channels carry a default verification); presence
+/// follows the request, bytes follow presence.
+fn channel_state(want: bool, verified: &ExtraOut) -> ExtraChannel {
+    if !want {
+        return ExtraChannel::default();
+    }
+    ExtraChannel {
+        present: true,
+        elf: verified.elf.clone(),
+        ring_bytes: verified.ring,
+        object_sha: verified.sha.clone(),
+    }
+}
+
 fn refuse_scan(reason: String) -> ScanDecision {
+    refuse_scan_code(reason, "profile")
+}
+
+/// One admission refusal with an explicit machine code.
+fn refuse_scan_code(reason: String, code: &str) -> ScanDecision {
     ScanDecision {
         ok: false,
         refusal: reason,
-        refusal_code: "profile".to_string(),
+        refusal_code: code.to_string(),
         ..Default::default()
     }
 }
@@ -375,24 +409,21 @@ pub struct CapsOut {
     pub ok: bool,
     /// Requested caps in order.
     pub caps: Vec<String>,
+    /// Requested caps with no record channel yet, in order.
+    pub unwired: Vec<String>,
     /// Parse failure; empty when ok.
     pub err: String,
 }
 
-/// Split a comma capability list (strict, no spaces).
-fn split_caps(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = Vec::new();
-    for byte in text.as_bytes() {
-        if *byte == 0x2C {
-            out.push(String::from_utf8(cur.clone()).unwrap_or_default());
-            cur = Vec::new();
-        } else {
-            cur.push(*byte);
-        }
-    }
-    out.push(String::from_utf8(cur).unwrap_or_default());
-    out
+/// Requested ids with no record channel yet: every planned
+/// id until its collection adapter ships. Consumers refuse
+/// `no-record-channel` (exit 3) on a non-empty list before
+/// attach or output creation, never as unknown (exit 2).
+pub fn unwired_caps(caps: &[String]) -> Vec<String> {
+    caps.iter()
+        .filter(|cap| is_planned_capability(cap))
+        .cloned()
+        .collect()
 }
 
 /// Resolve the capability list plus journal options into a selection.
@@ -426,7 +457,8 @@ pub fn collection_selection(
 /// Journal-only lists (conversion-journal and conversion-observe,
 /// which name global conversion collection) need no
 /// attempt hook; every consumer refuses them explicitly
-/// (exit 3), never as unknown (exit 2).
+/// (exit 3), never as unknown (exit 2). Planned ids parse
+/// and land in `unwired` for the same exit-3 treatment.
 pub fn parse_requested_caps(want: &str) -> CapsOut {
     let mut out = CapsOut::default();
     if want == "all" {
@@ -439,17 +471,19 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
     if want.is_empty() {
         items.push(CAP_ATTEMPT_TRACE.to_string());
     } else {
-        items = split_caps(want);
+        match split_capability_items(want) {
+            Ok(parsed) => items = parsed,
+            Err(err) if err.code == "empty-item" => {
+                out.err = "bad capability list".to_string();
+                return out;
+            }
+            Err(err) => {
+                out.err = format!("unknown capability: {}", err.item);
+                return out;
+            }
+        }
     }
     for item in &items {
-        if item.is_empty() {
-            out.err = "bad capability list".to_string();
-            return out;
-        }
-        if !is_ordinary_capability(item) && !is_journal_capability(item) {
-            out.err = format!("unknown capability: {item}");
-            return out;
-        }
         for previous in &out.caps {
             if previous == item {
                 out.err = format!("duplicate capability: {item}");
@@ -473,6 +507,7 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
         caps.extend(out.caps.iter().cloned());
         out.caps = caps;
     }
+    out.unwired = unwired_caps(&out.caps);
     out.ok = true;
     out
 }
@@ -1155,6 +1190,18 @@ pub fn decide_record(
     if !ask.ok {
         return refuse_scan(ask.err);
     }
+    // Unwired channels refuse before profiles, hooks, or
+    // objects are even considered: a mixed request never
+    // records its wired half alone.
+    if !ask.unwired.is_empty() {
+        return refuse_scan_code(
+            format!(
+                "capability {} has no record channel",
+                ask.unwired.join(", ")
+            ),
+            "no-record-channel",
+        );
+    }
     let mut want_lc = false;
     let mut want_cp = false;
     for cap in &ask.caps {
@@ -1487,18 +1534,10 @@ pub fn decide_record(
             out.measured_image = measured.image;
             out.measured_image_bid = measured.image_bid;
             out.selected_caps = selected.clone();
-            out.lc.present = want_lc;
-            out.cp.present = want_cp;
-            if want_lc {
-                out.lc.elf = lc.elf.clone();
-                out.lc.object_sha = lc.sha.clone();
-                out.lc.ring_bytes = lc.ring;
-            }
-            if want_cp {
-                out.cp.elf = cp.elf.clone();
-                out.cp.object_sha = cp.sha.clone();
-                out.cp.ring_bytes = cp.ring;
-            }
+            out.channels = vec![
+                ("lc".to_string(), channel_state(want_lc, &lc)),
+                ("cp".to_string(), channel_state(want_cp, &cp)),
+            ];
             return out;
         }
         let parsed = parse_narrow_note(&doc.identity.source.note);
@@ -1598,18 +1637,10 @@ pub fn decide_record(
         out.measured_image = bound.image;
         out.measured_image_bid = bound.image_bid;
         out.selected_caps = selected.clone();
-        out.lc.present = want_lc;
-        out.cp.present = want_cp;
-        if want_lc {
-            out.lc.elf = lc.elf.clone();
-            out.lc.object_sha = lc.sha.clone();
-            out.lc.ring_bytes = lc.ring;
-        }
-        if want_cp {
-            out.cp.elf = cp.elf.clone();
-            out.cp.object_sha = cp.sha.clone();
-            out.cp.ring_bytes = cp.ring;
-        }
+        out.channels = vec![
+            ("lc".to_string(), channel_state(want_lc, &lc)),
+            ("cp".to_string(), channel_state(want_cp, &cp)),
+        ];
         return out;
     }
     // Scan mode only: explicit always returns inside the loop.
@@ -2009,6 +2040,27 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
+    // Unwired channels refuse before journal admission,
+    // native setup, or output creation: standalone and
+    // mixed requests alike never record a partial set.
+    // (CLI parsing already rejected malformed lists, so a
+    // failed re-parse here falls through untouched.)
+    let precheck = parse_requested_caps(&opts.capabilities);
+    if precheck.ok && !precheck.unwired.is_empty() {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: format!(
+                "capability {} has no record channel",
+                precheck.unwired.join(", ")
+            ),
+            fix: String::new(),
+            code: "no-record-channel".to_string(),
+            unknown: false,
+            trusted: true,
+        };
+    }
     // Capabilities the ordinary stage decides: journal requests
     // strip the journal cap after the journal admits, so the
     // ordinary decision never sees it.
@@ -2234,10 +2286,10 @@ pub fn run_collector_with<W: WriterSource>(
         pid: std::process::id() as i64,
         has_ring_bytes: true,
         ring_bytes: decision.ring_bytes as u32,
-        has_lifecycle: decision.lc.present,
-        lifecycle_ring_bytes: decision.lc.ring_bytes as u32,
-        has_copy: decision.cp.present,
-        copy_ring_bytes: decision.cp.ring_bytes as u32,
+        has_lifecycle: decision.channel("lc").present,
+        lifecycle_ring_bytes: decision.channel("lc").ring_bytes as u32,
+        has_copy: decision.channel("cp").present,
+        copy_ring_bytes: decision.channel("cp").ring_bytes as u32,
         has_device_filter: opts.has_device,
         device_filter: opts.device.clone(),
         strict: opts.strict,
@@ -2272,8 +2324,9 @@ pub fn run_collector_with<W: WriterSource>(
         cfg.evidence.push(item.clone());
     }
     cfg.attempt_loss_lower_bound = !attempt_loss_exact(&env.kernel.release);
-    append_channel_evidence(&mut cfg.evidence, "lc", &decision.lc);
-    append_channel_evidence(&mut cfg.evidence, "cp", &decision.cp);
+    for (word, channel) in &decision.channels {
+        append_channel_evidence(&mut cfg.evidence, word, channel);
+    }
     append_layout_evidence(&mut cfg.evidence, &decision.layout_evidence);
     if env.kernel.release.is_empty() {
         cfg.evidence.push(value_item(
@@ -2326,10 +2379,10 @@ pub fn run_collector_with<W: WriterSource>(
         decision.elf.clone(),
         &decision.tp_system,
         &decision.tp_event,
-        decision.lc.elf.clone(),
-        decision.lc.present,
-        decision.cp.elf.clone(),
-        decision.cp.present,
+        decision.channel("lc").elf.clone(),
+        decision.channel("lc").present,
+        decision.channel("cp").elf.clone(),
+        decision.channel("cp").present,
     );
     let mut clock = MonoClock::new();
     let mut signal = LiveSignalSource::new();
@@ -2356,9 +2409,9 @@ pub fn run_collector_with<W: WriterSource>(
     if is_load_errno_failure(refusal.as_ref()) {
         let fail_ch = load_fail_channel(refusal.as_ref());
         let diag: LoadDiag = if fail_ch == 1 {
-            diagnose_load(&decision.lc.elf, &lifecycle_program_names())
+            diagnose_load(&decision.channel("lc").elf, &lifecycle_program_names())
         } else if fail_ch == 2 {
-            diagnose_load(&decision.cp.elf, &copy_program_names())
+            diagnose_load(&decision.channel("cp").elf, &copy_program_names())
         } else {
             diagnose_load(&decision.elf, &attempt_program_names())
         };
@@ -2533,6 +2586,35 @@ mod tests {
         assert!(mixed_ok.ok);
     }
 
+    #[test]
+    fn caps_planned_parse_as_unwired() {
+        // Planned ids parse like journal ids and land in
+        // `unwired` for the exit-3 treatment; wired-only
+        // requests carry an empty unwired list.
+        let solo = parse_requested_caps("census");
+        assert!(solo.ok, "{}", solo.err);
+        assert_eq!(solo.caps, vec!["census".to_string()]);
+        assert_eq!(solo.unwired, vec!["census".to_string()]);
+        let mixed = parse_requested_caps("attempt-trace,census");
+        assert!(mixed.ok, "{}", mixed.err);
+        assert_eq!(mixed.caps, vec!["attempt-trace", "census"]);
+        assert_eq!(mixed.unwired, vec!["census".to_string()]);
+        // Attempt injection still fires beside unwired ids.
+        let injected = parse_requested_caps("mapping-lifecycle,census");
+        assert!(injected.ok, "{}", injected.err);
+        assert_eq!(
+            injected.caps,
+            vec!["attempt-trace", "mapping-lifecycle", "census"]
+        );
+        assert_eq!(injected.unwired, vec!["census".to_string()]);
+        let wired = parse_requested_caps("attempt-trace,mapping-lifecycle");
+        assert!(wired.ok, "{}", wired.err);
+        assert!(wired.unwired.is_empty());
+        let journal = parse_requested_caps("conversion-journal");
+        assert!(journal.ok);
+        assert!(journal.unwired.is_empty());
+    }
+
     fn scan_kernel() -> KernelInfo {
         KernelInfo {
             release: "7.0.0-test".to_string(),
@@ -2568,21 +2650,63 @@ mod tests {
         assert!(decision.ok, "{}", decision.refusal);
         assert_eq!(decision.kind, "validated");
         assert_eq!(decision.ring_bytes, 8388608);
-        assert!(decision.lc.present);
-        assert!(decision.cp.present);
-        assert_eq!(decision.lc.ring_bytes, 33554432);
-        assert_eq!(decision.cp.ring_bytes, 33554432);
+        assert!(decision.channel("lc").present);
+        assert!(decision.channel("cp").present);
+        assert_eq!(decision.channel("lc").ring_bytes, 33554432);
+        assert_eq!(decision.channel("cp").ring_bytes, 33554432);
         // Hashes bind the exact admitted bytes.
         assert_eq!(decision.object_sha.len(), 64);
-        assert_eq!(decision.lc.object_sha.len(), 64);
-        assert_eq!(decision.cp.object_sha.len(), 64);
+        assert_eq!(decision.channel("lc").object_sha.len(), 64);
+        assert_eq!(decision.channel("cp").object_sha.len(), 64);
         assert!(!decision.elf.is_empty());
-        assert!(!decision.lc.elf.is_empty());
-        assert!(!decision.cp.elf.is_empty());
+        assert!(!decision.channel("lc").elf.is_empty());
+        assert!(!decision.channel("cp").elf.is_empty());
         assert_eq!(
             decision.selected_caps,
             "attempt-trace,mapping-lifecycle,copy-actual"
         );
+        // The channel map keeps admission order: evidence
+        // lines render lc before cp exactly as before.
+        let words: Vec<&str> = decision
+            .channels
+            .iter()
+            .map(|(word, _)| word.as_str())
+            .collect();
+        assert_eq!(words, vec!["lc", "cp"]);
+        assert!(decision.channel("nope").elf.is_empty());
+        assert!(!decision.channel("nope").present);
+    }
+
+    #[test]
+    fn service_unwired_channel_refuses_pre_decision() {
+        // Standalone and mixed unwired requests refuse with
+        // the channel-less code before profiles, hooks, or
+        // objects are considered: the mixed half never
+        // records alone.
+        let profiles = scan_profiles();
+        for want in ["census", "attempt-trace,census"] {
+            let decision = decide_record(
+                &fixture("tests/fixtures/scan/ok"),
+                &scan_kernel(),
+                &profiles,
+                "",
+                false,
+                &fixture("tests/fixtures/elf/ok.o"),
+                "",
+                "",
+                want,
+                &fixture("tests/fixtures/scan/profiles"),
+                "",
+            );
+            assert!(!decision.ok, "want {want}");
+            assert_eq!(decision.refusal_code, "no-record-channel", "want {want}");
+            assert!(
+                decision.refusal.contains("census")
+                    && decision.refusal.contains("has no record channel"),
+                "want {want}: {}",
+                decision.refusal
+            );
+        }
     }
 
     #[test]
@@ -2910,6 +3034,35 @@ mod tests {
     }
 
     #[test]
+    fn service_run_unwired_channel_refuses_pre_attach() {
+        // The run path refuses unwired channels before
+        // evidence, profiles, journal, or output: the
+        // nonexistent root and profiles dir below would
+        // refuse first if the check ran any later. Both
+        // standalone and mixed requests refuse alike.
+        for want in ["census", "attempt-trace,census"] {
+            let mut opts = run_opts();
+            opts.capabilities = want.to_string();
+            let mut writer = NullWriter;
+            let out = run_collector_with(
+                "/nonexistent-evidence-root-xyz",
+                "/nonexistent-profiles-dir-xyz",
+                opts,
+                &mut writer,
+            );
+            assert_eq!(out.exit_code, EXIT_REFUSAL, "want {want}");
+            assert_eq!(out.code, "no-record-channel", "want {want}");
+            assert!(
+                out.diagnostic.contains("census")
+                    && out.diagnostic.contains("has no record channel"),
+                "want {want}: {}",
+                out.diagnostic
+            );
+            assert!(out.trusted, "want {want}");
+        }
+    }
+
+    #[test]
     fn service_run_cannot_open_evidence() {
         let opts = run_opts();
         let mut writer = NullWriter;
@@ -2946,8 +3099,8 @@ mod tests {
         assert_eq!(d.off_size, -1);
         assert_eq!(d.off_force, -1);
         assert_eq!(d.off_fixed_end, -1);
-        assert!(!d.lc.present);
-        assert!(!d.cp.present);
+        assert!(!d.channel("lc").present);
+        assert!(!d.channel("cp").present);
     }
 
     #[test]

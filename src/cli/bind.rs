@@ -655,6 +655,9 @@ pub fn run_bind_with(root: &str, exe_path: &str, profiles_dir: &str, opts: &Bind
             return bind_failed(JOURNAL_PROFILE_NOT_ADMITTED);
         }
     }
+    if let Some(cap) = ask.unwired.first() {
+        return bind_failed(&format!("capability {cap} has no record channel"));
+    }
     if opts.has_profile_id && !valid_profile_id(&opts.profile_id) {
         return bind_misused(&format!("bad --profile-id: {}", opts.profile_id));
     }
@@ -864,7 +867,7 @@ mod tests {
         assert_eq!(
             err.message,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, conversion-observe, conversion-journal, all"
+             copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
         );
     }
 
@@ -1124,5 +1127,11 @@ mod tests {
         let mut opts6 = bind_opts(format!("{}/u.json", tmp.as_str()));
         opts6.capabilities = "conversion-journal".to_string();
         assert_eq!(run_bind_with(&host(), "", &pdir(), &opts6), 3);
+        let mut opts7 = bind_opts(format!("{}/t.json", tmp.as_str()));
+        opts7.capabilities = "census".to_string();
+        assert_eq!(run_bind_with(&host(), "", &pdir(), &opts7), 3);
+        let mut opts8 = bind_opts(format!("{}/s.json", tmp.as_str()));
+        opts8.capabilities = "attempt-trace,census".to_string();
+        assert_eq!(run_bind_with(&host(), "", &pdir(), &opts8), 3);
     }
 }

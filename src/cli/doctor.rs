@@ -31,7 +31,7 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_MAPPING_LIFECYCLE,
+    CAP_MAPPING_LIFECYCLE, is_planned_capability,
 };
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::platform::btf::read_object_map_bytes;
@@ -787,6 +787,13 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 format!("capability {cap} has no record channel")
             };
             entry.reason_code = "unsupported".to_string();
+            out.caps.push(entry);
+            continue;
+        }
+        if is_planned_capability(cap) {
+            entry.status = "unsupported".to_string();
+            entry.reason = format!("capability {cap} has no record channel");
+            entry.reason_code = "no-record-channel".to_string();
             out.caps.push(entry);
             continue;
         }
@@ -2507,11 +2514,21 @@ mod tests {
         // no record channel for observe); unknown ids stay a
         // usage error (exit 2). The live-campaign probe maps 3
         // to SKIP-with-reason and any other failure to fail.
-        for (cap, reason) in [
-            ("conversion-journal", "journal_profile_not_admitted"),
+        for (cap, reason, code) in [
+            (
+                "conversion-journal",
+                "journal_profile_not_admitted",
+                "unsupported",
+            ),
             (
                 "conversion-observe",
                 "capability conversion-observe has no record channel",
+                "unsupported",
+            ),
+            (
+                "census",
+                "capability census has no record channel",
+                "no-record-channel",
             ),
         ] {
             let opts = doctor2_opts(
@@ -2526,6 +2543,7 @@ mod tests {
             assert_eq!(rep.caps.len(), 1, "{cap}");
             assert_eq!(rep.caps[0].status, "unsupported", "{cap}");
             assert_eq!(rep.caps[0].reason, reason, "{cap}");
+            assert_eq!(rep.caps[0].reason_code, code, "{cap}");
             assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE, "{cap}");
         }
         let bad = doctor2_opts(

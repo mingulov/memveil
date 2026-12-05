@@ -198,18 +198,25 @@ fn invented_names_refuse_as_unknown() {
 #[test]
 fn planned_census_refuses_until_its_adapter_ships() {
     let outcome = resolve_cli_selection(&request(Some("census"), None, false));
-    expect_parse_refusal(&outcome, "unknown-capability");
+    expect_channel_refusal(&outcome, &["census"], false);
 }
 
 // case: planned-shared-buffers
 #[test]
 fn planned_heap_channel_refuses_until_its_adapter_ships() {
     let outcome = resolve_cli_selection(&request(Some("shared-buffers"), None, false));
-    expect_parse_refusal(&outcome, "unknown-capability");
+    expect_channel_refusal(&outcome, &["shared-buffers"], false);
+}
+
+// case: mixed-ordinary-planned
+#[test]
+fn mixed_ordinary_planned_keeps_hook_then_refuses_channel() {
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,census"), None, false));
+    expect_channel_refusal(&outcome, &["attempt-trace", "census"], true);
 }
 
 #[test]
-fn every_planned_channel_refuses_as_unknown() {
+fn every_planned_channel_refuses_channel_less() {
     for id in [
         "census",
         "object-lifetimes",
@@ -220,12 +227,13 @@ fn every_planned_channel_refuses_as_unknown() {
         "exposure-context",
     ] {
         let outcome = resolve_cli_selection(&request(Some(id), None, false));
-        assert_eq!(outcome.exit, memveil::cli::compare::EXIT_INVALID, "id {id}");
+        assert_eq!(outcome.exit, memveil::cli::compare::EXIT_REFUSAL, "id {id}");
         assert_eq!(
             outcome.reason.as_deref(),
-            Some("unknown-capability"),
+            Some("no-record-channel"),
             "id {id}"
         );
+        assert_eq!(outcome.selected, vec![id.to_string()], "id {id}");
     }
 }
 

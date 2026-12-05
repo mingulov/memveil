@@ -103,11 +103,12 @@ the sharing-coverage request (from the bundle root):
 sudo <bundle-root>/bin/memveil record --capability dma-paths --output /tmp/exp-healthy-x --duration 20
 ```
 
-Observed: exit 2 with the typed refusal and no capture
+Observed: exit 3 with the channel-less refusal and no capture
 directory:
 
 ```
-memveil record: unknown capability: dma-paths; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
+memveil record: capability dma-paths has no record channel
+memveil record: code: no-record-channel
 ```
 
 Match: yes. Fill the healthy answer sheet; the grader

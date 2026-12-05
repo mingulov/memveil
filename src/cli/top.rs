@@ -2159,7 +2159,7 @@ mod tests {
             assert_eq!(
                 err.message,
                 "unknown capability: bogus; valid capabilities: attempt-trace, \
-                 mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all"
+                 mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
             );
         }
     }

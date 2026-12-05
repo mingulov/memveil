@@ -407,6 +407,48 @@ pub fn is_planned_capability(value: &str) -> bool {
     is_one_of(value, &PLANNED_CAPABILITIES)
 }
 
+/// One raw-list shape failure: machine code plus the offending
+/// item (`""` for an empty item). Codes are `empty-item` and
+/// `unknown-id`; verbs render their own messages from them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapShapeError {
+    /// `empty-item` or `unknown-id`.
+    pub code: &'static str,
+    /// Offending item, or `""` for an empty one.
+    pub item: String,
+}
+
+/// Split a raw capability list and check item shapes.
+///
+/// Strict comma split (no trimming, so a spaced item stays a
+/// distinct unknown name); empty items and ids outside the
+/// ordinary, journal, and planned families fail. The single
+/// shape check behind every capability parser: verbs add only
+/// their own composition rules (duplicates, attempt base,
+/// journal options) on top of these items.
+pub fn split_capability_items(want: &str) -> Result<Vec<String>, CapShapeError> {
+    let mut items = Vec::new();
+    for item in want.split(',') {
+        if item.is_empty() {
+            return Err(CapShapeError {
+                code: "empty-item",
+                item: String::new(),
+            });
+        }
+        if !is_ordinary_capability(item)
+            && !is_journal_capability(item)
+            && !is_planned_capability(item)
+        {
+            return Err(CapShapeError {
+                code: "unknown-id",
+                item: item.to_string(),
+            });
+        }
+        items.push(item.to_string());
+    }
+    Ok(items)
+}
+
 /// True for a planned exposure source identifier.
 pub fn is_exposure_source(value: &str) -> bool {
     is_one_of(value, &EXPOSURE_SOURCES)
@@ -1408,6 +1450,39 @@ mod tests {
         all.extend(JOURNAL_CAPABILITIES.iter());
         all.extend(PLANNED_CAPABILITIES.iter());
         assert_eq!(ALL_CAPABILITIES.to_vec(), all);
+    }
+
+    #[test]
+    fn capability_list_shape_check() {
+        // The shared check behind every parser: strict
+        // split, first failure in order wins, all three
+        // families parse.
+        assert_eq!(
+            split_capability_items("attempt-trace,census"),
+            Ok(vec!["attempt-trace".to_string(), "census".to_string()])
+        );
+        assert_eq!(
+            split_capability_items("attempt-trace,"),
+            Err(CapShapeError {
+                code: "empty-item",
+                item: String::new(),
+            })
+        );
+        assert_eq!(
+            split_capability_items("bogus"),
+            Err(CapShapeError {
+                code: "unknown-id",
+                item: "bogus".to_string(),
+            })
+        );
+        // No trimming: a spaced item is unknown, not the id.
+        assert_eq!(
+            split_capability_items("attempt-trace, census"),
+            Err(CapShapeError {
+                code: "unknown-id",
+                item: " census".to_string(),
+            })
+        );
     }
 
     #[test]

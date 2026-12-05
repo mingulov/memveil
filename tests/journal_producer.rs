@@ -1197,6 +1197,15 @@ fn selection_matrix() {
     // Duplicates and unknown ids refuse.
     assert!(select_journal("conversion-journal,conversion-journal", false, false, false).is_err());
     assert!(select_journal("conversion-journal,nope", false, false, false).is_err());
+    // Planned ids parse and set neither flag: exposure-only
+    // requests skip the journal block for the ordinary
+    // decision, which refuses unwired channels itself.
+    let planned = select_journal("census", false, false, false).expect("parses");
+    assert!(!planned.journal);
+    assert!(!planned.attempts);
+    let mixed = select_journal("attempt-trace,census", false, false, false).expect("parses");
+    assert!(!mixed.journal);
+    assert!(mixed.attempts);
 }
 
 #[test]

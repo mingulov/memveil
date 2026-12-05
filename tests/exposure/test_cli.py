@@ -57,6 +57,7 @@ FAMILIES = {
         "sel_unknown.json",
         "sel_planned_census.json",
         "sel_planned_shared_buffers.json",
+        "sel_mixed_ordinary_planned.json",
         "sel_bad_list_empty_item.json",
         "sel_explicit_empty_list.json",
         "sel_unknown_beats_device.json",
@@ -170,7 +171,8 @@ def expect_selection(sel):
     implies an opt-in journal channel. Splitting is
     strict: no trimming, so a spaced item is unknown.
     Duplicates collapse with the first occurrence winning.
-    An ordinary id without attempt-trace refuses, legacy
+    Planned ids parse and refuse channel-less like journal
+    ids. An ordinary id without attempt-trace refuses, legacy
     input refuses journal selections, and a device filter
     refuses journal selections because filtering cannot
     hide global conversion evidence. Returns the full
@@ -194,12 +196,8 @@ def expect_selection(sel):
                     "device": None}
         ids = []
         for item in items:
-            if item in PLANNED:
-                return {"exit": 2, "reason": "unknown-capability",
-                        "selected": [],
-                        "requires_attempt_hook": False,
-                        "device": None}
-            if item not in ORDINARY and item not in JOURNAL:
+            if item not in ORDINARY and item not in JOURNAL \
+                    and item not in PLANNED:
                 return {"exit": 2, "reason": "unknown-capability",
                         "selected": [],
                         "requires_attempt_hook": False,
@@ -208,6 +206,7 @@ def expect_selection(sel):
                 ids.append(item)
     has_ordinary = any(cap in ORDINARY for cap in ids)
     has_journal = any(cap in JOURNAL for cap in ids)
+    has_planned = any(cap in PLANNED for cap in ids)
     if has_ordinary and "attempt-trace" not in ids:
         return {"exit": 2, "reason": "attempt-trace-required",
                 "selected": [], "requires_attempt_hook": False,
@@ -230,7 +229,7 @@ def expect_selection(sel):
                     "requires_attempt_hook": False,
                     "device": None}
     hook = has_ordinary
-    if has_journal:
+    if has_journal or has_planned:
         return {"exit": 3, "reason": "no-record-channel",
                 "selected": ids, "requires_attempt_hook": hook,
                 "device": device}
@@ -349,7 +348,7 @@ def test_expected_ids_match_catalog():
     refusals = catalog["request_refusals"]
     assert refusals["conversion-journal"]["exit"] == 3
     assert refusals["conversion-observe"]["exit"] == 3
-    assert refusals["planned-exposure"]["exit"] == 2
+    assert refusals["planned-exposure"]["exit"] == 3
     assert set(refusals["planned-exposure"]["applies_to"]) \
         == set(PLANNED)
     for name in all_fixtures():

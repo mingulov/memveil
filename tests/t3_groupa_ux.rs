@@ -190,8 +190,7 @@ fn t32_packaged_layout_unchanged() {
 
 // --- T3.5: parser core ---
 
-const VALID_IDS: &str =
-    "attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all";
+const VALID_IDS: &str = "attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all";
 
 #[test]
 fn t35_report_flag_eq() {
