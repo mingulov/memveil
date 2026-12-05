@@ -4827,6 +4827,24 @@ mod tests {
     }
 
     #[test]
+    fn seal_treats_unknown_kinds_as_content_failures() {
+        // Only known kinds can raise sequence errors; anything
+        // else verifies false no matter its sequence number.
+        let line = fact_line(0, default_fact_data("inventory", "guest_monotonic_active"));
+        let strange = line
+            .replacen("\"exposure_fact\"", "\"frobnicate\"", 1)
+            .replacen("\"seq\":\"0\"", "\"seq\":\"5\"", 1);
+        // Commit a marker count so the kind sum holds; the
+        // line itself keeps its unknown kind.
+        let snapshot = sealed_lines_snapshot(std::slice::from_ref(&strange), 0, 1);
+        let report = verify_sealed_snapshot(&snapshot).expect("parses");
+        assert!(
+            !report.verified,
+            "unknown kinds fail content, never framing"
+        );
+    }
+
+    #[test]
     fn seal_checks_window_membership_not_spelling() {
         // Probe window is [1000000000, 4000000000), mirroring
         // the capture reader's start-inclusive, end-exclusive

@@ -926,31 +926,42 @@ def seal_verified(snapshot):
     availability never resolves by position. Every line ends in a
     newline, carries its position as its sequence number, and
     belongs to the snapshot's own session; one entry holds exactly
-    one physical line under the reader's 64 KiB bound. Framing
-    violations raise first, ahead of any session check, and
-    integrity-shape violations raise ahead of any content failure,
-    mirroring Rust's dominance of loop errors over content
-    falsehoods. A missing session or session id raises like Rust's
-    snapshot errors. A foreign-session line, a duplicated key, a
-    malformed line, an exposure fact whose envelope, source labels
-    or fields fail validation, or a non-fact line whose envelope,
-    source labels or payload loses its shape verifies false, like
-    a containment break: none can support a verdict. Every line
-    timestamp proves capture-window membership (start inclusive,
-    end exclusive), mirroring Rust. Window-frame fact intervals
-    stay inside the half-open window; facts on other closed
-    domains skip the comparison as incommensurable. Each fact line
-    binds to a coverage row with its source and profile over its
-    timestamp, and device-carrying payloads name catalog devices.
+    one physical line under the reader's 64 KiB bound. Checks run
+    in Rust's exact order: shape raises first (snapshot, session,
+    session id, lines, framing, sequence, capture object,
+    integrity shape), then content flags (contract, window,
+    duplicates, lines, digest). Framing and integrity-shape
+    violations raise ahead of any content failure; a missing
+    session, session id, capture, or lines array raises like
+    Rust's snapshot errors. A foreign-session line, a duplicated
+    key, a malformed line, an exposure fact whose envelope, source
+    labels or fields fail validation, or a non-fact line whose
+    envelope, source labels or payload loses its shape verifies
+    false, like a containment break: none can support a verdict.
+    Every line timestamp proves capture-window membership (start
+    inclusive, end exclusive), mirroring Rust. Window-frame fact
+    intervals stay inside the half-open window; facts on other
+    closed domains skip the comparison as incommensurable. Each
+    fact line binds to a coverage row with its source and profile
+    over its timestamp, and device-carrying payloads name catalog
+    devices.
     """
     if not isinstance(snapshot, dict):
         raise ValueError("snapshot must be an object")
+    session = snapshot.get("session")
+    if not isinstance(session, dict):
+        raise ValueError("session must be an object")
+    expected_session = session.get("session_id")
+    if not isinstance(expected_session, str):
+        raise ValueError("session_id must be a string")
     lines = snapshot.get("event_lines")
     if not isinstance(lines, list):
         raise ValueError("event_lines must be an array")
-    # Pass 1: framing raises before any session check. Lines that
-    # fail to parse (duplicated keys or malformed JSON) defer as
-    # None: Rust verifies those false, never errors.
+    # Framing raises. Lines that fail to parse (duplicated keys
+    # or malformed JSON) defer as None: Rust verifies those
+    # false, never errors. Unknown kinds defer too: Rust treats
+    # them as content failures, so only known kinds can raise on
+    # sequence.
     events = []
     for position, line in enumerate(lines):
         if not isinstance(line, str):
@@ -970,47 +981,46 @@ def seal_verified(snapshot):
     for position, event in enumerate(events):
         if event is None or not isinstance(event, dict):
             continue
+        if event.get("kind") not in SEAL_KINDS:
+            continue
         if event.get("seq") != str(position):
             raise ValueError("line %d sequence mismatch" % position)
-    session = snapshot.get("session")
-    if not isinstance(session, dict):
-        raise ValueError("session must be an object")
-    expected_session = session.get("session_id")
-    if not isinstance(expected_session, str):
-        raise ValueError("session_id must be a string")
+    capture = session.get("capture")
+    if not isinstance(capture, dict):
+        raise ValueError("capture must be an object")
+    # Contract and window set content flags here but apply after
+    # integrity, exactly like Rust: a bad window never hides an
+    # integrity error.
     contract = snapshot_contract(session)
+    window_ok = True
+    start = end = baseline = None
     if contract is None:
-        return False
-    try:
-        window = session["capture"]["window"]
-        start = check_u64(window["start_ns"], "window start")
-        end = check_u64(window["end_ns"], "window end")
-    except (AssertionError, KeyError, TypeError):
-        return False
-    if start > end:
-        return False
-    baseline = None
-    if "baseline_start_ns" in window:
+        window_ok = False
+    else:
         try:
-            baseline = check_u64(window["baseline_start_ns"],
-                                 "window baseline")
+            window = capture["window"]
+            start = check_u64(window["start_ns"], "window start")
+            end = check_u64(window["end_ns"], "window end")
+            if start > end:
+                window_ok = False
+            elif "baseline_start_ns" in window:
+                baseline = check_u64(window["baseline_start_ns"],
+                                     "window baseline")
+                if baseline > start:
+                    window_ok = False
         except (AssertionError, KeyError, TypeError):
-            return False
-        if baseline > start:
-            return False
-    capture = session["capture"]
+            window_ok = False
     missing = object()
     integrity = capture.get("integrity", missing)
-    # Pass 2: integrity presence and shape dominate content, as in
-    # Rust: an unknown integrity field raises even when a line
-    # would already fail content checks.
     if integrity is missing:
         return False
     if not isinstance(integrity, dict):
         raise ValueError("integrity must be an object")
     try:
         integrity_self_consistent(integrity)
-    except AssertionError:
+    except (AssertionError, KeyError, TypeError) as err:
+        raise ValueError("malformed integrity: %s" % err)
+    if not window_ok:
         return False
     # Pass 3: coverage and content fail false. Each source maps to
     # its (profile, window) rows; rows with a missing, malformed,
@@ -1520,6 +1530,29 @@ def test_seal_failures_dominate_in_rust_order():
     del no_id["session"]["session_id"]
     with pytest.raises(ValueError):
         seal_verified(no_id)
+    # A reversed capture window plus an unknown integrity field
+    # raises: integrity shape dominates the window flag.
+    bad_both = json.loads(json.dumps(sealed))
+    bad_both["session"]["capture"]["window"] = {
+        "start_ns": "4000000000", "end_ns": "1000000000"}
+    bad_both["session"]["capture"]["integrity"]["bogus"] = "0"
+    with pytest.raises(ValueError):
+        seal_verified(bad_both)
+    # A missing capture object raises like Rust.
+    no_capture = json.loads(json.dumps(sealed))
+    del no_capture["session"]["capture"]
+    with pytest.raises(ValueError):
+        seal_verified(no_capture)
+    # An unknown kind with a wrong sequence verifies false:
+    # Rust treats unknown kinds as content failures, never
+    # sequence errors.
+    strange = json.loads(json.dumps(sealed))
+    line = json.loads(strange["event_lines"][0])
+    line["kind"] = "frobnicate"
+    line["seq"] = "5"
+    strange["event_lines"][0] = json.dumps(line) + "\n"
+    assert not seal_verified(strange), \
+        "unknown kinds fail content, never framing"
 
 
 def test_device_membership_binds_like_the_reader():
@@ -1949,9 +1982,10 @@ def test_duplicate_event_keys_cannot_verify():
 
 def test_incomplete_seal_census_cannot_verify():
     persisted = load("missing_census_kind.json")
-    assert not seal_verified(persisted), \
-        "missing census kind must fail the seal"
-    assert snapshot_verdict(persisted, ["sharing-census"]) == "inconclusive"
+    with pytest.raises(ValueError):
+        seal_verified(persisted)
+    with pytest.raises(ValueError):
+        snapshot_verdict(persisted, ["sharing-census"])
     schema = load_schema("session-v0.3.0.schema.json")
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(persisted["session"], schema)
