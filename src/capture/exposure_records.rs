@@ -2337,8 +2337,9 @@ fn session_window(session: &[(String, JsonValue)]) -> Option<(u64, u64, Option<u
     let (Ok(start), Ok(end)) = (start.parse::<u64>(), end.parse::<u64>()) else {
         return None;
     };
-    // An empty window is model-valid and matches no event; only a
-    // reversed window is incoherent.
+    // An empty window is model-valid; without a baseline cut it
+    // matches no event, with one it still admits counters from
+    // the cut. Only a reversed window is incoherent.
     if start > end {
         return None;
     }

@@ -2651,6 +2651,15 @@ def test_policy_ids_reject_trailing_newline():
             jsonschema.validate(mutated, schema)
 
 
+def test_policy_integers_reject_trailing_newline():
+    schema = load_schema("policy-v0.1.0.schema.json")
+    good = load("policy_valid.json")
+    mutated = json.loads(json.dumps(good))
+    mutated["rules"][0]["limit"]["max"] = "0\n"
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(mutated, schema)
+
+
 def test_policy_capability_accepts_composed_source():
     schema = load_schema("policy-v0.1.0.schema.json")
     good = load("policy_valid.json")
