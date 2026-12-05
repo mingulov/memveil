@@ -47,6 +47,8 @@ pub const POLICY_MAX_EXCEPTIONS_PER_RULE: usize = 64;
 pub const POLICY_MAX_ID_LEN: usize = 64;
 /// Opaque identifier length cap in characters.
 pub const MAX_ID_LEN: usize = 128;
+/// Policy-result reason length cap in characters.
+pub const POLICY_REASON_MAX_CHARS: usize = 1024;
 
 /// Detail channel index into [`Quality`].
 pub const DETAIL: usize = 0;
@@ -365,14 +367,19 @@ pub fn is_opaque_id(value: &str) -> bool {
     raw[1..].iter().all(|byte| is_id_rest(*byte))
 }
 
+/// Longest applied-exception reference: two [`POLICY_MAX_ID_LEN`]
+/// halves joined by one colon.
+pub const EXCEPTION_REF_MAX_LEN: usize = 2 * POLICY_MAX_ID_LEN + 1;
+
 /// True for an applied-exception reference: `rule:exception` with
-/// exactly one colon joining two colon-free opaque identifiers, at
-/// most [`MAX_ID_LEN`] bytes total. The evaluator emits this shape;
-/// the reader refuses colons inside rule and exception ids so an
-/// accepted policy can never produce a reference that fails here.
+/// exactly one colon joining two colon-free opaque identifiers of
+/// at most [`POLICY_MAX_ID_LEN`] bytes each. The evaluator emits
+/// this shape; the reader refuses non-opaque rule and exception
+/// ids so an accepted policy can never produce a reference that
+/// fails here.
 pub fn is_exception_ref(value: &str) -> bool {
     let raw = value.as_bytes();
-    if raw.is_empty() || raw.len() > MAX_ID_LEN {
+    if raw.is_empty() || raw.len() > EXCEPTION_REF_MAX_LEN {
         return false;
     }
     let mut parts = value.split(':');
@@ -981,7 +988,7 @@ impl PolicyResult {
             }
         }
         check_closed("clock_domain", &self.clock_domain, &CLOCK_DOMAINS)?;
-        if !is_bounded_text(&self.reason, 1024) {
+        if !is_bounded_text(&self.reason, POLICY_REASON_MAX_CHARS) {
             return Err(ExposureError::new("reason", "invalid text"));
         }
         Ok(())
@@ -1076,6 +1083,7 @@ mod tests {
         assert_eq!(POLICY_MAX_RULES, 1024);
         assert_eq!(POLICY_MAX_EXCEPTIONS_PER_RULE, 64);
         assert_eq!(POLICY_MAX_ID_LEN, 64);
+        assert_eq!(POLICY_REASON_MAX_CHARS, 1024);
         assert_eq!(
             CHANNELS,
             ["detail", "aggregate", "identity", "baseline", "terminal"]
@@ -1101,9 +1109,8 @@ mod tests {
         assert!(!is_exception_ref(&format!("{long}:b")));
         assert!(!is_exception_ref(&format!("a:{long}")));
         let max = "a".repeat(64);
-        let fit = "a".repeat(63);
-        assert!(is_exception_ref(&format!("{max}:{fit}")));
-        assert!(!is_exception_ref(&format!("{max}:{max}")));
+        assert!(is_exception_ref(&format!("{max}:{max}")));
+        assert_eq!(EXCEPTION_REF_MAX_LEN, 129);
         let mut result = PolicyResult::example();
         result.exceptions_applied = vec!["rule-1:exc-9".to_string()];
         assert!(result.validate().is_ok());

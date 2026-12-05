@@ -91,6 +91,7 @@ SOURCE_CAPABILITIES = {
     "vmbus-channels": "host-interfaces",
     "mapping-inventory-scan": "mapping-inventory",
     "egress-controls": "exposure-context",
+    "conversion-requests": "conversion-journal",
 }
 
 COVERAGE_SOURCE_REQUIRED = ("source_id", "capability", "profile_id",
@@ -294,7 +295,7 @@ SOURCE_FIELDS = ("hook", "backend", "profile_id", "measurement",
 
 EXPOSURE_CONTRACT = "exposure"
 LEGACY_CONTRACT = "legacy"
-LEGACY_SESSION_VERSIONS = ("0.1.1", "0.1.2", "0.1.3", "0.1.4")
+LEGACY_SESSION_VERSIONS = ("0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5")
 LEGACY_LINE_VERSIONS = ("0.1.1", "0.1.2")
 SOURCE_BOUNDS = (("hook", 256), ("backend", 64), ("profile_id", 128))
 
@@ -915,13 +916,22 @@ def seal_verified(snapshot):
     envelope, source labels or fields fail validation, or a
     non-fact line whose envelope, source labels or payload loses
     its shape verifies false, like a containment break: none can
-    support a verdict.
+    support a verdict. Every line timestamp proves capture-window
+    membership (start inclusive, end exclusive), mirroring Rust.
     """
     expected_session = snapshot["session"].get("session_id")
     if not isinstance(expected_session, str):
         return False
     contract = snapshot_contract(snapshot["session"])
     if contract is None:
+        return False
+    try:
+        window = snapshot["session"]["capture"]["window"]
+        start = check_u64(window["start_ns"], "window start")
+        end = check_u64(window["end_ns"], "window end")
+    except (AssertionError, KeyError, TypeError):
+        return False
+    if start > end:
         return False
     for position, line in enumerate(snapshot["event_lines"]):
         if not line.endswith("\n"):
@@ -939,6 +949,12 @@ def seal_verified(snapshot):
         if event.get("seq") != str(position):
             raise ValueError("line %d sequence mismatch" % position)
         if event.get("session_id") != expected_session:
+            return False
+        try:
+            stamp = check_u64(event["ts_ns"], "ts_ns")
+        except (AssertionError, KeyError, TypeError):
+            return False
+        if not start <= stamp < end:
             return False
         if event.get("kind") == "exposure_fact":
             if not fact_envelope_valid(event, contract):
@@ -1278,6 +1294,22 @@ def test_foreign_session_fact_cannot_satisfy_rule():
     assert not rule_satisfied(mutated, ["sharing-census"]), \
         "foreign-session evidence never satisfies"
     assert snapshot_verdict(mutated, ["sharing-census"]) == "inconclusive"
+
+
+def test_out_of_window_line_fails_the_seal():
+    def shift(stamp):
+        def apply(event):
+            event["ts_ns"] = stamp
+        return apply
+
+    for stamp, label in (("999999999", "before start"),
+                         ("4000000000", "end is exclusive")):
+        assert not seal_verified(resealed_mutation(shift(stamp))), \
+            "line %s must fail the seal" % label
+    for stamp, label in (("1000000000", "start is inclusive"),
+                         ("3999999999", "inside window")):
+        assert seal_verified(resealed_mutation(shift(stamp))), \
+            "line %s must verify" % label
 
 
 def test_malformed_fact_fields_cannot_satisfy_rule():

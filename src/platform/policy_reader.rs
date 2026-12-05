@@ -17,9 +17,9 @@
 //! duplicate-key detection and a nesting cap.
 //!
 use crate::analysis::exposure_policy::{
-    Exception, KNOWN_CLOCK_DOMAINS, KNOWN_LIFECYCLE_STATUSES, Obligation, POLICY_SCHEMA,
-    POLICY_SCHEMA_VERSION, Policy, Prerequisites, Rule,
+    Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy, Prerequisites, Rule,
 };
+use crate::model::exposure::{CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, is_opaque_id};
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
@@ -524,6 +524,26 @@ fn pair_identifier(value: &Json, what: &str) -> Result<String, ReadError> {
             format!("{what} must not contain ':' (exception references join on ':')"),
         ));
     }
+    if !is_opaque_id(&raw) {
+        return Err(ReadError::new(
+            "bad-id-shape",
+            format!("{what} must be an opaque identifier (echoed into evaluated output)"),
+        ));
+    }
+    Ok(raw)
+}
+
+/// Evaluated-output identifier: [`identifier`] narrowed to the model
+/// opaque shape. Anything the evaluator echoes into results must
+/// already validate there; anything else stays on [`identifier`].
+fn output_identifier(value: &Json, what: &str) -> Result<String, ReadError> {
+    let raw = identifier(value, what)?;
+    if !is_opaque_id(&raw) {
+        return Err(ReadError::new(
+            "bad-id-shape",
+            format!("{what} must be an opaque identifier (echoed into evaluated output)"),
+        ));
+    }
     Ok(raw)
 }
 
@@ -583,7 +603,7 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
             "subject_scope is empty".to_string(),
         ));
     }
-    let subject_scope = identifier(field(top, "subject_scope", "policy")?, "subject_scope")?;
+    let subject_scope = output_identifier(field(top, "subject_scope", "policy")?, "subject_scope")?;
     let applies = obj(field(top, "applies_to", "policy")?, "applies_to")?;
     unknown_fields(applies, &["platform", "profile"], "applies_to")?;
     let platform = identifier(field(applies, "platform", "applies_to")?, "platform")?;
@@ -608,6 +628,12 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
     let mut seen_sources = HashSet::new();
     for entry in sources {
         let source = identifier(entry, "required source")?;
+        if !EXPOSURE_SOURCES.contains(&source.as_str()) {
+            return Err(ReadError::new(
+                "unknown-source",
+                format!("required source {source:?} is outside the catalog"),
+            ));
+        }
         if !seen_sources.insert(source.clone()) {
             return Err(ReadError::new(
                 "duplicate-source",
@@ -617,7 +643,7 @@ fn build_policy(root: &Json) -> Result<Policy, ReadError> {
         required_sources.push(source);
     }
     let clock = text(field(top, "clock", "policy")?, "clock")?;
-    if !KNOWN_CLOCK_DOMAINS.contains(&clock) {
+    if !CLOCK_DOMAINS.contains(&clock) {
         return Err(ReadError::new(
             "unknown-clock",
             format!("clock {clock:?} is outside the frozen domains"),
@@ -889,7 +915,7 @@ fn build_obligation(value: &Json) -> Result<Obligation, ReadError> {
     let pairs = obj(value, "obligation")?;
     unknown_fields(pairs, &["status", "within", "clock"], "obligation")?;
     let status = text(field(pairs, "status", "obligation")?, "status")?;
-    if !KNOWN_LIFECYCLE_STATUSES.contains(&status) {
+    if !LIFECYCLE_STATUSES.contains(&status) {
         return Err(ReadError::new(
             "unknown-status",
             format!("obligation status {status:?} is outside the frozen statuses"),
@@ -905,7 +931,7 @@ fn build_obligation(value: &Json) -> Result<Obligation, ReadError> {
         .find(|(k, _)| k == "clock")
         .map(|(_, v)| {
             let name = text(v, "obligation clock")?;
-            if !KNOWN_CLOCK_DOMAINS.contains(&name) {
+            if !CLOCK_DOMAINS.contains(&name) {
                 return Err(ReadError::new(
                     "unknown-clock",
                     format!("obligation clock {name:?} is outside the frozen domains"),

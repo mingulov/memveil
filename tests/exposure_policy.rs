@@ -495,7 +495,7 @@ fn live_objects_violate_boundary() {
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "violates");
-    assert_eq!(result.evidence_ids, vec!["object:tok-1#1".to_string()]);
+    assert_eq!(result.evidence_ids, vec!["obj-tok-1-1".to_string()]);
 }
 
 #[test]
@@ -888,6 +888,34 @@ fn reader_refuses_dangling_and_misplaced_exceptions() {
 }
 
 #[test]
+fn reader_refuses_non_catalog_sources_and_wide_ids() {
+    // Required sources echo into missing_sources, and rule and
+    // scope ids echo into results: all three must already be
+    // model-valid, so accepted policies always evaluate into
+    // model-valid output.
+    let source = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        r#""required_sources": ["future-source"]"#,
+    );
+    assert_eq!(refuse_code(&source), "unknown-source");
+    let scope = CLOSED_POLICY.replace(
+        r#""subject_scope": "virtio-queue-lifetimes""#,
+        r#""subject_scope": ".virtio""#,
+    );
+    assert_eq!(refuse_code(&scope), "bad-id-shape");
+    let rule = CLOSED_POLICY.replace(
+        r#""rule_id": "no-unexpected-queue""#,
+        r#""rule_id": "no unexpected queue""#,
+    );
+    assert_eq!(refuse_code(&rule), "bad-id");
+    let dot_rule = CLOSED_POLICY.replace(
+        r#""rule_id": "no-unexpected-queue""#,
+        r#""rule_id": ".rule""#,
+    );
+    assert_eq!(refuse_code(&dot_rule), "bad-id-shape");
+}
+
+#[test]
 fn reader_refuses_colons_in_rule_and_exception_ids() {
     // Applied exceptions render as `rule:exception` and the
     // model validates that pair shape, so neither half may
@@ -944,6 +972,41 @@ fn present_but_unusable_source_is_missing() {
     let result = only(&out.results);
     assert_eq!(result.result, "unavailable");
     assert_eq!(result.missing_sources, vec![SOURCE.to_string()]);
+}
+
+#[test]
+fn malformed_record_handles_refuse_at_the_boundary() {
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let mut bad_fact = fact("ev-1", "host-device");
+    bad_fact.evidence_id = "not opaque!".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![bad_fact], vec![]);
+    assert!(evaluate(&policy, &input).is_err());
+    let mut bad_token = object("tok-1", "released");
+    bad_token.object_token = "not opaque!".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![bad_token]);
+    assert!(evaluate(&policy, &input).is_err());
+}
+
+#[test]
+fn flooded_reasons_stay_within_model_bounds() {
+    // 1024 maximum-shape evidence ids: every reason must still
+    // pass model validation, with list overflow folded away.
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let facts: Vec<Fact> = (0..1024)
+        .map(|n| {
+            fact(
+                &format!("ev-{:04}-{}", n, "x".repeat(118)),
+                "host-hypervisor",
+            )
+        })
+        .collect();
+    let input = input_bundle(true, true, &[SOURCE], facts, vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    for result in &out.results {
+        result.validate().expect("model-valid output");
+        assert!(result.reason.contains("next:"));
+    }
+    assert!(out.results[0].reason.contains("more)"));
 }
 
 #[test]
@@ -1438,6 +1501,11 @@ fn golden_evaluations_match() {
         let out = evaluate(&policy, &input).unwrap_or_else(|_| panic!("{name} evaluates"));
         assert_eq!(out.results, want_results, "{name} results");
         assert_eq!(strict_exit(&out.overall), want_exit, "{name} exit");
+        for result in &out.results {
+            result
+                .validate()
+                .unwrap_or_else(|_| panic!("{name} model-valid output"));
+        }
         for result in &out.results {
             assert!(
                 result.reason.contains("next:"),

@@ -9,7 +9,8 @@
 //! session context and yields sealed-shape [`ExposureFact`] rows
 //! under source `conversion-requests`, preserving observation
 //! bounds (the journal window and per-row interval) and provenance
-//! (epoch, operation token, profile). Anything unmappable refuses
+//! (epoch and operation token; the profile pin lives at snapshot
+//! level, where the seal binds it). Anything unmappable refuses
 //! the batch: a corrupt or foreign row must never become partial
 //! exposure evidence, and no row is silently skipped.
 //!
@@ -30,8 +31,6 @@ pub const COMPOSED_SOURCE_ID: &str = "conversion-requests";
 /// Verified journal session context for one composition batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalSessionContext {
-    /// Admitted source profile pin.
-    pub profile_id: String,
     /// Clock domain of the capture window.
     pub clock_domain: String,
     /// Capture window start, inclusive.
@@ -97,11 +96,21 @@ fn compose_one(
             "epoch must be nonzero".to_string(),
         ));
     }
-    let matched = result.token != 0;
-    if matched != (result.entry_ns != 0) {
+    // Mirror the wire decoder exactly: matched rows need a nonzero
+    // token with entry at or before exit (entry zero means the
+    // entry timestamp went unobserved, not a mismatch);
+    // unmatched rows need zero token and zero entry.
+    if result.matched {
+        if result.token == 0 || result.entry_ns > result.exit_ns {
+            return Err(CompositionError::new(
+                "token",
+                "matched results need a nonzero token and entry time".to_string(),
+            ));
+        }
+    } else if result.token != 0 || result.entry_ns != 0 {
         return Err(CompositionError::new(
             "token",
-            "matched results need a nonzero token and entry time".to_string(),
+            "unmatched results need zero token and entry time".to_string(),
         ));
     }
     if result.caller_status != 1 && (result.caller_class != 0 || result.caller_label != 0) {
@@ -112,16 +121,12 @@ fn compose_one(
     }
     let direction = direction_label(result.direction)?.to_string();
     let caller_class = caller_label(result.caller_class)?.to_string();
-    let (start, end) = if matched {
-        if result.entry_ns > result.exit_ns {
-            return Err(CompositionError::new(
-                "interval",
-                "entry past exit".to_string(),
-            ));
-        }
-        (result.entry_ns, result.exit_ns)
-    } else {
+    // Zero entry means unobserved, even on matched rows; the checks
+    // above already ordered any nonzero entry at or before exit.
+    let (start, end) = if result.entry_ns == 0 {
         (result.exit_ns, result.exit_ns)
+    } else {
+        (result.entry_ns, result.exit_ns)
     };
     if start < ctx.window_start_ns || end >= ctx.window_end_ns {
         return Err(CompositionError::new(
@@ -135,7 +140,7 @@ fn compose_one(
             "negative requested pages have no byte length".to_string(),
         ));
     }
-    let operation_id = if matched {
+    let operation_id = if result.matched {
         format!("op-{}", result.token)
     } else {
         format!("unmatched-{}", result.sequence)
@@ -219,7 +224,6 @@ mod tests {
 
     fn context() -> JournalSessionContext {
         JournalSessionContext {
-            profile_id: "synthetic-journal-1".to_string(),
             clock_domain: "guest_monotonic_active".to_string(),
             window_start_ns: 1_000_000_000,
             window_end_ns: 4_000_000_000,
@@ -274,6 +278,19 @@ mod tests {
         let facts = compose_journal_facts(&context(), &[exit]).expect("compose");
         assert_eq!(facts[0].operation_id, "unmatched-7");
         assert_eq!(facts[0].observed_start, facts[0].observed_end);
+    }
+
+    #[test]
+    fn matched_zero_entry_composes_at_exit_point() {
+        // The decoder admits matched rows with unobserved (zero)
+        // entry time; composition mirrors it and bounds the row
+        // at the observed exit instead of refusing.
+        let mut exit = matched_result();
+        exit.entry_ns = 0;
+        let facts = compose_journal_facts(&context(), &[exit]).expect("compose");
+        assert_eq!(facts[0].operation_id, "op-42");
+        assert_eq!(facts[0].observed_start, 1_100_000_000);
+        assert_eq!(facts[0].observed_end, 1_100_000_000);
     }
 
     #[test]

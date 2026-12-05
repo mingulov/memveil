@@ -35,6 +35,8 @@
 //! (`crate::model::exposure`, itself dependency-free) so the
 //! evaluator cannot shadow the catalog shapes it emits.
 
+use crate::model::exposure::is_opaque_id;
+
 /// Policy file schema marker.
 pub const POLICY_SCHEMA: &str = "policy";
 /// Policy file schema version this lane reads.
@@ -374,11 +376,44 @@ fn cap_list(mut ids: Vec<String>, max: usize) -> (Vec<String>, usize) {
     (ids, rest)
 }
 
+/// Rendered evidence-list budget in characters: every reason carries
+/// at most three lists plus fixed template text, so 200 per list
+/// keeps every reason under [`POLICY_REASON_MAX_CHARS`].
+const MAX_RENDER_LIST_CHARS: usize = 200;
+/// Longest single rendered item; longer items cut with a marker.
+const MAX_RENDER_ITEM_CHARS: usize = 128;
+
+/// Render capped ids within a char budget, folding overflow into
+/// `(+N more)`. Count caps alone cannot bound reasons: 1024
+/// capped ids still exceed the model reason bound.
 fn render_list(ids: &[String], rest: usize) -> String {
-    if rest == 0 {
-        return ids.join(", ");
+    fn cut(item: &str) -> String {
+        if item.chars().count() <= MAX_RENDER_ITEM_CHARS {
+            return item.to_string();
+        }
+        let head: String = item.chars().take(MAX_RENDER_ITEM_CHARS).collect();
+        format!("{head}[...]")
     }
-    format!("{} (+{rest} more)", ids.join(", "))
+    let mut out = String::new();
+    let mut shown = 0usize;
+    for id in ids {
+        let piece = cut(id);
+        let extra = piece.chars().count() + if shown == 0 { 0 } else { 2 };
+        // Reserve room for a " (+N more)" suffix.
+        if out.chars().count() + extra + 16 > MAX_RENDER_LIST_CHARS {
+            break;
+        }
+        if shown > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&piece);
+        shown += 1;
+    }
+    let more = rest + (ids.len() - shown);
+    if more == 0 {
+        return out;
+    }
+    format!("{out} (+{more} more)")
 }
 
 /// Evaluate every rule of `policy` against one capture bundle.
@@ -411,6 +446,24 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
                 policy.profile, input.scope.profile
             ),
         });
+    }
+    // Record-identity boundary: every handle the results echo
+    // must already be model-valid, so evaluation output always
+    // passes model validation. Malformed records refuse here
+    // instead of producing unrenderable results.
+    for fact in &input.facts {
+        if !is_opaque_id(&fact.evidence_id) {
+            return Err(EvalError {
+                message: format!("evidence id {:?} is not opaque", fact.evidence_id),
+            });
+        }
+    }
+    for object in &input.objects {
+        if !is_opaque_id(&object_ref(object)) {
+            return Err(EvalError {
+                message: "object reference is not opaque".to_string(),
+            });
+        }
     }
     let mut refused = 0usize;
     let facts: Vec<&Fact> = input
@@ -512,7 +565,7 @@ pub fn strict_exit(overall: &str) -> i32 {
 fn unavailable_reason(rule_id: &str, missing: &[String]) -> String {
     format!(
         "rule '{rule_id}': required sources absent: [{}]; next: re-run with the required collection admitted",
-        missing.join(", ")
+        render_list(missing, 0)
     )
 }
 
@@ -531,12 +584,15 @@ fn missing_suffix(missing: &[String]) -> String {
     if missing.is_empty() {
         String::new()
     } else {
-        format!("; required sources absent: [{}]", missing.join(", "))
+        format!("; required sources absent: [{}]", render_list(missing, 0))
     }
 }
 
 fn object_ref(object: &Object) -> String {
-    format!("object:{}#{}", object.object_token, object.generation)
+    // Opaque evidence handle: tokens are boundary-validated
+    // opaque and generations are digits, so the joined form
+    // always passes model validation.
+    format!("obj-{}-{}", object.object_token, object.generation)
 }
 
 fn eval_fact_rule(
@@ -780,7 +836,7 @@ fn eval_fact_rule(
         }
         "deviates_known" => {
             let (ids, rest) = cap_list(covered_ids, MAX_EVIDENCE_IDS);
-            let (names, _) = cap_list(applied, MAX_EVIDENCE_IDS);
+            let (names, names_rest) = cap_list(applied, MAX_EVIDENCE_IDS);
             PolicyResult {
                 rule_id: rule.rule_id.clone(),
                 scope_id: policy.subject_scope.clone(),
@@ -793,7 +849,7 @@ fn eval_fact_rule(
                     "rule '{}': {} covered operations under exceptions [{}]; next: confirm the exceptions still reflect the authored allowlist",
                     rule.rule_id,
                     ids.len() + rest,
-                    names.join(", ")
+                    render_list(&names, names_rest)
                 ),
             }
         }

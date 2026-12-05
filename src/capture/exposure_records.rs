@@ -2272,7 +2272,9 @@ fn session_window(session: &[(String, JsonValue)]) -> Option<(u64, u64)> {
     let (Ok(start), Ok(end)) = (start.parse::<u64>(), end.parse::<u64>()) else {
         return None;
     };
-    (start < end).then_some((start, end))
+    // An empty window is model-valid and matches no event; only a
+    // reversed window is incoherent.
+    (start <= end).then_some((start, end))
 }
 
 /// One coverage identity for the duplicate-source gate.
@@ -2427,10 +2429,14 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                     lines_ok = false;
                 }
                 // Timestamps prove window membership, not just
-                // spelling: the capture reader admits
-                // `start <= ts < end`, and the seal enforces the
-                // same rule, so a well-formed line outside the
-                // window verifies false.
+                // spelling: the seal admits `start <= ts < end`
+                // for every line, so a well-formed line outside
+                // the window verifies false. This is stricter
+                // than the capture reader in one deliberate case:
+                // the reader admits counter snapshots back to a
+                // vouched baseline cut, but snapshots carry no
+                // baseline timestamp, so the seal cannot tell a
+                // baseline cut from a stray line and fails closed.
                 let in_window = window.is_some_and(|(start, end)| {
                     line_ts(text).is_some_and(|ts| ts >= start && ts < end)
                 });
@@ -4089,6 +4095,27 @@ mod tests {
             let report = verify_sealed_snapshot(&snapshot).expect("parses");
             assert_eq!(report.verified, want, "{why}");
         }
+    }
+
+    #[test]
+    fn empty_window_is_coherent_but_matches_nothing() {
+        // Empty windows cohere (model-valid) but match no event;
+        // reversed windows refuse.
+        let session = |start: &str, end: &str| {
+            vec![(
+                "capture".to_string(),
+                JsonValue::Object(vec![(
+                    "window".to_string(),
+                    JsonValue::Object(vec![
+                        ("start_ns".to_string(), JsonValue::Str(start.to_string())),
+                        ("end_ns".to_string(), JsonValue::Str(end.to_string())),
+                    ]),
+                )]),
+            )]
+        };
+        assert_eq!(session_window(&session("100", "100")), Some((100, 100)));
+        assert_eq!(session_window(&session("200", "100")), None);
+        assert_eq!(session_window(&session("x", "100")), None);
     }
 
     #[test]
