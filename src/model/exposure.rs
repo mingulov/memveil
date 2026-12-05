@@ -149,6 +149,23 @@ pub const EXPOSURE_CAPABILITIES: [&str; 8] = [
     "exposure-context",
     "conversion-journal",
 ];
+/// Every catalog capability: ordinary, conversion, and exposure.
+/// Selector matching spans all three families; closed exposure
+/// validation uses [`EXPOSURE_CAPABILITIES`] instead.
+pub const ALL_CAPABILITIES: [&str; 12] = [
+    "attempt-trace",
+    "mapping-lifecycle",
+    "copy-actual",
+    "conversion-observe",
+    "conversion-journal",
+    "census",
+    "object-lifetimes",
+    "dma-paths",
+    "shared-buffers",
+    "host-interfaces",
+    "mapping-inventory",
+    "exposure-context",
+];
 /// Each catalog source with its owning capability.
 pub const SOURCE_CAPABILITIES: [(&str, &str); 11] = [
     ("sharing-census", "census"),

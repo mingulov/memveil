@@ -67,21 +67,6 @@ pub const PLANNED_CAPABILITIES: &[&str] = &[
     "mapping-inventory",
     "exposure-context",
 ];
-/// Every capability id the frozen catalog names.
-pub const KNOWN_CAPABILITIES: &[&str] = &[
-    "attempt-trace",
-    "mapping-lifecycle",
-    "copy-actual",
-    "conversion-observe",
-    "conversion-journal",
-    "census",
-    "object-lifetimes",
-    "dma-paths",
-    "shared-buffers",
-    "host-interfaces",
-    "mapping-inventory",
-    "exposure-context",
-];
 /// Default selection when the list is absent.
 pub const DEFAULT_CAPABILITY: &str = "attempt-trace";
 /// Longest accepted device filter, in characters.
@@ -377,7 +362,7 @@ mod tests {
 
     #[test]
     fn kinds_partition_the_known_ids() {
-        for id in KNOWN_CAPABILITIES {
+        for id in crate::model::exposure::ALL_CAPABILITIES {
             let kinds = [is_ordinary(id), is_journal(id), is_planned(id)];
             assert_eq!(kinds.iter().filter(|kind| **kind).count(), 1, "id {id}");
         }

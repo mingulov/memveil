@@ -72,12 +72,15 @@ context stay separate fields.
 Evaluation takes a verified scope, never caller flags:
 seal and settlement, per-source usability from the
 quality gate, the capture clock, and platform/profile
-applicability. A scope, platform, or profile mismatch
-refuses; a clock mismatch is inconclusive; a required
-source without usable evidence is missing. Only a
-sealed, settled capture with complete usable sources
-can conform, so an empty bundle never talks its way
-into conformity.
+applicability, attested through a validating constructor
+that refuses incoherent scopes. A scope, platform, or
+profile mismatch refuses; a clock mismatch is inconclusive;
+a required source without usable evidence is missing. Only
+a sealed, settled capture with complete usable sources can
+conform, and an empty evaluation is inconclusive, never a
+vacuous pass. Every emitted result re-validates before
+return, so even a mutated policy cannot smuggle out an
+invalid result.
 
 ## Exits
 

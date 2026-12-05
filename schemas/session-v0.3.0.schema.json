@@ -531,7 +531,10 @@
       "minLength": 1,
       "maxLength": 128,
       "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
-      "description": "Session-local opaque identifier. Carries no address identity across namespaces."
+      "description": "Session-local opaque identifier. Carries no address identity across namespaces.",
+      "not": {
+        "pattern": "\n"
+      }
     },
     "evidence_item": {
       "type": "object",

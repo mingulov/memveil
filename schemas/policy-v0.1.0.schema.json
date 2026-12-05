@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "policy-v0.1.0.schema.json",
   "title": "MemVeil authored sharing policy",
-  "description": "Local authored policy file, immutable for a run. Selectors constrain finite enumerated fields and exact labels; there are no arbitrary expressions and no unrestricted patterns. All applicable rules intersect; an exception names one rule and one constraint and cannot bypass others.",
+  "description": "Local authored policy file, immutable for a run. Selectors constrain finite enumerated fields and exact labels; there are no arbitrary expressions and no unrestricted patterns. All applicable rules intersect; an exception names one rule, one field, and the admitted values and cannot bypass others.",
   "type": "object",
   "required": [
     "schema",
@@ -34,7 +34,10 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
-      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$"
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+      "not": {
+        "pattern": "\n"
+      }
     },
     "applies_to": {
       "type": "object",
@@ -118,7 +121,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$"
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+            "not": {
+              "pattern": "\n"
+            }
           },
           "selector": {
             "type": "object",
@@ -127,6 +133,11 @@
             "properties": {
               "capability": {
                 "enum": [
+                  "attempt-trace",
+                  "mapping-lifecycle",
+                  "copy-actual",
+                  "conversion-observe",
+                  "conversion-journal",
                   "census",
                   "object-lifetimes",
                   "dma-paths",
@@ -170,7 +181,6 @@
             "properties": {
               "window": {
                 "enum": [
-                  "operation",
                   "capture"
                 ]
               },
@@ -188,21 +198,39 @@
               {
                 "type": "object",
                 "required": [
-                  "boundary_type",
-                  "reference"
+                  "status"
                 ],
                 "additionalProperties": false,
+                "dependentRequired": {
+                  "within": [
+                    "clock"
+                  ],
+                  "clock": [
+                    "within"
+                  ]
+                },
                 "properties": {
-                  "boundary_type": {
+                  "status": {
                     "enum": [
-                      "revert_boundary",
-                      "declared_duration"
+                      "created",
+                      "live",
+                      "released",
+                      "quarantined",
+                      "unknown"
                     ]
                   },
-                  "reference": {
+                  "within": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 128
+                    "maxLength": 20,
+                    "pattern": "^(0|[1-9][0-9]{0,19})$"
+                  },
+                  "clock": {
+                    "enum": [
+                      "guest_monotonic_active",
+                      "guest_boottime_elapsed",
+                      "external_trusted_interval"
+                    ]
                   }
                 }
               }
@@ -230,13 +258,19 @@
             "minLength": 1,
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
-            "description": "Opaque identifier without ':', mirroring the typed reader: applied references join rule and exception on ':'."
+            "description": "Opaque identifier without ':', mirroring the typed reader: applied references join rule and exception on ':'.",
+            "not": {
+              "pattern": "\n"
+            }
           },
           "rule_id": {
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$"
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+            "not": {
+              "pattern": "\n"
+            }
           },
           "field": {
             "enum": [

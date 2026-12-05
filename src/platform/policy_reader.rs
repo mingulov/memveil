@@ -517,6 +517,9 @@ fn identifier(value: &Json, what: &str) -> Result<String, ReadError> {
 /// rejects. Refusing here keeps reader-accepted policies
 /// evaluable.
 fn pair_identifier(value: &Json, what: &str) -> Result<String, ReadError> {
+    // Colon first for the precise code: the opaque check below
+    // would also reject colons, but without saying why the
+    // reference join forbids them.
     let raw = identifier(value, what)?;
     if raw.contains(':') {
         return Err(ReadError::new(

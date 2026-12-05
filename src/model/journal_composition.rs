@@ -18,7 +18,7 @@
 //! `capture::exposure_records`) before any policy use; composition
 //! proves shape and provenance, not capture integrity.
 
-use super::exposure::{ExposureFact, Maybe, Quality, is_exposure_source};
+use super::exposure::{ExposureFact, Maybe, Quality, is_clock_domain, is_exposure_source};
 use super::journal::{JOURNAL_PAGE_SIZE, JOURNAL_SCHEMA_VERSION, JournalResult};
 
 /// Journal contract this mapping consumes.
@@ -140,13 +140,17 @@ fn compose_one(
             "negative requested pages have no byte length".to_string(),
         ));
     }
+    // Transport sequences are per CPU, so both handles bind the
+    // observing CPU: two exits on different CPUs routinely share
+    // token 0 and sequence 0, and the seal rejects duplicate
+    // evidence ids.
     let operation_id = if result.matched {
-        format!("op-{}", result.token)
+        format!("op-{}-{}", result.token, result.cpu)
     } else {
-        format!("unmatched-{}", result.sequence)
+        format!("unmatched-{}-{}", result.cpu, result.sequence)
     };
     let fact = ExposureFact {
-        evidence_id: format!("jr-{}-{}", result.token, result.sequence),
+        evidence_id: format!("jr-{}-{}-{}", result.token, result.cpu, result.sequence),
         source_id: COMPOSED_SOURCE_ID.to_string(),
         epoch: result.epoch,
         operation_id,
@@ -204,10 +208,27 @@ pub fn compose_journal_facts(
             format!("{COMPOSED_SOURCE_ID} left the closed source table"),
         ));
     }
-    if ctx.window_start_ns >= ctx.window_end_ns {
+    if ctx.window_start_ns > ctx.window_end_ns {
         return Err(CompositionError::new(
             "window",
-            "empty capture window".to_string(),
+            "reversed capture window".to_string(),
+        ));
+    }
+    if !is_clock_domain(&ctx.clock_domain) {
+        return Err(CompositionError::new(
+            "clock",
+            "capture clock is outside the frozen domains".to_string(),
+        ));
+    }
+    // One batch, one epoch: mixed epochs would seal facts that never
+    // shared a measurement generation.
+    let mut epochs = results.iter().map(|row| row.epoch);
+    if let Some(first) = epochs.next()
+        && epochs.any(|epoch| epoch != first)
+    {
+        return Err(CompositionError::new(
+            "epoch",
+            "mixed epochs refuse as one batch".to_string(),
         ));
     }
     let mut facts = Vec::with_capacity(results.len());
@@ -253,9 +274,9 @@ mod tests {
     fn matched_exit_composes_with_bounds_and_provenance() {
         let facts = compose_journal_facts(&context(), &[matched_result()]).expect("compose");
         let fact = &facts[0];
-        assert_eq!(fact.evidence_id, "jr-42-7");
+        assert_eq!(fact.evidence_id, "jr-42-3-7");
         assert_eq!(fact.source_id, "conversion-requests");
-        assert_eq!(fact.operation_id, "op-42");
+        assert_eq!(fact.operation_id, "op-42-3");
         assert_eq!(fact.epoch, 9);
         assert_eq!(fact.direction, "decrypt");
         assert_eq!(fact.caller_class, "swiotlb");
@@ -276,7 +297,7 @@ mod tests {
         exit.entry_ns = 0;
         exit.matched = false;
         let facts = compose_journal_facts(&context(), &[exit]).expect("compose");
-        assert_eq!(facts[0].operation_id, "unmatched-7");
+        assert_eq!(facts[0].operation_id, "unmatched-3-7");
         assert_eq!(facts[0].observed_start, facts[0].observed_end);
     }
 
@@ -288,9 +309,40 @@ mod tests {
         let mut exit = matched_result();
         exit.entry_ns = 0;
         let facts = compose_journal_facts(&context(), &[exit]).expect("compose");
-        assert_eq!(facts[0].operation_id, "op-42");
+        assert_eq!(facts[0].operation_id, "op-42-3");
         assert_eq!(facts[0].observed_start, 1_100_000_000);
         assert_eq!(facts[0].observed_end, 1_100_000_000);
+    }
+
+    #[test]
+    fn cross_cpu_rows_keep_distinct_handles() {
+        let mut first = matched_result();
+        first.cpu = 3;
+        let mut second = matched_result();
+        second.cpu = 4;
+        second.sequence = 7;
+        let facts = compose_journal_facts(&context(), &[first, second]).expect("compose");
+        assert_ne!(facts[0].evidence_id, facts[1].evidence_id);
+        assert_ne!(facts[0].operation_id, facts[1].operation_id);
+    }
+
+    #[test]
+    fn batch_rules_reject_mixed_epochs_and_bad_clocks() {
+        let ctx = context();
+        let mut other = matched_result();
+        other.epoch = 10;
+        assert!(compose_journal_facts(&ctx, &[matched_result(), other]).is_err());
+        let mut bad_clock = context();
+        bad_clock.clock_domain = "wall_clock".to_string();
+        assert!(compose_journal_facts(&bad_clock, &[matched_result()]).is_err());
+        let mut empty = context();
+        empty.window_start_ns = 1_100_000_000;
+        empty.window_end_ns = 1_100_000_000;
+        assert!(compose_journal_facts(&empty, &[]).is_ok());
+        let mut reversed = context();
+        reversed.window_start_ns = 2_000_000_000;
+        reversed.window_end_ns = 1_000_000_000;
+        assert!(compose_journal_facts(&reversed, &[matched_result()]).is_err());
     }
 
     #[test]

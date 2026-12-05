@@ -197,6 +197,10 @@ pub fn admit_journal(
         binding.callers_admitted,
     );
     if declared.exit_code != 0 {
+        // The model owns the codes; this layer only documents the
+        // fix. The fallback arm is unreachable today (the journal
+        // side already passed above) and stays as defense: a future
+        // model code must still refuse, never dispatch.
         let fix = match declared.reason.as_str() {
             "attempts_not_admitted" => "attempts are not admitted for this request",
             "journal_callers_not_admitted" => {

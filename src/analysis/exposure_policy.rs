@@ -35,80 +35,15 @@
 //! (`crate::model::exposure`, itself dependency-free) so the
 //! evaluator cannot shadow the catalog shapes it emits.
 
-use crate::model::exposure::{CLOCK_DOMAINS, is_opaque_id};
+use crate::model::exposure::{
+    ALL_CAPABILITIES, CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, OBJECT_CLASSES,
+    PEER_CLASSES, POLICY_REASON_MAX_CHARS, POLICY_RESULTS, PolicyResult, SEMANTICS, is_opaque_id,
+};
 
 /// Policy file schema marker.
 pub const POLICY_SCHEMA: &str = "policy";
 /// Policy file schema version this lane reads.
 pub const POLICY_SCHEMA_VERSION: &str = "0.1.0";
-
-/// Frozen fact semantics (catalog vocabularies).
-pub const KNOWN_SEMANTICS: &[&str] = &[
-    "request",
-    "result",
-    "inventory",
-    "lifecycle",
-    "state",
-    "native_rejection",
-];
-/// Frozen peer classes (catalog vocabularies).
-pub const KNOWN_PEER_CLASSES: &[&str] = &[
-    "none-observed",
-    "host-device",
-    "device-or-subsystem",
-    "device",
-    "host-hypervisor",
-    "host-tdx-module",
-    "host-or-paravisor",
-];
-/// Frozen clock domains (catalog vocabularies).
-pub const KNOWN_CLOCK_DOMAINS: &[&str] = &[
-    "guest_monotonic_active",
-    "guest_boottime_elapsed",
-    "external_trusted_interval",
-];
-/// Frozen object classes (catalog vocabularies).
-pub const KNOWN_OBJECT_CLASSES: &[&str] = &["queue", "buffer", "channel", "mapping", "heap_object"];
-/// Frozen lifecycle statuses (catalog vocabularies).
-pub const KNOWN_LIFECYCLE_STATUSES: &[&str] =
-    &["created", "live", "released", "quarantined", "unknown"];
-/// Frozen policy outcomes (catalog vocabularies).
-pub const KNOWN_POLICY_RESULTS: &[&str] = &[
-    "conforms",
-    "deviates_known",
-    "violates",
-    "inconclusive",
-    "unavailable",
-];
-/// Catalog capability ids (planning freeze).
-pub const KNOWN_CAPABILITIES: &[&str] = &[
-    "attempt-trace",
-    "mapping-lifecycle",
-    "copy-actual",
-    "conversion-observe",
-    "conversion-journal",
-    "census",
-    "object-lifetimes",
-    "dma-paths",
-    "shared-buffers",
-    "host-interfaces",
-    "mapping-inventory",
-    "exposure-context",
-];
-/// Catalog source ids (planning freeze).
-pub const KNOWN_SOURCES: &[&str] = &[
-    "conversion-requests",
-    "sharing-census",
-    "object-lineage",
-    "dma-virtio-paths",
-    "heap-dmabuf-objects",
-    "ghcb-exceptions",
-    "tdx-conversions",
-    "tdx-ve-metadata",
-    "vmbus-channels",
-    "mapping-inventory-scan",
-    "egress-controls",
-];
 
 /// Evidence ids carried per result; longer lists note the rest.
 const MAX_EVIDENCE_IDS: usize = 1024;
@@ -251,31 +186,78 @@ pub struct SourceQuality {
 
 /// Verified capture scope: seal, settlement, clock,
 /// applicability, and per-source usability derived from
-/// verification — never caller flags. A caller-supplied
-/// `finalized` bit plus source names let an empty bundle
-/// conform; only the capture verifier constructs this, so
-/// evaluation cannot be talked into completeness.
+/// verification — never caller flags. Fields are private so a
+/// scope only exists through [`VerifiedScope::attest`], which
+/// enforces coherence (closed clock, no contradictory source
+/// entries). The live capture verifier is the intended caller;
+/// until it wires in, tests attest explicit fixtures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedScope {
-    /// Scope the bundle covers.
-    pub scope_id: String,
-    /// Capture under evaluation.
-    pub capture_id: String,
-    /// Integrity seal verified.
-    pub sealed: bool,
-    /// Terminal settlement observed.
-    pub settled: bool,
-    /// Clock domain of the verified capture window.
-    pub clock_domain: String,
-    /// Platform cell the capture ran on.
-    pub platform_cell: String,
-    /// Admitted profile pin of the capture.
-    pub profile: String,
-    /// Per-source verified usability.
-    pub sources: Vec<SourceQuality>,
+    scope_id: String,
+    capture_id: String,
+    sealed: bool,
+    settled: bool,
+    clock_domain: String,
+    platform_cell: String,
+    profile: String,
+    sources: Vec<SourceQuality>,
+}
+
+/// Scope attestation refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeError {
+    /// Human detail.
+    pub message: String,
 }
 
 impl VerifiedScope {
+    /// Attest a verified capture scope, refusing incoherent input.
+    /// The caller asserts these values came from verification
+    /// (seal report, settlement gate, quality outcomes); the
+    /// constructor enforces shape coherence, not provenance.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attest(
+        scope_id: String,
+        capture_id: String,
+        sealed: bool,
+        settled: bool,
+        clock_domain: String,
+        platform_cell: String,
+        profile: String,
+        sources: Vec<SourceQuality>,
+    ) -> Result<Self, ScopeError> {
+        if !CLOCK_DOMAINS.contains(&clock_domain.as_str()) {
+            return Err(ScopeError {
+                message: format!("scope clock {clock_domain:?} is outside the frozen domains"),
+            });
+        }
+        let mut seen: Vec<(&str, bool)> = Vec::with_capacity(sources.len());
+        for entry in &sources {
+            match seen.iter().find(|(name, _)| *name == entry.source) {
+                Some((_, usable)) if *usable != entry.usable => {
+                    return Err(ScopeError {
+                        message: format!(
+                            "source {:?} attested both usable and unusable",
+                            entry.source
+                        ),
+                    });
+                }
+                Some(_) => {}
+                None => seen.push((entry.source.as_str(), entry.usable)),
+            }
+        }
+        Ok(Self {
+            scope_id,
+            capture_id,
+            sealed,
+            settled,
+            clock_domain,
+            platform_cell,
+            profile,
+            sources,
+        })
+    }
+
     /// True when the source is present with usable evidence.
     fn usable(&self, source: &str) -> bool {
         self.sources
@@ -300,14 +282,6 @@ pub struct EvalInput {
     /// Object records.
     pub objects: Vec<Object>,
 }
-
-/// One rule outcome: the single catalog contract owned by
-/// [`model::exposure`](crate::model::exposure). A second local
-/// definition here shadowed the model type field-for-field and
-/// let the two drift (notably the `exceptions_applied`
-/// reference format), so evaluation constructs the model
-/// type directly.
-pub use crate::model::exposure::PolicyResult;
 
 /// Full evaluation: per-rule results plus capture-level notes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,12 +313,12 @@ impl std::error::Error for EvalError {}
 
 fn vocab(field: &str) -> Option<&'static [&'static str]> {
     match field {
-        "capability" => Some(KNOWN_CAPABILITIES),
-        "source_id" => Some(KNOWN_SOURCES),
-        "semantics" => Some(KNOWN_SEMANTICS),
-        "peer_class" => Some(KNOWN_PEER_CLASSES),
-        "clock_domain" => Some(KNOWN_CLOCK_DOMAINS),
-        "object_class" => Some(KNOWN_OBJECT_CLASSES),
+        "capability" => Some(&ALL_CAPABILITIES[..]),
+        "source_id" => Some(&EXPOSURE_SOURCES[..]),
+        "semantics" => Some(&SEMANTICS[..]),
+        "peer_class" => Some(&PEER_CLASSES[..]),
+        "clock_domain" => Some(&CLOCK_DOMAINS[..]),
+        "object_class" => Some(&OBJECT_CLASSES[..]),
         _ => None,
     }
 }
@@ -376,31 +350,41 @@ fn cap_list(mut ids: Vec<String>, max: usize) -> (Vec<String>, usize) {
     (ids, rest)
 }
 
-/// Rendered evidence-list budget in characters: every reason carries
+/// Rendered evidence-list budget in bytes: every reason carries
 /// at most three lists plus fixed template text, so 200 per list
-/// keeps every reason under [`POLICY_REASON_MAX_CHARS`].
-const MAX_RENDER_LIST_CHARS: usize = 200;
-/// Longest single rendered item; longer items cut with a marker.
-const MAX_RENDER_ITEM_CHARS: usize = 128;
+/// keeps every reason under [`POLICY_REASON_MAX_CHARS`]. Bytes,
+/// not chars: the model bound counts bytes, and labels may carry
+/// multibyte text.
+const MAX_RENDER_LIST_BYTES: usize = 200;
+/// Longest single rendered item in bytes; longer items cut with a
+/// marker at a character boundary.
+const MAX_RENDER_ITEM_BYTES: usize = 128;
 
-/// Render capped ids within a char budget, folding overflow into
+// Three budgeted lists plus fixed template text must fit the
+// model reason bound; raising a list budget breaks this first.
+const _: () = assert!(3 * MAX_RENDER_LIST_BYTES + 424 <= POLICY_REASON_MAX_CHARS);
+
+/// Render capped ids within a byte budget, folding overflow into
 /// `(+N more)`. Count caps alone cannot bound reasons: 1024
 /// capped ids still exceed the model reason bound.
 fn render_list(ids: &[String], rest: usize) -> String {
     fn cut(item: &str) -> String {
-        if item.chars().count() <= MAX_RENDER_ITEM_CHARS {
+        if item.len() <= MAX_RENDER_ITEM_BYTES {
             return item.to_string();
         }
-        let head: String = item.chars().take(MAX_RENDER_ITEM_CHARS).collect();
-        format!("{head}[...]")
+        let mut end = MAX_RENDER_ITEM_BYTES;
+        while end > 0 && !item.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}[...]", &item[..end])
     }
     let mut out = String::new();
     let mut shown = 0usize;
     for id in ids {
         let piece = cut(id);
-        let extra = piece.chars().count() + if shown == 0 { 0 } else { 2 };
+        let extra = piece.len() + if shown == 0 { 0 } else { 2 };
         // Reserve room for a " (+N more)" suffix.
-        if out.chars().count() + extra + 16 > MAX_RENDER_LIST_CHARS {
+        if out.len() + extra + 16 > MAX_RENDER_LIST_BYTES {
             break;
         }
         if shown > 0 {
@@ -570,6 +554,15 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
         .filter(|id| !matched_all.contains(id))
         .collect();
     unselected.sort();
+    // Output backstop: every result validates before return, so a
+    // mutated policy or record can never smuggle an invalid result
+    // past the input checks. A failure here is an internal
+    // invariant break, never a verdict.
+    for result in &results {
+        result.validate().map_err(|err| EvalError {
+            message: format!("evaluator emitted invalid output: {err}"),
+        })?;
+    }
     Ok(Evaluation {
         overall: aggregate(&results).to_string(),
         results,
@@ -582,6 +575,10 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
 /// unavailable required source counts here), then
 /// deviates_known, then conforms.
 pub fn aggregate(results: &[PolicyResult]) -> &'static str {
+    // No results is no claim: an empty evaluation never conforms.
+    if results.is_empty() {
+        return "inconclusive";
+    }
     let mut level = 0;
     for result in results {
         let rank = match result.result.as_str() {
@@ -604,7 +601,7 @@ pub fn aggregate(results: &[PolicyResult]) -> &'static str {
 /// 5, incomplete required evidence is 4, otherwise 0. An
 /// unknown outcome refuses with 2 rather than guessing.
 pub fn strict_exit(overall: &str) -> i32 {
-    if !KNOWN_POLICY_RESULTS.contains(&overall) {
+    if !POLICY_RESULTS.contains(&overall) {
         return 2;
     }
     match overall {
@@ -666,7 +663,7 @@ fn eval_fact_rule(
             _ => selector_details.push(format!("unknown selector value '{value}' for '{field}'")),
         }
         if field == "source_id"
-            && KNOWN_SOURCES.contains(&value.as_str())
+            && EXPOSURE_SOURCES.contains(&value.as_str())
             && !policy.required_sources.contains(value)
             && !input.scope.usable(value)
         {
@@ -935,11 +932,11 @@ fn eval_obligation_rule(
     let clock_bad = policy.clock != input.scope.clock_domain;
     let mut selector_details = Vec::new();
     for (field, value) in &rule.selector {
-        if field == "object_class" && !KNOWN_OBJECT_CLASSES.contains(&value.as_str()) {
+        if field == "object_class" && !OBJECT_CLASSES.contains(&value.as_str()) {
             selector_details.push(format!("unknown selector value '{value}' for '{field}'"));
         }
         if field == "source_id" {
-            if !KNOWN_SOURCES.contains(&value.as_str()) {
+            if !EXPOSURE_SOURCES.contains(&value.as_str()) {
                 selector_details.push(format!("unknown selector value '{value}' for '{field}'"));
             } else if !policy.required_sources.contains(value) && !input.scope.usable(value) {
                 selector_details.push(format!("unresolved source '{value}'"));
@@ -987,7 +984,7 @@ fn eval_obligation_rule(
     let mut details: Vec<String> = Vec::new();
     let mut selected = 0usize;
     for object in objects {
-        if !KNOWN_SOURCES.contains(&object.origin_source.as_str()) {
+        if !EXPOSURE_SOURCES.contains(&object.origin_source.as_str()) {
             details.push(format!(
                 "unknown origin_source '{}' ({})",
                 object.origin_source,
@@ -1005,7 +1002,7 @@ fn eval_obligation_rule(
         if let Some(want) = class_want
             && object.object_class != want
         {
-            if !KNOWN_OBJECT_CLASSES.contains(&object.object_class.as_str()) {
+            if !OBJECT_CLASSES.contains(&object.object_class.as_str()) {
                 details.push(format!(
                     "unknown object_class '{}' ({})",
                     object.object_class,
@@ -1019,7 +1016,7 @@ fn eval_obligation_rule(
         {
             continue;
         }
-        if !KNOWN_OBJECT_CLASSES.contains(&object.object_class.as_str()) {
+        if !OBJECT_CLASSES.contains(&object.object_class.as_str()) {
             details.push(format!(
                 "unknown object_class '{}' ({})",
                 object.object_class,
@@ -1029,7 +1026,7 @@ fn eval_obligation_rule(
         }
         selected += 1;
         let reference = object_ref(object);
-        if !KNOWN_LIFECYCLE_STATUSES.contains(&object.lifecycle_status.as_str())
+        if !LIFECYCLE_STATUSES.contains(&object.lifecycle_status.as_str())
             || object.lifecycle_status == "unknown"
         {
             details.push(format!(

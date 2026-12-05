@@ -66,6 +66,26 @@ fn fact(evidence: &str, peer: &str) -> Fact {
     }
 }
 
+fn scope_bundle(sealed: bool, settled: bool, usable: &[(&str, bool)]) -> VerifiedScope {
+    VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        sealed,
+        settled,
+        CLOCK.to_string(),
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+        usable
+            .iter()
+            .map(|(s, usable)| SourceQuality {
+                source: s.to_string(),
+                usable: *usable,
+            })
+            .collect(),
+    )
+    .expect("fixture scope attests")
+}
+
 fn input_bundle(
     sealed: bool,
     settled: bool,
@@ -73,26 +93,46 @@ fn input_bundle(
     facts: Vec<Fact>,
     objects: Vec<Object>,
 ) -> EvalInput {
+    let usable = usable.iter().map(|s| (*s, true)).collect::<Vec<_>>();
     EvalInput {
-        scope: VerifiedScope {
-            scope_id: SCOPE.to_string(),
-            capture_id: CAPTURE.to_string(),
-            sealed,
-            settled,
-            clock_domain: CLOCK.to_string(),
-            platform_cell: "ordinary-linux".to_string(),
-            profile: "synthetic-offline".to_string(),
-            sources: usable
-                .iter()
-                .map(|s| SourceQuality {
-                    source: s.to_string(),
-                    usable: true,
-                })
-                .collect(),
-        },
+        scope: scope_bundle(sealed, settled, &usable),
         facts,
         objects,
     }
+}
+
+fn other_cell_scope(platform: &str, profile: &str) -> VerifiedScope {
+    VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        true,
+        true,
+        CLOCK.to_string(),
+        platform.to_string(),
+        profile.to_string(),
+        vec![SourceQuality {
+            source: SOURCE.to_string(),
+            usable: true,
+        }],
+    )
+    .expect("variant scope attests")
+}
+
+fn clocked_scope(clock: &str) -> VerifiedScope {
+    VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        true,
+        true,
+        clock.to_string(),
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+        vec![SourceQuality {
+            source: SOURCE.to_string(),
+            usable: true,
+        }],
+    )
+    .expect("variant scope attests")
 }
 
 fn object(token: &str, status: &str) -> Object {
@@ -313,10 +353,82 @@ fn unsealed_or_unsettled_capture_keeps_proved_violation() {
 }
 
 #[test]
+fn scope_attestation_refuses_incoherence() {
+    let good = || {
+        VerifiedScope::attest(
+            SCOPE.to_string(),
+            CAPTURE.to_string(),
+            true,
+            true,
+            CLOCK.to_string(),
+            "ordinary-linux".to_string(),
+            "synthetic-offline".to_string(),
+            vec![SourceQuality {
+                source: SOURCE.to_string(),
+                usable: true,
+            }],
+        )
+    };
+    assert!(good().is_ok());
+    assert!(
+        VerifiedScope::attest(
+            SCOPE.to_string(),
+            CAPTURE.to_string(),
+            true,
+            true,
+            "wall_clock".to_string(),
+            "ordinary-linux".to_string(),
+            "synthetic-offline".to_string(),
+            vec![],
+        )
+        .is_err()
+    );
+    let dupe = VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        true,
+        true,
+        CLOCK.to_string(),
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+        vec![
+            SourceQuality {
+                source: SOURCE.to_string(),
+                usable: true,
+            },
+            SourceQuality {
+                source: SOURCE.to_string(),
+                usable: false,
+            },
+        ],
+    );
+    assert!(dupe.is_err());
+}
+
+#[test]
+fn empty_evaluation_is_inconclusive() {
+    use memveil::analysis::exposure_policy::aggregate;
+    assert_eq!(aggregate(&[]), "inconclusive");
+}
+
+#[test]
 fn scope_mismatch_refuses() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
-    input.scope.scope_id = "other-scope".to_string();
+    input.scope = VerifiedScope::attest(
+        "other-scope".to_string(),
+        CAPTURE.to_string(),
+        true,
+        true,
+        CLOCK.to_string(),
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+        vec![SourceQuality {
+            source: SOURCE.to_string(),
+            usable: true,
+        }],
+    )
+    .expect("variant scope attests");
     let err = evaluate(&policy, &input).expect_err("scope must match");
     assert!(err.to_string().contains("other-scope"));
 }
@@ -937,11 +1049,11 @@ fn reader_refuses_colons_in_rule_and_exception_ids() {
 fn platform_and_profile_mismatch_refuse() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
-    input.scope.platform_cell = "other-cell".to_string();
+    input.scope = other_cell_scope("other-cell", "synthetic-offline");
     let err = evaluate(&policy, &input).expect_err("platform must match");
     assert!(err.message.contains("platform mismatch"), "{}", err.message);
     let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
-    input.scope.profile = "other-profile".to_string();
+    input.scope = other_cell_scope("ordinary-linux", "other-profile");
     let err = evaluate(&policy, &input).expect_err("profile must match");
     assert!(err.message.contains("profile mismatch"), "{}", err.message);
 }
@@ -950,7 +1062,7 @@ fn platform_and_profile_mismatch_refuse() {
 fn clock_mismatch_is_inconclusive() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
-    input.scope.clock_domain = "external_trusted_interval".to_string();
+    input.scope = clocked_scope("external_trusted_interval");
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
@@ -966,8 +1078,11 @@ fn present_but_unusable_source_is_missing() {
     // Availability without usable evidence is absence: the
     // quality gate's verdict, not a name on a list, decides.
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
-    input.scope.sources[0].usable = false;
+    let input = EvalInput {
+        scope: scope_bundle(true, true, &[(SOURCE, false)]),
+        facts: vec![],
+        objects: vec![],
+    };
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "unavailable");
@@ -987,9 +1102,19 @@ fn control_characters_refuse_before_reasons_render() {
     peer.peer_class = "x\ny".to_string();
     let input = input_bundle(true, true, &[SOURCE], vec![peer], vec![]);
     assert!(evaluate(&policy, &input).is_err());
-    let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
-    input.scope.clock_domain = "bad\nclock".to_string();
-    assert!(evaluate(&policy, &input).is_err());
+    assert!(
+        VerifiedScope::attest(
+            SCOPE.to_string(),
+            CAPTURE.to_string(),
+            true,
+            true,
+            "bad\nclock".to_string(),
+            "ordinary-linux".to_string(),
+            "synthetic-offline".to_string(),
+            vec![],
+        )
+        .is_err()
+    );
     let mut obj = object("tok-1", "released");
     obj.origin_source = "dma\tvirtio".to_string();
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![obj]);
@@ -1029,6 +1154,26 @@ fn flooded_reasons_stay_within_model_bounds() {
         assert!(result.reason.contains("next:"));
     }
     assert!(out.results[0].reason.contains("more)"));
+}
+
+#[test]
+fn multibyte_labels_stay_within_byte_budget() {
+    // The model reason bound counts bytes; labels may carry
+    // multibyte text, so the render budget must too.
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let facts: Vec<Fact> = (0..64)
+        .map(|n| {
+            let mut f = fact(&format!("ev-{n:04}"), "host-device");
+            f.peer_class = "é".repeat(200);
+            f
+        })
+        .collect();
+    let input = input_bundle(true, true, &[SOURCE], facts, vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    for result in &out.results {
+        result.validate().expect("model-valid output");
+        assert!(result.reason.len() <= 1024);
+    }
 }
 
 #[test]
@@ -1446,15 +1591,15 @@ fn eval_input_from(path: &Path) -> EvalInput {
         })
         .collect();
     EvalInput {
-        scope: VerifiedScope {
-            scope_id: text(field(top, "scope_id", &what), "scope_id").to_string(),
-            capture_id: text(field(top, "capture_id", &what), "capture_id").to_string(),
-            sealed: flag(field(top, "sealed", &what), "sealed"),
-            settled: flag(field(top, "settled", &what), "settled"),
-            clock_domain: text(field(top, "clock_domain", &what), "clock").to_string(),
-            platform_cell: text(field(top, "platform_cell", &what), "platform").to_string(),
-            profile: text(field(top, "profile", &what), "profile").to_string(),
-            sources: items(field(top, "sources", &what), "sources")
+        scope: VerifiedScope::attest(
+            text(field(top, "scope_id", &what), "scope_id").to_string(),
+            text(field(top, "capture_id", &what), "capture_id").to_string(),
+            flag(field(top, "sealed", &what), "sealed"),
+            flag(field(top, "settled", &what), "settled"),
+            text(field(top, "clock_domain", &what), "clock").to_string(),
+            text(field(top, "platform_cell", &what), "platform").to_string(),
+            text(field(top, "profile", &what), "profile").to_string(),
+            items(field(top, "sources", &what), "sources")
                 .iter()
                 .map(|entry| {
                     let e = obj(entry, "source");
@@ -1464,7 +1609,8 @@ fn eval_input_from(path: &Path) -> EvalInput {
                     }
                 })
                 .collect(),
-        },
+        )
+        .unwrap_or_else(|_| panic!("{what} attests a coherent scope")),
         facts,
         objects,
     }

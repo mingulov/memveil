@@ -26,7 +26,7 @@ EX = os.path.join(ROOT, "examples", "policies")
 CATALOG = os.path.join(
     ROOT, "profiles", "exposure", "catalog.json")
 MODEL = os.path.join(
-    ROOT, "src", "analysis", "exposure_policy.rs")
+    ROOT, "src", "model", "exposure.rs")
 
 POLICY_RESULTS = (
     "conforms", "deviates_known", "violates",
@@ -314,7 +314,7 @@ def test_golden_conforms_needs_complete():
 
 def rust_string_list(text, name):
     match = re.search(
-        r"pub const %s: &\[&str\]\s*=\s*&\s*\[(.*?)\];" % name,
+        r"pub const %s: \[&str[^\]]*\]\s*=\s*\[(.*?)\];" % name,
         text, re.S)
     assert match, "model lacks %s" % name
     return re.findall(r'"([^"]*)"', match.group(1))
@@ -325,22 +325,22 @@ def test_model_lists_match_catalog():
     with open(MODEL, encoding="utf-8") as handle:
         text = handle.read()
     assert catalog()["exposure_catalog_version"] == "0.1.1"
-    assert sorted(rust_string_list(text, "KNOWN_SEMANTICS")) == \
+    assert sorted(rust_string_list(text, "SEMANTICS")) == \
         sorted(catalog_vocab("semantics"))
-    assert sorted(rust_string_list(text, "KNOWN_PEER_CLASSES")) == \
+    assert sorted(rust_string_list(text, "PEER_CLASSES")) == \
         sorted(catalog_vocab("peer_classes"))
-    assert sorted(rust_string_list(text, "KNOWN_CLOCK_DOMAINS")) == \
+    assert sorted(rust_string_list(text, "CLOCK_DOMAINS")) == \
         sorted(catalog_vocab("clock_domains"))
-    assert sorted(rust_string_list(text, "KNOWN_OBJECT_CLASSES")) == \
+    assert sorted(rust_string_list(text, "OBJECT_CLASSES")) == \
         sorted(catalog_vocab("object_classes"))
     assert sorted(rust_string_list(
-        text, "KNOWN_LIFECYCLE_STATUSES")) == \
+        text, "LIFECYCLE_STATUSES")) == \
         sorted(catalog_vocab("lifecycle_statuses"))
-    assert sorted(rust_string_list(text, "KNOWN_POLICY_RESULTS")) == \
+    assert sorted(rust_string_list(text, "POLICY_RESULTS")) == \
         sorted(catalog_vocab("policy_result"))
-    assert sorted(rust_string_list(text, "KNOWN_CAPABILITIES")) == \
+    assert sorted(rust_string_list(text, "ALL_CAPABILITIES")) == \
         sorted(entry["id"] for entry in catalog()["capabilities"])
-    assert sorted(rust_string_list(text, "KNOWN_SOURCES")) == \
+    assert sorted(rust_string_list(text, "EXPOSURE_SOURCES")) == \
         sorted(entry["source_id"]
                for entry in catalog()["sources"])
 

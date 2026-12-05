@@ -2241,6 +2241,71 @@ fn line_session(line: &str) -> Option<String> {
     }
 }
 
+/// Observed interval carried by one fact line, when well-formed.
+fn fact_interval(line: &str) -> Option<(u64, u64)> {
+    let value = parse_value(line).ok()?;
+    let JsonValue::Object(fields) = &value else {
+        return None;
+    };
+    let JsonValue::Object(data) = find_field(fields, "data")? else {
+        return None;
+    };
+    let JsonValue::Object(interval) = find_field(data, "observed_interval")? else {
+        return None;
+    };
+    let (Some(JsonValue::Str(start)), Some(JsonValue::Str(end))) =
+        (find_field(interval, "start"), find_field(interval, "end"))
+    else {
+        return None;
+    };
+    if !is_canonical_u64(start) || !is_canonical_u64(end) {
+        return None;
+    }
+    Some((start.parse::<u64>().ok()?, end.parse::<u64>().ok()?))
+}
+
+/// Source profile carried by one line's source block, when well-formed.
+fn line_source_profile(line: &str) -> Option<String> {
+    let value = parse_value(line).ok()?;
+    let JsonValue::Object(fields) = &value else {
+        return None;
+    };
+    let JsonValue::Object(source) = find_field(fields, "source")? else {
+        return None;
+    };
+    match find_field(source, "profile_id") {
+        Some(JsonValue::Str(profile)) => Some(profile.clone()),
+        _ => None,
+    }
+}
+
+/// Profiles the session coverage claims for one source.
+fn coverage_profiles(session: &[(String, JsonValue)], source: &str) -> Vec<String> {
+    let Some(JsonValue::Object(exposure)) = find_field(session, "exposure") else {
+        return Vec::new();
+    };
+    let Some(JsonValue::Array(entries)) = find_field(exposure, "sources") else {
+        return Vec::new();
+    };
+    let mut profiles = Vec::new();
+    for entry in entries {
+        let JsonValue::Object(fields) = entry else {
+            continue;
+        };
+        let claimed = match find_field(fields, "source_id") {
+            Some(JsonValue::Str(id)) => id == source,
+            _ => false,
+        };
+        if !claimed {
+            continue;
+        }
+        if let Some(JsonValue::Str(profile)) = find_field(fields, "profile_id") {
+            profiles.push(profile.clone());
+        }
+    }
+    profiles
+}
+
 /// Event timestamp carried by one snapshot line, when well-formed.
 fn line_ts(line: &str) -> Option<u64> {
     let value = parse_value(line).ok()?;
@@ -2254,7 +2319,7 @@ fn line_ts(line: &str) -> Option<u64> {
 }
 
 /// Capture window bounds from the snapshot session, when well-formed.
-fn session_window(session: &[(String, JsonValue)]) -> Option<(u64, u64)> {
+fn session_window(session: &[(String, JsonValue)]) -> Option<(u64, u64, Option<u64>)> {
     let JsonValue::Object(capture) = find_field(session, "capture")? else {
         return None;
     };
@@ -2274,7 +2339,15 @@ fn session_window(session: &[(String, JsonValue)]) -> Option<(u64, u64)> {
     };
     // An empty window is model-valid and matches no event; only a
     // reversed window is incoherent.
-    (start <= end).then_some((start, end))
+    if start > end {
+        return None;
+    }
+    let baseline = match find_field(window, "baseline_start_ns") {
+        None => None,
+        Some(JsonValue::Str(text)) if is_canonical_u64(text) => Some(text.parse::<u64>().ok()?),
+        _ => return None,
+    };
+    Some((start, end, baseline))
 }
 
 /// One coverage identity for the duplicate-source gate.
@@ -2429,16 +2502,16 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                     lines_ok = false;
                 }
                 // Timestamps prove window membership, not just
-                // spelling: the seal admits `start <= ts < end`
-                // for every line, so a well-formed line outside
-                // the window verifies false. This is stricter
-                // than the capture reader in one deliberate case:
-                // the reader admits counter snapshots back to a
-                // vouched baseline cut, but snapshots carry no
-                // baseline timestamp, so the seal cannot tell a
-                // baseline cut from a stray line and fails closed.
-                let in_window = window.is_some_and(|(start, end)| {
-                    line_ts(text).is_some_and(|ts| ts >= start && ts < end)
+                // spelling, mirroring the capture reader exactly:
+                // counter snapshots are admissible from the
+                // vouched baseline cut, every other record from
+                // window start, all below window end.
+                let in_window = window.is_some_and(|(start, end, baseline)| {
+                    let floor = match (kind.as_str(), baseline) {
+                        ("counter_snapshot", Some(cut)) => cut,
+                        _ => start,
+                    };
+                    line_ts(text).is_some_and(|ts| ts >= floor && ts < end)
                 });
                 if !in_window {
                     lines_ok = false;
@@ -2451,7 +2524,27 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
                             // model validator, like the oracle's field check.
                             match fact_identity(text) {
                                 Some(key) if fact_sealed_valid(text) => {
-                                    fact_keys.push(key);
+                                    // Payload intervals stay inside the
+                                    // capture window: an observation past
+                                    // capture end is incoherent even with
+                                    // an in-window envelope.
+                                    let bounded = window.is_some_and(|(start, end, _)| {
+                                        fact_interval(text)
+                                            .is_some_and(|(from, to)| from >= start && to <= end)
+                                    });
+                                    // A covered source binds its profile:
+                                    // the line profile must match a
+                                    // session coverage claim, when the
+                                    // session claims that source at all.
+                                    let claimed = coverage_profiles(session, &key.source_id);
+                                    let profiled = claimed.is_empty()
+                                        || line_source_profile(text)
+                                            .is_some_and(|got| claimed.contains(&got));
+                                    if bounded && profiled {
+                                        fact_keys.push(key);
+                                    } else {
+                                        contained_ok = false;
+                                    }
                                 }
                                 _ => contained_ok = false,
                             }
@@ -2499,7 +2592,15 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     let seal_text =
         String::from_utf8(rendered).map_err(|_| SealError::new("integrity", "invalid text"))?;
     let seal = parse_integrity_seal(&seal_text)?;
-    if !lines_ok {
+    // The model integrity parser admits exactly the ten legacy
+    // kinds; a non-exposure seal census naming exposure_fact
+    // matches no contract and fails closed, like any census gap.
+    let stray_fact_key = contract != Some(SealContract::Exposure)
+        && seal
+            .kinds
+            .iter()
+            .any(|(name, _)| name == EXPOSURE_FACT_KIND);
+    if !lines_ok || stray_fact_key {
         return Ok(SealReport {
             verified: false,
             bytes: seal.bytes,
@@ -3438,7 +3539,7 @@ mod tests {
         assert_eq!(err.what, "policy");
 
         let rule = "{\"rule_id\":\"r\"}";
-        let exception = "{\"rule_id\":\"r\",\"constraint\":\"c\",\"reason\":\"w\"}";
+        let exception = "{\"rule_id\":\"r\",\"exception_id\":\"e\",\"reason\":\"w\"}";
         let err = parse_policy_file(&policy_doc("", "")).unwrap_err();
         assert_eq!(err.what, "rules");
         let many_rules = vec![rule; POLICY_FILE_MAX_RULES + 1].join(",");
@@ -4077,6 +4178,111 @@ mod tests {
     }
 
     #[test]
+    fn fact_interval_past_window_end_fails_seal() {
+        let mut data = default_fact_data("inventory", "guest_monotonic_active");
+        set_field(
+            &mut data,
+            "observed_interval",
+            FieldValue::Object(vec![
+                ("start", FieldValue::UInt(1_000_000_000)),
+                ("end", FieldValue::UInt(9_000_000_000)),
+                ("uncertainty", FieldValue::UInt(0)),
+            ]),
+        );
+        let line = fact_line(0, data);
+        let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
+        let report = verify_sealed_snapshot(&snapshot).expect("parses");
+        assert!(
+            !report.verified,
+            "observation past capture end cannot verify"
+        );
+    }
+
+    #[test]
+    fn legacy_census_rejects_exposure_fact_key() {
+        let line = versioned_line(
+            0,
+            "0.1.1",
+            "bounce_attempt",
+            probe_source(),
+            bounce_payload(),
+            None,
+        );
+        let snapshot =
+            sealed_legacy_snapshot(std::slice::from_ref(&line), &[("bounce_attempt", 1)]);
+        let tainted = snapshot.replacen(
+            r#""counter_snapshot":"0""#,
+            r#""counter_snapshot":"0","exposure_fact":"0""#,
+            1,
+        );
+        assert_ne!(tainted, snapshot);
+        let report = verify_sealed_snapshot(&tainted).expect("parses");
+        assert!(!report.verified, "legacy census cannot name exposure facts");
+    }
+
+    #[test]
+    fn fact_profile_must_match_coverage_claim() {
+        let line = fact_line(0, default_fact_data("inventory", "guest_monotonic_active"));
+        let snapshot = sealed_lines_snapshot(std::slice::from_ref(&line), 1, 0);
+        let cover = |profile: &str| {
+            snapshot.replacen(
+                r#""capture":{"#,
+                &format!(
+                    r#""exposure":{{"sources":[{{"source_id":"sharing-census","profile_id":"{profile}"}}]}},"capture":{{"#
+                ),
+                1,
+            )
+        };
+        let report = verify_sealed_snapshot(&cover("synthetic-census-1")).expect("parses");
+        assert!(report.verified, "matching coverage verifies");
+        let report = verify_sealed_snapshot(&cover("other-profile")).expect("parses");
+        assert!(
+            !report.verified,
+            "line profile must match its coverage claim"
+        );
+    }
+
+    #[test]
+    fn counter_snapshot_uses_baseline_floor() {
+        // Window [1e9, 4e9) with a baseline cut at 999999999: a
+        // counter at the cut verifies, a marker there does not,
+        // and without the cut neither does. The seal covers
+        // lines only, so the cut splices into the session.
+        let shift = |line: String| line.replacen("1300000000", "999999999", 1);
+        let counter = shift(versioned_line(
+            0,
+            "0.3.0",
+            "counter_snapshot",
+            probe_source(),
+            counter_payload(),
+            None,
+        ));
+        let marker = shift(marker_line(
+            0,
+            Some(FieldValue::Object(vec![(
+                "text",
+                FieldValue::Text("census sealed"),
+            )])),
+        ));
+        let with_cut = |snapshot: String| {
+            snapshot.replacen(
+                r#""start_ns":"1000000000""#,
+                r#""start_ns":"1000000000","baseline_start_ns":"999999999""#,
+                1,
+            )
+        };
+        let snap = sealed_kind_snapshot(std::slice::from_ref(&counter), &[("counter_snapshot", 1)]);
+        let report = verify_sealed_snapshot(&with_cut(snap)).expect("parses");
+        assert!(report.verified, "counter at baseline cut verifies");
+        let snap = sealed_kind_snapshot(std::slice::from_ref(&marker), &[("marker", 1)]);
+        let report = verify_sealed_snapshot(&with_cut(snap)).expect("parses");
+        assert!(!report.verified, "marker below start cannot verify");
+        let snap = sealed_kind_snapshot(std::slice::from_ref(&counter), &[("counter_snapshot", 1)]);
+        let report = verify_sealed_snapshot(&snap).expect("parses");
+        assert!(!report.verified, "counter below start needs the cut");
+    }
+
+    #[test]
     fn seal_checks_window_membership_not_spelling() {
         // Probe window is [1000000000, 4000000000), mirroring
         // the capture reader's start-inclusive, end-exclusive
@@ -4129,9 +4335,38 @@ mod tests {
                 )]),
             )]
         };
-        assert_eq!(session_window(&session("100", "100")), Some((100, 100)));
+        assert_eq!(
+            session_window(&session("100", "100")),
+            Some((100, 100, None))
+        );
         assert_eq!(session_window(&session("200", "100")), None);
         assert_eq!(session_window(&session("x", "100")), None);
+    }
+
+    #[test]
+    fn baseline_cut_is_optional_but_canonical() {
+        let session = |baseline: Option<&str>| {
+            let mut window = vec![
+                ("start_ns".to_string(), JsonValue::Str("100".to_string())),
+                ("end_ns".to_string(), JsonValue::Str("200".to_string())),
+            ];
+            if let Some(cut) = baseline {
+                window.push((
+                    "baseline_start_ns".to_string(),
+                    JsonValue::Str(cut.to_string()),
+                ));
+            }
+            vec![(
+                "capture".to_string(),
+                JsonValue::Object(vec![("window".to_string(), JsonValue::Object(window))]),
+            )]
+        };
+        assert_eq!(session_window(&session(None)), Some((100, 200, None)));
+        assert_eq!(
+            session_window(&session(Some("50"))),
+            Some((100, 200, Some(50)))
+        );
+        assert_eq!(session_window(&session(Some("1x"))), None);
     }
 
     #[test]

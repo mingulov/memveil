@@ -31,6 +31,7 @@
 //! Its JSON parser is intentionally small and duplicated per
 //! reader rather than shared, so no wiring change is needed.
 
+use crate::model::exposure::CLOCK_DOMAINS;
 use std::fmt;
 
 /// Snapshot format marker this reader accepts.
@@ -49,13 +50,6 @@ pub const KNOWN_CONTROLS: &[&str] = &[
     "channel",
     "nic",
     "device",
-];
-
-/// Frozen clock domains (exposure catalog vocabularies).
-pub const KNOWN_CLOCK_DOMAINS: &[&str] = &[
-    "guest_monotonic_active",
-    "guest_boottime_elapsed",
-    "external_trusted_interval",
 ];
 
 /// Detail keys the reader carries; anything else refuses the sample.
@@ -629,7 +623,7 @@ pub fn read_context(text: &str) -> Result<Context, ReadError> {
     }
     check_token(capture, "capture_id")?;
     let clock = as_str(required(fields, "clock_domain")?, "clock_domain")?;
-    if !KNOWN_CLOCK_DOMAINS.contains(&clock) {
+    if !CLOCK_DOMAINS.contains(&clock) {
         return Err(ReadError::new("clock_domain", "unknown clock"));
     }
     let resample = as_object(required(fields, "resample")?, "resample")?;

@@ -6,6 +6,11 @@
 //! Used to hash kernel config bytes, BTF, hook format
 //! text, the BPF object, and the boot image for narrow
 //! identity binding checks and committed capture event bytes.
+//!
+//! The hasher lives in platform (not model) because the build
+//! script path-includes this file to hash staged BPF objects;
+//! model and capture import it as the single digest owner
+//! rather than carrying their own copies.
 
 /// Digest of the empty byte string.
 // The build script path-includes this file without reading the

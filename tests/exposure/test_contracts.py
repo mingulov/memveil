@@ -933,6 +933,36 @@ def seal_verified(snapshot):
         return False
     if start > end:
         return False
+    baseline = None
+    if "baseline_start_ns" in window:
+        try:
+            baseline = check_u64(window["baseline_start_ns"],
+                                 "window baseline")
+        except (AssertionError, KeyError, TypeError):
+            return False
+    capture = snapshot["session"]["capture"]
+    if "integrity" not in capture:
+        return False
+    integrity = capture["integrity"]
+    if not isinstance(integrity, dict):
+        raise ValueError("integrity must be an object")
+    try:
+        integrity_self_consistent(integrity)
+    except AssertionError:
+        return False
+    exposure = snapshot["session"].get("exposure")
+    coverage = {}
+    if isinstance(exposure, dict) \
+            and isinstance(exposure.get("sources"), list):
+        if duplicate_coverage_error(exposure["sources"]) is not None:
+            return False
+        for entry in exposure["sources"]:
+            if not isinstance(entry, dict):
+                continue
+            source = entry.get("source_id")
+            profile = entry.get("profile_id")
+            if isinstance(source, str) and isinstance(profile, str):
+                coverage.setdefault(source, set()).add(profile)
     for position, line in enumerate(snapshot["event_lines"]):
         if not line.endswith("\n"):
             raise ValueError("line %d lacks trailing newline" % position)
@@ -954,30 +984,31 @@ def seal_verified(snapshot):
             stamp = check_u64(event["ts_ns"], "ts_ns")
         except (AssertionError, KeyError, TypeError):
             return False
-        if not start <= stamp < end:
+        floor = start
+        if event.get("kind") == "counter_snapshot" \
+                and baseline is not None:
+            floor = baseline
+        if not floor <= stamp < end:
             return False
         if event.get("kind") == "exposure_fact":
             if not fact_envelope_valid(event, contract):
                 return False
             if not fact_fields_valid(event.get("data")):
                 return False
+            interval = event["data"].get("observed_interval") or {}
+            try:
+                first = check_u64(interval["start"], "interval")
+                last = check_u64(interval["end"], "interval")
+            except (AssertionError, KeyError, TypeError):
+                return False
+            if not start <= first <= last <= end:
+                return False
+            claimed = coverage.get(event["data"].get("source_id"), set())
+            if claimed and event["source"].get("profile_id") \
+                    not in claimed:
+                return False
         elif not non_fact_fields_valid(event, contract):
             return False
-    exposure = snapshot["session"].get("exposure")
-    if isinstance(exposure, dict) \
-            and isinstance(exposure.get("sources"), list):
-        if duplicate_coverage_error(exposure["sources"]) is not None:
-            return False
-    capture = snapshot["session"]["capture"]
-    if "integrity" not in capture:
-        return False
-    integrity = capture["integrity"]
-    if not isinstance(integrity, dict):
-        raise ValueError("integrity must be an object")
-    try:
-        integrity_self_consistent(integrity)
-    except AssertionError:
-        return False
     literal = "".join(snapshot["event_lines"]).encode("utf-8")
     if hashlib.sha256(literal).hexdigest() != integrity["events_sha256"]:
         return False
@@ -989,6 +1020,9 @@ def seal_verified(snapshot):
     for line in snapshot["event_lines"]:
         kind = json.loads(line)["kind"]
         census[kind] = census.get(kind, 0) + 1
+    if contract != EXPOSURE_CONTRACT \
+            and "exposure_fact" in integrity["kinds"]:
+        return False
     for kind, value in integrity["kinds"].items():
         if census.get(kind, 0) != int(value):
             return False
@@ -1310,6 +1344,20 @@ def test_out_of_window_line_fails_the_seal():
                          ("3999999999", "inside window")):
         assert seal_verified(resealed_mutation(shift(stamp))), \
             "line %s must verify" % label
+
+
+def test_fact_interval_and_profile_bind_to_session():
+    def stretch(event):
+        event["data"]["observed_interval"]["end"] = "9000000000"
+
+    assert not seal_verified(resealed_mutation(stretch)), \
+        "observation past capture end cannot verify"
+
+    def reprofile(event):
+        event["source"]["profile_id"] = "other-profile"
+
+    assert not seal_verified(resealed_mutation(reprofile)), \
+        "line profile must match its coverage claim"
 
 
 def test_malformed_fact_fields_cannot_satisfy_rule():
@@ -1857,6 +1905,22 @@ def test_legacy_snapshots_verify_under_legacy_rules():
         "persisted legacy snapshot must verify"
 
 
+def test_legacy_census_rejects_exposure_fact_key():
+    tainted = json.loads(json.dumps(load("legacy_sealed.json")))
+    tainted["session"]["capture"]["integrity"]["kinds"][
+        "exposure_fact"] = "0"
+    assert not seal_verified(tainted), \
+        "legacy census cannot name exposure facts"
+
+
+def test_baseline_cut_parses_and_binds_counters():
+    snapshot = load("sealed_snapshot.json")
+    snapshot["session"]["capture"]["window"][
+        "baseline_start_ns"] = "999999999"
+    assert seal_verified(snapshot), \
+        "vouched baseline cut keeps the seal"
+
+
 def test_filtered_session_keeps_legacy_contract():
     assert snapshot_contract(
         load("legacy_sealed.json")["session"]) == "legacy"
@@ -2085,7 +2149,13 @@ def test_source_string_bounds_enforced():
             def apply(event, field=field, value=value):
                 event["source"][field] = value
 
-            assert seal_verified(resealed_mutation(apply)), \
+            mutated = resealed_mutation(apply)
+            if field == "profile_id":
+                mutated["session"]["exposure"]["sources"].append(
+                    {"source_id": "sharing-census",
+                     "profile_id": value,
+                     "subject_id": "bounds-probe"})
+            assert seal_verified(mutated), \
                 "fact with bounded %s must verify" % field
             assert seal_verified(resealed_marker_event(apply)), \
                 "marker with bounded %s must verify" % field
@@ -2491,6 +2561,35 @@ def test_policy_bounds_enforced():
         jsonschema.validate(empty, schema)
 
 
+def test_policy_obligation_shape_matches_reader():
+    schema = load_schema("policy-v0.1.0.schema.json")
+    good = load("policy_valid.json")
+    good["rules"][0]["obligation"] = {"status": "released"}
+    jsonschema.validate(good, schema)
+    good["rules"][0]["obligation"] = {
+        "status": "live", "within": "60",
+        "clock": "guest_monotonic_active"}
+    jsonschema.validate(good, schema)
+    bad_shapes = [
+        {"boundary_type": "revert_boundary", "reference": "x"},
+        {"status": "gone"},
+        {"status": "live", "within": "60"},
+        {"status": "live", "within": "01"},
+    ]
+    for shape in bad_shapes:
+        mutated = json.loads(json.dumps(good))
+        mutated["rules"][0]["obligation"] = shape
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(mutated, schema)
+
+
+def test_policy_capability_accepts_composed_source():
+    schema = load_schema("policy-v0.1.0.schema.json")
+    good = load("policy_valid.json")
+    good["rules"][0]["selector"]["capability"] = "conversion-journal"
+    jsonschema.validate(good, schema)
+
+
 def test_policy_exception_shape_matches_reader():
     schema = load_schema("policy-v0.1.0.schema.json")
     good = load("policy_valid.json")
@@ -2555,9 +2654,25 @@ def test_exceptions_applied_pair_shape():
     wide["policy_results"][0]["exceptions_applied"] = [
         "r" * 64 + ":" + "e" * 64]
     jsonschema.validate(wide, schema)
-    for bad in ("r" * 65 + ":e", "r:" + "e" * 65):
+    for bad in ("r" * 65 + ":e", "r:" + "e" * 65, "r:e\n"):
         mutated = json.loads(json.dumps(good))
         mutated["policy_results"][0]["exceptions_applied"] = [bad]
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(mutated, schema)
+
+
+def test_policy_result_closed_fields():
+    schema = load_schema("report-v0.3.0.schema.json")
+    good = load("report_valid.json")
+    entry = good["policy_results"][0]
+    entry["missing_sources"] = ["sharing-census"]
+    jsonschema.validate(good, schema)
+    for field, bad in (("missing_sources", ["future-source"]),
+                       ("missing_sources", ["sharing-census\n"]),
+                       ("reason", "line one\nline two"),
+                       ("rule_id", "r-1\n")):
+        mutated = json.loads(json.dumps(good))
+        mutated["policy_results"][0][field] = bad
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(mutated, schema)
 
