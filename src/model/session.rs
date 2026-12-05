@@ -35,6 +35,8 @@ pub const MAX_HOOKS: usize = 32;
 pub const MAX_EVIDENCE_REFS: usize = 32;
 /// Session schema with committed-byte integrity.
 pub const SESSION_SCHEMA_VERSION_INTEGRITY: &str = "0.1.4";
+/// Session schema with an optional nameless device filter.
+pub const SESSION_SCHEMA_VERSION_FILTERED: &str = "0.1.5";
 /// Current session schema without integrity.
 pub const SESSION_SCHEMA_VERSION: &str = "0.1.3";
 /// Previous session schema with correlation relations.
@@ -214,6 +216,19 @@ pub struct Session {
     pub has_filter_device: bool,
     /// Device filter; empty unless `has_filter_device`.
     pub filter_device: String,
+    /// True when the reported selector matched a device.
+    ///
+    /// Meaningless unless `has_filter_device`. The literal
+    /// persists only for a matched PCI-scope name; an
+    /// unmatched selector, or a matched non-PCI one, keeps
+    /// no literal (arbitrary text, including address-shaped
+    /// input, never reaches the session).
+    pub filter_matched: bool,
+    /// True when the filters object carried a matched key.
+    ///
+    /// Parse metadata for version gating (the key needs
+    /// schema 0.1.5); the encoder re-derives it from state.
+    pub filter_matched_key: bool,
     /// True when the capture finalized.
     pub finalized: bool,
     /// Checkpoint generation; zero unless `has_checkpoint_generation`.
@@ -291,6 +306,8 @@ struct Capture {
     baseline_start_ns: u64,
     has_filter_device: bool,
     filter_device: String,
+    filter_matched: bool,
+    filter_matched_key: bool,
     finalized: bool,
     checkpoint_generation: u64,
     has_checkpoint_generation: bool,
@@ -1130,10 +1147,12 @@ fn parse_window(scan: &mut Scanner) -> Result<Capture, ValidationError> {
     Ok(out)
 }
 
-fn parse_filters(scan: &mut Scanner) -> Result<Option<String>, ValidationError> {
+fn parse_filters(scan: &mut Scanner) -> Result<(Option<String>, Option<bool>), ValidationError> {
     scan.begin_object("filters")?;
     let mut out: Option<String> = None;
+    let mut matched: Option<bool> = None;
     let mut has_device = false;
+    let mut has_matched = false;
     if !object_is_empty(scan, "filters")? {
         loop {
             scan.skip_ws();
@@ -1149,6 +1168,13 @@ fn parse_filters(scan: &mut Scanner) -> Result<Option<String>, ValidationError> 
                     out = Some(v);
                 }
                 has_device = true;
+            } else if key == "matched" {
+                if has_matched {
+                    return Err(ValidationError::new("filters.matched", "duplicate"));
+                }
+                scan.skip_ws();
+                matched = Some(scan.parse_bool("filters")?);
+                has_matched = true;
             } else {
                 return Err(ValidationError::new("filters", "unknown filters field"));
             }
@@ -1158,7 +1184,13 @@ fn parse_filters(scan: &mut Scanner) -> Result<Option<String>, ValidationError> 
         }
     }
     scan.end_object("filters")?;
-    Ok(out)
+    if out.is_some() && matched == Some(false) {
+        return Err(ValidationError::new(
+            "filters.matched",
+            "contradicts device",
+        ));
+    }
+    Ok((out, matched))
 }
 
 fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
@@ -1196,10 +1228,19 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                 if has_filters {
                     return Err(ValidationError::new("capture.filters", "duplicate"));
                 }
-                let m = parse_filters(scan)?;
-                if let Some(v) = m {
-                    out.filter_device = v;
-                    out.has_filter_device = true;
+                let (device, matched) = parse_filters(scan)?;
+                out.filter_matched_key = matched.is_some();
+                match (device, matched) {
+                    (Some(v), _) => {
+                        out.filter_device = v;
+                        out.has_filter_device = true;
+                        out.filter_matched = true;
+                    }
+                    (None, Some(m)) => {
+                        out.has_filter_device = true;
+                        out.filter_matched = m;
+                    }
+                    (None, None) => {}
                 }
                 has_filters = true;
             } else if key == "finalized" {
@@ -1770,6 +1811,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 let v = scan.parse_string("session")?;
                 if v != JOURNAL_SCHEMA_VERSION
                     && v != SESSION_SCHEMA_VERSION_INTEGRITY
+                    && v != SESSION_SCHEMA_VERSION_FILTERED
                     && v != SESSION_SCHEMA_VERSION
                     && v != SESSION_SCHEMA_VERSION_PREV
                     && v != SESSION_SCHEMA_VERSION_PREV2
@@ -1822,6 +1864,8 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 out.baseline_start_ns = c.baseline_start_ns;
                 out.has_filter_device = c.has_filter_device;
                 out.filter_device = c.filter_device;
+                out.filter_matched = c.filter_matched;
+                out.filter_matched_key = c.filter_matched_key;
                 out.finalized = c.finalized;
                 out.checkpoint_generation = c.checkpoint_generation;
                 out.has_checkpoint_generation = c.has_checkpoint_generation;
@@ -1922,12 +1966,31 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             ));
         }
     }
-    if (out_version == SESSION_SCHEMA_VERSION_INTEGRITY || out_version == JOURNAL_SCHEMA_VERSION)
-        != out.has_integrity
+    if out.has_integrity
+        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY
+        && out_version != SESSION_SCHEMA_VERSION_FILTERED
+        && out_version != JOURNAL_SCHEMA_VERSION
     {
         return Err(ValidationError::new(
             "capture.integrity",
             "required only by schema 0.1.4",
+        ));
+    }
+    if (out_version == SESSION_SCHEMA_VERSION_INTEGRITY || out_version == JOURNAL_SCHEMA_VERSION)
+        && !out.has_integrity
+    {
+        return Err(ValidationError::new(
+            "capture.integrity",
+            "required only by schema 0.1.4",
+        ));
+    }
+    if out.filter_matched_key && out_version != SESSION_SCHEMA_VERSION_FILTERED {
+        // The matched key needs schema 0.1.5, even when
+        // redundant alongside a literal; older documents
+        // predate the key.
+        return Err(ValidationError::new(
+            "filters.matched",
+            "needs schema 0.1.5",
         ));
     }
     if out.has_checkpoint_generation
@@ -1955,6 +2018,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     }
     if out_version != SESSION_SCHEMA_VERSION
         && out_version != SESSION_SCHEMA_VERSION_INTEGRITY
+        && out_version != SESSION_SCHEMA_VERSION_FILTERED
         && out_version != JOURNAL_SCHEMA_VERSION
     {
         if out.has_verdict {
@@ -2234,8 +2298,8 @@ mod tests {
     }
 
     #[test]
-    fn session_versions_accept_five_and_refuse_the_rest() {
-        for bad in ["0.1.0", "0.1.5", "1.0.0", "1.0.1"] {
+    fn session_versions_accept_six_and_refuse_the_rest() {
+        for bad in ["0.1.0", "0.1.6", "1.0.0", "1.0.1"] {
             let mutated = EV012.replacen(
                 "\"schema_version\": \"0.1.3\"",
                 &format!("\"schema_version\": \"{bad}\""),
@@ -2829,6 +2893,74 @@ mod tests {
         assert_eq!(
             err_of(&boot.replace("\"boot_id\": \"b1\"", "\"boot_id\": \"bad id\"")).0,
             "boot_id".to_string()
+        );
+    }
+
+    #[test]
+    fn filters_matched_tracks_selector_outcome() {
+        let matched = EV012.replace("\"device\": null", "\"device\": \"dev-9\"");
+        let s = parse(&matched).unwrap();
+        assert!(s.has_filter_device);
+        assert_eq!(s.filter_device, "dev-9");
+        assert!(s.filter_matched);
+        // A redundant matched:true alongside a literal refuses
+        // below 0.1.5 like any 0.1.5 key.
+        let explicit = EV012.replace(
+            "\"device\": null",
+            "\"device\": \"dev-9\", \"matched\": true",
+        );
+        assert_eq!(
+            err_of(&explicit),
+            (
+                "filters.matched".to_string(),
+                "needs schema 0.1.5".to_string()
+            )
+        );
+        let v15 = EV012.replacen(
+            "\"schema_version\": \"0.1.3\"",
+            "\"schema_version\": \"0.1.5\"",
+            1,
+        );
+        let unmatched = v15.replace("\"device\": null", "\"matched\": false");
+        let s = parse(&unmatched).unwrap();
+        assert!(s.has_filter_device);
+        assert!(s.filter_device.is_empty());
+        assert!(!s.filter_matched);
+        let nameless = v15.replace("\"device\": null", "\"matched\": true");
+        let s = parse(&nameless).unwrap();
+        assert!(s.has_filter_device);
+        assert!(s.filter_device.is_empty());
+        assert!(s.filter_matched);
+        assert!(s.filter_matched_key);
+        let redundant = v15.replace(
+            "\"device\": null",
+            "\"device\": \"dev-9\", \"matched\": true",
+        );
+        let s = parse(&redundant).unwrap();
+        assert!(s.has_filter_device);
+        assert_eq!(s.filter_device, "dev-9");
+        assert!(s.filter_matched_key);
+        // A nameless filter refuses below 0.1.5.
+        assert_eq!(
+            err_of(&EV012.replace("\"device\": null", "\"matched\": false")),
+            (
+                "filters.matched".to_string(),
+                "needs schema 0.1.5".to_string()
+            )
+        );
+        assert_eq!(
+            err_of(&EV012.replace(
+                "\"device\": null",
+                "\"device\": \"dev-9\", \"matched\": false"
+            )),
+            (
+                "filters.matched".to_string(),
+                "contradicts device".to_string()
+            )
+        );
+        assert_eq!(
+            err_of(&EV012.replace("\"device\": null", "\"matched\": false, \"matched\": false")).0,
+            "filters.matched".to_string()
         );
     }
 

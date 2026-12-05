@@ -16,7 +16,9 @@ use super::journal_findings::journal_findings;
 use super::journal_regions::JournalRegions;
 use crate::ENGINE_VERSION;
 use crate::model::event::Event;
-use crate::model::report::{Report, ReportCap, ReportEnv, terminal_loss_leg, verdict_for_counts};
+use crate::model::report::{
+    Report, ReportCap, ReportEnv, detail_loss_is_lower_bound, terminal_loss_leg, verdict_for_counts,
+};
 use crate::model::session::Session;
 use std::collections::BTreeMap;
 
@@ -333,9 +335,11 @@ impl JournalAnalyzer {
         // consume, so only journal-only reductions reach here and
         // delivered stays zero.
         let term = terminal_loss_leg(&self.session.q_terminal.status, &self.session.stop);
+        let detail_known =
+            self.session.q_detail.has_loss_count && !detail_loss_is_lower_bound(&self.session);
         out.verdict = verdict_for_counts(
             true,
-            self.session.q_detail.has_loss_count,
+            detail_known,
             self.session.q_detail.loss_count,
             self.session.q_detail.status != "complete_for_scope",
             term.0,

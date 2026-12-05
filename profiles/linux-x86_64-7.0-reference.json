@@ -57,6 +57,14 @@
       "note": "Frozen tracing hook; live verification decides under this profile."
     },
     {
+      "name": "fentry:swiotlb_release_slots",
+      "kind": "tracing",
+      "function": "swiotlb_release_slots",
+      "attach": "fentry",
+      "signature": "void swiotlb_release_slots(struct device *dev, phys_addr_t tlb_addr, struct io_tlb_pool *pool)",
+      "note": "Frozen tracing hook; live verification decides under this profile."
+    },
+    {
       "name": "fentry:__swiotlb_sync_single_for_device",
       "kind": "tracing",
       "function": "__swiotlb_sync_single_for_device",
@@ -97,7 +105,8 @@
         "fexit:swiotlb_tbl_map_single",
         "fentry:swiotlb_map",
         "fexit:swiotlb_map",
-        "fentry:__swiotlb_tbl_unmap_single"
+        "fentry:__swiotlb_tbl_unmap_single",
+        "fentry:swiotlb_release_slots"
       ],
       "reason": "Candidate lifecycle source; live interfaces are verified per host, semantics are unproven under this profile."
     },

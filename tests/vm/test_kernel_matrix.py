@@ -575,9 +575,9 @@ def test_expected_record_refusal_btf_absent_and_lockdown():
 
 def test_oracle_samples_parse():
     lines = [
-        "T 100 tp=10 map=9 unmap=8 copy=7 syncc=3 syncd=2\n",
+        "T 100 tp=10 map=9 unmap=8 rel=8 copy=7 syncc=3 syncd=2\n",
         "noise\n",
-        "T 200 tp=20 map=19 unmap=18 copy=17 syncc=13 syncd=12\n",
+        "T 200 tp=20 map=19 unmap=18 rel=18 copy=17 syncc=13 syncd=12\n",
     ]
     samples = km.parse_oracle_samples(lines)
     assert len(samples) == 2
@@ -633,6 +633,20 @@ def test_oracle_program_counts_bounced_bytes():
 def test_oracle_program_omitted_tp_drops_byte_counter():
     prog = km.build_oracle_program(omitted=["tp"])
     assert "tpb" not in prog
+
+
+def test_oracle_program_includes_release_probe():
+    # F9: the release oracle counts every cleanup for the
+    # carry-in-proof relief.
+    prog = km.build_oracle_program()
+    assert "fentry:vmlinux:swiotlb_release_slots" in prog
+    assert "@rel = count()" in prog
+    assert "rel=%llu" in prog
+    assert "fentry_vmlinux_swiotlb_release_slots" in \
+        km.ORACLE_PROGS["rel"]
+    dropped = km.build_oracle_program(omitted=["rel"])
+    assert "@rel" not in dropped
+    assert "rel=%llu" not in dropped
 
 
 def test_manifest_stable_and_sensitive(tmp_path):
@@ -712,7 +726,12 @@ def test_parse_committed_lock():
     assert doc["tools"]["bpftrace"].startswith("bpftrace v")
     assert doc["tools"]["bpftool"].startswith("bpftool v")
     by_id = {e["id"]: e for e in doc["kernels"]}
-    for ident in ("5.15", "6.0", "6.6", "6.10"):
+    # 5.15/6.0 lack swiotlb_release_slots entirely (verified
+    # against the vng System.map files); 6.6/6.10 carry it.
+    for ident in ("5.15", "6.0"):
+        assert by_id[ident]["oracle"]["omitted"] == [
+            "unmap", "rel", "syncc", "syncd"]
+    for ident in ("6.6", "6.10"):
         assert by_id[ident]["oracle"]["omitted"] == [
             "unmap", "syncc", "syncd"]
     for ident in ("6.11", "6.12", "6.12.114-btf", "6.12.114-nobtf",
@@ -722,7 +741,8 @@ def test_parse_committed_lock():
         assert by_id[ident]["oracle"]["omitted"] == []
     assert sorted(
         by_id["7.0.14-lockdown"]["oracle"]["omitted"]) == [
-            "copy", "map", "syncc", "syncd", "tp", "unmap"]
+            "copy", "map", "rel", "syncc", "syncd", "tp",
+            "unmap"]
 
 
 def test_lock_has_every_matrix_row():
@@ -947,6 +967,16 @@ def test_lock_v2_boot_append_allow_list(tmp_path):
     entry["boot_append"] = "lockdown=confidentiality"
     with pytest.raises(km.LockError):
         km.parse_lock(_write_lock(tmp_path, _lock_doc([entry])))
+    # Round 5: unhashable entries refuse as LockError (never
+    # TypeError from set membership), so the CLI reports a
+    # bad lock instead of a traceback.
+    for bad in (["lockdown=confidentiality", {}],
+                [["lockdown=confidentiality"]],
+                [None]):
+        entry = _lock_entry()
+        entry["boot_append"] = bad
+        with pytest.raises(km.LockError):
+            km.parse_lock(_write_lock(tmp_path, _lock_doc([entry])))
 
 
 def test_release_dot_zero_mapping(tmp_path):
@@ -1118,6 +1148,14 @@ def test_needed_attempt_probe_missing_fails():
     assert fails
 
 
+def test_needed_release_probe_missing_fails():
+    # F9: a lifecycle row cannot run without the release
+    # oracle even when the lock already omits it.
+    fails = km.check_omitted(["rel"], ["rel"],
+                             ["mapping-lifecycle"])
+    assert any("needed" in f for f in fails)
+
+
 def test_omitted_match_needed_present_passes():
     assert km.check_omitted(
         ["unmap", "syncc", "syncd"], ["unmap", "syncc", "syncd"],
@@ -1128,7 +1166,7 @@ def test_omitted_match_needed_present_passes():
 
 def test_needed_probes_per_capability():
     assert km.needed_probes(["attempt-trace"]) == ["tp"]
-    assert km.needed_probes(["mapping-lifecycle"]) == ["map", "unmap"]
+    assert km.needed_probes(["mapping-lifecycle"]) == ["map", "unmap", "rel"]
     assert km.needed_probes(["copy-actual"]) == ["copy", "syncc", "syncd"]
     assert km.needed_probes([]) == []
 
@@ -1940,7 +1978,8 @@ def _zero_triggers():
     return {"lifecycle.mv_map_result_misses": 0,
             "lifecycle.mv_map_enter_misses": 0,
             "lifecycle.mv_map_outer_misses": 0,
-            "lifecycle.mv_unmap_misses": 0}
+            "lifecycle.mv_unmap_misses": 0,
+            "lifecycle.mv_release_misses": 0}
 
 
 def test_parse_detail_loss_accepts_conceal_label():
@@ -2288,8 +2327,8 @@ def _miss_snaps():
 
 
 def _count_samples():
-    full = {"tp": 13000, "map": 13000, "unmap": 13000, "copy": 25990,
-            "syncc": 13000, "syncd": 0}
+    full = {"tp": 13000, "map": 13000, "unmap": 13000, "rel": 13000,
+            "copy": 25990, "syncc": 13000, "syncd": 0}
     zero = {key: 0 for key in full}
     return [(900, dict(zero)), (1000, dict(zero)),
             (2000, dict(full)), (2100, dict(full))]
@@ -2382,16 +2421,244 @@ def test_channel_bounds_add_bracketed_misses():
 
 def test_copy_allowance_subtracts_recovered():
     assert km.channel_allowance(_miss_snaps(), 1000, 2000, "copy",
-                                0, 10) == 0
+                                0, 10, 0) == 0
     assert km.channel_allowance(_miss_snaps(), 1000, 2000, "copy",
-                                0, 4) == 6
+                                0, 4, 0) == 6
+
+
+def test_copy_allowance_counts_deferrals():
+    # bounce_hi 10, recovered 10, deferred 3: the three
+    # outstanding deferrals still explain shortfall.
+    assert km.channel_allowance(_miss_snaps(), 1000, 2000, "copy",
+                                0, 10, 3) == 3
+
+
+def _copy100_samples():
+    zero = {"copy": 0}
+    full = {"copy": 100}
+    return [(900, dict(zero)), (1000, dict(zero)),
+            (2000, dict(full)), (2100, dict(full))]
+
+
+def _empty_miss():
+    return km.parse_miss_samples(
+        [(500, []), (1200, []), (1800, []), (2200, [])])
+
+
+def test_decide_copy_deferral_covers_shortfall():
+    # 99 of 100 copies, one unrecovered deferral, zero
+    # transport or entry misses: the deferral is a reported
+    # miss, so the row covers; without it, it cannot.
+    loss = _loss(recursion_missed=1)
+    per, overall, failed, _ = km.decide_channels(
+        {"copy": 99}, _copy100_samples(), _empty_miss(),
+        1000, 2000, ["copy"], loss, 1, 0, 1)
+    assert not failed, per
+    assert overall == "SHORT-COVERED"
+    assert per["copy"].startswith("SHORT-COVERED")
+    per, overall, failed, _ = km.decide_channels(
+        {"copy": 99}, _copy100_samples(), _empty_miss(),
+        1000, 2000, ["copy"], loss, 1, 0, 0)
+    assert failed, per
+    assert overall == "SHORT-UNCOVERED"
+
+
+def test_decide_busy_missing_deferred_is_unproven():
+    session = _busy2_session()
+    session["environment"]["evidence"] = [
+        item for item in session["environment"]["evidence"]
+        if item.get("source") != "copy.deferred"]
+    per, overall, failed, _ = _busy2_decide(session=session)
+    assert failed, per
+    assert overall == "CLAIM-UNPROVEN"
+
+
+def _map110_unmap100_samples():
+    zero = {"map": 0, "unmap": 0, "rel": 0}
+    full = {"map": 110, "unmap": 100, "rel": 110}
+    return [(900, dict(zero)), (1000, dict(zero)),
+            (2000, dict(full)), (2100, dict(full))]
+
+
+def test_unmap_synth_relief_bounds_hidden_cleanups():
+    assert km.unmap_synth_relief(
+        _map110_unmap100_samples(), _empty_miss(),
+        1000, 2000) == 10
+
+
+def test_unmap_synth_relief_covers_carry_in():
+    # F9: ten hidden cleanups consuming pre-window inners
+    # (map == unmap in-window, releases above both) still
+    # relieve: the release count bounds hidden cleanups
+    # however old the consumed inner is.
+    zero = {"map": 0, "unmap": 0, "rel": 0}
+    full = {"map": 100, "unmap": 100, "rel": 110}
+    samples = [(900, dict(zero)), (1000, dict(zero)),
+               (2000, dict(full)), (2100, dict(full))]
+    assert km.unmap_synth_relief(
+        samples, _empty_miss(), 1000, 2000) == 10
+
+
+def test_decide_unmap_synth_within_relief_passes():
+    # Ten failed maps released hidden from the hooked unmap:
+    # record's 105 cleanups sit above the oracle 100 but
+    # inside the map-anchored relief; 111 still over-reports.
+    loss = _loss()
+    per, overall, failed, info = km.decide_channels(
+        {"map_result": 110, "unmap": 105},
+        _map110_unmap100_samples(), _empty_miss(),
+        1000, 2000, ["map", "unmap"], loss, 0, 0, 0)
+    assert not failed, per
+    assert overall == "EXACT"
+    assert info["reliefs"]["unmap"] == 10
+    per, _, failed, _ = km.decide_channels(
+        {"map_result": 110, "unmap": 111},
+        _map110_unmap100_samples(), _empty_miss(),
+        1000, 2000, ["map", "unmap"], loss, 0, 0, 0)
+    assert failed, per
+    assert per["unmap"].startswith("MORE THAN ORACLE")
+
+
+def test_decide_busy_unmap_synth_within_relief_passes():
+    base = {"tp": 10000, "map": 10000, "unmap": 10000, "rel": 10000,
+            "copy": 20000, "syncc": 10000, "syncd": 0}
+    end = {"tp": 12500, "map": 12500, "unmap": 12490, "rel": 12500,
+           "copy": 25000, "syncc": 12500, "syncd": 0}
+    samples = [(4000000000, dict(base)),
+               (5000000000, dict(base)),
+               (23000000000, dict(end)),
+               (24000000000, dict(end))]
+    persisted = _busy2_persisted()
+    persisted["unmap"] = 2495
+    per, overall, failed, _ = _busy2_decide(
+        persisted=persisted, samples=samples)
+    assert not failed, per
+    assert overall == "EXACT"
+    assert per["unmap"] == "EXACT (2495 in 2490..2500)"
+
+
+def test_parse_miss_samples_malformed_counter_fails():
+    for bad in ("50", 50.0, True, -1, {"n": 1}, [50]):
+        with pytest.raises(km.OracleError):
+            km.parse_miss_samples([
+                (500, []), (1200, []), (1800, []),
+                (2200, [{"name": "mv_unmap",
+                         "recursion_misses": bad}]),
+            ])
+
+
+def test_parse_miss_samples_missing_counter_reads_zero():
+    miss = km.parse_miss_samples([
+        (500, []), (1200, [{"name": "mv_unmap"}]),
+        (1800, []), (2200, []),
+    ])
+    assert miss[1][1] == {"mv_unmap": 0}
+
+
+def test_parse_miss_samples_null_counter_fails():
+    # F9: a present null is corrupt evidence (bpftool
+    # emits u64s), never a zero.
+    with pytest.raises(km.OracleError):
+        km.parse_miss_samples([
+            (500, []), (1200, []), (1800, []),
+            (2200, [{"name": "mv_unmap",
+                     "recursion_misses": None}]),
+        ])
+
+
+def test_parse_miss_samples_nondict_entry_fails():
+    # F9: a non-object entry fails instead of raising
+    # AttributeError off the guard rails.
+    with pytest.raises(km.OracleError):
+        km.parse_miss_samples([
+            (500, []), (1200, []), (1800, []),
+            (2200, ["mv_unmap"]),
+        ])
+
+
+def test_miss_interval_clamped_backward_fails():
+    # 50 then 40 while present: the old summed clamp
+    # returned (0, 50) and hid the backwards counter.
+    miss = km.parse_miss_samples([
+        (500, []),
+        (1200, [{"name": "mv_unmap",
+                 "recursion_misses": 50}]),
+        (1800, [{"name": "mv_unmap",
+                 "recursion_misses": 40}]),
+        (2200, [{"name": "mv_unmap",
+                 "recursion_misses": 40}]),
+    ])
+    with pytest.raises(km.OracleError):
+        km.miss_interval(miss, 1000, 2000, ["mv_unmap"])
+
+
+def test_miss_interval_unload_keeps_proven_misses():
+    # A unloads (50, then missing) while B gains 0 -> 30:
+    # per-program clamping keeps B's proven 30 instead of
+    # letting A's unload eat it through the summed clamp.
+    miss = km.parse_miss_samples([
+        (500, [{"name": "mv_unmap",
+                "recursion_misses": 50}]),
+        (1200, [{"name": "mv_unmap",
+                 "recursion_misses": 50}]),
+        (1800, [{"name": "mv_bounce",
+                 "recursion_misses": 30}]),
+        (2200, [{"name": "mv_bounce",
+                 "recursion_misses": 30}]),
+    ])
+    assert km.miss_interval(
+        miss, 1000, 2000, ["mv_unmap", "mv_bounce"]) == (30, 30)
+
+
+def test_miss_interval_reload_lower_fails():
+    # Present, unloaded, then present lower: the cumulative
+    # chain broke, so the evidence is corrupt.
+    miss = km.parse_miss_samples([
+        (500, [{"name": "mv_unmap",
+                "recursion_misses": 50}]),
+        (1200, []),
+        (1800, [{"name": "mv_unmap",
+                 "recursion_misses": 40}]),
+        (2200, [{"name": "mv_unmap",
+                 "recursion_misses": 40}]),
+    ])
+    with pytest.raises(km.OracleError):
+        km.miss_interval(miss, 1000, 2000, ["mv_unmap"])
+
+
+def _set_snap_miss(ev, idx, name, value):
+    snaps = []
+    for stamp, text in ev["miss_snaps"]:
+        snaps.append((stamp, json.loads(text)))
+    for prog in snaps[idx][1]:
+        if prog.get("name") == name:
+            prog["recursion_misses"] = value
+    ev["miss_snaps"] = [(stamp, json.dumps(progs))
+                        for stamp, progs in snaps]
+
+
+def test_evaluate_malformed_miss_counter_fails_progs():
+    ev = _ev_pass()
+    _set_snap_miss(ev, 1, "mv_map_result", "xx")
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    check = _check(rec, "progs_complete")
+    assert not check["ok"] and "malformed" in check["detail"]
+
+
+def test_evaluate_backward_miss_counter_fails_row():
+    ev = _ev_pass()
+    _set_snap_miss(ev, 2, "mv_map_result", 0)
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    assert not _check(rec, "channels")["ok"]
 
 
 def test_map_allowance_is_bpftool_plus_transport():
     assert km.channel_allowance(_miss_snaps(), 1000, 2000, "map",
-                                0, 0) == 6
+                                0, 0, 0) == 6
     assert km.channel_allowance(_miss_snaps(), 1000, 2000, "map",
-                                3, 0) == 9
+                                3, 0, 0) == 9
 
 
 def test_exit_misses_grant_no_allowance():
@@ -2401,7 +2668,7 @@ def test_exit_misses_grant_no_allowance():
                  "recursion_misses": 1687}]),
     ])
     assert km.channel_allowance(miss, 1000, 2000, "copy",
-                                0, 0) == 0
+                                0, 0, 0) == 0
 
 
 def test_outer_misses_grant_no_unmap_allowance():
@@ -2413,14 +2680,14 @@ def test_outer_misses_grant_no_unmap_allowance():
                  "recursion_misses": 1687}]),
     ])
     assert km.channel_allowance(miss, 1000, 2000, "unmap",
-                                0, 0) == 0
+                                0, 0, 0) == 0
 
 
 def test_decide_full_row_short_covered():
     loss = _loss(recursion_missed=6)
     per, overall, failed, info = km.decide_channels(
         _persisted7(), _count_samples(), _miss_snaps(), 1000, 2000,
-        _CHANNELS5, loss, 6, 10)
+        _CHANNELS5, loss, 6, 10, 0)
     assert not failed, per
     assert overall == "SHORT-COVERED"
     assert per["map"].startswith("SHORT-COVERED")
@@ -2436,7 +2703,7 @@ def test_decide_exact_row_passes():
     loss = _loss()
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        _CHANNELS5, loss, 0, 10)
+        _CHANNELS5, loss, 0, 10, 0)
     assert not failed, per
     assert overall == "EXACT"
 
@@ -2445,7 +2712,7 @@ def test_decide_huge_reported_loss_does_not_cover():
     loss = _loss(recursion_missed=10 ** 9)
     per, overall, failed, _ = km.decide_channels(
         {}, _count_samples(), _miss_snaps(), 1000, 2000,
-        ["attempt"], loss, 10 ** 9, 0)
+        ["attempt"], loss, 10 ** 9, 0, 0)
     assert failed
     assert overall == "SHORT-UNCOVERED"
 
@@ -2455,7 +2722,7 @@ def test_decide_cross_channel_cover_fails():
     loss = _loss(recursion_missed=6)
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        ["unmap"], loss, 6, 0)
+        ["unmap"], loss, 6, 0, 0)
     assert failed, per
     assert per["unmap"].startswith("SHORT-UNCOVERED")
 
@@ -2467,7 +2734,7 @@ def test_decide_overreported_loss_fails():
     loss = _loss(recursion_missed=12404)
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        _CHANNELS5, loss, 12404, 10)
+        _CHANNELS5, loss, 12404, 10, 0)
     assert failed, per
 
 
@@ -2477,13 +2744,17 @@ def test_decide_post_latch_omits_cover_shortfall():
     loss = _loss(size_omitted=6)
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        ["attempt"], loss, 6, 0)
+        ["attempt"], loss, 6, 0, 0)
     assert not failed, per
     assert overall == "SHORT-COVERED"
     assert per["attempt"].startswith("SHORT-COVERED")
 
 
-def test_decide_total_shortfall_bounded_by_reported():
+def test_decide_total_shortfall_bounded_by_raw():
+    # F2: the pooled rule reads the raw bpftool recursion
+    # identity, not the reported (unmap-netted) sum. A
+    # shortfall of 20 with raw misses of 20 passes even
+    # though the report claims only 6.
     persisted = {"bounce_attempt": 12990, "map_result": 12990}
     loss = _loss(recursion_missed=6)
     miss = km.parse_miss_samples([
@@ -2495,8 +2766,52 @@ def test_decide_total_shortfall_bounded_by_reported():
     ])
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), miss, 1000, 2000,
-        ["attempt", "map"], loss, 6, 0)
+        ["attempt", "map"], loss, 6, 0, 0)
+    assert not failed, per
+    assert overall == "SHORT-COVERED"
+
+
+def test_decide_total_raw_backwards_counter_oracle_fails():
+    # F2-R2: corrupt counters in an uncovered program fail
+    # the row as ORACLE-FAIL instead of raising out of the
+    # pooled raw block. The attempt channel never reads
+    # mv_map_result, but the raw identity does.
+    persisted = {"bounce_attempt": 13000}
+    loss = _loss()
+    miss = km.parse_miss_samples([
+        (500, []),
+        (1200, [{"name": "mv_map_result",
+                 "recursion_misses": 50}]),
+        (1800, [{"name": "mv_map_result",
+                 "recursion_misses": 40}]),
+        (2200, []),
+    ])
+    per, overall, failed, _ = km.decide_channels(
+        persisted, _count_samples(), miss, 1000, 2000,
+        ["attempt"], loss, 0, 0, 0)
     assert failed, per
+    assert overall is None
+    assert per["attempt"].startswith("ORACLE-FAIL")
+
+
+def test_decide_total_shortfall_raw_bound_fails():
+    # F2 control: per-channel covered (6 <= 5 + 1 transport
+    # each) but the pooled shortfall of 12 exceeds raw 10 +
+    # transport 1, so the total rule fails.
+    persisted = {"bounce_attempt": 12994, "map_result": 12994}
+    loss = _loss(submit_fail=1, recursion_missed=50)
+    miss = km.parse_miss_samples([
+        (500, []), (1200, []), (1800, []),
+        (2200, [{"name": "mv_swiotlb_attempt",
+                 "recursion_misses": 5},
+                {"name": "mv_map_result",
+                 "recursion_misses": 5}]),
+    ])
+    per, overall, failed, _ = km.decide_channels(
+        persisted, _count_samples(), miss, 1000, 2000,
+        ["attempt", "map"], loss, 6, 0, 0)
+    assert failed, per
+    assert overall == "SHORT-UNCOVERED"
 
 
 def test_decide_total_shortfall_counts_size_omits():
@@ -2512,17 +2827,17 @@ def test_decide_total_shortfall_counts_size_omits():
     loss = _loss(size_omitted=100)
     per, overall, failed, _ = km.decide_channels(
         {"copy": 900}, samples, miss, 1000, 2000,
-        ["copy"], loss, 100, 0)
+        ["copy"], loss, 100, 0, 0)
     assert not failed, per
     assert overall == "SHORT-COVERED"
 
 
 def test_decide_total_shortfall_sums_misses_and_omits():
     # Declared in-window omits join the strict lower-bound allowance.
-    samples = [(900, {"map": 0, "unmap": 0}),
-               (1000, {"map": 0, "unmap": 0}),
-               (2000, {"map": 100, "unmap": 100}),
-               (2100, {"map": 100, "unmap": 100})]
+    samples = [(900, {"map": 0, "unmap": 0, "rel": 0}),
+               (1000, {"map": 0, "unmap": 0, "rel": 0}),
+               (2000, {"map": 100, "unmap": 100, "rel": 100}),
+               (2100, {"map": 100, "unmap": 100, "rel": 100})]
     miss = km.parse_miss_samples([
         (500, []), (1200, []),
         (1800, [{"name": "mv_map_result",
@@ -2534,7 +2849,7 @@ def test_decide_total_shortfall_sums_misses_and_omits():
     loss = _loss(recursion_missed=5, size_omitted=5)
     per, overall, failed, _ = km.decide_channels(
         {"map_result": 95, "unmap": 95}, samples, miss, 1000,
-        2000, ["map", "unmap"], loss, 10, 0)
+        2000, ["map", "unmap"], loss, 10, 0, 0)
     assert not failed, per
     assert overall == "SHORT-COVERED"
 
@@ -2547,7 +2862,7 @@ def test_decide_exact_voided_by_liveness_suffix():
                  _SUFFIX_COPY_NLC):
         per, overall, failed, _ = km.decide_channels(
             persisted, _count_samples(), _miss_snaps(),
-            1000, 2000, _CHANNELS5, _loss(), 0, 10,
+            1000, 2000, _CHANNELS5, _loss(), 0, 10, 0,
             liveness_suffix=tail)
         assert failed, per
         assert overall == "LIVENESS-UNPROVEN"
@@ -2559,7 +2874,7 @@ def test_decide_short_covered_stands_with_liveness_suffix():
     loss = _loss(recursion_missed=6)
     per, overall, failed, _ = km.decide_channels(
         _persisted7(), _count_samples(), _miss_snaps(),
-        1000, 2000, _CHANNELS5, loss, 6, 10,
+        1000, 2000, _CHANNELS5, loss, 6, 10, 0,
         liveness_suffix=_SUFFIX_UNVERIFIED)
     assert failed, per
     assert overall == "LIVENESS-UNPROVEN"
@@ -2573,7 +2888,7 @@ def test_decide_first_unknown_copy_keeps_exact():
                  "sync_request": 13000}
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        _CHANNELS5, _loss(), 0, 10, liveness_suffix=None)
+        _CHANNELS5, _loss(), 0, 10, 0, liveness_suffix=None)
     assert not failed, per
     assert overall == "EXACT"
 
@@ -2583,7 +2898,7 @@ def test_decide_more_than_oracle_fails():
     loss = _loss()
     per, overall, failed, _ = km.decide_channels(
         persisted, _count_samples(), _miss_snaps(), 1000, 2000,
-        ["attempt"], loss, 0, 0)
+        ["attempt"], loss, 0, 0, 0)
     assert failed
     assert per["attempt"].startswith("MORE THAN ORACLE")
 
@@ -2594,7 +2909,7 @@ def test_decide_missing_oracle_key_fails():
     loss = _loss()
     per, overall, failed, _ = km.decide_channels(
         {"map_result": 100}, samples, _miss_snaps(), 1000, 2000,
-        ["map"], loss, 0, 0)
+        ["map"], loss, 0, 0, 0)
     assert failed
     assert overall is None
 
@@ -2613,22 +2928,25 @@ def _split_miss():
 
 
 def test_recursion_reported_exact_sum_passes():
+    # F2: non-copy 10 net of unmap 5 wants 5 (copy term
+    # floors: bounce 100 recovered 100).
     assert km.check_recursion_reported(
-        _split_miss(), 1000, 2000, 10, 0, 100) == []
+        _split_miss(), 1000, 2000, 5, 0, 100) == []
 
 
 def test_recursion_reported_split_underreport_fails():
     fails = km.check_recursion_reported(
-        _split_miss(), 1000, 2000, 9, 0, 100)
-    assert len(fails) == 1 and "9" in fails[0] and "10" in fails[0]
+        _split_miss(), 1000, 2000, 4, 0, 100)
+    assert len(fails) == 1 and "4" in fails[0] and "5" in fails[0]
 
 
 def test_recursion_reported_copy_term_counts_unrecovered():
+    # F2: 5 net non-copy plus max(0, 100 + 5 - 60) = 50.
     fails = km.check_recursion_reported(
-        _split_miss(), 1000, 2000, 54, 5, 60)
-    assert fails and "55" in fails[0]
+        _split_miss(), 1000, 2000, 49, 5, 60)
+    assert fails and "49" in fails[0] and "50" in fails[0]
     assert km.check_recursion_reported(
-        _split_miss(), 1000, 2000, 55, 5, 60) == []
+        _split_miss(), 1000, 2000, 50, 5, 60) == []
 
 
 def test_recursion_reported_copy_term_floors_at_zero():
@@ -2692,6 +3010,26 @@ def test_persisted_invariants_skew_fails():
     attributed = {"attempt": 0, "map": 6, "unmap": 0, "copy": 0,
                   "sync": 0}
     assert km.check_persisted_invariants(persisted, attributed)
+
+
+def test_persisted_invariants_unmap_relief_passes():
+    # F9: 100 persisted unmaps against 110 maps. The gap
+    # of 10 is hidden cleanups record never observed, so
+    # the release-oracle relief of 10 covers it; 9 fails.
+    # Pairs away from unmap stay strict.
+    persisted = {"bounce_attempt": 110, "map_result": 110,
+                 "unmap": 100, "sync_request": 110}
+    attributed = {"attempt": 0, "map": 0, "unmap": 0,
+                  "copy": 0, "sync": 0}
+    assert km.check_persisted_invariants(persisted, attributed)
+    assert km.check_persisted_invariants(
+        persisted, attributed, unmap_relief=10) == []
+    assert km.check_persisted_invariants(
+        persisted, attributed, unmap_relief=9)
+    skewed = dict(persisted)
+    skewed["sync_request"] = 100
+    assert km.check_persisted_invariants(
+        skewed, attributed, unmap_relief=10)
 
 
 def _leak618_persisted():
@@ -2786,6 +3124,19 @@ def test_oracle_invariants_disjoint_fails():
               "unmap": (12800, 13000), "copy": (25900, 26100),
               "sync": (12800, 13000)}
     assert km.check_oracle_invariants(bounds)
+
+
+def test_oracle_invariants_unmap_relief_passes():
+    # F9: the 110/100 bypass shape. The raw unmap high
+    # sits below the map low, but the release-oracle
+    # relief of 10 closes the gap; 9 still fails.
+    bounds = {"attempt": (110, 110), "map": (110, 110),
+              "unmap": (100, 100), "sync": (110, 110)}
+    assert km.check_oracle_invariants(bounds) != []
+    assert km.check_oracle_invariants(
+        bounds, unmap_relief=10) == []
+    assert km.check_oracle_invariants(
+        bounds, unmap_relief=9) != []
 
 
 def test_oracle_copy_ratio_fails():
@@ -2972,7 +3323,7 @@ def _busy2_samples():
                        (26000000000, 3500)):
         rows.append((stamp, {
             "tp": 13000 + add, "map": 13000 + add,
-            "unmap": 13000 + add,
+            "unmap": 13000 + add, "rel": 13000 + add,
             "copy": 25990 + 2 * add,
             "syncc": 13000 + add, "syncd": 0,
             "tpb": _TBYTES + add * 65536}))
@@ -3019,7 +3370,8 @@ def _busy2_session(status="complete_for_scope",
                  "interpretation": "0"},
                 {"type": "provenance",
                  "source": "copy.recovered",
-                 "interpretation": recovered}]}}
+                 "interpretation": recovered}]
+                + _object_evidence()}}
 
 
 def _busy2_counters(scale=2500):
@@ -3051,7 +3403,7 @@ def _busy2_gap_samples(gap_ns):
                        (26000000000, 3500)):
         rows.append((stamp, {
             "tp": 13000 + add, "map": 13000 + add,
-            "unmap": 13000 + add,
+            "unmap": 13000 + add, "rel": 13000 + add,
             "copy": 25990 + 2 * add,
             "syncc": 13000 + add, "syncd": 0,
             "tpb": _TBYTES + add * 65536}))
@@ -3077,7 +3429,7 @@ def test_decide_main_idle_edge_gap_over_1s_passes():
     per, overall, failed, _ = km.decide_channels(
         _busy2_persisted(), _busy2_gap_samples(1000011000),
         _busy2_miss(), 5000000000, 23000000000,
-        _CHANNELS5, _loss(), 0, 0)
+        _CHANNELS5, _loss(), 0, 0, 0)
     assert not failed, per
     assert overall == "EXACT"
 
@@ -3156,10 +3508,16 @@ def _nobtf_busy_miss():
 def _nobtf_busy_session(signal_omitted=0):
     reason = _loss_text(submit_fail=3269715,
                         signal_omitted=signal_omitted)
-    return _busy2_session(
+    session = _busy2_session(
         status="partial",
         loss_count=str(3269715 + signal_omitted),
         reason=reason)
+    # Attempt-only capture: no lifecycle/copy objects load.
+    session["environment"]["evidence"] = [
+        item for item in session["environment"]["evidence"]
+        if item.get("source") not in ("lc.object.sha256",
+                                      "cp.object.sha256")]
+    return session
 
 
 def _nobtf_busy_decide(session):
@@ -3318,7 +3676,11 @@ def test_decide_busy_unknown_omits_stay_honest():
     assert not failed, per
 
 
-def test_decide_busy_allowance_not_pooled():
+def test_decide_busy_allowance_pooled():
+    # Each channel is 10 below its oracle floor but only
+    # 10 submit failures exist: the pooled deficit is 20
+    # against an allowance of 10, so the verdict must fail
+    # instead of spending the same loss twice.
     persisted = _busy2_persisted()
     persisted["map_result"] = 2490
     persisted["bounce_attempt"] = 2490
@@ -3327,6 +3689,25 @@ def test_decide_busy_allowance_not_pooled():
         reason=_loss_text(submit_fail=10))
     per, overall, failed, _ = _busy2_decide(
         persisted, session)
+    assert failed, per
+    assert overall == "SHORT-UNCOVERED"
+
+
+def test_decide_busy_total_shortfall_bounded_by_raw():
+    # F2-R1: the busy pooled rule reads the raw bpftool
+    # recursion identity, not the reported (unmap-netted)
+    # sum. A pooled shortfall of 20 with raw misses of 20
+    # passes even though the report claims zero loss.
+    persisted = _busy2_persisted()
+    persisted["map_result"] = 2490
+    persisted["bounce_attempt"] = 2490
+    miss = _busy2_miss(extra=[
+        {"name": "mv_swiotlb_attempt",
+         "recursion_misses": 10},
+        {"name": "mv_map_result",
+         "recursion_misses": 10}])
+    per, overall, failed, _ = _busy2_decide(
+        persisted, _busy2_session(), miss=miss)
     assert not failed, per
     assert overall == "SHORT-COVERED"
 
@@ -3474,7 +3855,7 @@ def _busy2_dense_samples():
                        (26000000000, 3500)):
         rows.append((stamp, {
             "tp": 13000 + add, "map": 13000 + add,
-            "unmap": 13000 + add,
+            "unmap": 13000 + add, "rel": 13000 + add,
             "copy": 25990 + 2 * add,
             "syncc": 13000 + add, "syncd": 0,
             "tpb": _TBYTES + add * 65536}))
@@ -4480,6 +4861,12 @@ def test_persisted_counts_strict():
                              "not json\n"])
     with pytest.raises(ValueError):
         km.persisted_counts(['{"nkind": 1}\n'])
+    # Round 3: valid-JSON scalars refuse as malformed lines,
+    # never AttributeError.
+    for scalar in ("null\n", "[]\n", '"s"\n', "4\n"):
+        with pytest.raises(ValueError):
+            km.persisted_counts(
+                ['{"kind": "bounce_attempt"}\n', scalar])
 
 
 def _event_line(kind, data):
@@ -4605,6 +4992,178 @@ def test_check_artifacts_missing_bpf_fails():
     assert km.check_artifacts(arts, _tools())
 
 
+def _loaded_session():
+    return {"environment": {"evidence": _object_evidence()}}
+
+
+_OBJECTS3 = ["attempt", "lifecycle", "copy"]
+
+
+def test_check_loaded_objects_match_passes():
+    assert km.check_loaded_objects(
+        _artifacts(), _loaded_session(), _OBJECTS3) == []
+
+
+def test_check_loaded_objects_mismatch_fails():
+    session = _loaded_session()
+    for item in session["environment"]["evidence"]:
+        if item["source"] == "lc.object.sha256":
+            item["interpretation"] = "e" * 64
+    fails = km.check_loaded_objects(
+        _artifacts(), session, _OBJECTS3)
+    assert len(fails) == 1 and "lifecycle" in fails[0]
+
+
+def test_check_loaded_objects_missing_identity_fails():
+    session = {"environment": {"evidence": [
+        {"type": "provenance", "source": "copy.deferred",
+         "interpretation": "0"}]}}
+    fails = km.check_loaded_objects(
+        _artifacts(), session, _OBJECTS3)
+    assert len(fails) == 3
+    assert all("missing or malformed" in f for f in fails)
+
+
+def test_check_loaded_objects_no_evidence_fails():
+    fails = km.check_loaded_objects(_artifacts(), {}, _OBJECTS3)
+    assert fails and "environment evidence" in fails[0]
+
+
+def test_check_loaded_objects_none_session_skips():
+    assert km.check_loaded_objects(
+        _artifacts(), None, _OBJECTS3) == []
+
+
+def test_check_loaded_objects_skips_malformed_sidecar():
+    # Malformed sidecar hashes belong to check_artifacts;
+    # the loaded check compares only well-formed ones.
+    arts = _artifacts()
+    arts["bpf"]["copy"] = "xyz"
+    assert km.check_loaded_objects(
+        arts, _loaded_session(), _OBJECTS3) == []
+
+
+def test_check_loaded_objects_partial_channel_set():
+    # F8: only evaluated objects are required. A session
+    # reporting just the attempt hash passes an
+    # attempt-only row but fails a lifecycle row.
+    session = {"environment": {"evidence": [
+        {"type": "provenance", "source": "object.sha256",
+         "interpretation": "b" * 64}]}}
+    assert km.check_loaded_objects(
+        _artifacts(), session, ["attempt"]) == []
+    fails = km.check_loaded_objects(
+        _artifacts(), session, ["attempt", "lifecycle"])
+    assert len(fails) == 1 and "lifecycle" in fails[0]
+
+
+def test_check_loaded_objects_malformed_session_hash_fails():
+    # F8: a non-hex session hash for an evaluated object
+    # fails even when the sidecar matches nothing.
+    session = _loaded_session()
+    for item in session["environment"]["evidence"]:
+        if item["source"] == "cp.object.sha256":
+            item["interpretation"] = "xyz"
+    fails = km.check_loaded_objects(
+        _artifacts(), session, _OBJECTS3)
+    assert len(fails) == 1 and "copy" in fails[0]
+
+
+def test_check_loaded_objects_duplicate_source_fails():
+    # F8: two hashes for one object refuse; last-wins
+    # would hide which one record loaded.
+    session = _loaded_session()
+    session["environment"]["evidence"].append(
+        {"type": "provenance", "source": "object.sha256",
+         "interpretation": "b" * 64})
+    fails = km.check_loaded_objects(
+        _artifacts(), session, _OBJECTS3)
+    assert len(fails) == 1 and "duplicate" in fails[0]
+
+
+def test_check_loaded_objects_extra_hash_ignored():
+    # F8: hashes for unevaluated objects cannot credit
+    # the row, but they do not fail it either.
+    assert km.check_loaded_objects(
+        _artifacts(), _loaded_session(), ["attempt"]) == []
+
+
+def test_check_loaded_objects_trailing_newline_refused():
+    # Round 3: 64 hex digits plus a newline are not a
+    # canonical hash, even when session and sidecar match.
+    session = _loaded_session()
+    for item in session["environment"]["evidence"]:
+        if item["source"] == "object.sha256":
+            item["interpretation"] = "b" * 64 + "\n"
+    arts = _artifacts()
+    arts["bpf"]["attempt"] = "b" * 64 + "\n"
+    fails = km.check_loaded_objects(
+        arts, session, ["attempt"])
+    assert len(fails) == 1 and "attempt" in fails[0]
+
+
+def _rewrite_loaded(ev, key, source, sha):
+    session = json.loads(ev[key])
+    for item in session["environment"]["evidence"]:
+        if item.get("source") == source:
+            item["interpretation"] = sha
+    ev[key] = json.dumps(session)
+
+
+def test_evaluate_objects_match_passes():
+    rec = km.evaluate_row(_ev_pass())
+    assert rec["ok"], json.dumps(rec["checks"], indent=1)
+    assert _check(rec, "objects_match")["ok"]
+    assert _check(rec, "busy_objects_match")["ok"]
+
+
+def test_evaluate_loaded_sidecar_mismatch_fails():
+    ev = _ev_pass()
+    _rewrite_loaded(ev, "session_text", "cp.object.sha256",
+                    "e" * 64)
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    check = _check(rec, "objects_match")
+    assert not check["ok"] and "copy" in check["detail"]
+
+
+def test_evaluate_busy_loaded_sidecar_mismatch_fails():
+    ev = _ev_pass()
+    _rewrite_loaded(ev, "busy_session_text", "object.sha256",
+                    "e" * 64)
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    check = _check(rec, "busy_objects_match")
+    assert not check["ok"] and "attempt" in check["detail"]
+
+
+def test_evaluate_missing_loaded_identity_fails():
+    ev = _ev_pass()
+    session = json.loads(ev["session_text"])
+    session["environment"]["evidence"] = [
+        item for item in session["environment"]["evidence"]
+        if not item.get("source", "").endswith("object.sha256")]
+    ev["session_text"] = json.dumps(session)
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    assert not _check(rec, "objects_match")["ok"]
+
+
+def test_evaluate_missing_release_key_fails_invariants():
+    # F9: a lifecycle row whose oracle samples lack the
+    # release key cannot relieve hidden cleanups, so the
+    # invariants fail naming the unreadable relief.
+    ev = _ev_pass()
+    lines = []
+    for line in ev["oracle_text"].splitlines():
+        lines.append(re.sub(r" rel=\d+", "", line))
+    ev["oracle_text"] = "\n".join(lines) + "\n"
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    check = _check(rec, "invariants")
+    assert not check["ok"] and "relief" in check["detail"]
+
+
 def test_cache_paths_by_name():
     base = km.cache_base("/home/u", "v7.0.14")
     assert base.endswith("virtme-ng/v7.0.14/amd64")
@@ -4690,24 +5249,24 @@ def _doctor_all_passive():
 def _oracle_text():
     lines = []
     for t, mult in ((900, 0), (1000, 0), (2000, 1), (2100, 1)):
-        lines.append("T %d tp=%d map=%d unmap=%d copy=%d syncc=%d "
+        lines.append("T %d tp=%d map=%d unmap=%d rel=%d copy=%d syncc=%d "
                      "syncd=%d tpb=%d mapd0=0 mapd1=%d mapd2=%d "
                      "mapd3=0 copyd0=0 copyd1=%d copyd2=%d "
                      "copyd3=0" % (
                          t, 13000 * mult, 13000 * mult,
-                         13000 * mult, 16000 * mult,
+                         13000 * mult, 13000 * mult, 16000 * mult,
                          13000 * mult, 0, _TBYTES * mult,
                          10000 * mult, 3000 * mult,
                          13000 * mult, 3000 * mult))
     for t, add in ((2000000000, 0), (5000000000, 1000),
                    (23000000000, 3500),
                    (26000000000, 3500)):
-        lines.append("T %d tp=%d map=%d unmap=%d copy=%d syncc=%d "
+        lines.append("T %d tp=%d map=%d unmap=%d rel=%d copy=%d syncc=%d "
                      "syncd=%d tpb=%d mapd0=0 mapd1=10000 "
                      "mapd2=%d mapd3=0 copyd0=0 copyd1=%d "
                      "copyd2=%d copyd3=0" % (
                          t, 13000 + add, 13000 + add,
-                         13000 + add, 25990 + 2 * add,
+                         13000 + add, 13000 + add, 25990 + 2 * add,
                          13000 + add, 0,
                          _TBYTES + add * 65536, 3000 + add,
                          13000 + add, 3000 + add))
@@ -4730,13 +5289,14 @@ def _busy_miss_snaps_text():
     oracle = ["tracepoint_swiotlb_swiotlb_bounced_1",
               "fexit_vmlinux_swiotlb_tbl_map_single_2",
               "fentry_vmlinux___swiotlb_tbl_unmap_single_3",
-              "fentry_vmlinux_swiotlb_bounce_4",
-              "fentry_vmlinux___swiotlb_sync_single_for_cpu_5",
-              "fentry_vmlinux___swiotlb_sync_single_for_device_6",
-              "interval_ms_500_7"]
+              "fentry_vmlinux_swiotlb_release_slots_4",
+              "fentry_vmlinux_swiotlb_bounce_5",
+              "fentry_vmlinux___swiotlb_sync_single_for_cpu_6",
+              "fentry_vmlinux___swiotlb_sync_single_for_device_7",
+              "interval_ms_500_8"]
     mv = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
-          "mv_map_outer", "mv_map_enter", "mv_bounce",
-          "mv_sync"]
+          "mv_map_outer", "mv_map_enter", "mv_release",
+          "mv_bounce", "mv_sync"]
 
     def progs(names):
         return [{"name": name, "recursion_misses": 0}
@@ -4752,13 +5312,15 @@ def _miss_snaps_text():
     oracle = ["tracepoint_swiotlb_swiotlb_bounced_1",
               "fexit_vmlinux_swiotlb_tbl_map_single_2",
               "fentry_vmlinux___swiotlb_tbl_unmap_single_3",
-              "fentry_vmlinux_swiotlb_bounce_4",
-              "fentry_vmlinux___swiotlb_sync_single_for_cpu_5",
-              "fentry_vmlinux___swiotlb_sync_single_for_device_6",
-              "interval_ms_500_7"]
+              "fentry_vmlinux_swiotlb_release_slots_4",
+              "fentry_vmlinux_swiotlb_bounce_5",
+              "fentry_vmlinux___swiotlb_sync_single_for_cpu_6",
+              "fentry_vmlinux___swiotlb_sync_single_for_device_7",
+              "interval_ms_500_8"]
     mv = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
-          "mv_map_outer", "mv_map_enter", "mv_sync_cpu",
-          "mv_sync_device", "mv_bounce", "mv_bounce_exit"]
+          "mv_map_outer", "mv_map_enter", "mv_release",
+          "mv_sync_cpu", "mv_sync_device", "mv_bounce",
+          "mv_bounce_exit"]
 
     def progs(names, misses):
         out = []
@@ -4785,8 +5347,24 @@ def _miss_snaps_text():
     return [(t, json.dumps(p)) for t, p in snaps]
 
 
+def _object_evidence(attempt_only=False):
+    # Loaded-object identity record always emits: attempt
+    # always, lifecycle/copy only when admitted. Hashes
+    # match the _artifacts sidecars.
+    items = [{"type": "provenance", "source": "object.sha256",
+              "interpretation": "b" * 64}]
+    if attempt_only:
+        return items
+    return items + [
+        {"type": "provenance", "source": "lc.object.sha256",
+         "interpretation": "c" * 64},
+        {"type": "provenance", "source": "cp.object.sha256",
+         "interpretation": "d" * 64},
+    ]
+
+
 def _lc_provenance(map_misses=0, enter_misses=0, outer_misses=0,
-                   unmap_misses=0):
+                   unmap_misses=0, release_misses=0):
     return [
         {"type": "provenance",
          "source": "lifecycle.mv_map_result_misses",
@@ -4800,6 +5378,9 @@ def _lc_provenance(map_misses=0, enter_misses=0, outer_misses=0,
         {"type": "provenance",
          "source": "lifecycle.mv_unmap_misses",
          "interpretation": str(unmap_misses)},
+        {"type": "provenance",
+         "source": "lifecycle.mv_release_misses",
+         "interpretation": str(release_misses)},
     ]
 
 
@@ -4828,7 +5409,8 @@ def _session_text(recovered=0):
              "interpretation": "0"},
             {"type": "provenance", "source": "copy.recovered",
              "interpretation": str(recovered)}]
-            + _lc_provenance(map_misses=6)},
+            + _lc_provenance(map_misses=6)
+            + _object_evidence()},
     })
 
 
@@ -5383,31 +5965,36 @@ def test_evaluate_bytes_size_omit_covers_shortfall():
 _MV_BY_CHANNEL = {
     "attempt": ["mv_swiotlb_attempt"],
     "map": ["mv_map_result"],
-    "unmap": ["mv_unmap", "mv_map_outer", "mv_map_enter"],
+    "unmap": ["mv_unmap", "mv_map_outer", "mv_map_enter",
+              "mv_release"],
     "sync": ["mv_sync_cpu", "mv_sync_device"],
     "copy": ["mv_bounce", "mv_bounce_exit"],
 }
 
-_MV9 = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
-       "mv_map_outer", "mv_map_enter", "mv_sync_cpu",
-       "mv_sync_device", "mv_bounce", "mv_bounce_exit"]
+_MV10 = ["mv_swiotlb_attempt", "mv_map_result", "mv_unmap",
+        "mv_map_outer", "mv_map_enter", "mv_release",
+        "mv_sync_cpu", "mv_sync_device", "mv_bounce",
+        "mv_bounce_exit"]
 
-_ORACLE7 = ["tracepoint_swiotlb_swiotlb_bounced_7",
+_ORACLE8 = ["tracepoint_swiotlb_swiotlb_bounced_7",
             "fexit_vmlinux_swiotlb_tbl_map_single_7",
             "fentry_vmlinux___swiotlb_tbl_unmap_single_7",
+            "fentry_vmlinux_swiotlb_release_slots_7",
             "fentry_vmlinux_swiotlb_bounce_7",
             "fentry_vmlinux___swiotlb_sync_single_for_cpu_7",
             "fentry_vmlinux___swiotlb_sync_single_for_device_7",
             "interval_ms_500_7"]
 
+_KEPT7 = ["tp", "map", "unmap", "rel", "copy", "syncc", "syncd"]
+
 
 def _raw_snaps(mv_here=(1, 2), oracle_here=(0, 1, 2, 3)):
     snaps = []
     for idx in range(4):
-        progs = [{"name": name} for name in _ORACLE7
+        progs = [{"name": name} for name in _ORACLE8
                  if idx in oracle_here]
         if idx in mv_here:
-            progs += [{"name": name} for name in _MV9]
+            progs += [{"name": name} for name in _MV10]
         snaps.append((idx * 100, progs))
     return snaps
 
@@ -5422,13 +6009,14 @@ def test_memveil_program_table_pins_expected_names():
     assert km.UNMAP_LOSS_PROGS == ["mv_unmap"]
     assert "mv_map_enter" not in km.NONCOPY_PROGS
     assert "mv_map_outer" not in km.NONCOPY_PROGS
+    assert "mv_release" not in km.NONCOPY_PROGS
 
 
 def test_prog_presence_bracketed_passes():
     snaps = _raw_snaps()
     assert km.check_prog_presence(
         snaps, _CHANNELS5,
-        ["tp", "map", "unmap", "copy", "syncc", "syncd"]) == []
+        _KEPT7) == []
 
 
 def test_prog_presence_missing_memveil_program_fails():
@@ -5438,7 +6026,7 @@ def test_prog_presence_missing_memveil_program_fails():
                 if prog["name"] != "mv_unmap"]
     fails = km.check_prog_presence(
         snaps, _CHANNELS5,
-        ["tp", "map", "unmap", "copy", "syncc", "syncd"])
+        _KEPT7)
     assert len(fails) == 1 and "mv_unmap" in fails[0]
 
 
@@ -5446,7 +6034,7 @@ def test_prog_presence_memveil_program_before_record_fails():
     snaps = _raw_snaps(mv_here=(0, 1, 2))
     fails = km.check_prog_presence(
         snaps, _CHANNELS5,
-        ["tp", "map", "unmap", "copy", "syncc", "syncd"])
+        _KEPT7)
     assert any("mv_unmap" in fail for fail in fails)
 
 
@@ -5454,7 +6042,7 @@ def test_prog_presence_memveil_program_after_record_fails():
     snaps = _raw_snaps(mv_here=(1, 2, 3))
     fails = km.check_prog_presence(
         snaps, _CHANNELS5,
-        ["tp", "map", "unmap", "copy", "syncc", "syncd"])
+        _KEPT7)
     assert any("mv_unmap" in fail for fail in fails)
 
 
@@ -5462,8 +6050,21 @@ def test_prog_presence_missing_oracle_program_fails():
     snaps = _raw_snaps(oracle_here=(0, 1, 2))
     fails = km.check_prog_presence(
         snaps, _CHANNELS5,
-        ["tp", "map", "unmap", "copy", "syncc", "syncd"])
+        _KEPT7)
     assert fails and "snapshot 3" in fails[0]
+
+
+def test_prog_presence_missing_release_oracle_fails():
+    # F9-R1: snapshots without the release oracle prog fail
+    # a lifecycle row even when every other probe persists.
+    snaps = _raw_snaps()
+    for _, progs in snaps:
+        progs[:] = [prog for prog in progs
+                    if "release_slots" not in prog["name"]]
+    fails = km.check_prog_presence(
+        snaps, _CHANNELS5,
+        _KEPT7)
+    assert fails and "release_slots" in fails[0]
 
 
 def test_prog_presence_omitted_probe_not_required():
@@ -5482,7 +6083,7 @@ def test_prog_presence_omitted_probe_not_required():
 def test_kept_oracle_probes_subtracts_omitted():
     assert km.kept_oracle_probes(
         ["attempt-trace", "mapping-lifecycle", "copy-actual"],
-        ["unmap", "syncc", "syncd"]) == ["tp", "map", "copy"]
+        ["unmap", "syncc", "syncd"]) == ["tp", "map", "rel", "copy"]
 
 
 def test_evaluate_renamed_memveil_program_fails():
@@ -5524,7 +6125,7 @@ def test_evaluate_lingering_memveil_programs_fail():
     stamp3, text3 = snaps[3]
     progs3 = json.loads(text3)
     have = {prog["name"] for prog in progs3}
-    for name in _MV9:
+    for name in _MV10:
         if name not in have:
             progs3.append({"name": name, "recursion_misses": 0})
     snaps[3] = (stamp3, json.dumps(progs3))
@@ -5547,10 +6148,10 @@ def _scaled_oracle(maps, tpb):
     lines = []
     for stamp, mult in ((900, 0), (1000, 0), (2000, 1),
                         (2100, 1)):
-        lines.append("T %d tp=%d map=%d unmap=%d copy=%d syncc=%d "
+        lines.append("T %d tp=%d map=%d unmap=%d rel=%d copy=%d syncc=%d "
                      "syncd=%d tpb=%d" % (
                          stamp, maps * mult, maps * mult,
-                         maps * mult, 2 * maps * mult,
+                         maps * mult, maps * mult, 2 * maps * mult,
                          maps * mult, 0, tpb * mult))
     return "\n".join(lines) + "\n"
 
@@ -5580,10 +6181,10 @@ def test_evaluate_oracle_bytes_mismatch_fails():
     lines = []
     for stamp, mult in ((900, 0), (1000, 0), (2000, 1),
                         (2100, 1)):
-        lines.append("T %d tp=%d map=%d unmap=%d copy=%d syncc=%d "
+        lines.append("T %d tp=%d map=%d unmap=%d rel=%d copy=%d syncc=%d "
                      "syncd=%d tpb=%d" % (
                          stamp, 13000 * mult, 13000 * mult,
-                         13000 * mult, 25990 * mult,
+                         13000 * mult, 13000 * mult, 25990 * mult,
                          13000 * mult, 0,
                          (_BYTES768 // 2) * mult))
     ev["oracle_text"] = "\n".join(lines) + "\n"
@@ -6363,10 +6964,10 @@ def _countonly_ev():
     lines = []
     for stamp, mult in ((900, 0), (1000, 0), (2000, 1),
                         (2100, 1)):
-        lines.append("T %d tp=%d map=%d unmap=%d copy=%d "
+        lines.append("T %d tp=%d map=%d unmap=%d rel=%d copy=%d "
                      "syncc=%d syncd=%d" % (
                          stamp, 2816 * mult, 2816 * mult,
-                         2816 * mult, 2 * 2816 * mult,
+                         2816 * mult, 2816 * mult, 2 * 2816 * mult,
                          2816 * mult, 0))
     for line in _oracle_text().splitlines()[4:]:
         lines.append(re.sub(r" tpb=\d+", "", line))
@@ -6466,6 +7067,41 @@ def test_evaluate_busy_bounds_unknown_overreport_fails():
     assert not rec["ok"], json.dumps(rec["checks"],
                                      indent=1)
     assert not _check(rec, "busy_bounds")["ok"]
+
+
+def test_evaluate_busy_recursion_underreport_fails():
+    # Round 3: the busy leg cross-checks its reported
+    # recursion sum net of unmap like the main leg. Five
+    # attempt misses with zero reported fail.
+    ev = _ev_pass()
+    snaps = []
+    for nsecs, text in ev["busy_miss_snaps"]:
+        progs = json.loads(text)
+        if nsecs == 6000000000:
+            for prog in progs:
+                if prog["name"].startswith(
+                        "mv_swiotlb_attempt"):
+                    prog["recursion_misses"] = 5
+        snaps.append((nsecs, json.dumps(progs)))
+    ev["busy_miss_snaps"] = snaps
+    rec = km.evaluate_row(ev)
+    assert not rec["ok"]
+    check = _check(rec, "busy_recursion_reported")
+    assert not check["ok"] and "5" in check["detail"]
+
+
+def test_evaluate_busy_recursion_void_skips():
+    # Round 3: a void busy loss claims honesty only, so the
+    # recursion cross-check skips instead of failing.
+    ev = _ev_pass()
+    ev["busy_session_text"] = json.dumps(_busy2_session(
+        status="partial", loss_count=None,
+        reason=_unknown_text(submit_fail=10),
+        agg=("partial", None)))
+    ev["busy_counters"] = None
+    rec = km.evaluate_row(ev)
+    check = _check(rec, "busy_recursion_reported")
+    assert check["ok"] and check["skipped"]
 
 
 def _ids_entries():
@@ -6613,6 +7249,7 @@ def _row_losses():
             "shortfalls": {"attempt": 0},
             "allowances": {"attempt": 0},
             "attributed": {"attempt": 0},
+            "reliefs": {"attempt": 0},
             "sum_got": 10,
             "sum_lo": 10,
             "sum_hi": 10,
@@ -6687,6 +7324,51 @@ def _row_artifacts():
     }
 
 
+def _row_session_text():
+    return json.dumps({
+        "capture": {"window": {"start_ns": "1000",
+                               "end_ns": "2000"}},
+        "quality": {"detail": {"status": "complete_for_scope",
+                               "loss_count": "0",
+                               "reason": _loss_text()}},
+    })
+
+
+def _row_oracle_text():
+    return ("T 900 tp=0 map=0 unmap=0 rel=0 copy=0 syncc=0 syncd=0\n"
+            "T 2100 tp=10 map=10 unmap=10 rel=10 copy=10 syncc=10 "
+            "syncd=0\n")
+
+def _row_oracle_progs():
+    # Every oracle probe plus the interval printer, as the
+    # guest bpftrace run loads them.
+    return [{"name": name, "recursion_misses": 0} for name in (
+        "tracepoint_swiotlb_swiotlb_bounced_1",
+        "fexit_vmlinux_swiotlb_tbl_map_single_2",
+        "fentry_vmlinux___swiotlb_tbl_unmap_single_3",
+        "fentry_vmlinux_swiotlb_release_slots_4",
+        "fentry_vmlinux_swiotlb_bounce_5",
+        "fentry_vmlinux___swiotlb_sync_single_for_cpu_6",
+        "fentry_vmlinux___swiotlb_sync_single_for_device_7",
+        "interval_ms_500_8")]
+
+
+def _row_mv_progs():
+    # Attempt-channel memveil program, loaded while record
+    # runs (snapshots 1 and 2 only).
+    return [{"name": "mv_swiotlb_attempt",
+             "recursion_misses": 0}]
+
+
+def _row_events_text(count=10):
+    # One bounce_attempt line per captured attempt, matching
+    # the receipt sum_got for the attempt-only channel set.
+    return "".join(
+        json.dumps({"kind": "bounce_attempt", "seq": i}) + "\n"
+        for i in range(count))
+
+
+
 def _admitted_row(tmp_path, **files):
     base = {
         "job.json": json.dumps(_row_job()),
@@ -6704,10 +7386,18 @@ def _admitted_row(tmp_path, **files):
         "hooks.json": json.dumps({"present": {"tp": True},
                                   "omitted": [],
                                   "btf": True}),
-        "oracle.txt": "@count: 10\n",
+        "oracle.txt": _row_oracle_text(),
         "oracle.stderr": "",
         "oracle.mode": "full\n",
-        "cap/session.json": json.dumps({"session": "x"}),
+        "workload.txt": _workload_v2(),
+        "progs0.json": json.dumps(_row_oracle_progs()),
+        "progs1.json": json.dumps(
+            _row_oracle_progs() + _row_mv_progs()),
+        "progs2.json": json.dumps(
+            _row_oracle_progs() + _row_mv_progs()),
+        "progs3.json": json.dumps(_row_oracle_progs()),
+        "cap/session.json": _row_session_text(),
+        "cap/events.ndjson": _row_events_text(),
     }
     base.update(files)
     return _write_row(tmp_path, base)
@@ -6725,6 +7415,307 @@ def test_row_receipt_roundtrip_admitted_pass(tmp_path):
     km.validate_row_receipt(doc)
     ok, detail = km.rederive_row(row)
     assert ok, detail
+
+
+def test_evaluate_to_receipt_roundtrip(tmp_path):
+    # End to end: an evaluated rec (with reliefs) writes a
+    # receipt and re-derives. Catches losses-grammar drift
+    # between the evaluator and the receipt writer.
+    ev = _ev_pass()
+    entry = _lock_entry()
+    ev["entry"] = entry
+    rec = km.evaluate_row(ev)
+    rec["run_id"] = "20261030T000000Z"
+    row = _admitted_row(tmp_path)
+    doc = km.write_row_receipt(row, rec, entry, _row_ctx())
+    km.validate_row_receipt(doc)
+    assert doc["losses"]["main"]["reliefs"] == \
+        rec["losses"]["main"]["reliefs"]
+    ok, detail = km.rederive_row(row, rec)
+    assert ok == rec["ok"], detail
+
+
+def _admitted_pass_row(tmp_path, drop=(), **files):
+    row = _admitted_row(tmp_path, **files)
+    for name in drop:
+        (row / name).unlink()
+    doc = km.write_row_receipt(row, _row_rec(), _lock_entry(),
+                               _row_ctx())
+    km.validate_row_receipt(doc)
+    return row
+
+
+def test_rederive_pass_needs_parseable_session(tmp_path):
+    row = _admitted_pass_row(
+        tmp_path,
+        **{"cap/session.json": json.dumps({"session": "x"})})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "cap/session.json" in detail
+
+
+def test_rederive_pass_needs_consistent_session_loss(tmp_path):
+    session = {"capture": {"window": {"start_ns": "1000",
+                                      "end_ns": "2000"}},
+               "quality": {"detail": {"status": "partial",
+                                      "loss_count": "5",
+                                      "reason": _loss_text()}}}
+    row = _admitted_pass_row(
+        tmp_path, **{"cap/session.json": json.dumps(session)})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "cap/session.json" in detail
+
+
+def test_rederive_pass_needs_events(tmp_path):
+    row = _admitted_pass_row(tmp_path, drop=("cap/events.ndjson",))
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "cap/events.ndjson" in detail
+
+
+def test_rederive_pass_rejects_empty_events_with_claims(tmp_path):
+    row = _admitted_pass_row(
+        tmp_path, **{"cap/events.ndjson": ""})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "kind counts 0 drift from sum_got 10" in detail
+
+
+def test_rederive_pass_allows_empty_events_without_claims(tmp_path):
+    losses = _row_losses()
+    losses["main"]["bounds"] = {"attempt": [0, 0]}
+    losses["main"]["sum_got"] = 0
+    losses["main"]["sum_lo"] = 0
+    losses["main"]["sum_hi"] = 0
+    row = _admitted_row(tmp_path, **{"cap/events.ndjson": ""})
+    doc = km.write_row_receipt(row, _row_rec(losses=losses),
+                               _lock_entry(), _row_ctx())
+    km.validate_row_receipt(doc)
+    ok, detail = km.rederive_row(row)
+    assert ok, detail
+
+
+def test_rederive_pass_rejects_malformed_events(tmp_path):
+    # F10: a non-NDJSON events line fails the re-derivation.
+    row = _admitted_pass_row(
+        tmp_path, **{"cap/events.ndjson": "not json\n"})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "cap/events.ndjson malformed" in detail
+
+
+def test_rederive_pass_rejects_kindless_events(tmp_path):
+    # F10: an event line without a kind fails.
+    row = _admitted_pass_row(
+        tmp_path, **{"cap/events.ndjson": '{"seq": 0}\n'})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "cap/events.ndjson malformed" in detail
+
+
+def test_rederive_pass_rejects_count_drift(tmp_path):
+    # F10: nine bounce_attempt lines against sum_got 10
+    # fail; the recomputed counts must match exactly.
+    row = _admitted_pass_row(
+        tmp_path, **{"cap/events.ndjson": _row_events_text(9)})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "kind counts 9 drift from sum_got 10" in detail
+
+
+def test_rederive_pass_rejects_missing_progs(tmp_path):
+    # F10: snapshots without the memveil program fail even
+    # though the files parse as lists.
+    row = _admitted_pass_row(
+        tmp_path,
+        **{"progs1.json": json.dumps(_row_oracle_progs())})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "lack programs" in detail
+    assert "mv_swiotlb_attempt" in detail
+
+
+def test_rederive_pass_rejects_missing_oracle_keys(tmp_path):
+    # F10: samples carrying timestamps without the attempt
+    # channel key fail.
+    text = ("T 900\n"
+            "T 2100 tp=10 map=10 unmap=10 rel=10 copy=10 "
+            "syncc=10 syncd=0\n")
+    row = _admitted_pass_row(
+        tmp_path, **{"oracle.txt": text})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "lacks channel keys" in detail
+
+
+def test_rederive_pass_needs_oracle_samples(tmp_path):
+    row = _admitted_pass_row(
+        tmp_path, **{"oracle.txt": "@count: 10\n"})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "oracle.txt" in detail
+
+
+def test_rederive_pass_needs_bracketing_oracle(tmp_path):
+    text = ("T 5000 tp=0 map=0 unmap=0 rel=0 copy=0 syncc=0 syncd=0\n"
+            "T 6000 tp=10 map=10 unmap=10 rel=10 copy=10 syncc=10 "
+            "syncd=0\n")
+    row = _admitted_pass_row(tmp_path, **{"oracle.txt": text})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "oracle.txt" in detail
+
+
+def test_rederive_pass_needs_snapshots(tmp_path):
+    row = _admitted_pass_row(tmp_path, drop=("progs2.json",))
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "progs2.json" in detail
+    (tmp_path / "b").mkdir()
+    row = _admitted_pass_row(
+        tmp_path / "b", **{"progs1.json": '{"a": 1}'})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "progs1.json" in detail
+
+
+def test_rederive_pass_needs_workload(tmp_path):
+    row = _admitted_pass_row(tmp_path, drop=("workload.txt",))
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "workload.txt" in detail
+
+
+def _row_busy_losses():
+    losses = _row_losses()
+    losses["busy"] = {
+        "overall": "EXACT",
+        "per": {"attempt": "EXACT (10 in 10..10)"},
+        "aggregate": None,
+    }
+    return losses
+
+
+def test_rederive_pass_needs_busy_evidence(tmp_path):
+    row = _admitted_row(tmp_path)
+    rec = _row_rec(losses=_row_busy_losses())
+    doc = km.write_row_receipt(row, rec, _lock_entry(),
+                               _row_ctx())
+    km.validate_row_receipt(doc)
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "busy/cap/session.json" in detail
+    (row / "busy" / "cap").mkdir(parents=True)
+    (row / "busy" / "cap" / "session.json").write_text(
+        _row_session_text())
+    for idx in range(3):
+        progs = _row_oracle_progs()
+        if idx == 1:
+            progs = progs + _row_mv_progs()
+        (row / "busy" / ("progs%d.json" % idx)).write_text(
+            json.dumps(progs))
+    (row / "busy" / "times.json").write_text("{}")
+    (row / "receipt.json").unlink()
+    doc = km.write_row_receipt(row, rec, _lock_entry(),
+                               _row_ctx())
+    km.validate_row_receipt(doc)
+    ok, detail = km.rederive_row(row)
+    assert ok, detail
+
+
+def test_row_receipt_reader_refuses_matrix_noguest_pass(
+        tmp_path):
+    row = _write_row(tmp_path, {
+        "job.json": json.dumps(_row_job()),
+        "cache-FAIL.txt": "missing vmlinuz\n",
+    })
+    failed = {"id": "6.6", "ok": False,
+              "run_id": "20261030T000000Z", "elapsed": 0.1,
+              "checks": [{"name": "cache", "ok": False,
+                          "detail": "cache-unverified",
+                          "skipped": False}]}
+    early = km.write_row_receipt(row, failed, _lock_entry(),
+                                 _row_ctx())
+    assert early["artifacts"] == {"status": "no-guest"}
+    km.validate_row_receipt(early)
+    forged = json.loads(json.dumps(early))
+    forged["actual"]["ok"] = True
+    forged["actual"]["checks"][0]["ok"] = True
+    with pytest.raises(ValueError, match="matrix pass"):
+        km.validate_row_receipt(forged)
+    (row / "receipt.json").write_text(json.dumps(forged))
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "matrix pass" in detail
+
+
+def test_row_receipt_reader_refuses_tool_drift(tmp_path):
+    row = _admitted_row(tmp_path)
+    doc = km.write_row_receipt(row, _row_rec(), _lock_entry(),
+                               _row_ctx())
+    doc["artifacts"]["bpftrace"] = "bpftrace v0.24.0"
+    with pytest.raises(ValueError, match="against expected"):
+        km.validate_row_receipt(doc)
+    (row / "receipt.json").write_text(json.dumps(doc))
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "against expected" in detail
+
+
+def test_rederive_sibling_null_losses_fail(tmp_path):
+    out = _matrix_out(tmp_path)
+    rec = json.loads((out / "6.6.json").read_text())
+    rec["losses"] = None
+    (out / "6.6.json").write_text(json.dumps(rec))
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert "losses drift" in report["rows"][0]["detail"]
+
+
+def test_verify_matrix_out_summary_verdict_drift(tmp_path):
+    out = _matrix_out(tmp_path)
+    summary = json.loads((out / "summary.json").read_text())
+    summary[0]["ok"] = False
+    (out / "summary.json").write_text(json.dumps(summary))
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert any("summary verdict" in problem
+               for problem in report["problems"])
+
+
+def test_verify_matrix_out_summary_null_verdict_drift(
+        tmp_path):
+    out = _matrix_out(tmp_path)
+    summary = json.loads((out / "summary.json").read_text())
+    summary[0]["ok"] = None
+    (out / "summary.json").write_text(json.dumps(summary))
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert any("summary verdict" in problem
+               for problem in report["problems"])
+
+
+def test_verify_matrix_out_summary_checks_drift(tmp_path):
+    out = _matrix_out(tmp_path)
+    summary = json.loads((out / "summary.json").read_text())
+    summary[0]["checks"] = []
+    (out / "summary.json").write_text(json.dumps(summary))
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert any("summary checks" in problem
+               for problem in report["problems"])
+
+
+def test_verify_matrix_out_summary_duplicate_id(tmp_path):
+    out = _matrix_out(tmp_path)
+    summary = json.loads((out / "summary.json").read_text())
+    (out / "summary.json").write_text(
+        json.dumps(summary + summary))
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert any("duplicate id" in problem
+               for problem in report["problems"])
 
 
 def test_row_ctx_built_fresh_optional_bool():
@@ -7938,10 +8929,12 @@ def test_run_one_receipt_binds_row_oracle_version(tmp_path,
         "bpftool": "bpftool v7.6.0"}
 
 
-def _matrix_out(tmp_path, rec=None, entry=None, ctx=None):
+def _matrix_out(tmp_path, rec=None, entry=None, ctx=None,
+                job=None):
     out = tmp_path / "out"
     out.mkdir()
-    row = _admitted_row(out)
+    extra = {} if job is None else {"job.json": json.dumps(job)}
+    row = _admitted_row(out, **extra)
     rec = _row_rec() if rec is None else rec
     entry = _lock_entry() if entry is None else entry
     ctx = _row_ctx() if ctx is None else ctx
@@ -8129,11 +9122,21 @@ _DISTRO_SOURCE_SWAPS = ("package-sha", "banner", "kind")
 def test_row_receipt_distro_bound_readback_refuses_swap(
         tmp_path, swap):
     entry = _distro_entry()
-    pinned = json.loads(json.dumps(entry))
-    row = _distro_admitted_row(tmp_path)
+    # The row evaluates the attempt channel only; the bound
+    # entry admits exactly it (source still pinned).
+    pinned = _attempt_only_entry()
+    pinned["id"] = entry["id"]
+    pinned["release"] = entry["release"]
+    pinned["upstream"] = entry["upstream"]
+    pinned["source"] = json.loads(json.dumps(entry["source"]))
+    job = _distro_row_job()
+    job["admitted"] = ["attempt-trace"]
+    row = _distro_admitted_row(
+        tmp_path, **{"job.json": json.dumps(job)})
     rec = _distro_row_rec()
-    doc = km.write_row_receipt(row, rec, entry,
-                               _distro_row_ctx())
+    doc = km.write_row_receipt(
+        row, rec, json.loads(json.dumps(pinned)),
+        _distro_row_ctx())
     km.validate_row_receipt(doc, pinned)
     ok, detail = km.rederive_row(row, rec, pinned)
     assert ok, detail
@@ -8263,20 +9266,219 @@ def test_verify_matrix_out_rec_drift(tmp_path):
     assert report["ok"] is False
 
 
+def test_verify_matrix_out_null_rec_refuses(tmp_path):
+    # F10: a whole-sibling null is a refusal, never a
+    # skipped rec comparison.
+    out = _matrix_out(tmp_path)
+    (out / "6.6.json").write_text("null")
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert any("not an object" in problem
+               for problem in report["problems"])
+
+
+def test_verify_matrix_out_list_rec_refuses(tmp_path):
+    # F10: any non-object sibling refuses, not just null.
+    out = _matrix_out(tmp_path)
+    (out / "6.6.json").write_text("[]")
+    report = km.verify_matrix_out(str(out))
+    assert report["ok"] is False
+    assert any("not an object" in problem
+               for problem in report["problems"])
+
+
+def _attempt_only_entry():
+    verdicts = {
+        cap: {"verdict": "admitted" if cap == "attempt-trace"
+              else "refused",
+              "reason_class": "live-verified"
+              if cap == "attempt-trace" else "live-refused"}
+        for cap in km.CAPS}
+    return _lock_entry(verdicts=verdicts)
+
+
+def test_verify_matrix_out_resolves_lock_entries(tmp_path):
+    # F10: supplied lock entries bind each row id; an
+    # unknown row id refuses. The row evaluates the attempt
+    # channel only, so the binding entry admits exactly it.
+    entry = _attempt_only_entry()
+    job = dict(_row_job(), admitted=["attempt-trace"])
+    out = _matrix_out(tmp_path, entry=entry, job=job)
+    report = km.verify_matrix_out(str(out), [entry])
+    assert report["ok"] is True, report
+    other = _lock_entry()
+    other["id"] = "9.9"
+    report = km.verify_matrix_out(str(out), [other])
+    assert report["ok"] is False
+    assert any("not in the lock" in problem
+               for problem in report["problems"])
+
+
+def test_verify_matrix_out_refuses_channel_drift(tmp_path):
+    # Round 3: required channels derive from the lock's
+    # admitted capabilities, never from the receipt alone.
+    # The row evaluates attempt only; an entry admitting
+    # all three refuses.
+    out = _matrix_out(tmp_path)
+    report = km.verify_matrix_out(str(out), [_lock_entry()])
+    assert report["ok"] is False
+    assert any("drift from lock admissions" in row["detail"]
+               for row in report["rows"])
+
+
+def _refused_entry():
+    verdicts = {
+        cap: {"verdict": "refused",
+              "reason_class": "live-refused"}
+        for cap in km.CAPS}
+    return _lock_entry(verdicts=verdicts)
+
+
+def test_rederive_refuses_receipt_admission_drift(tmp_path):
+    # Round 4: an all-refused receipt with a matching job
+    # cannot skip the evidence check when the bound lock
+    # admits work.
+    refused = _refused_entry()
+    job = dict(_row_job(), admitted=[])
+    row = _admitted_row(
+        tmp_path, **{"job.json": json.dumps(job)})
+    rec = _row_rec()
+    doc = km.write_row_receipt(row, rec, refused,
+                               _row_ctx())
+    km.validate_row_receipt(doc)
+    ok, detail = km.rederive_row(row, rec, _lock_entry())
+    assert ok is False
+    assert "receipt admissions drift from the lock" in detail
+
+
+def test_rederive_refuses_busy_files_without_leg(tmp_path):
+    # Round 4: busy evidence files without a receipt busy
+    # leg refuse; the leg cannot be dropped to dodge the
+    # busy checks.
+    row = _admitted_pass_row(
+        tmp_path,
+        **{"busy/cap/session.json": _row_session_text()})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "busy evidence without a receipt leg" in detail
+
+
+def test_rederive_refuses_hooks_omission_drift(tmp_path):
+    # Round 4: hook omissions bind to the lock; a receipt
+    # waiving the release oracle against a lock that
+    # requires it refuses.
+    hooks = {"present": {"tp": True, "map": True,
+                         "unmap": True, "rel": False,
+                         "copy": True, "syncc": True,
+                         "syncd": True},
+             "omitted": ["rel"], "btf": True}
+    job = dict(_row_job(), admitted=["attempt-trace"])
+    row = _admitted_row(
+        tmp_path, **{"hooks.json": json.dumps(hooks),
+                     "job.json": json.dumps(job)})
+    rec = _row_rec()
+    entry = _attempt_only_entry()
+    doc = km.write_row_receipt(row, rec, entry,
+                               _row_ctx())
+    km.validate_row_receipt(doc, entry)
+    ok, detail = km.rederive_row(row, rec, entry)
+    assert ok is False
+    assert "hooks omissions drift from the lock" in detail
+
+
+def test_rederive_refuses_busy_progs_without_leg(tmp_path):
+    # Round 5: the busy anchor covers every busy evidence
+    # file, not just the session: dropping the leg plus the
+    # session while keeping progs/times still refuses.
+    row = _admitted_pass_row(
+        tmp_path,
+        **{"busy/progs0.json": json.dumps(
+            _row_oracle_progs()),
+            "busy/times.json": json.dumps(
+                {"spawn_ns": 1, "exit_ns": 2})})
+    ok, detail = km.rederive_row(row)
+    assert ok is False
+    assert "busy evidence without a receipt leg" in detail
+
+
+def test_rederive_refuses_omission_drift_unadmitted(tmp_path):
+    # Round 5: omission equality binds every bound row, not
+    # only admitted passes: an all-refused row with
+    # lock-drifted omissions refuses, matching live
+    # check_omitted (which runs before any admission
+    # branch).
+    refused = _refused_entry()
+    job = dict(_row_job(), admitted=[])
+    row = _admitted_row(
+        tmp_path, **{"job.json": json.dumps(job)})
+    rec = _row_rec()
+    doc = km.write_row_receipt(row, rec, refused,
+                               _row_ctx())
+    km.validate_row_receipt(doc)
+    drifted = _refused_entry()
+    drifted["oracle"]["omitted"] = ["rel"]
+    ok, detail = km.rederive_row(row, rec, drifted)
+    assert ok is False
+    assert "hooks omissions drift from the lock" in detail
+
+
+def _verify_lock(tmp_path):
+    # The verify rows evaluate the attempt channel only, so
+    # the binding lock admits exactly it.
+    path = tmp_path / "kernels.lock.json"
+    path.write_text(json.dumps(_lock_doc([_attempt_only_entry()])))
+    return str(path)
+
+
+def _verify_out(tmp_path):
+    entry = _attempt_only_entry()
+    job = dict(_row_job(), admitted=["attempt-trace"])
+    return _matrix_out(tmp_path, entry=entry, job=job)
+
+
 def test_verify_out_main_pass(tmp_path, capsys):
     tool = _tool_module()
-    out = _matrix_out(tmp_path)
+    out = _verify_out(tmp_path)
     assert tool.main(["--out", str(out),
-                      "--verify-out"]) == 0
+                      "--verify-out",
+                      "--lock", _verify_lock(tmp_path)]) == 0
     assert "6.6" in capsys.readouterr().out
 
 
 def test_verify_out_main_fail(tmp_path):
     tool = _tool_module()
-    out = _matrix_out(tmp_path)
+    out = _verify_out(tmp_path)
     (out / "6.6" / "uname.txt").write_text("forged\n")
     assert tool.main(["--out", str(out),
-                      "--verify-out"]) == 1
+                      "--verify-out",
+                      "--lock", _verify_lock(tmp_path)]) == 1
+
+
+def test_verify_out_main_bad_lock(tmp_path):
+    # F10: --verify-out reads --lock before verifying; a
+    # malformed lock refuses with exit 2.
+    tool = _tool_module()
+    out = _matrix_out(tmp_path)
+    bad = tmp_path / "bad.lock.json"
+    bad.write_text("not json")
+    assert tool.main(["--out", str(out),
+                      "--verify-out",
+                      "--lock", str(bad)]) == 2
+
+
+def test_verify_out_main_lock_source_mismatch(tmp_path):
+    # F10: the lock entry binds the receipt's kernel
+    # source; a row from another source fails.
+    tool = _tool_module()
+    out = _verify_out(tmp_path)
+    other = _attempt_only_entry()
+    other["source"] = dict(
+        other["source"], vmlinuz_sha256="f" * 64)
+    path = tmp_path / "kernels.lock.json"
+    path.write_text(json.dumps(_lock_doc([other])))
+    assert tool.main(["--out", str(out),
+                      "--verify-out",
+                      "--lock", str(path)]) == 1
 
 
 def test_load_old_summary_refuses_stale(tmp_path):
@@ -8301,7 +9503,8 @@ def test_load_old_summary_refuses_stale(tmp_path):
 @pytest.mark.parametrize("edge", ["start", "end"])
 def test_complete_idle_edge_gap_has_exact_bounds(edge):
     counts = {"tp": 21632, "tpb": 1140850688, "map": 21632,
-              "unmap": 21632, "copy": 43264, "syncc": 0, "syncd": 0}
+              "unmap": 21632, "rel": 21632, "copy": 43264,
+              "syncc": 0, "syncd": 0}
     samples = [(0, dict(counts)), (10 ** 9, dict(counts)),
                (10 ** 12, dict(counts))]
     start, end = (5 * 10 ** 11, 10 ** 12) if edge == "start" else (0, 5 * 10 ** 11)
@@ -8351,7 +9554,7 @@ def test_active_edge_gaps_keep_main_and_busy_limits(busy, gap):
     else:
         per, _, failed, _ = km.decide_channels(
             _busy2_persisted(), samples, _busy2_miss(),
-            5000000000, 23000000000, _CHANNELS5, _loss(), 0, 0)
+            5000000000, 23000000000, _CHANNELS5, _loss(), 0, 0, 0)
     assert failed
     assert per["attempt"].startswith("ORACLE-FAIL"), per
 

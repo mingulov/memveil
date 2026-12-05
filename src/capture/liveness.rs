@@ -369,10 +369,14 @@ impl LivenessTally {
 /// Lifecycle/copy record loss; each known pins its own term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LivenessLoss {
-    /// Lifecycle record loss.
-    pub lc: u64,
-    /// Copy record loss.
-    pub cp: u64,
+    /// Lifecycle map tolerance (map misses plus transport).
+    pub lc_map: u64,
+    /// Lifecycle unmap tolerance (unmap misses plus transport).
+    pub lc_unmap_tol: u64,
+    /// Copy bounce/entry tolerance (net of recoveries, plus transport).
+    pub cp_bounce: u64,
+    /// Copy sync tolerance (sync misses plus transport).
+    pub cp_sync: u64,
     /// Lifecycle loss is known.
     pub known_lc: bool,
     /// Copy loss is known.
@@ -517,7 +521,7 @@ pub fn evaluate_liveness(
     // (channel-0 exact) and rare, while attempt misses are
     // routine nesting noise.
     let lhs = win_f.attempts;
-    let rhs = sat_sum2(tally.all.maps_all, loss.lc);
+    let rhs = sat_sum2(tally.all.maps_all, loss.lc_map);
     names.push("attempt->map");
     let e1_active = has_attempt && has_lifecycle && !f_empty && lhs > 0;
     let e1_void = e1_active && loss.known_attempt_transport && loss.attempt_transport > 0;
@@ -536,14 +540,15 @@ pub fn evaluate_liveness(
     lhs_s.push(lhs);
     rhs_s.push(rhs);
     // E2f map->copy; copy-only runs judge the sync-only terms.
-    // Lifecycle map-side loss is tolerated, never absorbed
-    // (absorbing cause-side loss would double-count it) and
-    // never voids (map misses are routine nesting noise and
-    // the base cannot split map from unmap transport, so
-    // voiding would collapse or false-fire). The tolerance
-    // stays bounded by the persisted masking counters.
+    // Bounce/entry loss on the effects side is tolerated;
+    // sync misses sit on the cause side here and never
+    // excuse a missing copy. Lifecycle cause-side loss is
+    // tolerated, never absorbed (absorbing it would
+    // double-count it) and never voids (map misses are
+    // routine nesting noise, so voiding would collapse or
+    // false-fire).
     let lhs = sat_sum2(win_f.maps_ok, win_f.syncd_to);
-    let rhs = sat_sum2(tally.all.copies_to, loss.cp);
+    let rhs = sat_sum2(tally.all.copies_to, loss.cp_bounce);
     names.push("map->copy");
     let lc_known = !has_lifecycle || loss.known_lc;
     states.push(judge(
@@ -556,12 +561,16 @@ pub fn evaluate_liveness(
     ));
     lhs_s.push(lhs);
     rhs_s.push(rhs);
-    // E2r copy->map. Copy-side loss is tolerated, never
-    // absorbed: it sits on the cause side here, so absorbing
+    // E2r copy->map. Bounce loss sits on the cause side
+    // here, so it is tolerated, never absorbed (absorbing
     // it would double-count the masking already missing
-    // from the left-hand side.
+    // from the left-hand side); map and sync misses sit on
+    // the effects side and join the bound.
     let lhs = win_r.copies_to;
-    let rhs = sat_sum2(tally.all.maps_ok, sat_sum2(tally.all.syncd_to, loss.lc));
+    let rhs = sat_sum2(
+        tally.all.maps_ok,
+        sat_sum2(tally.all.syncd_to, sat_sum2(loss.lc_map, loss.cp_sync)),
+    );
     names.push("copy->map");
     states.push(judge(
         has_lifecycle && has_copy,
@@ -574,17 +583,18 @@ pub fn evaluate_liveness(
     lhs_s.push(lhs);
     rhs_s.push(rhs);
     // E3f unmap->copy; copy-only runs judge the sync-only terms.
-    // Lifecycle unmap-side loss is tolerated, never absorbed
-    // (absorbing cause-side loss would double-count it), but
-    // unmap misses void: the counter is exact and quiet, so
-    // voiding is precise and never collapses. The base stays
-    // tolerated (it cannot split map from unmap transport).
+    // Bounce loss on the effects side is tolerated; sync
+    // misses sit on the cause side and never excuse a
+    // missing copy. Lifecycle cause-side loss is tolerated,
+    // never absorbed (absorbing it would double-count it),
+    // but unmap misses void: the counter is exact and
+    // quiet, so voiding is precise and never collapses.
     // Hidden fail-path synths need nothing: every synth
     // ships skip-sync forced, and the tally excludes
     // skip-sync unmaps, so concealed synths never enter
     // this left-hand side.
     let lhs = sat_sum2(win_f.unmaps_from, win_f.syncc_from);
-    let rhs = sat_sum2(tally.all.copies_from, loss.cp);
+    let rhs = sat_sum2(tally.all.copies_from, loss.cp_bounce);
     names.push("unmap->copy");
     let e3f_active = has_copy && !f_empty && lhs > 0;
     let e3f_known = loss.known_cp && (!has_lifecycle || (loss.known_lc && loss.known_lc_detail));
@@ -596,12 +606,17 @@ pub fn evaluate_liveness(
     });
     lhs_s.push(lhs);
     rhs_s.push(rhs);
-    // E3r copy->unmap. Copy-side loss is tolerated, never
-    // absorbed: it sits on the cause side here.
+    // E3r copy->unmap. Bounce loss sits on the cause side
+    // here, so it is tolerated, never absorbed; unmap and
+    // sync misses sit on the effects side and join the
+    // bound.
     let lhs = win_r.copies_from;
     let rhs = sat_sum2(
         tally.all.unmaps_from,
-        sat_sum2(tally.all.syncc_from, loss.lc),
+        sat_sum2(
+            tally.all.syncc_from,
+            sat_sum2(loss.lc_unmap_tol, loss.cp_sync),
+        ),
     );
     names.push("copy->unmap");
     states.push(judge(
@@ -674,10 +689,12 @@ mod tests {
         LivenessTally::with_windows(1_000_000_000, 3_000_000_000)
     }
 
-    fn loss(lc: u64, cp: u64) -> LivenessLoss {
+    fn loss4(lc_map: u64, lc_unmap_tol: u64, cp_bounce: u64, cp_sync: u64) -> LivenessLoss {
         LivenessLoss {
-            lc,
-            cp,
+            lc_map,
+            lc_unmap_tol,
+            cp_bounce,
+            cp_sync,
             known_lc: true,
             known_cp: true,
             lc_unmap: 0,
@@ -687,10 +704,19 @@ mod tests {
         }
     }
 
-    fn loss_split(lc: u64, cp: u64, known_lc: bool, known_cp: bool) -> LivenessLoss {
+    fn loss4_split(
+        lc_map: u64,
+        lc_unmap_tol: u64,
+        cp_bounce: u64,
+        cp_sync: u64,
+        known_lc: bool,
+        known_cp: bool,
+    ) -> LivenessLoss {
         LivenessLoss {
-            lc,
-            cp,
+            lc_map,
+            lc_unmap_tol,
+            cp_bounce,
+            cp_sync,
             known_lc,
             known_cp,
             lc_unmap: 0,
@@ -710,7 +736,7 @@ mod tests {
         for _ in 0..100 {
             t.note_map(4_000_000_000, true);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "map->copy");
         assert_eq!(v.detail, "100 > 0");
@@ -722,7 +748,7 @@ mod tests {
         for _ in 0..50 {
             t.note_attempt(4_000_000_000);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "attempt->map");
         assert_eq!(v.detail, "50 > 0");
@@ -734,7 +760,7 @@ mod tests {
         for _ in 0..40 {
             t.note_unmap(4_000_000_000, 2, false);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "unmap->copy");
         assert_eq!(v.detail, "40 > 0");
@@ -746,7 +772,7 @@ mod tests {
         for _ in 0..30 {
             t.note_copy(4_000_000_000, 1);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "copy->map");
         assert_eq!(v.detail, "30 > 0");
@@ -758,7 +784,7 @@ mod tests {
         for _ in 0..40 {
             t.note_unmap(4_000_000_000, 2, true);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "not_exercised");
         assert_eq!(v.equation, "");
         assert_eq!(v.detail, "");
@@ -773,11 +799,11 @@ mod tests {
         for _ in 0..90 {
             t.note_copy(4_000_000_000, 1);
         }
-        let ok = evaluate_liveness(&t, td(), true, true, true, &loss(0, 10));
+        let ok = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 10, 0));
         assert_eq!(ok.state, "verified");
         assert_eq!(ok.equation, "");
         assert_eq!(ok.detail, "");
-        let bad = evaluate_liveness(&t, td(), true, true, true, &loss(0, 9));
+        let bad = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 9, 0));
         assert_eq!(bad.state, "hooks_silent");
         assert_eq!(bad.equation, "map->copy");
         assert_eq!(bad.detail, "100 > 99");
@@ -799,8 +825,10 @@ mod tests {
             true,
             true,
             &LivenessLoss {
-                lc: 0,
-                cp: 10,
+                lc_map: 0,
+                lc_unmap_tol: 0,
+                cp_bounce: 10,
+                cp_sync: 10,
                 known_lc: false,
                 known_cp: false,
                 lc_unmap: 0,
@@ -823,7 +851,7 @@ mod tests {
         for _ in 0..50 {
             t.note_copy(2_000_000_000, 1);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "verified");
         assert_eq!(v.lc, "not_exercised");
         assert_eq!(v.cp, "verified");
@@ -835,7 +863,7 @@ mod tests {
         for _ in 0..50 {
             t.note_map(4_000_000_000, true);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "map->copy");
         assert_eq!(v.lc, "not_exercised");
@@ -851,7 +879,14 @@ mod tests {
         for _ in 0..50 {
             t.note_map(4_000_000_000, true);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss_split(0, 0, true, false));
+        let v = evaluate_liveness(
+            &t,
+            td(),
+            true,
+            true,
+            true,
+            &loss4_split(0, 0, 0, 0, true, false),
+        );
         assert_eq!(v.state, "unverified");
         assert_eq!(v.equation, "map->copy");
         assert_eq!(v.detail, "50 vs 0");
@@ -866,7 +901,7 @@ mod tests {
         for _ in 0..1000 {
             t.note_copy(9_500_000_000, 1);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "not_exercised");
         assert_eq!(v.equation, "");
         assert_eq!(v.detail, "");
@@ -881,7 +916,7 @@ mod tests {
             t.note_map(ts, true);
             t.note_copy(ts, 1);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "not_exercised");
         assert_eq!(v.equation, "");
         assert_eq!(v.detail, "");
@@ -893,7 +928,7 @@ mod tests {
         for _ in 0..30 {
             t.note_copy(4_000_000_000, 1);
         }
-        let v = evaluate_liveness(&t, td(), true, false, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, false, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "unverified");
         assert_eq!(v.equation, "copy liveness needs lifecycle");
         assert_eq!(v.detail, "");
@@ -902,7 +937,7 @@ mod tests {
     #[test]
     fn copy_only_empty_unverified() {
         let t = tally();
-        let v = evaluate_liveness(&t, td(), true, false, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, false, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "unverified");
         assert_eq!(v.equation, "copy liveness needs lifecycle");
         assert_eq!(v.detail, "");
@@ -914,7 +949,7 @@ mod tests {
         for _ in 0..30 {
             t.note_sync(4_000_000_000, true, 1);
         }
-        let v = evaluate_liveness(&t, td(), true, false, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, false, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "map->copy");
         assert_eq!(v.detail, "30 > 0");
@@ -926,7 +961,7 @@ mod tests {
         for _ in 0..20 {
             t.note_sync(4_000_000_000, false, 2);
         }
-        let v = evaluate_liveness(&t, td(), true, false, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, false, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "unmap->copy");
         assert_eq!(v.detail, "20 > 0");
@@ -946,7 +981,7 @@ mod tests {
         for _ in 0..80 {
             t.note_map(4_000_000_000, true);
         }
-        let v = evaluate_liveness(&t, td(), true, true, false, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, false, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "attempt->map");
         let v = evaluate_liveness(
@@ -957,7 +992,7 @@ mod tests {
             false,
             &LivenessLoss {
                 attempt_transport: 20,
-                ..loss(0, 0)
+                ..loss4(0, 0, 0, 0)
             },
         );
         assert_eq!(v.state, "unverified");
@@ -970,7 +1005,7 @@ mod tests {
             false,
             &LivenessLoss {
                 known_attempt_transport: false,
-                ..loss(0, 0)
+                ..loss4(0, 0, 0, 0)
             },
         );
         assert_eq!(v.state, "unverified");
@@ -997,12 +1032,12 @@ mod tests {
             true,
             true,
             &LivenessLoss {
-                cp: 20,
-                ..loss(0, 0)
+                cp_bounce: 20,
+                ..loss4(0, 0, 0, 0)
             },
         );
         assert_eq!(v.state, "verified");
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "map->copy");
     }
@@ -1020,7 +1055,7 @@ mod tests {
         for _ in 0..80 {
             t.note_copy(4_000_000_000, 2);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "unmap->copy");
         let v = evaluate_liveness(
@@ -1031,7 +1066,7 @@ mod tests {
             true,
             &LivenessLoss {
                 lc_unmap: 20,
-                ..loss(0, 0)
+                ..loss4(0, 0, 0, 0)
             },
         );
         assert_eq!(v.state, "unverified");
@@ -1058,7 +1093,7 @@ mod tests {
             &LivenessLoss {
                 known_lc: false,
                 known_lc_detail: false,
-                ..loss(0, 0)
+                ..loss4(0, 0, 0, 0)
             },
         );
         assert_eq!(v.state, "hooks_silent");
@@ -1082,7 +1117,7 @@ mod tests {
             &LivenessLoss {
                 known_lc: false,
                 known_lc_detail: false,
-                ..loss(0, 0)
+                ..loss4(0, 0, 0, 0)
             },
         );
         assert_eq!(v.state, "hooks_silent");
@@ -1109,8 +1144,8 @@ mod tests {
             true,
             true,
             &LivenessLoss {
-                cp: 50,
-                ..loss(0, 0)
+                cp_bounce: 50,
+                ..loss4(0, 0, 0, 0)
             },
         );
         assert_eq!(v.state, "hooks_silent");
@@ -1134,12 +1169,44 @@ mod tests {
             true,
             true,
             &LivenessLoss {
-                cp: 50,
-                ..loss(0, 0)
+                cp_bounce: 50,
+                ..loss4(0, 0, 0, 0)
             },
         );
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "copy->unmap");
+    }
+
+    #[test]
+    fn e2f_sync_miss_never_excuses_missing_copy() {
+        // Two observed maps, one observed copy, one
+        // unrelated sync-device miss: the miss sits on the
+        // cause side, so the missing copy stays silent
+        // instead of verifying on cross-kind tolerance.
+        let mut t = tally();
+        for _ in 0..2 {
+            t.note_map(4_000_000_000, true);
+        }
+        t.note_copy(4_000_000_000, 1);
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 1));
+        assert_eq!(v.state, "hooks_silent");
+        assert_eq!(v.equation, "map->copy");
+        assert_eq!(v.detail, "2 > 1");
+    }
+
+    #[test]
+    fn e2r_sync_miss_excuses_missing_sync() {
+        // Two copies from syncs, one recorded sync, one
+        // measured sync miss: the miss sits on this
+        // equation's effects side, so the leg verifies
+        // instead of falsely reporting silent hooks.
+        let mut t = tally();
+        for _ in 0..2 {
+            t.note_copy(4_000_000_000, 1);
+        }
+        t.note_sync(4_000_000_000, true, 1);
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 1));
+        assert_eq!(v.state, "verified");
     }
 
     #[test]
@@ -1151,7 +1218,7 @@ mod tests {
         for _ in 0..60 {
             t.note_copy(4_000_000_000, 1);
         }
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 40));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 40, 0));
         assert_eq!(v.state, "verified");
         assert_eq!(v.equation, "");
         assert_eq!(v.detail, "");
@@ -1169,7 +1236,7 @@ mod tests {
         for _ in 0..10 {
             t.note_copy(2_000_000_000, 1);
         }
-        let v = evaluate_liveness(&t, 3_500_000_000, true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, 3_500_000_000, true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "verified");
         assert_eq!(v.equation, "");
         assert_eq!(v.detail, "");
@@ -1181,7 +1248,7 @@ mod tests {
         for _ in 0..100 {
             t.note_map(9_050_000_000, true);
         }
-        let v = evaluate_liveness(&t, 10_100_000_000, true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, 10_100_000_000, true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "not_exercised");
         assert_eq!(v.equation, "");
         assert_eq!(v.detail, "");
@@ -1200,7 +1267,7 @@ mod tests {
             t.note_attempt(4_000_000_000);
         }
         t.all.saturated = true;
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "unverified");
         assert_eq!(v.equation, "attempt->map");
         assert_eq!(v.detail, "50 vs 0");
@@ -1216,7 +1283,7 @@ mod tests {
             t.note_copy(4_000_000_000, 1);
         }
         t.win_r.saturated = true;
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss(0, 0));
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "attempt->map");
         assert_eq!(v.detail, "50 > 0");

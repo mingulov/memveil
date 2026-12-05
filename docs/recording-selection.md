@@ -32,13 +32,15 @@ Matching runs per event before catalog interning, so a
 device first observed late in the capture still matches
 and dropped devices consume no catalog ids. A name that
 never appears selects nothing: the capture still
-finalizes, with zero device rows and the selector on
-record. Malformed (non-UTF8) names stay rejected under
-a filter; they are never counted as selection drops.
+finalizes, with zero device rows and the filter on
+record as unmatched. Malformed (non-UTF8) names stay
+rejected under a filter; they are never counted as
+selection drops.
 
 ## Recorded metadata
 
-The selector is stored in the session capture filters
+A selector that matched a real PCI-scope device is
+stored in the session capture filters
 (`capture.filters.device`), and the detail quality scope
 names the dropped-attempt count, for example
 `3 bounce_attempt events; device selection 0000:00:1f.2
@@ -46,12 +48,22 @@ dropped 12 non-matching attempts`. Dropped attempts are
 deliberate narrowing, not evidence loss: they stay out
 of the loss totals.
 
-Selectors hold 1..256 characters and are stored exactly
-as given. The scope phrase is itself bounded to 256
-characters, so a selector too long to name there is
-elided from that phrase only (`3 bounce_attempt events;
-device selection dropped 12 non-matching attempts`)
-while the recorded filter keeps the literal selector.
+Selectors hold 1..256 characters. A matched selector in
+PCI name scope (`DDDD:BB:DD.F`) is stored exactly as
+given. An unmatched selector persists no literal: it is
+arbitrary untrusted text (the user may have typed
+anything, including address-shaped input), so the
+session records `capture.filters.matched: false` with
+no `device` key instead, and the scope says `device
+selection matched no devices`. A matched non-PCI
+selector likewise keeps no literal (only PCI scope
+names verbatim, as in the device catalog) and records
+`capture.filters.matched: true` with no `device` key.
+The scope phrase is itself bounded to 256 characters,
+so a selector too long to name there is elided from
+that phrase only (`3 bounce_attempt events; device
+selection dropped 12 non-matching attempts`) while a
+matched PCI filter keeps the literal selector.
 
 ## Replay
 
@@ -64,8 +76,12 @@ scope. Report scopes keep the same 256-character bound
 as the session scope phrase: a selector too long to
 name there renders as `recorded devices (filtered)`,
 and the exact selector is preserved in the report
-limitations. A global counter next to a narrowed detail
-channel compares as inconclusive rather than agreeing
-or disagreeing. The `top --device NAME` display filter
-composes with the recorded selector and warns once when
-it matches no rows.
+limitations. An unmatched filter renders as `recorded
+devices (filter matched no devices)` with a matching
+report limitation. A matched non-PCI filter renders as
+`recorded devices (filtered)` with a limitation noting
+the withheld literal. A global counter next to a
+narrowed detail channel compares as inconclusive rather
+than agreeing or disagreeing. The `top --device NAME`
+display filter composes with the recorded selector and
+warns once when it matches no rows.

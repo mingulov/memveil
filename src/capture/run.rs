@@ -49,9 +49,9 @@ use crate::platform::narrow::{
     read_live_config, verify_object, verify_object_program,
 };
 use crate::platform::profiles::{
-    Profile, ProfileHook, default_receipts_dir, load_profiles, parse_profile_bytes,
-    select_attempt_hook, select_profile, tracing_gap, verify_live_interfaces, verify_live_receipt,
-    verify_qualification_receipt,
+    Profile, ProfileHook, default_receipts_dir, hook_site_paths_agree, load_profiles,
+    parse_profile_bytes, select_attempt_hook, select_profile, tracing_gap, verify_live_interfaces,
+    verify_live_receipt, verify_qualification_receipt,
 };
 use crate::platform::reader::{
     host_file_denied, open_evidence_reader, read_evidence, read_host_file, readlink_self,
@@ -1000,6 +1000,9 @@ fn admit_hook(root: &str, doc: &Profile) -> Result<AdmittedHook, String> {
         return Err(sel.refusal);
     }
     let hook = sel.hook;
+    if !hook_site_paths_agree(&hook) {
+        return Err(format!("hook {} paths disagree with its site", hook.name));
+    }
     let raw = read_format(root, &hook)?;
     let probe = probe_trace_offsets(&raw);
     if !probe.ok {

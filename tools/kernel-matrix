@@ -1486,7 +1486,14 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.verify_out:
-        report = km.verify_matrix_out(args.out)
+        try:
+            lock = km.parse_lock(args.lock)
+        except km.LockError as exc:
+            print("kernel-matrix: bad lock: %s" % exc,
+                  file=sys.stderr)
+            return 2
+        report = km.verify_matrix_out(args.out,
+                                      lock["kernels"])
         for row in report["rows"]:
             print("kernel-matrix: verify %s %s: %s" % (
                 row["id"], "PASS" if row["ok"] else "FAIL",

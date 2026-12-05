@@ -190,6 +190,7 @@ impl KernelSource for ScriptKernel {
             lc_outer_enter: 0,
             lc_outer: 0,
             lc_unmap: 0,
+            lc_release: 0,
             deferred: 0,
             recovered: 0,
             detail_error: String::new(),

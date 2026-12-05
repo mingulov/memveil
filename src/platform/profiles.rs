@@ -107,6 +107,35 @@ pub struct ProfileHook {
     pub note: String,
 }
 
+/// True when a tracepoint hook's paths name its own site.
+///
+/// The profile supplies the name, id path, and format path
+/// independently; admission and live verification both
+/// refuse a hook whose paths disagree with its name, so one
+/// tracepoint's layout can never qualify another site's
+/// attach. Paths use the canonical `/sys/kernel/tracing`
+/// root (live roots translate after admission). Tracing
+/// hooks carry no paths and always agree.
+pub fn hook_site_paths_agree(hook: &ProfileHook) -> bool {
+    if hook.kind != "tracepoint" {
+        return true;
+    }
+    let mut parts = hook.name.split(':');
+    let (sys, evt) = match (parts.next(), parts.next(), parts.next()) {
+        (Some(sys), Some(evt), None) => (sys, evt),
+        _ => return false,
+    };
+    if sys.is_empty() || evt.is_empty() {
+        return false;
+    }
+    if sys.contains('/') || evt.contains('/') {
+        return false;
+    }
+    let want_id = format!("/sys/kernel/tracing/events/{sys}/{evt}/id");
+    let want_fmt = format!("/sys/kernel/tracing/events/{sys}/{evt}/format");
+    hook.id_path == want_id && hook.format_path == want_fmt
+}
+
 /// One capability declaration: support level plus hook refs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProfileCapability {
@@ -1400,6 +1429,13 @@ pub fn lc_trace() -> Vec<TraceWant> {
              enum dma_data_direction dir, unsigned long attrs, \
              struct io_tlb_pool *pool)",
         ),
+        TraceWant::of(
+            "fentry:swiotlb_release_slots",
+            "swiotlb_release_slots",
+            "fentry",
+            "void swiotlb_release_slots(struct device *dev, \
+             phys_addr_t tlb_addr, struct io_tlb_pool *pool)",
+        ),
     ]
 }
 
@@ -2336,14 +2372,28 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
         }
     }
     if let Some(site) = site {
+        if site.kind == "tracepoint" && !hook_site_paths_agree(site) {
+            return live_refuse(format!("hook {} paths disagree with its site", site.name));
+        }
         let tprobe = probe_tracefs(reader);
         let id_probe = tracefs_translate(&tprobe, &site.id_path);
         let fmt_probe = tracefs_translate(&tprobe, &site.format_path);
-        let _ = read_host_file(
+        let istate = file_state(reader, &id_probe);
+        if istate == EVIDENCE_ABSENT {
+            return live_refuse(format!("tracepoint {} id absent", site.name));
+        }
+        if istate == EVIDENCE_DENIED {
+            return live_unknown(format!("tracepoint {} id denied (privilege)", site.name));
+        }
+        if read_host_file(
             &join_root(&reader.root, &id_probe),
             "id",
             MAX_NARROW_FORMAT_BYTES,
-        );
+        )
+        .is_err()
+        {
+            return live_refuse(format!("tracepoint {} id unreadable", site.name));
+        }
         let fstate = file_state(reader, &fmt_probe);
         if fstate == EVIDENCE_ABSENT {
             return live_refuse(format!("tracepoint {} absent", site.name));
@@ -3961,7 +4011,7 @@ mod tests {
         assert_eq!(ps.len(), 2);
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
-        assert_eq!(ps[0].hooks.len(), 8);
+        assert_eq!(ps[0].hooks.len(), 9);
         assert_eq!(ps[0].caps.len(), 3);
         assert_eq!(ps[0].notes.len(), 3);
         assert_eq!(ps[0].layouts.len(), 17);
@@ -3972,7 +4022,7 @@ mod tests {
         assert_eq!(ps[1].profile_id, "linux-x86_64-6plus-reference");
         assert_eq!(ps[1].status, "reference-unvalidated");
         assert_eq!(ps[1].identity.min_kernel, "6.0");
-        assert_eq!(ps[1].hooks.len(), 8);
+        assert_eq!(ps[1].hooks.len(), 9);
         assert_eq!(ps[1].layouts.len(), 17);
         assert_eq!(ps[1].hooks[1].signature_alt.len(), 1);
     }
@@ -3989,7 +4039,7 @@ mod tests {
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[1].profile_id, "test-narrow-validated");
         assert_eq!(ps[1].status, "validated");
-        assert_eq!(ps[1].hooks.len(), 8);
+        assert_eq!(ps[1].hooks.len(), 9);
         assert!(ps[1].hooks[0].format_has);
         assert_eq!(ps[1].caps.len(), 3);
         assert_eq!(ps[1].layouts.len(), 17);
@@ -4009,6 +4059,7 @@ mod tests {
             "fentry:swiotlb_map",
             "fexit:swiotlb_map",
             "fentry:__swiotlb_tbl_unmap_single",
+            "fentry:swiotlb_release_slots",
             "fentry:__swiotlb_sync_single_for_device",
             "fentry:__swiotlb_sync_single_for_cpu",
             "fentry:swiotlb_bounce",
@@ -4024,17 +4075,18 @@ mod tests {
                 assert_eq!(c.hooks.len(), 1);
             } else if c.id == "mapping-lifecycle" {
                 assert_eq!(c.status, "supported");
-                assert_eq!(c.hooks.len(), 4);
+                assert_eq!(c.hooks.len(), 5);
                 assert_eq!(c.hooks[0], want[0]);
                 assert_eq!(c.hooks[1], want[1]);
                 assert_eq!(c.hooks[2], want[2]);
                 assert_eq!(c.hooks[3], want[3]);
+                assert_eq!(c.hooks[4], want[4]);
             } else if c.id == "copy-actual" {
                 assert_eq!(c.status, "supported");
                 assert_eq!(c.hooks.len(), 3);
-                assert_eq!(c.hooks[0], want[4]);
-                assert_eq!(c.hooks[1], want[5]);
-                assert_eq!(c.hooks[2], want[6]);
+                assert_eq!(c.hooks[0], want[5]);
+                assert_eq!(c.hooks[1], want[6]);
+                assert_eq!(c.hooks[2], want[7]);
             } else {
                 panic!("unexpected capability {}", c.id);
             }
@@ -5540,6 +5592,74 @@ mod tests {
         );
         assert!(v.ok);
         assert_eq!(v.reason, "");
+    }
+
+    #[test]
+    fn hook_site_paths_agree_matrix() {
+        fn hook(name: &str, id: &str, fmt: &str) -> ProfileHook {
+            ProfileHook {
+                name: name.to_string(),
+                kind: "tracepoint".to_string(),
+                id_path: id.to_string(),
+                format_path: fmt.to_string(),
+                ..Default::default()
+            }
+        }
+        let good = hook(
+            "swiotlb:swiotlb_bounced",
+            "/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/id",
+            "/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format",
+        );
+        assert!(hook_site_paths_agree(&good));
+        // Swapped site: genuine swiotlb paths under another name.
+        let swapped = hook(
+            "sched:sched_switch",
+            "/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/id",
+            "/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format",
+        );
+        assert!(!hook_site_paths_agree(&swapped));
+        // Swapped paths: swiotlb name over another site's files.
+        let swapped_paths = hook(
+            "swiotlb:swiotlb_bounced",
+            "/sys/kernel/tracing/events/sched/sched_switch/id",
+            "/sys/kernel/tracing/events/sched/sched_switch/format",
+        );
+        assert!(!hook_site_paths_agree(&swapped_paths));
+        // Malformed names and escaping segments never agree.
+        for bad in ["swiotlb", ":evt", "sys:", "a:b:c", "a/b:c", "a:b/c", ""] {
+            let hook = hook(
+                bad,
+                "/sys/kernel/tracing/events/a/b/id",
+                "/sys/kernel/tracing/events/a/b/format",
+            );
+            assert!(!hook_site_paths_agree(&hook), "{bad}");
+        }
+        // Tracing hooks carry no paths.
+        let tracing = ProfileHook {
+            kind: "tracing".to_string(),
+            ..Default::default()
+        };
+        assert!(hook_site_paths_agree(&tracing));
+    }
+
+    #[test]
+    fn verify_live_refuses_mismatched_site() {
+        // Genuine swiotlb paths under another tracepoint's
+        // name must refuse: one site's layout must never
+        // qualify another site's attach.
+        let doc = parse_profile_bytes(
+            live_ref_doc()
+                .replace("swiotlb:swiotlb_bounced", "sched:sched_switch")
+                .as_bytes(),
+        )
+        .expect("parses");
+        let v = verify_live_interfaces(
+            &fx("kernel-38"),
+            &doc,
+            &caps_of(&["attempt-trace", "mapping-lifecycle"]),
+        );
+        assert!(!v.ok);
+        assert!(v.reason.contains("disagree"), "{}", v.reason);
     }
 
     #[test]

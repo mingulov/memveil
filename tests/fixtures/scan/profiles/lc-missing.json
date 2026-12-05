@@ -54,6 +54,14 @@
       "note": "Scan-fixture hook."
     },
     {
+      "name": "fentry:swiotlb_release_slots",
+      "kind": "tracing",
+      "function": "swiotlb_release_slots",
+      "attach": "fentry",
+      "signature": "void swiotlb_release_slots(struct device *dev, phys_addr_t tlb_addr, struct io_tlb_pool *pool)",
+      "note": "Scan-fixture hook."
+    },
+    {
       "name": "fentry:__swiotlb_sync_single_for_device",
       "kind": "tracing",
       "function": "__swiotlb_sync_single_for_device",

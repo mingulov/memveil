@@ -55,7 +55,8 @@ import time
 LC_SITES = ("mv_map_result:swiotlb_tbl_map_single,"
             "mv_map_enter:swiotlb_map,"
             "mv_map_outer:swiotlb_map,"
-            "mv_unmap:__swiotlb_tbl_unmap_single")
+            "mv_unmap:__swiotlb_tbl_unmap_single,"
+            "mv_release:swiotlb_release_slots")
 CP_SITES = ("mv_sync_device:__swiotlb_sync_single_for_device,"
             "mv_sync_cpu:__swiotlb_sync_single_for_cpu,"
             "mv_bounce:swiotlb_bounce,"

@@ -30,6 +30,7 @@ document whose bindings hold declares them supported.
 | `mv_map_enter` | fentry | `swiotlb_map` |
 | `mv_map_outer` | fexit | `swiotlb_map` |
 | `mv_unmap` | fentry | `__swiotlb_tbl_unmap_single` |
+| `mv_release` | fentry | `swiotlb_release_slots` |
 | `mv_sync_device` | fentry | `__swiotlb_sync_single_for_device` |
 | `mv_sync_cpu` | fentry | `__swiotlb_sync_single_for_cpu` |
 | `mv_bounce` | fentry | `swiotlb_bounce` |
@@ -78,8 +79,8 @@ Each requested extra capability also binds its hooks
 one by one: every named hook must be a `tracing` hook whose
 (function, attach) pair is a frozen member of that
 capability (`mapping-lifecycle` needs exactly the map fexit,
-the outer-map fentry and fexit, plus the unmap fentry;
-`copy-actual` needs exactly the two
+the outer-map fentry and fexit, the unmap fentry, plus the
+release fentry; `copy-actual` needs exactly the two
 sync fentries plus the bounce fentry) with the exact frozen
 signature text, and every frozen member must be named. A
 wrong function, a wrong attach point, a missing or extra
@@ -114,6 +115,8 @@ void __swiotlb_tbl_unmap_single(struct device *dev,
     phys_addr_t tlb_addr, size_t mapping_size,
     enum dma_data_direction dir, unsigned long attrs,
     struct io_tlb_pool *pool);
+void swiotlb_release_slots(struct device *dev,
+    phys_addr_t tlb_addr, struct io_tlb_pool *pool);
 void __swiotlb_sync_single_for_device(struct device *dev,
     phys_addr_t tlb_addr, size_t size,
     enum dma_data_direction dir, struct io_tlb_pool *pool);
@@ -257,16 +260,22 @@ leaves the copy to `mv_bounce_exit` and counts deferred in
 
 `recursion_missed` charges exact loss for the unconditional
 emitters: misses of every program except `mv_bounce` and
-`mv_bounce_exit`, `mv_map_enter` and `mv_map_outer`, plus
-misses(`mv_bounce`) + deferred - recovered. Exit-only misses
-never lose a copy. The outer programs emit only fail-path
-synths (enter emits nothing), so their nesting-driven guard
-hits would overstate loss; each excluded miss bounds at most
-one hidden synth, and only when the missed call's outer
-actually fails on a bypassing kernel. Raw per-program misses
-with deferred and recovered persist as session evidence; a
-negative remainder contradicts the counters and makes detail
-loss unknown.
+`mv_bounce_exit`, `mv_map_enter` and `mv_map_outer`,
+`mv_unmap`, and `mv_release`, plus misses(`mv_bounce`) +
+deferred - recovered.
+Exit-only misses never lose a copy. The outer programs emit
+only fail-path synths (enter emits nothing), so their
+nesting-driven guard hits would overstate loss; each
+excluded miss bounds at most one hidden synth, and only when
+the missed call's outer actually fails on a bypassing
+kernel. The hooked unmap is excluded because a later
+assigned outer synth can repair the same logical cleanup
+while arriving wire-identical to a hooked record, so no
+delivered shape can credit the repair and any netting
+overstates the bound. Raw per-program misses with deferred
+and recovered persist as session evidence; a negative
+remainder contradicts the counters and makes detail loss
+unknown.
 
 A measured lifecycle total is always a lower bound and
 detail says so: status `partial` with the reason suffix
@@ -275,24 +284,27 @@ entry/exit misses and lifecycle submit failures bound the
 counted concealment classes (one hidden synth each); the
 trigger sum in provenance bounds that gap. Outside it sit
 accepted rare residuals: idle-context (`pid_tgid` 0)
-cleanups are never synthesized, duplicate
-unassigned-cleanup marks can undercount on bypassing
-kernels, and foreign fills or a full pending table fall
-back without a miss. Each undercounts only, so the
-lower-bound direction always holds; recovering exactness
-needs an end-state generation audit or a BPF concealment
-counter, both follow-up work. The qualification harness
-checks label presence against admitted lifecycle captures
-both ways. Null stays reserved for unmeasurable loss
-(unreadable counters, post-snapshot activity), where even
-the measured total is unknown.
+cleanups are never synthesized, unassigned cleanups on
+bypassing kernels go unobserved by design (no mark table),
+inlined free-path releases retire nothing, a missed release
+or an LRU-evicted proof suppresses the assigned synth, and
+foreign fills or a full pending table fall back without a
+miss.
+Each undercounts only, so the lower-bound direction always
+holds; recovering exactness needs an end-state generation
+audit or a BPF concealment counter, both follow-up work.
+The qualification harness checks label presence against
+admitted lifecycle captures both ways. Null stays reserved
+for unmeasurable loss (unreadable counters, post-snapshot
+activity), where even the measured total is unknown.
 
-The ten persisted names are `copy.mv_bounce_misses`,
+The eleven persisted names are `copy.mv_bounce_misses`,
 `copy.mv_bounce_exit_misses`, `copy.mv_sync_device_misses`,
 `copy.mv_sync_cpu_misses`, `lifecycle.mv_map_result_misses`,
 `lifecycle.mv_map_enter_misses`,
 `lifecycle.mv_map_outer_misses`,
-`lifecycle.mv_unmap_misses`, `copy.deferred` and `copy.recovered`.
+`lifecycle.mv_unmap_misses`, `lifecycle.mv_release_misses`,
+`copy.deferred` and `copy.recovered`.
 Arming is a capture gate, not evidence: the armed slot is set
 after every copy link attaches and cleared before detach, a
 failed arm write refuses the capture, a failed disarm write
@@ -341,60 +353,52 @@ detail unreadable: ...` without a copy channel).
   of final DMA success. Newer kernels release the failed outer
   map with a direct slot release that bypasses the hooked
   unmap; `mv_map_outer` then synthesizes the wire-identical
-  cleanup record (skip-sync forced) and takes the generation
-  back, so the event stream stays exact on both shapes.
-  Reclamation races the kernel's slot release: on bypassing
-  kernels the slots are already free while the failed map's
-  generation is still claimed, so a concurrent same-device
-  map landing on the same TLB address diverts to
-  `GEN_UNASSIGNED`, and if that reuser's unmap runs before
-  the failed task's fexit it takes the failed map's
-  generation with no `GEN_MISS` (the fexit then stays
-  silent). The stream then holds a clean-looking but
-  mis-paired unmap: the failed map's generation with the
-  reuser's size and direction. The hooked path has no
-  equivalent, because its generation is taken before the
-  slot release. This is still strictly better than the base
-  behavior, where the leaked generation is always stolen on
-  reuse; the window needs a same-slot reuse inside the
-  fexit's nanosecond reclamation delay. Two sibling races
-  are closed structurally for nonzero owners: the synth
-  never deletes after its CAS (deleting could take a
-  reuser's live generation reclaimed from the tombstone;
-  the tombstone is functional), and the unassigned-marker
-  spend is an owner CAS (a blind remove could take a
-  reuser's fresh mark and duplicate on hooked kernels).
-  pid_tgid 0 (interrupt context on an idle CPU) never
-  marks, since a zero mark is indistinguishable from a
-  tombstone, and the outer exit spends its pending entry
-  and returns before synthesis, since the pid gate cannot
-  separate two idle CPUs arming the same key (the lost-map
-  cleanup still removes tombstones it finds, which only
-  frees dead weight); an IRQ nested in the owning task
-  shares its pid and can still take its mark, needing the
-  same unassigned fail-path plus same-slot reuse inside
-  the release-to-exit window.
+  cleanup record (skip-sync forced) for assigned generations
+  with retired proof, so the event stream stays exact on
+  both shapes. Unassigned maps synthesize nothing:
+  an earlier revision spent an owner-CAS mark here, but a
+  same-task IRQ reusing the slot shares pid_tgid and could
+  take the mark, emitting a phantom duplicate with no kernel
+  event behind it; the mark table is gone with the phantom.
+  A silent fentry probe on `swiotlb_release_slots`
+  retires the generation for any released slot before the
+  allocator can hand it to a reuse, and records the retired
+  proof: on hooked paths the unmap takes first, emits the
+  real record, and the release writes no proof, so the
+  fexit stays silent; on bypass paths the release wins and
+  the fexit emits exactly when its pending gen matches the
+  proof. Both are kernel-observed facts about the same
+  inner, so the record is tied to the invocation that
+  released it: no phantoms, no blind spend against a nested
+  live map. The proof table is LRU_HASH, so stranded proofs
+  are reclaimed by later writes instead of pinning the
+  table; an evicted live proof only ever silences one
+  synth. pid_tgid 0 (interrupt context on an idle CPU)
+  never synthesizes, since the pid gate cannot separate two
+  idle CPUs arming the same key, and the outer exit spends
+  its pending entry and returns before synthesis.
 - Fallback accounting: when the outer exit cannot
   correlate (a missed inner or enter, a full arming table, a
-  same-key overwrite, a snapshot/remove race, or pid_tgid 0,
-  including softirq/NAPI mapping on an idle CPU), it falls
-  back to pre-synth behavior instead of synthesizing. On
+  same-key overwrite, a snapshot/remove race, a missed
+  release or an absent or evicted matching proof (nothing
+  to spend), or pid_tgid 0, including softirq/NAPI mapping
+  on an idle CPU), it falls back to pre-synth behavior
+  instead of synthesizing. On
   bypassing kernels the map record stands while the cleanup
   unmap is missing, and the unpaired generation sits open
   at the horizon, indistinguishable from a live mapping:
   with no same-key reuse in the window the skip is silent
   in quality (detail counters count record delivery only,
-  and correlation sees an open map, not a gap). Reuse
-  surfaces it: the stuck generation diverts the next
-  same-key claim (unassigned), which reports partial; if
-  that cycle ends in a hooked unmap, the unmap takes the
-  stuck generation back (paired once with the wrong map,
-  then the key is clean) and the heal itself looks clean.
-  If the next cycle also fails on a bypassing kernel, its
-  gen-0 path never touches the generation table and the
-  stuck generation survives, so every later map on that key
-  diverts until a hooked unmap lands. On hooked kernels
-  the real unmap still fires and the fallback loses
+  and correlation sees an open map, not a gap). The
+  release hook bounds the damage: it retires the stranded
+  generation at the kernel's own release, so a later reuse
+  claims fresh or reports an honest `GEN_MISS` instead of
+  diverting or mis-pairing. Residual: fully inlined
+  free-path releases stay invisible, so a stranded slot
+  reused there keeps its generation until a later hooked
+  unmap consumes it; this needs coherent-traffic
+  coincidence on top of the fallback conjunction. On hooked
+  kernels the real unmap still fires and the fallback loses
   nothing. No counter channel exists for never-attempted
   emits. Without the synth, every bypassed cleanup leaks
   the same way; synthesis reduces this to fallback-only

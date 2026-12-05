@@ -49,7 +49,7 @@ Outputs: tests/fixtures/btf/*.bin (funcproto, dupfunc, cycle, anon,
   intsize-bad: FUNC badret returning "long" with size 4 and
                 FUNC badpar taking "long" with size 4; both
                 refused by the LP64 size check.
-  swiotlb-live : the five swiotlb FUNCs with 7.0-generation
+  swiotlb-live : the six swiotlb FUNCs with 7.0-generation
                 canonical spellings plus the four structs the
                 copy probe reads (real 7.0.0-38 member
                 offsets); feeds live-verification tests.
@@ -416,6 +416,14 @@ def _swiotlb_funcs(b, ids, map_attrs_ptr, skip_map=False,
     params += struct.pack("<II", b.s("attrs"), ids["ulong"])
     t_proto = b.t(0, K_PROTO, 5, ids["dma"], params)
     b.t(b.s("swiotlb_map"), K_FUNC, 0, t_proto)
+    # The fail-path cleanup FUNC with its real prototype:
+    # void swiotlb_release_slots(dev, tlb_addr, pool).
+    # The frozen lifecycle hook set binds this signature.
+    params = struct.pack("<II", b.s("dev"), t_dev_ptr)
+    params += struct.pack("<II", b.s("tlb_addr"), ids["phys"])
+    params += struct.pack("<II", b.s("pool"), t_pool_ptr)
+    t_proto = b.t(0, K_PROTO, 3, 0, params)
+    b.t(b.s("swiotlb_release_slots"), K_FUNC, 0, t_proto)
     # A decoy FUNC present in BTF but absent from every test
     # filter-function list: unattachable by fixture design for
     # the attachability refusal tests. It reuses the bounce

@@ -2,8 +2,8 @@
 //! Lifecycle-channel geometry: the embedded lifecycle-channel BPF object carries
 //! exactly the `mv_map_result` (fexit `swiotlb_tbl_map_single`), `mv_map_outer`
 //! (fexit `swiotlb_map`), `mv_map_enter` (fentry `swiotlb_map`),
-//! and `mv_unmap`
-//! (fentry `__swiotlb_tbl_unmap_single`) programs plus exactly the six
+//! `mv_unmap` (fentry `__swiotlb_tbl_unmap_single`), and `mv_release`
+//! (fentry `swiotlb_release_slots`) programs plus exactly the six
 //! lifecycle maps with the exact C geometries. Parse-only via `aya-obj`; it
 //! never loads anything into the kernel.
 
@@ -15,6 +15,8 @@ const BPF_MAP_TYPE_HASH: u32 = 1;
 const BPF_MAP_TYPE_ARRAY: u32 = 2;
 /// `BPF_MAP_TYPE_RINGBUF` (`linux/bpf.h`).
 const BPF_MAP_TYPE_RINGBUF: u32 = 27;
+/// `BPF_MAP_TYPE_LRU_HASH` (`linux/bpf.h`).
+const BPF_MAP_TYPE_LRU_HASH: u32 = 9;
 
 /// Lifecycle ring capacity in bytes (32 MiB, the C `MV_RING_BYTES`).
 const MV_RING_BYTES: u32 = 33_554_432;
@@ -32,8 +34,14 @@ fn lifecycle_programs_present_with_tracing_sections() {
     programs.sort_unstable();
     assert_eq!(
         programs,
-        ["mv_map_enter", "mv_map_outer", "mv_map_result", "mv_unmap"],
-        "lifecycle object must carry exactly the 4 ported programs"
+        [
+            "mv_map_enter",
+            "mv_map_outer",
+            "mv_map_result",
+            "mv_release",
+            "mv_unmap"
+        ],
+        "lifecycle object must carry exactly the 5 ported programs"
     );
     let map_result = object
         .programs
@@ -74,6 +82,15 @@ fn lifecycle_programs_present_with_tracing_sections() {
         "mv_unmap must live in an fentry section, got {:?}",
         unmap.section
     );
+    let release = object
+        .programs
+        .get("mv_release")
+        .expect("object must contain the mv_release program");
+    assert!(
+        matches!(release.section, ProgramSection::FEntry { sleepable: false }),
+        "mv_release must live in an fentry section, got {:?}",
+        release.section
+    );
 }
 
 #[test]
@@ -88,8 +105,8 @@ fn lifecycle_map_geometries_match_c() {
             "mv_gen_next",
             "mv_gen_table",
             "mv_lc_pending",
-            "mv_lifecycle",
-            "mv_unmap_seen"
+            "mv_lc_retired",
+            "mv_lifecycle"
         ],
         "lifecycle object must carry exactly the 6 C maps"
     );
@@ -127,11 +144,11 @@ fn lifecycle_map_geometries_match_c() {
     assert_eq!(pending.map_type(), BPF_MAP_TYPE_HASH);
     assert_eq!((pending.key_size(), pending.value_size()), (32, 32));
     assert_eq!(pending.max_entries(), 1024);
-    let seen = object
+    let retired = object
         .maps
-        .get("mv_unmap_seen")
-        .expect("object must contain the mv_unmap_seen map");
-    assert_eq!(seen.map_type(), BPF_MAP_TYPE_HASH);
-    assert_eq!((seen.key_size(), seen.value_size()), (16, 8));
-    assert_eq!(seen.max_entries(), 1024);
+        .get("mv_lc_retired")
+        .expect("object must contain the mv_lc_retired map");
+    assert_eq!(retired.map_type(), BPF_MAP_TYPE_LRU_HASH);
+    assert_eq!((retired.key_size(), retired.value_size()), (16, 8));
+    assert_eq!(retired.max_entries(), 1024);
 }

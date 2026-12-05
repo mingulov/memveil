@@ -27,17 +27,17 @@ use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::lifecycle::{
     CP_KIND_COPY, CP_LEN, CP_REASON_BOUNDS, CP_REASON_LAYOUT, CP_REASON_MASK_READ, CP_REASON_SHIFT,
     CP_REASON_SLOT_READ, DecodedCopy, DecodedLifecycle, HOOK_BOUNCE, HOOK_MAP_OUTER,
-    HOOK_MAP_OUTER_ENTER, HOOK_MAP_RESULT, HOOK_SYNC_CPU, HOOK_SYNC_DEVICE, HOOK_UNMAP, LC_LEN,
-    copy_unknown_reason_name, decode_copy, decode_lifecycle, normalize_copy_event,
-    normalize_lifecycle_event,
+    HOOK_MAP_OUTER_ENTER, HOOK_MAP_RESULT, HOOK_RELEASE, HOOK_SYNC_CPU, HOOK_SYNC_DEVICE,
+    HOOK_UNMAP, LC_LEN, copy_unknown_reason_name, decode_copy, decode_lifecycle,
+    normalize_copy_event, normalize_lifecycle_event,
 };
 use super::live::WriterSource;
 use super::liveness::{
     LIVENESS_GUARD_NS, LivenessLoss, LivenessTally, LivenessVerdict, evaluate_liveness, sat_add_u64,
 };
 use super::normalize::{
-    DecodedAttempt, DeviceTable, NormalizedAttempt, PAYLOAD_LEN, decode_payload, normalize_attempt,
-    selection_matches,
+    DecodedAttempt, DeviceTable, NormalizedAttempt, PAYLOAD_LEN, decode_payload, is_pci_scope,
+    normalize_attempt, selection_matches,
 };
 use super::pools::{
     NormalizedPoolSample, POOL_SWIOTLB_ALLOCATOR, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT,
@@ -47,7 +47,7 @@ use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
 use crate::model::encode::{EncodeError, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
-use crate::model::report::verdict_for_session;
+use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{Capability, Channel, DeviceEntry, EvidenceItem, Session};
 use crate::model::validate::format_u64;
 use crate::platform::clock::MonoClock;
@@ -237,6 +237,8 @@ pub struct MissOut {
     pub lc_outer: u64,
     /// Unmap misses.
     pub lc_unmap: u64,
+    /// Release-hook misses (silent probe; excluded from loss sums).
+    pub lc_release: u64,
     /// Deferred copies.
     pub deferred: u64,
     /// Recovered copies.
@@ -758,6 +760,7 @@ pub struct Collector {
     unknown_copy_layout: u64,
     unknown_copy_shift: u64,
     filtered: u64,
+    filter_matched: bool,
     write_failed: u64,
     max_persisted_ts: u64,
     start_ns: u64,
@@ -803,6 +806,9 @@ pub struct Collector {
     rec_lc_outer_enter: u64,
     rec_lc_outer: u64,
     rec_lc_unmap: u64,
+    rec_lc_release: u64,
+    misses_unstable_lc: bool,
+    misses_unstable_cp: bool,
     rec_deferred: u64,
     rec_recovered: u64,
     stats_start_ch0: StatsOut,
@@ -888,6 +894,7 @@ impl Collector {
             unknown_copy_layout: 0,
             unknown_copy_shift: 0,
             filtered: 0,
+            filter_matched: false,
             write_failed: 0,
             max_persisted_ts: 0,
             start_ns: 0,
@@ -933,6 +940,9 @@ impl Collector {
             rec_lc_outer_enter: 0,
             rec_lc_outer: 0,
             rec_lc_unmap: 0,
+            rec_lc_release: 0,
+            misses_unstable_lc: false,
+            misses_unstable_cp: false,
             rec_deferred: 0,
             rec_recovered: 0,
             stats_start_ch0: stats_out_blank(false),
@@ -1105,11 +1115,22 @@ impl Collector {
     /// the normal exit is 0 and completeness rides in the session
     /// verdict. Under --strict only a complete record verdict keeps
     /// 0; anything else exits 4.
+    /// Total persisted detail records across all five detail
+    /// kinds, mirroring the replay denominator so the record
+    /// verdict and the report verdict agree.
+    fn persisted_detail_total(&self) -> u64 {
+        self.persisted_attempt
+            .saturating_add(self.persisted_map)
+            .saturating_add(self.persisted_unmap)
+            .saturating_add(self.persisted_copy)
+            .saturating_add(self.persisted_sync)
+    }
+
     fn final_exit_code(&self, session: &Session) -> i64 {
         if !self.cfg.strict {
             return EXIT_OK;
         }
-        let verdict = verdict_for_session(session, self.persisted_attempt);
+        let verdict = verdict_for_session(session, self.persisted_detail_total());
         if verdict.name == "complete" {
             return EXIT_OK;
         }
@@ -2361,6 +2382,9 @@ impl Collector {
             self.filtered += 1;
             return String::new();
         }
+        if self.cfg.has_device_filter {
+            self.filter_matched = true;
+        }
         let normalized: NormalizedAttempt = match normalize_attempt(&attempt, &mut self.table) {
             Ok(n) => n,
             Err(e) => {
@@ -2682,6 +2706,14 @@ impl Collector {
     }
 
     /// Read skipped program runs once the probes are detached.
+    ///
+    /// Unmap misses never join the published sums. An assigned
+    /// outer synth arrives wire-identical to a hooked cleanup
+    /// (pending generation, no GEN_MISS), so no delivered
+    /// record shape can credit recoveries: any netting
+    /// understates repairs and overstates the bound. The raw
+    /// unmap counter stays in provenance and liveness, which
+    /// read it unadjusted.
     fn read_misses<K: KernelSource>(&mut self, kernel: &mut K) {
         let m = kernel.recursion_misses();
         if !m.ok {
@@ -2702,7 +2734,15 @@ impl Collector {
         self.attempt_missed = m.attempt;
         self.attempt_known = true;
         if !m.has_copy_detail {
-            self.recursion_missed = m.count;
+            // m.count already sums attempt plus map and unmap
+            // misses kernel-side; net the whole unmap term
+            // (saturating: a hostile count below it still
+            // yields a valid bound, never a wrap).
+            self.recursion_missed = if m.has_lc_detail {
+                m.count.saturating_sub(m.lc_unmap)
+            } else {
+                m.count
+            };
             self.has_recursion = true;
             self.rec_deferred = m.deferred;
             self.rec_recovered = m.recovered;
@@ -2712,6 +2752,7 @@ impl Collector {
                 self.rec_lc_outer_enter = m.lc_outer_enter;
                 self.rec_lc_outer = m.lc_outer;
                 self.rec_lc_unmap = m.lc_unmap;
+                self.rec_lc_release = m.lc_release;
             }
             return;
         }
@@ -2726,6 +2767,7 @@ impl Collector {
             self.rec_lc_outer_enter = m.lc_outer_enter;
             self.rec_lc_outer = m.lc_outer;
             self.rec_lc_unmap = m.lc_unmap;
+            self.rec_lc_release = m.lc_release;
         }
         self.rec_deferred = m.deferred;
         self.rec_recovered = m.recovered;
@@ -2766,9 +2808,15 @@ impl Collector {
         // is real, so lifecycle detail always ships the
         // lower-bound label and never claims complete; the
         // counted total stays exact for the unconditional
-        // emitters.
+        // emitters. The hooked unmap joins the excluded set:
+        // its misses are unconditionally emitted records, but
+        // a later assigned outer synth can repair the same
+        // logical cleanup while arriving wire-identical to a
+        // hooked record, so no delivered shape can credit the
+        // repair and any netting overstates the bound. The raw
+        // counter stays in provenance and liveness.
         let mut others = m.attempt;
-        let parts = [m.lc_map, m.lc_unmap, m.sync_device, m.sync_cpu];
+        let parts = [m.lc_map, m.sync_device, m.sync_cpu];
         for part in parts {
             if others > top - part {
                 self.note_unknown("copy recursion counters overflow".to_string());
@@ -2802,6 +2850,8 @@ impl Collector {
                 "recursion misses unreadable after settle: {}",
                 m.message
             ));
+            self.misses_unstable_lc = true;
+            self.misses_unstable_cp = true;
             return;
         }
         if !m.detail_error.is_empty() {
@@ -2812,6 +2862,16 @@ impl Collector {
                 "recursion misses unreadable after settle: {}",
                 m.detail_error
             ));
+            // ch1 is lifecycle detail, ch2 copy detail; anything
+            // else voids both channels.
+            if m.detail_error.starts_with("ch2 ") {
+                self.misses_unstable_cp = true;
+            } else if m.detail_error.starts_with("ch1 ") {
+                self.misses_unstable_lc = true;
+            } else {
+                self.misses_unstable_lc = true;
+                self.misses_unstable_cp = true;
+            }
             return;
         }
         let attempt_moved = m.attempt != self.attempt_missed;
@@ -2820,43 +2880,74 @@ impl Collector {
         }
         if self.rec_has_detail != m.has_copy_detail {
             self.note_unknown("post-snapshot activity".to_string());
+            self.misses_unstable_lc = true;
+            self.misses_unstable_cp = true;
             return;
         }
         if self.rec_has_lc_detail != m.has_lc_detail {
             self.note_unknown("post-snapshot activity".to_string());
+            self.misses_unstable_lc = true;
+            self.misses_unstable_cp = true;
             return;
         }
         if self.rec_has_detail {
-            if attempt_moved
-                || m.bounce != self.rec_bounce
+            let cp_moved = m.bounce != self.rec_bounce
                 || m.exit_misses != self.rec_exit
                 || m.sync_device != self.rec_sync_device
                 || m.sync_cpu != self.rec_sync_cpu
-                || m.lc_map != self.rec_lc_map
+                || m.deferred != self.rec_deferred
+                || m.recovered != self.rec_recovered;
+            let lc_moved = m.lc_map != self.rec_lc_map
                 || m.lc_outer_enter != self.rec_lc_outer_enter
                 || m.lc_outer != self.rec_lc_outer
                 || m.lc_unmap != self.rec_lc_unmap
-                || m.deferred != self.rec_deferred
-                || m.recovered != self.rec_recovered
-            {
+                || m.lc_release != self.rec_lc_release;
+            if attempt_moved || cp_moved || lc_moved {
                 self.note_unknown("post-snapshot activity".to_string());
+            }
+            // An attempt-only move voids the attempt
+            // aggregate (above) but leaves channel loss
+            // provable; moved channel counters void only
+            // their own channel's liveness terms.
+            if cp_moved {
+                self.misses_unstable_cp = true;
+            }
+            if lc_moved {
+                self.misses_unstable_lc = true;
             }
             return;
         }
         if self.rec_has_lc_detail {
-            if attempt_moved
-                || m.count != self.recursion_missed
-                || m.lc_map != self.rec_lc_map
+            // Field-by-field only: m.count is the raw
+            // kernel sum while recursion_missed already
+            // nets the whole unmap term, so comparing them
+            // would false-fire whenever unmap misses are
+            // nonzero.
+            let lc_moved = m.lc_map != self.rec_lc_map
                 || m.lc_outer_enter != self.rec_lc_outer_enter
                 || m.lc_outer != self.rec_lc_outer
                 || m.lc_unmap != self.rec_lc_unmap
-            {
+                || m.lc_release != self.rec_lc_release;
+            if attempt_moved || lc_moved {
                 self.note_unknown("post-snapshot activity".to_string());
+            }
+            if lc_moved {
+                self.misses_unstable_lc = true;
             }
             return;
         }
         if attempt_moved || m.count != self.recursion_missed {
             self.note_unknown("post-snapshot activity".to_string());
+        }
+        if m.count.saturating_sub(m.attempt)
+            != self.recursion_missed.saturating_sub(self.attempt_missed)
+        {
+            // No per-channel detail: the channel slice of the
+            // aggregate moved, voiding both channels' liveness
+            // terms. Attempt-only moves leave channel loss
+            // provable, as in the detail branches above.
+            self.misses_unstable_lc = true;
+            self.misses_unstable_cp = true;
         }
     }
 
@@ -2871,6 +2962,11 @@ impl Collector {
                 self.note_unknown("error shutdown".to_string());
                 self.result_state = "error".to_string();
                 self.void_attempt_aggregate("re-read skipped".to_string());
+                // Settlement unproven: the first miss reads
+                // still feed liveness/provenance, so void
+                // both channels' terms explicitly.
+                self.misses_unstable_lc = true;
+                self.misses_unstable_cp = true;
                 return;
             }
         }
@@ -2878,6 +2974,11 @@ impl Collector {
         if !final_stats.ok {
             self.note_unknown("error shutdown".to_string());
             self.void_attempt_aggregate("re-read skipped".to_string());
+            // Settlement unproven: the first miss reads
+            // still feed liveness/provenance, so void
+            // both channels' terms explicitly.
+            self.misses_unstable_lc = true;
+            self.misses_unstable_cp = true;
             return;
         }
         self.stats_final = final_stats;
@@ -3802,58 +3903,77 @@ impl Collector {
         Some((submit_fail, total))
     }
 
-    /// Per-channel program misses; unknown unless exactly provable.
-    fn liveness_misses(&self, is_copy: bool) -> (u64, bool) {
+    /// Per-kind program misses; unknown unless exactly provable.
+    ///
+    /// Returns ((first-kind, second-kind), known): copy splits
+    /// bounce/entry misses from sync misses, lifecycle splits
+    /// map misses from unmap misses. Equations tolerate only
+    /// the kinds on their effects side: a missed sync must
+    /// never excuse a missing copy, nor a missed unmap a
+    /// missing map. Misses stay raw (uncredited): liveness
+    /// tallies exclude skip-sync synths, so a recovered skip
+    /// still leaves a real tally gap the tolerance must cover.
+    fn liveness_misses(&self, is_copy: bool) -> ((u64, u64), bool) {
+        // Settle-unstable counters void their channel's
+        // terms: first reads that moved (or never settled)
+        // must never judge liveness as verified or silent.
+        if is_copy && self.misses_unstable_cp {
+            return ((0, 0), false);
+        }
+        if !is_copy && self.misses_unstable_lc {
+            return ((0, 0), false);
+        }
         let top = u64::MAX;
         if self.rec_has_detail {
-            let mut parts: Vec<u64> = Vec::new();
             if is_copy {
                 // Entry misses and deferrals lose a record unless the exit recovered it.
                 if self.rec_bounce > top - self.rec_deferred {
-                    return (0, false);
+                    return ((0, 0), false);
                 }
                 let have = self.rec_bounce + self.rec_deferred;
                 if self.rec_recovered > have {
-                    return (0, false);
+                    return ((0, 0), false);
                 }
-                parts.push(have - self.rec_recovered);
-                parts.push(self.rec_sync_device);
-                parts.push(self.rec_sync_cpu);
-            } else {
-                // Outer entry/exit misses are excluded like the
-                // record-loss sum: neither program emits
-                // unconditionally, so counting their guard hits
-                // would overstate known loss and mask silence.
-                parts.push(self.rec_lc_map);
-                parts.push(self.rec_lc_unmap);
-            }
-            let mut total = 0u64;
-            for part in parts {
-                if total > top - part {
-                    return (0, false);
+                let bounce = have - self.rec_recovered;
+                if self.rec_sync_device > top - self.rec_sync_cpu {
+                    return ((0, 0), false);
                 }
-                total += part;
+                let sync = self.rec_sync_device + self.rec_sync_cpu;
+                return ((bounce, sync), true);
             }
-            return (total, true);
+            // Outer entry/exit misses are excluded like the
+            // record-loss sum: neither program emits
+            // unconditionally, so counting their guard hits
+            // would overstate known loss and mask silence.
+            return ((self.rec_lc_map, self.rec_lc_unmap), true);
         }
         if !self.has_recursion || !self.attempt_known {
-            return (0, false);
+            return ((0, 0), false);
         }
         if self.attempt_missed > self.recursion_missed {
-            return (0, false);
+            return ((0, 0), false);
         }
         if !self.cfg.has_copy {
-            // Lifecycle-only runs split the aggregate exactly: total minus attempt.
+            // Lifecycle-only runs split from the populated
+            // detail counters when measured; the aggregate
+            // cannot attribute kinds, so an unmeasured
+            // nonzero aggregate voids instead of pooling.
             if is_copy {
-                return (0, false);
+                return ((0, 0), false);
             }
-            return (self.recursion_missed - self.attempt_missed, true);
+            if self.rec_has_lc_detail {
+                return ((self.rec_lc_map, self.rec_lc_unmap), true);
+            }
+            if self.recursion_missed == self.attempt_missed {
+                return ((0, 0), true);
+            }
+            return ((0, 0), false);
         }
         // An aggregate sum of zero proves every channel missed nothing.
         if self.recursion_missed == 0 {
-            return (0, true);
+            return ((0, 0), true);
         }
-        (0, false)
+        ((0, 0), false)
     }
 
     /// Observed-minus-read plus channel misses, with validity.
@@ -3909,26 +4029,30 @@ impl Collector {
         has_cut: bool,
         seen: u64,
         is_copy: bool,
-    ) -> (u64, bool) {
+    ) -> ((u64, u64), bool) {
         let (base, ok) = Self::liveness_channel_base(start, end, has_cut, seen);
         if !ok {
-            return (0, false);
+            return ((0, 0), false);
         }
         let misses = self.liveness_misses(is_copy);
         if !misses.1 {
-            return (0, false);
+            return ((0, 0), false);
         }
+        // Channel transport pools into each kind: a lost
+        // submit could be any record kind, so each kind's
+        // tolerance carries the full base (sound per
+        // equation, looser than a kind-attributed split).
         let top = u64::MAX;
-        if base > top - misses.0 {
-            return (0, false);
+        if base > top - misses.0.0 || base > top - misses.0.1 {
+            return ((0, 0), false);
         }
-        (base + misses.0, true)
+        ((base + misses.0.0, base + misses.0.1), true)
     }
 
     /// Judge hook liveness from the tally and end cuts.
     fn liveness_verdict(&self) -> LivenessVerdict {
-        let mut loss_lc = (0u64, true);
-        let mut loss_cp = (0u64, true);
+        let mut loss_lc = ((0u64, 0u64), true);
+        let mut loss_cp = ((0u64, 0u64), true);
         if self.cfg.has_lifecycle {
             loss_lc = self.liveness_channel_loss(
                 &self.start_vals_lc,
@@ -3953,8 +4077,10 @@ impl Collector {
         // cause-side is tolerated (bounded, documented).
         let (attempt_transport, known_attempt_transport) = self.liveness_attempt_transport();
         let loss = LivenessLoss {
-            lc: loss_lc.0,
-            cp: loss_cp.0,
+            lc_map: loss_lc.0.0,
+            lc_unmap_tol: loss_lc.0.1,
+            cp_bounce: loss_cp.0.0,
+            cp_sync: loss_cp.0.1,
             known_lc: loss_lc.1,
             known_cp: loss_cp.1,
             lc_unmap: if self.rec_has_lc_detail {
@@ -4116,9 +4242,18 @@ impl Collector {
         out.has_baseline_start_ns = true;
         out.baseline_start_ns = self.start_pair_ts;
         out.has_filter_device = self.cfg.has_device_filter;
-        if self.cfg.has_device_filter {
+        out.filter_matched = self.filter_matched;
+        if self.cfg.has_device_filter
+            && self.filter_matched
+            && is_pci_scope(&self.cfg.device_filter)
+        {
             out.filter_device = self.cfg.device_filter.clone();
         }
+        // Mirror the encoder's nameless-emission condition so
+        // assembled sessions carry the key bit the 0.1.5 gate
+        // expects.
+        out.filter_matched_key =
+            out.has_filter_device && !(out.filter_matched && !out.filter_device.is_empty());
         out.finalized = true;
         out.has_end_reason = true;
         out.end_reason = self.stop_reason.clone();
@@ -4189,6 +4324,7 @@ impl Collector {
             lc_cap.hooks.push(HOOK_MAP_OUTER_ENTER.to_string());
             lc_cap.hooks.push(HOOK_MAP_OUTER.to_string());
             lc_cap.hooks.push(HOOK_UNMAP.to_string());
+            lc_cap.hooks.push(HOOK_RELEASE.to_string());
             if !self.cfg.grade.is_empty() {
                 lc_cap.has_grade = true;
                 lc_cap.grade = self.cfg.grade.clone();
@@ -4339,15 +4475,31 @@ impl Collector {
         if self.cfg.has_device_filter {
             // Deliberate narrowing is recorded scope, never
             // loss: the dropped count stays out of the loss
-            // total below.
-            let phrase = format!(
-                "; device selection {} dropped {} non-matching attempts",
-                self.cfg.device_filter,
-                format_u64(self.filtered),
-            );
+            // total below. The literal is named only for a
+            // matched PCI-scope selector (the only admittable
+            // verbatim scope); an unmatched selector, or a
+            // matched non-PCI one, names no literal.
+            let named = self.filter_matched && is_pci_scope(&self.cfg.device_filter);
+            let phrase = if named {
+                format!(
+                    "; device selection {} dropped {} non-matching attempts",
+                    self.cfg.device_filter,
+                    format_u64(self.filtered),
+                )
+            } else if self.filter_matched {
+                format!(
+                    "; device selection matched 1 device, dropped {} non-matching attempts",
+                    format_u64(self.filtered),
+                )
+            } else {
+                format!(
+                    "; device selection matched no devices, dropped {} non-matching attempts",
+                    format_u64(self.filtered),
+                )
+            };
             // The selector alone may span the whole scope
             // bound, so it is named only when the phrase
-            // fits: the exact selector always stays in
+            // fits: a named selector always stays in
             // capture.filters.device, and the elided form
             // still records the dropped count.
             let candidate = scope.clone() + &phrase;
@@ -4448,15 +4600,16 @@ impl Collector {
             // A measured lifecycle total is always a lower
             // bound: triggers bound the counted concealment
             // classes (one hidden synth each), while
-            // idle-context, marker and contention fallbacks
-            // suppress cleanups without any counter, so the
-            // true loss meets or exceeds the count and detail
-            // never claims complete here. The text is pinned
+            // idle-context, unassigned-cleanup and contention
+            // fallbacks suppress cleanups without any counter,
+            // so the true loss meets or exceeds the count and
+            // detail never claims complete here. The text is pinned
             // by the matrix grammar
             // (kernel_matrix.CONCEAL_LABEL); change both
             // together.
             out.q_detail.status = "partial".to_string();
-            out.q_detail.reason += "; lifecycle loss counts are a lower bound";
+            out.q_detail.reason += "; ";
+            out.q_detail.reason += LIFECYCLE_LOWER_BOUND_LABEL;
         }
         if out.q_detail.reason.chars().count() > DETAIL_REASON_MAX_CHARS {
             // Absurd loss magnitudes can overflow the schema
@@ -4612,11 +4765,11 @@ impl Collector {
             out.q_terminal.scope = "capture finalization".to_string();
             out.q_terminal.reason = format!("stop {}: {}", stop.outcome, stop.reason);
         }
-        let record_verdict = verdict_for_session(&out, self.persisted_attempt);
+        let record_verdict = verdict_for_session(&out, self.persisted_detail_total());
         out.has_verdict = true;
         out.verdict_name = record_verdict.name;
         out.verdict_loss_bps = record_verdict.loss_ratio_bps;
-        out.verdict_delivered = self.persisted_attempt;
+        out.verdict_delivered = self.persisted_detail_total();
         for item in &self.cfg.evidence {
             let mut source = truncate_text(&item.source, 128);
             if source.is_empty() {
@@ -4662,7 +4815,11 @@ impl Collector {
             }
             Self::provenance(&mut out, "shutdown.secondary_causes", &joined);
         }
-        if self.rec_has_detail {
+        // Miss counters persist only when they settled:
+        // first reads that moved (or never settled) would
+        // persist a stale exact number; absence means
+        // unknown, never zero.
+        if self.rec_has_detail && !self.misses_unstable_cp {
             Self::provenance(
                 &mut out,
                 "copy.mv_bounce_misses",
@@ -4687,7 +4844,7 @@ impl Collector {
         // Lifecycle detail persists independently of the copy
         // channel (lifecycle-only runs carry it too); the block
         // keeps its historical position after the copy misses.
-        if self.rec_has_lc_detail {
+        if self.rec_has_lc_detail && !self.misses_unstable_lc {
             Self::provenance(
                 &mut out,
                 "lifecycle.mv_map_result_misses",
@@ -4708,8 +4865,13 @@ impl Collector {
                 "lifecycle.mv_unmap_misses",
                 &format_u64(self.rec_lc_unmap),
             );
+            Self::provenance(
+                &mut out,
+                "lifecycle.mv_release_misses",
+                &format_u64(self.rec_lc_release),
+            );
         }
-        if self.rec_has_detail {
+        if self.rec_has_detail && !self.misses_unstable_cp {
             Self::provenance(&mut out, "copy.deferred", &format_u64(self.rec_deferred));
             Self::provenance(&mut out, "copy.recovered", &format_u64(self.rec_recovered));
         }
@@ -8294,6 +8456,34 @@ mod tests {
         }
     }
 
+    fn run_probe_filter(
+        tmp: &TestDir,
+        kernel: &mut ScriptKernel,
+        clock: ScriptClock,
+        signal: ScriptSignal,
+        budget: u64,
+        selector: &str,
+    ) -> ProbeOut {
+        let dir = format!("{}/cap", tmp.as_str());
+        let mut writer = ScriptWriter::new();
+        let mut cfg = base_config(&dir, budget);
+        cfg.has_device_filter = true;
+        cfg.device_filter = selector.to_string();
+        let mut collector = Collector::new(cfg);
+        let mut clock = clock;
+        let mut signal = signal;
+        let result = collector.run(kernel, &mut clock, &mut signal, &mut writer);
+        ProbeOut {
+            exit_code: result.exit_code,
+            end_reason: result.end_reason,
+            outcome: result.outcome,
+            diagnostic: result.diagnostic,
+            events: read_text(&format!("{dir}/events.ndjson")),
+            session: read_text(&format!("{dir}/session.json")),
+            polls_done: kernel.polls_done,
+        }
+    }
+
     fn run_probe_dur(
         tmp: &TestDir,
         kernel: &mut ScriptKernel,
@@ -8399,6 +8589,103 @@ mod tests {
         assert!(!p.session.contains("canary-alice"));
         assert!(!p.events.contains("ffff888012345000"));
         assert!(!p.session.contains("ffff888012345000"));
+        check_integrity(&p.events, &p.session);
+    }
+
+    fn canary_kernel() -> (TestDir, ScriptKernel) {
+        let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
+        let mut kernel = ScriptKernel::new();
+        let base = 1000000000u64;
+        kernel.add_poll(
+            batch_poll(attempt_payload(0, base + 10, 64, "0000:00:0c.0")),
+            1,
+        );
+        kernel.add_poll(
+            batch_poll(attempt_payload(1, base + 11, 64, "ffff888012345000")),
+            1,
+        );
+        kernel.add_poll(
+            batch_poll(attempt_payload(
+                2,
+                base + 12,
+                64,
+                "../../home/canary-alice/x",
+            )),
+            1,
+        );
+        let long_name = "A".repeat(70);
+        kernel.add_poll(batch_poll(attempt_payload(3, base + 13, 64, &long_name)), 1);
+        kernel.add_poll(batch_poll(attempt_payload(4, base + 14, 64, "eth0")), 1);
+        kernel.add_poll(timeout_poll(), 110);
+        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        for _ in 0..4 {
+            kernel.add_stats(stats_ok(5, 5, 0, 0, 0));
+        }
+        cuts(&mut kernel, 5, 320, 5, 320, 0, 0);
+        (tmp, kernel)
+    }
+
+    #[test]
+    fn probe_unmatched_selector_keeps_no_literal() {
+        // Address-shaped selector, nothing matching: the
+        // session keeps matched:false and no literal anywhere.
+        let (tmp, mut kernel) = canary_kernel();
+        let p = run_probe_filter(
+            &tmp,
+            &mut kernel,
+            std_clock(12),
+            ScriptSignal::new(),
+            134217728,
+            "0xffff888012345678",
+        );
+        assert_eq!(p.exit_code, 0);
+        assert_eq!(p.outcome, "finalized");
+        assert!(p.session.contains("\"matched\":false"));
+        assert!(!p.session.contains("ffff888012345678"));
+        assert!(!p.events.contains("ffff888012345678"));
+        assert!(p.session.contains("matched no devices"));
+        check_integrity(&p.events, &p.session);
+    }
+
+    #[test]
+    fn probe_matched_pci_selector_keeps_literal() {
+        let (tmp, mut kernel) = canary_kernel();
+        let p = run_probe_filter(
+            &tmp,
+            &mut kernel,
+            std_clock(12),
+            ScriptSignal::new(),
+            134217728,
+            "0000:00:0c.0",
+        );
+        assert_eq!(p.exit_code, 0);
+        assert_eq!(p.outcome, "finalized");
+        assert!(p.session.contains("\"device\":\"0000:00:0c.0\""));
+        assert!(
+            p.session
+                .contains("device selection 0000:00:0c.0 dropped 4")
+        );
+        check_integrity(&p.events, &p.session);
+    }
+
+    #[test]
+    fn probe_matched_nonpci_selector_withholds_literal() {
+        // "eth0" matches one observed device, but only PCI
+        // scope names verbatim: matched with no literal.
+        let (tmp, mut kernel) = canary_kernel();
+        let p = run_probe_filter(
+            &tmp,
+            &mut kernel,
+            std_clock(12),
+            ScriptSignal::new(),
+            134217728,
+            "eth0",
+        );
+        assert_eq!(p.exit_code, 0);
+        assert_eq!(p.outcome, "finalized");
+        assert!(p.session.contains("\"matched\":true"));
+        assert!(!p.session.contains("\"device\":\"eth0\""));
+        assert!(p.session.contains("matched 1 device"));
         check_integrity(&p.events, &p.session);
     }
 
@@ -10587,15 +10874,15 @@ mod tests {
 
     #[test]
     fn exact_copy_loss_positive_is_partial() {
-        // Others=3, E=10, D=2, R=5: loss is 3+7=10.
+        // Others=2 (unmap 1 excluded), E=10, D=2, R=5: loss is 2+7=9.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run(&tmp, detail_misses8(10, 4, 1, 0, 1, 1, 2, 5, 0));
         assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("detail loss 10 (submit_fail=(0)"));
-        assert!(c.session.contains("recursion_missed=(10)"));
+        assert!(c.session.contains("detail loss 9 (submit_fail=(0)"));
+        assert!(c.session.contains("recursion_missed=(9)"));
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"10\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"9\",")
         );
     }
 
@@ -10619,7 +10906,7 @@ mod tests {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run(&tmp, detail_misses8(10, 4, 1, 0, 1, 1, 2, 5, 3));
         assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("detail loss 13 (submit_fail=(0)"));
+        assert!(c.session.contains("detail loss 12 (submit_fail=(0)"));
         assert!(
             c.session
                 .contains("\"aggregate\":{\"status\":\"partial\",\"loss_count\":\"3\",")
@@ -10922,8 +11209,118 @@ mod tests {
     }
 
     #[test]
+    fn moved_unmap_misses_void_liveness_terms() {
+        // Finding-5 repro: first read zero unmap misses,
+        // second read one. The lifecycle liveness terms go
+        // unknown (never verified on first reads), the
+        // copy channel is unaffected, and a stable pair
+        // stays known.
+        let tmp = TestDir::create("memveil-settle").expect("mkdtemp");
+        let dir = format!("{}/cap", tmp.as_str());
+        let mut cfg = base_config(&dir, 134217728);
+        cfg.has_lifecycle = true;
+        let mut collector = super::Collector::new(cfg);
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 0,
+            attempt: 0,
+            has_lc_detail: true,
+            ..Default::default()
+        };
+        collector.read_misses(&mut kernel);
+        assert!(!collector.misses_unstable_lc);
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 1,
+            attempt: 0,
+            has_lc_detail: true,
+            lc_unmap: 1,
+            ..Default::default()
+        };
+        collector.verify_misses_stable(&mut kernel);
+        assert!(collector.misses_unstable_lc);
+        assert!(!collector.misses_unstable_cp);
+        assert_eq!(collector.liveness_misses(false), ((0, 0), false));
+        // Stable pair: same values twice stays known.
+        let mut collector = super::Collector::new({
+            let mut cfg = base_config(&dir, 134217728);
+            cfg.has_lifecycle = true;
+            cfg
+        });
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 1,
+            attempt: 0,
+            has_lc_detail: true,
+            lc_unmap: 1,
+            ..Default::default()
+        };
+        collector.read_misses(&mut kernel);
+        collector.verify_misses_stable(&mut kernel);
+        assert!(!collector.misses_unstable_lc);
+        assert_eq!(collector.liveness_misses(false), ((0, 1), true));
+    }
+
+    #[test]
+    fn moved_aggregate_without_detail_voids_both_channels() {
+        // No-detail mode: first read zero aggregate, second
+        // read one with the attempt read steady. The channel
+        // slice moved, so both channels' terms go unknown;
+        // an attempt-only move leaves them known.
+        let tmp = TestDir::create("memveil-settle").expect("mkdtemp");
+        let dir = format!("{}/cap", tmp.as_str());
+        let mut cfg = base_config(&dir, 134217728);
+        cfg.has_lifecycle = true;
+        let mut collector = super::Collector::new(cfg);
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 0,
+            attempt: 0,
+            ..Default::default()
+        };
+        collector.read_misses(&mut kernel);
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 1,
+            attempt: 0,
+            ..Default::default()
+        };
+        collector.verify_misses_stable(&mut kernel);
+        assert!(collector.misses_unstable_lc);
+        assert!(collector.misses_unstable_cp);
+        assert_eq!(collector.liveness_misses(false), ((0, 0), false));
+        assert_eq!(collector.liveness_misses(true), ((0, 0), false));
+        // Attempt-only move: channel slice steady, terms known.
+        let mut cfg = base_config(&dir, 134217728);
+        cfg.has_lifecycle = true;
+        let mut collector = super::Collector::new(cfg);
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 0,
+            attempt: 0,
+            ..Default::default()
+        };
+        collector.read_misses(&mut kernel);
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 1,
+            attempt: 1,
+            ..Default::default()
+        };
+        collector.verify_misses_stable(&mut kernel);
+        assert!(!collector.misses_unstable_lc);
+        assert!(!collector.misses_unstable_cp);
+        assert_eq!(collector.liveness_misses(false), ((0, 0), true));
+    }
+
+    #[test]
     fn grown_entry_misses_after_detach_make_loss_unknown() {
-        // E grows after the first read: detail loss unknown, first kept.
+        // E grows after the first read: detail loss unknown,
+        // unsettled counters omitted (never stale-exact).
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run_opts(
             &tmp,
@@ -10938,15 +11335,13 @@ mod tests {
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
-        assert!(
-            c.session
-                .contains("\"source\":\"copy.mv_bounce_misses\",\"interpretation\":\"100\"")
-        );
+        assert!(!c.session.contains("\"source\":\"copy.mv_bounce_misses\""));
     }
 
     #[test]
     fn grown_deferred_after_detach_make_loss_unknown() {
-        // D grows after the first read: detail loss unknown, first kept.
+        // D grows after the first read: detail loss unknown,
+        // unsettled counters omitted (never stale-exact).
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run_opts(
             &tmp,
@@ -10961,15 +11356,94 @@ mod tests {
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
-        assert!(
-            c.session
-                .contains("\"source\":\"copy.deferred\",\"interpretation\":\"10\"")
-        );
+        assert!(!c.session.contains("\"source\":\"copy.deferred\""));
+    }
+
+    fn lc_frame(kind: u16, flags: u16, generation: u64, seq: u64) -> Vec<u8> {
+        // Minimal valid MVLC v2 frame: magic, version, kind,
+        // flags, dir, seq, ktime, size, generation.
+        let mut out = vec![0u8; 44];
+        out[0..4].copy_from_slice(&0x434C_564Du32.to_le_bytes());
+        out[4..6].copy_from_slice(&2u16.to_le_bytes());
+        out[6..8].copy_from_slice(&kind.to_le_bytes());
+        out[8..10].copy_from_slice(&flags.to_le_bytes());
+        out[10..12].copy_from_slice(&0u16.to_le_bytes());
+        out[12..20].copy_from_slice(&seq.to_le_bytes());
+        out[20..28].copy_from_slice(&100u64.to_le_bytes());
+        out[28..36].copy_from_slice(&4096u64.to_le_bytes());
+        out[36..44].copy_from_slice(&generation.to_le_bytes());
+        out
+    }
+
+    fn lc_unmap_frame(generation: u64) -> Vec<u8> {
+        // Flags OK|SKIP_SYNC|GEN_MISS, as outer synths and
+        // unassigned cleanups emit.
+        lc_frame(2, 7, generation, 1)
+    }
+
+    fn lifecycle_collector(dir: &str) -> super::Collector {
+        let mut cfg = base_config(dir, 134217728);
+        cfg.has_lifecycle = true;
+        super::Collector::new(cfg)
+    }
+
+    fn opened_writer(dir: &str) -> ScriptWriter {
+        std::fs::create_dir_all(dir).expect("cap dir");
+        let mut writer = ScriptWriter::new();
+        let created = writer.create(&format!("{dir}/events.ndjson"), 134217728);
+        assert!(created.ok, "{:?}", created.message);
+        writer
+    }
+
+    #[test]
+    fn unmap_skip_excluded_from_published_bound() {
+        // F2: one skipped unmap charges zero on both sums
+        // whether or not a gen-0 unmap was delivered (an
+        // assigned outer synth arrives wire-identical to a
+        // hooked cleanup, so no delivered shape can credit
+        // the repair). The raw counter stays for
+        // liveness/provenance.
+        let tmp = TestDir::create("memveil-f2").expect("mkdtemp");
+        for has_copy_detail in [false, true] {
+            for delivered in [false, true] {
+                let dir = format!("{}/cap-{has_copy_detail}-{delivered}", tmp.as_str());
+                let mut collector = lifecycle_collector(&dir);
+                if delivered {
+                    let mut clock = ScriptClock::new();
+                    let mut signal = ScriptSignal::new();
+                    let mut writer = opened_writer(&dir);
+                    let verdict = collector.admit_lifecycle(
+                        &lc_unmap_frame(0),
+                        &mut clock,
+                        &mut signal,
+                        &mut writer,
+                        u64::MAX,
+                    );
+                    assert_eq!(verdict, "");
+                }
+                let mut kernel = ScriptKernel::new();
+                kernel.misses_out = MissOut {
+                    ok: true,
+                    count: 1,
+                    attempt: 0,
+                    has_copy_detail,
+                    has_lc_detail: true,
+                    lc_unmap: 1,
+                    ..Default::default()
+                };
+                collector.read_misses(&mut kernel);
+                let tag = format!("copy_detail={has_copy_detail} delivered={delivered}");
+                assert!(collector.has_recursion, "{tag}");
+                assert_eq!(collector.recursion_missed, 0, "{tag}");
+                assert_eq!(collector.rec_lc_unmap, 1, "{tag}");
+            }
+        }
     }
 
     #[test]
     fn grown_recovered_after_detach_make_loss_unknown() {
-        // R grows after the first read: detail loss unknown, first kept.
+        // R grows after the first read: detail loss unknown,
+        // unsettled counters omitted (never stale-exact).
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run_opts(
             &tmp,
@@ -10984,10 +11458,7 @@ mod tests {
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
-        assert!(
-            c.session
-                .contains("\"source\":\"copy.recovered\",\"interpretation\":\"110\"")
-        );
+        assert!(!c.session.contains("\"source\":\"copy.recovered\""));
     }
 
     #[test]
@@ -11165,10 +11636,7 @@ mod tests {
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
-        assert!(
-            c.session
-                .contains("\"source\":\"copy.mv_bounce_misses\",\"interpretation\":\"100\"")
-        );
+        assert!(!c.session.contains("\"source\":\"copy.mv_bounce_misses\""));
         assert!(
             c.session
                 .contains("\"aggregate\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
@@ -11246,6 +11714,61 @@ mod tests {
             c.session
                 .contains("attempt program skips unknown (re-read skipped)")
         );
+    }
+
+    #[test]
+    fn confirm_poll_error_voids_channel_liveness_terms() {
+        // F5: a failed confirm poll skips settlement, so both
+        // channels' liveness terms void even though the first
+        // miss read was valid.
+        let tmp = TestDir::create("memveil-settle").expect("mkdtemp");
+        let dir = format!("{}/cap", tmp.as_str());
+        let mut cfg = base_config(&dir, 134217728);
+        cfg.has_lifecycle = true;
+        let mut collector = super::Collector::new(cfg);
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 0,
+            attempt: 0,
+            ..Default::default()
+        };
+        collector.read_misses(&mut kernel);
+        assert!(!collector.misses_unstable_lc);
+        // No scripted polls: the first confirm poll errors.
+        collector.confirm(&mut kernel);
+        assert!(collector.misses_unstable_lc);
+        assert!(collector.misses_unstable_cp);
+        assert_eq!(collector.liveness_misses(false), ((0, 0), false));
+        assert_eq!(collector.liveness_misses(true), ((0, 0), false));
+    }
+
+    #[test]
+    fn confirm_stats_error_voids_channel_liveness_terms() {
+        // F5: a failed confirm stats read skips settlement, so
+        // both channels' liveness terms void even though the
+        // first miss read was valid.
+        let tmp = TestDir::create("memveil-settle").expect("mkdtemp");
+        let dir = format!("{}/cap", tmp.as_str());
+        let mut cfg = base_config(&dir, 134217728);
+        cfg.has_lifecycle = true;
+        let mut collector = super::Collector::new(cfg);
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            count: 0,
+            attempt: 0,
+            ..Default::default()
+        };
+        collector.read_misses(&mut kernel);
+        assert!(!collector.misses_unstable_lc);
+        kernel.add_poll(timeout_poll(), super::CONFIRM_POLLS);
+        // No scripted stats: the confirm stats read fails.
+        collector.confirm(&mut kernel);
+        assert!(collector.misses_unstable_lc);
+        assert!(collector.misses_unstable_cp);
+        assert_eq!(collector.liveness_misses(false), ((0, 0), false));
+        assert_eq!(collector.liveness_misses(true), ((0, 0), false));
     }
 
     #[test]
@@ -11355,7 +11878,10 @@ mod tests {
         // nothing; outer emits only fail-path synths), so counting
         // their nesting-driven guard hits as record loss overstates
         // it and trips honest over-report checks. They persist as
-        // provenance only.
+        // provenance only. The hooked unmap is excluded too: a
+        // later assigned synth can repair the skip while arriving
+        // wire-identical to a hooked record, so the 11 unmap
+        // misses charge nothing and only the 7 map misses remain.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let misses = MissOut {
             ok: true,
@@ -11369,7 +11895,7 @@ mod tests {
         };
         let c = one_lc_run(&tmp, misses);
         assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("recursion_missed=(18)"));
+        assert!(c.session.contains("recursion_missed=(7)"));
         assert!(c.session.contains("lifecycle.mv_map_enter_misses"));
         assert!(c.session.contains("lifecycle.mv_map_outer_misses"));
     }
@@ -11518,7 +12044,7 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"18\",")
+                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"7\",")
         );
     }
 
@@ -12644,7 +13170,7 @@ mod tests {
 {"schema_version":"0.1.1","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","profile_id":"test-profile-1","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{"profile_id":"test-profile-1"},"value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"algorithm":"sha256","events_bytes":"2168","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"7e4f612a4f54e91938d3e5850d243a8ab40945a88ab0deb283b82c8257d3a24e","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","marker":"0","counter_snapshot":"4"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No observer context in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without pending operation)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without pending operation","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0","delivered":"0"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; v1 copy wire carries no mapping identity","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No observer context in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without pending operation)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without pending operation","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     // Slow identity-budget crossing (~3 min in debug builds): run explicitly with
     // -- --ignored. The boundary is proven; the cost is per-line SHA-256 + encode.
     #[test]

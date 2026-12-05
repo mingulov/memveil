@@ -37,6 +37,9 @@ pub const HOOK_MAP_OUTER_ENTER: &str = "fentry:swiotlb_map";
 pub const HOOK_MAP_OUTER: &str = "fexit:swiotlb_map";
 /// Unmap probe hook identity.
 pub const HOOK_UNMAP: &str = "fentry:__swiotlb_tbl_unmap_single";
+/// Release probe hook identity (session attribution only;
+/// the silent deleter emits no records).
+pub const HOOK_RELEASE: &str = "fentry:swiotlb_release_slots";
 /// Sync-for-device probe hook identity.
 pub const HOOK_SYNC_DEVICE: &str = "fentry:__swiotlb_sync_single_for_device";
 /// Sync-for-cpu probe hook identity.

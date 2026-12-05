@@ -27,6 +27,7 @@ FILTER_FUNCS = "/sys/kernel/tracing/available_filter_functions"
 WANT_FUNCS = {
     "map": "swiotlb_tbl_map_single",
     "unmap": "__swiotlb_tbl_unmap_single",
+    "rel": "swiotlb_release_slots",
     "copy": "swiotlb_bounce",
     "syncc": "__swiotlb_sync_single_for_cpu",
     "syncd": "__swiotlb_sync_single_for_device",
@@ -526,15 +527,16 @@ def run(argv):
     if "attempt-trace" in admitted:
         need.append("tp")
     if "mapping-lifecycle" in admitted:
-        need.extend(["map", "unmap"])
+        need.extend(["map", "unmap", "rel"])
     if "copy-actual" in admitted:
         need.extend(["copy", "syncc", "syncd"])
     keep = [p for p in need if p not in omitted]
     if not keep:
         fail("no oracle probes for admitted caps %s (omitted %s)"
              % (admitted, omitted))
-    omit_for_oracle = [p for p in ("tp", "map", "unmap", "copy",
-                                   "syncc", "syncd") if p not in keep]
+    omit_for_oracle = [p for p in ("tp", "map", "unmap", "rel",
+                                   "copy", "syncc", "syncd")
+                       if p not in keep]
     try:
         oracle_mode = select_oracle_mode(btf_present, keep)
     except ValueError as exc:

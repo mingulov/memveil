@@ -26,8 +26,8 @@ use crate::capture::correlation::rollup_correlation;
 use crate::model::event::Event;
 use crate::model::metric::{Finding, Metric};
 use crate::model::report::{
-    Report, ReportCap, ReportEnv, incomplete_finding_severity, terminal_loss_leg,
-    verdict_for_counts,
+    LIFECYCLE_LOWER_BOUND_LABEL, Report, ReportCap, ReportEnv, detail_loss_is_lower_bound,
+    incomplete_finding_severity, terminal_loss_leg, verdict_for_counts,
 };
 use crate::model::session::{Capability, Channel, Session, truncate_codepoints};
 use crate::model::validate::{checked_add, format_u64};
@@ -270,6 +270,14 @@ fn attempt_lower_bound(session: &Session) -> bool {
     session.q_aggregate.reason.contains(label)
 }
 
+fn lifecycle_lower_bound(session: &Session) -> bool {
+    // True when the producer's detail loss is a lower bound:
+    // lifecycle captures always ship one (conditional
+    // fail-path synths escape exact counting). Shared with
+    // the record verdict so the two agree.
+    detail_loss_is_lower_bound(session)
+}
+
 fn rollup_split_relations(mapping: &Channel, copy: &Channel, sync: &Channel) -> Channel {
     // Analyzer aggregate over the three relation classes.
     //
@@ -356,6 +364,7 @@ fn echo_cap(out: &mut Report, name: &str, cap: &Capability) {
 pub struct AttemptAnalyzer {
     session: Session,
     total_count: usize,
+    detail_total: usize,
     total_bytes: u64,
     total_overflow: bool,
     total_summands: Vec<u64>,
@@ -400,6 +409,7 @@ impl AttemptAnalyzer {
         Self {
             session,
             total_count: 0,
+            detail_total: 0,
             total_bytes: 0,
             total_overflow: false,
             total_summands: Vec::new(),
@@ -460,12 +470,20 @@ impl AttemptAnalyzer {
         // Without a capture filter the totals cover every recorded
         // device; with one, only the filtered subset was recorded, so
         // the literal filter stays in the scope instead of claiming
-        // all devices. The literal is named only when the complete
-        // scope fits the report bound; otherwise the scope elides to
-        // `recorded devices (filtered)` and the flag preserves the
-        // exact selector in the report limitations.
+        // all devices. A matched literal is named only when the
+        // complete scope fits the report bound; otherwise the scope
+        // elides to `recorded devices (filtered)` and the flag
+        // preserves the exact selector in the report limitations.
+        // An unmatched filter, or a matched non-PCI one, names no
+        // literal (none persisted).
         let phrase = if self.session.has_filter_device {
-            format!("recorded devices (filter: {})", self.session.filter_device)
+            if !self.session.filter_device.is_empty() {
+                format!("recorded devices (filter: {})", self.session.filter_device)
+            } else if self.session.filter_matched {
+                "recorded devices (filtered)".to_string()
+            } else {
+                "recorded devices (filter matched no devices)".to_string()
+            }
         } else {
             "all devices".to_string()
         };
@@ -487,17 +505,22 @@ impl AttemptAnalyzer {
             self.consume_gap(ev);
         } else if ev.kind == "map_result" {
             self.saw_map = true;
+            self.detail_total += 1;
         } else if ev.kind == "copy" {
             self.saw_copy = true;
+            self.detail_total += 1;
         } else if ev.kind == "unmap" {
             self.saw_unmap = true;
+            self.detail_total += 1;
         } else if ev.kind == "sync_request" {
             self.saw_sync = true;
+            self.detail_total += 1;
         }
     }
 
     fn consume_bounce(&mut self, ev: &Event) {
         self.total_count += 1;
+        self.detail_total += 1;
         if !self.has_detail_ts {
             self.has_detail_ts = true;
             self.detail_min_ts = ev.ts_ns;
@@ -822,6 +845,18 @@ impl AttemptAnalyzer {
                 ch.status = "partial".to_string();
             }
             ch.reason += "; attempt loss counts are a lower bound before 6.7";
+        }
+        if lifecycle_lower_bound(&self.session) {
+            // A lower bound is not a known loss: the verdict
+            // must not render partial_known_loss with an
+            // exact-looking ratio. The count stays available
+            // in the input session, never in this verdict.
+            if ch.status == "complete_for_scope" {
+                ch.status = "partial".to_string();
+            }
+            ch.has_loss_count = false;
+            ch.reason += "; ";
+            ch.reason += LIFECYCLE_LOWER_BOUND_LABEL;
         }
         ch
     }
@@ -1671,15 +1706,20 @@ impl AttemptAnalyzer {
         }
         self.compare_counters(&mut out);
         // The verdict judges the detail measurement: delivered counts
-        // bounce_attempt records only, matching the collector's
-        // persisted_attempt on intact loads (gap markers and closing
-        // records belong to neither side). The counters leg is the
-        // cross-check above; the terminal leg reuses the record-side
-        // stop predicate, so the report verdict is never better than
-        // the record verdict. It is computed before the finding so
-        // bounded zero-loss incompleteness demotes to a note.
+        // all five detail kinds, matching the collector's
+        // persisted detail total on intact loads (gap markers and
+        // closing records belong to neither side). The counters leg
+        // is the cross-check above; the terminal leg reuses the
+        // record-side stop predicate, so the report verdict is never
+        // better than the record verdict. It is computed before the
+        // finding so bounded zero-loss incompleteness demotes to a
+        // note.
         let term = terminal_loss_leg(&out.q_terminal.status, &self.session.stop);
-        out.detail_delivered = self.total_count as u64;
+        // The headline ratio covers the full delivered
+        // detail stream: the loss numerator spans selected
+        // channels, so a bounce-only denominator would
+        // overstate it.
+        out.detail_delivered = self.detail_total as u64;
         out.verdict = verdict_for_counts(
             !out.counter_disagreement,
             out.q_detail.has_loss_count,
@@ -1688,7 +1728,7 @@ impl AttemptAnalyzer {
             term.0,
             term.1,
             term.2,
-            self.total_count as u64,
+            self.detail_total as u64,
         );
         let mut causes: Vec<String> = Vec::new();
         let mut refs: Vec<String> = Vec::new();
@@ -1769,7 +1809,7 @@ impl AttemptAnalyzer {
                     .to_string(),
             });
         }
-        if self.scope_elided {
+        if self.scope_elided && !self.session.filter_device.is_empty() {
             // The reader bounds the recorded selector to 256
             // characters, so this limitation always fits the
             // 1024-character report budget. Fixed notes always
@@ -1778,6 +1818,22 @@ impl AttemptAnalyzer {
                 "Device scope elided to fit the 256-character report bound; capture recorded devices (filter: {}).",
                 self.session.filter_device
             ));
+        }
+        if self.session.has_filter_device && !self.session.filter_matched {
+            // Unmatched selectors persist no literal (arbitrary
+            // untrusted text), so the scope fact stands alone.
+            self.note_fixed("Capture device selector matched no devices.".to_string());
+        }
+        if self.session.has_filter_device
+            && self.session.filter_matched
+            && self.session.filter_device.is_empty()
+        {
+            // A matched non-PCI selector withholds its literal
+            // like the catalog; only PCI scope names verbatim.
+            self.note_fixed(
+                "Capture device selector matched outside PCI name scope; the literal is not retained."
+                    .to_string(),
+            );
         }
         self.merge_limitations(&mut out);
         out
@@ -1942,7 +1998,7 @@ mod tests {
     use crate::capture::reader::{default_limits, read_capture};
     use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap};
     use crate::model::metric::Metric;
-    use crate::model::report::Report;
+    use crate::model::report::{Report, verdict_for_session};
     use crate::model::session::Channel;
     use crate::model::session::Session;
 
@@ -1976,6 +2032,130 @@ mod tests {
                 }
             })
             .unwrap_or_else(|| panic!("metric not found: {name} [{device}]"))
+    }
+
+    fn detail_event(kind: &str) -> Event {
+        Event {
+            kind: kind.to_string(),
+            source_measurement: "observed".to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn loss_session(detail_loss: u64, lifecycle_bound: bool) -> Session {
+        Session {
+            window_start_ns: 0,
+            window_end_ns: 1_000_000_000,
+            finalized: true,
+            q_detail: Channel {
+                status: "partial".to_string(),
+                has_loss_count: true,
+                loss_count: detail_loss,
+                reason: if lifecycle_bound {
+                    "Detail loss 1; lifecycle loss counts are a lower bound".to_string()
+                } else {
+                    "Detail loss 1".to_string()
+                },
+                ..Default::default()
+            },
+            q_terminal: Channel {
+                status: "complete_for_scope".to_string(),
+                has_loss_count: true,
+                loss_count: 0,
+                ..Default::default()
+            },
+            stop: crate::model::session::StopState {
+                outcome: "complete".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn lifecycle_bound_forces_unknown_verdict() {
+        // A lifecycle lower bound of zero must never render
+        // partial_known_loss with an exact-looking ratio: the
+        // detail leg is unknown, so the verdict carries the
+        // lower-bound marker instead.
+        let mut a = AttemptAnalyzer::new(loss_session(0, true));
+        for _ in 0..10 {
+            a.consume(&bounce_event("dev", "op", 8));
+        }
+        let rep = a
+            .finish(1_000_000_000, false, false, false)
+            .expect("finish");
+        assert_eq!(rep.verdict.name, "partial_unknown_loss");
+        assert!(
+            rep.q_detail
+                .reason
+                .contains("lifecycle loss counts are a lower bound")
+        );
+        assert!(!rep.q_detail.has_loss_count);
+    }
+
+    #[test]
+    fn record_replay_agree_on_intact_bound_capture() {
+        // F6: record and replay read the same lower-bound
+        // predicate, so their verdicts agree on an intact
+        // capture instead of record claiming known loss.
+        let session = loss_session(0, true);
+        let record = verdict_for_session(&session, 10);
+        assert_eq!(record.name, "partial_unknown_loss");
+        let mut a = AttemptAnalyzer::new(session);
+        for _ in 0..10 {
+            a.consume(&bounce_event("dev", "op", 8));
+        }
+        let rep = a
+            .finish(1_000_000_000, false, false, false)
+            .expect("finish");
+        assert_eq!(rep.verdict.name, record.name);
+        assert_eq!(rep.verdict.loss_ratio_bps, record.loss_ratio_bps);
+    }
+
+    #[test]
+    fn known_loss_without_bound_stays_known() {
+        // Control: without the lifecycle label the same
+        // zero-loss capture keeps its known verdict.
+        let mut a = AttemptAnalyzer::new(loss_session(0, false));
+        for _ in 0..10 {
+            a.consume(&bounce_event("dev", "op", 8));
+        }
+        let rep = a
+            .finish(1_000_000_000, false, false, false)
+            .expect("finish");
+        assert_eq!(rep.verdict.name, "partial_known_loss");
+        assert!(rep.q_detail.has_loss_count);
+    }
+
+    #[test]
+    fn headline_ratio_covers_full_detail() {
+        // One lost record over 100 attempts plus 900 other
+        // detail records: 9 basis points over the full
+        // stream, not 99 over attempts alone.
+        let mut a = AttemptAnalyzer::new(loss_session(1, false));
+        for _ in 0..100 {
+            a.consume(&bounce_event("dev", "op", 8));
+        }
+        for _ in 0..300 {
+            a.consume(&detail_event("map_result"));
+        }
+        for _ in 0..300 {
+            a.consume(&detail_event("copy"));
+        }
+        for _ in 0..200 {
+            a.consume(&detail_event("unmap"));
+        }
+        for _ in 0..100 {
+            a.consume(&detail_event("sync_request"));
+        }
+        assert_eq!(a.total_count, 100);
+        assert_eq!(a.detail_total, 1000);
+        let rep = a
+            .finish(1_000_000_000, false, false, false)
+            .expect("finish");
+        assert_eq!(rep.detail_delivered, 1000);
+        assert_eq!(rep.verdict.loss_ratio_bps, 9);
     }
 
     fn aggregate_metric<'a>(rep: &'a Report, name: &str) -> &'a Metric {
@@ -2931,6 +3111,7 @@ mod tests {
         let mut s = r.session.clone();
         s.has_filter_device = true;
         s.filter_device = selector.to_string();
+        s.filter_matched = true;
         let mut a = AttemptAnalyzer::new(s);
         let mut r2 = read_capture(&fixture(dir), false, default_limits()).expect("read");
         while r2.has_more().expect("has_more") {
@@ -2975,6 +3156,49 @@ mod tests {
         assert!(ohead.scope.chars().count() <= 256);
         assert!(ohead.scope.contains("recorded devices (filtered)"));
         assert!(has_limitation(&over, &past));
+    }
+
+    fn analyze_with_matched_nameless(dir: &str) -> Report {
+        let r = read_capture(&fixture(dir), false, default_limits()).expect("read");
+        let mut s = r.session.clone();
+        s.has_filter_device = true;
+        s.filter_matched = true;
+        s.filter_device.clear();
+        let mut a = AttemptAnalyzer::new(s);
+        let mut r2 = read_capture(&fixture(dir), false, default_limits()).expect("read");
+        while r2.has_more().expect("has_more") {
+            a.consume(&r2.next_event().expect("next"));
+        }
+        a.finish(r.session.window_end_ns, r.partial, false, false)
+            .expect("finish")
+    }
+
+    #[test]
+    fn unmatched_filter_names_no_literal() {
+        // The fixture's own unmatched filter renders without
+        // any literal: scope and limitation carry the fact.
+        let rep = analyze("tests/fixtures/reader/selection-unmatched", false);
+        let head = metric_by_name(&rep, "bounce_attempts", "");
+        assert!(
+            head.scope
+                .contains("recorded devices (filter matched no devices)"),
+            "{}",
+            head.scope
+        );
+        assert!(!head.scope.contains("filter:"), "{}", head.scope);
+        assert!(has_limitation(&rep, "matched no devices"));
+    }
+
+    #[test]
+    fn matched_nonpci_filter_withholds_literal() {
+        let rep = analyze_with_matched_nameless("tests/fixtures/reader/selection-unmatched");
+        let head = metric_by_name(&rep, "bounce_attempts", "");
+        assert!(
+            head.scope.contains("recorded devices (filtered)"),
+            "{}",
+            head.scope
+        );
+        assert!(has_limitation(&rep, "outside PCI name scope"));
     }
 
     #[test]

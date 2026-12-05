@@ -194,6 +194,19 @@ def main():
           p.stderr.count("matches no known device") == 1,
           repr(p.stderr))
 
+    # Replay over an unmatched selection: the scope names no
+    # literal (none persisted) and the run still succeeds.
+    SUN = os.path.join(REPO, "tests", "fixtures", "reader",
+                       "selection-unmatched")
+    p = run(["top", "--interval", "1s", SUN])
+    check("sel-unmatched-exit", p.returncode == 0,
+          "exit %d: %s" % (p.returncode, p.stderr))
+    check("sel-unmatched-scope",
+          "(filter matched no devices)" in p.stdout,
+          repr(p.stdout))
+    check("sel-unmatched-no-literal",
+          "never-seen" not in p.stdout + p.stderr)
+
     # Hostile filter bytes: the header stays one line with no
     # terminal escape, and the warning echoes the same escape.
     hostile = "a\x1b[2J\nb\tc\rd\x07e\x7ff"

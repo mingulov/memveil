@@ -71,6 +71,12 @@ activity on the recording machine.
 Payload bytes, encryption keys, PINs, hashes of captured
 content, raw virtual or DMA addresses, full command lines,
 environment dumps, hostnames, usernames, or IP/MAC addresses.
+A `record --device` selector persists verbatim only when it
+matched an observed PCI-scope device name; an unmatched
+selector, or a matched non-PCI one, keeps no literal (the
+session records `matched` with no `device` key), since
+either is arbitrary text outside the admittable scope
+(see [recording selection](recording-selection.md)).
 Verifier tails keep this promise by construction: kernel
 address patterns (`0x` + 8-16 hex digits, bare `ffff` +
 12 hex) are redacted to `0xADDR` before the tail is capped

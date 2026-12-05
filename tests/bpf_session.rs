@@ -251,6 +251,16 @@ fn open_rejects_garbage() {
 }
 
 #[test]
+fn open_accepts_fresh_lifecycle_elf() {
+    // Live regression: the five-program lifecycle object
+    // (three fentry sections with mv_release) must open.
+    // The section-count gate pins exact counts, so a stale
+    // count refuses the current build here, not in a guest.
+    let bytes = channel_bytes(Channel::Lifecycle);
+    Session::open(&bytes, "mv_lifecycle").expect("fresh lifecycle ELF must open");
+}
+
+#[test]
 fn frozen_specs_pinned() {
     let attempt = attempt_specs("swiotlb", "swiotlb_bounced");
     assert_eq!(attempt.len(), 1);
@@ -262,7 +272,13 @@ fn frozen_specs_pinned() {
     let names: Vec<&str> = lifecycle.iter().map(|spec| spec.program.as_str()).collect();
     assert_eq!(
         names,
-        ["mv_map_result", "mv_map_enter", "mv_map_outer", "mv_unmap"]
+        [
+            "mv_map_result",
+            "mv_map_enter",
+            "mv_map_outer",
+            "mv_unmap",
+            "mv_release"
+        ]
     );
     assert!(matches!(lifecycle[0].kind, AttachKind::FExit));
     assert_eq!(lifecycle[0].target_a, "swiotlb_tbl_map_single");
@@ -272,6 +288,8 @@ fn frozen_specs_pinned() {
     assert_eq!(lifecycle[2].target_a, "swiotlb_map");
     assert!(matches!(lifecycle[3].kind, AttachKind::FEntry));
     assert_eq!(lifecycle[3].target_a, "__swiotlb_tbl_unmap_single");
+    assert!(matches!(lifecycle[4].kind, AttachKind::FEntry));
+    assert_eq!(lifecycle[4].target_a, "swiotlb_release_slots");
     let copy = copy_specs();
     let names: Vec<&str> = copy.iter().map(|spec| spec.program.as_str()).collect();
     assert_eq!(
@@ -594,6 +612,21 @@ fn live_attach_rollback_and_reattach() {
     attempt.load().expect("load attempt");
     lifecycle.load().expect("load lifecycle");
     copy.load().expect("load copy");
+    // Pin the info gate's LRU arm live: the retired-proofs
+    // map must report its frozen geometry through map_info.
+    // (`BPF_MAP_TYPE_LRU_HASH` is 9; the const is crate-only.)
+    let retired = lifecycle
+        .map_info("mv_lc_retired")
+        .expect("retired map info");
+    assert_eq!(
+        (
+            retired.map_type,
+            retired.key_size,
+            retired.value_size,
+            retired.max_entries
+        ),
+        (9, 16, 8, 1024)
+    );
     let offsets = resolve_attempt_offsets().expect("resolve attempt offsets");
     attempt.install_offsets(&offsets.table).expect("install");
     let Some(table) = live_copy_table_or_skip("live_attach_rollback_and_reattach") else {

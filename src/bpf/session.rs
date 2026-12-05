@@ -101,7 +101,7 @@ impl Channel {
     fn expected_sections(self) -> &'static [(&'static str, usize)] {
         match self {
             Channel::Attempt => &[("tracepoint/", 1)],
-            Channel::Lifecycle => &[("fentry/", 2), ("fexit/", 2)],
+            Channel::Lifecycle => &[("fentry/", 3), ("fexit/", 2)],
             Channel::Copy => &[("fentry/", 3), ("fexit/", 1)],
         }
     }
@@ -577,9 +577,14 @@ fn check_elf(elf: &[u8], channel: Channel) -> Result<(), SessionError> {
 }
 
 /// Borrow the map data for the supported info/read/write map types.
+/// The admitted variants mirror
+/// [`super::maps::INFO_SUPPORTED_MAP_TYPES`]; a new frozen map type
+/// needs both lists extended together.
 fn array_data<'a>(map: &'a Map, name: &str) -> Result<&'a MapData, SessionError> {
     match map {
-        Map::Array(data) | Map::RingBuf(data) | Map::HashMap(data) => Ok(data),
+        Map::Array(data) | Map::RingBuf(data) | Map::HashMap(data) | Map::LruHashMap(data) => {
+            Ok(data)
+        }
         _ => Err(SessionError::Map(format!(
             "map `{}`: unsupported map type for info",
             refusal_name(name)
@@ -1869,6 +1874,7 @@ mod tests {
             ("mv_map_enter", AttachKind::FEntry, "swiotlb_map"),
             ("mv_map_outer", AttachKind::FExit, "swiotlb_map"),
             ("mv_unmap", AttachKind::FEntry, "__swiotlb_tbl_unmap_single"),
+            ("mv_release", AttachKind::FEntry, "swiotlb_release_slots"),
             ("mv_bounce", AttachKind::FEntry, "swiotlb_bounce"),
             ("mv_bounce_exit", AttachKind::FExit, "swiotlb_bounce"),
             (
@@ -2053,6 +2059,53 @@ mod tests {
         assert_eq!(declared.len(), 4);
         check_declared_maps(Channel::Copy, &declared).expect("C copy shape must pre-pass");
         assert!(declared_map_specs(b"not an elf").is_none());
+    }
+
+    #[test]
+    fn info_gate_admits_frozen_map_types() {
+        // Live regression: the post-load geometry walk (`live_geometry`
+        // via `array_data`) refused the LRU retired-proofs map the
+        // frozen lifecycle object declares, failing the guest row
+        // after a successful load. Every map type the frozen sets
+        // and the linked objects declare must sit in the info
+        // gate's allowlist, or the failure repeats live.
+        // Unprivileged: parse only.
+        use crate::bpf::maps::INFO_SUPPORTED_MAP_TYPES;
+        let admitted = |map_type: u32| INFO_SUPPORTED_MAP_TYPES.contains(&map_type);
+        for channel in [Channel::Attempt, Channel::Lifecycle, Channel::Copy] {
+            for spec in expected_maps(channel) {
+                assert!(
+                    admitted(spec.map_type),
+                    "{channel} frozen map {} has type {} outside the info gate",
+                    spec.name,
+                    spec.map_type
+                );
+            }
+        }
+        for spec in crate::bpf::maps::expected_copy_maps_c() {
+            assert!(
+                admitted(spec.map_type),
+                "C copy map {} has type {} outside the info gate",
+                spec.name,
+                spec.map_type
+            );
+        }
+        for (channel, var) in [
+            (Channel::Attempt, env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH")),
+            (Channel::Lifecycle, env!("DEP_MEMVEIL_EBPF_LIFECYCLE_PATH")),
+            (Channel::Copy, env!("DEP_MEMVEIL_EBPF_COPY_PATH")),
+        ] {
+            let elf = std::fs::read(var).expect("read embedded object");
+            let declared = declared_map_specs(&elf).expect("embedded object must parse");
+            for spec in &declared {
+                assert!(
+                    admitted(spec.map_type),
+                    "{channel} linked map {} has type {} outside the info gate",
+                    spec.name,
+                    spec.map_type
+                );
+            }
+        }
     }
 
     #[test]

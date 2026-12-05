@@ -74,6 +74,19 @@ def test_preflip_gains_frozen_tracing():
     assert caps["mapping-lifecycle"]["status"] == "supported"
     assert caps["mapping-lifecycle"]["reason"] == "lr"
     assert caps["copy-actual"]["hooks"] == list(m.CP_HOOK_NAMES)
+    # Literal per-capability pin: index slicing must hand the
+    # release hook to lifecycle and the bounce hook to copy.
+    assert m.LC_HOOK_NAMES == [
+        "fexit:swiotlb_tbl_map_single", "fentry:swiotlb_map",
+        "fexit:swiotlb_map",
+        "fentry:__swiotlb_tbl_unmap_single",
+        "fentry:swiotlb_release_slots"]
+    assert m.CP_HOOK_NAMES == [
+        "fentry:__swiotlb_sync_single_for_device",
+        "fentry:__swiotlb_sync_single_for_cpu",
+        "fentry:swiotlb_bounce"]
+    assert caps["mapping-lifecycle"]["hooks"] == list(
+        m.LC_HOOK_NAMES)
 
 
 @NEED_BUILDS

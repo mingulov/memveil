@@ -17,6 +17,21 @@ pub const BPF_MAP_TYPE_HASH: u32 = 1;
 pub const BPF_MAP_TYPE_ARRAY: u32 = 2;
 /// `BPF_MAP_TYPE_RINGBUF` (`linux/bpf.h`).
 pub const BPF_MAP_TYPE_RINGBUF: u32 = 27;
+/// `BPF_MAP_TYPE_LRU_HASH` (`linux/bpf.h`).
+pub const BPF_MAP_TYPE_LRU_HASH: u32 = 9;
+
+/// BPF map types the session info gate accepts. `array_data` in
+/// `session.rs` admits exactly these variants; keep the two lists
+/// in sync (a frozen map whose type leaves this list loads in the
+/// kernel and then fails the post-load geometry walk live). The
+/// offline regression test is the only consumer.
+#[allow(dead_code)]
+pub(crate) const INFO_SUPPORTED_MAP_TYPES: &[u32] = &[
+    BPF_MAP_TYPE_ARRAY,
+    BPF_MAP_TYPE_HASH,
+    BPF_MAP_TYPE_LRU_HASH,
+    BPF_MAP_TYPE_RINGBUF,
+];
 
 /// Live geometry of one map, as the kernel reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +91,7 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
             MapSpec::named("mv_gen_table", BPF_MAP_TYPE_HASH, 16, 8, 32768),
             MapSpec::named("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
             MapSpec::named("mv_lc_pending", BPF_MAP_TYPE_HASH, 32, 32, 1024),
-            MapSpec::named("mv_unmap_seen", BPF_MAP_TYPE_HASH, 16, 8, 1024),
+            MapSpec::named("mv_lc_retired", BPF_MAP_TYPE_LRU_HASH, 16, 8, 1024),
         ],
         Channel::Copy => vec![
             counts(),

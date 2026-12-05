@@ -85,6 +85,11 @@
       "count": 1,
       "id": "tests/vm/test_peer_oracle.py",
       "reason": "peer leg needs MEMVEIL_VM_PEER=1"
+    },
+    {
+      "count": 1,
+      "id": "tests/vm/test_stress_consumer.py",
+      "reason": "stress armed run needs MEMVEIL_VM_STRESS=1"
     }
   ]
 }

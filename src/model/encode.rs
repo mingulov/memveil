@@ -23,7 +23,7 @@ use super::journal_session::encode_journal_session;
 use super::regions::RegionObservation;
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, SESSION_SCHEMA_VERSION,
-    SESSION_SCHEMA_VERSION_INTEGRITY, Session, StopState,
+    SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_INTEGRITY, Session, StopState,
 };
 use std::fmt;
 
@@ -703,7 +703,23 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     buf.push(b'{');
     put_key(&mut buf, "schema_version")?;
     if s.has_journal {
+        if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
+            // Journal 0.2.0 has no matched key (frozen
+            // contract): a nameless filter cannot encode
+            // there. Refuse instead of emitting output the
+            // reader must reject; journal admission will
+            // version this properly.
+            return Err(EncodeError::new(
+                "filters",
+                "journal admits no nameless filter",
+            ));
+        }
         put_str(&mut buf, JOURNAL_SCHEMA_VERSION)?;
+    } else if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
+        // Same nameless-emission condition as the filters
+        // body below: any state encoding a matched key
+        // labels 0.1.5, so output always reparses.
+        put_str(&mut buf, SESSION_SCHEMA_VERSION_FILTERED)?;
     } else if s.has_integrity {
         put_str(&mut buf, SESSION_SCHEMA_VERSION_INTEGRITY)?;
     } else {
@@ -783,8 +799,13 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     put_key(&mut buf, "filters")?;
     buf.push(b'{');
     if s.has_filter_device {
-        put_key(&mut buf, "device")?;
-        put_str(&mut buf, &s.filter_device)?;
+        if s.filter_matched && !s.filter_device.is_empty() {
+            put_key(&mut buf, "device")?;
+            put_str(&mut buf, &s.filter_device)?;
+        } else {
+            put_key(&mut buf, "matched")?;
+            put_bool(&mut buf, s.filter_matched);
+        }
     }
     buf.extend_from_slice(b"}");
     buf.push(b',');
@@ -1436,6 +1457,7 @@ mod tests {
         s.baseline_start_ns = 5;
         s.has_filter_device = true;
         s.filter_device = "dev-1".to_string();
+        s.filter_matched = true;
         // A checkpoint session: unfinalized with integrity, so the
         // generation key survives the reparse validity rules.
         s.finalized = false;
@@ -1502,6 +1524,65 @@ mod tests {
             sat += pos + key.len();
         }
         let back = parse_session(text.as_bytes()).unwrap();
+        assert_eq!(encode_session(&back).unwrap(), text);
+    }
+
+    #[test]
+    fn unmatched_filter_keeps_no_literal() {
+        let mut s = base_session();
+        s.has_filter_device = true;
+        s.filter_matched = false;
+        let text = encode_session(&s).unwrap();
+        assert!(text.contains("\"schema_version\":\"0.1.5\""), "{text}");
+        assert!(text.contains("\"filters\":{\"matched\":false}"), "{text}");
+        assert!(!text.contains("\"device\":"), "{text}");
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert!(back.has_filter_device);
+        assert!(!back.filter_matched);
+        assert!(back.filter_device.is_empty());
+        assert_eq!(encode_session(&back).unwrap(), text);
+    }
+
+    #[test]
+    fn journal_nameless_filter_refuses_to_encode() {
+        // Journal 0.2.0 has no matched key: encoding a
+        // nameless filter there must refuse, never emit
+        // output the reader rejects. Both nameless shapes
+        // refuse; a journal literal still encodes 0.2.0.
+        for matched in [false, true] {
+            let mut s = base_session();
+            s.has_journal = true;
+            s.has_filter_device = true;
+            s.filter_matched = matched;
+            let err = encode_session(&s).expect_err("journal nameless encodes");
+            assert_eq!(err.what, "filters");
+        }
+        let template = include_str!("../../tests/fixtures/journal/success/session.json");
+        let mut s = parse_session(template.as_bytes()).expect("journal parses");
+        s.has_filter_device = true;
+        s.filter_device = "0000:00:0c.0".to_string();
+        s.filter_matched = true;
+        let text = encode_session(&s).expect("journal literal refuses");
+        assert!(text.contains("\"schema_version\":\"0.2.0\""), "{text}");
+        assert!(text.contains("\"device\":\"0000:00:0c.0\""), "{text}");
+        let back = parse_session(text.as_bytes()).expect("journal literal reparse");
+        assert!(back.has_filter_device);
+        assert_eq!(back.filter_device, "0000:00:0c.0");
+    }
+
+    #[test]
+    fn matched_nonpci_filter_keeps_no_literal() {
+        let mut s = base_session();
+        s.has_filter_device = true;
+        s.filter_matched = true;
+        let text = encode_session(&s).unwrap();
+        assert!(text.contains("\"schema_version\":\"0.1.5\""), "{text}");
+        assert!(text.contains("\"filters\":{\"matched\":true}"), "{text}");
+        assert!(!text.contains("\"device\":"), "{text}");
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert!(back.has_filter_device);
+        assert!(back.filter_matched);
+        assert!(back.filter_device.is_empty());
         assert_eq!(encode_session(&back).unwrap(), text);
     }
 

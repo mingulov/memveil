@@ -2,7 +2,9 @@
 # Capture integrity and recovery
 
 New captures emit session 0.1.4 with literal event-byte SHA-256, contiguous
-sequences, and exact kind counts. Offline readers verify these bindings while
+sequences, and exact kind counts (0.1.5 with a nameless device filter;
+a 0.1.5 capture carrying integrity verifies exactly as 0.1.4).
+Offline readers verify these bindings while
 streaming and emit report 0.1.4. Verification detects accidental changes; it
 does not authenticate a capture against an actor who can rewrite its digest.
 
@@ -11,8 +13,9 @@ Checkpoint recovery and finalization reserves are implemented. Legacy session
 `legacy_unverified`, withhold completeness, and return 4 under `--strict`.
 Event 0.1.2 is unchanged. See the [current release limitations](release-notes.md#known-issues).
 
-The later session/event/report 0.2.0 journal must preserve these guarantees.
-Legacy session 0.1.1/0.1.2/0.1.3 and event 0.1.1/0.1.2 remain accepted, without
+The session/event/report 0.2.0 journal preserves these guarantees
+(integrity required there). Legacy session 0.1.1/0.1.2/0.1.3
+and event 0.1.1/0.1.2 remain accepted, without
 inventing integrity evidence. Versions are independent of the product,
 BPF wire and bridge ABI; see [format compatibility](format-compatibility.md).
 
@@ -61,7 +64,7 @@ A finalized capture is not an ongoing producer stream. The performance harness's
 former FIFO pacing transport is replaced by bounded, test-only regular-file read
 pacing; see [the performance protocol](performance.md#replay-protocol-and-targets).
 
-Verify streams incrementally with bounded memory. A finalized 0.1.4 byte,
+Verify streams incrementally with bounded memory. A finalized 0.1.4/0.1.5 byte,
 line, sequence, kind count or digest mismatch is `READ_INVALID` (exit 2),
 with the discrepancy named. `--allow-partial` never repairs, bypasses or
 falls back from a corrupt finalized session. A valid final session takes
@@ -81,10 +84,10 @@ The following table applies to implemented report behavior.
 
 | Input | Normal report | Strict report | Evidence rule |
 | --- | --- | --- | --- |
-| Valid finalized 0.1.4, complete evidence | 0 | 0 | Integrity alone does not prove completeness |
-| Valid finalized 0.1.4, partial evidence | 0 | 4 | Preserve each quality channel and partial verdict |
+| Valid finalized 0.1.4/0.1.5, complete evidence | 0 | 0 | Integrity alone does not prove completeness |
+| Valid finalized 0.1.4/0.1.5, partial evidence | 0 | 4 | Preserve each quality channel and partial verdict |
 | Valid finalized legacy session 0.1.1/0.1.2/0.1.3, event 0.1.1/0.1.2 | 0 | 4 | `legacy_unverified`, never complete |
-| Altered finalized 0.1.4, with or without the partial flag | 2 | 2 | No checkpoint fallback |
+| Altered finalized 0.1.4/0.1.5, with or without the partial flag | 2 | 2 | No checkpoint fallback |
 | No final session, valid checkpoint, no partial flag | 2 | 2 | Explain recovery command and verified prefix size |
 | No final session, valid checkpoint, `--allow-partial` | 4 | 4 | Only the verified checkpoint prefix contributes metrics |
 | Missing both, invalid checkpoint, or unknown version | 2 | 2 | Never guess a reconstruction |
@@ -115,7 +118,7 @@ unchanged. Never seal observed data to manufacture qualification evidence.
 
 Before readiness, durably publish a zero-or-more-event checkpoint. Publish
 another every 10 seconds or 1,000 committed events of a progressing poll loop. A checkpoint is a
-session-shaped 0.1.4 snapshot with `finalized=false`,
+session-shaped 0.1.4 snapshot (0.1.5 with a nameless filter) with `finalized=false`,
 `end_reason="checkpoint"`, prefix integrity, a monotonic checkpoint
 generation and partial quality. It does not claim a closed measurement
 window. A stalled loop does not promise at most ten seconds of loss.

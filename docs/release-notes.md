@@ -283,17 +283,18 @@ Do not silently rewrite a profile hash to make them admitted.
 ## Compatibility
 
 Product `0.2.0` is not a format version: session, event,
-and report `0.1.4` remains the write format (event
-`0.1.2` unchanged). Current output versions are report
-`0.1.4`, session `0.1.4`, and event `0.1.2`. Readers accept frozen session `0.1.1`/`0.1.2`/`0.1.3`/`0.1.4` and event
-`0.1.1`/`0.1.2`. Reports are output only; there is no report-input reader.
+and report `0.1.4` remains the write format (`0.1.5` with a
+nameless device filter; event `0.1.2` unchanged). Current output
+versions are report `0.1.4` (`0.2.0` for journal captures),
+session `0.1.4`/`0.1.5`, and event `0.1.2`. Readers accept frozen session `0.1.1`/`0.1.2`/`0.1.3`/`0.1.4`/`0.1.5`/`0.2.0` and event
+`0.1.1`/`0.1.2`/`0.2.0`. Reports are output only; there is no report-input reader.
 Retained report schemas are reference contracts. Doctor emits `0.1.1`,
 profiles accept `0.1.1`/`0.1.2`, and receipts remain `0.1.0`.
 
 Session/report `0.1.4` implement integrity with event `0.1.2`
-unchanged. Session/event/report `0.2.0` are reserved for a conversion
-request/result journal. Journal versions are planned,
-not implemented or admitted. The hardened 0.2.0 ordinary-Linux
+unchanged. Session/event/report `0.2.0` are the conversion
+request/result journal line: readable, not produced (no admitted
+journal profile). The hardened 0.2.0 ordinary-Linux
 preview does not qualify confidential collection; a later release must
 earn real SNP I/O and owned conversion/reversion evidence for its exact
 packaged bytes.

@@ -66,6 +66,10 @@ TRACE_HOOKS = [
      " phys_addr_t tlb_addr, size_t mapping_size,"
      " enum dma_data_direction dir, unsigned long attrs,"
      " struct io_tlb_pool *pool)"),
+    ("fentry:swiotlb_release_slots",
+     "swiotlb_release_slots", "fentry",
+     "void swiotlb_release_slots(struct device *dev,"
+     " phys_addr_t tlb_addr, struct io_tlb_pool *pool)"),
     ("fentry:__swiotlb_sync_single_for_device",
      "__swiotlb_sync_single_for_device", "fentry",
      "void __swiotlb_sync_single_for_device(struct device *dev,"
@@ -82,9 +86,10 @@ TRACE_HOOKS = [
      " enum dma_data_direction dir, struct io_tlb_pool *mem)"),
 ]
 LC_HOOK_NAMES = [TRACE_HOOKS[0][0], TRACE_HOOKS[1][0],
-                 TRACE_HOOKS[2][0], TRACE_HOOKS[3][0]]
-CP_HOOK_NAMES = [TRACE_HOOKS[4][0], TRACE_HOOKS[5][0],
-                 TRACE_HOOKS[6][0]]
+                 TRACE_HOOKS[2][0], TRACE_HOOKS[3][0],
+                 TRACE_HOOKS[4][0]]
+CP_HOOK_NAMES = [TRACE_HOOKS[5][0], TRACE_HOOKS[6][0],
+                 TRACE_HOOKS[7][0]]
 
 
 def fail(msg):

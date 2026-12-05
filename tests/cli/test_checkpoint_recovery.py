@@ -173,7 +173,7 @@ class RecoveryTests(unittest.TestCase):
                     integrity['events_bytes'] = str(len(raw)-1)
                     integrity['events_sha256'] = hashlib.sha256(raw[:-1]).hexdigest()
                 else:
-                    doc['schema_version'] = '0.1.5'
+                    doc['schema_version'] = '0.1.6'
                 (path / 'checkpoint.json').write_text(json.dumps(doc))
                 for flags in ((), ('--allow-partial',), ('--allow-partial', '--strict')):
                     result = run(path, *flags)

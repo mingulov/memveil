@@ -792,16 +792,17 @@ def test_scenario_detect_hooks(monkeypatch, tmp_path):
                         str(funcs))
     present, omitted = scguest.detect_hooks()
     assert present == {"tp": True, "map": False,
-                       "unmap": False, "copy": True,
+                       "unmap": False, "rel": False,
+                       "copy": True,
                        "syncc": False, "syncd": False}
-    assert sorted(omitted) == ["map", "syncc", "syncd",
+    assert sorted(omitted) == ["map", "rel", "syncc", "syncd",
                                "unmap"]
     monkeypatch.setattr(scguest, "HOOK_EVT",
                         str(tmp_path / "missing"))
     monkeypatch.setattr(scguest, "HOOK_FILTER_FUNCS",
                         str(tmp_path / "missing-funcs"))
     present, omitted = scguest.detect_hooks()
-    assert set(present) == {"tp", "map", "unmap", "copy",
+    assert set(present) == {"tp", "map", "unmap", "rel", "copy",
                             "syncc", "syncd"}
     assert not any(present.values())
     assert sorted(omitted) == sorted(present)
@@ -831,6 +832,7 @@ def _identity_tree(tmp_path):
     (sysfs / "available_filter_functions").write_text(
         "swiotlb_tbl_map_single\n"
         "__swiotlb_tbl_unmap_single\n"
+        "swiotlb_release_slots\n"
         "swiotlb_bounce\n"
         "__swiotlb_sync_single_for_cpu\n"
         "__swiotlb_sync_single_for_device\n")
@@ -889,7 +891,8 @@ def test_record_guest_identity_writes_matrix_set(
     hooks = json.loads((out / "hooks.json").read_text())
     assert set(hooks) == {"present", "omitted", "btf"}
     assert hooks["present"] == {"tp": True, "map": True,
-                                "unmap": True, "copy": True,
+                                "unmap": True, "rel": True,
+                                "copy": True,
                                 "syncc": True, "syncd": True}
     assert hooks["omitted"] == []
     assert hooks["btf"] is True

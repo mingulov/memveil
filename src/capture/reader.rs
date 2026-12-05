@@ -3583,8 +3583,8 @@ mod tests {
             }
             let mut encoded = encode_session(&session).expect("encode");
             if mutation == "unknown-version" {
-                encoded = encoded.replacen("\"0.1.4\"", "\"0.1.5\"", 1);
-                assert!(encoded.contains("\"0.1.5\""));
+                encoded = encoded.replacen("\"0.1.4\"", "\"0.1.6\"", 1);
+                assert!(encoded.contains("\"0.1.6\""));
             }
             if mutation == "literal" {
                 raw = replace_first(&raw, b"4096", b"4097");

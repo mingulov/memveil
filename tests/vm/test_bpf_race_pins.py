@@ -72,50 +72,90 @@ def test_outer_enter_arms_unconditionally():
         "outer arming is not unconditional-overwrite"
 
 
-def test_outer_reclaims_own_generation():
-    # Like the unmap path, the synthesizer must tombstone only
-    # the generation it verified, never blind-delete the key.
-    # Unlike the unmap path (whose slot the kernel still holds
-    # at fentry), the synth must not delete after the CAS at
-    # all: the kernel has released the slot, so a concurrent
-    # reuser may have reclaimed the tombstone, and deleting
-    # would take its live generation.
+def test_outer_synthesizes_on_retired_proof_only():
+    # The synthesizer must never blind-spend: it emits iff the
+    # release hook retired exactly this pending generation
+    # (both kernel-observed facts about the same inner), then
+    # deletes the proof so concurrent same-key fexits emit at
+    # most once. No generation-table CAS or delete may remain
+    # in the synth path: the release already retired the slot,
+    # and any live generation there belongs to a reuser.
     src = read(LIFECYCLE)
     m = re.search(
         r"fn try_mv_map_outer\([\s\S]*", src)
     assert m, "outer region not found"
     body = m.group(0)
-    cas = body.find("count_cas(gslot, pending.gen, 0)")
-    assert cas >= 0, "outer reclaim has no compare-and-swap on its slot"
-    emit = body.find("MV_LC_KIND_UNMAP", cas)
-    assert emit > cas, "outer emits before winning the CAS"
+    assert "MV_LC_RETIRED" in body, \
+        "outer exit never consults the retired proof"
+    assert "retired == pending.gen" in body, \
+        "outer exit never matches proof to pending"
+    spend = body.find("MV_LC_RETIRED.remove")
+    assert spend >= 0, "outer exit never spends the proof"
+    emit = body.find("MV_LC_KIND_UNMAP", spend)
+    assert emit > spend, "outer emits before spending the proof"
+    assert "count_cas(gslot, pending.gen, 0)" not in body, \
+        "outer exit still blind-spends the generation table"
     assert "MV_GEN_TABLE.remove" not in body, \
         "outer exit deletes from the generation table"
 
 
-def test_outer_gen_miss_needs_unspent_marker():
-    # Without a claimed generation no table state shows a real
-    # unmap ran, so the miss synth must be gated on spending
-    # the cleanup marker the unmap entry point consumes. The
-    # spend is an owner CAS: a blind remove could take a
-    # reuser's fresh mark (the kernel has released the slot by
-    # outer-exit time) and duplicate on hooked kernels.
+def test_outer_gen_zero_never_synthesizes():
+    # A diverted inner has no claimed generation, and no mark
+    # can attribute its cleanup: a same-task IRQ reusing the
+    # slot shares pid_tgid and could take any mark, emitting
+    # a phantom duplicate with no kernel event behind it. The
+    # gen-0 branch must spend its pending entry and return
+    # with no marker table, no CAS, and no emit.
     src = read(LIFECYCLE)
+    assert "MV_LC_UNMAP_SEEN" not in src, \
+        "cleanup marker table resurrected"
     m = re.search(
         r"if pending\.gen == 0 \{[\s\S]*?let _ = MV_LC_PENDING\.remove",
         src)
-    assert m, "gen-0 synth branch not found"
+    assert m, "gen-0 branch not found"
     body = m.group(0)
-    cas = body.find("count_cas(mslot, me, 0)")
-    assert cas >= 0, "gen-0 synth ignores the cleanup marker"
-    emit = body.find("MV_LC_KIND_UNMAP", cas)
-    assert emit > cas, "gen-0 synth emits before winning the marker CAS"
-    assert "if gen == 0 && me != 0" in src, \
-        "gen-0 mark unguarded against pid_tgid 0"
+    assert "count_cas" not in body, \
+        "gen-0 branch still CASes"
+    assert "MV_LC_KIND_UNMAP" not in body, \
+        "gen-0 branch still emits a phantom cleanup"
+
+
+def test_retired_proof_map_is_lru():
+    # Stranded proofs (bypass release + idle/missed fexit)
+    # must be reclaimed by later writes, never pin the
+    # table: the retired map is LRU_HASH, not HASH.
+    src = read(LIFECYCLE)
+    assert "LruHashMap<GenKey, u64>" in src, \
+        "retired proof map is not LRU"
+    assert "static MV_LC_RETIRED: LruHashMap" in src, \
+        "MV_LC_RETIRED is not an LruHashMap"
+
+
+def test_release_retires_silently():
+    # The release hook retires stranded generations before a
+    # reuse can consume them. It guards the frozen argument
+    # layout, takes a live generation by CAS, records the
+    # retired proof for the outer fexit, never emits, and
+    # never deletes (a reuser may reclaim the tombstone
+    # between the CAS and any remove).
+    src = read(LIFECYCLE)
+    body = _probe_body(src, "try_mv_release")
+    assert "func_arg_cnt" in body, \
+        "release has no argument-count guard"
+    assert "MV_FLAG_ARGCNT" in body, \
+        "release never raises ARGCNT"
+    assert "count_cas(slot, current, 0)" in body, \
+        "release takes no generation by CAS"
+    assert "MV_LC_RETIRED.insert" in body, \
+        "release records no retired proof"
     assert re.search(
-        r"fn try_mv_unmap[\s\S]*?"
-        r"MV_LC_UNMAP_SEEN\.remove\(key\)", src), \
-        "unmap does not spend the cleanup marker"
+        r"count_cas\(slot, current, 0\)\s*\} == current\s*\{"
+        r"[^}]*MV_LC_RETIRED\.insert", body), \
+        "release proof insert is not gated on the won CAS"
+    assert "mv_emit_lc" not in body, \
+        "release hook emits (must stay silent)"
+    assert "MV_GEN_TABLE.remove" not in body, \
+        "release hook deletes (must leave tombstones)"
 
 
 def test_outer_skips_foreign_pending():
@@ -176,3 +216,62 @@ def test_call_id_avalanches():
         "call id lacks the avalanche mixer"
     assert "tlb_addr ^" not in body, \
         "call id still uses the plain XOR shape"
+
+
+def _probe_body(src, name):
+    m = re.search(
+        r"fn %s\([\s\S]*?\n\}\n" % re.escape(name), src)
+    assert m, "%s not found" % name
+    return m.group(0)
+
+
+def test_fexit_guards_arg_layout():
+    # Every fexit/fentry probe checks the frozen argument
+    # count before reading any argument: a signature drift
+    # would otherwise read garbage as addresses. The flag
+    # surfaces to verdicts (userspace voids on ARGCNT).
+    for path, fns in (
+            (LIFECYCLE, ("try_mv_map_result", "try_mv_unmap",
+                         "try_mv_map_enter", "try_mv_map_outer",
+                         "try_mv_release")),
+            (COPY, ("mv_sync_device", "mv_sync_cpu", "mv_bounce",
+                    "mv_bounce_exit"))):
+        src = read(path)
+        for name in fns:
+            body = _probe_body(src, name)
+            assert "func_arg_cnt" in body, \
+                "%s has no argument-count guard" % name
+            assert "MV_FLAG_ARGCNT" in body, \
+                "%s never raises ARGCNT" % name
+
+
+def test_fexit_ret_failure_raises():
+    # A failed return-value read must raise, never emit or
+    # silently continue: both fexit paths check ctx.ret().
+    src = read(LIFECYCLE)
+    for name in ("try_mv_map_result", "try_mv_map_outer"):
+        body = _probe_body(src, name)
+        assert "ctx.ret()" in body, \
+            "%s never reads the return value" % name
+        assert re.search(
+            r"Err\(_\) => \{\s*mv_raise\(MV_FLAG_ARGCNT\);\s*return;",
+            body), "%s swallows a failed return read" % name
+
+
+def test_invalid_phys_takes_fail_path():
+    # DMA_MAPPING_ERROR (all-ones phys) must take the
+    # failure branch in both fexit paths, never the
+    # success claim: the inner drops its arming and emits
+    # an ok=false map, the outer synthesizes cleanup.
+    src = read(LIFECYCLE)
+    assert "ret == MV_INVALID_PHYS" in src, \
+        "no invalid-phys fail branch"
+    inner = _probe_body(src, "try_mv_map_result")
+    assert re.search(
+        r"if ret == MV_INVALID_PHYS \{[\s\S]*?"
+        r"MV_LC_KIND_MAP, 0,", inner), \
+        "inner error path emits no failing map record"
+    outer = _probe_body(src, "try_mv_map_outer")
+    assert re.search(
+        r"if ret != MV_INVALID_PHYS \{[\s\S]*?return;\s*\n    \}",
+        outer), "outer success return is not fenced first"

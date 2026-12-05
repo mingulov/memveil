@@ -59,8 +59,8 @@ BASELINE_CP_SHA = "ae91c9f35676b54ef8b0c5561ebb33bcdd7f6e7c22bc76584c26605b42361
 # Current pair: the committed Aya fixtures, digest-pinned
 # here. The runner measures the fixture bytes at load and
 # refuses drift; experiments rebind paths, never bytes.
-FIXTURE_LC_SHA256 = "a92821e800ad1904b9094ff4d866cb64" \
-    "10056e0e803e9cab984e82d5c33b6d9e"
+FIXTURE_LC_SHA256 = "7aa2670d78f06554d14ca4a4ce7ce2ad" \
+    "4e02ac85795e3277bb5d9accf9033c0a"
 FIXTURE_CP_SHA256 = "21a91a9b16f2140c9b2365c6deedf43e4b47aec8" \
     "6132ab8229fa23ef7c443a83"
 FIXTURE_ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
@@ -77,7 +77,8 @@ MISS_CEILING = 0.5
 LC_SITES = ("mv_map_result:swiotlb_tbl_map_single,"
             "mv_map_enter:swiotlb_map,"
             "mv_map_outer:swiotlb_map,"
-            "mv_unmap:__swiotlb_tbl_unmap_single")
+            "mv_unmap:__swiotlb_tbl_unmap_single,"
+            "mv_release:swiotlb_release_slots")
 CP_SITES = ("mv_sync_device:__swiotlb_sync_single_for_device,"
             "mv_sync_cpu:__swiotlb_sync_single_for_cpu,"
             "mv_bounce:swiotlb_bounce,"

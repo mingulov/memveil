@@ -19,7 +19,7 @@ from pathlib import Path
 SCHEMA = "memveil-kernel-matrix/2"
 BOOT_APPEND_ALLOW = frozenset({"lockdown=confidentiality"})
 CAPS = ("attempt-trace", "mapping-lifecycle", "copy-actual")
-PROBES = ("tp", "map", "unmap", "copy", "syncc", "syncd")
+PROBES = ("tp", "map", "unmap", "rel", "copy", "syncc", "syncd")
 ADMIT_CLASS = "live-verified"
 REFUSE_CLASSES = ("floor-6.0", "floor-6.11", "no-cover", "live-refused",
                 "btf-absent", "lockdown")
@@ -61,23 +61,24 @@ CAP_CHANNELS = {
 
 CAP_PROBES = {
     "attempt-trace": ["tp"],
-    "mapping-lifecycle": ["map", "unmap"],
+    "mapping-lifecycle": ["map", "unmap", "rel"],
     "copy-actual": ["copy", "syncc", "syncd"],
 }
 
 CHAN_MV_PROGS = {
     "attempt": ["mv_swiotlb_attempt"],
     "map": ["mv_map_result"],
-    "unmap": ["mv_unmap", "mv_map_outer", "mv_map_enter"],
+    "unmap": ["mv_unmap", "mv_map_outer", "mv_map_enter",
+              "mv_release"],
     "sync": ["mv_sync_cpu", "mv_sync_device"],
     "copy": ["mv_bounce", "mv_bounce_exit"],
 }
 
 # Loss attribution counts only unconditional emitters: the outer
-# programs emit only fail-path synths (enter emits nothing), so
-# their nesting-driven guard hits would inflate allowances and
-# the bpftool cross-check past real shortfalls (proven
-# over-report on 6.12-rt/7.1/7.3-rc3), mirroring the
+# programs emit only fail-path synths (enter and release emit
+# nothing), so their nesting-driven guard hits would inflate
+# allowances and the bpftool cross-check past real shortfalls
+# (proven over-report on 6.12-rt/7.1/7.3-rc3), mirroring the
 # record-loss sum. Presence still requires every program above.
 UNMAP_LOSS_PROGS = ["mv_unmap"]
 
@@ -101,11 +102,13 @@ LOWER_BOUND_LABEL = \
 CONCEAL_LABEL = "lifecycle loss counts are a lower bound"
 CONCEAL_PROGS = ("lifecycle.mv_map_result_misses",
                  "lifecycle.mv_map_enter_misses",
-                 "lifecycle.mv_map_outer_misses")
+                 "lifecycle.mv_map_outer_misses",
+                 "lifecycle.mv_release_misses")
 LC_DETAIL_PROGS = CONCEAL_PROGS + ("lifecycle.mv_unmap_misses",)
 PROVENANCE_PROGS = {"lifecycle.mv_map_result_misses": "mv_map_result",
                     "lifecycle.mv_map_enter_misses": "mv_map_enter",
                     "lifecycle.mv_map_outer_misses": "mv_map_outer",
+                    "lifecycle.mv_release_misses": "mv_release",
                     "lifecycle.mv_unmap_misses": "mv_unmap"}
 
 
@@ -152,6 +155,12 @@ _PROBE_SNIPPET = {
            "{ @map = count(); @mapd[args.dir] = count(); }",
     "unmap": ("fentry:vmlinux:__swiotlb_tbl_unmap_single"
               " { @unmap = count(); }"),
+    # Release oracle: every cleanup, hooked or hidden,
+    # runs through swiotlb_release_slots, so its count
+    # bounds hidden cleanups however old the consumed
+    # inner is.
+    "rel": ("fentry:vmlinux:swiotlb_release_slots"
+            " { @rel = count(); }"),
     "copy": "fentry:vmlinux:swiotlb_bounce "
             "{ @copy = count(); @copyd[args.dir] = count(); }",
     "syncc": ("fentry:vmlinux:__swiotlb_sync_single_for_cpu"
@@ -162,7 +171,9 @@ _PROBE_SNIPPET = {
 
 _DIR_MAPS = {"map": "mapd", "copy": "copyd"}
 
-_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+# Canonical 64-hex: fullmatch only. `match` with `$` would accept a
+# trailing newline, letting matching malformed hashes pass.
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
 class LockError(ValueError):
@@ -237,7 +248,7 @@ def _no_extra(doc, allowed, what):
 
 
 def _need_sha(val, what):
-    _need(isinstance(val, str) and _HEX64.match(val),
+    _need(isinstance(val, str) and _HEX64.fullmatch(val),
           "bad %s" % what)
 
 
@@ -395,7 +406,8 @@ def parse_lock_bytes(data):
         if "boot_append" in entry:
             extra = entry["boot_append"]
             _need(isinstance(extra, list) and extra
-                  and all(arg in BOOT_APPEND_ALLOW
+                  and all(isinstance(arg, str)
+                          and arg in BOOT_APPEND_ALLOW
                           for arg in extra),
                   "bad boot_append for " + ident)
         source = entry.get("source")
@@ -621,17 +633,34 @@ def _base_prog_name(name):
 
 
 def parse_miss_samples(snaps):
-    """Parse [(nsecs, progs)] into [(nsecs, {base: misses})]."""
+    """Parse [(nsecs, progs)] into [(nsecs, {base: misses})].
+
+    A present-but-malformed counter fails: silently
+    dropping it would understate real misses and bend
+    every bound that builds on them. A present null is
+    corrupt evidence (bpftool emits u64s) and fails too.
+    A missing key reads zero. A non-object entry fails.
+    """
     out = []
     for nsecs, progs in snaps:
         counts = {}
         for prog in progs or []:
+            if not isinstance(prog, dict):
+                raise OracleError(
+                    "malformed miss entry (not an object)")
             base = _base_prog_name(prog.get("name", ""))
-            try:
-                val = int(prog.get("recursion_misses", 0) or 0)
-            except (TypeError, ValueError):
-                continue
-            counts[base] = counts.get(base, 0) + val
+            if "recursion_misses" not in prog:
+                raw = 0
+            else:
+                raw = prog["recursion_misses"]
+                if raw is None:
+                    raise OracleError(
+                        "null miss counter for %s" % base)
+            if isinstance(raw, bool) \
+                    or not isinstance(raw, int) or raw < 0:
+                raise OracleError(
+                    "malformed miss counter for %s" % base)
+            counts[base] = counts.get(base, 0) + raw
         out.append((int(nsecs), counts))
     out.sort(key=lambda pair: pair[0])
     return out
@@ -645,14 +674,28 @@ def miss_interval(miss_samples, start_ns, end_ns, names):
     when memveil programs unload before the last snapshot.
     A program missing from a snapshot counts zero, and
     sparse snapshots carry no gap limit. Backwards counters
-    are corrupt evidence and fail.
+    are corrupt evidence and fail per program: a lower value
+    in a later snapshot while present fails even when the
+    summed clamp would hide it, and the clamp itself runs
+    per program so one unloaded program cannot eat
+    another's proven misses.
     """
     before_start, after_start, before_end, after_end = _bracket_core(
         miss_samples, start_ns, end_ns)
     del after_end
+    for name in names:
+        last = None
+        for _, snap in miss_samples:
+            if name in snap:
+                if last is not None and snap[name] < last:
+                    raise OracleError(
+                        "miss counter for %s moved backwards"
+                        % name)
+                last = snap[name]
     lo = hi = 0
     for name in names:
-        lo += before_end[1].get(name, 0) - after_start[1].get(name, 0)
+        lo += max(0, before_end[1].get(name, 0)
+                  - after_start[1].get(name, 0))
         top = max(snap.get(name, 0) for _, snap in miss_samples)
         hi += top - miss_samples[0][1].get(name, 0)
     lo, hi = max(0, lo), max(0, hi)
@@ -678,18 +721,23 @@ def channel_bounds(samples, miss_samples, start_ns, end_ns, chan,
 
 
 def channel_allowance(miss_samples, start_ns, end_ns, chan,
-                      transport, recovered):
+                      transport, recovered, deferred):
     """In-window misses that may cover one channel shortfall.
 
-    Copy counts only unrecovered entry misses: the exit probe
-    observes returns without persisting events, so its misses
-    grant no allowance. Transport loss is global and may cover
-    any one channel; the total rule bounds the sum.
+    Copy counts unrecovered entry misses plus unrecovered
+    deferrals, mirroring the product's bounce + deferred -
+    recovered identity: a deferred-then-lost copy is a
+    reported miss, not an uncovered shortfall. The exit
+    probe observes returns without persisting events, so
+    its misses grant no allowance. Transport loss is global
+    and may cover any one channel; the total rule bounds
+    the sum.
     """
     if chan == "copy":
         _, bounce_hi = miss_interval(miss_samples, start_ns,
                                      end_ns, [BOUNCE_PROG])
-        return max(0, bounce_hi - recovered) + transport
+        return max(0, bounce_hi + deferred - recovered) \
+            + transport
     if chan == "unmap":
         _, mhi = miss_interval(miss_samples, start_ns, end_ns,
                                UNMAP_LOSS_PROGS)
@@ -836,17 +884,46 @@ def recovered_from_session(session):
     raise ValueError("copy.recovered missing from session")
 
 
+def unmap_synth_relief(samples, miss_samples, start_ns,
+                       end_ns, max_gap_ns=MAX_EDGE_GAP_NS):
+    """Oracle-anchored ceiling relief for hidden cleanups.
+
+    Newer kernels release failed outer maps with a direct
+    swiotlb_release_slots call that bypasses the hooked
+    unmap, so the unmap oracle undercounts true cleanups
+    while record synthesizes them. Every cleanup, hooked
+    or hidden, runs through swiotlb_release_slots, so the
+    release high minus the hooked unmap low bounds hidden
+    cleanups from above however old the consumed inner is
+    (carry-in proof: no inner-consumption reasoning). The
+    release high carries its oracle-probe miss slack;
+    free-path releases only loosen the ceiling. Raises
+    OracleError like the other bound helpers.
+    """
+    _, rel_hi = oracle_interval(samples, start_ns, end_ns,
+                                "rel", max_gap_ns)
+    _, rel_mhi = miss_interval(miss_samples, start_ns, end_ns,
+                               ORACLE_PROGS["rel"])
+    unmap_lo, _ = channel_bounds(samples, miss_samples, start_ns,
+                                 end_ns, "unmap", max_gap_ns)
+    return max(0, rel_hi + rel_mhi - unmap_lo)
+
+
 def decide_channels(persisted, samples, miss_samples, start_ns,
                     end_ns, channels, loss, reported_total,
-                    recovered, liveness_suffix=None):
+                    recovered, deferred, liveness_suffix=None):
     """Per-channel verdicts under the strict loss rules.
 
     Each shortfall must fit that channel memveil misses plus
     transport loss plus declared post-latch omits; the total
-    shortfall must fit transport plus reported recursion
-    misses plus declared omits; captured plus reported loss
-    must stay inside the summed oracle bounds so
-    over-reporting fails. A hooks-silent or
+    shortfall must fit transport plus the raw bpftool
+    recursion identity plus declared omits (the product
+    excludes unmap misses from its published sum, so the
+    pooled rule reads raw misses, not the reported value);
+    captured plus reported loss must stay inside the summed
+    oracle bounds so over-reporting fails. The unmap ceiling carries
+    oracle-anchored relief for fail-path cleanups newer
+    kernels hide from the hooked unmap. A hooks-silent or
     liveness-unverified detail suffix voids every exact
     channel claim, since the hook cross-check is unproven;
     covered shortfalls still pass. Returns
@@ -854,6 +931,7 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
     """
     per = {}
     bounds = {}
+    reliefs = {}
     shortfalls = {}
     allowances = {}
     attributed = {}
@@ -867,17 +945,26 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
             allowance = channel_allowance(
                 miss_samples, start_ns, end_ns, chan,
                 transport + omits,
-                recovered if chan == "copy" else 0)
+                recovered if chan == "copy" else 0,
+                deferred if chan == "copy" else 0)
+            relief = 0
+            if chan == "unmap":
+                relief = unmap_synth_relief(
+                    samples, miss_samples, start_ns, end_ns)
         except OracleError as exc:
             per[chan] = "ORACLE-FAIL (%s)" % exc
             return per, None, True, {"bounds": bounds,
+                                     "reliefs": reliefs,
                                      "shortfalls": shortfalls,
                                      "allowances": allowances,
                                      "attributed": attributed}
         bounds[chan] = (lo, hi)
+        reliefs[chan] = relief
+        hieff = hi + relief
         got = persisted.get(kind, 0)
-        if got > hi:
-            per[chan] = "MORE THAN ORACLE (%d > %d..%d)" % (got, lo, hi)
+        if got > hieff:
+            per[chan] = "MORE THAN ORACLE (%d > %d..%d)" % (
+                got, lo, hieff)
             shortfalls[chan] = 0
             allowances[chan] = allowance
             attributed[chan] = 0
@@ -888,29 +975,52 @@ def decide_channels(persisted, samples, miss_samples, start_ns,
         if short == 0:
             if liveness_suffix:
                 per[chan] = "EXACT-UNPROVEN (%d in %d..%d; %s)" \
-                    % (got, lo, hi, liveness_suffix[2:])
+                    % (got, lo, hieff, liveness_suffix[2:])
             else:
-                per[chan] = "EXACT (%d in %d..%d)" % (got, lo, hi)
+                per[chan] = "EXACT (%d in %d..%d)" % (got, lo, hieff)
             attributed[chan] = 0
         elif short <= allowance:
-            per[chan] = "SHORT-COVERED (%d < %d..%d)" % (got, lo, hi)
+            per[chan] = "SHORT-COVERED (%d < %d..%d)" % (got, lo, hieff)
             attributed[chan] = short
         else:
-            per[chan] = "SHORT-UNCOVERED (%d < %d..%d)" % (got, lo, hi)
+            per[chan] = "SHORT-UNCOVERED (%d < %d..%d)" % (got, lo, hieff)
             attributed[chan] = min(short, allowance)
-    info = {"bounds": bounds, "shortfalls": shortfalls,
-            "allowances": allowances, "attributed": attributed}
+    info = {"bounds": bounds, "reliefs": reliefs,
+            "shortfalls": shortfalls, "allowances": allowances,
+            "attributed": attributed}
     if any(v.startswith("MORE THAN ORACLE") for v in per.values()):
         return per, None, True, info
     total_short = sum(shortfalls.values())
     sum_got = sum(persisted.get(KINDS[c][0], 0) for c in channels)
     sum_lo = sum(bounds[c][0] for c in channels)
     sum_hi = sum(bounds[c][1] for c in channels)
-    allowed_total = transport + loss["recursion_missed"] + omits
+    sum_relief = sum(reliefs.values())
+    # F2: raw bpftool recursion identity (non-copy misses
+    # plus unrecovered copy entry misses), mirroring the
+    # product sum including the unmap term it excludes from
+    # the published bound. Guarded: uncovered programs can
+    # carry corrupt counters the per-channel loop never
+    # reads.
+    try:
+        _, raw_noncopy_hi = miss_interval(
+            miss_samples, start_ns, end_ns, NONCOPY_PROGS)
+        _, raw_bounce_hi = miss_interval(
+            miss_samples, start_ns, end_ns, [BOUNCE_PROG])
+    except OracleError as exc:
+        per = {c: "ORACLE-FAIL (%s)" % exc for c in channels}
+        return per, None, True, {
+            "bounds": bounds, "reliefs": reliefs,
+            "shortfalls": shortfalls,
+            "allowances": allowances,
+            "attributed": attributed}
+    raw_recursion = raw_noncopy_hi \
+        + max(0, raw_bounce_hi + deferred - recovered)
+    allowed_total = transport + raw_recursion + omits
     info.update({"sum_got": sum_got, "sum_lo": sum_lo,
                  "sum_hi": sum_hi, "total_short": total_short,
                  "allowed_total": allowed_total,
-                 "over_reported": sum_got + reported_total > sum_hi})
+                 "over_reported": sum_got + reported_total
+                 > sum_hi + sum_relief})
     if any(v.startswith("SHORT-UNCOVERED") for v in per.values()):
         return per, "SHORT-UNCOVERED", True, info
     if any(v.startswith("EXACT-UNPROVEN")
@@ -1020,21 +1130,25 @@ def check_recursion_reported(miss_samples, start_ns, end_ns,
     """Hard check: reported misses cover the summed identity.
 
     The product reports recursion_missed as its non-copy
-    program misses plus unrecovered copy entry misses, so
-    the report must reach the summed non-copy bpftool high
-    bounds plus max(0, bounce + deferred - recovered).
+    program misses net of the unmap term plus unrecovered
+    copy entry misses, so the report must reach the summed
+    non-copy bpftool high bounds minus the unmap high bound
+    plus max(0, bounce + deferred - recovered).
     """
     _, noncopy_hi = miss_interval(miss_samples, start_ns, end_ns,
                                   NONCOPY_PROGS)
+    _, unmap_hi = miss_interval(miss_samples, start_ns, end_ns,
+                                UNMAP_LOSS_PROGS)
     _, bounce_hi = miss_interval(miss_samples, start_ns, end_ns,
                                  [BOUNCE_PROG])
-    want = noncopy_hi + max(0, bounce_hi + deferred - recovered)
+    want = noncopy_hi - unmap_hi \
+        + max(0, bounce_hi + deferred - recovered)
     if recursion_reported < want:
         return ["reported recursion_missed %d below bpftool %d "
-                "(non-copy %d, bounce %d, deferred %d, "
-                "recovered %d)" % (recursion_reported, want,
-                                   noncopy_hi, bounce_hi,
-                                   deferred, recovered)]
+                "(non-copy %d net of unmap %d, bounce %d, "
+                "deferred %d, recovered %d)"
+                % (recursion_reported, want, noncopy_hi,
+                   unmap_hi, bounce_hi, deferred, recovered)]
     return []
 
 
@@ -1205,7 +1319,7 @@ def _kind_channel(kind):
 
 
 def check_persisted_invariants(persisted, attributed,
-                               open_leak=0):
+                               open_leak=0, unmap_relief=0):
     """Fixed workload ratios within attributed loss.
 
     Each map carries one attempt, one unmap and one sync.
@@ -1214,7 +1328,9 @@ def check_persisted_invariants(persisted, attributed,
     channels only: a row with one channel has no ratio
     to check. Mappings the kernel never released keep
     map and attempt above unmap and sync by exactly the
-    open count.
+    open count. Pairs touching unmap widen by the
+    release-oracle relief: hidden cleanups record never
+    observed keep persisted unmaps below their mates.
     """
     fails = []
     group = [k for k in ("bounce_attempt", "map_result", "unmap",
@@ -1226,6 +1342,8 @@ def check_persisted_invariants(persisted, attributed,
             first, second = group[i], group[j]
             allow = attributed.get(_kind_channel(first), 0) \
                 + attributed.get(_kind_channel(second), 0)
+            if "unmap" in (first, second):
+                allow += unmap_relief
             if first in upper and second in lower:
                 gap = persisted[first] - persisted[second]
                 if abs(gap - open_leak) > allow:
@@ -1293,14 +1411,21 @@ def check_copy_direction_counts(copy_dirs, copy_total, maps,
     return fails
 
 
-def check_oracle_invariants(bounds, open_leak=0):
-    """Oracle intervals must share the workload ratios."""
+def check_oracle_invariants(bounds, open_leak=0, unmap_relief=0):
+    """Oracle intervals must share the workload ratios.
+
+    The unmap high widens by the release-oracle relief:
+    hidden cleanups bypass the hooked unmap the oracle
+    counts, so its raw high sits below its mates on
+    bypassing kernels.
+    """
     fails = []
     group = [c for c in ("attempt", "map", "unmap", "sync")
              if c in bounds]
     if len(group) >= 2:
         top = max(bounds[c][0] for c in group)
-        bottom = min(bounds[c][1] for c in group)
+        bottom = min(bounds[c][1] + (unmap_relief if c == "unmap" else 0)
+                     for c in group)
         if top - bottom > open_leak:
             fails.append("oracle attempt/map/unmap/sync disjoint")
     return fails
@@ -1432,12 +1557,19 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
     partial "Detail loss N" with a matching count) gets
     strict per-channel lower bounds with that channel
     transport loss plus declared post-latch omits plus
-    bpftool misses, never pooled. An unknown
+    bpftool misses, plus a pooled total rule: the summed
+    shortfall must fit transport plus the raw bpftool
+    recursion identity plus omits (raw, not the reported
+    sum, which excludes unmap misses), since one loss
+    cannot cover two channels. An unknown
     partial, or a numeric partial whose aggregate says
     attempt loss is a lower bound, gets honesty only:
     not complete, each channel inside its oracle upper.
     Captured plus known loss must fit the summed oracle
     upper in both paths, since the loss claim is global.
+    The unmap ceiling carries oracle-anchored relief for
+    fail-path cleanups newer kernels hide from the hooked
+    unmap.
     On an exact-loss kernel a carried aggregate loss
     count must match attempts plus loss against the
     oracle over the attached interval. A hooks-silent or
@@ -1508,17 +1640,35 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
     if "copy" in channels:
         try:
             recovered = recovered_from_session(session)
+            deferred = deferred_from_session(session)
         except ValueError as exc:
             per = {c: "CLAIM-UNPROVEN (%s)" % exc
                    for c in channels}
             return per, "CLAIM-UNPROVEN", True, {}
     else:
-        recovered = 0
+        recovered = deferred = 0
     per = {}
+    shortfalls = {}
     transport = transport_loss(known)
     omits = post_latch_loss(known)
     known_total = _busy_known_loss(known)
+    # F2: the pooled shortfall rule reads the raw bpftool
+    # recursion identity, not the reported (unmap-netted)
+    # sum; the over-report check below keeps the reported
+    # claim. Guarded like the main path.
+    try:
+        _, raw_noncopy_hi = miss_interval(
+            miss_samples, start_ns, end_ns, NONCOPY_PROGS)
+        _, raw_bounce_hi = miss_interval(
+            miss_samples, start_ns, end_ns, [BOUNCE_PROG])
+    except OracleError as exc:
+        failed_all = {
+            c: "ORACLE-FAIL (%s)" % exc for c in channels}
+        return failed_all, None, True, {}
+    raw_recursion = raw_noncopy_hi \
+        + max(0, raw_bounce_hi + deferred - recovered)
     liveness = known.get("liveness_suffix")
+    unmap_relief = 0
     for chan in channels:
         kind, _ = KINDS[chan]
         try:
@@ -1528,36 +1678,48 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
             allowance = channel_allowance(
                 miss_samples, start_ns, end_ns, chan,
                 transport + omits,
-                recovered if chan == "copy" else 0)
+                recovered if chan == "copy" else 0,
+                deferred if chan == "copy" else 0)
+            relief = 0
+            if chan == "unmap":
+                relief = unmap_synth_relief(
+                    samples, miss_samples, start_ns, end_ns,
+                    BUSY_MAX_EDGE_GAP_NS)
         except OracleError as exc:
             per[chan] = "ORACLE-FAIL (%s)" % exc
             return per, None, True, {}
+        hieff = hi + relief
+        if chan == "unmap":
+            unmap_relief = relief
         got = persisted.get(kind, 0)
         if got == 0:
             per[chan] = "EMPTY (empty in busy capture)"
+            shortfalls[chan] = 0
             continue
-        if got > hi:
+        if got > hieff:
             per[chan] = "MORE THAN ORACLE (%d > %d..%d)" \
-                % (got, lo, hi)
+                % (got, lo, hieff)
+            shortfalls[chan] = 0
             continue
         if strict:
             short = lo - got if got < lo else 0
+            shortfalls[chan] = short
             if short > allowance:
                 per[chan] = "SHORT-UNCOVERED " \
-                    "(%d < %d..%d)" % (got, lo, hi)
+                    "(%d < %d..%d)" % (got, lo, hieff)
             elif short == 0:
                 if liveness:
                     per[chan] = "EXACT-UNPROVEN " \
                         "(%d in %d..%d; %s)" \
-                        % (got, lo, hi, liveness[2:])
+                        % (got, lo, hieff, liveness[2:])
                 else:
                     per[chan] = "EXACT (%d in %d..%d)" \
-                        % (got, lo, hi)
+                        % (got, lo, hieff)
             else:
                 per[chan] = "SHORT-COVERED (%d < %d..%d)" \
-                    % (got, lo, hi)
+                    % (got, lo, hieff)
         else:
-            per[chan] = "HONEST (%d <= %d)" % (got, hi)
+            per[chan] = "HONEST (%d <= %d)" % (got, hieff)
     if any(v.startswith("MORE THAN ORACLE")
            for v in per.values()):
         return per, "MORE THAN ORACLE", True, {}
@@ -1569,6 +1731,10 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
     if any(v.startswith("EXACT-UNPROVEN")
            for v in per.values()):
         return per, "LIVENESS-UNPROVEN", True, {}
+    total_short = sum(shortfalls.values())
+    allowed_total = transport + raw_recursion + omits
+    if total_short > allowed_total:
+        return per, "SHORT-UNCOVERED", True, {}
     sum_got = sum(persisted.get(KINDS[c][0], 0)
                   for c in channels)
     sum_hi = 0
@@ -1577,7 +1743,7 @@ def decide_busy(persisted, samples, miss_samples, start_ns,
                                start_ns, end_ns, chan,
                                BUSY_MAX_EDGE_GAP_NS)
         sum_hi += hi
-    if sum_got + known_total > sum_hi:
+    if sum_got + known_total > sum_hi + unmap_relief:
         return per, "OVER-REPORTED", True, {}
     if loss_exact and (agg or {}).get("loss_count") is not None:
         try:
@@ -2719,9 +2885,13 @@ def persisted_counts(lines):
         if not line:
             continue
         try:
-            kind = json.loads(line).get("kind")
+            data = json.loads(line)
         except ValueError:
             raise ValueError("malformed events line %d" % num)
+        if not isinstance(data, dict):
+            raise ValueError(
+                "events line %d is not an object" % num)
+        kind = data.get("kind")
         if not kind or not isinstance(kind, str):
             raise ValueError("events line %d lacks kind" % num)
         counts[kind] = counts.get(kind, 0) + 1
@@ -3004,6 +3174,95 @@ def effective_row_tools(lock_tools, entry):
 # (no workflow selects kernel ids anymore).
 
 
+# Session evidence sources naming the object bytes
+# record actually loaded, per channel: attempt always,
+# lifecycle/copy only when admitted. record takes no
+# object flags in the matrix, so it always loads the
+# embedded bytes; compare against the sidecar hashes so
+# a passing row cannot credit objects record never
+# loaded.
+LOADED_OBJECT_SOURCES = (
+    ("attempt", "object.sha256"),
+    ("lifecycle", "lc.object.sha256"),
+    ("copy", "cp.object.sha256"),
+)
+
+# Matrix channel to loaded-object key: the session reports
+# one hash per object while the matrix evaluates per
+# channel.
+CHANNEL_OBJECT_KEYS = {
+    "attempt": "attempt",
+    "map": "lifecycle",
+    "unmap": "lifecycle",
+    "copy": "copy",
+    "sync": "copy",
+}
+
+
+def loaded_objects_from_session(session):
+    """Loaded-object hashes a session reports, per object.
+
+    Duplicate sources refuse: two hashes for one object
+    prove nothing about which one record loaded.
+    """
+    try:
+        evidence = session["environment"]["evidence"]
+    except (KeyError, TypeError):
+        raise ValueError("session lacks environment evidence")
+    if not isinstance(evidence, list):
+        raise ValueError("session lacks environment evidence")
+    found = {}
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        for channel, source in LOADED_OBJECT_SOURCES:
+            if item.get("source") == source:
+                if channel in found:
+                    raise ValueError(
+                        "duplicate loaded-object source %s"
+                        % source)
+                found[channel] = item.get("interpretation")
+    return found
+
+
+def check_loaded_objects(artifacts, session, objects):
+    """Each evaluated object matches its sidecar hash.
+
+    Exactly one valid hash per evaluated object: a
+    missing, malformed, or duplicated session hash fails,
+    and a well-formed session hash must equal the sidecar.
+    A None session means an earlier check owns
+    readability; malformed sidecar hashes belong to
+    check_artifacts and are skipped here. Hashes for
+    unevaluated objects are ignored: an extra loaded
+    object cannot credit the row.
+    """
+    if session is None:
+        return []
+    try:
+        loaded = loaded_objects_from_session(session)
+    except ValueError as exc:
+        return [str(exc)]
+    bpf = {}
+    if isinstance(artifacts, dict):
+        bpf = artifacts.get("bpf") or {}
+    fails = []
+    for obj in sorted(objects):
+        sha = loaded.get(obj)
+        if not isinstance(sha, str) or not _HEX64.fullmatch(sha):
+            fails.append("%s loaded-object hash missing "
+                         "or malformed" % obj)
+            continue
+        sidecar = bpf.get(obj)
+        if not isinstance(sidecar, str) \
+                or not _HEX64.fullmatch(sidecar):
+            continue
+        if sha != sidecar:
+            fails.append("%s loaded %r, sidecar %r"
+                         % (obj, sha, sidecar))
+    return fails
+
+
 def check_artifacts(artifacts, tools):
     """Binary, BPF and oracle tool identities match the pins."""
     fails = []
@@ -3013,7 +3272,7 @@ def check_artifacts(artifacts, tools):
     if not binary.get("path"):
         fails.append("binary path missing")
     if not isinstance(binary.get("sha256"), str) \
-            or not _HEX64.match(binary["sha256"]):
+            or not _HEX64.fullmatch(binary["sha256"]):
         fails.append("binary sha256 malformed")
     if artifacts.get("mode") == "deb" \
             and not artifacts.get("dpkg_version"):
@@ -3021,7 +3280,7 @@ def check_artifacts(artifacts, tools):
     bpf = artifacts.get("bpf") or {}
     for obj in ("attempt", "lifecycle", "copy"):
         if not isinstance(bpf.get(obj), str) \
-                or not _HEX64.match(bpf[obj]):
+                or not _HEX64.fullmatch(bpf[obj]):
             fails.append("bpf %s sha256 malformed" % obj)
     for key in ("bpftrace", "bpftool"):
         if artifacts.get(key) != (tools or {}).get(key):
@@ -3345,6 +3604,7 @@ def evaluate_row(ev):
     channels = []
     for cap in admitted:
         channels.extend(CAP_CHANNELS[cap])
+    objects = sorted({CHANNEL_OBJECT_KEYS[c] for c in channels})
     rec = {"id": ident, "vng_version": row_boot_label(entry),
            "release": release, "checks": [],
            "dd_count": ev.get("dd_count"),
@@ -3639,6 +3899,13 @@ def evaluate_row(ev):
         session = None
         add("window", False, "session.json unreadable (%s)" % exc)
         add("workload", False, "workload needs session")
+    if session is None or not isinstance(artifacts, dict):
+        add("objects_match", True, "objects need session",
+            skipped=True)
+    else:
+        fails = check_loaded_objects(artifacts, session, objects)
+        add("objects_match", not fails,
+            "; ".join(fails) or "loaded objects match sidecars")
     parsed_workload = None
     if session is not None:
         try:
@@ -3775,9 +4042,11 @@ def evaluate_row(ev):
             "channels need oracle/progs/session (%s)"
             % samples_error)
     else:
+        deferred = 0
         if "copy" in channels:
             try:
                 recovered = recovered_from_session(session)
+                deferred = deferred_from_session(session)
             except ValueError as exc:
                 recovered = None
                 add("channels", False, "recovered: %s" % exc)
@@ -3788,6 +4057,7 @@ def evaluate_row(ev):
             per, overall, failed, info = decide_channels(
                 ev["persisted"], samples, miss_samples, start,
                 end, channels, loss, reported_total, recovered,
+                deferred,
                 liveness_suffix=loss["liveness_suffix"])
             attributed = info.get("attributed", {})
             rec["channels"] = per
@@ -3796,6 +4066,7 @@ def evaluate_row(ev):
                 "channels": list(channels),
                 "overall": overall,
                 "bounds": dict(info.get("bounds", {})),
+                "reliefs": dict(info.get("reliefs", {})),
                 "shortfalls": dict(info.get("shortfalls", {})),
                 "allowances": dict(info.get("allowances", {})),
                 "attributed": dict(attributed),
@@ -3857,11 +4128,20 @@ def evaluate_row(ev):
                 stop_open)
     if bounds is not None and attributed is not None \
             and ev.get("persisted") is not None:
-        fails = check_persisted_invariants(ev["persisted"],
-                                           attributed,
-                                           leak_open)
-        fails.extend(check_oracle_invariants(bounds,
-                                             leak_open))
+        unmap_relief = 0
+        relief_fails = []
+        if "unmap" in channels:
+            try:
+                unmap_relief = unmap_synth_relief(
+                    samples, miss_samples, start, end)
+            except (OracleError, ValueError, KeyError) as exc:
+                relief_fails = [
+                    "unmap relief unreadable (%s)" % exc]
+        fails = relief_fails + check_persisted_invariants(
+            ev["persisted"], attributed, leak_open,
+            unmap_relief)
+        fails.extend(check_oracle_invariants(
+            bounds, leak_open, unmap_relief))
         if "copy" in channels:
             fails.extend(_direction_fails(
                 ev, samples, miss_samples, start, end,
@@ -4050,6 +4330,15 @@ def evaluate_row(ev):
             else:
                 add("busy_bounds", True, overall)
         if busy_ok:
+            if not isinstance(artifacts, dict):
+                add("busy_objects_match", True,
+                    "objects need artifacts", skipped=True)
+            else:
+                fails = check_loaded_objects(
+                    artifacts, busy_session, objects)
+                add("busy_objects_match", not fails,
+                    "; ".join(fails)
+                    or "busy loaded objects match sidecars")
             try:
                 busy_loss = parse_detail_loss(
                     busy_session["quality"]["detail"].get("reason"))
@@ -4071,6 +4360,31 @@ def evaluate_row(ev):
                 add("busy_conceal_label", not fails,
                     "; ".join(fails)
                     or "concealment label matches admission")
+            if busy_null:
+                add("busy_recursion_reported", True,
+                    "void busy session needs no recursion sum",
+                    skipped=True)
+            elif busy_loss is None:
+                add("busy_recursion_reported", False,
+                    "busy recursion needs session loss")
+            else:
+                try:
+                    if "copy" in channels:
+                        b_def = deferred_from_session(
+                            busy_session)
+                        b_rec = recovered_from_session(
+                            busy_session)
+                    else:
+                        b_def = b_rec = 0
+                    fails = check_recursion_reported(
+                        busy_miss, busy_start, busy_end,
+                        busy_loss["recursion_missed"],
+                        b_def, b_rec)
+                except (OracleError, ValueError) as exc:
+                    fails = ["misses: %s" % exc]
+                add("busy_recursion_reported", not fails,
+                    "; ".join(fails)
+                    or "busy recursion misses reported")
     if ev.get("busy_validate_rc") == 0:
         add("busy_valid", True,
             (ev.get("busy_validate_out") or "").strip()[:120])
@@ -4187,6 +4501,7 @@ ORACLE_PROGS = {
     "tp": ["tracepoint_swiotlb_swiotlb_bounced"],
     "map": ["fexit_vmlinux_swiotlb_tbl_map_single"],
     "unmap": ["fentry_vmlinux___swiotlb_tbl_unmap_single"],
+    "rel": ["fentry_vmlinux_swiotlb_release_slots"],
     "copy": ["fentry_vmlinux_swiotlb_bounce"],
     "syncc": ["fentry_vmlinux___swiotlb_sync_single_for_cpu"],
     "syncd": ["fentry_vmlinux___swiotlb_sync_single_for_device"],
@@ -4883,8 +5198,8 @@ def _check_row_rootfs(row):
 def _check_losses_block(block, busy):
     keys = {"overall", "per", "aggregate"} if busy else {
         "channels", "overall", "bounds", "shortfalls",
-        "allowances", "attributed", "sum_got", "sum_lo",
-        "sum_hi", "total_short", "allowed_total",
+        "allowances", "attributed", "reliefs", "sum_got",
+        "sum_lo", "sum_hi", "total_short", "allowed_total",
         "over_reported"}
     if not isinstance(block, dict) or set(block) != keys:
         raise ValueError("row receipt rejects losses")
@@ -4917,7 +5232,8 @@ def _check_losses_block(block, busy):
                        or isinstance(end, bool) or end < 0
                        for end in bound):
             raise ValueError("row receipt rejects losses")
-    for key in ("shortfalls", "allowances", "attributed"):
+    for key in ("shortfalls", "allowances", "attributed",
+                "reliefs"):
         counts = block[key]
         if not isinstance(counts, dict) \
                 or set(counts) != set(channels):
@@ -5374,9 +5690,10 @@ def validate_row_receipt(doc, entry=None):
     conjunction, the smoke label, the boot label, and the
     pass-evidence rules are recomputed: a pass with
     admitted caps needs measured guest artifacts, a clean
-    oracle, and structured channel losses, and a distro
-    pass always needs measured guest artifacts. When the
-    caller supplies the frozen lock entry, the receipt's
+    oracle, and structured channel losses, a matrix pass
+    always needs measured guest artifacts, and observed
+    tool versions must match the row-effective pins. When
+    the caller supplies the frozen lock entry, the receipt's
     full kernel source including its kind must equal the
     entry's source; without it only the grammar is
     checked.
@@ -5550,6 +5867,13 @@ def validate_row_receipt(doc, entry=None):
             or not tools["bpftrace"] \
             or not tools["bpftool"]:
         raise ValueError("row receipt rejects its kernel")
+    if measured and mode == "matrix":
+        for key in ("bpftrace", "bpftool"):
+            if artifacts[key] != tools[key]:
+                raise ValueError(
+                    "row receipt observes %s %r against "
+                    "expected %r" % (key, artifacts[key],
+                                     tools[key]))
     profile = doc["profile"]
     if not isinstance(profile, dict) \
             or set(profile) != {"consumed", "shipped_id",
@@ -5696,6 +6020,10 @@ def validate_row_receipt(doc, entry=None):
         raise ValueError(
             "row receipt refuses a distro pass without "
             "measured artifacts")
+    if mode == "matrix" and actual_ok and not measured:
+        raise ValueError(
+            "row receipt refuses a matrix pass without "
+            "measured artifacts")
     if admitted and measured and actual_ok:
         if mode == "matrix":
             if not oracle.get("present") \
@@ -5766,7 +6094,203 @@ def validate_row_receipt(doc, entry=None):
     return doc
 
 
-def _rederive_cross_check(row, doc):
+def _rederive_pass_evidence(row, doc, entry=None):
+    """Supporting evidence for an admitted PASS parses.
+
+    The verdict booleans alone prove nothing: the session,
+    events, oracle samples, bpftool snapshots, and workload
+    the checks claim about must exist and parse, with the
+    oracle bracketing the session window. A retained busy
+    leg needs its session, snapshots, and span. When the
+    lock entry binds the row, required channels derive from
+    its admitted capabilities, never from the receipt alone.
+    Returns a reason, or None when the evidence supports
+    the verdict.
+    """
+    row = Path(row)
+    try:
+        session = _row_json(row, "cap/session.json")
+        start = int(session["capture"]["window"]["start_ns"])
+        end = int(session["capture"]["window"]["end_ns"])
+        detail = session["quality"]["detail"]
+        if not isinstance(detail, dict):
+            raise ValueError("Detail quality is not an object")
+        loss = parse_detail_loss(detail.get("reason"))
+        if int(detail.get("loss_count")) != loss["total"]:
+            raise ValueError("loss_count differs from reason")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "cap/session.json cannot support the verdict"
+    events_path = row / "cap" / "events.ndjson"
+    if not events_path.is_file():
+        return "cap/events.ndjson missing for the verdict"
+    try:
+        claimed = int(doc["losses"]["main"]["sum_got"])
+    except (ValueError, KeyError, TypeError):
+        claimed = 0
+    try:
+        channels = doc["losses"]["main"]["channels"]
+        kinds = [KINDS[chan][0] for chan in channels]
+    except (KeyError, TypeError):
+        return "receipt channels reject the verdict"
+    if entry is not None:
+        try:
+            want = []
+            for cap in CAPS:
+                if entry["expected"][cap]["verdict"] \
+                        == "admitted":
+                    want.extend(CAP_CHANNELS[cap])
+        except (KeyError, TypeError):
+            return "lock entry cannot support the verdict"
+        if sorted(channels) != sorted(want):
+            return "receipt channels drift from lock admissions"
+    try:
+        text = events_path.read_text()
+    except OSError:
+        return "cap/events.ndjson missing for the verdict"
+    try:
+        counts = persisted_counts(text.splitlines(keepends=True))
+    except ValueError as exc:
+        return "cap/events.ndjson malformed (%s)" % exc
+    got = sum(counts.get(kind, 0) for kind in kinds)
+    if got != claimed:
+        # Persisted counts derive from event lines, so the
+        # recomputed kind counts must sum to the receipt's
+        # sum_got exactly. A zero capture keeps an empty
+        # file legitimately.
+        return "cap/events.ndjson kind counts %d drift from " \
+            "sum_got %d" % (got, claimed)
+    try:
+        parse_workload_v2(_row_text(row, "workload.txt"))
+    except ValueError:
+        return "workload.txt cannot support the verdict"
+    samples = parse_oracle_samples(
+        (_row_text(row, "oracle.txt") or "").splitlines(
+            keepends=True))
+    if len(samples) < 2 or samples[0][0] > start \
+            or samples[-1][0] < end:
+        return "oracle.txt holds no samples for the window"
+    want_keys = set()
+    for chan in channels:
+        want_keys.update(KINDS[chan][1])
+        if chan == "unmap":
+            want_keys.add("rel")
+    for nsecs, snap in samples:
+        missing = want_keys - set(snap)
+        if missing:
+            return "oracle.txt sample %d lacks channel keys " \
+                "%s" % (nsecs, ",".join(sorted(missing)))
+    snap_lists = []
+    for idx in range(4):
+        try:
+            progs = _row_json(row, "progs%d.json" % idx)
+        except ValueError:
+            return "progs%d.json cannot support the verdict" \
+                % idx
+        if not isinstance(progs, list):
+            return "progs%d.json cannot support the verdict" \
+                % idx
+        snap_lists.append((idx, progs))
+    try:
+        parse_miss_samples(snap_lists)
+    except OracleError as exc:
+        return "progs snapshots malformed (%s)" % exc
+    if entry is not None:
+        try:
+            exp = entry["expected"]
+            admitted = [cap for cap in CAPS
+                        if exp[cap]["verdict"] == "admitted"]
+        except (KeyError, TypeError):
+            return "lock entry cannot support the verdict"
+    else:
+        expected = doc["expected"]
+        admitted = [cap for cap in CAPS
+                    if expected[cap]["verdict"] == "admitted"]
+    try:
+        hooks = _row_json(row, "hooks.json")
+    except ValueError:
+        return "hooks.json cannot support the verdict"
+    omitted = (hooks or {}).get("omitted")
+    if not isinstance(omitted, list):
+        return "hooks.json cannot support the verdict"
+    # Lock-vs-receipt omission equality lives in the
+    # cross-check (every bound matrix row needs it, not only
+    # measured admitted passes).
+    kept = kept_oracle_probes(admitted, omitted)
+    try:
+        fails = check_prog_presence(snap_lists, channels, kept)
+    except KeyError:
+        return "receipt channels reject the verdict"
+    if fails:
+        return "progs snapshots lack programs (%s)" \
+            % "; ".join(fails)
+    if doc["losses"].get("busy") is not None:
+        try:
+            busy = _row_json(row, "busy/cap/session.json")
+            int(busy["capture"]["window"]["start_ns"])
+            int(busy["capture"]["window"]["end_ns"])
+        except (ValueError, KeyError, TypeError,
+                AttributeError):
+            return "busy/cap/session.json cannot support " \
+                "the verdict"
+        busy_lists = []
+        for idx in range(3):
+            try:
+                progs = _row_json(
+                    row, "busy/progs%d.json" % idx)
+            except ValueError:
+                return "busy/progs%d.json cannot support " \
+                    "the verdict" % idx
+            if not isinstance(progs, list) or not progs:
+                return "busy/progs%d.json cannot support " \
+                    "the verdict" % idx
+            busy_lists.append((idx, progs))
+        try:
+            parse_miss_samples(busy_lists)
+        except OracleError as exc:
+            return "busy/progs snapshots malformed (%s)" % exc
+        have = []
+        for _, progs in busy_lists:
+            names = set()
+            for prog in progs:
+                full = prog.get("name", "")
+                names.add(full)
+                names.add(_base_prog_name(full))
+            have.append(names)
+        want_oracle = [ORACLE_INTERVAL_PROG]
+        for probe in kept:
+            want_oracle.extend(ORACLE_PROGS[probe])
+        for prog in want_oracle:
+            for idx in range(3):
+                if prog not in have[idx]:
+                    return "busy/progs%d.json lacks oracle " \
+                        "program %s" % (idx, prog)
+        want_mv = [prog for chan in channels
+                   for prog in CHAN_MV_PROGS[chan]]
+        for prog in want_mv:
+            if prog not in have[1]:
+                return "busy/progs1.json lacks memveil " \
+                    "program %s" % prog
+            if prog in have[0] or prog in have[2]:
+                return "busy memveil program %s present " \
+                    "outside record" % prog
+        if _row_text(row, "busy/times.json") is None:
+            return "busy/times.json missing for the verdict"
+    elif any(_row_text(row, name) is not None for name in (
+            "busy/cap/session.json", "busy/progs0.json",
+            "busy/progs1.json", "busy/progs2.json",
+            "busy/times.json")):
+        # Busy evidence without a receipt leg: the row ran
+        # busy but the receipt drops it to dodge the busy
+        # checks. Anchoring on the session alone lets a
+        # receipt drop the leg plus the session while
+        # keeping the other busy files; live always sets
+        # the leg when busy evaluation succeeds, so any
+        # surviving busy file without a leg refuses.
+        return "busy evidence without a receipt leg"
+    return None
+
+
+def _rederive_cross_check(row, doc, entry=None):
     """Receipt claims against the sibling bytes, or a reason."""
     row = Path(row)
     files = {entry["name"]: entry for entry in doc["files"]}
@@ -5775,6 +6299,16 @@ def _rederive_cross_check(row, doc):
         else doc["expected"]["caps"]
     admitted = [cap for cap in CAPS
                 if expected[cap]["verdict"] == "admitted"]
+    if mode == "matrix" and entry is not None:
+        try:
+            lock_admitted = [
+                cap for cap in CAPS
+                if entry["expected"][cap]["verdict"]
+                == "admitted"]
+        except (KeyError, TypeError):
+            return "lock entry cannot support the verdict"
+        if sorted(admitted) != sorted(lock_admitted):
+            return "receipt admissions drift from the lock"
     job = _row_json(row, "job.json")
     if not isinstance(job, dict):
         return "job.json unreadable"
@@ -5833,6 +6367,22 @@ def _rederive_cross_check(row, doc):
         return "hooks.json drifts from the receipt"
     if hooks is not None and hooks != kernel["hooks"]:
         return "hooks.json drifts from the receipt"
+    if mode == "matrix" and entry is not None:
+        # Live fails omission drift on every row: check_omitted
+        # runs before any admission branch, even for all-refused
+        # rows. Bound replay must match, including rows that
+        # never reach pass-evidence (unadmitted, unmeasured).
+        try:
+            lock_omitted = entry["oracle"]["omitted"]
+        except (KeyError, TypeError):
+            return "lock entry cannot support the verdict"
+        if not isinstance(lock_omitted, list):
+            return "lock entry cannot support the verdict"
+        omitted = (hooks or {}).get("omitted")
+        if not isinstance(omitted, list):
+            return "hooks.json cannot support the verdict"
+        if set(omitted) != set(lock_omitted):
+            return "hooks omissions drift from the lock"
     oracle = doc["oracle"]
     if oracle["present"]:
         text = _row_text(row, "oracle.txt")
@@ -5869,6 +6419,9 @@ def _rederive_cross_check(row, doc):
             and vng_exit.strip() == "timeout") \
             != doc["cleanup"]["timeout"]:
         return "vng.exit drifts from the receipt"
+    if mode == "matrix" and measured and admitted \
+            and doc["actual"]["ok"]:
+        return _rederive_pass_evidence(row, doc, entry)
     return None
 
 
@@ -5921,6 +6474,9 @@ def rederive_row(row_dir, rec=None, entry=None):
     integrity, and consistency. It does not re-execute the
     verdict predicates: their host-transient inputs (live
     validator runs, pre-shrink captures) no longer exist.
+    An admitted matrix pass additionally needs its
+    supporting evidence (session, events, oracle samples,
+    snapshots, workload) present and parseable.
     """
     from export_validation import strict_json
     row = Path(row_dir)
@@ -5947,7 +6503,7 @@ def rederive_row(row_dir, rec=None, entry=None):
     if got != want:
         return False, "row files drift from the receipt"
     try:
-        reason = _rederive_cross_check(row, doc)
+        reason = _rederive_cross_check(row, doc, entry)
     except ValueError as exc:
         return False, "row evidence unreadable: %s" % exc
     if reason is not None:
@@ -5978,18 +6534,29 @@ def rederive_row(row_dir, rec=None, entry=None):
     return False, "row re-derived FAIL from the receipt"
 
 
-def verify_matrix_out(out_dir):
+def verify_matrix_out(out_dir, entries=None):
     """Re-derive every row under one matrix out dir.
 
     Each row subdir must re-derive from its receipt, match
     its <id>.json rec, and appear in summary.json; every
-    summary row must have its row dir. Returns {"ok", "rows",
-    "problems"}: ok only when every row re-derives PASS and
-    nothing is stale, unmerged, or missing.
+    summary row must have its row dir, and each summary
+    row's verdict must match its sibling rec. When lock
+    entries are supplied, each row id must resolve to one
+    entry, which binds the receipt's kernel source during
+    validation; an unresolvable id refuses. Returns
+    {"ok", "rows", "problems"}: ok only when every row
+    re-derives PASS and nothing is stale, unmerged, or
+    missing.
     """
     out = Path(out_dir)
     rows = []
     problems = []
+    by_id = {}
+    if entries is not None:
+        for entry in entries:
+            if isinstance(entry, dict) \
+                    and isinstance(entry.get("id"), str):
+                by_id[entry["id"]] = entry
     if not out.is_dir():
         return {"ok": False, "rows": rows,
                 "problems": ["no such out dir"]}
@@ -6004,6 +6571,7 @@ def verify_matrix_out(out_dir):
         problems.append("no row dirs under the out dir")
     summary_path = out / "summary.json"
     summary_ids = None
+    summary_rows = {}
     if not summary_path.is_file():
         problems.append("no summary.json in the out dir")
     else:
@@ -6021,8 +6589,13 @@ def verify_matrix_out(out_dir):
                 if not isinstance(ident, str) or not ident:
                     problems.append(
                         "summary.json holds a row without id")
+                elif ident in summary_rows:
+                    problems.append(
+                        "summary.json holds a duplicate id: "
+                        "%s" % ident)
                 else:
                     summary_ids.add(ident)
+                    summary_rows[ident] = row
             for ident in sorted(summary_ids - set(names)):
                 problems.append(
                     "summary row without evidence dir: %s"
@@ -6032,6 +6605,7 @@ def verify_matrix_out(out_dir):
                     "row dir without summary row: %s" % ident)
     for ident in names:
         rec = None
+        rec_present = False
         rec_path = out / (ident + ".json")
         if not rec_path.is_file():
             problems.append("no %s.json beside the row dir"
@@ -6039,10 +6613,32 @@ def verify_matrix_out(out_dir):
         else:
             try:
                 rec = json.loads(rec_path.read_text())
+                rec_present = True
             except (OSError, ValueError):
                 rec = None
                 problems.append("%s.json unreadable" % ident)
-        row_ok, detail = rederive_row(out / ident, rec)
+        if rec_present and not isinstance(rec, dict):
+            # A whole-sibling null (or any non-object) is a
+            # refusal, never a skipped comparison.
+            problems.append("%s.json is not an object" % ident)
+            rec = None
+        expect = summary_rows.get(ident)
+        if isinstance(rec, dict) and expect is not None:
+            if expect.get("ok") is not rec.get("ok"):
+                problems.append(
+                    "summary verdict for %s drifts from "
+                    "%s.json" % (ident, ident))
+            for key in ("checks", "channels", "scenarios"):
+                if key in rec \
+                        and expect.get(key) != rec.get(key):
+                    problems.append(
+                        "summary %s for %s drifts from %s.json"
+                        % (key, ident, ident))
+        entry = by_id.get(ident)
+        if entries is not None and entry is None:
+            problems.append("row id not in the lock: %s"
+                            % ident)
+        row_ok, detail = rederive_row(out / ident, rec, entry)
         rows.append({"id": ident, "ok": row_ok,
                      "detail": detail})
     ok = not problems and bool(rows) \

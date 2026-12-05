@@ -68,6 +68,7 @@ HOOK_FILTER_FUNCS = TRACEFS_SYS + "/available_filter_functions"
 WANT_FUNCS = {
     "map": "swiotlb_tbl_map_single",
     "unmap": "__swiotlb_tbl_unmap_single",
+    "rel": "swiotlb_release_slots",
     "copy": "swiotlb_bounce",
     "syncc": "__swiotlb_sync_single_for_cpu",
     "syncd": "__swiotlb_sync_single_for_device",
