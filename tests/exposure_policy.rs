@@ -383,6 +383,16 @@ fn reader_refuses_bad_obligations_and_integers() {
 fn reader_enforces_document_bounds() {
     let big = "x".repeat(1024 * 1024 + 1);
     assert_eq!(refuse_code(&big), "too-big");
+    // The cap is reader-only: a schema-valid document past it
+    // (see the oracle's identical construction) still refuses.
+    let entry = format!("\"{}\"", "x".repeat(1024));
+    let findings = vec![entry.as_str(); 1025].join(",");
+    let single = r#"{"rule_id": "r0", "selector": {"source_id": "dma-virtio-paths"}, "permitted": "allowlisted-only", "limit": {"window": "capture", "max": "0"}, "obligation": null}"#;
+    let oversized = format!(
+        r#"{{"schema": "policy", "schema_version": "0.1.0", "policy_id": "p", "subject_scope": "s", "applies_to": {{"platform": "ordinary-linux", "profile": "x"}}, "required_sources": ["dma-virtio-paths"], "clock": "guest_monotonic_active", "role_bindings": {{}}, "rules": [{single}], "exceptions": [], "expected_findings": [{findings}]}}"#
+    );
+    assert!(oversized.len() > 1024 * 1024);
+    assert_eq!(refuse_code(&oversized), "too-big");
     let id65 = "i".repeat(65);
     let text = CLOSED_POLICY
         .replace("closed-scope", &id65)
@@ -968,6 +978,45 @@ fn legacy_session_with_exposure_refuses_bundle() {
         "{}",
         err.message
     );
+}
+
+#[test]
+fn reader_reports_backstop_codes() {
+    // Structural checks live in the model gate: the file path
+    // reports the same codes through the shared backstop.
+    let text = CLOSED_POLICY.replace(
+        r#""permitted": "allowlisted-only""#,
+        r#""permitted": "anything-goes""#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-permitted");
+    let text = CLOSED_POLICY.replace(
+        r#""limit": {"window": "capture", "max": "0"}"#,
+        r#""limit": {"window": "per-hour", "max": "0"}"#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-window");
+    let text = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        r#""required_sources": ["unknown-source"]"#,
+    );
+    assert_eq!(refuse_code(&text), "unknown-source");
+    let text = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        r#""required_sources": ["dma-virtio-paths", "dma-virtio-paths"]"#,
+    );
+    assert_eq!(refuse_code(&text), "duplicate-source");
+    let mut many = String::from("[");
+    for n in 0..1025 {
+        if n > 0 {
+            many.push(',');
+        }
+        many.push_str(&format!(r#""source-{n}""#));
+    }
+    many.push(']');
+    let text = CLOSED_POLICY.replace(
+        r#""required_sources": ["dma-virtio-paths"]"#,
+        &format!(r#""required_sources": {many}"#),
+    );
+    assert_eq!(refuse_code(&text), "too-many-sources");
 }
 
 #[test]

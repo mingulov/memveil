@@ -181,23 +181,27 @@ impl std::fmt::Display for PolicyError {
 /// Check a parsed or code-built policy's structure.
 ///
 /// Rules number within the file bound with unique ids and
-/// nonempty selectors without repeated fields, required sources
-/// are never empty, selectors carry only their kind's fields
-/// (fact rules take [`FACT_SELECTOR_FIELDS`], obligation rules
-/// take [`OBJECT_SELECTOR_FIELDS`]), exceptions discriminate only
-/// on [`EXCEPTION_FIELDS`] with unique ids, per-rule counts in
-/// bounds, nonempty value lists within the label bound, and names
-/// of existing fact rules, and obligations target
-/// closed [`OBLIGATION_STATUSES`] with vocabulary-checked clocks.
-/// Anything listed here refuses with the same code the reader
-/// would report, so file and API policies face one language.
-/// The reader calls this as a backstop after building, so both
-/// paths share the function, not just the codes. Value
-/// vocabularies, id shapes, note bounds, and duration pairing
-/// stay with the reader (files) plus fail-closed evaluation and
-/// the output backstop (results).
+/// nonempty selectors without repeated fields; required sources
+/// are nonempty, bounded, catalogued, and unique; selectors
+/// carry only their kind's fields (fact rules take
+/// [`FACT_SELECTOR_FIELDS`], obligation rules take
+/// [`OBJECT_SELECTOR_FIELDS`]); grants and windows stay on
+/// their single frozen values; exceptions discriminate only on
+/// [`EXCEPTION_FIELDS`] with unique ids, per-rule counts in
+/// bounds, nonempty value lists within the label bound, and
+/// names of existing fact rules; obligations target closed
+/// [`OBLIGATION_STATUSES`] with vocabulary-checked clocks and
+/// paired durations. Anything listed here refuses with the
+/// same code the reader would report, so file and API policies
+/// face one language. The reader calls this as a backstop
+/// after building, so both paths share the function, not just
+/// the codes. Identifier shapes, note bounds, and selector and
+/// exception label vocabularies stay with the reader (files)
+/// plus fail-closed evaluation and the output backstop
+/// (results).
 pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
-    use super::exposure::POLICY_MAX_RULES;
+    use super::exposure::{EXPOSURE_SOURCES, POLICY_MAX_RULES, POLICY_MAX_SOURCES};
+    use std::collections::HashSet;
 
     if policy.rules.is_empty() {
         return Err(PolicyError::new(
@@ -216,6 +220,32 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
             "empty-scope",
             "required_sources is empty".to_string(),
         ));
+    }
+    if policy.required_sources.len() > POLICY_MAX_SOURCES {
+        return Err(PolicyError::new(
+            "too-many-sources",
+            format!(
+                "{} required sources exceed {POLICY_MAX_SOURCES}",
+                policy.required_sources.len()
+            ),
+        ));
+    }
+    // Order mirrors the reader minus identifier shapes (those
+    // stay reader-only): catalog membership, then duplicates.
+    let mut seen_sources: HashSet<&str> = HashSet::with_capacity(policy.required_sources.len());
+    for source in &policy.required_sources {
+        if !EXPOSURE_SOURCES.contains(&source.as_str()) {
+            return Err(PolicyError::new(
+                "unknown-source",
+                format!("required source {source:?} is outside the catalog"),
+            ));
+        }
+        if !seen_sources.insert(source.as_str()) {
+            return Err(PolicyError::new(
+                "duplicate-source",
+                format!("required source {source:?} repeats"),
+            ));
+        }
     }
     let mut seen_rules: Vec<&str> = Vec::with_capacity(policy.rules.len());
     for rule in &policy.rules {
@@ -264,6 +294,21 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
                 ));
             }
         }
+        // The evaluator never reads these fields, so an unknown
+        // grant or window would fail open silently; the gate
+        // refuses them with the reader's codes instead.
+        if rule.permitted != "allowlisted-only" {
+            return Err(PolicyError::new(
+                "unknown-permitted",
+                "permitted must be \"allowlisted-only\"".to_string(),
+            ));
+        }
+        if rule.limit_window != "capture" {
+            return Err(PolicyError::new(
+                "unknown-window",
+                "limit window must be \"capture\"".to_string(),
+            ));
+        }
         if let Some(obligation) = rule.obligation.as_ref() {
             if !OBLIGATION_STATUSES.contains(&obligation.status.as_str()) {
                 return Err(PolicyError::new(
@@ -281,6 +326,21 @@ pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
                     "unknown-clock",
                     format!("obligation clock {clock:?} is outside the frozen domains"),
                 ));
+            }
+            match (obligation.within.is_some(), obligation.clock.is_some()) {
+                (true, false) => {
+                    return Err(PolicyError::new(
+                        "within-needs-clock",
+                        "a duration obligation needs its declared clock".to_string(),
+                    ));
+                }
+                (false, true) => {
+                    return Err(PolicyError::new(
+                        "clock-without-duration",
+                        "an obligation clock needs a declared duration".to_string(),
+                    ));
+                }
+                _ => {}
             }
         }
     }

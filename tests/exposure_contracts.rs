@@ -18,6 +18,8 @@ use memveil::model::exposure::{
 use memveil::platform::hash::sha256_hex;
 
 const SEALED: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
+const SEALED_EMPTY_STREAM: &str =
+    include_str!("exposure/fixtures/contracts/sealed_empty_stream.json");
 const UNSEALED: &str = include_str!("exposure/fixtures/contracts/unsealed_snapshot.json");
 const DUPLICATE: &str = include_str!("exposure/fixtures/contracts/duplicate_evidence.json");
 const CROSS_EPOCH: &str = include_str!("exposure/fixtures/contracts/cross_epoch_evidence.json");
@@ -657,10 +659,47 @@ fn lone_surrogate_line_fails_the_seal() {
 }
 
 #[test]
+fn normalize_pins_the_depth_boundary() {
+    // Paired with the oracle's strict-parsing boundary pins:
+    // 64 nesting levels parse (failing later on shape), 65
+    // refuse on depth. Empty and scalar forms both pin, so the
+    // exact counting is observable on each side.
+    for (opens, closes, label) in [
+        ("[".repeat(64), "]".repeat(64), "empty innermost at 64"),
+        ("[".repeat(63) + "0", "]".repeat(63), "scalar at 64"),
+    ] {
+        let text = format!("{{\"a\":{opens}{closes}}}");
+        let err = normalize_record(&text).expect_err("shape, not depth");
+        assert_eq!(err.message, "unknown record shape", "{label}");
+    }
+    for (opens, closes, label) in [
+        ("[".repeat(65), "]".repeat(65), "empty innermost at 65"),
+        ("[".repeat(64) + "0", "]".repeat(64), "scalar at 65"),
+    ] {
+        let text = format!("{{\"a\":{opens}{closes}}}");
+        let err = normalize_record(&text).expect_err("depth refuses");
+        assert_eq!(err.message, "too deep", "{label}");
+    }
+}
+
+#[test]
 fn deep_line_fails_the_seal() {
-    // Mirrors the oracle test of the same name: 65 nested lists
-    // under one object key refuse on both sides.
-    let deep = format!("{{\"a\": [{}]}}", "[".repeat(64) + &"]".repeat(64));
+    // Mirrors the oracle test of the same name: the envelope is
+    // otherwise well-formed (valid kind and sequence), so depth
+    // is the refusal under test. (Content would fail next if
+    // the limit were lifted; the exact boundary pins live in
+    // normalize_pins_the_depth_boundary instead.)
+    let base = control_line0();
+    let start = base.find("\"data\":{").expect("data block") + "\"data\":".len();
+    let deep = format!(
+        "{}{{\"nest\":{}}}}}",
+        &base[..start],
+        "[".repeat(65) + &"]".repeat(65)
+    );
+    // Depth is the operative refusal, not a mangled splice:
+    // the line parses nowhere past the nesting limit.
+    let err = normalize_record(&deep).expect_err("depth refuses");
+    assert_eq!(err.message, "too deep");
     let report =
         verify_sealed_snapshot(&resealed_line0(&format!("{deep}\n"))).expect("snapshot parses");
     assert!(!report.verified(), "deep line must fail the seal");
@@ -719,6 +758,41 @@ fn unlisted_source_fact_fails_the_seal() {
         !report.verified(),
         "unlisted-source fact must fail the seal"
     );
+}
+
+#[test]
+fn malformed_row_status_refuses_on_both_sides() {
+    // Mirrors the oracle test of the same name: a row naming a
+    // source without a string status refuses the scope read
+    // instead of degrading to a verdict.
+    assert_eq!(
+        SEALED_EMPTY_STREAM
+            .matches("\"status\": \"available\"")
+            .count(),
+        1
+    );
+    let tainted = SEALED_EMPTY_STREAM.replace("\"status\": \"available\"", "\"status\": 5");
+    let err = snapshot_source_evidence(&tainted, "sharing-census").expect_err("refuses");
+    assert_eq!(err.what, "status");
+}
+
+#[test]
+fn session_block_depth_refuses_on_both_sides() {
+    // Mirrors the oracle test of the same name: depth past the
+    // limit refuses the whole snapshot parse, whatever the
+    // bytes would otherwise prove.
+    assert_eq!(SEALED.matches("\"session\": {").count(), 1);
+    let deep = SEALED.replacen(
+        "\"session\": {",
+        &format!(
+            "\"session\": {{\"probe\": {},",
+            "[".repeat(65) + &"]".repeat(65)
+        ),
+        1,
+    );
+    let err = verify_sealed_snapshot(&deep).expect_err("depth refuses");
+    assert_eq!(err.what, "record");
+    assert_eq!(err.message, "too deep");
 }
 
 #[test]

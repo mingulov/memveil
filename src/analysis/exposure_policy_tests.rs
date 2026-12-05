@@ -1639,6 +1639,58 @@ fn code_built_policy_faces_the_reader_gate() {
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
     let err = evaluate(&policy, &input).expect_err("over-long values refuse");
     assert!(err.message.contains("too-many-values"), "{}", err.message);
+    // Grants, windows, duration pairing, and required-source
+    // shape refuse with the reader's codes: the evaluator
+    // never reads permitted or window, so unknown values
+    // would fail open silently without the gate.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].permitted = "anything-goes".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("unsupported grant refuses");
+    assert!(err.message.contains("unknown-permitted"), "{}", err.message);
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].limit_window = "per-hour".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("foreign window refuses");
+    assert!(err.message.contains("unknown-window"), "{}", err.message);
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: Some(10),
+        clock: None,
+    });
+    policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("unpaired duration refuses");
+    assert!(
+        err.message.contains("within-needs-clock"),
+        "{}",
+        err.message
+    );
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: Some("guest_monotonic_active".to_string()),
+    });
+    policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("lonely clock refuses");
+    assert!(
+        err.message.contains("clock-without-duration"),
+        "{}",
+        err.message
+    );
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.required_sources = vec!["unknown-source".to_string()];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("unknown required refuses");
+    assert!(err.message.contains("unknown-source"), "{}", err.message);
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.required_sources = vec![SOURCE.to_string(), SOURCE.to_string()];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("duplicate required refuses");
+    assert!(err.message.contains("duplicate-source"), "{}", err.message);
     // Obligation clocks face the frozen vocabulary: a code-built
     // clock no reader would admit cannot manufacture a duration
     // violation.

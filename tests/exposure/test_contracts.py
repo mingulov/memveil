@@ -1389,6 +1389,30 @@ def combined_source_state(entries, source):
     return "complete"
 
 
+def require_scope_shape(session):
+    """Coverage rows in scope-reading shape, or raise like Rust.
+
+    Mirrors the Rust scope readers exactly: a missing exposure
+    block or sources array raises, as does a row naming a
+    source without a string status. Non-dict rows and rows
+    without a string id skip silently on both sides.
+    """
+    exposure = session.get("exposure")
+    if not isinstance(exposure, dict):
+        raise ValueError("exposure must be an object")
+    sources = exposure.get("sources")
+    if not isinstance(sources, list):
+        raise ValueError("sources must be an array")
+    for entry in sources:
+        if not isinstance(entry, dict):
+            continue
+        if not isinstance(entry.get("source_id"), str):
+            continue
+        if not isinstance(entry.get("status"), str):
+            raise ValueError("source status must be a string")
+    return sources
+
+
 def rule_satisfied(snapshot, required_sources):
     """A rule is satisfied only by sealed, settled, covering evidence.
 
@@ -1403,7 +1427,7 @@ def rule_satisfied(snapshot, required_sources):
     session = snapshot["session"]
     if not snapshot_settled(session):
         return False
-    sources = session["exposure"]["sources"]
+    sources = require_scope_shape(session)
     for source in required_sources:
         if combined_source_state(sources, source) != "complete":
             return False
@@ -1431,7 +1455,7 @@ def evidence_incomplete(snapshot, required_sources):
         return False
     if not seal_verified(snapshot):
         return False
-    sources = snapshot["session"]["exposure"]["sources"]
+    sources = require_scope_shape(snapshot["session"])
     states = [combined_source_state(sources, source)
               for source in required_sources]
     return "absent" not in states and "incomplete" in states
@@ -1726,8 +1750,17 @@ def test_lone_surrogate_line_fails_the_seal():
 
 
 def test_deep_line_fails_the_seal():
-    deep = '{"a": [' + "[" * 64 + "]" * 64 + "]}"
-    assert not seal_verified(resealed_line0(deep + "\n")), \
+    # Mirrors the Rust seal test of the same name: the envelope
+    # is otherwise well-formed (valid kind and sequence), so
+    # depth is the refusal under test. (Content would fail next
+    # if the limit were lifted; the exact boundary pins live in
+    # test_strict_parsing_matches_rust_parser instead.)
+    event = json.loads(load("sealed_snapshot.json")["event_lines"][0])
+    event["data"] = {"nest": json.loads("[" * 65 + "]" * 65)}
+    line = json.dumps(event, separators=(",", ":")) + "\n"
+    with pytest.raises(ValueError, match="too deep"):
+        loads_strict(line)
+    assert not seal_verified(resealed_line0(line)), \
         "line nested past 64 must fail the seal"
 
 
@@ -1795,6 +1828,20 @@ def test_session_block_float_refuses():
     floated = text.replace('"line_count": "3"', '"line_count": 3.0')
     with pytest.raises(ValueError):
         loads_strict(floated)
+
+
+def test_session_block_depth_refuses_on_both_sides():
+    # Mirrors the Rust seal test of the same name: depth past
+    # the limit refuses the whole snapshot parse.
+    with open(os.path.join(FIX, "sealed_snapshot.json"),
+              encoding="utf-8") as handle:
+        text = handle.read()
+    assert text.count('"session": {') == 1
+    deep = text.replace(
+        '"session": {',
+        '"session": {"probe": ' + "[" * 65 + "]" * 65 + ",", 1)
+    with pytest.raises(ValueError, match="too deep"):
+        loads_strict(deep)
 
 
 def test_coverage_binding_needs_profile_and_window():
@@ -2866,6 +2913,33 @@ def test_persisted_shape_refusals_refused():
                 jsonschema.validate(json.loads(line), schema)
 
 
+def test_malformed_row_status_refuses_on_both_sides():
+    # Mirrors the Rust scope test of the same name: a row
+    # naming a source without a string status refuses the
+    # verdict path instead of degrading to a verdict.
+    for mutate, label in ((lambda row: row.pop("status"),
+                           "missing status"),
+                          (lambda row: row.update(status=5),
+                           "numeric status")):
+        snapshot = json.loads(json.dumps(load("sealed_snapshot.json")))
+        rows = snapshot["session"]["exposure"]["sources"]
+        assert len(rows) == 1
+        mutate(rows[0])
+        with pytest.raises(ValueError, match="status"):
+            rule_satisfied(snapshot, ["sharing-census"])
+        with pytest.raises(ValueError, match="status"):
+            snapshot_verdict(snapshot, ["sharing-census"])
+
+
+def test_legacy_session_refuses_verdict_with_shape_error():
+    snapshot = load("legacy_sealed.json")
+    assert seal_verified(snapshot), "legacy seal verifies its lines"
+    with pytest.raises(ValueError, match="exposure"):
+        rule_satisfied(snapshot, ["sharing-census"])
+    with pytest.raises(ValueError, match="exposure"):
+        snapshot_verdict(snapshot, ["sharing-census"])
+
+
 def test_persisted_source_scope_needs_matching_facts():
     snapshot = load("source_scope.json")
     assert not seal_verified(snapshot), \
@@ -3024,6 +3098,18 @@ def test_all_fixtures_validate_against_schemas():
         jsonschema.validate(json.loads(line), event_schema)
     jsonschema.validate(load("report_valid.json"), report_schema)
     jsonschema.validate(load("policy_valid.json"), policy_schema)
+
+
+def test_schema_valid_oversized_policy_exists_for_reader_cap():
+    # The 1 MiB file cap is reader-only: this document passes
+    # the policy schema, while the Rust reader refuses the same
+    # bytes as too-big (see reader_enforces_document_bounds).
+    doc = json.loads(json.dumps(load("policy_valid.json")))
+    doc["expected_findings"] = ["x" * 1024 for _ in range(1025)]
+    text = json.dumps(doc, separators=(",", ":"))
+    assert len(text.encode("utf-8")) > 1024 * 1024
+    policy_schema = load_schema("policy-v0.1.0.schema.json")
+    jsonschema.validate(doc, policy_schema)
 
 
 def test_comparison_delta_follows_compatibility():
