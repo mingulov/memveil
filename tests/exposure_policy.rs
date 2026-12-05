@@ -13,9 +13,10 @@
 //! refused.
 
 use memveil::analysis::exposure_policy::{
-    EvalInput, Fact, Object, SourceQuality, VerifiedScope, evaluate, strict_exit,
+    EvalInput, Fact, Object, SourceEvidence, VerifiedScope, evaluate, strict_exit,
 };
-use memveil::model::exposure::PolicyResult;
+use memveil::capture::exposure_records::SealReport;
+use memveil::model::exposure::{ExposureFact, ExposureObject, PolicyResult};
 use memveil::platform::policy_reader::{
     Json, parse_decimal_u64, parse_json, parse_policy_text, read_policy_file,
 };
@@ -66,21 +67,48 @@ fn fact(evidence: &str, peer: &str) -> Fact {
     }
 }
 
+fn seal_report(verified: bool) -> SealReport {
+    SealReport {
+        verified,
+        bytes: u64::from(verified),
+        lines: u64::from(verified),
+    }
+}
+
+fn evidence(source: &str, usable: bool) -> SourceEvidence {
+    if usable {
+        SourceEvidence {
+            source: source.to_string(),
+            status: "available".to_string(),
+            present: true,
+            quality_usable: true,
+        }
+    } else {
+        SourceEvidence {
+            source: source.to_string(),
+            status: "unavailable".to_string(),
+            present: true,
+            quality_usable: false,
+        }
+    }
+}
+
 fn scope_bundle(sealed: bool, settled: bool, usable: &[(&str, bool)]) -> VerifiedScope {
+    let terminal = if settled {
+        "complete_for_scope"
+    } else {
+        "partial"
+    };
     VerifiedScope::attest(
         SCOPE.to_string(),
         CAPTURE.to_string(),
-        sealed,
-        settled,
-        CLOCK.to_string(),
+        &seal_report(sealed),
+        terminal,
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
         usable
             .iter()
-            .map(|(s, usable)| SourceQuality {
-                source: s.to_string(),
-                usable: *usable,
-            })
+            .map(|(s, usable)| evidence(s, *usable))
             .collect(),
     )
     .expect("fixture scope attests")
@@ -105,32 +133,11 @@ fn other_cell_scope(platform: &str, profile: &str) -> VerifiedScope {
     VerifiedScope::attest(
         SCOPE.to_string(),
         CAPTURE.to_string(),
-        true,
-        true,
-        CLOCK.to_string(),
+        &seal_report(true),
+        "complete_for_scope",
         platform.to_string(),
         profile.to_string(),
-        vec![SourceQuality {
-            source: SOURCE.to_string(),
-            usable: true,
-        }],
-    )
-    .expect("variant scope attests")
-}
-
-fn clocked_scope(clock: &str) -> VerifiedScope {
-    VerifiedScope::attest(
-        SCOPE.to_string(),
-        CAPTURE.to_string(),
-        true,
-        true,
-        clock.to_string(),
-        "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
-        vec![SourceQuality {
-            source: SOURCE.to_string(),
-            usable: true,
-        }],
+        vec![evidence(SOURCE, true)],
     )
     .expect("variant scope attests")
 }
@@ -358,51 +365,78 @@ fn scope_attestation_refuses_incoherence() {
         VerifiedScope::attest(
             SCOPE.to_string(),
             CAPTURE.to_string(),
-            true,
-            true,
-            CLOCK.to_string(),
+            &seal_report(true),
+            "complete_for_scope",
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
-            vec![SourceQuality {
-                source: SOURCE.to_string(),
-                usable: true,
-            }],
+            vec![evidence(SOURCE, true)],
         )
     };
     assert!(good().is_ok());
+    // Unknown terminal status refuses: settlement derives from a
+    // frozen gate outcome, never a free string.
     assert!(
         VerifiedScope::attest(
             SCOPE.to_string(),
             CAPTURE.to_string(),
-            true,
-            true,
-            "wall_clock".to_string(),
+            &seal_report(true),
+            "wall_clock",
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
             vec![],
         )
         .is_err()
     );
+    // Unknown sources refuse: usability resolves against the
+    // catalog, never an invented name.
+    assert!(
+        VerifiedScope::attest(
+            SCOPE.to_string(),
+            CAPTURE.to_string(),
+            &seal_report(true),
+            "complete_for_scope",
+            "ordinary-linux".to_string(),
+            "synthetic-offline".to_string(),
+            vec![evidence("unknown-source", true)],
+        )
+        .is_err()
+    );
+    // One source attested both usable and unusable refuses.
     let dupe = VerifiedScope::attest(
         SCOPE.to_string(),
         CAPTURE.to_string(),
-        true,
-        true,
-        CLOCK.to_string(),
+        &seal_report(true),
+        "complete_for_scope",
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
-        vec![
-            SourceQuality {
-                source: SOURCE.to_string(),
-                usable: true,
-            },
-            SourceQuality {
-                source: SOURCE.to_string(),
-                usable: false,
-            },
-        ],
+        vec![evidence(SOURCE, true), evidence(SOURCE, false)],
     );
     assert!(dupe.is_err());
+    // Trust bits derive from artifacts: an unverified seal and a
+    // partial terminal attest with weaker bits instead of
+    // refusing, and the evaluator keeps them from proving
+    // absence.
+    let weak = VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        &seal_report(false),
+        "partial",
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+        vec![evidence(SOURCE, true)],
+    )
+    .expect("weaker scopes attest");
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let out = evaluate(
+        &policy,
+        &EvalInput {
+            scope: weak,
+            facts: vec![],
+            objects: vec![],
+        },
+    )
+    .expect("evaluate");
+    assert_eq!(only(&out.results).result, "inconclusive");
 }
 
 #[test]
@@ -418,15 +452,11 @@ fn scope_mismatch_refuses() {
     input.scope = VerifiedScope::attest(
         "other-scope".to_string(),
         CAPTURE.to_string(),
-        true,
-        true,
-        CLOCK.to_string(),
+        &seal_report(true),
+        "complete_for_scope",
         "ordinary-linux".to_string(),
         "synthetic-offline".to_string(),
-        vec![SourceQuality {
-            source: SOURCE.to_string(),
-            usable: true,
-        }],
+        vec![evidence(SOURCE, true)],
     )
     .expect("variant scope attests");
     let err = evaluate(&policy, &input).expect_err("scope must match");
@@ -1060,9 +1090,12 @@ fn platform_and_profile_mismatch_refuse() {
 
 #[test]
 fn clock_mismatch_is_inconclusive() {
-    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
-    let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
-    input.scope = clocked_scope("external_trusted_interval");
+    // Scopes always run on the capture-window frame; a policy
+    // reasoning on another clock cannot settle its temporal
+    // claims.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.clock = "external_trusted_interval".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
@@ -1106,9 +1139,8 @@ fn control_characters_refuse_before_reasons_render() {
         VerifiedScope::attest(
             SCOPE.to_string(),
             CAPTURE.to_string(),
-            true,
-            true,
-            "bad\nclock".to_string(),
+            &seal_report(true),
+            "bad\nterminal",
             "ordinary-linux".to_string(),
             "synthetic-offline".to_string(),
             vec![],
@@ -1594,18 +1626,19 @@ fn eval_input_from(path: &Path) -> EvalInput {
         scope: VerifiedScope::attest(
             text(field(top, "scope_id", &what), "scope_id").to_string(),
             text(field(top, "capture_id", &what), "capture_id").to_string(),
-            flag(field(top, "sealed", &what), "sealed"),
-            flag(field(top, "settled", &what), "settled"),
-            text(field(top, "clock_domain", &what), "clock").to_string(),
+            &seal_report(flag(field(top, "seal_verified", &what), "seal")),
+            text(field(top, "terminal_status", &what), "terminal"),
             text(field(top, "platform_cell", &what), "platform").to_string(),
             text(field(top, "profile", &what), "profile").to_string(),
             items(field(top, "sources", &what), "sources")
                 .iter()
                 .map(|entry| {
                     let e = obj(entry, "source");
-                    SourceQuality {
+                    SourceEvidence {
                         source: text(field(e, "source", &what), "source").to_string(),
-                        usable: flag(field(e, "usable", &what), "usable"),
+                        status: text(field(e, "status", &what), "status").to_string(),
+                        present: flag(field(e, "present", &what), "present"),
+                        quality_usable: flag(field(e, "quality_usable", &what), "quality_usable"),
                     }
                 })
                 .collect(),
@@ -1682,4 +1715,209 @@ fn golden_evaluations_match() {
             );
         }
     }
+}
+
+const SEALED_SNAPSHOT: &str = include_str!("exposure/fixtures/contracts/sealed_snapshot.json");
+const UNSEALED_SNAPSHOT: &str = include_str!("exposure/fixtures/contracts/unsealed_snapshot.json");
+
+fn capability_policy(selector: &str, required: &str) -> String {
+    CLOSED_POLICY
+        .replace(
+            r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+            selector,
+        )
+        .replace(r#""required_sources": ["dma-virtio-paths"]"#, required)
+}
+
+#[test]
+fn empty_required_scope_refuses() {
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.required_sources.clear();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("empty scope refuses");
+    assert!(err.message.contains("empty"), "{}", err.message);
+}
+
+#[test]
+fn capability_selector_resolves_to_owning_sources() {
+    // The rule names only the capability: with its owning source
+    // usable and zero facts, proved absence conforms.
+    let text = capability_policy(
+        r#""selector": {"capability": "dma-paths", "semantics": "request"}"#,
+        r#""required_sources": ["dma-virtio-paths"]"#,
+    );
+    let policy = parse_policy_text(&text).expect("parse");
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "conforms");
+    // The same rule over a scope that cannot observe the
+    // capability stays unresolved, never a vacuous pass.
+    let other = capability_policy(
+        r#""selector": {"capability": "dma-paths", "semantics": "request"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let policy = parse_policy_text(&other).expect("parse");
+    let input = input_bundle(true, true, &["sharing-census"], vec![], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result.reason.contains("unresolved capability"),
+        "{}",
+        result.reason
+    );
+}
+
+#[test]
+fn duplicate_handles_refuse_within_one_capture() {
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let first = fact("ev-1", "host-device");
+    let mut second = fact("ev-1", "host-device");
+    let input = input_bundle(true, true, &[SOURCE], vec![first, second.clone()], vec![]);
+    let err = evaluate(&policy, &input).expect_err("duplicate evidence refuses");
+    assert!(err.message.contains("repeats"), "{}", err.message);
+    // Equal handles from different captures stay legitimate: the
+    // cross-capture filter keeps only this scope's records.
+    second.capture_id = "cap-2".to_string();
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![fact("ev-1", "host-device"), second],
+        vec![],
+    );
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(out.refused_cross_capture, 1);
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![],
+        vec![object("tok-1", "released"), object("tok-1", "released")],
+    );
+    let err = evaluate(&policy, &input).expect_err("duplicate objects refuse");
+    assert!(err.message.contains("repeats"), "{}", err.message);
+}
+
+#[test]
+fn object_tokens_validate_per_part() {
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let mut empty = object("tok-1", "released");
+    empty.object_token.clear();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![empty]);
+    let err = evaluate(&policy, &input).expect_err("empty token refuses");
+    assert!(err.message.contains("token"), "{}", err.message);
+    // A model-valid long token passes the guard: a rule that
+    // never selects the object evaluates cleanly.
+    let mut long = object("tok-1", "released");
+    long.object_token = "t".repeat(128);
+    long.object_class = "buffer".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![long]);
+    let out = evaluate(&policy, &input).expect("long token guards clean");
+    assert_eq!(only(&out.results).result, "conforms");
+}
+
+#[test]
+fn obligation_selector_with_fact_field_stays_unresolved() {
+    // The reader refuses this shape; a code-built policy carrying
+    // it must stay unresolved rather than silently ignoring the
+    // field.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(memveil::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.rules[0]
+        .selector
+        .push(("capability".to_string(), "dma-paths".to_string()));
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(result.reason.contains("misplaced"), "{}", result.reason);
+}
+
+#[test]
+fn aggregate_ranks_unknown_as_inconclusive() {
+    use memveil::analysis::exposure_policy::aggregate;
+    let mut bogus = PolicyResult::example();
+    bogus.result = "bogus".to_string();
+    assert_eq!(aggregate(&[bogus]), "inconclusive");
+    let mut mixed = vec![PolicyResult::example(), PolicyResult::example()];
+    mixed[1].result = "bogus".to_string();
+    assert_eq!(aggregate(&mixed), "inconclusive");
+}
+
+#[test]
+fn sealed_views_project_to_evaluation_records() {
+    let sealed_fact = ExposureFact::example("ev-9", "sharing-census", 3);
+    let fact = Fact::from_sealed(&sealed_fact, "cap-7");
+    assert_eq!(fact.evidence_id, "ev-9");
+    assert_eq!(fact.capture_id, "cap-7");
+    assert_eq!(fact.source_id, "sharing-census");
+    assert_eq!(fact.capability.as_deref(), Some("census"));
+    assert_eq!(fact.semantics, "inventory");
+    assert_eq!(fact.kind.as_deref(), Some("census-entry"));
+    let sealed_object = ExposureObject::example();
+    let object = Object::from_sealed(&sealed_object, "cap-7");
+    assert_eq!(object.object_token, "tok-1");
+    assert_eq!(object.capture_id, "cap-7");
+    assert_eq!(object.object_class, "buffer");
+    assert_eq!(object.origin_source, "heap-dmabuf-objects");
+    assert_eq!(object.elapsed, None);
+}
+
+#[test]
+fn attest_snapshot_derives_scope_from_bytes() {
+    let scope = VerifiedScope::attest_snapshot(
+        SEALED_SNAPSHOT,
+        SCOPE.to_string(),
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+    )
+    .expect("sealed bytes attest");
+    let text = capability_policy(
+        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let mut policy = parse_policy_text(&text).expect("parse");
+    policy.subject_scope = SCOPE.to_string();
+    let out = evaluate(
+        &policy,
+        &EvalInput {
+            scope,
+            facts: vec![],
+            objects: vec![],
+        },
+    )
+    .expect("evaluate");
+    // Sealed, settled, usable sharing-census with zero facts:
+    // proved absence conforms.
+    assert_eq!(only(&out.results).result, "conforms");
+    // Unsealed bytes attest weaker and stay evaluable without
+    // ever proving absence.
+    let scope = VerifiedScope::attest_snapshot(
+        UNSEALED_SNAPSHOT,
+        SCOPE.to_string(),
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+    )
+    .expect("unsealed bytes attest weaker");
+    let out = evaluate(
+        &policy,
+        &EvalInput {
+            scope,
+            facts: vec![],
+            objects: vec![],
+        },
+    )
+    .expect("evaluate");
+    assert_eq!(only(&out.results).result, "inconclusive");
+}
+
+#[test]
+fn reader_refuses_limit_past_u64() {
+    let text = CLOSED_POLICY.replace(r#""max": "0""#, r#""max": "18446744073709551616""#);
+    assert_eq!(refuse_code(&text), "bad-integer");
 }

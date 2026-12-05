@@ -1,15 +1,16 @@
 {
   "scope_id": "virtio-queue-lifetimes",
   "capture_id": "cap-1",
-  "sealed": true,
-  "settled": true,
-  "clock_domain": "guest_monotonic_active",
+  "seal_verified": true,
+  "terminal_status": "complete_for_scope",
   "platform_cell": "ordinary-linux",
   "profile": "synthetic-offline",
   "sources": [
     {
       "source": "dma-virtio-paths",
-      "usable": true
+      "status": "available",
+      "present": true,
+      "quality_usable": true
     }
   ],
   "facts": [],

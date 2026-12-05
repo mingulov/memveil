@@ -69,16 +69,20 @@ with the remaining gaps visible. Capture validity,
 source quality, policy outcome and external trust
 context stay separate fields.
 
-Evaluation takes a verified scope, never caller flags:
-seal and settlement, per-source usability from the
-quality gate, the capture clock, and platform/profile
-applicability, attested through a validating constructor
-that refuses incoherent scopes. A scope, platform, or
-profile mismatch refuses; a clock mismatch is inconclusive;
-a required source without usable evidence is missing. Only
-a sealed, settled capture with complete usable sources can
-conform, and an empty evaluation is inconclusive, never a
-vacuous pass. Every emitted result re-validates before
+Evaluation takes a verified scope, never bare caller flags:
+the seal report, the terminal status, and per-source quality
+evidence go in, and the constructor derives seal, settlement,
+and usability by fixed rules, refusing incoherent scopes.
+Scope id, capture id, platform, and profile are join keys
+naming which policy evaluates which run, not trust bits;
+the scope clock is the schema-defined capture-window frame.
+A scope, platform, or profile mismatch refuses; a clock
+mismatch is inconclusive; a required source without usable
+evidence is missing; a capability selector whose owning
+sources are neither required nor usable stays unresolved.
+Only a sealed, settled capture with complete usable sources
+can conform, and an empty evaluation is inconclusive, never
+a vacuous pass. Every emitted result re-validates before
 return, so even a mutated policy cannot smuggle out an
 invalid result.
 

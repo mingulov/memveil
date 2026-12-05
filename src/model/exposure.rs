@@ -47,8 +47,18 @@ pub const POLICY_MAX_EXCEPTIONS_PER_RULE: usize = 64;
 pub const POLICY_MAX_ID_LEN: usize = 64;
 /// Opaque identifier length cap in characters.
 pub const MAX_ID_LEN: usize = 128;
-/// Policy-result reason length cap in characters.
-pub const POLICY_REASON_MAX_CHARS: usize = 1024;
+/// Policy-result reason length cap in bytes.
+///
+/// [`is_bounded_text`] counts bytes, not characters: a 1024-byte
+/// reason may hold fewer than 1024 characters. Report schemas
+/// cannot express a byte bound (`maxLength` counts characters),
+/// so the schema stays necessary-but-insufficient and this bound
+/// decides.
+pub const POLICY_REASON_MAX_BYTES: usize = 1024;
+/// Policy-result array length cap, mirroring the report schema's
+/// `maxItems: 4096` on evidence, missing-source, and exception
+/// lists.
+pub const POLICY_RESULT_MAX_ITEMS: usize = 4096;
 
 /// Detail channel index into [`Quality`].
 pub const DETAIL: usize = 0;
@@ -100,6 +110,14 @@ pub const CLOCK_DOMAINS: [&str; 3] = [
     "guest_boottime_elapsed",
     "external_trusted_interval",
 ];
+/// Clock domain of the session capture window.
+///
+/// The session schema defines the capture window as half-open
+/// monotonic; every evaluated scope runs on this frame, and payload
+/// containment applies only to facts observed in it. Facts on other
+/// closed domains stay sealed (integrity plus shape) but skip the
+/// window comparison as incommensurable.
+pub const WINDOW_CLOCK_DOMAIN: &str = "guest_monotonic_active";
 /// Frozen address namespaces.
 pub const ADDRESS_NAMESPACES: [&str; 6] = [
     "guest_virtual",
@@ -187,6 +205,19 @@ pub fn source_capability(source_id: &str) -> Option<&'static str> {
         .iter()
         .find(|(source, _)| *source == source_id)
         .map(|(_, capability)| *capability)
+}
+
+/// Catalog sources owned by one capability, in catalog order.
+///
+/// A capability selector resolves to these sources: a rule naming a
+/// capability with none of them required or usable is unresolved,
+/// never a vacuous match.
+pub fn capability_sources(capability: &str) -> Vec<&'static str> {
+    SOURCE_CAPABILITIES
+        .iter()
+        .filter(|(_, owned)| *owned == capability)
+        .map(|(source, _)| *source)
+        .collect()
 }
 
 /// Planned exposure source identifiers, plus the reserved
@@ -990,11 +1021,23 @@ impl PolicyResult {
         }
         check_id("scope_id", &self.scope_id)?;
         check_closed("result", &self.result, &POLICY_RESULTS)?;
+        if self.evidence_ids.len() > POLICY_RESULT_MAX_ITEMS {
+            return Err(ExposureError::new("evidence_ids", "too many handles"));
+        }
         for handle in &self.evidence_ids {
             check_id("evidence_ids", handle)?;
         }
+        if self.missing_sources.len() > POLICY_RESULT_MAX_ITEMS {
+            return Err(ExposureError::new("missing_sources", "too many sources"));
+        }
         for source in &self.missing_sources {
             check_closed("missing_sources", source, &EXPOSURE_SOURCES)?;
+        }
+        if self.exceptions_applied.len() > POLICY_RESULT_MAX_ITEMS {
+            return Err(ExposureError::new(
+                "exceptions_applied",
+                "too many references",
+            ));
         }
         for handle in &self.exceptions_applied {
             if !is_exception_ref(handle) {
@@ -1005,7 +1048,7 @@ impl PolicyResult {
             }
         }
         check_closed("clock_domain", &self.clock_domain, &CLOCK_DOMAINS)?;
-        if !is_bounded_text(&self.reason, POLICY_REASON_MAX_CHARS) {
+        if !is_bounded_text(&self.reason, POLICY_REASON_MAX_BYTES) {
             return Err(ExposureError::new("reason", "invalid text"));
         }
         Ok(())
@@ -1100,7 +1143,8 @@ mod tests {
         assert_eq!(POLICY_MAX_RULES, 1024);
         assert_eq!(POLICY_MAX_EXCEPTIONS_PER_RULE, 64);
         assert_eq!(POLICY_MAX_ID_LEN, 64);
-        assert_eq!(POLICY_REASON_MAX_CHARS, 1024);
+        assert_eq!(POLICY_REASON_MAX_BYTES, 1024);
+        assert_eq!(POLICY_RESULT_MAX_ITEMS, 4096);
         assert_eq!(
             CHANNELS,
             ["detail", "aggregate", "identity", "baseline", "terminal"]
@@ -1305,6 +1349,27 @@ mod tests {
             owned.validate().unwrap();
         }
         assert_eq!(source_capability("unknown-source"), None);
+        assert_eq!(capability_sources("census"), ["sharing-census"]);
+        assert_eq!(
+            capability_sources("host-interfaces"),
+            [
+                "ghcb-exceptions",
+                "tdx-conversions",
+                "tdx-ve-metadata",
+                "vmbus-channels"
+            ]
+        );
+        assert!(capability_sources("unknown-capability").is_empty());
+        let oversized = PolicyResult {
+            evidence_ids: vec!["ev-1".to_string(); POLICY_RESULT_MAX_ITEMS + 1],
+            ..PolicyResult::example()
+        };
+        assert!(oversized.validate().is_err());
+        let bounded = PolicyResult {
+            evidence_ids: vec!["ev-1".to_string(); POLICY_RESULT_MAX_ITEMS],
+            ..PolicyResult::example()
+        };
+        bounded.validate().unwrap();
         let mut mixed = CoverageSource::example();
         mixed.capability = "host-interfaces".to_string();
         assert!(mixed.validate().is_err());

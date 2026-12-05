@@ -35,101 +35,32 @@
 //! (`crate::model::exposure`, itself dependency-free) so the
 //! evaluator cannot shadow the catalog shapes it emits.
 
-use crate::model::exposure::{
-    ALL_CAPABILITIES, CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, OBJECT_CLASSES,
-    PEER_CLASSES, POLICY_REASON_MAX_CHARS, POLICY_RESULTS, PolicyResult, SEMANTICS, is_opaque_id,
+use super::exposure_quality::{COMPLETE, source_complete};
+use crate::capture::exposure_records::{
+    SealError, SealReport, snapshot_coverage_sources, snapshot_session_id,
+    snapshot_source_evidence, snapshot_terminal_status, verify_sealed_snapshot,
 };
-
-/// Policy file schema marker.
-pub const POLICY_SCHEMA: &str = "policy";
-/// Policy file schema version this lane reads.
-pub const POLICY_SCHEMA_VERSION: &str = "0.1.0";
+use crate::model::exposure::{
+    ALL_CAPABILITIES, CLOCK_DOMAINS, EXPOSURE_SOURCES, ExposureFact, ExposureObject,
+    LIFECYCLE_STATUSES, OBJECT_CLASSES, PEER_CLASSES, POLICY_REASON_MAX_BYTES, POLICY_RESULTS,
+    PolicyResult, QUALITY_STATUSES, SEMANTICS, WINDOW_CLOCK_DOMAIN, capability_sources,
+    is_opaque_id, source_capability,
+};
+use crate::model::policy::{DEFERRED_SELECTOR_FIELDS, Policy, Rule};
 
 /// Evidence ids carried per result; longer lists note the rest.
 const MAX_EVIDENCE_IDS: usize = 1024;
 /// Detail lines carried per reason; longer lists note the rest.
 const MAX_REASON_DETAILS: usize = 32;
 
-/// Admitted revert boundary or declared duration for one rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Obligation {
-    /// Lifecycle status the selected objects must reach.
-    pub status: String,
-    /// Declared duration bound, in the declared clock.
-    pub within: Option<u64>,
-    /// Clock the duration is measured in.
-    pub clock: Option<String>,
-}
-
-/// One authored rule: selector AND-constraints plus a limit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rule {
-    /// Stable authored rule id.
-    pub rule_id: String,
-    /// Exact (field, label) constraints, sorted by field.
-    pub selector: Vec<(String, String)>,
-    /// Permitted activity; only `allowlisted-only` exists.
-    pub permitted: String,
-    /// Limit window; only `capture` exists.
-    pub limit_window: String,
-    /// Admitted unexpected (or non-conforming) count.
-    pub limit_max: u64,
-    /// Present for lifecycle-boundary rules only.
-    pub obligation: Option<Obligation>,
-}
-
-/// One exact bounded exception naming a single rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Exception {
-    /// Stable authored exception id.
-    pub exception_id: String,
-    /// The one rule this exception may cover.
-    pub rule_id: String,
-    /// The one record field this exception discriminates on.
-    pub field: String,
-    /// Exact admitted labels for that field.
-    pub values: Vec<String>,
-    /// Human note on why the exception is admitted.
-    pub reason: String,
-}
-
-/// Documented platform/workload prerequisites (not evaluated).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Prerequisites {
-    /// Exact platform cell the policy targets.
-    pub platform_cell: String,
-    /// Workload the policy was authored against.
-    pub workload: String,
-}
-
-/// One parsed policy-v0.1.0 document.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Policy {
-    /// Policy id.
-    pub policy_id: String,
-    /// Scope every rule evaluates against.
-    pub subject_scope: String,
-    /// Target platform cell (validated shape, not evaluated).
-    pub platform: String,
-    /// Target profile pin (validated shape, not evaluated).
-    pub profile: String,
-    /// Sources the evaluation requires.
-    pub required_sources: Vec<String>,
-    /// Clock contract of the evaluation.
-    pub clock: String,
-    /// Logical-role bindings (validated, deferred to compare).
-    pub role_bindings: Vec<(String, String)>,
-    /// Authored rules.
-    pub rules: Vec<Rule>,
-    /// Top-level bounded exceptions.
-    pub exceptions: Vec<Exception>,
-    /// Optional documented prerequisites.
-    pub prerequisites: Option<Prerequisites>,
-    /// Optional documented expected findings.
-    pub expected_findings: Vec<String>,
-}
-
-/// One persisted operation record (catalog ExposureFact subset).
+/// One persisted operation record: the evaluation view over a sealed
+/// [`ExposureFact`](crate::model::exposure::ExposureFact).
+///
+/// The sealed record carries intervals, epochs, and quality the
+/// evaluator never reads; this view keeps exactly the fields one
+/// rule match needs, plus the envelope capture id the sealed shape
+/// does not carry. [`Fact::from_sealed`] is the one bridge from
+/// sealed lines to evaluation input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fact {
     /// Session-unique evidence handle.
@@ -154,7 +85,45 @@ pub struct Fact {
     pub caller_class: Option<String>,
 }
 
-/// One persisted object record (catalog ExposureObject subset).
+impl Fact {
+    /// Project a sealed fact into its evaluation view.
+    ///
+    /// The capture id comes from the sealed envelope, which the
+    /// sealed shape does not carry; the capability derives from the
+    /// source through the catalog map. Deferred labels project when
+    /// present. The projection is total and infallible: malformed
+    /// sealed content can only make rules inconclusive downstream,
+    /// never panic here.
+    pub fn from_sealed(fact: &ExposureFact, capture_id: &str) -> Self {
+        let held = |label: &str| {
+            if label.is_empty() {
+                None
+            } else {
+                Some(label.to_string())
+            }
+        };
+        Self {
+            evidence_id: fact.evidence_id.clone(),
+            capture_id: capture_id.to_string(),
+            source_id: fact.source_id.clone(),
+            capability: source_capability(&fact.source_id).map(str::to_string),
+            semantics: fact.semantics.clone(),
+            peer_class: fact.peer_class.clone(),
+            clock_domain: fact.clock_domain.clone(),
+            kind: held(&fact.kind),
+            direction: held(&fact.direction),
+            caller_class: held(&fact.caller_class),
+        }
+    }
+}
+
+/// One persisted object record: the evaluation view over a sealed
+/// [`ExposureObject`](crate::model::exposure::ExposureObject).
+///
+/// Sealed objects carry namespace, state, and boundary claims the
+/// evaluator never reads; this view keeps the identity, class,
+/// origin, status, and measured durations. [`Object::from_sealed`]
+/// is the one bridge from sealed lines to evaluation input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Object {
     /// Session-local opaque token; never a physical address.
@@ -175,22 +144,61 @@ pub struct Object {
     pub elapsed_clock: Option<String>,
 }
 
-/// One required source's verified usability.
+impl Object {
+    /// Project a sealed object into its evaluation view.
+    ///
+    /// The capture id comes from the sealed envelope. Durations
+    /// stay unmeasured here: sealed objects carry state, not
+    /// elapsed boundary times, so duration obligations over
+    /// projected objects report missing elapsed time
+    /// (inconclusive) until the lineage pipeline measures them.
+    pub fn from_sealed(object: &ExposureObject, capture_id: &str) -> Self {
+        Self {
+            object_token: object.object_token.clone(),
+            generation: object.generation,
+            capture_id: capture_id.to_string(),
+            object_class: object.object_class.clone(),
+            origin_source: object.origin_source.clone(),
+            lifecycle_status: object.lifecycle_status.clone(),
+            elapsed: None,
+            elapsed_clock: None,
+        }
+    }
+}
+
+/// One source's verification evidence feeding a scope.
+///
+/// This mirrors the snapshot's per-source coverage outcome: the
+/// status the session claims, whether the source is present at
+/// all, and whether at least one quality channel carries usable
+/// evidence. Usability is derived from these three through the
+/// single [`source_complete`](super::exposure_quality::source_complete)
+/// rule, never passed as a bare flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceQuality {
+pub struct SourceEvidence {
     /// Catalog source entry.
     pub source: String,
-    /// Present with usable evidence per the quality gate.
-    pub usable: bool,
+    /// Claimed source status (`available`, `partial`, ...).
+    pub status: String,
+    /// True when the source appears in session coverage.
+    pub present: bool,
+    /// True when a quality channel carries usable evidence.
+    pub quality_usable: bool,
 }
 
 /// Verified capture scope: seal, settlement, clock,
 /// applicability, and per-source usability derived from
-/// verification — never caller flags. Fields are private so a
-/// scope only exists through [`VerifiedScope::attest`], which
-/// enforces coherence (closed clock, no contradictory source
-/// entries). The live capture verifier is the intended caller;
-/// until it wires in, tests attest explicit fixtures.
+/// verification artifacts — never bare caller flags. Fields are
+/// private so a scope only exists through [`VerifiedScope::attest`]
+/// or [`VerifiedScope::attest_snapshot`], which derive every
+/// trust bit by fixed rules: `sealed` from the seal report,
+/// `settled` from the terminal status, usability from the
+/// per-source evidence. The remaining parameters (`scope_id`,
+/// `capture_id`, `platform_cell`, `profile`) are join keys naming
+/// which policy evaluates which run, not trust bits; forging them
+/// misroutes an evaluation but can never upgrade its trust. The
+/// scope clock is the schema-defined capture-window frame, not a
+/// caller choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedScope {
     scope_id: String,
@@ -200,7 +208,7 @@ pub struct VerifiedScope {
     clock_domain: String,
     platform_cell: String,
     profile: String,
-    sources: Vec<SourceQuality>,
+    sources: Vec<(String, bool)>,
 }
 
 /// Scope attestation refusal.
@@ -211,30 +219,43 @@ pub struct ScopeError {
 }
 
 impl VerifiedScope {
-    /// Attest a verified capture scope, refusing incoherent input.
-    /// The caller asserts these values came from verification
-    /// (seal report, settlement gate, quality outcomes); the
-    /// constructor enforces shape coherence, not provenance.
+    /// Attest a capture scope from verification artifacts.
+    ///
+    /// The seal report, terminal status, and per-source evidence
+    /// come from the capture verifier (seal gate, settlement gate,
+    /// quality gate); the constructor derives the trust bits and
+    /// refuses incoherent input (unknown terminal status, unknown
+    /// source, contradictory usability for one source). Unsealed or
+    /// unsettled captures attest fine with their weaker bits: the
+    /// evaluator, not the constructor, decides what weaker scopes
+    /// can prove.
     #[allow(clippy::too_many_arguments)]
     pub fn attest(
         scope_id: String,
         capture_id: String,
-        sealed: bool,
-        settled: bool,
-        clock_domain: String,
+        seal: &SealReport,
+        terminal_status: &str,
         platform_cell: String,
         profile: String,
-        sources: Vec<SourceQuality>,
+        sources: Vec<SourceEvidence>,
     ) -> Result<Self, ScopeError> {
-        if !CLOCK_DOMAINS.contains(&clock_domain.as_str()) {
+        if !QUALITY_STATUSES.contains(&terminal_status) {
             return Err(ScopeError {
-                message: format!("scope clock {clock_domain:?} is outside the frozen domains"),
+                message: format!(
+                    "terminal status {terminal_status:?} is outside the frozen statuses"
+                ),
             });
         }
-        let mut seen: Vec<(&str, bool)> = Vec::with_capacity(sources.len());
+        let mut resolved: Vec<(String, bool)> = Vec::with_capacity(sources.len());
         for entry in &sources {
-            match seen.iter().find(|(name, _)| *name == entry.source) {
-                Some((_, usable)) if *usable != entry.usable => {
+            if !EXPOSURE_SOURCES.contains(&entry.source.as_str()) {
+                return Err(ScopeError {
+                    message: format!("source {:?} is outside the catalog", entry.source),
+                });
+            }
+            let usable = source_complete(&entry.status, entry.present, entry.quality_usable);
+            match resolved.iter().find(|(name, _)| name == &entry.source) {
+                Some((_, known)) if *known != usable => {
                     return Err(ScopeError {
                         message: format!(
                             "source {:?} attested both usable and unusable",
@@ -243,32 +264,77 @@ impl VerifiedScope {
                     });
                 }
                 Some(_) => {}
-                None => seen.push((entry.source.as_str(), entry.usable)),
+                None => resolved.push((entry.source.clone(), usable)),
             }
         }
         Ok(Self {
             scope_id,
             capture_id,
-            sealed,
-            settled,
-            clock_domain,
+            sealed: seal.verified,
+            settled: terminal_status == COMPLETE,
+            clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
             platform_cell,
             profile,
-            sources,
+            sources: resolved,
         })
+    }
+
+    /// Attest a capture scope straight from sealed snapshot bytes.
+    ///
+    /// This is the bytes-to-scope production seam: it verifies the
+    /// seal over the bytes, then derives the capture id, terminal
+    /// status, and per-source evidence through the snapshot readers
+    /// and attests from those artifacts. Unverified bytes attest
+    /// with `sealed` false rather than refusing: weaker scopes stay
+    /// evaluable, and only sealed, settled scopes can prove absence.
+    pub fn attest_snapshot(
+        snapshot: &str,
+        scope_id: String,
+        platform_cell: String,
+        profile: String,
+    ) -> Result<Self, ScopeError> {
+        let seal = verify_sealed_snapshot(snapshot).map_err(|err| seal_scope_error(&err))?;
+        let capture_id = snapshot_session_id(snapshot).map_err(|err| seal_scope_error(&err))?;
+        let terminal = snapshot_terminal_status(snapshot).map_err(|err| seal_scope_error(&err))?;
+        let mut evidence = Vec::new();
+        for id in snapshot_coverage_sources(snapshot).map_err(|err| seal_scope_error(&err))? {
+            let read =
+                snapshot_source_evidence(snapshot, &id).map_err(|err| seal_scope_error(&err))?;
+            evidence.push(SourceEvidence {
+                source: id,
+                status: read.status,
+                present: read.present,
+                quality_usable: read.quality_usable,
+            });
+        }
+        Self::attest(
+            scope_id,
+            capture_id,
+            &seal,
+            &terminal,
+            platform_cell,
+            profile,
+            evidence,
+        )
     }
 
     /// True when the source is present with usable evidence.
     fn usable(&self, source: &str) -> bool {
         self.sources
             .iter()
-            .any(|entry| entry.source == source && entry.usable)
+            .any(|(name, usable)| name == source && *usable)
     }
 
     /// Absence is proved only by a sealed, settled capture;
     /// anything weaker leaves non-observation unproved.
     fn absence_proved(&self) -> bool {
         self.sealed && self.settled
+    }
+}
+
+fn seal_scope_error(err: &SealError) -> ScopeError {
+    ScopeError {
+        message: format!("snapshot {}: {}", err.what, err.message),
     }
 }
 
@@ -324,7 +390,7 @@ fn vocab(field: &str) -> Option<&'static [&'static str]> {
 }
 
 fn is_deferred(field: &str) -> bool {
-    matches!(field, "kind" | "direction" | "caller_class")
+    DEFERRED_SELECTOR_FIELDS.contains(&field)
 }
 
 fn fact_field<'a>(fact: &'a Fact, field: &str) -> Option<&'a str> {
@@ -352,7 +418,7 @@ fn cap_list(mut ids: Vec<String>, max: usize) -> (Vec<String>, usize) {
 
 /// Rendered evidence-list budget in bytes: every reason carries
 /// at most three lists plus fixed template text, so 200 per list
-/// keeps every reason under [`POLICY_REASON_MAX_CHARS`]. Bytes,
+/// keeps every reason under [`POLICY_REASON_MAX_BYTES`]. Bytes,
 /// not chars: the model bound counts bytes, and labels may carry
 /// multibyte text.
 const MAX_RENDER_LIST_BYTES: usize = 200;
@@ -362,7 +428,7 @@ const MAX_RENDER_ITEM_BYTES: usize = 128;
 
 // Three budgeted lists plus fixed template text must fit the
 // model reason bound; raising a list budget breaks this first.
-const _: () = assert!(3 * MAX_RENDER_LIST_BYTES + 424 <= POLICY_REASON_MAX_CHARS);
+const _: () = assert!(3 * MAX_RENDER_LIST_BYTES + 424 <= POLICY_REASON_MAX_BYTES);
 
 /// Render capped ids within a byte budget, folding overflow into
 /// `(+N more)`. Count caps alone cannot bound reasons: 1024
@@ -431,16 +497,39 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
             ),
         });
     }
+    // An empty required scope can never produce a vacuous pass:
+    // the reader refuses it at parse, and a code-built or mutated
+    // policy refuses here.
+    if policy.required_sources.is_empty() {
+        return Err(EvalError {
+            message: "required scope is empty".to_string(),
+        });
+    }
     // Record-identity boundary: every handle the results echo
     // must already be model-valid, so evaluation output always
     // passes model validation. Malformed records refuse here
     // instead of producing unrenderable results.
+    //
+    // Handles must also be unique per capture: two records from
+    // one capture sharing one evidence id could mask a violation
+    // as a covered deviation, so duplicates refuse as corrupt
+    // input, never a verdict. Equal handles from different
+    // captures are legitimate: the cross-capture filter below
+    // keeps only this scope's records.
+    let mut seen_ids: Vec<(&str, &str)> = Vec::with_capacity(input.facts.len());
     for fact in &input.facts {
         if !is_opaque_id(&fact.evidence_id) {
             return Err(EvalError {
                 message: format!("evidence id {:?} is not opaque", fact.evidence_id),
             });
         }
+        let handle = (fact.capture_id.as_str(), fact.evidence_id.as_str());
+        if seen_ids.contains(&handle) {
+            return Err(EvalError {
+                message: format!("evidence id {:?} repeats", fact.evidence_id),
+            });
+        }
+        seen_ids.push(handle);
         for (field, value) in [
             ("source_id", fact.source_id.as_str()),
             ("semantics", fact.semantics.as_str()),
@@ -468,12 +557,24 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
             }
         }
     }
+    let mut seen_refs: Vec<(&str, String)> = Vec::with_capacity(input.objects.len());
     for object in &input.objects {
-        if !is_opaque_id(&object_ref(object)) {
+        // The token and the joined echo are checked separately:
+        // an empty token refuses here, a model-valid long token
+        // passes, and only a joined echo past the output bound
+        // fails later at the output backstop, loudly.
+        if object.object_token.is_empty() || !is_opaque_id(&object.object_token) {
             return Err(EvalError {
-                message: "object reference is not opaque".to_string(),
+                message: "object token is not opaque".to_string(),
             });
         }
+        let reference = (object.capture_id.as_str(), object_ref(object));
+        if seen_refs.contains(&reference) {
+            return Err(EvalError {
+                message: "object reference repeats".to_string(),
+            });
+        }
+        seen_refs.push(reference);
         for (field, value) in [
             ("origin_source", object.origin_source.as_str()),
             ("object_class", object.object_class.as_str()),
@@ -493,14 +594,9 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
             });
         }
     }
-    if !CLOCK_DOMAINS.contains(&input.scope.clock_domain.as_str()) {
-        return Err(EvalError {
-            message: format!(
-                "scope clock {:?} is outside the frozen domains",
-                input.scope.clock_domain
-            ),
-        });
-    }
+    // No scope-clock check here: the clock is a private field set
+    // only by attestation to the schema-defined window frame, so a
+    // re-check could never fail.
     let mut refused = 0usize;
     let facts: Vec<&Fact> = input
         .facts
@@ -573,7 +669,9 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
 
 /// Worst-of aggregate: violates, then inconclusive (an
 /// unavailable required source counts here), then
-/// deviates_known, then conforms.
+/// deviates_known, then conforms. An unrecognized outcome ranks
+/// with inconclusive: only the exact `conforms` label conforms,
+/// so a hand-built or future result can never smuggle a pass.
 pub fn aggregate(results: &[PolicyResult]) -> &'static str {
     // No results is no claim: an empty evaluation never conforms.
     if results.is_empty() {
@@ -585,7 +683,8 @@ pub fn aggregate(results: &[PolicyResult]) -> &'static str {
             "violates" => 3,
             "inconclusive" | "unavailable" => 2,
             "deviates_known" => 1,
-            _ => 0,
+            "conforms" => 0,
+            _ => 2,
         };
         level = level.max(rank);
     }
@@ -668,6 +767,22 @@ fn eval_fact_rule(
             && !input.scope.usable(value)
         {
             selector_details.push(format!("unresolved source '{value}'"));
+        }
+        // A known capability resolves to its owning sources: the
+        // rule means nothing observable when none of them is
+        // required or usable, so it stays unresolved instead of
+        // conforming vacuously over zero facts.
+        if field == "capability"
+            && ALL_CAPABILITIES.contains(&value.as_str())
+            && !capability_sources(value).iter().any(|source| {
+                policy
+                    .required_sources
+                    .iter()
+                    .any(|want| want.as_str() == *source)
+                    || input.scope.usable(source)
+            })
+        {
+            selector_details.push(format!("unresolved capability '{value}'"));
         }
     }
     if !selector_details.is_empty() {
@@ -941,6 +1056,12 @@ fn eval_obligation_rule(
             } else if !policy.required_sources.contains(value) && !input.scope.usable(value) {
                 selector_details.push(format!("unresolved source '{value}'"));
             }
+        }
+        // The reader admits only object_class and source_id here;
+        // a code-built selector carrying anything else stays
+        // unresolved instead of silently ignoring the field.
+        if field != "object_class" && field != "source_id" {
+            selector_details.push(format!("misplaced selector field '{field}'"));
         }
     }
     if !selector_details.is_empty() {

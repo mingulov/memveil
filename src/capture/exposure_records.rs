@@ -2818,6 +2818,62 @@ pub fn snapshot_source_evidence(
     }
 }
 
+/// Read the snapshot's own session id.
+///
+/// The scope constructor binds evaluated records to this id; a
+/// missing or mistyped session id refuses rather than binding to a
+/// guess.
+pub fn snapshot_session_id(text: &str) -> Result<String, SealError> {
+    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
+    let JsonValue::Object(top) = &value else {
+        return Err(SealError::new("snapshot", "expected object"));
+    };
+    let Some(JsonValue::Object(session)) = find_field(top, "session") else {
+        return Err(SealError::new("session", "expected object"));
+    };
+    match find_field(session, "session_id") {
+        Some(JsonValue::Str(id)) => Ok(id.clone()),
+        _ => Err(SealError::new("session_id", "expected string")),
+    }
+}
+
+/// List the distinct coverage source ids in encounter order.
+///
+/// The scope constructor derives per-source usability by feeding
+/// each id back through [`snapshot_source_evidence`]; listing and
+/// reading stay separate so callers can audit the source set before
+/// trusting any single row. Non-object rows and rows without a
+/// string source id are skipped, exactly as the evidence reader
+/// skips them.
+pub fn snapshot_coverage_sources(text: &str) -> Result<Vec<String>, SealError> {
+    let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
+    let JsonValue::Object(top) = &value else {
+        return Err(SealError::new("snapshot", "expected object"));
+    };
+    let Some(JsonValue::Object(session)) = find_field(top, "session") else {
+        return Err(SealError::new("session", "expected object"));
+    };
+    let Some(JsonValue::Object(exposure)) = find_field(session, "exposure") else {
+        return Err(SealError::new("exposure", "expected object"));
+    };
+    let Some(JsonValue::Array(sources)) = find_field(exposure, "sources") else {
+        return Err(SealError::new("sources", "expected array"));
+    };
+    let mut ids = Vec::new();
+    for entry in sources {
+        let JsonValue::Object(fields) = entry else {
+            continue;
+        };
+        let Some(JsonValue::Str(id)) = find_field(fields, "source_id") else {
+            continue;
+        };
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    Ok(ids)
+}
+
 /// Build one [`CoverageSource`] from a coverage entry.
 ///
 /// Returns `None` for any shape the model cannot take: a row
@@ -2929,8 +2985,9 @@ pub struct PolicySummary {
 ///
 /// The size cap is checked before parsing. Rules number 1 through
 /// 1024, required sources are never empty, and no rule carries more
-/// than 64 exceptions. Shapes stay with the policy schema; only the
-/// counts and the byte budget are enforced here.
+/// than 64 exceptions. Shapes stay with the policy schema and the
+/// typed reader; only the counts and the byte budget are enforced
+/// here, so a summary is never a validity verdict.
 pub fn parse_policy_file(text: &str) -> Result<PolicySummary, RecordError> {
     if text.len() > POLICY_FILE_MAX_BYTES {
         return Err(RecordError::new("policy", "too large"));

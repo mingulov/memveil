@@ -13,6 +13,7 @@ pub mod journal_composition;
 pub mod journal_event;
 pub mod journal_session;
 pub mod metric;
+pub mod policy;
 pub mod regions;
 pub mod report;
 pub(crate) mod scan;

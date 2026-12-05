@@ -93,6 +93,16 @@ enum SourceState {
 /// partial source with no usable channel is incomplete evidence.
 /// Anything else (a missing entry, an unavailable, disabled,
 /// not-applicable or unknown status) is absent.
+/// True when one required source carries complete usable evidence.
+///
+/// This is the single usability rule behind [`SourceState`]: present
+/// with an available or partial status and at least one usable
+/// quality channel. The scope constructor derives per-source
+/// usability through here so the rule is never duplicated.
+pub(crate) fn source_complete(status: &str, present: bool, quality_usable: bool) -> bool {
+    source_state(status, present, quality_usable) == SourceState::Complete
+}
+
 fn source_state(status: &str, present: bool, quality_usable: bool) -> SourceState {
     if !present {
         return SourceState::Absent;

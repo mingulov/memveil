@@ -16,10 +16,12 @@
 //! small enough for a strict purpose-built reader with
 //! duplicate-key detection and a nesting cap.
 //!
-use crate::analysis::exposure_policy::{
-    Exception, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy, Prerequisites, Rule,
-};
 use crate::model::exposure::{CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, is_opaque_id};
+use crate::model::policy::{
+    DEFERRED_SELECTOR_FIELDS, EXCEPTION_FIELDS, Exception, FACT_SELECTOR_FIELDS,
+    OBJECT_SELECTOR_FIELDS, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy,
+    Prerequisites, Rule,
+};
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
@@ -871,19 +873,13 @@ fn build_selector(value: &Json, obligation: bool) -> Result<Vec<(String, String)
     }
     let mut selector = Vec::with_capacity(pairs.len());
     for (field, value) in pairs {
-        let known_fact = matches!(
-            field.as_str(),
-            "capability"
-                | "source_id"
-                | "semantics"
-                | "peer_class"
-                | "clock_domain"
-                | "kind"
-                | "direction"
-                | "caller_class"
-        );
-        let known_object = matches!(field.as_str(), "object_class" | "source_id");
-        if field != "object_class" && field != "source_id" && !known_fact {
+        // Field sets come from the model-owned policy contract:
+        // fact selectors take FACT_SELECTOR_FIELDS, obligation
+        // selectors take OBJECT_SELECTOR_FIELDS, anything else is
+        // unknown to both rule kinds.
+        let known_fact = FACT_SELECTOR_FIELDS.contains(&field.as_str());
+        let known_object = OBJECT_SELECTOR_FIELDS.contains(&field.as_str());
+        if field != "object_class" && !known_fact {
             return Err(ReadError::new(
                 "unknown-field",
                 format!("selector carries unknown field {field:?}"),
@@ -984,20 +980,18 @@ fn build_exception(entry: &Json) -> Result<Exception, ReadError> {
     let exception_id = pair_identifier(field(pairs, "exception_id", "exception")?, "exception_id")?;
     let rule_id = pair_identifier(field(pairs, "rule_id", "exception")?, "exception rule")?;
     let field_name = text(field(pairs, "field", "exception")?, "exception field")?;
-    match field_name {
-        "capability" | "source_id" | "semantics" | "peer_class" | "clock_domain" => {}
-        "kind" | "direction" | "caller_class" => {
-            return Err(ReadError::new(
-                "deferred-field",
-                format!("exception field {field_name:?} is deferred vocabulary"),
-            ));
-        }
-        _ => {
-            return Err(ReadError::new(
-                "unknown-field",
-                format!("exception field {field_name:?} is unknown"),
-            ));
-        }
+    if EXCEPTION_FIELDS.contains(&field_name) {
+        // Admitted; values are checked below.
+    } else if DEFERRED_SELECTOR_FIELDS.contains(&field_name) {
+        return Err(ReadError::new(
+            "deferred-field",
+            format!("exception field {field_name:?} is deferred vocabulary"),
+        ));
+    } else {
+        return Err(ReadError::new(
+            "unknown-field",
+            format!("exception field {field_name:?} is unknown"),
+        ));
     }
     let values = arr(field(pairs, "values", "exception")?, "exception values")?;
     if values.is_empty() {
