@@ -104,7 +104,7 @@ fn compose_one(
         if result.token == 0 || result.entry_ns > result.exit_ns {
             return Err(CompositionError::new(
                 "token",
-                "matched results need a nonzero token and entry time".to_string(),
+                "matched results need a nonzero token and entry at or before exit".to_string(),
             ));
         }
     } else if result.token != 0 || result.entry_ns != 0 {

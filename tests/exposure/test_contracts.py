@@ -1857,6 +1857,16 @@ def test_legacy_snapshots_verify_under_legacy_rules():
         "persisted legacy snapshot must verify"
 
 
+def test_filtered_session_keeps_legacy_contract():
+    assert snapshot_contract(
+        load("legacy_sealed.json")["session"]) == "legacy"
+    filtered = json.loads(json.dumps(load("legacy_sealed.json")))
+    filtered["session"]["schema_version"] = "0.1.5"
+    assert snapshot_contract(filtered["session"]) == "legacy"
+    assert seal_verified(filtered), \
+        "0.1.5 keeps the legacy contract"
+
+
 def test_unknown_session_contract_refuses():
     assert snapshot_contract(
         load("sealed_snapshot.json")["session"]) == "exposure"
@@ -2092,6 +2102,21 @@ def test_empty_seal_requires_session_id():
     del snapshot["session"]["session_id"]
     assert not seal_verified(snapshot), \
         "empty seal without a session id must fail"
+
+
+def test_empty_window_matches_nothing_but_coheres():
+    base = json.loads(json.dumps(load("sealed_snapshot.json")))
+    base["event_lines"] = []
+    integrity = base["session"]["capture"]["integrity"]
+    integrity.update(events_bytes="0", line_count="0", first_seq=None,
+                     last_seq=None, events_sha256=EMPTY_SHA256,
+                     kinds=dict.fromkeys(integrity["kinds"], "0"))
+    window = base["session"]["capture"]["window"]
+    window.update(start_ns="100", end_ns="100")
+    assert seal_verified(base), "empty stream under empty window verifies"
+    bad = json.loads(json.dumps(base))
+    bad["session"]["capture"]["window"].update(start_ns="200", end_ns="100")
+    assert not seal_verified(bad), "reversed window must fail"
 
 
 def test_incomplete_required_evidence_yields_incomplete():
@@ -2520,6 +2545,17 @@ def test_exceptions_applied_pair_shape():
     jsonschema.validate(good, schema)
     for bad in ("rule-1", "rule-1:exc-9:extra", ":exc-9",
                 "rule-1:", "rule 1:exc-9"):
+        mutated = json.loads(json.dumps(good))
+        mutated["policy_results"][0]["exceptions_applied"] = [bad]
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(mutated, schema)
+    # Bound parity with model is_exception_ref: two 64-halves
+    # plus the colon (129) validate; a 65-half does not.
+    wide = json.loads(json.dumps(good))
+    wide["policy_results"][0]["exceptions_applied"] = [
+        "r" * 64 + ":" + "e" * 64]
+    jsonschema.validate(wide, schema)
+    for bad in ("r" * 65 + ":e", "r:" + "e" * 65):
         mutated = json.loads(json.dumps(good))
         mutated["policy_results"][0]["exceptions_applied"] = [bad]
         with pytest.raises(jsonschema.ValidationError):

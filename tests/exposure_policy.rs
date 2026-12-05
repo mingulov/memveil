@@ -975,6 +975,28 @@ fn present_but_unusable_source_is_missing() {
 }
 
 #[test]
+fn control_characters_refuse_before_reasons_render() {
+    // Reasons echo policy and record labels verbatim, and the
+    // model bounds reasons to control-free text: controls
+    // refuse at parse and at the evaluation boundary.
+    let policy_text =
+        CLOSED_POLICY.replace(r#""semantics": "request""#, "\"semantics\": \"a\\nb\"");
+    assert_eq!(refuse_code(&policy_text), "control-in-label");
+    let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let mut peer = fact("ev-1", "host-device");
+    peer.peer_class = "x\ny".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![peer], vec![]);
+    assert!(evaluate(&policy, &input).is_err());
+    let mut input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    input.scope.clock_domain = "bad\nclock".to_string();
+    assert!(evaluate(&policy, &input).is_err());
+    let mut obj = object("tok-1", "released");
+    obj.origin_source = "dma\tvirtio".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![obj]);
+    assert!(evaluate(&policy, &input).is_err());
+}
+
+#[test]
 fn malformed_record_handles_refuse_at_the_boundary() {
     let policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     let mut bad_fact = fact("ev-1", "host-device");

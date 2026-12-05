@@ -905,6 +905,15 @@ fn build_selector(value: &Json, obligation: bool) -> Result<Vec<(String, String)
                 format!("selector value for {field:?} is not a bounded ASCII label"),
             ));
         }
+        // Selector values echo into inconclusive reasons, which the
+        // model bounds to control-free text: refuse controls here
+        // so accepted policies always evaluate into valid output.
+        if label.bytes().any(|byte| byte.is_ascii_control()) {
+            return Err(ReadError::new(
+                "control-in-label",
+                format!("selector value for {field:?} carries control characters"),
+            ));
+        }
         selector.push((field.clone(), label.to_string()));
     }
     selector.sort();

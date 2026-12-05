@@ -35,7 +35,7 @@
 //! (`crate::model::exposure`, itself dependency-free) so the
 //! evaluator cannot shadow the catalog shapes it emits.
 
-use crate::model::exposure::is_opaque_id;
+use crate::model::exposure::{CLOCK_DOMAINS, is_opaque_id};
 
 /// Policy file schema marker.
 pub const POLICY_SCHEMA: &str = "policy";
@@ -457,6 +457,32 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
                 message: format!("evidence id {:?} is not opaque", fact.evidence_id),
             });
         }
+        for (field, value) in [
+            ("source_id", fact.source_id.as_str()),
+            ("semantics", fact.semantics.as_str()),
+            ("peer_class", fact.peer_class.as_str()),
+            ("clock_domain", fact.clock_domain.as_str()),
+        ] {
+            if value.bytes().any(|byte| byte.is_ascii_control()) {
+                return Err(EvalError {
+                    message: format!("fact {field} carries control characters"),
+                });
+            }
+        }
+        for (field, value) in [
+            ("capability", fact.capability.as_deref()),
+            ("kind", fact.kind.as_deref()),
+            ("direction", fact.direction.as_deref()),
+            ("caller_class", fact.caller_class.as_deref()),
+        ] {
+            if let Some(text) = value
+                && text.bytes().any(|byte| byte.is_ascii_control())
+            {
+                return Err(EvalError {
+                    message: format!("fact {field} carries control characters"),
+                });
+            }
+        }
     }
     for object in &input.objects {
         if !is_opaque_id(&object_ref(object)) {
@@ -464,6 +490,32 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
                 message: "object reference is not opaque".to_string(),
             });
         }
+        for (field, value) in [
+            ("origin_source", object.origin_source.as_str()),
+            ("object_class", object.object_class.as_str()),
+            ("lifecycle_status", object.lifecycle_status.as_str()),
+        ] {
+            if value.bytes().any(|byte| byte.is_ascii_control()) {
+                return Err(EvalError {
+                    message: format!("object {field} carries control characters"),
+                });
+            }
+        }
+        if let Some(clock) = object.elapsed_clock.as_deref()
+            && clock.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return Err(EvalError {
+                message: "object elapsed_clock carries control characters".to_string(),
+            });
+        }
+    }
+    if !CLOCK_DOMAINS.contains(&input.scope.clock_domain.as_str()) {
+        return Err(EvalError {
+            message: format!(
+                "scope clock {:?} is outside the frozen domains",
+                input.scope.clock_domain
+            ),
+        });
     }
     let mut refused = 0usize;
     let facts: Vec<&Fact> = input

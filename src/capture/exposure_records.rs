@@ -4098,6 +4098,22 @@ mod tests {
     }
 
     #[test]
+    fn empty_stream_under_empty_window_verifies() {
+        // An empty window matches no event, but an empty sealed
+        // stream still verifies: the seal commits to zero bytes.
+        let kinds = INTEGRITY_KINDS
+            .iter()
+            .map(|name| format!("\"{name}\":\"0\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let snapshot = format!(
+            r#"{{"session":{{"schema_version":"0.3.0","session_id":"empty-1","capture":{{"window":{{"start_ns":"100","end_ns":"100"}},"integrity":{{"algorithm":"sha256","events_bytes":"0","line_count":"0","first_seq":null,"last_seq":null,"events_sha256":"{EMPTY_SHA256}","kinds":{{{kinds}}}}}}}}},"event_lines":[]}}"#,
+        );
+        let report = verify_sealed_snapshot(&snapshot).expect("parses");
+        assert!(report.verified, "empty sealed stream must verify");
+    }
+
+    #[test]
     fn empty_window_is_coherent_but_matches_nothing() {
         // Empty windows cohere (model-valid) but match no event;
         // reversed windows refuse.
