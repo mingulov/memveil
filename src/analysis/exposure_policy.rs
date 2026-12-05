@@ -60,6 +60,7 @@ use crate::model::exposure::{
     is_opaque_id, source_capability,
 };
 use crate::model::policy::{DEFERRED_SELECTOR_FIELDS, Policy, Rule, validate_policy};
+use std::collections::HashSet;
 
 /// Evidence ids carried per result; longer lists note the rest.
 const MAX_EVIDENCE_IDS: usize = 1024;
@@ -565,8 +566,9 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
     // as a covered deviation, so duplicates refuse as corrupt
     // input, never a verdict. Equal handles from different
     // captures are legitimate: the cross-capture filter below
-    // keeps only this scope's records.
-    let mut seen_ids: Vec<(&str, &str)> = Vec::with_capacity(input.facts.len());
+    // keeps only this scope's records. Hash sets keep the
+    // boundary linear in the bundle.
+    let mut seen_ids: HashSet<(&str, &str)> = HashSet::with_capacity(input.facts.len());
     for fact in &input.facts {
         if !is_opaque_id(&fact.evidence_id) {
             return Err(EvalError {
@@ -574,12 +576,11 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
             });
         }
         let handle = (fact.capture_id.as_str(), fact.evidence_id.as_str());
-        if seen_ids.contains(&handle) {
+        if !seen_ids.insert(handle) {
             return Err(EvalError {
                 message: format!("evidence id {:?} repeats", fact.evidence_id),
             });
         }
-        seen_ids.push(handle);
         for (field, value) in [
             ("source_id", fact.source_id.as_str()),
             ("semantics", fact.semantics.as_str()),
@@ -607,7 +608,7 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
             }
         }
     }
-    let mut seen_refs: Vec<(&str, String)> = Vec::with_capacity(input.objects.len());
+    let mut seen_refs: HashSet<(&str, String)> = HashSet::with_capacity(input.objects.len());
     for object in &input.objects {
         // The token and the joined echo are checked separately:
         // an empty token refuses here, a model-valid long token
@@ -619,12 +620,11 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
             });
         }
         let reference = (object.capture_id.as_str(), object_ref(object));
-        if seen_refs.contains(&reference) {
+        if !seen_refs.insert(reference) {
             return Err(EvalError {
                 message: "object reference repeats".to_string(),
             });
         }
-        seen_refs.push(reference);
         for (field, value) in [
             ("origin_source", object.origin_source.as_str()),
             ("object_class", object.object_class.as_str()),

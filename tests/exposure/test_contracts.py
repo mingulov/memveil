@@ -1114,9 +1114,12 @@ def seal_verified(snapshot):
         return False
     if int(integrity["line_count"]) != len(snapshot["event_lines"]):
         return False
+    # The tail reuses the parsed events: every line parsed by
+    # now (anything else returned false above), so the census
+    # and the evidence checks re-read no bytes.
     census = {}
-    for line in snapshot["event_lines"]:
-        kind = json.loads(line)["kind"]
+    for event in events:
+        kind = event["kind"]
         census[kind] = census.get(kind, 0) + 1
     if contract != EXPOSURE_CONTRACT \
             and "exposure_fact" in integrity["kinds"]:
@@ -1124,7 +1127,8 @@ def seal_verified(snapshot):
     for kind, value in integrity["kinds"].items():
         if census.get(kind, 0) != int(value):
             return False
-    facts = facts_from_lines(snapshot)
+    facts = [event["data"] for event in events
+             if event["kind"] == "exposure_fact"]
     if duplicate_evidence_error(facts) is not None:
         return False
     return cross_epoch_error(facts) is None
