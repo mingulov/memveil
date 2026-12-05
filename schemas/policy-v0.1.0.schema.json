@@ -28,7 +28,10 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
-      "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+      "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+      "not": {
+        "pattern": "\n"
+      }
     },
     "subject_scope": {
       "type": "string",
@@ -93,13 +96,19 @@
     "role_bindings": {
       "type": "object",
       "propertyNames": {
-        "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+        "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+        "not": {
+          "pattern": "\n"
+        }
       },
       "additionalProperties": {
         "type": "string",
         "minLength": 1,
         "maxLength": 64,
-        "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+        "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+        "not": {
+          "pattern": "\n"
+        }
       },
       "description": "Logical-role bindings; cross-capture selectors use these, never equal opaque ids."
     },
@@ -151,7 +160,10 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 128,
-                "pattern": "^[a-z0-9][a-z0-9-]{0,127}$"
+                "pattern": "^[a-z0-9][a-z0-9-]{0,127}$",
+                "not": {
+                  "pattern": "\n"
+                }
               },
               "semantics": {
                 "enum": [
@@ -186,7 +198,8 @@
               },
               "max": {
                 "type": "string",
-                "pattern": "^(0|[1-9][0-9]{0,19})$"
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "description": "Canonical decimal u64; the typed reader enforces the u64 range."
               }
             }
           },
@@ -223,7 +236,11 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 20,
-                    "pattern": "^(0|[1-9][0-9]{0,19})$"
+                    "pattern": "^(0|[1-9][0-9]{0,19})$",
+                    "not": {
+                      "pattern": "\n"
+                    },
+                    "description": "Canonical decimal u64; the typed reader enforces the u64 range."
                   },
                   "clock": {
                     "enum": [

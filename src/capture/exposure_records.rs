@@ -2347,6 +2347,11 @@ fn session_window(session: &[(String, JsonValue)]) -> Option<(u64, u64, Option<u
         Some(JsonValue::Str(text)) if is_canonical_u64(text) => Some(text.parse::<u64>().ok()?),
         _ => return None,
     };
+    // The baseline cut never postdates window start (model
+    // coherence rule); a spliced later cut fails closed.
+    if baseline.is_some_and(|cut| cut > start) {
+        return None;
+    }
     Some((start, end, baseline))
 }
 
@@ -4367,6 +4372,7 @@ mod tests {
             Some((100, 200, Some(50)))
         );
         assert_eq!(session_window(&session(Some("1x"))), None);
+        assert_eq!(session_window(&session(Some("150"))), None);
     }
 
     #[test]

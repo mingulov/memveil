@@ -940,16 +940,11 @@ def seal_verified(snapshot):
                                  "window baseline")
         except (AssertionError, KeyError, TypeError):
             return False
+        if baseline > start:
+            return False
     capture = snapshot["session"]["capture"]
-    if "integrity" not in capture:
-        return False
-    integrity = capture["integrity"]
-    if not isinstance(integrity, dict):
-        raise ValueError("integrity must be an object")
-    try:
-        integrity_self_consistent(integrity)
-    except AssertionError:
-        return False
+    missing = object()
+    integrity = capture.get("integrity", missing)
     exposure = snapshot["session"].get("exposure")
     coverage = {}
     if isinstance(exposure, dict) \
@@ -1009,6 +1004,17 @@ def seal_verified(snapshot):
                 return False
         elif not non_fact_fields_valid(event, contract):
             return False
+    # Integrity shape after the line loop, mirroring Rust: lines
+    # fail first, malformed integrity second. (Rust reports the
+    # latter as an error and the oracle as False; both fail.)
+    if integrity is missing:
+        return False
+    if not isinstance(integrity, dict):
+        raise ValueError("integrity must be an object")
+    try:
+        integrity_self_consistent(integrity)
+    except AssertionError:
+        return False
     literal = "".join(snapshot["event_lines"]).encode("utf-8")
     if hashlib.sha256(literal).hexdigest() != integrity["events_sha256"]:
         return False
@@ -1919,6 +1925,45 @@ def test_baseline_cut_parses_and_binds_counters():
         "baseline_start_ns"] = "999999999"
     assert seal_verified(snapshot), \
         "vouched baseline cut keeps the seal"
+    late = json.loads(json.dumps(load("sealed_snapshot.json")))
+    late["session"]["capture"]["window"][
+        "baseline_start_ns"] = "1000000001"
+    assert not seal_verified(late), \
+        "baseline past start must fail"
+
+    def shift(event):
+        event["ts_ns"] = "999999999"
+
+    early = resealed_mutation(shift)
+    early["session"]["capture"]["window"][
+        "baseline_start_ns"] = "999999999"
+    assert not seal_verified(early), \
+        "non-counter below start fails despite the cut"
+
+
+def test_counter_below_start_needs_baseline_cut():
+    base = json.loads(json.dumps(load("legacy_sealed.json")))
+    line = json.loads(base["event_lines"][0])
+    line["ts_ns"] = "999999999"
+    line["kind"] = "counter_snapshot"
+    line["data"] = {"counter_id": "swiotlb.bounce_attempts",
+                    "epoch": "7",
+                    "scope": {"profile_id": "p-1"},
+                    "value": "42", "unit": "count"}
+    base["event_lines"][0] = json.dumps(line, separators=(",", ":")) + "\n"
+    kinds = base["session"]["capture"]["integrity"]["kinds"]
+    kinds["bounce_attempt"] = "2"
+    kinds["counter_snapshot"] = "1"
+    raw = "".join(base["event_lines"]).encode("utf-8")
+    base["session"]["capture"]["integrity"].update(
+        events_bytes=str(len(raw)),
+        events_sha256=hashlib.sha256(raw).hexdigest())
+    assert not seal_verified(base), \
+        "counter below start needs the cut"
+    base["session"]["capture"]["window"][
+        "baseline_start_ns"] = "999999999"
+    assert seal_verified(base), \
+        "counter at the baseline cut verifies"
 
 
 def test_filtered_session_keeps_legacy_contract():
@@ -2579,6 +2624,29 @@ def test_policy_obligation_shape_matches_reader():
     for shape in bad_shapes:
         mutated = json.loads(json.dumps(good))
         mutated["rules"][0]["obligation"] = shape
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(mutated, schema)
+
+
+def test_policy_ids_reject_trailing_newline():
+    schema = load_schema("policy-v0.1.0.schema.json")
+    good = load("policy_valid.json")
+    cases = [
+        (["policy_id"], "closed-scope\n"),
+        (["rules", 0, "selector", "source_id"], "dma-virtio-paths\n"),
+        (["rules", 0, "rule_id"], "no-unexpected-queue\n"),
+    ]
+    for path, bad in cases:
+        mutated = json.loads(json.dumps(good))
+        node = mutated
+        for key in path[:-1]:
+            node = node[key]
+        node[path[-1]] = bad
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(mutated, schema)
+    for bindings in ({"k\n": "v"}, {"k": "v\n"}):
+        mutated = json.loads(json.dumps(good))
+        mutated["role_bindings"] = bindings
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(mutated, schema)
 

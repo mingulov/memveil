@@ -37,10 +37,10 @@
 //! independently. Recovery stays partial regardless of
 //! policy flags.
 //!
-//! The module is self-contained on purpose: it declares no
-//! parent items, so it compiles both under its public
-//! module path and through a direct path include in tests.
-//! It takes no live input and performs no I/O.
+//! It takes no live input and performs no I/O; closed
+//! vocabularies import from the model contract.
+
+use crate::model::exposure::COMPATIBILITIES;
 
 /// Clean exit: the stage accepted its input.
 pub const EXIT_OK: i64 = 0;
@@ -71,8 +71,6 @@ pub const PLANNED_CAPABILITIES: &[&str] = &[
 pub const DEFAULT_CAPABILITY: &str = "attempt-trace";
 /// Longest accepted device filter, in characters.
 pub const MAX_DEVICE_CHARS: usize = 256;
-/// Verdict labels the comparator lane emits per metric.
-pub const KNOWN_COMPATIBILITY: &[&str] = &["compatible", "incompatible", "unavailable"];
 
 /// One capability-list request: the raw list text, an
 /// optional literal device filter, and whether the input
@@ -130,7 +128,7 @@ pub struct RunOutcome {
 pub struct MetricVerdict {
     /// Requested metric id.
     pub metric_id: String,
-    /// One of [`KNOWN_COMPATIBILITY`].
+    /// One of [`COMPATIBILITIES`].
     pub compatibility: String,
 }
 
@@ -319,7 +317,7 @@ pub fn resolve_compare(request: &CompareRequest) -> CompareOutcome {
             };
         }
         seen.push(row.metric_id.as_str());
-        if !KNOWN_COMPATIBILITY.contains(&row.compatibility.as_str()) {
+        if !COMPATIBILITIES.contains(&row.compatibility.as_str()) {
             return CompareOutcome {
                 exit: EXIT_INVALID,
                 reason: Some("unknown-compatibility".to_string()),

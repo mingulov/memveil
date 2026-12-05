@@ -28,12 +28,12 @@
 //! A partial journal refuses every class:
 //! journal detail is never netted into snapshot state.
 //!
-//! The module is self-contained on purpose: it declares no
-//! parent items, so it compiles both under its public module
-//! path and through a direct path include in tests. It takes
-//! no live input and performs no I/O. Snapshots record
+//! It takes no live input and performs no I/O. Snapshots record
 //! guest-view counts only; every count is an observed
 //! count total with a unit, never an interpreted verdict.
+//! Closed vocabularies import from the model contract.
+
+use crate::model::exposure::UNITS;
 
 /// One observed class inside a census snapshot.
 ///
@@ -305,15 +305,11 @@ fn has_control(value: &str) -> bool {
 }
 
 /// Frozen census unit vocabulary from the exposure
-/// catalog (`units: ["bytes", "unknown"]`): only these
-/// labels compare; anything else refuses as unknown.
-/// Count metrics use `unknown`: no admitted source
-/// freezes an event-count unit, and only a catalog
-/// revision may add one.
-const KNOWN_UNITS: [&str; 2] = ["bytes", "unknown"];
-
+/// True for a frozen catalog unit; anything else refuses as
+/// unknown. Count metrics use `unknown`: no admitted source
+/// freezes an event-count unit.
 fn is_known_unit(unit: &str) -> bool {
-    KNOWN_UNITS.contains(&unit)
+    UNITS.contains(&unit)
 }
 
 /// Frozen atomicity modes: a single atomic read, a sweep
