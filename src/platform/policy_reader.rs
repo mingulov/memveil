@@ -26,14 +26,14 @@
 //! likewise parse wider than the schema admits.
 //!
 use crate::model::exposure::{
-    CLOCK_DOMAINS, EXPOSURE_SOURCES, LIFECYCLE_STATUSES, PLATFORM_CELLS, POLICY_MAX_BYTES,
+    CLOCK_DOMAINS, EXPOSURE_SOURCES, PLATFORM_CELLS, POLICY_MAX_BYTES,
     POLICY_MAX_EXCEPTIONS_PER_RULE, POLICY_MAX_ID_LEN, POLICY_MAX_RULES, POLICY_MAX_SOURCES,
     is_opaque_id,
 };
 use crate::model::policy::{
     DEFERRED_SELECTOR_FIELDS, EXCEPTION_FIELDS, Exception, FACT_SELECTOR_FIELDS,
-    OBJECT_SELECTOR_FIELDS, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION, Policy,
-    Prerequisites, Rule,
+    OBJECT_SELECTOR_FIELDS, OBLIGATION_STATUSES, Obligation, POLICY_SCHEMA, POLICY_SCHEMA_VERSION,
+    Policy, Prerequisites, Rule,
 };
 use std::collections::HashSet;
 use std::io::Read;
@@ -947,7 +947,7 @@ fn build_obligation(value: &Json) -> Result<Obligation, ReadError> {
     let pairs = obj(value, "obligation")?;
     unknown_fields(pairs, &["status", "within", "clock"], "obligation")?;
     let status = text(field(pairs, "status", "obligation")?, "status")?;
-    if !LIFECYCLE_STATUSES.contains(&status) {
+    if !OBLIGATION_STATUSES.contains(&status) {
         return Err(ReadError::new(
             "unknown-status",
             format!("obligation status {status:?} is outside the frozen statuses"),

@@ -53,7 +53,7 @@ use crate::model::exposure::{
     PolicyResult, QUALITY_STATUSES, SEMANTICS, WINDOW_CLOCK_DOMAIN, capability_sources,
     is_opaque_id, source_capability,
 };
-use crate::model::policy::{DEFERRED_SELECTOR_FIELDS, Policy, Rule};
+use crate::model::policy::{DEFERRED_SELECTOR_FIELDS, Policy, Rule, validate_policy};
 
 /// Evidence ids carried per result; longer lists note the rest.
 const MAX_EVIDENCE_IDS: usize = 1024;
@@ -495,6 +495,13 @@ fn render_list(ids: &[String], rest: usize) -> String {
 /// changes the output. Records from another capture are
 /// refused, never matched.
 pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalError> {
+    // Code-built policies face the same structural gate as files:
+    // misplaced selectors, deferred exception fields, non-target
+    // obligations, and over-count rules refuse here instead of
+    // evaluating into misleading verdicts.
+    validate_policy(policy).map_err(|err| EvalError {
+        message: format!("policy {}: {}", err.code, err.message),
+    })?;
     if policy.subject_scope != input.scope.scope_id {
         return Err(EvalError {
             message: format!(
@@ -517,14 +524,6 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
                 "profile mismatch: policy pins '{}', input carries '{}'",
                 policy.profile, input.scope.profile
             ),
-        });
-    }
-    // An empty required scope can never produce a vacuous pass:
-    // the reader refuses it at parse, and a code-built or mutated
-    // policy refuses here.
-    if policy.required_sources.is_empty() {
-        return Err(EvalError {
-            message: "required scope is empty".to_string(),
         });
     }
     // Record-identity boundary: every handle the results echo
@@ -774,6 +773,10 @@ fn eval_fact_rule(
 ) -> (PolicyResult, Vec<String>) {
     let clock_bad = policy.clock != input.scope.clock_domain;
     let mut selector_details = Vec::new();
+    // Capability resolution stays out of the early return: an
+    // unresolved capability must not hide a matched violation
+    // (presence wins), only an absence claim.
+    let mut capability_unresolved = Vec::new();
     for (field, value) in &rule.selector {
         if is_deferred(field) {
             selector_details.push(format!("deferred selector field '{field}'"));
@@ -790,21 +793,23 @@ fn eval_fact_rule(
         {
             selector_details.push(format!("unresolved source '{value}'"));
         }
-        // A known capability resolves to its owning sources: the
-        // rule means nothing observable when none of them is
-        // required or usable, so it stays unresolved instead of
-        // conforming vacuously over zero facts.
-        if field == "capability"
-            && ALL_CAPABILITIES.contains(&value.as_str())
-            && !capability_sources(value).iter().any(|source| {
-                policy
-                    .required_sources
-                    .iter()
-                    .any(|want| want.as_str() == *source)
-                    || input.scope.usable(source)
-            })
-        {
-            selector_details.push(format!("unresolved capability '{value}'"));
+        // A known capability resolves only when every owning
+        // source is required or usable: an absence claim over the
+        // capability needs the whole capability observed, and a
+        // capability with no owning source stays unresolved.
+        if field == "capability" && ALL_CAPABILITIES.contains(&value.as_str()) {
+            let implied = capability_sources(value);
+            let resolved = !implied.is_empty()
+                && implied.iter().all(|source| {
+                    policy
+                        .required_sources
+                        .iter()
+                        .any(|want| want.as_str() == *source)
+                        || input.scope.usable(source)
+                });
+            if !resolved {
+                capability_unresolved.push(format!("unresolved capability '{value}'"));
+            }
         }
     }
     if !selector_details.is_empty() {
@@ -919,6 +924,11 @@ fn eval_fact_rule(
         "violates"
     } else if !missing.is_empty() {
         "unavailable"
+    } else if !capability_unresolved.is_empty() {
+        // An unresolved capability outranks unknown records and
+        // unproved absence on the no-violation path: the rule
+        // never observed what it claims about.
+        "inconclusive"
     } else if !unknown.is_empty() {
         "inconclusive"
     } else if !input.scope.absence_proved() || clock_bad {
@@ -980,6 +990,7 @@ fn eval_fact_rule(
         },
         "inconclusive" => {
             let mut details: Vec<String> = Vec::new();
+            details.extend(capability_unresolved.clone());
             if !input.scope.absence_proved() {
                 details.push("capture unsealed or unsettled; absence unproved".to_string());
             }
@@ -1067,24 +1078,34 @@ fn eval_obligation_rule(
 ) -> (PolicyResult, Vec<String>) {
     let obligation = rule.obligation.as_ref().expect("obligation rule");
     let clock_bad = policy.clock != input.scope.clock_domain;
+    // Placement is gated at the evaluate boundary (validate_policy
+    // mirrors the reader), so only object_class and source_id reach
+    // this loop.
     let mut selector_details = Vec::new();
+    let mut has_source = false;
     for (field, value) in &rule.selector {
         if field == "object_class" && !OBJECT_CLASSES.contains(&value.as_str()) {
             selector_details.push(format!("unknown selector value '{value}' for '{field}'"));
         }
         if field == "source_id" {
+            has_source = true;
             if !EXPOSURE_SOURCES.contains(&value.as_str()) {
                 selector_details.push(format!("unknown selector value '{value}' for '{field}'"));
             } else if !policy.required_sources.contains(value) && !input.scope.usable(value) {
                 selector_details.push(format!("unresolved source '{value}'"));
             }
         }
-        // The reader admits only object_class and source_id here;
-        // a code-built selector carrying anything else stays
-        // unresolved instead of silently ignoring the field.
-        if field != "object_class" && field != "source_id" {
-            selector_details.push(format!("misplaced selector field '{field}'"));
-        }
+    }
+    // An object class without a source dimension claims every
+    // origin at once: without an object-class-to-source map, that
+    // global claim resolves only under a globally observed scope,
+    // where absence is genuinely proved.
+    if !has_source
+        && !EXPOSURE_SOURCES.iter().all(|source| {
+            policy.required_sources.iter().any(|want| want == source) || input.scope.usable(source)
+        })
+    {
+        selector_details.push("unresolved object class without a source dimension".to_string());
     }
     if !selector_details.is_empty() {
         if !missing.is_empty() {

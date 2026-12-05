@@ -76,10 +76,12 @@ and usability by fixed rules, refusing incoherent scopes.
 Scope id, capture id, platform, and profile are join keys
 naming which policy evaluates which run, not trust bits;
 the scope clock is the schema-defined capture-window frame.
-A scope, platform, or profile mismatch refuses; a clock
-mismatch is inconclusive; a required source without usable
-evidence is missing; a capability selector whose owning
-sources are neither required nor usable stays unresolved.
+A scope, platform, or profile mismatch refuses; with no proved
+violation, a clock mismatch is inconclusive (presence is
+frame-free, so a matched violation still reports); a required
+source without usable evidence is missing; a capability selector
+whose owning sources are not all required or usable stays
+unresolved on the absence path.
 Only a sealed, settled capture with complete usable sources
 can conform, and an empty evaluation is inconclusive, never
 a vacuous pass. Every emitted result re-validates before

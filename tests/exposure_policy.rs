@@ -1109,10 +1109,10 @@ fn platform_and_profile_mismatch_refuse() {
 }
 
 #[test]
-fn clock_mismatch_is_inconclusive() {
+fn clock_mismatch_is_inconclusive_without_a_violation() {
     // Scopes always run on the capture-window frame; a policy
     // reasoning on another clock cannot settle its temporal
-    // claims.
+    // claims, so absence stays inconclusive.
     let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     policy.clock = "external_trusted_interval".to_string();
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
@@ -1124,6 +1124,36 @@ fn clock_mismatch_is_inconclusive() {
         "{}",
         result.reason
     );
+}
+
+#[test]
+fn proved_violation_survives_a_clock_mismatch() {
+    // Presence is frame-free: an observed unexpected operation
+    // violates even when the policy reasons on another clock.
+    // Only absence claims need frame agreement.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.clock = "external_trusted_interval".to_string();
+    let mut present = fact("ev-9", "device");
+    present.capability = Some("dma-paths".to_string());
+    let input = input_bundle(true, true, &[SOURCE], vec![present], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "violates");
+    // Same for lifecycle obligations: a missed status is a
+    // proved presence, not a temporal claim.
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.clock = "external_trusted_interval".to_string();
+    policy.rules[0].obligation = Some(memveil::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.rules[0].selector = vec![
+        ("object_class".to_string(), "queue".to_string()),
+        ("source_id".to_string(), SOURCE.to_string()),
+    ];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![object("tok-1", "live")]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "violates");
 }
 
 #[test]
@@ -1838,10 +1868,9 @@ fn object_tokens_validate_per_part() {
 }
 
 #[test]
-fn obligation_selector_with_fact_field_stays_unresolved() {
-    // The reader refuses this shape; a code-built policy carrying
-    // it must stay unresolved rather than silently ignoring the
-    // field.
+fn code_built_policy_faces_the_reader_gate() {
+    // Structural shapes refuse with the reader's codes, whether
+    // built by the reader or by hand.
     let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
     policy.rules[0].obligation = Some(memveil::model::policy::Obligation {
         status: "released".to_string(),
@@ -1852,10 +1881,119 @@ fn obligation_selector_with_fact_field_stays_unresolved() {
         .selector
         .push(("capability".to_string(), "dma-paths".to_string()));
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("misplaced refuses");
+    assert!(
+        err.message.contains("selector-misplaced"),
+        "{}",
+        err.message
+    );
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("misplaced refuses");
+    assert!(
+        err.message.contains("selector-misplaced"),
+        "{}",
+        err.message
+    );
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.exceptions[0].field = "kind".to_string();
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("deferred refuses");
+    assert!(err.message.contains("deferred-field"), "{}", err.message);
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(memveil::model::policy::Obligation {
+        status: "unknown".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("non-target refuses");
+    assert!(err.message.contains("unknown-status"), "{}", err.message);
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    let dupe = policy.rules[0].clone();
+    policy.rules.push(dupe);
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let err = evaluate(&policy, &input).expect_err("duplicate refuses");
+    assert!(err.message.contains("duplicate-rule"), "{}", err.message);
+}
+
+#[test]
+fn capability_needs_every_owning_source_but_keeps_violations() {
+    // host-interfaces spans four sources; one usable source cannot
+    // prove absence over the capability.
+    let text = capability_policy(
+        r#""selector": {"capability": "host-interfaces", "semantics": "request"}"#,
+        r#""required_sources": ["vmbus-channels"]"#,
+    );
+    let policy = parse_policy_text(&text).expect("parse");
+    let input = input_bundle(true, true, &["vmbus-channels"], vec![], vec![]);
     let out = evaluate(&policy, &input).expect("evaluate");
     let result = only(&out.results);
     assert_eq!(result.result, "inconclusive");
-    assert!(result.reason.contains("misplaced"), "{}", result.reason);
+    assert!(
+        result.reason.contains("unresolved capability"),
+        "{}",
+        result.reason
+    );
+    // A matched violation still reports: presence wins over the
+    // unresolved remainder. (The peer avoids the policy's
+    // host-device exception so the fact stays unexpected.)
+    let mut present = fact("ev-9", "device");
+    present.source_id = "vmbus-channels".to_string();
+    present.capability = Some("host-interfaces".to_string());
+    let input = input_bundle(true, true, &["vmbus-channels"], vec![present], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "violates");
+    // Ordinary capabilities have no owning exposure source and
+    // stay unresolved with zero facts.
+    let text = capability_policy(
+        r#""selector": {"capability": "attempt-trace", "semantics": "request"}"#,
+        r#""required_sources": ["sharing-census"]"#,
+    );
+    let policy = parse_policy_text(&text).expect("parse");
+    let input = input_bundle(true, true, &["sharing-census"], vec![], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "inconclusive");
+}
+
+#[test]
+fn class_only_obligation_needs_a_global_scope() {
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.rules[0].obligation = Some(memveil::model::policy::Obligation {
+        status: "released".to_string(),
+        within: None,
+        clock: None,
+    });
+    policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
+    // One usable source cannot prove a global absence claim.
+    let input = input_bundle(true, true, &[SOURCE], vec![], vec![]);
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "inconclusive");
+    // A globally observed scope proves it.
+    let all = [
+        "sharing-census",
+        "object-lineage",
+        "dma-virtio-paths",
+        "heap-dmabuf-objects",
+        "ghcb-exceptions",
+        "tdx-conversions",
+        "tdx-ve-metadata",
+        "vmbus-channels",
+        "mapping-inventory-scan",
+        "egress-controls",
+        "conversion-requests",
+    ];
+    let usable: Vec<(&str, bool)> = all.iter().map(|name| (*name, true)).collect();
+    policy.required_sources = all.iter().map(|name| name.to_string()).collect();
+    let input = EvalInput {
+        scope: scope_bundle(true, true, &usable),
+        facts: vec![],
+        objects: vec![],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(only(&out.results).result, "conforms");
 }
 
 #[test]

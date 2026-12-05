@@ -65,6 +65,13 @@ pub const EXCEPTION_FIELDS: [&str; 5] = [
 /// an allowlist match, until adapter admission freezes their labels.
 pub const DEFERRED_SELECTOR_FIELDS: [&str; 3] = ["kind", "direction", "caller_class"];
 
+/// Lifecycle statuses an obligation may target.
+///
+/// `unknown` is a legitimate observed object status but never a
+/// target: no rule using it could ever conform, so it refuses here
+/// rather than evaluating into nonsense.
+pub const OBLIGATION_STATUSES: [&str; 4] = ["created", "live", "released", "quarantined"];
+
 /// Admitted revert boundary or declared duration for one rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Obligation {
@@ -142,4 +149,133 @@ pub struct Policy {
     pub prerequisites: Option<Prerequisites>,
     /// Optional documented expected findings.
     pub expected_findings: Vec<String>,
+}
+
+/// Structural policy refusal, with the reader's codes.
+///
+/// The reader reports these shapes while parsing files; the
+/// evaluator reports them for code-built policies. Selector values
+/// stay unchecked here on purpose: unknown labels parse and
+/// evaluate inconclusive (never match), so only placement and
+/// closed obligations gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyError {
+    /// Machine-stable refusal code, mirroring the reader.
+    pub code: String,
+    /// Human detail.
+    pub message: String,
+}
+
+impl PolicyError {
+    fn new(code: &str, message: String) -> Self {
+        Self {
+            code: code.to_string(),
+            message,
+        }
+    }
+}
+
+impl std::fmt::Display for PolicyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+/// Check a parsed or code-built policy's structure.
+///
+/// Rules number within the file bound with unique ids, required
+/// sources are never empty, selectors carry only their kind's
+/// fields (fact rules take [`FACT_SELECTOR_FIELDS`], obligation
+/// rules take [`OBJECT_SELECTOR_FIELDS`]), exceptions discriminate
+/// only on [`EXCEPTION_FIELDS`], and obligations target closed
+/// [`OBLIGATION_STATUSES`]. Anything else refuses with the same
+/// code the reader would report, so file and API policies face
+/// one language. Value vocabularies, id shapes, bounds on notes,
+/// and per-rule exception counts stay with the reader (files) and
+/// the output backstop (results).
+pub fn validate_policy(policy: &Policy) -> Result<(), PolicyError> {
+    use super::exposure::POLICY_MAX_RULES;
+
+    if policy.rules.is_empty() {
+        return Err(PolicyError::new(
+            "empty-scope",
+            "rules are empty".to_string(),
+        ));
+    }
+    if policy.rules.len() > POLICY_MAX_RULES {
+        return Err(PolicyError::new(
+            "too-many-rules",
+            format!("{} rules exceed {POLICY_MAX_RULES}", policy.rules.len()),
+        ));
+    }
+    if policy.required_sources.is_empty() {
+        return Err(PolicyError::new(
+            "empty-scope",
+            "required_sources is empty".to_string(),
+        ));
+    }
+    let mut seen_rules: Vec<&str> = Vec::with_capacity(policy.rules.len());
+    for rule in &policy.rules {
+        if seen_rules.contains(&rule.rule_id.as_str()) {
+            return Err(PolicyError::new(
+                "duplicate-rule",
+                format!("rule id {:?} repeats", rule.rule_id),
+            ));
+        }
+        seen_rules.push(rule.rule_id.as_str());
+        let obligation = rule.obligation.is_some();
+        for (field, _) in &rule.selector {
+            // Order mirrors the reader: unknown fields refuse
+            // before placement is judged.
+            let known = field == "object_class" || FACT_SELECTOR_FIELDS.contains(&field.as_str());
+            if !known {
+                return Err(PolicyError::new(
+                    "unknown-field",
+                    format!("selector carries unknown field {field:?}"),
+                ));
+            }
+            if obligation && !OBJECT_SELECTOR_FIELDS.contains(&field.as_str()) {
+                return Err(PolicyError::new(
+                    "selector-misplaced",
+                    format!("obligation selector cannot use {field:?}"),
+                ));
+            }
+            if !obligation && field == "object_class" {
+                return Err(PolicyError::new(
+                    "selector-misplaced",
+                    "fact selector cannot use \"object_class\"".to_string(),
+                ));
+            }
+        }
+        if let Some(obligation) = rule.obligation.as_ref()
+            && !OBLIGATION_STATUSES.contains(&obligation.status.as_str())
+        {
+            return Err(PolicyError::new(
+                "unknown-status",
+                format!(
+                    "obligation status {:?} is outside the frozen statuses",
+                    obligation.status
+                ),
+            ));
+        }
+    }
+    for exception in &policy.exceptions {
+        if EXCEPTION_FIELDS.contains(&exception.field.as_str()) {
+            continue;
+        }
+        if DEFERRED_SELECTOR_FIELDS.contains(&exception.field.as_str()) {
+            return Err(PolicyError::new(
+                "deferred-field",
+                format!(
+                    "exception field {:?} is deferred vocabulary",
+                    exception.field
+                ),
+            ));
+        }
+        return Err(PolicyError::new(
+            "unknown-field",
+            format!("exception field {:?} is unknown", exception.field),
+        ));
+    }
+    Ok(())
 }
