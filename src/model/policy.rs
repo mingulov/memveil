@@ -190,11 +190,9 @@ fn check_printable_id(value: &str, what: &str) -> Result<(), PolicyError> {
     Ok(())
 }
 
-/// Echoed-identity shape with the reader's codes: printable
-/// bytes first, then the opaque shape the output backstop
-/// requires.
-fn check_echoed_id(value: &str, what: &str) -> Result<(), PolicyError> {
-    check_printable_id(value, what)?;
+/// Opaque shape with the reader's code: anything echoed
+/// into results must already validate here.
+fn check_opaque_shape(value: &str, what: &str) -> Result<(), PolicyError> {
     if !super::exposure::is_opaque_id(value) {
         return Err(PolicyError::new(
             "bad-id-shape",
@@ -202,6 +200,14 @@ fn check_echoed_id(value: &str, what: &str) -> Result<(), PolicyError> {
         ));
     }
     Ok(())
+}
+
+/// Echoed-identity shape with the reader's codes: printable
+/// bytes first, then the opaque shape the output backstop
+/// requires.
+fn check_echoed_id(value: &str, what: &str) -> Result<(), PolicyError> {
+    check_printable_id(value, what)?;
+    check_opaque_shape(value, what)
 }
 
 /// Matched-label shape with the reader's codes: nonempty
@@ -238,13 +244,7 @@ fn check_paired_id(value: &str, what: &str) -> Result<(), PolicyError> {
             format!("{what} must not contain ':' (exception references join on ':')"),
         ));
     }
-    if !super::exposure::is_opaque_id(value) {
-        return Err(PolicyError::new(
-            "bad-id-shape",
-            format!("{what} must be an opaque identifier (echoed into evaluated output)"),
-        ));
-    }
-    Ok(())
+    check_opaque_shape(value, what)
 }
 
 /// Check a parsed or code-built policy's structure.

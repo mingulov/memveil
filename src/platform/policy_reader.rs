@@ -704,10 +704,8 @@ fn build_rule(entry: &Json) -> Result<Rule, ReadError> {
     // Echoed identity reads as text; the model backstop owns
     // its shape, like every evaluated check.
     let rule_id = text(field(pairs, "rule_id", "rule")?, "rule_id")?.to_string();
-    let obligation = match field(pairs, "obligation", "rule")? {
-        Json::Null => None,
-        value => Some(build_obligation(value)?),
-    };
+    // Document order (selector before obligation) so layered
+    // refusals agree with the model gate's compound order.
     let selector = build_selector(field(pairs, "selector", "rule")?)?;
     // Grant and window read as text here; the model backstop
     // owns their vocabularies.
@@ -716,6 +714,10 @@ fn build_rule(entry: &Json) -> Result<Rule, ReadError> {
     unknown_fields(limit, &["window", "max"], "limit")?;
     let limit_window = text(field(limit, "window", "limit")?, "window")?.to_string();
     let limit_max = parse_decimal_u64(text(field(limit, "max", "limit")?, "max")?)?;
+    let obligation = match field(pairs, "obligation", "rule")? {
+        Json::Null => None,
+        value => Some(build_obligation(value)?),
+    };
     Ok(Rule {
         rule_id,
         selector,

@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::hash_map::Entry;
 use std::fmt;
+use std::ops::ControlFlow;
 
 /// Exposure-fact extension kind for 0.3.0 streams.
 pub const EXPOSURE_FACT_KIND: &str = "exposure_fact";
@@ -3044,24 +3045,41 @@ fn gap_line_blocks(data: &[(String, JsonValue)], start: u64, end: u64) -> bool {
     from >= to || (from < end && start < to)
 }
 
-/// One traversal over sealed event lines, shared by fact
-/// replay and the session detail-gap verdict so the bundle
-/// reads every line once. Facts return per-line results
-/// (callers fail on the first malformed fact, exactly as a
-/// dedicated replay would); the gap verdict never fails
-/// (malformed gap lines are the seal's verdict). Without a
-/// capture window the gap verdict stays closed (no window
-/// vouches nothing). Every line parses once however the
-/// caller uses the results.
-fn replay_lines(
+/// Build and validate one exposure fact from parsed line data.
+fn build_fact(data: &[(String, JsonValue)]) -> Result<ExposureFact, SealError> {
+    let Some(fact) = fact_from_data(data) else {
+        return Err(SealError::new("fact", "unbuildable fact"));
+    };
+    fact.validate()
+        .map_err(|err| SealError::new("fact", err.to_string()))?;
+    Ok(fact)
+}
+
+/// Collect one fact line into `into`, failing on the first
+/// malformed fact exactly as a dedicated replay would.
+fn collect_fact(
+    into: &mut Vec<ExposureFact>,
+    data: Option<&[(String, JsonValue)]>,
+) -> Result<(), SealError> {
+    let Some(data) = data else {
+        return Err(SealError::new("fact", "expected object"));
+    };
+    into.push(build_fact(data)?);
+    Ok(())
+}
+
+/// Parse each sealed event line once, dispatching fact and
+/// gap lines to their visitors: the shared traversal behind
+/// fact replay and the gap verdict, so the bundle reads
+/// every line once. Malformed lines skip (the seal's
+/// verdict); fact failures stop the traversal with the
+/// first error, while gap visitors decide themselves
+/// whether a block ends their scan.
+fn each_event_line(
     lines: &[JsonValue],
-    window: Option<(u64, u64)>,
-) -> (Vec<Result<ExposureFact, SealError>>, bool) {
-    let mut facts = Vec::new();
-    // Without a capture window no gap verdict vouches
-    // anything: the gate stays closed like the callers'
-    // `is_some_and` before it.
-    let mut clear = window.is_some();
+    mut on_fact: impl FnMut(Option<&[(String, JsonValue)]>) -> Result<(), SealError>,
+    mut on_gap: impl FnMut(Option<&[(String, JsonValue)]>) -> ControlFlow<()>,
+) -> Result<(), SealError> {
     for line in lines {
         let JsonValue::Str(text) = line else {
             continue;
@@ -3075,35 +3093,37 @@ fn replay_lines(
         let Some(JsonValue::Str(kind)) = find_field(fields, "kind") else {
             continue;
         };
+        let data = match find_field(fields, "data") {
+            Some(JsonValue::Object(data)) => Some(data.as_slice()),
+            _ => None,
+        };
         if kind == EXPOSURE_FACT_KIND {
-            let Some(JsonValue::Object(data)) = find_field(fields, "data") else {
-                facts.push(Err(SealError::new("fact", "expected object")));
-                continue;
-            };
-            let Some(fact) = fact_from_data(data) else {
-                facts.push(Err(SealError::new("fact", "unbuildable fact")));
-                continue;
-            };
-            match fact.validate() {
-                Ok(()) => facts.push(Ok(fact)),
-                Err(err) => facts.push(Err(SealError::new("fact", err.to_string()))),
-            };
-        } else if kind == "gap"
-            && let (Some(JsonValue::Object(data)), Some((start, end))) =
-                (find_field(fields, "data"), window)
-        {
-            clear = clear && !gap_line_blocks(data, start, end);
+            on_fact(data)?;
+        } else if kind == "gap" && on_gap(data).is_break() {
+            break;
         }
     }
-    (facts, clear)
+    Ok(())
 }
 
 /// True when no in-window gap blocks absence.
 ///
-/// Scope-only readers share the replay traversal and take
-/// only its verdict; per-line fact results never fail them.
+/// Scope-only readers share the traversal but build no
+/// facts and stop at the first blocking gap.
 fn detail_gaps_clear(lines: &[JsonValue], start: u64, end: u64) -> bool {
-    replay_lines(lines, Some((start, end))).1
+    let mut clear = true;
+    let _ = each_event_line(
+        lines,
+        |_| Ok(()),
+        |data| match data {
+            Some(data) if gap_line_blocks(data, start, end) => {
+                clear = false;
+                ControlFlow::Break(())
+            }
+            _ => ControlFlow::Continue(()),
+        },
+    );
+    clear
 }
 
 /// Sealed gap verdict shared by the scope readers: the gap
@@ -3518,9 +3538,15 @@ fn facts_in(top: &[(String, JsonValue)]) -> Result<Vec<ExposureFact>, SealError>
     let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
         return Err(SealError::new("event_lines", "expected array"));
     };
-    // No window: the gap verdict is discarded here, so no
+    // No gap visitor: the verdict is discarded here, so no
     // window is derived for it.
-    replay_lines(lines, None).0.into_iter().collect()
+    let mut facts = Vec::new();
+    each_event_line(
+        lines,
+        |data| collect_fact(&mut facts, data),
+        |_| ControlFlow::Continue(()),
+    )?;
+    Ok(facts)
 }
 
 /// Read and validate session exposure objects.
@@ -3612,8 +3638,22 @@ pub fn snapshot_bundle_data(text: &str) -> Result<BundleData, SealError> {
     let Some(JsonValue::Array(lines)) = find_field(top, "event_lines") else {
         return Err(SealError::new("event_lines", "expected array"));
     };
-    let (fact_results, gaps_clear) = replay_lines(lines, shaped.window);
-    let facts: Vec<ExposureFact> = fact_results.into_iter().collect::<Result<_, _>>()?;
+    // Without a capture window no gap verdict vouches
+    // anything: the gate stays closed like the callers'
+    // `is_some_and` before it.
+    let window = shaped.window;
+    let mut facts = Vec::new();
+    let mut gaps_clear = window.is_some();
+    each_event_line(
+        lines,
+        |data| collect_fact(&mut facts, data),
+        |data| {
+            if let (Some(data), Some((start, end))) = (data, window) {
+                gaps_clear = gaps_clear && !gap_line_blocks(data, start, end);
+            }
+            ControlFlow::Continue(())
+        },
+    )?;
     let objects = objects_in(top)?;
     Ok(BundleData {
         inputs: shaped.apply(gaps_clear),

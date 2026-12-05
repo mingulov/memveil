@@ -2033,6 +2033,13 @@ fn evaluation_scales_with_matching_facts() {
     let out = evaluate(&policy, &input).expect("at-bound evaluation runs");
     let elapsed = start.elapsed();
     assert_eq!(out.results.len(), 256);
+    // Every fact matches every rule past its 64 exceptions, so
+    // each rule violates on all 128 hits: the loop under test
+    // actually ran.
+    for result in &out.results {
+        assert_eq!(result.result, "violates");
+        assert_eq!(result.evidence_ids.len(), 128);
+    }
     assert!(
         elapsed < std::time::Duration::from_secs(10),
         "matched-facts evaluation took {elapsed:?}"
@@ -2470,7 +2477,7 @@ fn within_limit_wide_reference_still_conforms() {
         assert!(
             result
                 .reason
-                .contains("1 objects observed with 1 missing 'released' (within max 1)"),
+                .contains("1 objects observed with 1 missing 'released' (1 of max 1 allowed)"),
             "token {token}: {}",
             result.reason
         );

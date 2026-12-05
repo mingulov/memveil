@@ -1841,20 +1841,16 @@ def _require_object_entry_vocab(entry):
         check_opaque_id(boundary.get("reference"), "reference")
 
 
-def rule_satisfied(snapshot, required_sources):
-    """A rule is satisfied only by sealed, settled, covering evidence.
+def _admitted_snapshot(snapshot):
+    """(session, settled, sources) after the guard chain, else None.
 
-    Every required source needs complete evidence, and usable
-    metadata alone never satisfies: every required source needs at
-    least one sealed fact whose ``source_id`` equals it. Refusal
-    order mirrors the Rust bundle path: seal, terminal and
-    finalization shape, scope shape, version gate, objects
-    shapes, run-context and attestation admission, then the
-    vacuous and settled checks, so malformed inputs refuse on
-    both sides instead of degrading here.
+    Runs the seal once plus every refusal guard in bundle
+    order (shapes, version, objects, admission); malformed
+    inputs raise exactly as before, unsealed ones yield None
+    so callers keep their weaker verdict.
     """
     if not seal_verified(snapshot):
-        return False
+        return None
     session = snapshot.get("session")
     if not isinstance(session, dict):
         raise ValueError("session must be an object")
@@ -1863,6 +1859,11 @@ def rule_satisfied(snapshot, required_sources):
     require_exposure_version(session)
     require_objects_shape(session)
     require_bundle_admission(snapshot)
+    return session, settled, sources
+
+
+def _rule_body_satisfied(snapshot, settled, sources, required_sources):
+    """Satisfaction once the guards have passed."""
     if not required_sources:
         return False
     if not settled:
@@ -1882,6 +1883,35 @@ def rule_satisfied(snapshot, required_sources):
     return cross_epoch_error(facts) is None
 
 
+def _states_incomplete(sources, required_sources):
+    """Incomplete states once the guards have passed."""
+    if not required_sources:
+        return False
+    states = [combined_source_state(sources, source)
+              for source in required_sources]
+    return "absent" not in states and "incomplete" in states
+
+
+def rule_satisfied(snapshot, required_sources):
+    """A rule is satisfied only by sealed, settled, covering evidence.
+
+    Every required source needs complete evidence, and usable
+    metadata alone never satisfies: every required source needs at
+    least one sealed fact whose ``source_id`` equals it. Refusal
+    order mirrors the Rust bundle path: seal, terminal and
+    finalization shape, scope shape, version gate, objects
+    shapes, run-context and attestation admission, then the
+    vacuous and settled checks, so malformed inputs refuse on
+    both sides instead of degrading here.
+    """
+    admitted = _admitted_snapshot(snapshot)
+    if admitted is None:
+        return False
+    _, settled, sources = admitted
+    return _rule_body_satisfied(snapshot, settled, sources,
+                                required_sources)
+
+
 def evidence_incomplete(snapshot, required_sources):
     """True when sealed, settled evidence leaves a source incomplete.
 
@@ -1890,30 +1920,33 @@ def evidence_incomplete(snapshot, required_sources):
     channel. Unsealed, unsettled, or absent-source snapshots never
     qualify; they keep their weaker verdict.
     """
-    if not seal_verified(snapshot):
+    admitted = _admitted_snapshot(snapshot)
+    if admitted is None:
         return False
-    session = snapshot.get("session")
-    if not isinstance(session, dict):
-        raise ValueError("session must be an object")
-    sources = require_scope_shape(session)
-    require_exposure_version(session)
-    require_objects_shape(session)
-    require_bundle_admission(snapshot)
-    if not required_sources:
-        return False
-    states = [combined_source_state(sources, source)
-              for source in required_sources]
-    return "absent" not in states and "incomplete" in states
+    _, _, sources = admitted
+    return _states_incomplete(sources, required_sources)
 
 
 def snapshot_verdict(snapshot, required_sources):
-    """Satisfied, partial, incomplete, or inconclusive; never vacuous."""
-    if rule_satisfied(snapshot, required_sources):
+    """Satisfied, partial, incomplete, or inconclusive; never vacuous.
+
+    The seal and admission run once: a False from the guards
+    keeps the exact weak verdicts (and KeyError paths) the
+    two-call version produced.
+    """
+    admitted = _admitted_snapshot(snapshot)
+    if admitted is None:
+        session = snapshot["session"]
+        if not snapshot_settled(session):
+            return "partial"
+        return "inconclusive"
+    _, settled, sources = admitted
+    if _rule_body_satisfied(snapshot, settled, sources,
+                            required_sources):
         return "satisfied"
-    session = snapshot["session"]
-    if not snapshot_settled(session):
+    if not settled:
         return "partial"
-    if evidence_incomplete(snapshot, required_sources):
+    if _states_incomplete(sources, required_sources):
         return "incomplete"
     return "inconclusive"
 

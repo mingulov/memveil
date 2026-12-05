@@ -827,8 +827,8 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
     // Required-source membership settles once: per-rule resolution
     // probes the set instead of scanning the list, and exceptions
     // index by rule once, so evaluation stays linear in rules
-    // times records up to three sorts: per-rule matched ids,
-    // final results by rule id, and unselected evidence ids.
+    // times records up to log factors from id sorting and one
+    // binary search per unexpected id against its covered set.
     let required: HashSet<&str> = policy.required_sources.iter().map(String::as_str).collect();
     let mut by_rule: HashMap<&str, Vec<&Exception>> = HashMap::new();
     for exc in &policy.exceptions {
@@ -1750,17 +1750,16 @@ fn eval_obligation_rule(
             // Within-limit misses conform, but the reason must
             // say so: the selected count is not the success
             // count when misses were allowed.
-            let misses = nonconforming.len() as u64 + unreportable;
-            let reason = if misses == 0 {
+            let reason = if hits == 0 {
+                // No hits means no unreportable ones either, so
+                // no disclosure suffix applies here.
                 format!(
-                    "rule '{}': {selected} objects reach '{}'{span}{}; next: re-evaluate on the next capture",
-                    rule.rule_id,
-                    obligation.status,
-                    unreportable_suffix(unreportable)
+                    "rule '{}': {selected} objects reach '{}'{span}; next: re-evaluate on the next capture",
+                    rule.rule_id, obligation.status,
                 )
             } else {
                 format!(
-                    "rule '{}': {selected} objects observed with {misses} missing '{}' (within max {}){span}{}; next: re-evaluate on the next capture",
+                    "rule '{}': {selected} objects observed with {hits} missing '{}' ({hits} of max {} allowed){span}{}; next: re-evaluate on the next capture",
                     rule.rule_id,
                     obligation.status,
                     rule.limit_max,

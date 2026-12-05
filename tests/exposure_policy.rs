@@ -1670,6 +1670,23 @@ fn compound_gate_defects_follow_document_order_on_both_paths() {
 }
 
 #[test]
+fn malformed_rule_sections_refuse_in_document_order() {
+    // The reader builds in document order (selector before
+    // obligation), so a doubly malformed rule names the
+    // selector first. File-only: typed policies cannot
+    // express JSON shape defects.
+    let text = CLOSED_POLICY
+        .replace(
+            r#""selector": {"capability": "dma-paths", "source_id": "dma-virtio-paths", "semantics": "request"}"#,
+            r#""selector": 5"#,
+        )
+        .replace(r#""obligation": null"#, r#""obligation": 5"#);
+    assert_ne!(text, CLOSED_POLICY);
+    let message = refuse_message(&text);
+    assert!(message.contains("selector must be an object"), "{message}");
+}
+
+#[test]
 fn compound_section_defects_follow_document_order_on_both_paths() {
     // The scope precedes rules in the document, so a bad scope
     // plus empty rules reports the scope first on both paths.
