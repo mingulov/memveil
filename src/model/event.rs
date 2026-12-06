@@ -1841,6 +1841,18 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
         }
     }
     scan.end_object("event")?;
+    // Envelope contradictions precede completeness: the
+    // 0.3.0 envelope carries no execution-context block
+    // (frozen schema), so a line carrying one is
+    // definitively invalid even when truncated past it.
+    // (Legacy versions keep the block; journal scoping
+    // stays payload-dependent below.)
+    if out.has_observer && line_version == EXPOSURE_EVENT_VERSION {
+        return Err(ValidationError::new(
+            "observer_context",
+            "forbidden on line version 0.3.0",
+        ));
+    }
     if !has_version || !has_session || !has_seq || !has_ts || !has_kind || !has_source || !has_data
     {
         return Err(ValidationError::new("event", "missing field"));
@@ -1872,15 +1884,6 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
             ));
         }
         out.journal.to_result(out.ts_ns, 0)?;
-    }
-    // The 0.3.0 envelope carries no execution-context
-    // block (frozen schema): facts name their catalog
-    // source and caller class instead.
-    if out.has_observer && out.exposure_version {
-        return Err(ValidationError::new(
-            "observer_context",
-            "forbidden on line version 0.3.0",
-        ));
     }
     Ok(out)
 }

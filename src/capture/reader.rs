@@ -2999,6 +2999,22 @@ mod tests {
         assert!(partial_record_definitive(b"[1,2", sid));
         let bad_session = line.replace(sid, "someone-else-session");
         assert!(partial_record_definitive(&cut_last(&bad_session), sid));
+        // A truncated 0.3.0 line whose complete prefix
+        // already contradicts the frozen envelope (an
+        // observer block) is definitive, never
+        // recoverable: no completion can un-forbid it.
+        let fact = nth_line("reader/fact-no-envelope/events.ndjson", 1);
+        let with_observer = fact.replacen(
+            ", \"data\":",
+            ", \"observer_context\": {\"cpu\": 3, \"relation\": \"execution_context_only\"}, \"data\":",
+            1,
+        );
+        let cut = prefix_before(&with_observer, "\"data\"");
+        assert!(partial_record_definitive(&cut, "mapping-2-session"));
+        // The same cut without the observer stays
+        // recoverable: only absent members are missing.
+        let clean_cut = prefix_before(&fact, "\"data\"");
+        assert!(!partial_record_definitive(&clean_cut, "mapping-2-session"));
         let missing_backend = line.replace(", \"backend\": \"synthetic\"", "");
         assert!(partial_record_definitive(
             &prefix_before(&missing_backend, "\"data\""),

@@ -5071,8 +5071,15 @@ impl Collector {
                 interpretation: truncate_text(&item.interpretation, 512),
             });
         }
-        Self::provenance(&mut out, "attach_ns", &format_u64(self.attach_ns));
-        Self::provenance(&mut out, "detach_ns", &format_u64(self.detach_ns));
+        // Attach/detach stamps need an attached channel:
+        // hookless runs start and stop a window but
+        // attach nothing, so they publish no attach
+        // provenance. (The window block still carries
+        // the true start/end bounds under honest names.)
+        if self.cfg.has_attempt {
+            Self::provenance(&mut out, "attach_ns", &format_u64(self.attach_ns));
+            Self::provenance(&mut out, "detach_ns", &format_u64(self.detach_ns));
+        }
         if self.unknown_cause.is_empty() {
             Self::provenance(&mut out, "drain_closure", "proven");
         } else {
@@ -8331,6 +8338,15 @@ mod tests {
                 .iter()
                 .any(|item| item.source == "measurement_scope"),
             "hookless sessions carry no end-cut scope"
+        );
+        // Nothing attached: no attach/detach stamps
+        // either (the window block keeps the bounds).
+        assert!(
+            !parsed
+                .evidence
+                .iter()
+                .any(|item| item.source == "attach_ns" || item.source == "detach_ns"),
+            "hookless sessions carry no attach stamps"
         );
         let coverage = &parsed.exposure.sources[0];
         assert_eq!(coverage.source_id, "mapping-inventory-scan");
