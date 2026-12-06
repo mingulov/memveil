@@ -34,9 +34,11 @@ use crate::model::event::{
     EVENT_SCHEMA_VERSION, Event, parse_data_span, parse_event, parse_observer,
     parse_snapshot_scope, parse_source,
 };
+use crate::model::exposure::EXPOSURE_EVENT_VERSION;
 use crate::model::integrity::{
     INTEGRITY_KIND_COUNT, Integrity, integrity_kind, integrity_kind_index,
 };
+use crate::model::journal::JOURNAL_SCHEMA_VERSION;
 use crate::model::scan::Scanner;
 use crate::model::session::{Session, parse_session};
 use crate::model::validate::{ValidationError, checked_add};
@@ -1006,7 +1008,12 @@ fn parse_all_kinds(span: &[u8]) -> bool {
 /// rebuild a subdocument whose parse reuses every value rule. Only a
 /// "missing field" failure is inconclusive (members may have followed the
 /// cut); any other failure, on bytes fully present, is definitive.
-pub fn partial_record_definitive(data: &[u8], session_id: &str) -> bool {
+pub fn partial_record_definitive(
+    data: &[u8],
+    session_id: &str,
+    has_journal: bool,
+    has_exposure: bool,
+) -> bool {
     let mut p = 0;
     while p < data.len() && tail_is_ws(data[p]) {
         p += 1;
@@ -1025,6 +1032,8 @@ pub fn partial_record_definitive(data: &[u8], session_id: &str) -> bool {
     let mut has_kind = false;
     let mut session = String::new();
     let mut has_session = false;
+    let mut version = String::new();
+    let mut has_version = false;
     for m in &members {
         let key = match decode_span(&data[m.key_start..m.key_end]) {
             Ok(key) => key,
@@ -1061,9 +1070,39 @@ pub fn partial_record_definitive(data: &[u8], session_id: &str) -> bool {
                 Err(_) => return true,
             }
         }
+        if key == "schema_version" && m.val_verdict == TAIL_COMPLETE {
+            match decode_span(&data[m.val_start..m.val_end]) {
+                Ok(v) => {
+                    version = v;
+                    has_version = true;
+                }
+                Err(_) => return true,
+            }
+        }
     }
     if has_session && session != session_id {
         return true;
+    }
+    // Complete version bytes already prove session-mode
+    // contradictions, exactly like the per-event gate:
+    // journal sessions carry only journal lines, and
+    // exposure lines need an exposure session. No
+    // completion changes the version or the session.
+    if has_version {
+        let journal_line = version == JOURNAL_SCHEMA_VERSION;
+        let exposure_line = version == EXPOSURE_EVENT_VERSION;
+        if journal_line != has_journal {
+            return true;
+        }
+        if exposure_line && !has_exposure {
+            return true;
+        }
+        // A complete observer key on a 0.3.0 line is
+        // forbidden whatever its cut value holds: the
+        // key alone proves the block is present.
+        if exposure_line && keys.iter().any(|key| key == "observer_context") {
+            return true;
+        }
     }
     for (i, m) in members.iter().enumerate() {
         let key = &keys[i];
@@ -1361,7 +1400,12 @@ impl CaptureReader {
             }
             Err(_) => {
                 if self.allow_partial && verdict == TAIL_INCOMPLETE {
-                    if partial_record_definitive(&self.pending, &self.session.session_id) {
+                    if partial_record_definitive(
+                        &self.pending,
+                        &self.session.session_id,
+                        self.session.has_journal,
+                        self.session.has_exposure,
+                    ) {
                         return Err(ReadError {
                             code: READ_PARSE,
                             line_no: lineno,
@@ -2962,30 +3006,53 @@ mod tests {
     fn partial_record_definitive_cases() {
         let sid = "attempts-3-session";
         let line = first_line("attempts/events.ndjson");
-        assert!(!partial_record_definitive(&cut_last(&line), sid));
+        assert!(!partial_record_definitive(
+            &cut_last(&line),
+            sid,
+            false,
+            false
+        ));
         assert!(!partial_record_definitive(
             &cat(&prefix_before(&line, "\"kind\""), b"\"kind\": \"bou"),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(!partial_record_definitive(
             &tail_chunk("reader/partial-tail/events.ndjson"),
-            sid
+            sid,
+            false,
+            false
         ));
-        assert!(!partial_record_definitive(b"{", sid));
+        assert!(!partial_record_definitive(b"{", sid, false, false));
         let bad_version = line.replace("\"0.1.1\"", "\"9.0.0\"");
-        assert!(partial_record_definitive(&cut_last(&bad_version), sid));
+        assert!(partial_record_definitive(
+            &cut_last(&bad_version),
+            sid,
+            false,
+            false
+        ));
         assert!(partial_record_definitive(
             &cat(&cut_last(&line), b", \"seq\": \"9"),
-            sid
+            sid,
+            false,
+            false
         ));
-        assert!(partial_record_definitive(b"{\"zzz\": \"tru", sid));
+        assert!(partial_record_definitive(
+            b"{\"zzz\": \"tru",
+            sid,
+            false,
+            false
+        ));
         let bad_kind = line.replace("\"bounce_attempt\"", "\"bogus\"");
         assert!(partial_record_definitive(
             &cat(
                 &prefix_before(&bad_kind, "\"data\""),
                 b"\"data\": {\"device_id\": \"dev-1\""
             ),
-            sid
+            sid,
+            false,
+            false
         ));
         let bad_measure = line.replace(
             "\"measurement\": \"observed\"",
@@ -2993,16 +3060,25 @@ mod tests {
         );
         assert!(partial_record_definitive(
             &prefix_before(&bad_measure, "\"data\""),
-            sid
+            sid,
+            false,
+            false
         ));
-        assert!(partial_record_definitive(b"tru", sid));
-        assert!(partial_record_definitive(b"[1,2", sid));
+        assert!(partial_record_definitive(b"tru", sid, false, false));
+        assert!(partial_record_definitive(b"[1,2", sid, false, false));
         let bad_session = line.replace(sid, "someone-else-session");
-        assert!(partial_record_definitive(&cut_last(&bad_session), sid));
+        assert!(partial_record_definitive(
+            &cut_last(&bad_session),
+            sid,
+            false,
+            false
+        ));
         // A truncated 0.3.0 line whose complete prefix
         // already contradicts the frozen envelope (an
         // observer block) is definitive, never
         // recoverable: no completion can un-forbid it.
+        // The exposure session admits the version, so
+        // only the observer key triggers.
         let fact = nth_line("reader/fact-no-envelope/events.ndjson", 1);
         let with_observer = fact.replacen(
             ", \"data\":",
@@ -3010,63 +3086,130 @@ mod tests {
             1,
         );
         let cut = prefix_before(&with_observer, "\"data\"");
-        assert!(partial_record_definitive(&cut, "mapping-2-session"));
+        assert!(partial_record_definitive(
+            &cut,
+            "mapping-2-session",
+            false,
+            true
+        ));
         // The same cut without the observer stays
         // recoverable: only absent members are missing.
         let clean_cut = prefix_before(&fact, "\"data\"");
-        assert!(!partial_record_definitive(&clean_cut, "mapping-2-session"));
+        assert!(!partial_record_definitive(
+            &clean_cut,
+            "mapping-2-session",
+            false,
+            true
+        ));
+        // Complete version bytes already prove
+        // session-mode contradictions, like the
+        // per-event gate: a 0.3.0 tail without an
+        // exposure session is definitive.
+        assert!(partial_record_definitive(
+            &clean_cut,
+            "mapping-2-session",
+            false,
+            false
+        ));
+        // Journal mirror: a 0.2.0 tail without a
+        // journal session, and a legacy tail inside
+        // one, are both definitive.
+        let relabeled = line.replacen("\"0.1.1\"", "\"0.2.0\"", 1);
+        assert!(partial_record_definitive(
+            &cut_last(&relabeled),
+            sid,
+            false,
+            false
+        ));
+        assert!(!partial_record_definitive(
+            &cut_last(&relabeled),
+            sid,
+            true,
+            false
+        ));
+        assert!(partial_record_definitive(
+            &cut_last(&line),
+            sid,
+            true,
+            false
+        ));
         let missing_backend = line.replace(", \"backend\": \"synthetic\"", "");
         assert!(partial_record_definitive(
             &prefix_before(&missing_backend, "\"data\""),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(partial_record_definitive(
             &cat(
                 &prefix_before(&line, "\"data\""),
                 b"\"data\": {\"device_id\": \"dev-1\", \"zzz\": \"tru"
             ),
-            sid
+            sid,
+            false,
+            false
         ));
         let sync_line = nth_line("reader/f3-span-sync/events.ndjson", 1);
         assert!(sync_line.contains("sync_request"));
         assert!(partial_record_definitive(
             &cut_last(&sync_line),
-            "lifecycle-mini-session"
+            "lifecycle-mini-session",
+            false,
+            false
         ));
         assert!(partial_record_definitive(
             b"{\"schema_version\": \"0.1.1\", \"schema_version\"",
-            sid
+            sid,
+            false,
+            false
         ));
-        assert!(partial_record_definitive(b"{\"unknown\"", sid));
+        assert!(partial_record_definitive(
+            b"{\"unknown\"",
+            sid,
+            false,
+            false
+        ));
         assert!(partial_record_definitive(
             &cat(&prefix_before(&line, "\"seq\""), b"\"seq\": tru"),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(partial_record_definitive(
             &cat(&prefix_before(&line, "\"forced\""), b"\"forced\": \"tru"),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(partial_record_definitive(
             &cat(
                 &prefix_before(&line, "\"source\""),
                 b"\"source\": {\"hook\": tru"
             ),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(partial_record_definitive(
             &cat(&prefix_before(&line, "\"data\""), b"\"data\": tru"),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(partial_record_definitive(
             &cat(
                 &prefix_before(&line, "\"data\""),
                 b"\"data\": {\"device_id\": \"dev-1\", \"device_id\""
             ),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(partial_record_definitive(
             &cat(&prefix_before(&line, "\"data\""), b"\"data\": {\"zzz\""),
-            sid
+            sid,
+            false,
+            false
         ));
         let life = "lifecycle-mini-session";
         let unmap_line = nth_line("lifecycle/events-ok.ndjson", 3);
@@ -3076,37 +3219,49 @@ mod tests {
                 &prefix_before(&unmap_line, "\"mapping_id\""),
                 b"\"mapping_id\": tru"
             ),
-            life
+            life,
+            false,
+            false
         ));
         assert!(!partial_record_definitive(
             &cat(&prefix_before(&line, "\"seq\""), b"\"seq\": \"12"),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(!partial_record_definitive(
             &cat(&prefix_before(&line, "\"forced\""), b"\"forced\": tru"),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(!partial_record_definitive(
             &cat(
                 &prefix_before(&unmap_line, "\"mapping_id\""),
                 b"\"mapping_id\": nul"
             ),
-            life
+            life,
+            false,
+            false
         ));
-        assert!(!partial_record_definitive(b"{\"seq\":", sid));
+        assert!(!partial_record_definitive(b"{\"seq\":", sid, false, false));
         assert!(!partial_record_definitive(
             &cat(
                 &prefix_before(&line, "\"data\""),
                 b"\"data\": {\"device_id\": \"dev-1\", \"requested_bytes\": \"40"
             ),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(!partial_record_definitive(
             &cat(
                 &prefix_before(&line, "\"data\""),
                 b"\"observer_context\": {\"cpu\": 4"
             ),
-            sid
+            sid,
+            false,
+            false
         ));
         let map_line = nth_line("lifecycle/events-ok.ndjson", 1);
         assert!(map_line.contains("\"map_result\""));
@@ -3115,7 +3270,9 @@ mod tests {
                 &prefix_before(&map_line, "\"return_code\""),
                 b"\"return_code\": nul"
             ),
-            life
+            life,
+            false,
+            false
         ));
         let snap_line = nth_line("reader/f9-agree/events.ndjson", 3);
         assert!(snap_line.contains("\"counter_snapshot\""));
@@ -3124,21 +3281,27 @@ mod tests {
                 &prefix_before(&snap_line, "\"scope\""),
                 b"\"scope\": {\"device_id\": tru"
             ),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(partial_record_definitive(
             &cat(
                 &prefix_before(&snap_line, "\"scope\""),
                 b"\"scope\": {\"profile_id\": fal"
             ),
-            sid
+            sid,
+            false,
+            false
         ));
         assert!(!partial_record_definitive(
             &cat(
                 &prefix_before(&snap_line, "\"scope\""),
                 b"\"scope\": {\"device_id\": \"dev"
             ),
-            sid
+            sid,
+            false,
+            false
         ));
     }
 
