@@ -31,8 +31,8 @@
 //! EOF.
 
 use crate::model::event::{
-    EVENT_SCHEMA_VERSION, Event, parse_data_span, parse_event, parse_observer,
-    parse_snapshot_scope, parse_source,
+    EVENT_SCHEMA_VERSION, EVENT_SCHEMA_VERSION_PREV, Event, parse_data_span, parse_event,
+    parse_observer, parse_snapshot_scope, parse_source,
 };
 use crate::model::exposure::EXPOSURE_EVENT_VERSION;
 use crate::model::integrity::{
@@ -977,37 +977,130 @@ fn completed_bytes(
     out
 }
 
-/// True when complete data bytes parse under some event kind.
-fn parse_all_kinds(span: &[u8]) -> bool {
-    for kind in [
-        "bounce_attempt",
-        "map_result",
-        "unmap",
-        "copy",
-        "sync_request",
-        "transition_result",
-        "pool_sample",
-        "gap",
-        "marker",
-        "counter_snapshot",
-    ] {
-        let mut dummy = Event::default();
-        if parse_data_span(kind, span, EVENT_SCHEMA_VERSION, &mut dummy).is_ok() {
-            return true;
+/// Accepted line versions for tail completion sets.
+///
+/// Built from the frozen consts so the classifier
+/// cannot drift from the parser.
+const TAIL_VERSIONS: [&str; 4] = [
+    EVENT_SCHEMA_VERSION_PREV,
+    EVENT_SCHEMA_VERSION,
+    JOURNAL_SCHEMA_VERSION,
+    EXPOSURE_EVENT_VERSION,
+];
+
+/// Accepted event kinds for tail completion sets.
+///
+/// Mirrors the event schema kind enum; a test pins
+/// the membership against the frozen schema file.
+const TAIL_KINDS: [&str; 11] = [
+    "bounce_attempt",
+    "map_result",
+    "unmap",
+    "copy",
+    "sync_request",
+    "transition_result",
+    "pool_sample",
+    "gap",
+    "marker",
+    "counter_snapshot",
+    "exposure_fact",
+];
+
+/// Vocabulary members a cut value can still complete.
+///
+/// Complete values decode exactly (decode failure
+/// yields nothing); cut values prefix-match their
+/// present bytes after one optional opening quote.
+/// Empty bytes constrain nothing (full set); bytes
+/// that cannot start a string member constrain to
+/// nothing. Escaped prefixes may over-refuse: canonical
+/// writers never escape these alphabets, so a cut
+/// backslash reads definitive (fail-closed).
+fn member_completions<'a>(data: &[u8], m: &TailMember, vocab: &[&'a str]) -> Vec<&'a str> {
+    if m.val_verdict == TAIL_COMPLETE {
+        return match decode_span(&data[m.val_start..m.val_end]) {
+            Ok(value) => vocab
+                .iter()
+                .copied()
+                .filter(|candidate| *candidate == value)
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+    }
+    let end = m.val_end.min(data.len());
+    if m.val_start > end {
+        return Vec::new();
+    }
+    let mut cut = &data[m.val_start..end];
+    if cut.is_empty() {
+        return vocab.to_vec();
+    }
+    if let Some(stripped) = cut.strip_prefix(b"\"") {
+        cut = stripped;
+    } else {
+        return Vec::new();
+    }
+    vocab
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.as_bytes().starts_with(cut))
+        .collect()
+}
+
+/// True when cut bytes can still equal the session id.
+///
+/// Complete values compare exactly; cut values
+/// prefix-match after one optional opening quote.
+fn prefix_compatible(cut: &[u8], session_id: &str) -> bool {
+    if cut.is_empty() {
+        return true;
+    }
+    let content = match cut.strip_prefix(b"\"") {
+        Some(rest) => rest,
+        None => return false,
+    };
+    session_id.as_bytes().starts_with(content)
+}
+
+/// Span of a complete top-level data value, if present.
+fn complete_data_span<'a>(data: &'a [u8], members: &[TailMember]) -> Option<&'a [u8]> {
+    for m in members {
+        if m.val_verdict != TAIL_COMPLETE {
+            continue;
+        }
+        let key = decode_span(&data[m.key_start..m.key_end]).ok()?;
+        if key == "data" {
+            return Some(&data[m.val_start..m.val_end]);
         }
     }
-    false
+    None
 }
 
 /// True when a truncated tail proves the record is invalid.
 ///
 /// The tail classified TAIL_INCOMPLETE: clean truncation so far as JSON
 /// syntax can tell. This scan looks further: complete keys are checked for
-/// duplicates, unknown fields, and session match; complete nested objects
-/// are parsed with the real schema validators; and the complete members
-/// rebuild a subdocument whose parse reuses every value rule. Only a
-/// "missing field" failure is inconclusive (members may have followed the
-/// cut); any other failure, on bytes fully present, is definitive.
+/// duplicates, unknown fields, and session match; cut version, kind, and
+/// session values constrain their closed vocabularies by prefix; complete
+/// nested objects are parsed with the real schema validators; and the
+/// complete members rebuild a subdocument whose parse reuses every value
+/// rule. Recoverable holds exactly when some (version, kind) completion
+/// validates against the session modes. Only a "missing field" failure is
+/// inconclusive (members may have followed the cut); any other failure,
+/// on bytes fully present, is definitive.
+///
+/// Boundary: cut keys never surface (the scanner drops
+/// them) and cut nested values stay unknown, so those
+/// read recoverable; canonical writers emit ASCII
+/// version/kind labels, so an escaped cut prefix reads
+/// definitive (fail-closed).
+///
+/// Note: probe_tail refuses partial recovery whenever
+/// integrity is present, and journal/exposure sessions
+/// require integrity, so production calls always pass
+/// both modes false. The parameters keep the verdict
+/// session-relative (and unit-testable) instead of
+/// hardcoding today's reachability into the rule.
 pub fn partial_record_definitive(
     data: &[u8],
     session_id: &str,
@@ -1028,12 +1121,13 @@ pub fn partial_record_definitive(
     }
     let mut seen = HashSet::new();
     let mut keys = Vec::new();
-    let mut kind = String::new();
-    let mut has_kind = false;
     let mut session = String::new();
     let mut has_session = false;
-    let mut version = String::new();
-    let mut has_version = false;
+    // Cut values constrain their closed vocabularies by
+    // prefix: a cut "0.3 can only complete 0.3.0, while
+    // an absent member constrains nothing (full set).
+    let mut versions: Vec<&str> = TAIL_VERSIONS.to_vec();
+    let mut kinds: Vec<&str> = TAIL_KINDS.to_vec();
     for m in &members {
         let key = match decode_span(&data[m.key_start..m.key_end]) {
             Ok(key) => key,
@@ -1052,72 +1146,66 @@ pub fn partial_record_definitive(
                 return true;
             }
         }
-        if key == "kind" && m.val_verdict == TAIL_COMPLETE {
-            match decode_span(&data[m.val_start..m.val_end]) {
-                Ok(k) => {
-                    kind = k;
-                    has_kind = true;
+        if key == "session_id" {
+            if m.val_verdict == TAIL_COMPLETE {
+                match decode_span(&data[m.val_start..m.val_end]) {
+                    Ok(s) => {
+                        session = s;
+                        has_session = true;
+                    }
+                    Err(_) => return true,
                 }
-                Err(_) => return true,
+            } else if !prefix_compatible(&data[m.val_start..m.val_end.min(data.len())], session_id)
+            {
+                // No completion of these bytes equals
+                // the session id.
+                return true;
             }
         }
-        if key == "session_id" && m.val_verdict == TAIL_COMPLETE {
-            match decode_span(&data[m.val_start..m.val_end]) {
-                Ok(s) => {
-                    session = s;
-                    has_session = true;
-                }
-                Err(_) => return true,
-            }
+        if key == "schema_version" {
+            versions = member_completions(data, m, &TAIL_VERSIONS);
         }
-        if key == "schema_version" && m.val_verdict == TAIL_COMPLETE {
-            match decode_span(&data[m.val_start..m.val_end]) {
-                Ok(v) => {
-                    version = v;
-                    has_version = true;
-                }
-                Err(_) => return true,
-            }
+        if key == "kind" {
+            kinds = member_completions(data, m, &TAIL_KINDS);
         }
     }
     if has_session && session != session_id {
         return true;
     }
-    // Complete version bytes already prove session-mode
-    // contradictions, exactly like the per-event gate:
-    // journal sessions carry only journal lines, and
-    // exposure lines need an exposure session. No
-    // completion changes the version or the session.
-    if has_version {
-        let journal_line = version == JOURNAL_SCHEMA_VERSION;
-        let exposure_line = version == EXPOSURE_EVENT_VERSION;
-        if journal_line != has_journal {
-            return true;
+    // Recoverable exactly when some (version, kind)
+    // completion validates: session modes, the
+    // observer-version rule, and the fact-kind rule
+    // all join here, so no single cut can smuggle a
+    // contradiction past the others. Empty sets (an
+    // uncompletable cut) satisfy nothing.
+    let observer_present = keys.iter().any(|key| key == "observer_context");
+    let data_span = complete_data_span(data, &members);
+    let mut ok = false;
+    'done: for version in &versions {
+        if (*version == JOURNAL_SCHEMA_VERSION) != has_journal {
+            continue;
         }
-        if exposure_line && !has_exposure {
-            return true;
+        if *version == EXPOSURE_EVENT_VERSION && !has_exposure {
+            continue;
         }
-        // A complete observer key on a 0.3.0 line is
-        // forbidden whatever its cut value holds: the
-        // key alone proves the block is present.
-        if exposure_line && keys.iter().any(|key| key == "observer_context") {
-            return true;
+        if observer_present && *version == EXPOSURE_EVENT_VERSION {
+            continue;
         }
-        // Fact records exist only on the exposure line
-        // version (complete-path rule): complete kind
-        // and legacy label prove corruption even when
-        // the value cut drops the member from the
-        // rebuilt subdocument below.
-        if has_kind && kind == "exposure_fact" && !exposure_line {
-            return true;
+        for kind in &kinds {
+            if *kind == "exposure_fact" && *version != EXPOSURE_EVENT_VERSION {
+                continue;
+            }
+            if let Some(span) = data_span {
+                let mut dummy = Event::default();
+                if parse_data_span(kind, span, version, &mut dummy).is_err() {
+                    continue;
+                }
+            }
+            ok = true;
+            break 'done;
         }
     }
-    // A complete fact kind without an exposure session
-    // proves corruption whatever the label holds: the
-    // kind needs 0.3.0, which the session forbids, so
-    // every version completion is invalid — including
-    // a cut one.
-    if has_kind && kind == "exposure_fact" && !has_exposure {
+    if !ok {
         return true;
     }
     for (i, m) in members.iter().enumerate() {
@@ -1139,7 +1227,7 @@ pub fn partial_record_definitive(
                 if parse_source(&mut scan, &mut dummy).is_err() {
                     return true;
                 }
-                if has_kind && kind == "copy" && dummy.source_measurement != "observed" {
+                if kinds.as_slice() == ["copy"] && dummy.source_measurement != "observed" {
                     return true;
                 }
                 continue;
@@ -1152,33 +1240,11 @@ pub fn partial_record_definitive(
                 }
                 continue;
             }
-            if key == "data" && !is_arr {
-                if has_kind {
-                    // Complete data validates under the
-                    // line's own complete version when
-                    // known. Unknown versions validate
-                    // under 0.3.0, the most permissive
-                    // label: recoverable means some
-                    // completion is valid, and 0.3.0
-                    // accepts every shape any label
-                    // accepts. (A cut version in a
-                    // journal session with
-                    // version-gated data stays
-                    // recoverable; journal sessions
-                    // never admit, so no capture
-                    // reaches that combination.)
-                    let check_version = if has_version {
-                        version.as_str()
-                    } else {
-                        EXPOSURE_EVENT_VERSION
-                    };
-                    let mut dummy = Event::default();
-                    if parse_data_span(&kind, span, check_version, &mut dummy).is_err() {
-                        return true;
-                    }
-                } else if !parse_all_kinds(span) {
-                    return true;
-                }
+            if key == "data" {
+                // Validated per completion in the joint
+                // search above (version, kind, session
+                // modes, and shape together); skipping
+                // here only avoids double work.
                 continue;
             }
             return true;
@@ -1193,9 +1259,10 @@ pub fn partial_record_definitive(
             return true;
         }
         // Even an unfinished source object can contain a complete
-        // measurement token that proves this copy invalid. Kind was
-        // collected in the first pass, regardless of key order.
-        if key == "source" && has_kind && kind == "copy" {
+        // measurement token that proves this copy invalid. The
+        // kind set pins copy (complete or prefix-closed),
+        // regardless of key order.
+        if key == "source" && kinds.as_slice() == ["copy"] {
             for member in &sub {
                 if member.val_verdict != TAIL_COMPLETE {
                     continue;
@@ -1215,12 +1282,16 @@ pub fn partial_record_definitive(
                 }
             }
         }
+        let only_kind = match kinds.as_slice() {
+            [only] => *only,
+            _ => "",
+        };
         let (child, child_kind) = if key == "source" {
             ("source", "")
         } else if key == "observer_context" {
             ("observer", "")
-        } else if key == "data" && has_kind {
-            ("data", kind.as_str())
+        } else if key == "data" && !only_kind.is_empty() {
+            ("data", only_kind)
         } else {
             ("", "")
         };
@@ -3037,9 +3108,70 @@ mod tests {
     }
 
     #[test]
+    fn tail_kinds_mirror_schema_enum() {
+        // The classifier's kind vocabulary cannot drift
+        // from the frozen event schema enum: parse the
+        // enum out of the schema file and compare as
+        // sets, so either side gains attention.
+        let text = fixture_text("../../schemas/event-v0.3.0.schema.json");
+        let at = text.find("\"kind\"").expect("kind property");
+        let arr = text[at..].find("\"enum\"").expect("kind enum");
+        let base = at + arr;
+        let open = text[base..].find('[').expect("enum opens");
+        let close = text[base + open..].find(']').expect("enum closes");
+        let mut frozen: Vec<&str> = Vec::new();
+        for entry in text[base + open..base + open + close].split('"') {
+            let entry = entry.trim();
+            if entry.is_empty() || entry == "[" || entry == "," || entry.ends_with(':') {
+                continue;
+            }
+            if entry
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            {
+                frozen.push(entry);
+            }
+        }
+        assert_eq!(frozen.len(), 11, "schema holds eleven kinds");
+        let mut mine = super::TAIL_KINDS.to_vec();
+        mine.sort_unstable();
+        frozen.sort_unstable();
+        assert_eq!(mine, frozen);
+    }
+
+    #[test]
     fn partial_record_definitive_cases() {
         let sid = "attempts-3-session";
         let line = first_line("attempts/events.ndjson");
+        // Cut versions constrain by prefix: "0.2 can only
+        // complete 0.2.0, so it needs a journal session.
+        let cut_020 = b"{\"schema_version\":\"0.2";
+        assert!(partial_record_definitive(cut_020, sid, false, false));
+        assert!(!partial_record_definitive(cut_020, sid, true, false));
+        // A cut prefix admitting several labels stays
+        // recoverable: "0. could still complete 0.1.1.
+        let cut_0 = b"{\"schema_version\":\"0.";
+        assert!(!partial_record_definitive(cut_0, sid, false, false));
+        // A cut prefix admitting nothing is definitive.
+        let cut_9 = b"{\"schema_version\":\"9";
+        assert!(partial_record_definitive(cut_9, sid, false, false));
+        // Cut kinds constrain the same way: only
+        // exposure_fact completes this prefix, which a
+        // legacy session forbids under every version.
+        let cut_kind = b"{\"kind\":\"exposure_fac";
+        assert!(partial_record_definitive(cut_kind, sid, false, false));
+        assert!(!partial_record_definitive(cut_kind, sid, false, true));
+        // Complete scalar data is invalid under every
+        // version/kind completion.
+        let scalar = b"{\"kind\":\"marker\",\"data\":false,\"schema_version\":";
+        assert!(partial_record_definitive(scalar, sid, false, false));
+        // Reordered tail with version-gated data: the
+        // cut "0.1.1 admits only 0.1.1, which forbids
+        // the complete copy markers.
+        let gated = b"{\"kind\":\"copy\",\"source\":{\"hook\":\"h\",\"backend\":\"b\",\"profile_id\":\"p\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\"data\":{\"operation_id\":\"op\",\"mapping_id\":null,\"direction\":\"original_to_bounce\",\"bytes\":\"4\",\"pool_private\":true},\"schema_version\":\"0.1.1";
+        assert!(partial_record_definitive(gated, sid, false, false));
+        let gated_ok = b"{\"kind\":\"copy\",\"source\":{\"hook\":\"h\",\"backend\":\"b\",\"profile_id\":\"p\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\"data\":{\"operation_id\":\"op\",\"mapping_id\":null,\"direction\":\"original_to_bounce\",\"bytes\":\"4\",\"pool_private\":true},\"schema_version\":\"0.1.2";
+        assert!(!partial_record_definitive(gated_ok, sid, false, false));
         assert!(!partial_record_definitive(
             &cut_last(&line),
             sid,
