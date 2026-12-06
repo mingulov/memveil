@@ -824,6 +824,11 @@ pub struct Collector {
     start_vals_cp: Vec<u64>,
     end_vals_cp: Vec<u64>,
     has_end_cut_cp: bool,
+    /// True once a start snapshot pair anchors the
+    /// baseline (attempt startup only): without it the
+    /// session carries no baseline_start_ns instead of
+    /// a zero stamp that never measured anything.
+    has_start_pair: bool,
     start_pair_ts: u64,
     end_pair_ts: u64,
     stats_start: StatsOut,
@@ -961,6 +966,7 @@ impl Collector {
             start_vals_cp: Vec::new(),
             end_vals_cp: Vec::new(),
             has_end_cut_cp: false,
+            has_start_pair: false,
             start_pair_ts: 0,
             end_pair_ts: 0,
             stats_start: stats_out_blank(false),
@@ -1913,6 +1919,7 @@ impl Collector {
             }
             self.start_vals = self.end_vals.clone();
             self.start_pair_ts = self.end_pair_ts;
+            self.has_start_pair = true;
             self.has_end_cut = false;
             if !all_zero(&self.start_vals) {
                 return "start snapshot nonzero".to_string();
@@ -3381,12 +3388,17 @@ impl Collector {
     }
 
     /// Counter scope, claimed over the attached interval.
+    ///
+    /// The "attached" interval needs a real attachment:
+    /// hookless runs stamp the window floor as the
+    /// attach instant by convention, but nothing
+    /// attached, so they keep the bare base.
     fn aggregate_scope(&self) -> String {
         let mut base = "counter snapshots".to_string();
         if self.extra_channels() {
             base = "counter snapshots (attempt channel)".to_string();
         }
-        if !self.attempt_interval_known() {
+        if !self.cfg.has_attempt || !self.attempt_interval_known() {
             return base;
         }
         format!(
@@ -3701,6 +3713,11 @@ impl Collector {
             }
             return String::new();
         }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
+            return "unfinalizable".to_string();
+        }
         if let Some(stored) = self.mapping.as_mut() {
             stored.emitted = true;
         }
@@ -3779,6 +3796,13 @@ impl Collector {
                 self.result_state = "error".to_string();
             } else {
                 self.snapshots_present = true;
+                // Close the group so the mapping group
+                // that follows never nests.
+                let ended = writer.group_end();
+                if !ended.ok {
+                    self.result_state = "unfinalizable".to_string();
+                    return "unfinalizable".to_string();
+                }
             }
         }
         if self.pool_has_final {
@@ -4505,7 +4529,7 @@ impl Collector {
         out.capture_mode = "live".to_string();
         out.window_start_ns = self.attach_ns;
         out.window_end_ns = self.end_ns;
-        out.has_baseline_start_ns = true;
+        out.has_baseline_start_ns = self.has_start_pair;
         out.baseline_start_ns = self.start_pair_ts;
         out.has_filter_device = self.cfg.has_device_filter;
         out.filter_matched = self.filter_matched;
@@ -5241,7 +5265,6 @@ impl Collector {
             out.has_verdict = false;
             if self.cfg.journal_only {
                 Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
-                out.has_baseline_start_ns = false;
                 out.q_detail.status = "partial".to_string();
                 out.q_detail.reason =
                     "Journal observed results; missed callbacks not observable.".to_string();
@@ -6234,6 +6257,28 @@ pub(crate) mod script {
             }
         }
 
+        fn group_end(&mut self) -> AppendOut {
+            match self.slot.as_mut() {
+                Some(w) => match w.group_end() {
+                    Ok(()) => AppendOut {
+                        ok: true,
+                        kind: String::new(),
+                        message: String::new(),
+                    },
+                    Err(e) => AppendOut {
+                        ok: false,
+                        kind: e.kind,
+                        message: e.message,
+                    },
+                },
+                None => AppendOut {
+                    ok: false,
+                    kind: "misuse".to_string(),
+                    message: "end before create".to_string(),
+                },
+            }
+        }
+
         fn group_abort(&mut self, mark: u64) -> AppendOut {
             if self.abort_fault {
                 return AppendOut {
@@ -6465,6 +6510,15 @@ pub(crate) mod script {
                 ok: true,
                 mark: self.bytes,
                 kind: String::new(),
+            }
+        }
+
+        fn group_end(&mut self) -> AppendOut {
+            // Counting fake: groups never nest here.
+            AppendOut {
+                ok: true,
+                kind: String::new(),
+                message: String::new(),
             }
         }
 
@@ -8255,6 +8309,14 @@ mod tests {
         let parsed = parse_session(session.as_bytes()).expect("parses");
         assert!(parsed.has_exposure);
         assert_eq!(parsed.exposure.sources.len(), 1);
+        // Hookless sessions take no snapshot pairs: no
+        // baseline stamp (never a zero that measured
+        // nothing) and no "attached" claim in the
+        // aggregate scope.
+        assert!(!parsed.has_baseline_start_ns);
+        assert!(!session.contains("baseline_start_ns"));
+        assert_eq!(parsed.q_aggregate.scope, "counter snapshots");
+        assert_eq!(parsed.q_aggregate.status, "unavailable");
         let coverage = &parsed.exposure.sources[0];
         assert_eq!(coverage.source_id, "mapping-inventory-scan");
         assert_eq!(coverage.status, "available");
@@ -8479,6 +8541,54 @@ mod tests {
         let coverage = &session.exposure.sources[0];
         assert_eq!(coverage.status, "unavailable");
         assert_eq!(coverage.reason, "quarantined");
+    }
+
+    #[test]
+    fn closing_mixed_groups_never_nest() {
+        // Attempt+mapping closes persist snapshots and
+        // facts as sequential groups: the snapshots
+        // group ends on success, so the mapping group
+        // that follows never nests (the production
+        // writer rejects nesting as misuse, which used
+        // to void the whole capture here).
+        use crate::capture::live::WriterSource;
+        use crate::capture::mapping_scan::{MappingStored, project_facts, read_inputs, scan};
+        use crate::platform::reader::open_evidence_reader;
+        let tmp = TestDir::create("memveil-mixed-groups").expect("mkdtemp");
+        let reader = open_evidence_reader(&mapping_fixture("full")).expect("open");
+        let inputs = read_inputs(&reader);
+        let shot = scan(&inputs, "cap-1").expect("scans");
+        let facts = project_facts(&shot, 100, 200).expect("projects");
+        assert_eq!(facts.len(), 3);
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.mapping_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.session_id = "cap-1".to_string();
+        collector.has_end_cut = true;
+        collector.start_vals = vec![0, 0, 0, 0, 0, 0];
+        collector.end_vals = vec![5, 500, 5, 500, 0, 0];
+        collector.start_pair_ts = 90;
+        collector.end_pair_ts = 95;
+        collector.mapping = Some(MappingStored {
+            scan: Some(shot),
+            start_ns: 96,
+            end_ns: 99,
+            facts,
+            emitted: false,
+            residual: "none".to_string(),
+        });
+        let mut writer = ScriptWriter::new();
+        let created = writer.create(&format!("{}/cap", tmp.as_str()), 1 << 20);
+        assert!(created.ok, "{}", created.message);
+        let status = collector.closing_records(&mut writer);
+        assert!(status.is_empty(), "{status}");
+        assert!(collector.snapshots_present);
+        assert!(collector.mapping.as_ref().expect("stored").emitted);
+        // Four snapshots plus three facts, all committed.
+        assert_eq!(writer.appends, 7);
+        assert!(writer.committed_len() > 0);
+        // The groups closed: a further begin succeeds.
+        assert!(writer.group_begin().ok);
     }
 
     #[test]

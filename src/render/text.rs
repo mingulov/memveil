@@ -610,7 +610,18 @@ pub fn render_compact(rep: &Report) -> String {
             ));
         }
         if !rep.exposure_facts.is_empty() {
-            parts.push(format!("{} facts", rep.exposure_facts.len()));
+            // Compact carries no limitations section, so a
+            // capped fact list must disclose its withheld
+            // tail inline: a bare count would understate.
+            if rep.exposure_facts_withheld > 0 {
+                parts.push(format!(
+                    "{} facts (+{} withheld)",
+                    rep.exposure_facts.len(),
+                    rep.exposure_facts_withheld
+                ));
+            } else {
+                parts.push(format!("{} facts", rep.exposure_facts.len()));
+            }
         }
         if parts.is_empty() {
             out.push_str("block present, no entries");
@@ -1302,6 +1313,32 @@ mod tests {
         assert_eq!(
             render_compact(&rep),
             "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2505, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
+        );
+    }
+
+    #[test]
+    fn render_compact_facts_disclose_withheld() {
+        // Compact carries no limitations section: a
+        // capped fact list discloses its withheld tail
+        // inline instead of understating the total.
+        use crate::model::exposure::ExposureFact;
+        let fact = ExposureFact {
+            evidence_id: "iomem-0001".to_string(),
+            source_id: "mapping-inventory-scan".to_string(),
+            kind: "mmio-entry".to_string(),
+            semantics: "inventory".to_string(),
+            peer_class: "device".to_string(),
+            ..Default::default()
+        };
+        let rep = crate::model::report::Report {
+            exposure_facts: vec![fact.clone(), fact.clone(), fact],
+            exposure_facts_withheld: 2,
+            ..Default::default()
+        };
+        let out = render_compact(&rep);
+        assert!(
+            out.contains("3 facts (+2 withheld)"),
+            "compact must disclose the tail: {out}"
         );
     }
 

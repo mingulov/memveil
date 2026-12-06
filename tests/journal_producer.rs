@@ -324,6 +324,14 @@ impl WriterSource for MemWriter {
         }
     }
 
+    fn group_end(&mut self) -> AppendOut {
+        AppendOut {
+            ok: true,
+            kind: String::new(),
+            message: String::new(),
+        }
+    }
+
     fn group_abort(&mut self, mark: u64) -> AppendOut {
         self.committed = mark;
         AppendOut {

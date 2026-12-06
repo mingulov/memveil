@@ -248,6 +248,77 @@ fn build_coverage_pins_row_and_sample() {
 }
 
 #[test]
+fn scan_absent_dax_without_sysfs_stays_unknown() {
+    // An absent DAX bus with an unreadable PCI tree is
+    // indistinguishable from an unmounted sysfs: no
+    // complete negative is claimed (presence unknown,
+    // zero unmeasured), and the PCI arm names the gap.
+    let blind = MappingInputs {
+        iomem: SourceRead::Present("00001000-00002000 : PCI Bus 0000:00\n".to_string()),
+        pci_devices: SourceRead::Absent,
+        dax_devices: SourceRead::Absent,
+    };
+    let shot = scan(&blind, "cap-1").expect("scans");
+    assert_eq!(shot.status, "partial");
+    assert_eq!(shot.residual, "no-safe-source");
+    assert!(!shot.dax_known);
+    assert_eq!(shot.inventory.dax.presence, "unknown");
+    assert_eq!(shot.inventory.dax.support, "unknown");
+    let ctx = CoverageCtx {
+        profile_id: "prof-1".to_string(),
+        cell: "ordinary-linux".to_string(),
+        start_ns: 100,
+        end_ns: 200,
+        terminal_status: "partial".to_string(),
+        terminal_loss: None,
+    };
+    let (coverage, sample) = build_coverage(&shot, &ctx);
+    assert_eq!(coverage.reason, "no-safe-source");
+    let names: Vec<&str> = sample
+        .counts
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(names, vec!["dax-entries", "mmio-entries"]);
+}
+
+#[test]
+fn scan_capped_listing_marks_bounded() {
+    // Entries past the listing cap are held out, never
+    // silently dropped: bounded marks it and the class
+    // is omitted with a quarantined residual.
+    let capped = MappingInputs {
+        iomem: SourceRead::Present(String::new()),
+        pci_devices: SourceRead::Capped,
+        dax_devices: SourceRead::Absent,
+    };
+    let shot = scan(&capped, "cap-1").expect("scans");
+    assert!(shot.bounded);
+    assert_eq!(shot.status, "partial");
+    assert_eq!(shot.residual, "quarantined");
+    assert!(!shot.pci_read);
+    // Sysfs unproven (PCI unreadable), so the absent
+    // DAX bus stays unknown too.
+    assert!(!shot.dax_known);
+    let ctx = CoverageCtx {
+        profile_id: "prof-1".to_string(),
+        cell: "ordinary-linux".to_string(),
+        start_ns: 100,
+        end_ns: 200,
+        terminal_status: "partial".to_string(),
+        terminal_loss: None,
+    };
+    let (_, sample) = build_coverage(&shot, &ctx);
+    assert!(sample.bounded);
+    let names: Vec<&str> = sample
+        .counts
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(names, vec!["dax-entries", "mmio-entries"]);
+}
+
+#[test]
 fn build_coverage_omits_unread_classes() {
     // Denied iomem leaves mmio/dax entry counts
     // unknown: the sample omits them (never zeroed)

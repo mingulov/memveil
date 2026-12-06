@@ -15,9 +15,12 @@
 //! Expected set on the x86_64 floor: iomem plus PCI. A
 //! missing iomem or PCI tree is partial (no-safe-source),
 //! never a complete-negative; DAX is optional (an absent
-//! bus is a complete-negative absent/unsupported pair).
-//! Denied reads keep access-denied; I/O failures hold
-//! out as quarantined.
+//! bus under a visible sysfs is a complete-negative
+//! absent/unsupported pair, while absence with an
+//! unreadable PCI tree stays unknown: it cannot be told
+//! apart from an unmounted sysfs). Denied reads keep
+//! access-denied; I/O failures hold out as quarantined;
+//! listings past the entry cap mark bounded.
 
 use crate::analysis::exposure_mappings::{
     MAX_ENTRIES, MappingFact, NATIVE_DENIED, NATIVE_PRESENT, NATIVE_UNSUPPORTED, read_inventory,
@@ -26,7 +29,7 @@ use crate::model::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN,
 };
 use crate::platform::reader::{
-    E_ABSENT, E_DENIED, EvidenceReader, list_preflight_dir, read_evidence,
+    E_ABSENT, E_DENIED, E_TOO_BIG, EvidenceReader, list_preflight_dir, read_evidence,
 };
 
 /// One source read outcome: content when present,
@@ -41,6 +44,10 @@ pub enum SourceRead<T> {
     Absent,
     /// I/O failure or over the read cap.
     Failed,
+    /// Listing held out past the entry cap (bus
+    /// listings only): entries exist beyond the cap,
+    /// so the sample marks bounded.
+    Capped,
 }
 
 /// Inputs for one mapping scan: the three source reads.
@@ -254,6 +261,7 @@ pub fn read_inputs(reader: &EvidenceReader) -> MappingInputs {
         Ok(names) => SourceRead::Present(names),
         Err(err) if err.code == E_DENIED => SourceRead::Denied,
         Err(err) if err.code == E_ABSENT => SourceRead::Absent,
+        Err(err) if err.code == E_TOO_BIG => SourceRead::Capped,
         Err(_) => SourceRead::Failed,
     };
     MappingInputs {
@@ -533,6 +541,9 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
             SourceRead::Denied => "access-denied",
             SourceRead::Absent => "no-safe-source",
             SourceRead::Failed => "quarantined",
+            // Defensive: the iomem read maps an
+            // over-cap file to Failed, never Capped.
+            SourceRead::Capped => "quarantined",
             SourceRead::Present(_) => residual,
         };
     }
@@ -559,6 +570,14 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
                 residual = "quarantined";
             }
         }
+        // Entries exist past the listing cap: held out,
+        // never silently dropped (bounded marks it).
+        SourceRead::Capped => {
+            bounded = true;
+            if residual == "none" {
+                residual = "quarantined";
+            }
+        }
     }
     let mut dax_count = 0u64;
     let mut dax_known = false;
@@ -573,12 +592,21 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
                 ("present", "supported")
             }
         }
-        // An absent DAX bus is a complete negative, not a
-        // read failure: no residual accrues, and the zero
-        // count is measured.
+        // An absent DAX bus is a complete negative only
+        // under a visible sysfs (a clean PCI listing
+        // proves the bus hierarchy reads): without it,
+        // absence is indistinguishable from an
+        // unmounted sysfs, so presence stays unknown and
+        // no zero is measured. No residual accrues on a
+        // genuine negative; the PCI arm already named
+        // the sysfs gap otherwise.
         SourceRead::Absent => {
-            dax_known = true;
-            ("absent", "unsupported")
+            if pci_clean {
+                dax_known = true;
+                ("absent", "unsupported")
+            } else {
+                ("unknown", "unknown")
+            }
         }
         SourceRead::Denied => {
             if residual == "none" {
@@ -587,6 +615,13 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
             ("unknown", "unknown")
         }
         SourceRead::Failed => {
+            if residual == "none" {
+                residual = "quarantined";
+            }
+            ("unknown", "unknown")
+        }
+        SourceRead::Capped => {
+            bounded = true;
             if residual == "none" {
                 residual = "quarantined";
             }

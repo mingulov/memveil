@@ -2403,6 +2403,10 @@ pub fn run_collector_with<W: WriterSource>(
         strict: opts.strict,
         census_cell,
         mapping_cell,
+        // The scan follows the evidence root the cell
+        // came from: a fixture root must never receive
+        // live-host facts under its guest cell.
+        mapping_root: root.to_string(),
         has_attempt: precheck.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
         ..Default::default()
     };
@@ -3093,6 +3097,9 @@ mod tests {
                 mark: 0,
                 kind: String::new(),
             }
+        }
+        fn group_end(&mut self) -> crate::capture::live::AppendOut {
+            self.append(&[])
         }
         fn group_abort(&mut self, _mark: u64) -> crate::capture::live::AppendOut {
             self.append(&[])

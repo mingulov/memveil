@@ -435,6 +435,12 @@ impl<S: RefreshSink, A: LiveAnalyzer> WriterSource for TeeWriter<S, A> {
         self.inner.group_begin()
     }
 
+    fn group_end(&mut self) -> AppendOut {
+        // Ending closes the flag without touching
+        // bytes: no fold rebuild needed.
+        self.inner.group_end()
+    }
+
     fn group_abort(&mut self, mark: u64) -> AppendOut {
         let out = self.inner.group_abort(mark);
         if !out.ok {

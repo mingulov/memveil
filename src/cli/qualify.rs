@@ -12,7 +12,7 @@
 //! any refusal names its exact cause.
 
 use crate::ENGINE_VERSION;
-use crate::capture::live::LiveWriter;
+use crate::capture::live::{LiveWriter, WriterSource};
 use crate::capture::run::{
     MAX_PROFILE_DOC_BYTES, RecordOptions, collection_selection, parse_requested_caps,
     repair_warning_for, resolve_bridge, resolve_object, run_collector_with,
@@ -29,7 +29,7 @@ use crate::model::exposure::{
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::model::session::parse_session;
 use crate::platform::artifact_files::{
-    BridgeSnapshot, join_root, open_bridge_snapshot, open_object_snapshot,
+    BridgeSnapshot, join_root, open_bridge_snapshot, open_object_snapshot, read_bound_child,
 };
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::clock::wall_ns;
@@ -816,7 +816,12 @@ pub fn smoke_shutdown_ok(output: &str) -> bool {
         Ok(raw) => raw,
         Err(_) => return false,
     };
-    match parse_session(&raw) {
+    smoke_shutdown_ok_bytes(&raw)
+}
+
+/// Shutdown bit from already-bound session bytes.
+fn smoke_shutdown_ok_bytes(raw: &[u8]) -> bool {
+    match parse_session(raw) {
         Ok(session) => session.stop.admission_closed,
         Err(_) => false,
     }
@@ -860,7 +865,12 @@ pub fn smoke_mapping_status(output: &str) -> Option<String> {
 /// smoke's own session.
 fn smoke_source_status(output: &str, source_id: &str) -> Option<String> {
     let raw = read_host_file(&format!("{output}/session.json"), "session", 8388608).ok()?;
-    let session = parse_session(&raw).ok()?;
+    smoke_source_status_bytes(&raw, source_id)
+}
+
+/// Coverage status from already-bound session bytes.
+fn smoke_source_status_bytes(raw: &[u8], source_id: &str) -> Option<String> {
+    let session = parse_session(raw).ok()?;
     session
         .exposure
         .sources
@@ -1011,15 +1021,6 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     };
     let mut writer = LiveWriter::new();
     let result = run_collector_with(root, profiles_dir, ropts, &mut writer);
-    if result.outcome == "finalized" {
-        // A published capture lands root-owned under sudo; hand it to
-        // the invoking user. Warn-only: the capture stands whatever
-        // ownership repair does.
-        let repair_line = repair_warning_for(&output, &writer);
-        if !repair_line.is_empty() {
-            let _ = write_stderr(&repair_line);
-        }
-    }
     if result.outcome != "finalized" || result.end_reason != "duration" {
         let mut detail = format!("smoke {}/{}", result.end_reason, result.outcome);
         if !result.diagnostic.is_empty() {
@@ -1027,7 +1028,27 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         }
         return qualify_failed(&detail);
     }
-    if !smoke_shutdown_ok(&output) {
+    // The mint decision reads the smoke's own session
+    // bytes, bound to the writer-pinned file identity
+    // BEFORE the ownership repair hands the files to
+    // the invoking user: a post-chown pathname re-read
+    // would let a concurrent edit change the receipt
+    // decision, and the receipt must certify bytes the
+    // smoke wrote. Every later check parses these same
+    // bytes; nothing re-reads the capture dir.
+    let pinned = writer.finalized_identity();
+    let session_raw = match pinned.as_slice() {
+        [_, _, _, _, sess_dev, sess_ino] => {
+            read_bound_child(&output, "session.json", *sess_dev, *sess_ino, 8388608)
+        }
+        _ => None,
+    };
+    let Some(session_raw) = session_raw else {
+        return qualify_failed(
+            "smoke evidence unbound: session.json identity changed or unreadable",
+        );
+    };
+    if !smoke_shutdown_ok_bytes(&session_raw) {
         return qualify_failed(
             "smoke shutdown unproven: session stop.admission_closed is false or unreadable",
         );
@@ -1052,7 +1073,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
             // the receipt certifies observed coverage, so
             // a smoke that observed nothing usable mints
             // nothing.
-            match smoke_census_status(&output) {
+            match smoke_source_status_bytes(&session_raw, "sharing-census") {
                 Some(status) if status == "available" || status == "partial" => {
                     caps.push(CapQualification::new(
                         cap.clone(),
@@ -1069,7 +1090,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
             // Hookless mapping mints on observed scans
             // only, like census: unavailable or missing
             // coverage refuses the receipt.
-            match smoke_mapping_status(&output) {
+            match smoke_source_status_bytes(&session_raw, "mapping-inventory-scan") {
                 Some(status) if status == "available" || status == "partial" => {
                     caps.push(CapQualification::new(
                         cap.clone(),
@@ -1127,6 +1148,14 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         SMOKE_DURATION_S,
         smoke_note_for(&plan.caps),
     );
+    // The mint decision is made on bound bytes above;
+    // only now hand the capture to the invoking user.
+    // Warn-only: the capture stands whatever ownership
+    // repair does.
+    let repair_line = repair_warning_for(&output, &writer);
+    if !repair_line.is_empty() {
+        let _ = write_stderr(&repair_line);
+    }
     let pid = plan.doc.profile_id.clone();
     let path = format!("{}/{pid}.json", default_receipts_dir(profiles_dir));
     if let Err(e) = publish_receipt(&path, &receipt) {

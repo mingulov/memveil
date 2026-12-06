@@ -965,6 +965,13 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         };
         for i in 0..out.caps.len() {
             let cap_id = out.caps[i].id.clone();
+            // No load target, no ledger entry: hookless
+            // rows load nothing, so synthesizing a
+            // "passive checks did not pass" result for
+            // them would misreport healthy rows.
+            if load_kind(&cap_id).is_empty() {
+                continue;
+            }
             let res = result_for_cap(
                 target_for_cap[i],
                 &results,
@@ -1015,13 +1022,17 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             out.load.push(res);
         }
     }
-    let mut want = "available-load-unchecked";
-    if loading {
-        want = "available";
-    }
     let mut all_ok = true;
     let mut first_refusal = String::new();
     for cap in &out.caps {
+        // Rows with nothing to load (hookless exposure)
+        // satisfy --load-check at load-unchecked: no
+        // load can prove more, and demanding
+        // "available" would fail healthy rows.
+        let mut want = "available-load-unchecked";
+        if loading && !load_kind(&cap.id).is_empty() {
+            want = "available";
+        }
         if cap.status != want {
             all_ok = false;
             if first_refusal.is_empty() {
@@ -3254,6 +3265,43 @@ mod tests {
             pdir,
         ]);
         assert_ne!(live, 2);
+    }
+
+    #[test]
+    fn load_check_hookless_rows_satisfy_verdict_live() {
+        // Hookless rows have nothing to load: under
+        // --load-check on the live host they satisfy
+        // the verdict at load-unchecked instead of
+        // failing it. Unprivileged is fine (no tracefs,
+        // no BPF); needs an ordinary host whose guest
+        // verdict maps to a cell.
+        let mut opts = doctor2_opts(
+            String::new(),
+            profiles_dir(),
+            "census,mapping-inventory",
+            "",
+            "",
+            "",
+        );
+        opts.load_check = true;
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.mode, "load-check");
+        for id in ["census", "mapping-inventory"] {
+            let cap = rep.caps.iter().find(|c| c.id == id).expect("row");
+            if cap.status != "available-load-unchecked" {
+                eprintln!(
+                    "SKIP load_check_hookless_rows_satisfy_verdict_live: {id} not admitted here ({})",
+                    cap.reason
+                );
+                return;
+            }
+        }
+        assert!(
+            rep.load.is_empty(),
+            "hookless loads nothing: {:?}",
+            rep.load.iter().map(|l| &l.object).collect::<Vec<_>>()
+        );
+        assert_eq!(rep.verdict, "ready", "{}", rep.summary);
     }
 
     #[test]

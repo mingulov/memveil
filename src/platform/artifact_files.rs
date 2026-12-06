@@ -447,6 +447,61 @@ impl OwnershipRepair {
 /// the caller warns once on stderr for an attempted
 /// repair that did not hold, and the capture itself
 /// stands either way.
+/// Read one capture child bound to writer-pinned identity.
+///
+/// Opens through the retained directory descriptor and
+/// reads from the open file description only when its
+/// (dev, ino) matches the pinned pair, so a mid-read
+/// replacement cannot redirect the bytes. Past `cap`
+/// bytes refuses like the host read. `None` on any
+/// mismatch or I/O failure: the caller must fail
+/// closed, never fall back to a pathname read.
+///
+/// The pin defeats replacement, not in-place edits:
+/// callers read before handing the files to another
+/// user (while 0600 root ownership still denies anyone
+/// else the write side).
+pub fn read_bound_child(
+    output: &str,
+    name: &str,
+    want_dev: u64,
+    want_ino: u64,
+    cap: usize,
+) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::io::FromRawFd;
+    let dir_fd = own_open_dir(output);
+    if dir_fd < 0 {
+        return None;
+    }
+    let fd = own_open_child(dir_fd, name);
+    own_close_quiet(dir_fd);
+    if fd < 0 {
+        return None;
+    }
+    // From here the open description is the only
+    // handle: identity, shape, and bytes all come
+    // from it, never from a re-resolved path.
+    let ok = own_child_ok(fd) && own_fd_matches(fd, want_dev, want_ino);
+    if !ok {
+        own_close_quiet(fd);
+        return None;
+    }
+    // SAFETY: live owned fd; File takes it and closes on drop.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut bytes = Vec::new();
+    let over = file
+        .by_ref()
+        .take(cap as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > cap;
+    if over {
+        return None;
+    }
+    Some(bytes)
+}
+
 pub fn restore_capture_ownership(output: &str, want: &[u64]) -> OwnershipRepair {
     let mut repair = OwnershipRepair::new();
     let uid = parse_sudo_id(&std::env::var("SUDO_UID").unwrap_or_default());
@@ -514,7 +569,8 @@ pub fn restore_capture_ownership(output: &str, want: &[u64]) -> OwnershipRepair 
 mod tests {
     use super::{
         join_root, open_bridge_snapshot, open_object_snapshot, own_child_ok, own_fd_matches,
-        own_fd_uid, own_fstat_devino, own_fstat_ids, parse_sudo_id, restore_capture_ownership,
+        own_fd_uid, own_fstat_devino, own_fstat_ids, parse_sudo_id, read_bound_child,
+        restore_capture_ownership,
     };
     use crate::platform::hash::sha256_hex;
     use crate::platform::reader::{geteuid_live, read_host_file};
@@ -538,6 +594,30 @@ mod tests {
         assert_eq!(parse_sudo_id("-1"), -1);
         assert_eq!(parse_sudo_id("00001"), 1);
         assert_eq!(parse_sudo_id(" 1"), -1);
+    }
+
+    #[test]
+    fn bound_child_refuses_swapped_identity() {
+        // A pinned (dev, ino) reads; a replacement file
+        // under the same name refuses instead of
+        // returning the swapped bytes.
+        use std::os::unix::fs::MetadataExt;
+        let tmp = TestDir::create("memveil-bound").expect("mkdtemp");
+        let dir = tmp.as_str().to_string();
+        let path = tmp.path().join("session.json");
+        std::fs::write(&path, b"{\"v\":1}").expect("write");
+        let meta = std::fs::metadata(&path).expect("stat");
+        let back =
+            read_bound_child(&dir, "session.json", meta.dev(), meta.ino(), 4096).expect("reads");
+        assert_eq!(back, b"{\"v\":1}");
+        let repl = tmp.path().join("replacement.json");
+        std::fs::write(&repl, b"{\"v\":2}").expect("write repl");
+        std::fs::rename(&repl, &path).expect("rename over");
+        assert!(read_bound_child(&dir, "session.json", meta.dev(), meta.ino(), 4096).is_none());
+        // Over-cap and missing children refuse too.
+        let meta2 = std::fs::metadata(&path).expect("stat2");
+        assert!(read_bound_child(&dir, "session.json", meta2.dev(), meta2.ino(), 4).is_none());
+        assert!(read_bound_child(&dir, "nope.json", meta.dev(), meta.ino(), 4096).is_none());
     }
 
     #[test]

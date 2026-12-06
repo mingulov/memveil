@@ -20,7 +20,11 @@ mapping scan on profiles that declare it (candidate
 status: `/proc/iomem` and bus listings are read
 passively, semantics unproven) and writes a 0.3.0
 session with a coverage row, a count baseline sample,
-and one fact event per MMIO/DAX entry. The other five
+and one fact event per label-matched MMIO/DAX entry:
+classes match kernel label keywords (labels are
+hints, classes are closed), regions with unmatched
+labels stay out of scope and uncounted, and the flat
+scan counts nested entries separately. The other five
 capabilities below parse and refuse as having no record
 channel (exit 3) until their adapters land with test
 evidence on an admitted cell; the reserved journal
@@ -112,10 +116,12 @@ the session block the digest does not cover, so
 evaluation consistency-checks them without
 authenticating them against a rewriter.
 
-Session, event and report 0.3.0 plus standalone policy
-0.1.0 are reserved for this milestone; their schema files
-ship for contract review and offline validation only,
-and current readers refuse them. See
+Report 0.3.0 plus standalone policy 0.1.0 are
+reserved for this milestone; their schema files ship
+for contract review and offline validation only, and
+current readers refuse them. Session and event 0.3.0
+are current instead of reserved: readers accept them
+and exposure captures emit them. See
 [format compatibility](format-compatibility.md) for the
 reservation table.
 
