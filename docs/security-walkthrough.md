@@ -103,14 +103,18 @@ the sharing-coverage request (from the bundle root):
 sudo <bundle-root>/bin/memveil record --capability dma-paths --output /tmp/exp-healthy-x --duration 20
 ```
 
-Observed: exit 2 with the typed refusal and no capture
+Observed (2026-11-29): exit 2 with the typed refusal and no capture
 directory:
 
 ```
 memveil record: unknown capability: dma-paths; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
 ```
 
-Match: yes. Fill the healthy answer sheet; the grader
+Match: yes. Note: current builds parse planned ids and
+refuse channel-less instead (exit 3, `capability dma-paths
+has no record channel` plus `code: no-record-channel`);
+that shape is verified offline, not on this live leg.
+Fill the healthy answer sheet; the grader
 holds the independent expected answers.
 
 ## Path B: the seeded-finding exercise

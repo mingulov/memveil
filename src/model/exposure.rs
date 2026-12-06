@@ -22,7 +22,7 @@ pub const EXPOSURE_REPORT_VERSION: &str = "0.3.0";
 /// Standalone authored-policy contract version.
 pub const EXPOSURE_POLICY_VERSION: &str = "0.1.0";
 /// Frozen exposure catalog version these shapes follow.
-pub const EXPOSURE_CATALOG_VERSION: &str = "0.1.1";
+pub const EXPOSURE_CATALOG_VERSION: &str = "0.1.2";
 
 /// True for the session/event/report versions carrying exposure records.
 pub fn is_exposure_version(version: &str) -> bool {
@@ -160,49 +160,94 @@ pub const PEER_CLASSES: [&str; 7] = [
     "host-or-paravisor",
 ];
 /// Frozen units.
-pub const UNITS: [&str; 2] = ["bytes", "unknown"];
-/// Planned exposure capability identifiers, plus the reserved
-/// journal-composition capability that feeds composed rows.
+pub const UNITS: [&str; 3] = ["bytes", "count", "unknown"];
+/// Planned exposure capability identifiers: [`PLANNED_CAPABILITIES`]
+/// plus the reserved journal-composition capability that feeds
+/// composed rows. The family test below pins the exact relation.
 pub const EXPOSURE_CAPABILITIES: [&str; 8] = [
-    "census",
-    "object-lifetimes",
-    "dma-paths",
-    "shared-buffers",
-    "host-interfaces",
-    "mapping-inventory",
-    "exposure-context",
-    "conversion-journal",
+    CAP_CENSUS,
+    CAP_OBJECT_LIFETIMES,
+    CAP_DMA_PATHS,
+    CAP_SHARED_BUFFERS,
+    CAP_HOST_INTERFACES,
+    CAP_MAPPING_INVENTORY,
+    CAP_EXPOSURE_CONTEXT,
+    CAP_CONVERSION_JOURNAL,
 ];
+/// Capability id: bounce-attempt observation; the default channel.
+pub const CAP_ATTEMPT_TRACE: &str = "attempt-trace";
+/// Capability id: internal bounce-allocation results and releases.
+pub const CAP_MAPPING_LIFECYCLE: &str = "mapping-lifecycle";
+/// Capability id: observed actual CPU bounce copies.
+pub const CAP_COPY_ACTUAL: &str = "copy-actual";
+/// Capability id: reserved conversion-observation channel.
+pub const CAP_CONVERSION_OBSERVE: &str = "conversion-observe";
+/// Capability id: opt-in conversion journal; also feeds composed rows.
+pub const CAP_CONVERSION_JOURNAL: &str = "conversion-journal";
+/// Capability id: planned sharing census.
+pub const CAP_CENSUS: &str = "census";
+/// Capability id: planned object lifetimes.
+pub const CAP_OBJECT_LIFETIMES: &str = "object-lifetimes";
+/// Capability id: planned DMA paths.
+pub const CAP_DMA_PATHS: &str = "dma-paths";
+/// Capability id: planned shared buffers.
+pub const CAP_SHARED_BUFFERS: &str = "shared-buffers";
+/// Capability id: planned host interfaces.
+pub const CAP_HOST_INTERFACES: &str = "host-interfaces";
+/// Capability id: planned mapping inventory.
+pub const CAP_MAPPING_INVENTORY: &str = "mapping-inventory";
+/// Capability id: planned exposure context.
+pub const CAP_EXPOSURE_CONTEXT: &str = "exposure-context";
+/// Implemented collection channels; the selection stage admits these.
+pub const ORDINARY_CAPABILITIES: [&str; 3] =
+    [CAP_ATTEMPT_TRACE, CAP_MAPPING_LIFECYCLE, CAP_COPY_ACTUAL];
+/// Reserved conversion channels; they parse but refuse as channel-less.
+pub const JOURNAL_CAPABILITIES: [&str; 2] = [CAP_CONVERSION_OBSERVE, CAP_CONVERSION_JOURNAL];
+/// Planned exposure channels; they parse and refuse as
+/// channel-less until their collection adapter ships.
+/// Closed exposure validation adds the reserved
+/// journal-composition feed (see [`EXPOSURE_CAPABILITIES`]).
+pub const PLANNED_CAPABILITIES: [&str; 7] = [
+    CAP_CENSUS,
+    CAP_OBJECT_LIFETIMES,
+    CAP_DMA_PATHS,
+    CAP_SHARED_BUFFERS,
+    CAP_HOST_INTERFACES,
+    CAP_MAPPING_INVENTORY,
+    CAP_EXPOSURE_CONTEXT,
+];
+/// Default selection when the capability list is absent.
+pub const DEFAULT_CAPABILITY: &str = CAP_ATTEMPT_TRACE;
 /// Every catalog capability: ordinary, conversion, and exposure.
 /// Selector matching spans all three families; closed exposure
 /// validation uses [`EXPOSURE_CAPABILITIES`] instead.
 pub const ALL_CAPABILITIES: [&str; 12] = [
-    "attempt-trace",
-    "mapping-lifecycle",
-    "copy-actual",
-    "conversion-observe",
-    "conversion-journal",
-    "census",
-    "object-lifetimes",
-    "dma-paths",
-    "shared-buffers",
-    "host-interfaces",
-    "mapping-inventory",
-    "exposure-context",
+    CAP_ATTEMPT_TRACE,
+    CAP_MAPPING_LIFECYCLE,
+    CAP_COPY_ACTUAL,
+    CAP_CONVERSION_OBSERVE,
+    CAP_CONVERSION_JOURNAL,
+    CAP_CENSUS,
+    CAP_OBJECT_LIFETIMES,
+    CAP_DMA_PATHS,
+    CAP_SHARED_BUFFERS,
+    CAP_HOST_INTERFACES,
+    CAP_MAPPING_INVENTORY,
+    CAP_EXPOSURE_CONTEXT,
 ];
 /// Each catalog source with its owning capability.
 pub const SOURCE_CAPABILITIES: [(&str, &str); 11] = [
-    ("sharing-census", "census"),
-    ("object-lineage", "object-lifetimes"),
-    ("dma-virtio-paths", "dma-paths"),
-    ("heap-dmabuf-objects", "shared-buffers"),
-    ("ghcb-exceptions", "host-interfaces"),
-    ("tdx-conversions", "host-interfaces"),
-    ("tdx-ve-metadata", "host-interfaces"),
-    ("vmbus-channels", "host-interfaces"),
-    ("mapping-inventory-scan", "mapping-inventory"),
-    ("egress-controls", "exposure-context"),
-    ("conversion-requests", "conversion-journal"),
+    ("sharing-census", CAP_CENSUS),
+    ("object-lineage", CAP_OBJECT_LIFETIMES),
+    ("dma-virtio-paths", CAP_DMA_PATHS),
+    ("heap-dmabuf-objects", CAP_SHARED_BUFFERS),
+    ("ghcb-exceptions", CAP_HOST_INTERFACES),
+    ("tdx-conversions", CAP_HOST_INTERFACES),
+    ("tdx-ve-metadata", CAP_HOST_INTERFACES),
+    ("vmbus-channels", CAP_HOST_INTERFACES),
+    ("mapping-inventory-scan", CAP_MAPPING_INVENTORY),
+    ("egress-controls", CAP_EXPOSURE_CONTEXT),
+    ("conversion-requests", CAP_CONVERSION_JOURNAL),
 ];
 
 /// Owning capability for a catalog source, or `None` when unknown.
@@ -244,7 +289,9 @@ pub const EXPOSURE_SOURCES: [&str; 11] = [
 /// Exact platform cells.
 pub const PLATFORM_CELLS: [&str; 4] = ["ordinary-linux", "sev-snp", "tdx-standalone", "hyper-v"];
 /// Source reason codes.
-pub const SOURCE_REASONS: [&str; 8] = [
+pub const SOURCE_REASONS: [&str; 10] = [
+    "none",
+    "channel-not-recorded",
     "adapter-unimplemented",
     "no-safe-source",
     "lease-pending",
@@ -346,6 +393,77 @@ pub fn is_unit(value: &str) -> bool {
 /// True for a planned exposure capability identifier.
 pub fn is_exposure_capability(value: &str) -> bool {
     is_one_of(value, &EXPOSURE_CAPABILITIES)
+}
+
+/// True for an implemented collection channel.
+pub fn is_ordinary_capability(value: &str) -> bool {
+    is_one_of(value, &ORDINARY_CAPABILITIES)
+}
+
+/// True for a reserved conversion channel.
+pub fn is_journal_capability(value: &str) -> bool {
+    is_one_of(value, &JOURNAL_CAPABILITIES)
+}
+
+/// True for an exposure-family channel, planned or shipped; pair
+/// with [`is_adapter_shipped`] to tell the two apart.
+pub fn is_planned_capability(value: &str) -> bool {
+    is_one_of(value, &PLANNED_CAPABILITIES)
+}
+
+/// Planned channels whose collection adapter shipped.
+///
+/// Ordinary and journal channels never consult this table:
+/// ordinary always records, journal refuses on its own
+/// channel-less path. Each capability batch flips its id
+/// here when the adapter, admission, and tests land.
+pub const SHIPPED_ADAPTERS: [&str; 2] = [CAP_CENSUS, CAP_MAPPING_INVENTORY];
+
+/// True when the planned channel's collection adapter shipped.
+pub fn is_adapter_shipped(value: &str) -> bool {
+    is_one_of(value, &SHIPPED_ADAPTERS)
+}
+
+/// One raw-list shape failure: machine code plus the offending
+/// item (`""` for an empty item). Codes are `empty-item` and
+/// `unknown-id`; verbs render their own messages from them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapShapeError {
+    /// `empty-item` or `unknown-id`.
+    pub code: &'static str,
+    /// Offending item, or `""` for an empty one.
+    pub item: String,
+}
+
+/// Split a raw capability list and check item shapes.
+///
+/// Strict comma split (no trimming, so a spaced item stays a
+/// distinct unknown name); empty items and ids outside the
+/// ordinary, journal, and planned families fail. The single
+/// shape check behind every capability parser: verbs add only
+/// their own composition rules (duplicates, attempt base,
+/// journal options) on top of these items.
+pub fn split_capability_items(want: &str) -> Result<Vec<String>, CapShapeError> {
+    let mut items = Vec::new();
+    for item in want.split(',') {
+        if item.is_empty() {
+            return Err(CapShapeError {
+                code: "empty-item",
+                item: String::new(),
+            });
+        }
+        if !is_ordinary_capability(item)
+            && !is_journal_capability(item)
+            && !is_planned_capability(item)
+        {
+            return Err(CapShapeError {
+                code: "unknown-id",
+                item: item.to_string(),
+            });
+        }
+        items.push(item.to_string());
+    }
+    Ok(items)
 }
 
 /// True for a planned exposure source identifier.
@@ -514,7 +632,7 @@ fn check_closed(field: &str, value: &str, table: &[&str]) -> Result<(), Exposure
 /// Absent and null differ: `present == false` means the field does not
 /// apply to this record, while a present null carries a reason naming
 /// why the value is unknown. Unknown is never zero or an empty string.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Maybe<T> {
     /// True when the key is present on the record.
     pub present: bool,
@@ -548,7 +666,7 @@ impl<T> Maybe<T> {
 ///
 /// `loss` is `None` when unobservable and `Some(0)` only when measured
 /// as zero; the two never collapse.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChannelQuality {
     /// One of [`QUALITY_STATUSES`].
     pub status: String,
@@ -702,7 +820,7 @@ impl CoverageSource {
 }
 
 /// One persisted exposure evidence record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExposureFact {
     /// Session-unique evidence handle.
     pub evidence_id: String,
@@ -1178,7 +1296,7 @@ mod tests {
         assert_eq!(EXPOSURE_EVENT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_REPORT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_POLICY_VERSION, "0.1.0");
-        assert_eq!(EXPOSURE_CATALOG_VERSION, "0.1.1");
+        assert_eq!(EXPOSURE_CATALOG_VERSION, "0.1.2");
         assert_eq!(MAX_OBJECTS, 65_536);
         assert_eq!(MAX_EDGES, 262_144);
         assert_eq!(MAX_VISITED, 1_048_576);
@@ -1314,6 +1432,150 @@ mod tests {
             assert!(is_correlation(value));
         }
         assert!(!is_correlation("guess"));
+        for value in ORDINARY_CAPABILITIES {
+            assert!(is_ordinary_capability(value));
+        }
+        assert!(!is_ordinary_capability("census"));
+        for value in JOURNAL_CAPABILITIES {
+            assert!(is_journal_capability(value));
+        }
+        assert!(!is_journal_capability("census"));
+        for value in PLANNED_CAPABILITIES {
+            assert!(is_planned_capability(value));
+        }
+        assert!(!is_planned_capability("attempt-trace"));
+    }
+
+    #[test]
+    fn capability_families_partition_all() {
+        // The three families partition every catalog id, and
+        // closed exposure validation is exactly the planned
+        // seven plus the journal-composition feed.
+        for id in ALL_CAPABILITIES {
+            let kinds = [
+                is_ordinary_capability(id),
+                is_journal_capability(id),
+                is_planned_capability(id),
+            ];
+            assert_eq!(kinds.iter().filter(|kind| **kind).count(), 1, "id {id}");
+        }
+        assert!(ORDINARY_CAPABILITIES.contains(&DEFAULT_CAPABILITY));
+        let mut exposure: Vec<&str> = PLANNED_CAPABILITIES.to_vec();
+        exposure.push(CAP_CONVERSION_JOURNAL);
+        assert_eq!(EXPOSURE_CAPABILITIES.to_vec(), exposure);
+        let mut all: Vec<&str> = ORDINARY_CAPABILITIES.to_vec();
+        all.extend(JOURNAL_CAPABILITIES.iter());
+        all.extend(PLANNED_CAPABILITIES.iter());
+        assert_eq!(ALL_CAPABILITIES.to_vec(), all);
+    }
+
+    #[test]
+    fn capability_list_shape_check() {
+        // The shared check behind every parser: strict
+        // split, first failure in order wins, all three
+        // families parse.
+        assert_eq!(
+            split_capability_items("attempt-trace,census"),
+            Ok(vec!["attempt-trace".to_string(), "census".to_string()])
+        );
+        assert_eq!(
+            split_capability_items("attempt-trace,"),
+            Err(CapShapeError {
+                code: "empty-item",
+                item: String::new(),
+            })
+        );
+        assert_eq!(
+            split_capability_items("bogus"),
+            Err(CapShapeError {
+                code: "unknown-id",
+                item: "bogus".to_string(),
+            })
+        );
+        // No trimming: a spaced item is unknown, not the id.
+        assert_eq!(
+            split_capability_items("attempt-trace, census"),
+            Err(CapShapeError {
+                code: "unknown-id",
+                item: " census".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn capability_families_match_frozen_catalog() {
+        // The frozen catalog is the documented source for
+        // capability ids; the model lists must match it by
+        // kind, in order, with the frozen statuses.
+        use crate::platform::policy_reader::{Json, parse_json};
+        let catalog = include_str!("../../profiles/exposure/catalog.json");
+        let parsed = parse_json(catalog).expect("catalog parses");
+        let Json::Obj(top) = parsed else {
+            panic!("catalog top level is an object");
+        };
+        let Some(Json::Str(version)) = top
+            .iter()
+            .find(|(name, _)| name == "exposure_catalog_version")
+            .map(|(_, value)| value)
+        else {
+            panic!("catalog carries a version string");
+        };
+        assert_eq!(version, EXPOSURE_CATALOG_VERSION);
+        let Some(Json::Arr(entries)) = top
+            .iter()
+            .find(|(name, _)| name == "capabilities")
+            .map(|(_, value)| value)
+        else {
+            panic!("catalog carries a capabilities array");
+        };
+        let mut ordinary = Vec::new();
+        let mut journal = Vec::new();
+        let mut planned = Vec::new();
+        let mut shipped = Vec::new();
+        for entry in entries {
+            let Json::Obj(fields) = entry else {
+                panic!("capability entry is an object");
+            };
+            let get = |key: &str| {
+                fields
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .unwrap_or_else(|| panic!("entry lacks '{key}'"))
+                    .1
+                    .clone()
+            };
+            let Json::Str(id) = get("id") else {
+                panic!("entry id is a string");
+            };
+            let Json::Str(kind) = get("kind") else {
+                panic!("entry kind is a string");
+            };
+            let Json::Str(status) = get("status") else {
+                panic!("entry status is a string");
+            };
+            match kind.as_str() {
+                "ordinary" => {
+                    assert_eq!(status, "implemented", "id {id}");
+                    ordinary.push(id);
+                }
+                "journal" => {
+                    assert_eq!(status, "reserved", "id {id}");
+                    journal.push(id);
+                }
+                "exposure" => match status.as_str() {
+                    "implemented" => shipped.push(id),
+                    "planned" => planned.push(id),
+                    other => panic!("exposure catalog status '{other}'"),
+                },
+                other => panic!("unknown catalog kind '{other}'"),
+            }
+        }
+        assert_eq!(ordinary, ORDINARY_CAPABILITIES.to_vec());
+        assert_eq!(journal, JOURNAL_CAPABILITIES.to_vec());
+        assert_eq!(shipped, SHIPPED_ADAPTERS.to_vec());
+        let mut want_planned: Vec<&str> = PLANNED_CAPABILITIES.to_vec();
+        want_planned.retain(|id| !SHIPPED_ADAPTERS.contains(id));
+        assert_eq!(planned, want_planned);
     }
 
     #[test]

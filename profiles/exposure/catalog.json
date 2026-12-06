@@ -1,8 +1,8 @@
 {
-  "exposure_catalog_version": "0.1.1",
+  "exposure_catalog_version": "0.1.2",
   "status": "frozen-planning",
   "frozen_against": {
-    "product": "0.2.0",
+    "product": "0.3.0",
     "session_output": "0.1.4",
     "event_output": "0.1.2",
     "report_output": "0.1.4",
@@ -50,9 +50,9 @@
     {
       "id": "census",
       "kind": "exposure",
-      "status": "planned",
+      "status": "implemented",
       "requires_attempt_hook": false,
-      "planned": "0.3.0",
+      "since": "0.3.0",
       "description": "Existing-sharing census with an honest late-attach baseline; never hardware truth."
     },
     {
@@ -60,7 +60,7 @@
       "kind": "exposure",
       "status": "planned",
       "requires_attempt_hook": false,
-      "planned": "0.3.0",
+      "planned": "0.4.0",
       "description": "Qualified region/object identity, lifetime and expected cleanup obligations."
     },
     {
@@ -68,7 +68,7 @@
       "kind": "exposure",
       "status": "planned",
       "requires_attempt_hook": false,
-      "planned": "0.3.0",
+      "planned": "0.4.0",
       "description": "Persistent coherent DMA and virtio queue coverage plus operation-specific path evidence."
     },
     {
@@ -76,7 +76,7 @@
       "kind": "exposure",
       "status": "planned",
       "requires_attempt_hook": false,
-      "planned": "0.3.0",
+      "planned": "0.4.0",
       "description": "Explicit shared heaps and DMA-BUF retention with admitted shared origin."
     },
     {
@@ -84,15 +84,15 @@
       "kind": "exposure",
       "status": "planned",
       "requires_attempt_hook": false,
-      "planned": "0.3.0",
+      "planned": "0.4.0",
       "description": "Guest/host interface metadata: GHCB and exception interfaces, TDX conversions, VMBus channels."
     },
     {
       "id": "mapping-inventory",
       "kind": "exposure",
-      "status": "planned",
+      "status": "implemented",
       "requires_attempt_hook": false,
-      "planned": "0.3.0",
+      "since": "0.3.0",
       "description": "MMIO, device and DAX mapping inventory."
     },
     {
@@ -100,7 +100,7 @@
       "kind": "exposure",
       "status": "planned",
       "requires_attempt_hook": false,
-      "planned": "0.3.0",
+      "planned": "0.4.0",
       "description": "Relevant egress, control and configuration facts and changes."
     }
   ],
@@ -114,14 +114,14 @@
   "request_refusals": {
     "conversion-journal": {"exit": 3, "reason": "Parses; refuses as having no record channel."},
     "conversion-observe": {"exit": 3, "reason": "Parses; refuses as having no record channel."},
-    "planned-exposure": {"exit": 2, "reason": "Rejected as unknown capability until the adapter ships.", "applies_to": ["census", "object-lifetimes", "dma-paths", "shared-buffers", "host-interfaces", "mapping-inventory", "exposure-context"]}
+    "planned-exposure": {"exit": 3, "reason": "Parses; refuses as having no record channel until the adapter ships.", "applies_to": ["object-lifetimes", "dma-paths", "shared-buffers", "host-interfaces", "exposure-context"]}
   },
   "platforms": [
     {
       "cell": "ordinary-linux",
       "class": "ordinary",
       "status": "available",
-      "for_capabilities": ["attempt-trace", "mapping-lifecycle", "copy-actual"],
+      "for_capabilities": ["attempt-trace", "mapping-lifecycle", "copy-actual", "census", "mapping-inventory"],
       "note": "Hardened ordinary preview only; ordinary evidence never qualifies confidential-guest claims."
     },
     {
@@ -259,6 +259,8 @@
     }
   ],
   "source_reasons": [
+    {"code": "none", "meaning": "No residual reason; the source is available."},
+    {"code": "channel-not-recorded", "meaning": "A channel the sweep counts did not run in this capture."},
     {"code": "adapter-unimplemented", "meaning": "No adapter exists yet; the capability is planned or reserved and refuses when requested."},
     {"code": "no-safe-source", "meaning": "Reviewed kernel sources expose no safe observation point for this entry."},
     {"code": "lease-pending", "meaning": "Proof needs a real-cell lease that is not assigned; planning grants no lease."},
@@ -282,7 +284,7 @@
       "lifecycle_statuses": ["created", "live", "released", "quarantined", "unknown"],
       "subject_classes": ["guest-kernel-memory-management", "guest-direct-map", "guest-kernel-allocator", "guest-driver-virtio", "guest-driver-dma", "guest-kernel-cc-platform", "guest-kernel-vmbus", "guest-configuration", "capture-evidence"],
       "peer_classes": ["none-observed", "host-device", "device-or-subsystem", "device", "host-hypervisor", "host-tdx-module", "host-or-paravisor"],
-      "units": ["bytes", "unknown"]
+      "units": ["bytes", "count", "unknown"]
     },
     "deferred": {
       "kinds": {"rule": "Freezes from admitted sources during adapter implementation; unknown kinds refuse. Never invented by adapters."},

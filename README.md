@@ -6,10 +6,11 @@ and are copies actually happening? MemVeil records SWIOTLB
 bounce attempts, mapping lifetimes and executed copies from
 inside an x86-64 Linux guest, and replays captures offline.
 
-Status: attempt/lifecycle/copy development bundle 0.2.0, with runnable
-build, test, and tarball packaging wrappers. The shipping collector
-records attempts, mapping lifetimes, and executed copies on the
-admitted profile, plus optional readable default-pool samples at
+Status: attempt/lifecycle/copy/census/mapping development bundle
+0.3.0, with runnable build, test, and tarball packaging wrappers.
+The shipping collector records attempts, mapping lifetimes, and
+executed copies on the admitted profile, census sweeps and mapping
+scans from 6.0 up, plus optional readable default-pool samples at
 start, on a best-effort 1 s cadence, and close. `top` observes live
 or replays finished captures; samples alone cannot diagnose
 sustained pressure. Laboratory probes and offline reducers do not
@@ -20,12 +21,13 @@ full confidential first-release gates remain open.
 
 > **What this RnD release is — and is not**
 >
-> MemVeil 0.2.0 is a research-and-development preview for
-> explaining SWIOTLB bounce behaviour from inside an ordinary
-> x86-64 Linux guest. It records bounce *attempts* (try-counts
-> and requested bytes), mapping lifetimes, and executed bounce
-> copies, and replays captures offline. Read this before relying
-> on any number it prints:
+> MemVeil 0.3.0 is a research-and-development preview for
+> explaining SWIOTLB bounce behaviour and guest-view sharing
+> from inside an ordinary x86-64 Linux guest. It records bounce
+> *attempts* (try-counts and requested bytes), mapping lifetimes,
+> executed bounce copies, sharing census sweeps, and mapping
+> inventories, and replays captures offline. Read this before
+> relying on any number it prints:
 >
 > - **Not qualified on confidential VMs.** Collection is not
 >   qualified on AMD SEV-SNP, Intel TDX, or Hyper-V confidential
@@ -97,19 +99,22 @@ binaries are byte-identical; matrix ran bundle mode of
 it, byte-identical to the `.deb` install (see [Known
 issues](docs/release-notes.md#known-issues) and [installed
 packages](docs/install.md)). Verify the download first.
-For 0.2.0 (signed checksums):
+For 0.3.0 (checksum plus attestation):
+
+    sha256sum -c SHA256SUMS
+    gh attestation verify <file> --repo mingulov/memveil
+
+Expected: every file `OK`, then a verified attestation.
+For 0.2.0 (signed checksums, history):
 
     sha256sum -c SHA256SUMS.txt
     (echo -n "qualifier " && cat signer.pub) > allowed-signers
     ssh-keygen -Y verify -f allowed-signers -I qualifier -n memveil-candidate -s SHA256SUMS.txt.sig < SHA256SUMS.txt
 
 Expected: every file `OK`, then `Good "memveil-candidate"
-signature for qualifier`. Releases after 0.2.0 ship
-`SHA256SUMS` plus stock SLSA provenance instead — verify
-with `sha256sum -c SHA256SUMS` plus `gh attestation verify
-<file> --repo mingulov/memveil`. Then install and run:
+signature for qualifier`. Then install and run:
 
-    sudo dpkg -i memveil_0.2.0-1_amd64.deb
+    sudo dpkg -i memveil_0.3.0-1_amd64.deb
     memveil doctor                            # passive host check
     sudo memveil record --output /tmp/cap1 --duration 10
     memveil report --format text /tmp/cap1   # unprivileged replay
@@ -122,7 +127,7 @@ states the boundary, and no support claim follows from it.
 
 ## Use (from the tarball)
 
-    tar -xzf memveil-0.2.0.tar.gz && cd memveil-0.2.0
+    tar -xzf memveil-0.3.0.tar.gz && cd memveil-0.3.0
     ./bin/memveil doctor                            # passive host check
     sudo ./bin/memveil record --output /tmp/cap1 --duration 10
     # BPF objects are embedded in the binary with the loader

@@ -514,7 +514,10 @@ class Uncertainty(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.incomplete(json.loads(proc.stdout))
 
-    def test_partial_unknown_copy_constraint_is_inconclusive(self):
+    def test_partial_determined_copy_violation_refuses(self):
+        # A cut kind/measurement that already forces an estimated copy has
+        # no valid completion (executed copies require observed
+        # measurement), so the truncated prefix refuses outright.
         self.load('lifecycle/lifecycle-nested')
         record = self.events[1]
         record['source']['measurement'] = 'estimated'
@@ -523,7 +526,6 @@ class Uncertainty(unittest.TestCase):
         prefixes = [
             base + ', "source": ' + json.dumps(record['source']) + ', "kind": "cop',
             base + ', "kind": "copy", "source": {"measurement": "estim',
-            base + ', "source": ' + json.dumps(record['source']) + ',',
         ]
         self.events = self.events[:1]
         for prefix in prefixes:
@@ -533,8 +535,26 @@ class Uncertainty(unittest.TestCase):
                     stream.write(prefix)
                 proc = subprocess.run([BIN, 'report', '--format', 'json',
                                        '--allow-partial', str(self.cap)], capture_output=True, text=True)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.incomplete(json.loads(proc.stdout))
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.stdout, '')
+
+    def test_partial_unknown_copy_constraint_is_inconclusive(self):
+        self.load('lifecycle/lifecycle-nested')
+        record = self.events[1]
+        record['source']['measurement'] = 'estimated'
+        base = json.dumps({key: record[key] for key in
+                           ('schema_version', 'session_id', 'seq', 'ts_ns')})[:-1]
+        # The kind is still unknown, so a non-copy completion keeps this
+        # prefix inconclusive.
+        prefix = base + ', "source": ' + json.dumps(record['source']) + ','
+        self.events = self.events[:1]
+        self.write()
+        with (self.cap / 'events.ndjson').open('a') as stream:
+            stream.write(prefix)
+        proc = subprocess.run([BIN, 'report', '--format', 'json',
+                               '--allow-partial', str(self.cap)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.incomplete(json.loads(proc.stdout))
 
     def test_pre_window_release_keeps_live(self):
         self.load('lifecycle/pre-window-releases')

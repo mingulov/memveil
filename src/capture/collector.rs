@@ -22,6 +22,7 @@
 //! behavior and the scripted matrix exactly.
 
 use super::correlation::CorrelationRegistry;
+use super::exposure_census::{SweepInput, sweep_census};
 use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::lifecycle::{
@@ -35,6 +36,10 @@ use super::live::WriterSource;
 use super::liveness::{
     LIVENESS_GUARD_NS, LivenessLoss, LivenessTally, LivenessVerdict, evaluate_liveness, sat_add_u64,
 };
+use super::mapping_scan::{
+    CoverageCtx, MappingInputs, MappingStored, SourceRead, build_coverage,
+    build_unavailable_coverage, project_facts, read_inputs, scan,
+};
 use super::normalize::{
     DecodedAttempt, DeviceTable, NormalizedAttempt, PAYLOAD_LEN, decode_payload, is_pci_scope,
     normalize_attempt, selection_matches,
@@ -47,6 +52,7 @@ use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
 use crate::model::encode::{EncodeError, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
+use crate::model::exposure::ExposureFact;
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{Capability, Channel, DeviceEntry, EvidenceItem, Session};
 use crate::model::validate::format_u64;
@@ -391,6 +397,34 @@ pub struct CollectorConfig {
     /// True when the run must exit 4 unless the record
     /// verdict is complete (--strict).
     pub strict: bool,
+    /// Admitted census cell; empty disables the sweep.
+    ///
+    /// The run path sets this from the guest verdict after
+    /// refusing unmapped cells, so a non-empty value is the
+    /// sweep's admission token: assembly sweeps if and only
+    /// if it is set. Direct construction without it records
+    /// no census.
+    pub census_cell: String,
+    /// Admitted mapping cell; empty disables the scan.
+    ///
+    /// Same admission-token contract as the census cell:
+    /// close scans if and only if it is set.
+    pub mapping_cell: String,
+    /// Evidence root override for mapping reads.
+    ///
+    /// Empty reads the live host; tests point it at
+    /// fixture roots. Mirrors the pool root.
+    pub mapping_root: String,
+    /// True when the attempt channel runs.
+    ///
+    /// Exposure-only runs set this false: startup skips the
+    /// kernel open, load, map checks, and attach, the poll
+    /// loop sleeps instead of polling rings, and close
+    /// skips detach, drain, and snapshots. Pool sampling,
+    /// checkpoints, journal, and the census and mapping
+    /// scans still run. Defaults true: every existing construction
+    /// attaches.
+    pub has_attempt: bool,
 }
 
 impl Default for CollectorConfig {
@@ -431,6 +465,10 @@ impl Default for CollectorConfig {
             device_filter: String::new(),
             attempt_loss_lower_bound: false,
             strict: false,
+            census_cell: String::new(),
+            mapping_cell: String::new(),
+            mapping_root: String::new(),
+            has_attempt: true,
         }
     }
 }
@@ -745,6 +783,8 @@ pub struct Collector {
     persisted_attempt: u64,
     persisted_map: u64,
     persisted_map_ok: u64,
+    persisted_bounced_bytes: u64,
+    bounced_overflowed: bool,
     persisted_unmap: u64,
     persisted_copy: u64,
     persisted_sync: u64,
@@ -784,6 +824,11 @@ pub struct Collector {
     start_vals_cp: Vec<u64>,
     end_vals_cp: Vec<u64>,
     has_end_cut_cp: bool,
+    /// True once a start snapshot pair anchors the
+    /// baseline (attempt startup only): without it the
+    /// session carries no baseline_start_ns instead of
+    /// a zero stamp that never measured anything.
+    has_start_pair: bool,
     start_pair_ts: u64,
     end_pair_ts: u64,
     stats_start: StatsOut,
@@ -832,6 +877,7 @@ pub struct Collector {
     pool_final: NormalizedPoolSample,
     pool_final_ts: u64,
     pool_has_final: bool,
+    mapping: Option<MappingStored>,
     pool_ok: bool,
     pool_reason: String,
     pool_next_ts: u64,
@@ -879,6 +925,8 @@ impl Collector {
             persisted_attempt: 0,
             persisted_map: 0,
             persisted_map_ok: 0,
+            persisted_bounced_bytes: 0,
+            bounced_overflowed: false,
             persisted_unmap: 0,
             persisted_copy: 0,
             persisted_sync: 0,
@@ -918,6 +966,7 @@ impl Collector {
             start_vals_cp: Vec::new(),
             end_vals_cp: Vec::new(),
             has_end_cut_cp: false,
+            has_start_pair: false,
             start_pair_ts: 0,
             end_pair_ts: 0,
             stats_start: stats_out_blank(false),
@@ -966,6 +1015,7 @@ impl Collector {
             pool_final: NormalizedPoolSample::default(),
             pool_final_ts: 0,
             pool_has_final: false,
+            mapping: None,
             pool_ok: false,
             pool_reason: String::new(),
             pool_next_ts: 0,
@@ -1756,164 +1806,169 @@ impl Collector {
                 return self.open_journal(journal, clock);
             }
         }
-        let opened = kernel.open_session();
-        if !opened.ok {
-            return format!("open: {}", opened.message);
-        }
-        let loaded = kernel.load();
-        if !loaded.ok {
-            return format!("load: {}", loaded.message);
-        }
-        let counts = kernel.map_info("mv_counts");
-        if !counts.ok {
-            return format!("map mv_counts: {}", counts.message);
-        }
-        if counts.map_type != MAP_TYPE_ARRAY
-            || counts.key_size != 4
-            || counts.value_size != 8
-            || counts.max_entries != 6
-        {
-            return "map mv_counts geometry".to_string();
-        }
-        let ring = kernel.map_info("mv_attempts");
-        if !ring.ok {
-            return format!("map mv_attempts: {}", ring.message);
-        }
-        if ring.map_type != MAP_TYPE_RINGBUF {
-            return "map mv_attempts geometry".to_string();
-        }
-        if self.cfg.has_ring_bytes && ring.max_entries != self.cfg.ring_bytes {
-            return "map mv_attempts ring size".to_string();
-        }
-        // The load-time offset table installs between load
-        // and attach: the program reads every attempt field
-        // through it, so a bad install refuses here, before
-        // any firing can misread.
-        let offgeom = kernel.map_info("mv_offsets");
-        if !offgeom.ok {
-            return format!("map mv_offsets: {}", offgeom.message);
-        }
-        let offsets_len = crate::platform::narrow::MV_OFFSETS_TABLE_LEN as u32;
-        if offgeom.map_type != MAP_TYPE_ARRAY
-            || offgeom.key_size != 4
-            || offgeom.value_size != offsets_len
-            || offgeom.max_entries != 1
-        {
-            return "map mv_offsets geometry".to_string();
-        }
-        let bad = validate_table_extents(
-            self.cfg.off_loc,
-            self.cfg.off_size,
-            self.cfg.off_force,
-            self.cfg.off_fixed_end,
-        );
-        if !bad.is_empty() {
-            return format!("install offsets: {bad}");
-        }
-        let table = encode_offsets_table(
-            self.cfg.off_loc,
-            self.cfg.off_size,
-            self.cfg.off_force,
-            self.cfg.off_fixed_end,
-        );
-        let installed = kernel.install_offsets(&table);
-        if !installed.ok {
-            return format!("install offsets: {}", installed.message);
-        }
-        if self.cfg.has_lifecycle {
-            let lc_maps = self.check_channel_maps(
-                kernel,
-                1,
-                "lc",
-                "mv_lifecycle",
-                self.cfg.lifecycle_ring_bytes,
+        // Exposure-only runs load no kernel session: no hooks
+        // were requested, so nothing opens, loads, or attaches.
+        if self.cfg.has_attempt {
+            let opened = kernel.open_session();
+            if !opened.ok {
+                return format!("open: {}", opened.message);
+            }
+            let loaded = kernel.load();
+            if !loaded.ok {
+                return format!("load: {}", loaded.message);
+            }
+            let counts = kernel.map_info("mv_counts");
+            if !counts.ok {
+                return format!("map mv_counts: {}", counts.message);
+            }
+            if counts.map_type != MAP_TYPE_ARRAY
+                || counts.key_size != 4
+                || counts.value_size != 8
+                || counts.max_entries != 6
+            {
+                return "map mv_counts geometry".to_string();
+            }
+            let ring = kernel.map_info("mv_attempts");
+            if !ring.ok {
+                return format!("map mv_attempts: {}", ring.message);
+            }
+            if ring.map_type != MAP_TYPE_RINGBUF {
+                return "map mv_attempts geometry".to_string();
+            }
+            if self.cfg.has_ring_bytes && ring.max_entries != self.cfg.ring_bytes {
+                return "map mv_attempts ring size".to_string();
+            }
+            // The load-time offset table installs between load
+            // and attach: the program reads every attempt field
+            // through it, so a bad install refuses here, before
+            // any firing can misread.
+            let offgeom = kernel.map_info("mv_offsets");
+            if !offgeom.ok {
+                return format!("map mv_offsets: {}", offgeom.message);
+            }
+            let offsets_len = crate::platform::narrow::MV_OFFSETS_TABLE_LEN as u32;
+            if offgeom.map_type != MAP_TYPE_ARRAY
+                || offgeom.key_size != 4
+                || offgeom.value_size != offsets_len
+                || offgeom.max_entries != 1
+            {
+                return "map mv_offsets geometry".to_string();
+            }
+            let bad = validate_table_extents(
+                self.cfg.off_loc,
+                self.cfg.off_size,
+                self.cfg.off_force,
+                self.cfg.off_fixed_end,
             );
-            if !lc_maps.is_empty() {
-                return lc_maps;
+            if !bad.is_empty() {
+                return format!("install offsets: {bad}");
             }
-        }
-        if self.cfg.has_copy {
-            let cp_maps =
-                self.check_channel_maps(kernel, 2, "cp", "mv_copies", self.cfg.copy_ring_bytes);
-            if !cp_maps.is_empty() {
-                return cp_maps;
+            let table = encode_offsets_table(
+                self.cfg.off_loc,
+                self.cfg.off_size,
+                self.cfg.off_force,
+                self.cfg.off_fixed_end,
+            );
+            let installed = kernel.install_offsets(&table);
+            if !installed.ok {
+                return format!("install offsets: {}", installed.message);
             }
-            let fb = kernel.map_info_at(2, "mv_copy_fb");
-            if !fb.ok {
-                return format!("map cp mv_copy_fb: {}", fb.message);
-            }
-            if fb.map_type != MAP_TYPE_ARRAY
-                || fb.key_size != 4
-                || fb.value_size != 8
-                || fb.max_entries != 4
-            {
-                return "map cp mv_copy_fb geometry".to_string();
-            }
-            let claims = kernel.map_info_at(2, "mv_claims");
-            if !claims.ok {
-                return format!("map cp mv_claims: {}", claims.message);
-            }
-            if claims.map_type != MAP_TYPE_ARRAY
-                || claims.key_size != 4
-                || claims.value_size != 16
-                || claims.max_entries != 4096
-            {
-                return "map cp mv_claims geometry".to_string();
-            }
-        }
-        if !self.stable_pair_at(kernel, clock, 0) {
-            return "start snapshot unresolved".to_string();
-        }
-        self.start_vals = self.end_vals.clone();
-        self.start_pair_ts = self.end_pair_ts;
-        self.has_end_cut = false;
-        if !all_zero(&self.start_vals) {
-            return "start snapshot nonzero".to_string();
-        }
-        if self.cfg.has_lifecycle {
-            if !self.stable_pair_at(kernel, clock, 1) {
-                return "start lc snapshot unresolved".to_string();
-            }
-            self.start_vals_lc = self.end_vals_lc.clone();
-            self.has_end_cut_lc = false;
-            if !all_zero(&self.start_vals_lc) {
-                return "start lc snapshot nonzero".to_string();
-            }
-        }
-        if self.cfg.has_copy {
-            if !self.stable_pair_at(kernel, clock, 2) {
-                return "start cp snapshot unresolved".to_string();
-            }
-            self.start_vals_cp = self.end_vals_cp.clone();
-            self.has_end_cut_cp = false;
-            if !all_zero(&self.start_vals_cp) {
-                return "start cp snapshot nonzero".to_string();
-            }
-        }
-        let baseline = kernel.stats();
-        if !baseline.ok {
-            return format!("start stats: {}", baseline.message);
-        }
-        self.stats_start = baseline;
-        if self.extra_channels() {
-            let ch0 = kernel.stats_at(0);
-            if !ch0.ok {
-                return format!("start ch0 stats: {}", ch0.message);
-            }
-            self.stats_start_ch0 = ch0;
             if self.cfg.has_lifecycle {
-                let blc = kernel.stats_at(1);
-                if !blc.ok {
-                    return format!("start lc stats: {}", blc.message);
+                let lc_maps = self.check_channel_maps(
+                    kernel,
+                    1,
+                    "lc",
+                    "mv_lifecycle",
+                    self.cfg.lifecycle_ring_bytes,
+                );
+                if !lc_maps.is_empty() {
+                    return lc_maps;
                 }
-                self.stats_start_lc = blc;
             }
             if self.cfg.has_copy {
-                let bcp = kernel.stats_at(2);
-                if !bcp.ok {
-                    return format!("start cp stats: {}", bcp.message);
+                let cp_maps =
+                    self.check_channel_maps(kernel, 2, "cp", "mv_copies", self.cfg.copy_ring_bytes);
+                if !cp_maps.is_empty() {
+                    return cp_maps;
                 }
-                self.stats_start_cp = bcp;
+                let fb = kernel.map_info_at(2, "mv_copy_fb");
+                if !fb.ok {
+                    return format!("map cp mv_copy_fb: {}", fb.message);
+                }
+                if fb.map_type != MAP_TYPE_ARRAY
+                    || fb.key_size != 4
+                    || fb.value_size != 8
+                    || fb.max_entries != 4
+                {
+                    return "map cp mv_copy_fb geometry".to_string();
+                }
+                let claims = kernel.map_info_at(2, "mv_claims");
+                if !claims.ok {
+                    return format!("map cp mv_claims: {}", claims.message);
+                }
+                if claims.map_type != MAP_TYPE_ARRAY
+                    || claims.key_size != 4
+                    || claims.value_size != 16
+                    || claims.max_entries != 4096
+                {
+                    return "map cp mv_claims geometry".to_string();
+                }
+            }
+            if !self.stable_pair_at(kernel, clock, 0) {
+                return "start snapshot unresolved".to_string();
+            }
+            self.start_vals = self.end_vals.clone();
+            self.start_pair_ts = self.end_pair_ts;
+            self.has_start_pair = true;
+            self.has_end_cut = false;
+            if !all_zero(&self.start_vals) {
+                return "start snapshot nonzero".to_string();
+            }
+            if self.cfg.has_lifecycle {
+                if !self.stable_pair_at(kernel, clock, 1) {
+                    return "start lc snapshot unresolved".to_string();
+                }
+                self.start_vals_lc = self.end_vals_lc.clone();
+                self.has_end_cut_lc = false;
+                if !all_zero(&self.start_vals_lc) {
+                    return "start lc snapshot nonzero".to_string();
+                }
+            }
+            if self.cfg.has_copy {
+                if !self.stable_pair_at(kernel, clock, 2) {
+                    return "start cp snapshot unresolved".to_string();
+                }
+                self.start_vals_cp = self.end_vals_cp.clone();
+                self.has_end_cut_cp = false;
+                if !all_zero(&self.start_vals_cp) {
+                    return "start cp snapshot nonzero".to_string();
+                }
+            }
+            let baseline = kernel.stats();
+            if !baseline.ok {
+                return format!("start stats: {}", baseline.message);
+            }
+            self.stats_start = baseline;
+            if self.extra_channels() {
+                let ch0 = kernel.stats_at(0);
+                if !ch0.ok {
+                    return format!("start ch0 stats: {}", ch0.message);
+                }
+                self.stats_start_ch0 = ch0;
+                if self.cfg.has_lifecycle {
+                    let blc = kernel.stats_at(1);
+                    if !blc.ok {
+                        return format!("start lc stats: {}", blc.message);
+                    }
+                    self.stats_start_lc = blc;
+                }
+                if self.cfg.has_copy {
+                    let bcp = kernel.stats_at(2);
+                    if !bcp.ok {
+                        return format!("start cp stats: {}", bcp.message);
+                    }
+                    self.stats_start_cp = bcp;
+                }
             }
         }
         let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
@@ -1934,14 +1989,20 @@ impl Collector {
         // links exist, so a pre-attach floor stays tight without
         // backdating across the init gap.
         self.attach_ns = clock.now();
-        let attached = kernel.attach();
-        if !attached.ok {
-            return format!("attach: {}", attached.message);
+        if self.cfg.has_attempt {
+            let attached = kernel.attach();
+            if !attached.ok {
+                return format!("attach: {}", attached.message);
+            }
+            // Attempt attaches last, so attach completion bounds
+            // the attempt hook's live interval from below on the
+            // same clock as the window.
+            self.attempt_attach_done_ns = clock.now();
+        } else {
+            // No hooks were requested: the window floor doubles
+            // as the attach instant.
+            self.attempt_attach_done_ns = self.attach_ns;
         }
-        // Attempt attaches last, so attach completion bounds
-        // the attempt hook's live interval from below on the
-        // same clock as the window.
-        self.attempt_attach_done_ns = clock.now();
         if self.cfg.has_copy {
             // Arm only after every copy link exists, so no bare exit inflates recoveries.
             let armed = kernel.set_copy_armed(true);
@@ -2212,6 +2273,13 @@ impl Collector {
             if remaining_ms < wait as u64 {
                 wait = remaining_ms as i64;
             }
+            if !self.cfg.has_attempt {
+                // No rings were attached: sleep the quantum
+                // instead of polling, then recheck signals,
+                // deadline, and pool cadence above.
+                clock.sleep_ms(wait);
+                continue;
+            }
             let out = self.poll_one(kernel, wait);
             if out.kind == "timeout" {
                 continue;
@@ -2475,6 +2543,15 @@ impl Collector {
         let res = self.persist_line(writer, line, decoded.size, decoded.ktime, &kind);
         if res.is_empty() && ok_map {
             self.persisted_map_ok += 1;
+            // Successful slot allocations are bounced bytes;
+            // the sum latches on overflow so the sweep
+            // quarantines instead of wrapping.
+            if !self.bounced_overflowed {
+                match self.persisted_bounced_bytes.checked_add(decoded.size) {
+                    Some(total) => self.persisted_bounced_bytes = total,
+                    None => self.bounced_overflowed = true,
+                }
+            }
         }
         res
     }
@@ -2597,43 +2674,52 @@ impl Collector {
                 self.note_unknown(format!("copy disarm failed: {}", disarmed.message));
             }
         }
-        let detached = kernel.detach();
-        self.detach_ns = clock.now();
-        self.stop_close(detached.ok);
-        if !detached.ok {
-            self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
-        }
-        self.read_misses(kernel);
-        clock.sleep_ms(SETTLE_MS);
-        self.drain(kernel, clock);
-        if !self.stable_pair_at(kernel, clock, 0) {
-            self.note_unknown("snapshot unresolved".to_string());
-            self.has_end_cut = false;
+        // Exposure-only runs attached nothing: detach, drain,
+        // snapshots, and stats are skipped, and the drain is
+        // vacuously clean. Pool sampling and stop finalizing
+        // below still run.
+        let drain_busy = if self.cfg.has_attempt {
+            let detached = kernel.detach();
+            self.detach_ns = clock.now();
+            self.stop_close(detached.ok);
+            if !detached.ok {
+                self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
+            }
+            self.read_misses(kernel);
+            clock.sleep_ms(SETTLE_MS);
+            self.drain(kernel, clock);
+            if !self.stable_pair_at(kernel, clock, 0) {
+                self.note_unknown("snapshot unresolved".to_string());
+                self.has_end_cut = false;
+            } else {
+                if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
+                    self.note_unknown("lc snapshot unresolved".to_string());
+                    self.has_end_cut_lc = false;
+                }
+                if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
+                    self.note_unknown("cp snapshot unresolved".to_string());
+                    self.has_end_cut_cp = false;
+                }
+                let mut guard = 0;
+                let mut last_ts = self.end_pair_ts;
+                while last_ts <= self.max_persisted_ts && guard < ADVANCE_MAX {
+                    last_ts = clock.now();
+                    guard += 1;
+                }
+            }
+            let drain_stats = kernel.stats();
+            if drain_stats.ok {
+                self.stats_drain = drain_stats;
+            } else {
+                self.note_unknown("error shutdown".to_string());
+            }
+            self.confirm(kernel);
+            self.stop_drain_busy || !self.stats_drain.ok || self.stats_drain.staged != 0
         } else {
-            if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
-                self.note_unknown("lc snapshot unresolved".to_string());
-                self.has_end_cut_lc = false;
-            }
-            if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
-                self.note_unknown("cp snapshot unresolved".to_string());
-                self.has_end_cut_cp = false;
-            }
-            let mut guard = 0;
-            let mut last_ts = self.end_pair_ts;
-            while last_ts <= self.max_persisted_ts && guard < ADVANCE_MAX {
-                last_ts = clock.now();
-                guard += 1;
-            }
-        }
-        let drain_stats = kernel.stats();
-        if drain_stats.ok {
-            self.stats_drain = drain_stats;
-        } else {
-            self.note_unknown("error shutdown".to_string());
-        }
-        self.confirm(kernel);
-        let drain_busy =
-            self.stop_drain_busy || !self.stats_drain.ok || self.stats_drain.staged != 0;
+            self.detach_ns = clock.now();
+            self.stop_close(true);
+            false
+        };
         self.stop_record_drain(self.stop_drained, drain_busy);
         // The sample must follow the last drain: a new
         // boundary claim invalidates any earlier sample.
@@ -2650,6 +2736,10 @@ impl Collector {
             self.pool_final_ts = fin.1;
             self.pool_has_final = true;
         }
+        // Final mapping scan, held with its read span for
+        // fact emission and assembly (same before-t_close
+        // guarantee as the pool sample).
+        self.run_mapping_scan(clock);
     }
 
     /// Bounded consume-and-count; every record omitted.
@@ -3036,41 +3126,54 @@ impl Collector {
                 self.note_unknown(format!("copy disarm failed: {}", disarmed.message));
             }
         }
-        let detached = kernel.detach();
-        self.detach_ns = clock.now();
-        self.stop_close(detached.ok);
-        if !detached.ok {
-            self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
-        }
-        self.read_misses(kernel);
-        let final_stats = kernel.stats();
-        if final_stats.ok {
-            self.stats_final = final_stats;
-            self.has_final_stats = true;
-        }
-        if self.extra_channels() {
-            self.read_channel_finals(kernel);
-        }
-        if !self.stable_pair_at(kernel, clock, 0) {
-            self.note_unknown("snapshot unresolved".to_string());
-            self.has_end_cut = false;
+        // Exposure-only runs attached nothing: detach,
+        // misses, stats, and snapshots are skipped.
+        if self.cfg.has_attempt {
+            let detached = kernel.detach();
+            self.detach_ns = clock.now();
+            self.stop_close(detached.ok);
+            if !detached.ok {
+                self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
+            }
+            self.read_misses(kernel);
+            let final_stats = kernel.stats();
+            if final_stats.ok {
+                self.stats_final = final_stats;
+                self.has_final_stats = true;
+            }
+            if self.extra_channels() {
+                self.read_channel_finals(kernel);
+            }
+            if !self.stable_pair_at(kernel, clock, 0) {
+                self.note_unknown("snapshot unresolved".to_string());
+                self.has_end_cut = false;
+            } else {
+                if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
+                    self.note_unknown("lc snapshot unresolved".to_string());
+                    self.has_end_cut_lc = false;
+                }
+                if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
+                    self.note_unknown("cp snapshot unresolved".to_string());
+                    self.has_end_cut_cp = false;
+                }
+            }
+            self.verify_misses_stable(kernel);
         } else {
-            if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
-                self.note_unknown("lc snapshot unresolved".to_string());
-                self.has_end_cut_lc = false;
-            }
-            if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
-                self.note_unknown("cp snapshot unresolved".to_string());
-                self.has_end_cut_cp = false;
-            }
+            // No rings were attached: close admission
+            // cleanly so the stop protocol still finalizes.
+            self.detach_ns = clock.now();
+            self.stop_close(true);
         }
-        self.verify_misses_stable(kernel);
         if self.cfg.has_pool_sample {
             let fin = self.sample_pool_now(clock);
             self.pool_final = fin.0;
             self.pool_final_ts = fin.1;
             self.pool_has_final = true;
         }
+        // Same final scan as the success path: facts and
+        // coverage describe the closing span even when the
+        // session outcome is already erroring.
+        self.run_mapping_scan(clock);
         let valid = self.stop_counters_valid();
         self.stop_ctl.sample_counters(valid);
         let t1 = clock.now();
@@ -3142,6 +3245,28 @@ impl Collector {
             },
         };
         (sample, ts)
+    }
+
+    fn fact_event(&mut self, fact: &ExposureFact, ts_ns: u64) -> Result<Vec<u8>, EncodeError> {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let ev = Event {
+            session_id: self.session_id.clone(),
+            seq,
+            journal_version: self.cfg.has_journal,
+            exposure_version: true,
+            source_hook: "mapping:snapshot".to_string(),
+            source_backend: "snapshot".to_string(),
+            source_profile_id: self.cfg.profile_id.clone(),
+            source_measurement: "observed".to_string(),
+            source_correlation: "direct".to_string(),
+            ts_ns,
+            kind: "exposure_fact".to_string(),
+            has_fact: true,
+            fact: fact.clone(),
+            ..Default::default()
+        };
+        encode_event_line(&ev)
     }
 
     fn pool_sample_event(
@@ -3263,12 +3388,17 @@ impl Collector {
     }
 
     /// Counter scope, claimed over the attached interval.
+    ///
+    /// The "attached" interval needs a real attachment:
+    /// hookless runs stamp the window floor as the
+    /// attach instant by convention, but nothing
+    /// attached, so they keep the bare base.
     fn aggregate_scope(&self) -> String {
         let mut base = "counter snapshots".to_string();
         if self.extra_channels() {
             base = "counter snapshots (attempt channel)".to_string();
         }
-        if !self.attempt_interval_known() {
+        if !self.cfg.has_attempt || !self.attempt_interval_known() {
             return base;
         }
         format!(
@@ -3452,6 +3582,148 @@ impl Collector {
         }
     }
 
+    /// Run the mapping scan at close: read the three sources,
+    /// scan, and project facts. Checkpoints never reach here
+    /// (assemble without close), so stored results always
+    /// describe the final read span, strictly before the
+    /// window end the finish path stamps next. Journal-only
+    /// captures skip the scan: facts never persist there,
+    /// so assembly claims nothing.
+    fn run_mapping_scan<C: ClockSource>(&mut self, clock: &mut C) {
+        if self.cfg.mapping_cell.is_empty() || self.cfg.journal_only {
+            return;
+        }
+        let start = clock.now();
+        let inputs = match open_evidence_reader(&self.cfg.mapping_root) {
+            Ok(reader) => read_inputs(&reader),
+            Err(_) => MappingInputs {
+                iomem: SourceRead::Failed,
+                pci_devices: SourceRead::Failed,
+                dax_devices: SourceRead::Failed,
+            },
+        };
+        let mut end = clock.now();
+        if end < start {
+            end = start;
+        }
+        let (scan, facts, residual) = match scan(&inputs, &self.session_id) {
+            Ok(shot) => {
+                let residual = shot.residual.to_string();
+                match project_facts(&shot, start, end) {
+                    Ok(facts) => (Some(shot), facts, residual),
+                    Err(_) => (None, Vec::new(), "quarantined".to_string()),
+                }
+            }
+            Err(_) => (None, Vec::new(), "quarantined".to_string()),
+        };
+        self.mapping = Some(MappingStored {
+            scan,
+            start_ns: start,
+            end_ns: end,
+            facts,
+            emitted: false,
+            residual,
+        });
+    }
+
+    /// Persist stored mapping facts as one atomic group.
+    ///
+    /// All-or-none like the closing snapshots: a failed
+    /// group rolls back and marks the capture errored
+    /// (the close continues, and assembly downgrades
+    /// the coverage to unavailable instead of claiming
+    /// unwritten facts). Only an unopenable or
+    /// unabortable group is unfinalizable.
+    fn mapping_records<W: WriterSource>(&mut self, writer: &mut W) -> String {
+        let Some(stored) = self.mapping.as_ref() else {
+            return String::new();
+        };
+        if stored.facts.is_empty() {
+            if let Some(stored) = self.mapping.as_mut() {
+                stored.emitted = true;
+            }
+            return String::new();
+        }
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return "unfinalizable".to_string();
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let ts = self
+            .mapping
+            .as_ref()
+            .map(|stored| stored.end_ns)
+            .unwrap_or(0);
+        let mut failed = false;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let facts = self
+            .mapping
+            .as_ref()
+            .map(|stored| stored.facts.clone())
+            .unwrap_or_default();
+        for fact in &facts {
+            match self.fact_event(fact, ts) {
+                Ok(line) => lines.push(line),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if !failed {
+            for line in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    // A broken writer voids the capture
+                    // (snapshots precedent); plain I/O
+                    // failures degrade below.
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return "unfinalizable".to_string();
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, "exposure_fact");
+                if ts > self.max_persisted_ts {
+                    self.max_persisted_ts = ts;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return "unfinalizable".to_string();
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            // Unwritten facts quarantine the row: the
+            // scan may have been clean, but nothing it
+            // found persisted.
+            if let Some(stored) = self.mapping.as_mut() {
+                stored.residual = "quarantined".to_string();
+            }
+            return String::new();
+        }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
+            return "unfinalizable".to_string();
+        }
+        if let Some(stored) = self.mapping.as_mut() {
+            stored.emitted = true;
+        }
+        String::new()
+    }
+
     /// Append snapshots (rollback group) + pool + gap; "" or fatal.
     fn closing_records<W: WriterSource>(&mut self, writer: &mut W) -> String {
         if self.snapshots_eligible() {
@@ -3524,6 +3796,13 @@ impl Collector {
                 self.result_state = "error".to_string();
             } else {
                 self.snapshots_present = true;
+                // Close the group so the mapping group
+                // that follows never nests.
+                let ended = writer.group_end();
+                if !ended.ok {
+                    self.result_state = "unfinalizable".to_string();
+                    return "unfinalizable".to_string();
+                }
             }
         }
         if self.pool_has_final {
@@ -3533,6 +3812,17 @@ impl Collector {
             if self.result_state == "unfinalizable" {
                 return "unfinalizable".to_string();
             }
+        }
+        // Mapping facts sit between the pool sample and
+        // the gap: their timestamps (scan end) follow the
+        // snapshots and pool reads and precede t_close,
+        // keeping persisted timestamp order
+        // nondecreasing. Only an unfinalizable group
+        // aborts the close; plain failures degrade to an
+        // error outcome with a quarantined row.
+        let mapping_status = self.mapping_records(writer);
+        if !mapping_status.is_empty() {
+            return mapping_status;
         }
         if !self.unknown_cause.is_empty() {
             match self.gap_event() {
@@ -4239,7 +4529,7 @@ impl Collector {
         out.capture_mode = "live".to_string();
         out.window_start_ns = self.attach_ns;
         out.window_end_ns = self.end_ns;
-        out.has_baseline_start_ns = true;
+        out.has_baseline_start_ns = self.has_start_pair;
         out.baseline_start_ns = self.start_pair_ts;
         out.has_filter_device = self.cfg.has_device_filter;
         out.filter_matched = self.filter_matched;
@@ -4781,8 +5071,15 @@ impl Collector {
                 interpretation: truncate_text(&item.interpretation, 512),
             });
         }
-        Self::provenance(&mut out, "attach_ns", &format_u64(self.attach_ns));
-        Self::provenance(&mut out, "detach_ns", &format_u64(self.detach_ns));
+        // Attach/detach stamps need an attached channel:
+        // hookless runs start and stop a window but
+        // attach nothing, so they publish no attach
+        // provenance. (The window block still carries
+        // the true start/end bounds under honest names.)
+        if self.cfg.has_attempt {
+            Self::provenance(&mut out, "attach_ns", &format_u64(self.attach_ns));
+            Self::provenance(&mut out, "detach_ns", &format_u64(self.detach_ns));
+        }
         if self.unknown_cause.is_empty() {
             Self::provenance(&mut out, "drain_closure", "proven");
         } else {
@@ -4792,11 +5089,17 @@ impl Collector {
                 &format!("unknown: {}", self.unknown_cause),
             );
         }
-        Self::provenance(
-            &mut out,
-            "measurement_scope",
-            "ordinals below observed at the end cut",
-        );
+        // Ordinals exist only at a taken end cut:
+        // runs without one (hookless, or a failed cut)
+        // carry no measurement_scope instead of
+        // claiming an observation that never happened.
+        if self.has_end_cut {
+            Self::provenance(
+                &mut out,
+                "measurement_scope",
+                "ordinals below observed at the end cut",
+            );
+        }
         if self.output_fs.is_empty() {
             Self::provenance(&mut out, "output.fs", "unavailable: filesystem unmeasured");
         } else {
@@ -4975,7 +5278,6 @@ impl Collector {
             out.has_verdict = false;
             if self.cfg.journal_only {
                 Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
-                out.has_baseline_start_ns = false;
                 out.q_detail.status = "partial".to_string();
                 out.q_detail.reason =
                     "Journal observed results; missed callbacks not observable.".to_string();
@@ -5002,6 +5304,105 @@ impl Collector {
         }
         while out.evidence.len() > 64 {
             out.evidence.pop();
+        }
+        if !self.cfg.has_attempt && !self.cfg.journal_only {
+            Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
+            out.q_detail.scope = "exposure only".to_string();
+        }
+        // The census sweep runs at close over the final pool
+        // sample and persisted counters. Checkpoints assemble
+        // with no window end yet; they skip the sweep and
+        // emit the pre-exposure version instead. Channels
+        // that did not run yield unknown classes, never
+        // zeros; the sweep output always validates.
+        if !self.cfg.census_cell.is_empty() && self.end_ns >= self.attach_ns {
+            let pool = &self.pool_final;
+            let attempt_ran = self.cfg.has_attempt;
+            let lifecycle_ran = self.cfg.has_lifecycle;
+            // Bounced bytes need observed outcomes: without
+            // the lifecycle channel the sum is unobserved
+            // (never requested bytes: failed attempts bounce
+            // nothing). Overflow latches to unobserved with
+            // the overflow flag so the sweep quarantines.
+            let bounced_bytes = if lifecycle_ran && !self.bounced_overflowed {
+                Some(self.persisted_bounced_bytes)
+            } else {
+                None
+            };
+            // Loss and closure reach the sweep from the
+            // resolved session detail, never recomputed:
+            // later downgrades (unverified liveness, silent
+            // hooks, lifecycle lower bounds) clear the
+            // count or the complete grade, and the sweep
+            // must follow both instead of republishing a
+            // zero the session itself withdrew.
+            let loss_measured = if out.q_detail.has_loss_count {
+                Some(out.q_detail.loss_count)
+            } else {
+                None
+            };
+            let session_detail_complete = out.q_detail.status == "complete_for_scope";
+            let terminal_loss = if out.q_terminal.has_loss_count {
+                Some(out.q_terminal.loss_count)
+            } else {
+                None
+            };
+            let input = SweepInput {
+                pool_used_bytes: pool.has_used_bytes.then_some(pool.used_bytes),
+                pool_capacity_bytes: pool.has_capacity_bytes.then_some(pool.capacity_bytes),
+                pool_hiwater_bytes: pool.has_hiwater_bytes.then_some(pool.hiwater_bytes),
+                pool_residual: pool.reason.clone(),
+                attempts: attempt_ran.then_some(self.persisted_attempt),
+                bounced_bytes,
+                bounced_overflowed: lifecycle_ran && self.bounced_overflowed,
+                maps: lifecycle_ran.then_some(self.persisted_map),
+                unmaps: lifecycle_ran.then_some(self.persisted_unmap),
+                copies: self.cfg.has_copy.then_some(self.persisted_copy),
+                loss_measured,
+                session_detail_complete,
+                terminal_status: out.q_terminal.status.clone(),
+                terminal_loss,
+                profile_id: self.cfg.profile_id.clone(),
+                platform_cell: self.cfg.census_cell.clone(),
+                window_start_ns: self.attach_ns,
+                window_end_ns: self.end_ns,
+            };
+            let swept = sweep_census(&input);
+            out.has_exposure = true;
+            out.exposure.sources.push(swept.coverage);
+            out.exposure.samples.extend(swept.samples);
+        }
+        // The mapping scan runs at close and stores facts
+        // plus its read span; checkpoints assemble with no
+        // stored scan and skip like the census sweep. A
+        // stored scan whose facts never persisted (the
+        // closing group failed) downgrades to an
+        // unavailable row, never a silent skip: unwritten
+        // facts stay visible as quarantined.
+        if !self.cfg.mapping_cell.is_empty()
+            && self.end_ns >= self.attach_ns
+            && let Some(stored) = self.mapping.as_ref()
+        {
+            let terminal_loss = if out.q_terminal.has_loss_count {
+                Some(out.q_terminal.loss_count)
+            } else {
+                None
+            };
+            let ctx = CoverageCtx {
+                profile_id: self.cfg.profile_id.clone(),
+                cell: self.cfg.mapping_cell.clone(),
+                start_ns: stored.start_ns,
+                end_ns: stored.end_ns,
+                terminal_status: out.q_terminal.status.clone(),
+                terminal_loss,
+            };
+            let (coverage, sample) = match (stored.emitted, stored.scan.as_ref()) {
+                (true, Some(shot)) => build_coverage(shot, &ctx),
+                _ => build_unavailable_coverage(&stored.residual, &ctx),
+            };
+            out.has_exposure = true;
+            out.exposure.sources.push(coverage);
+            out.exposure.samples.push(sample);
         }
         Ok(out)
     }
@@ -5869,6 +6270,28 @@ pub(crate) mod script {
             }
         }
 
+        fn group_end(&mut self) -> AppendOut {
+            match self.slot.as_mut() {
+                Some(w) => match w.group_end() {
+                    Ok(()) => AppendOut {
+                        ok: true,
+                        kind: String::new(),
+                        message: String::new(),
+                    },
+                    Err(e) => AppendOut {
+                        ok: false,
+                        kind: e.kind,
+                        message: e.message,
+                    },
+                },
+                None => AppendOut {
+                    ok: false,
+                    kind: "misuse".to_string(),
+                    message: "end before create".to_string(),
+                },
+            }
+        }
+
         fn group_abort(&mut self, mark: u64) -> AppendOut {
             if self.abort_fault {
                 return AppendOut {
@@ -6100,6 +6523,15 @@ pub(crate) mod script {
                 ok: true,
                 mark: self.bytes,
                 kind: String::new(),
+            }
+        }
+
+        fn group_end(&mut self) -> AppendOut {
+            // Counting fake: groups never nest here.
+            AppendOut {
+                ok: true,
+                kind: String::new(),
+                message: String::new(),
             }
         }
 
@@ -7062,6 +7494,7 @@ mod tests {
         op_limited, stable_cut, submit_valid,
     };
     use crate::capture::live::WriterSource;
+    use crate::model::exposure::{DETAIL, TERMINAL};
     use crate::model::session::{Session, parse_session};
     use crate::platform::outcome::OpOut;
     use crate::platform::test_support::TestDir;
@@ -7727,6 +8160,15 @@ mod tests {
             .to_string()
     }
 
+    fn mapping_fixture(name: &str) -> String {
+        crate::platform::test_support::repo_root()
+            .join("tests/fixtures/mapping")
+            .join(name)
+            .to_str()
+            .expect("fixture path must be UTF-8")
+            .to_string()
+    }
+
     fn line_kind(line: &str) -> String {
         let tag = "\"kind\":\"";
         if let Some(at) = line.find(tag) {
@@ -7776,6 +8218,530 @@ mod tests {
         end_reason: String,
         events: String,
         session: String,
+    }
+
+    #[test]
+    fn exposure_only_run_touches_no_kernel() {
+        // Census-only collection attaches nothing: every
+        // kernel operation fails, yet the run exits clean
+        // with a 0.3.0 session carrying swept coverage.
+        // Zero kernel calls prove the run path never
+        // reaches for sessions, maps, rings, or stats.
+        let tmp = TestDir::create("memveil-exposure-only").expect("mkdtemp");
+        let cfg = CollectorConfig {
+            duration_s: 1,
+            max_events_bytes: 134217728,
+            output: format!("{}/cap", tmp.as_str()),
+            profile_id: "test-profile-1".to_string(),
+            pid: 4242,
+            has_pool_sample: true,
+            pool_root: tmp.as_str().to_string(),
+            has_attempt: false,
+            census_cell: "ordinary-linux".to_string(),
+            ..Default::default()
+        };
+        let mut kernel = ScriptKernel::new();
+        let fail = OpOut {
+            ok: false,
+            message: "must not be called".to_string(),
+        };
+        kernel.open_out = fail.clone();
+        kernel.load_out = fail.clone();
+        kernel.attach_out = fail.clone();
+        kernel.detach_out = fail;
+        let mut clock = ScriptClock::new();
+        clock.add(0);
+        let mut signal = ScriptSignal::new();
+        signal.add("pending");
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+        assert_eq!(kernel.attach_calls, 0);
+        assert_eq!(kernel.polls_done, 0);
+        assert_eq!(kernel.stats_done, 0);
+        assert_eq!(kernel.snaps_done, 0);
+        assert_eq!(kernel.closes_done, 0);
+        assert_eq!(kernel.misses_reads, 0);
+        assert!(kernel.calls.is_empty());
+        let session = read_text(&format!("{}/cap/session.json", tmp.as_str()));
+        assert!(
+            session.contains("\"schema_version\":\"0.3.0\""),
+            "{session}"
+        );
+        let parsed = parse_session(session.as_bytes()).expect("parses");
+        assert!(parsed.has_exposure);
+        assert_eq!(parsed.exposure.sources.len(), 1);
+        assert_eq!(parsed.exposure.sources[0].source_id, "sharing-census");
+        assert_eq!(parsed.exposure.samples.len(), 2);
+    }
+
+    #[test]
+    fn mapping_only_run_persists_facts_and_row() {
+        // Mapping-only collection attaches nothing and
+        // scans the fixture root at close: three facts
+        // persist as event lines and one available
+        // coverage row plus one count sample assemble.
+        let tmp = TestDir::create("memveil-mapping-only").expect("mkdtemp");
+        let cfg = CollectorConfig {
+            duration_s: 1,
+            max_events_bytes: 134217728,
+            output: format!("{}/cap", tmp.as_str()),
+            profile_id: "test-profile-1".to_string(),
+            pid: 4242,
+            has_pool_sample: true,
+            pool_root: tmp.as_str().to_string(),
+            has_attempt: false,
+            mapping_cell: "ordinary-linux".to_string(),
+            mapping_root: mapping_fixture("full"),
+            ..Default::default()
+        };
+        let mut kernel = ScriptKernel::new();
+        let fail = OpOut {
+            ok: false,
+            message: "must not be called".to_string(),
+        };
+        kernel.open_out = fail.clone();
+        kernel.load_out = fail.clone();
+        kernel.attach_out = fail.clone();
+        kernel.detach_out = fail;
+        let mut clock = ScriptClock::new();
+        clock.add(0);
+        let mut signal = ScriptSignal::new();
+        signal.add("pending");
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+        assert!(kernel.calls.is_empty());
+        let session = read_text(&format!("{}/cap/session.json", tmp.as_str()));
+        assert!(
+            session.contains("\"schema_version\":\"0.3.0\""),
+            "{session}"
+        );
+        let parsed = parse_session(session.as_bytes()).expect("parses");
+        assert!(parsed.has_exposure);
+        assert_eq!(parsed.exposure.sources.len(), 1);
+        // Hookless sessions take no snapshot pairs: no
+        // baseline stamp (never a zero that measured
+        // nothing) and no "attached" claim in the
+        // aggregate scope.
+        assert!(!parsed.has_baseline_start_ns);
+        assert!(!session.contains("baseline_start_ns"));
+        assert_eq!(parsed.q_aggregate.scope, "counter snapshots");
+        assert_eq!(parsed.q_aggregate.status, "unavailable");
+        // No end cut, no ordinals: the session claims no
+        // measurement scope.
+        assert!(
+            !parsed
+                .evidence
+                .iter()
+                .any(|item| item.source == "measurement_scope"),
+            "hookless sessions carry no end-cut scope"
+        );
+        // Nothing attached: no attach/detach stamps
+        // either (the window block keeps the bounds).
+        assert!(
+            !parsed
+                .evidence
+                .iter()
+                .any(|item| item.source == "attach_ns" || item.source == "detach_ns"),
+            "hookless sessions carry no attach stamps"
+        );
+        let coverage = &parsed.exposure.sources[0];
+        assert_eq!(coverage.source_id, "mapping-inventory-scan");
+        assert_eq!(coverage.status, "available");
+        assert_eq!(coverage.reason, "none");
+        assert_eq!(coverage.platform_cell, "ordinary-linux");
+        assert_eq!(parsed.exposure.samples.len(), 1);
+        let sample = &parsed.exposure.samples[0];
+        assert_eq!(sample.sample_id, "mapping-sweep-count");
+        assert_eq!(sample.counts.len(), 4);
+        let events = read_text(&format!("{}/cap/events.ndjson", tmp.as_str()));
+        assert_eq!(count_occurrences(&events, "\"exposure_fact\""), 3);
+    }
+
+    #[test]
+    fn mapping_denied_iomem_partial_row_and_no_facts() {
+        // Denied iomem with a clean PCI listing scans
+        // partial: the row names access-denied, unknown
+        // entry classes stay out of the sample, and no
+        // facts persist (PCI contributes counts only).
+        let tmp = TestDir::create("memveil-mapping-denied").expect("mkdtemp");
+        let cfg = CollectorConfig {
+            duration_s: 1,
+            max_events_bytes: 134217728,
+            output: format!("{}/cap", tmp.as_str()),
+            profile_id: "test-profile-1".to_string(),
+            pid: 4242,
+            has_pool_sample: true,
+            pool_root: tmp.as_str().to_string(),
+            has_attempt: false,
+            mapping_cell: "ordinary-linux".to_string(),
+            mapping_root: mapping_fixture("denied-iomem"),
+            ..Default::default()
+        };
+        let mut kernel = ScriptKernel::new();
+        let fail = OpOut {
+            ok: false,
+            message: "must not be called".to_string(),
+        };
+        kernel.open_out = fail.clone();
+        kernel.load_out = fail.clone();
+        kernel.attach_out = fail.clone();
+        kernel.detach_out = fail;
+        let mut clock = ScriptClock::new();
+        clock.add(0);
+        let mut signal = ScriptSignal::new();
+        signal.add("pending");
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+        let session = read_text(&format!("{}/cap/session.json", tmp.as_str()));
+        let parsed = parse_session(session.as_bytes()).expect("parses");
+        assert!(parsed.has_exposure);
+        assert_eq!(parsed.exposure.sources.len(), 1);
+        let coverage = &parsed.exposure.sources[0];
+        assert_eq!(coverage.source_id, "mapping-inventory-scan");
+        assert_eq!(coverage.status, "partial");
+        assert_eq!(coverage.reason, "access-denied");
+        let sample = &parsed.exposure.samples[0];
+        let names: Vec<&str> = sample
+            .counts
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, vec!["dax-devices", "pci-devices"]);
+        let events = read_text(&format!("{}/cap/events.ndjson", tmp.as_str()));
+        assert_eq!(count_occurrences(&events, "\"exposure_fact\""), 0);
+    }
+
+    #[test]
+    fn assemble_mapping_failed_scan_stays_visible() {
+        // A stored scan failure assembles an unavailable
+        // row (never a silent skip): the residual names
+        // the failure and the sample omits all classes.
+        use crate::capture::mapping_scan::MappingStored;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.mapping_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.mapping = Some(MappingStored {
+            scan: None,
+            start_ns: 100,
+            end_ns: 200,
+            facts: Vec::new(),
+            emitted: true,
+            residual: "quarantined".to_string(),
+        });
+        let session = collector.assemble().expect("assemble");
+        assert!(session.has_exposure);
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.source_id, "mapping-inventory-scan");
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+        assert_eq!(coverage.quality[DETAIL].loss, None);
+        assert_eq!(coverage.quality[TERMINAL].status, session.q_terminal.status);
+        assert!(session.exposure.samples[0].counts.is_empty());
+    }
+
+    #[test]
+    fn assemble_mapping_unemitted_downgrades() {
+        // Stored facts that never persisted (the closing
+        // group failed after the scan) downgrade to an
+        // unavailable row, never a silent skip: coverage
+        // claims persisted evidence only, and unwritten
+        // facts stay visible as quarantined.
+        use crate::capture::mapping_scan::{MappingStored, project_facts, read_inputs, scan};
+        use crate::platform::reader::open_evidence_reader;
+        let reader = open_evidence_reader(&mapping_fixture("full")).expect("open");
+        let inputs = read_inputs(&reader);
+        let shot = scan(&inputs, "cap-1").expect("scans");
+        let facts = project_facts(&shot, 100, 200).expect("projects");
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.mapping_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.mapping = Some(MappingStored {
+            scan: Some(shot),
+            start_ns: 100,
+            end_ns: 200,
+            facts,
+            emitted: false,
+            residual: "quarantined".to_string(),
+        });
+        let session = collector.assemble().expect("assemble");
+        assert!(session.has_exposure);
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.source_id, "mapping-inventory-scan");
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+        assert!(session.exposure.samples[0].counts.is_empty());
+    }
+
+    #[test]
+    fn mapping_records_failure_degrades_like_snapshots() {
+        // A fact-append failure rolls the group back and
+        // marks the capture errored without voiding it
+        // (snapshots precedent): assembly downgrades the
+        // row to unavailable/quarantined instead of
+        // claiming unwritten facts.
+        use crate::capture::live::WriterSource;
+        use crate::capture::mapping_scan::{MappingStored, project_facts, read_inputs, scan};
+        use crate::platform::reader::open_evidence_reader;
+        let tmp = TestDir::create("memveil-mapping-fail").expect("mkdtemp");
+        let reader = open_evidence_reader(&mapping_fixture("full")).expect("open");
+        let inputs = read_inputs(&reader);
+        let shot = scan(&inputs, "cap-1").expect("scans");
+        let facts = project_facts(&shot, 100, 200).expect("projects");
+        assert!(!facts.is_empty());
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.mapping_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.mapping = Some(MappingStored {
+            scan: Some(shot),
+            start_ns: 100,
+            end_ns: 200,
+            facts,
+            emitted: false,
+            residual: "none".to_string(),
+        });
+        let mut writer = ScriptWriter::new();
+        let created = writer.create(&format!("{}/cap", tmp.as_str()), 1 << 20);
+        assert!(created.ok, "{}", created.message);
+        // The second append fails: the first fact raised
+        // the persisted max, and the rollback must
+        // restore every accounting mark.
+        writer.append_faults.push(AppendFault {
+            at: 2,
+            kind: "io".to_string(),
+        });
+        collector.max_persisted_ts = 50;
+        let status = collector.mapping_records(&mut writer);
+        assert!(status.is_empty(), "{status}");
+        assert_eq!(collector.result_state, "error");
+        assert!(collector.closing_error);
+        assert_eq!(collector.next_seq, 0);
+        assert_eq!(collector.max_persisted_ts, 50);
+        let stored = collector.mapping.as_ref().expect("stored");
+        assert!(!stored.emitted);
+        assert_eq!(stored.residual, "quarantined");
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+    }
+
+    #[test]
+    fn mapping_scan_refusal_quarantines_row() {
+        // A refused snapshot (hostile capture id through
+        // the direct scan path) stores no scan: emission
+        // is vacuous and assembly downgrades to an
+        // unavailable/quarantined row instead of
+        // claiming or skipping.
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.mapping_cell = "ordinary-linux".to_string();
+        cfg.mapping_root = mapping_fixture("full");
+        let mut collector = Collector::new(cfg);
+        collector.session_id = "CAPS OR SPACES".to_string();
+        let mut clock = ScriptClock::new();
+        clock.add(100);
+        clock.add(200);
+        collector.run_mapping_scan(&mut clock);
+        let stored = collector.mapping.as_ref().expect("stored");
+        assert!(stored.scan.is_none());
+        assert!(stored.facts.is_empty());
+        assert!(!stored.emitted);
+        assert_eq!(stored.residual, "quarantined");
+        let mut writer = ScriptWriter::new();
+        let status = collector.mapping_records(&mut writer);
+        assert!(status.is_empty(), "{status}");
+        assert!(collector.mapping.as_ref().expect("stored").emitted);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+    }
+
+    #[test]
+    fn closing_mixed_groups_never_nest() {
+        // Attempt+mapping closes persist snapshots and
+        // facts as sequential groups: the snapshots
+        // group ends on success, so the mapping group
+        // that follows never nests (the production
+        // writer rejects nesting as misuse, which used
+        // to void the whole capture here).
+        use crate::capture::live::WriterSource;
+        use crate::capture::mapping_scan::{MappingStored, project_facts, read_inputs, scan};
+        use crate::platform::reader::open_evidence_reader;
+        let tmp = TestDir::create("memveil-mixed-groups").expect("mkdtemp");
+        let reader = open_evidence_reader(&mapping_fixture("full")).expect("open");
+        let inputs = read_inputs(&reader);
+        let shot = scan(&inputs, "cap-1").expect("scans");
+        let facts = project_facts(&shot, 100, 200).expect("projects");
+        assert_eq!(facts.len(), 3);
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.mapping_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.session_id = "cap-1".to_string();
+        collector.has_end_cut = true;
+        collector.start_vals = vec![0, 0, 0, 0, 0, 0];
+        collector.end_vals = vec![5, 500, 5, 500, 0, 0];
+        collector.start_pair_ts = 90;
+        collector.end_pair_ts = 95;
+        collector.mapping = Some(MappingStored {
+            scan: Some(shot),
+            start_ns: 96,
+            end_ns: 99,
+            facts,
+            emitted: false,
+            residual: "none".to_string(),
+        });
+        let mut writer = ScriptWriter::new();
+        let created = writer.create(&format!("{}/cap", tmp.as_str()), 1 << 20);
+        assert!(created.ok, "{}", created.message);
+        let status = collector.closing_records(&mut writer);
+        assert!(status.is_empty(), "{status}");
+        assert!(collector.snapshots_present);
+        assert!(collector.mapping.as_ref().expect("stored").emitted);
+        // Four snapshots plus three facts, all committed.
+        assert_eq!(writer.appends, 7);
+        assert!(writer.committed_len() > 0);
+        // The groups closed: a further begin succeeds.
+        assert!(writer.group_begin().ok);
+    }
+
+    #[test]
+    fn assemble_mapping_checkpoint_skips() {
+        // Checkpoints assemble with no stored scan: no
+        // row, like the census sweep.
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.mapping_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert!(!session.has_exposure);
+        assert!(session.exposure.sources.is_empty());
+    }
+
+    #[test]
+    fn assemble_sweep_counts_ran_channels_only() {
+        // Attempt ran (5 events) without lifecycle: attempts
+        // are present while bounced bytes stay unobserved
+        // (requested bytes are never a substitute) and
+        // lifecycle/copy classes stay unknown. The pool
+        // halves come from the final sample; loss is
+        // unobserved without final stats.
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.persisted_attempt = 5;
+        collector.pool_final = crate::capture::pools::NormalizedPoolSample {
+            pool_id: "default".to_string(),
+            has_used_bytes: true,
+            used_bytes: 1024,
+            has_capacity_bytes: true,
+            capacity_bytes: 4096,
+            unit: "bytes".to_string(),
+            allocator: "swiotlb".to_string(),
+            has_unit_bytes: true,
+            unit_bytes: 2048,
+            has_hiwater_bytes: false,
+            hiwater_bytes: 0,
+            reason: String::new(),
+            notes: String::new(),
+        };
+        let session = collector.assemble().expect("assemble");
+        assert!(session.has_exposure);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.status, "partial");
+        assert_eq!(coverage.platform_cell, "ordinary-linux");
+        // Loss legs never resolved (no end cut, no final
+        // stats): the sweep claims no zero.
+        assert_eq!(coverage.quality[DETAIL].loss, None);
+        // The census terminal copies the session terminal,
+        // never better than the capture proved.
+        assert_eq!(coverage.quality[TERMINAL].status, session.q_terminal.status);
+        let bytes = &session.exposure.samples[0];
+        assert_eq!(bytes.units, "bytes");
+        assert_eq!(bytes.returned, 2);
+        assert!(!bytes.counts.iter().any(|(name, _)| name == "bounced-bytes"));
+        assert!(
+            !bytes
+                .counts
+                .iter()
+                .any(|(name, _)| name == "pool-hiwater-bytes")
+        );
+        let counts = &session.exposure.samples[1];
+        assert_eq!(counts.units, "count");
+        assert!(
+            counts
+                .counts
+                .iter()
+                .any(|(name, value)| name == "bounce-attempts" && *value == 5)
+        );
+        assert!(
+            !counts
+                .counts
+                .iter()
+                .any(|(name, _)| name == "copies-observed")
+        );
+    }
+
+    #[test]
+    fn assemble_sweep_bounced_bytes_need_slot_successes() {
+        // Lifecycle ran with two successful slot
+        // allocations: bounced bytes sum their sizes, not
+        // requested bytes. Overflow latches the sum to
+        // unobserved with the overflow flag.
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.has_attempt = true;
+        cfg.has_lifecycle = true;
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.persisted_attempt = 5;
+        collector.persisted_map = 3;
+        collector.persisted_map_ok = 2;
+        collector.persisted_bounced_bytes = 7000;
+        let session = collector.assemble().expect("assemble");
+        let bytes = &session.exposure.samples[0];
+        assert!(
+            bytes
+                .counts
+                .iter()
+                .any(|(name, value)| name == "bounced-bytes" && *value == 7000)
+        );
+
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.has_attempt = true;
+        cfg.has_lifecycle = true;
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.persisted_attempt = 5;
+        collector.persisted_map = 3;
+        collector.persisted_map_ok = 2;
+        collector.bounced_overflowed = true;
+        let session = collector.assemble().expect("assemble");
+        let bytes = &session.exposure.samples[0];
+        assert!(!bytes.counts.iter().any(|(name, _)| name == "bounced-bytes"));
     }
 
     fn run_timer_case(

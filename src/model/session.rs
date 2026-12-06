@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Typed capture session: session.json, formats 0.1.1 to 0.1.4.
+//! Typed capture session: session.json, formats 0.1.1 to 0.3.0.
 //!
 //! The parser validates the whole document against the frozen session
 //! schemas: required fields, version membership, enum membership, string
@@ -9,19 +9,25 @@
 //! verdict object plus the optional drain_completed and submit_after_drain
 //! stop keys; older documents carrying any of them are refused. Format
 //! 0.1.4 requires committed-byte integrity metadata; structural parsing
-//! does not verify the event file. The observation window must satisfy
-//! start <= end; an empty window is valid and simply matches no event.
-//! Device IDs must be unique within the catalog.
+//! does not verify the event file. Format 0.3.0 requires the exposure
+//! block with coverage, objects, and baseline samples. The observation
+//! window must satisfy start <= end; an empty window is valid and simply
+//! matches no event. Device IDs must be unique within the catalog.
 
+use super::exposure::{
+    BaselineSample, ChannelQuality, CoverageSource, ExpectedBoundary, ExposureObject, Quality,
+    Uncertainty,
+};
 use super::integrity::{Integrity, parse_integrity};
 use super::journal::JOURNAL_SCHEMA_VERSION;
 use super::journal_session::{JournalSession, parse_journal_session};
 use super::regions::{RegionObservation, check_region_space, check_region_state};
+use super::scan::parse_nullable_u64;
 use super::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
     parse_id_field, parse_nullable_string, parse_u64_field,
 };
-use super::validate::{ValidationError, check_bounded_text, checked_add};
+use super::validate::{ValidationError, check_bounded_text, check_opaque_id, checked_add};
 
 /// Environment evidence list cap.
 pub const MAX_EVIDENCE_ITEMS: usize = 64;
@@ -37,6 +43,18 @@ pub const MAX_EVIDENCE_REFS: usize = 32;
 pub const SESSION_SCHEMA_VERSION_INTEGRITY: &str = "0.1.4";
 /// Session schema with an optional nameless device filter.
 pub const SESSION_SCHEMA_VERSION_FILTERED: &str = "0.1.5";
+/// Session schema with the exposure block.
+pub const SESSION_SCHEMA_VERSION_EXPOSURE: &str = "0.3.0";
+/// Exposure coverage entries per session.
+pub const MAX_EXPOSURE_SOURCES: usize = 64;
+/// Live exposure objects per session.
+pub const MAX_EXPOSURE_OBJECTS: usize = 65536;
+/// Baseline samples per session.
+pub const MAX_BASELINE_SAMPLES: usize = 1024;
+/// Counters per baseline sample.
+pub const MAX_SAMPLE_COUNTS: usize = 4096;
+/// State evidence handles per exposure object.
+pub const MAX_OBJECT_STATE_EVIDENCE: usize = 4096;
 /// Current session schema without integrity.
 pub const SESSION_SCHEMA_VERSION: &str = "0.1.3";
 /// Previous session schema with correlation relations.
@@ -47,12 +65,13 @@ pub const SESSION_SCHEMA_VERSION_PREV2: &str = "0.1.1";
 /// Every accepted session schema version, journal included: the
 /// single table behind version admission. Adding a version extends
 /// this table; no call site may list versions by hand.
-pub const ACCEPTED_SESSION_VERSIONS: [&str; 6] = [
+pub const ACCEPTED_SESSION_VERSIONS: [&str; 7] = [
     SESSION_SCHEMA_VERSION_PREV2,
     SESSION_SCHEMA_VERSION_PREV,
     SESSION_SCHEMA_VERSION,
     SESSION_SCHEMA_VERSION_INTEGRITY,
     SESSION_SCHEMA_VERSION_FILTERED,
+    SESSION_SCHEMA_VERSION_EXPOSURE,
     JOURNAL_SCHEMA_VERSION,
 ];
 
@@ -139,6 +158,20 @@ pub struct Channel {
     pub reason: String,
     /// Evidence reference labels.
     pub evidence_refs: Vec<String>,
+}
+
+/// Session exposure block (schema 0.3.0): coverage claimed
+/// by catalog sources, live object lifetimes, and bounded
+/// baseline samples sharing the durable capture protocol.
+/// Entries reuse the model-owned structs and validators.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionExposure {
+    /// Coverage claimed per source.
+    pub sources: Vec<CoverageSource>,
+    /// Live object lifetimes.
+    pub objects: Vec<ExposureObject>,
+    /// Bounded baseline samples.
+    pub samples: Vec<BaselineSample>,
 }
 
 /// Terminal stop evidence: the six stages, proved or not.
@@ -315,6 +348,10 @@ pub struct Session {
     pub verdict_loss_bps: i64,
     /// Verdict delivered records.
     pub verdict_delivered: u64,
+    /// True when an exposure block was reported.
+    pub has_exposure: bool,
+    /// Exposure coverage, objects, and samples.
+    pub exposure: SessionExposure,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1317,6 +1354,660 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
     Ok(out)
 }
 
+fn parse_exposure_quality_channel(
+    scan: &mut Scanner,
+    what: &str,
+) -> Result<ChannelQuality, ValidationError> {
+    scan.begin_object(what)?;
+    let mut status = String::new();
+    let mut loss: Option<u64> = None;
+    let mut has_status = false;
+    let mut has_loss = false;
+    if !object_is_empty(scan, what)? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string(what)?;
+            expect_colon(scan, what)?;
+            if key == "status" {
+                if has_status {
+                    return Err(ValidationError::new(what, "duplicate"));
+                }
+                scan.skip_ws();
+                status = scan.parse_string(what)?;
+                has_status = true;
+            } else if key == "loss_count" {
+                if has_loss {
+                    return Err(ValidationError::new(what, "duplicate"));
+                }
+                let parsed = parse_nullable_u64(scan, what)?;
+                if parsed.has {
+                    loss = Some(parsed.value);
+                }
+                has_loss = true;
+            } else {
+                return Err(ValidationError::new(what, "unknown quality field"));
+            }
+            if !object_next(scan, what)? {
+                break;
+            }
+        }
+    }
+    scan.end_object(what)?;
+    if !has_status || !has_loss {
+        return Err(ValidationError::new(what, "missing field"));
+    }
+    Ok(ChannelQuality { status, loss })
+}
+
+fn parse_exposure_quality(scan: &mut Scanner, what: &str) -> Result<Quality, ValidationError> {
+    scan.begin_object(what)?;
+    let mut detail = None;
+    let mut aggregate = None;
+    let mut identity = None;
+    let mut baseline = None;
+    let mut terminal = None;
+    if !object_is_empty(scan, what)? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string(what)?;
+            expect_colon(scan, what)?;
+            let slot = match key.as_str() {
+                "detail" => &mut detail,
+                "aggregate" => &mut aggregate,
+                "identity" => &mut identity,
+                "baseline" => &mut baseline,
+                "terminal" => &mut terminal,
+                _ => return Err(ValidationError::new(what, "unknown quality field")),
+            };
+            if slot.is_some() {
+                return Err(ValidationError::new(what, "duplicate"));
+            }
+            *slot = Some(parse_exposure_quality_channel(scan, what)?);
+            if !object_next(scan, what)? {
+                break;
+            }
+        }
+    }
+    scan.end_object(what)?;
+    match (detail, aggregate, identity, baseline, terminal) {
+        (Some(detail), Some(aggregate), Some(identity), Some(baseline), Some(terminal)) => {
+            Ok([detail, aggregate, identity, baseline, terminal])
+        }
+        _ => Err(ValidationError::new(what, "missing field")),
+    }
+}
+
+fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, ValidationError> {
+    const WHAT: &str = "exposure.sources";
+    scan.begin_object(WHAT)?;
+    let mut out = CoverageSource {
+        source_id: String::new(),
+        capability: String::new(),
+        profile_id: String::new(),
+        subject_id: String::new(),
+        platform_cell: String::new(),
+        address_namespace: String::new(),
+        phase: String::new(),
+        status: String::new(),
+        reason: String::new(),
+        window_start_ns: 0,
+        window_end_ns: 0,
+        quality: [
+            ChannelQuality {
+                status: String::new(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: String::new(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: String::new(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: String::new(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: String::new(),
+                loss: None,
+            },
+        ],
+    };
+    let mut seen = [false; 11];
+    if !object_is_empty(scan, WHAT)? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string(WHAT)?;
+            expect_colon(scan, WHAT)?;
+            let slot = match key.as_str() {
+                "source_id" => 0,
+                "capability" => 1,
+                "profile_id" => 2,
+                "subject_id" => 3,
+                "platform_cell" => 4,
+                "address_namespace" => 5,
+                "phase" => 6,
+                "status" => 7,
+                "reason" => 8,
+                "window" => 9,
+                "quality" => 10,
+                _ => return Err(ValidationError::new(WHAT, "unknown coverage field")),
+            };
+            if seen[slot] {
+                return Err(ValidationError::new(WHAT, "duplicate"));
+            }
+            seen[slot] = true;
+            match slot {
+                0 => {
+                    scan.skip_ws();
+                    out.source_id = scan.parse_string(WHAT)?;
+                }
+                1 => {
+                    scan.skip_ws();
+                    out.capability = scan.parse_string(WHAT)?;
+                }
+                2 => out.profile_id = parse_id_field(scan, WHAT)?,
+                3 => {
+                    scan.skip_ws();
+                    out.subject_id = scan.parse_string(WHAT)?;
+                }
+                4 => {
+                    scan.skip_ws();
+                    out.platform_cell = scan.parse_string(WHAT)?;
+                }
+                5 => {
+                    scan.skip_ws();
+                    out.address_namespace = scan.parse_string(WHAT)?;
+                }
+                6 => {
+                    scan.skip_ws();
+                    out.phase = scan.parse_string(WHAT)?;
+                }
+                7 => {
+                    scan.skip_ws();
+                    out.status = scan.parse_string(WHAT)?;
+                }
+                8 => {
+                    scan.skip_ws();
+                    out.reason = scan.parse_string(WHAT)?;
+                }
+                9 => {
+                    scan.begin_object(WHAT)?;
+                    let mut has_start = false;
+                    let mut has_end = false;
+                    if !object_is_empty(scan, WHAT)? {
+                        loop {
+                            scan.skip_ws();
+                            let key = scan.parse_string(WHAT)?;
+                            expect_colon(scan, WHAT)?;
+                            if key == "start_ns" {
+                                if has_start {
+                                    return Err(ValidationError::new(WHAT, "duplicate"));
+                                }
+                                out.window_start_ns = parse_u64_field(scan, WHAT)?;
+                                has_start = true;
+                            } else if key == "end_ns" {
+                                if has_end {
+                                    return Err(ValidationError::new(WHAT, "duplicate"));
+                                }
+                                out.window_end_ns = parse_u64_field(scan, WHAT)?;
+                                has_end = true;
+                            } else {
+                                return Err(ValidationError::new(WHAT, "unknown window field"));
+                            }
+                            if !object_next(scan, WHAT)? {
+                                break;
+                            }
+                        }
+                    }
+                    scan.end_object(WHAT)?;
+                    if !has_start || !has_end {
+                        return Err(ValidationError::new(WHAT, "missing field"));
+                    }
+                }
+                _ => out.quality = parse_exposure_quality(scan, WHAT)?,
+            }
+            if !object_next(scan, WHAT)? {
+                break;
+            }
+        }
+    }
+    scan.end_object(WHAT)?;
+    if seen.iter().any(|seen| !seen) {
+        return Err(ValidationError::new(WHAT, "missing field"));
+    }
+    out.validate()
+        .map_err(|err| ValidationError::new(format!("{WHAT}.{}", err.what), err.message))?;
+    Ok(out)
+}
+
+fn parse_expected_boundary(scan: &mut Scanner) -> Result<ExpectedBoundary, ValidationError> {
+    const WHAT: &str = "exposure.objects.expected_boundary";
+    scan.begin_object(WHAT)?;
+    let mut boundary_type = String::new();
+    let mut reference = String::new();
+    let mut has_type = false;
+    let mut has_reference = false;
+    if !object_is_empty(scan, WHAT)? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string(WHAT)?;
+            expect_colon(scan, WHAT)?;
+            if key == "boundary_type" {
+                if has_type {
+                    return Err(ValidationError::new(WHAT, "duplicate"));
+                }
+                scan.skip_ws();
+                boundary_type = scan.parse_string(WHAT)?;
+                has_type = true;
+            } else if key == "reference" {
+                if has_reference {
+                    return Err(ValidationError::new(WHAT, "duplicate"));
+                }
+                reference = parse_id_field(scan, WHAT)?;
+                has_reference = true;
+            } else {
+                return Err(ValidationError::new(WHAT, "unknown boundary field"));
+            }
+            if !object_next(scan, WHAT)? {
+                break;
+            }
+        }
+    }
+    scan.end_object(WHAT)?;
+    if !has_type || !has_reference {
+        return Err(ValidationError::new(WHAT, "missing field"));
+    }
+    Ok(ExpectedBoundary {
+        boundary_type,
+        reference,
+    })
+}
+
+fn parse_uncertainty(scan: &mut Scanner, what: &str) -> Result<Uncertainty, ValidationError> {
+    scan.begin_object(what)?;
+    let mut out = Uncertainty {
+        alias_unknown: false,
+        reuse_unknown: false,
+        loss_unknown: false,
+        events_missed: false,
+    };
+    let mut seen = [false; 4];
+    if !object_is_empty(scan, what)? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string(what)?;
+            expect_colon(scan, what)?;
+            let slot = match key.as_str() {
+                "alias_unknown" => 0,
+                "reuse_unknown" => 1,
+                "loss_unknown" => 2,
+                "events_missed" => 3,
+                _ => return Err(ValidationError::new(what, "unknown uncertainty field")),
+            };
+            if seen[slot] {
+                return Err(ValidationError::new(what, "duplicate"));
+            }
+            seen[slot] = true;
+            scan.skip_ws();
+            let value = scan.parse_bool(what)?;
+            match slot {
+                0 => out.alias_unknown = value,
+                1 => out.reuse_unknown = value,
+                2 => out.loss_unknown = value,
+                _ => out.events_missed = value,
+            }
+            if !object_next(scan, what)? {
+                break;
+            }
+        }
+    }
+    scan.end_object(what)?;
+    if seen.iter().any(|seen| !seen) {
+        return Err(ValidationError::new(what, "missing field"));
+    }
+    Ok(out)
+}
+
+fn parse_exposure_object(scan: &mut Scanner) -> Result<ExposureObject, ValidationError> {
+    const WHAT: &str = "exposure.objects";
+    scan.begin_object(WHAT)?;
+    let mut out = ExposureObject {
+        object_token: String::new(),
+        generation: 0,
+        object_class: String::new(),
+        namespace: String::new(),
+        origin_source: String::new(),
+        lifecycle_status: String::new(),
+        state: String::new(),
+        state_evidence: Vec::new(),
+        expected_boundary: None,
+        uncertainty: Uncertainty {
+            alias_unknown: false,
+            reuse_unknown: false,
+            loss_unknown: false,
+            events_missed: false,
+        },
+    };
+    // Nine required keys plus the optional boundary.
+    let mut seen = [false; 9];
+    if !object_is_empty(scan, WHAT)? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string(WHAT)?;
+            expect_colon(scan, WHAT)?;
+            match key.as_str() {
+                "object_token" => {
+                    if seen[0] {
+                        return Err(ValidationError::new(WHAT, "duplicate"));
+                    }
+                    out.object_token = parse_id_field(scan, WHAT)?;
+                    seen[0] = true;
+                }
+                "generation" => {
+                    if seen[1] {
+                        return Err(ValidationError::new(WHAT, "duplicate"));
+                    }
+                    out.generation = parse_u64_field(scan, WHAT)?;
+                    seen[1] = true;
+                }
+                "object_class" => {
+                    if seen[2] {
+                        return Err(ValidationError::new(WHAT, "duplicate"));
+                    }
+                    scan.skip_ws();
+                    out.object_class = scan.parse_string(WHAT)?;
+                    seen[2] = true;
+                }
+                "namespace" => {
+                    if seen[3] {
+                        return Err(ValidationError::new(WHAT, "duplicate"));
+                    }
+                    scan.skip_ws();
+                    out.namespace = scan.parse_string(WHAT)?;
+                    seen[3] = true;
+                }
+                "origin_source" => {
+                    if seen[4] {
+                        return Err(ValidationError::new(WHAT, "duplicate"));
+                    }
+                    scan.skip_ws();
+                    out.origin_source = scan.parse_string(WHAT)?;
+                    seen[4] = true;
+                }
+                "lifecycle_status" => {
+                    if seen[5] {
+                        return Err(ValidationError::new(WHAT, "duplicate"));
+                    }
+                    scan.skip_ws();
+                    out.lifecycle_status = scan.parse_string(WHAT)?;
+                    seen[5] = true;
+                }
+                "state" => {
+                    if seen[6] {
+                        return Err(ValidationError::new(WHAT, "duplicate"));
+                    }
+                    out.state = parse_id_field(scan, WHAT)?;
+                    seen[6] = true;
+                }
+                "state_evidence" => {
+                    if seen[7] {
+                        return Err(ValidationError::new(WHAT, "duplicate"));
+                    }
+                    scan.begin_array(WHAT)?;
+                    if !array_is_empty(scan, WHAT)? {
+                        loop {
+                            scan.skip_ws();
+                            out.state_evidence.push(parse_id_field(scan, WHAT)?);
+                            if out.state_evidence.len() > MAX_OBJECT_STATE_EVIDENCE {
+                                return Err(ValidationError::new(WHAT, "too many items"));
+                            }
+                            if !array_next(scan, WHAT)? {
+                                break;
+                            }
+                        }
+                    }
+                    scan.end_array(WHAT)?;
+                    seen[7] = true;
+                }
+                "expected_boundary" => {
+                    if out.expected_boundary.is_some() {
+                        return Err(ValidationError::new(WHAT, "duplicate"));
+                    }
+                    out.expected_boundary = Some(parse_expected_boundary(scan)?);
+                }
+                "uncertainty" => {
+                    if seen[8] {
+                        return Err(ValidationError::new(WHAT, "duplicate"));
+                    }
+                    out.uncertainty = parse_uncertainty(scan, WHAT)?;
+                    seen[8] = true;
+                }
+                _ => return Err(ValidationError::new(WHAT, "unknown object field")),
+            }
+            if !object_next(scan, WHAT)? {
+                break;
+            }
+        }
+    }
+    scan.end_object(WHAT)?;
+    if seen.iter().any(|seen| !seen) {
+        return Err(ValidationError::new(WHAT, "missing field"));
+    }
+    out.validate()
+        .map_err(|err| ValidationError::new(format!("{WHAT}.{}", err.what), err.message))?;
+    Ok(out)
+}
+
+fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, ValidationError> {
+    const WHAT: &str = "exposure.samples";
+    scan.begin_object(WHAT)?;
+    let mut out = BaselineSample {
+        sample_id: String::new(),
+        source_id: String::new(),
+        start_time: 0,
+        end_time: 0,
+        scope: String::new(),
+        counts: Vec::new(),
+        units: String::new(),
+        visited: 0,
+        returned: 0,
+        bounded: false,
+        atomicity: String::new(),
+        quality: [
+            ChannelQuality {
+                status: String::new(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: String::new(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: String::new(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: String::new(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: String::new(),
+                loss: None,
+            },
+        ],
+    };
+    let mut seen = [false; 12];
+    if !object_is_empty(scan, WHAT)? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string(WHAT)?;
+            expect_colon(scan, WHAT)?;
+            let slot = match key.as_str() {
+                "sample_id" => 0,
+                "source_id" => 1,
+                "start_time" => 2,
+                "end_time" => 3,
+                "scope" => 4,
+                "counts" => 5,
+                "units" => 6,
+                "visited" => 7,
+                "returned" => 8,
+                "bounded" => 9,
+                "atomicity" => 10,
+                "quality" => 11,
+                _ => return Err(ValidationError::new(WHAT, "unknown sample field")),
+            };
+            if seen[slot] {
+                return Err(ValidationError::new(WHAT, "duplicate"));
+            }
+            seen[slot] = true;
+            match slot {
+                0 => out.sample_id = parse_id_field(scan, WHAT)?,
+                1 => {
+                    scan.skip_ws();
+                    out.source_id = scan.parse_string(WHAT)?;
+                }
+                2 => out.start_time = parse_u64_field(scan, WHAT)?,
+                3 => out.end_time = parse_u64_field(scan, WHAT)?,
+                4 => out.scope = parse_id_field(scan, WHAT)?,
+                5 => {
+                    scan.begin_object(WHAT)?;
+                    if !object_is_empty(scan, WHAT)? {
+                        loop {
+                            scan.skip_ws();
+                            let name = scan.parse_string(WHAT)?;
+                            check_opaque_id(&name)
+                                .map_err(|inner| ValidationError::wrap(WHAT, &inner))?;
+                            expect_colon(scan, WHAT)?;
+                            let value = parse_u64_field(scan, WHAT)?;
+                            out.counts.push((name, value));
+                            if out.counts.len() > MAX_SAMPLE_COUNTS {
+                                return Err(ValidationError::new(WHAT, "too many items"));
+                            }
+                            if !object_next(scan, WHAT)? {
+                                break;
+                            }
+                        }
+                    }
+                    scan.end_object(WHAT)?;
+                }
+                6 => {
+                    scan.skip_ws();
+                    out.units = scan.parse_string(WHAT)?;
+                }
+                7 => out.visited = parse_u64_field(scan, WHAT)?,
+                8 => out.returned = parse_u64_field(scan, WHAT)?,
+                9 => {
+                    scan.skip_ws();
+                    out.bounded = scan.parse_bool(WHAT)?;
+                }
+                10 => {
+                    scan.skip_ws();
+                    out.atomicity = scan.parse_string(WHAT)?;
+                }
+                _ => out.quality = parse_exposure_quality(scan, WHAT)?,
+            }
+            if !object_next(scan, WHAT)? {
+                break;
+            }
+        }
+    }
+    scan.end_object(WHAT)?;
+    if seen.iter().any(|seen| !seen) {
+        return Err(ValidationError::new(WHAT, "missing field"));
+    }
+    out.validate()
+        .map_err(|err| ValidationError::new(format!("{WHAT}.{}", err.what), err.message))?;
+    Ok(out)
+}
+
+fn parse_exposure(scan: &mut Scanner) -> Result<SessionExposure, ValidationError> {
+    const WHAT: &str = "exposure";
+    scan.begin_object(WHAT)?;
+    let mut out = SessionExposure::default();
+    let mut has_sources = false;
+    let mut has_objects = false;
+    let mut has_samples = false;
+    if !object_is_empty(scan, WHAT)? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string(WHAT)?;
+            expect_colon(scan, WHAT)?;
+            if key == "sources" {
+                if has_sources {
+                    return Err(ValidationError::new(WHAT, "duplicate"));
+                }
+                scan.begin_array(WHAT)?;
+                if !array_is_empty(scan, WHAT)? {
+                    loop {
+                        scan.skip_ws();
+                        out.sources.push(parse_coverage_source(scan)?);
+                        if out.sources.len() > MAX_EXPOSURE_SOURCES {
+                            return Err(ValidationError::new(WHAT, "too many items"));
+                        }
+                        if !array_next(scan, WHAT)? {
+                            break;
+                        }
+                    }
+                }
+                scan.end_array(WHAT)?;
+                has_sources = true;
+            } else if key == "objects" {
+                if has_objects {
+                    return Err(ValidationError::new(WHAT, "duplicate"));
+                }
+                scan.begin_array(WHAT)?;
+                if !array_is_empty(scan, WHAT)? {
+                    loop {
+                        scan.skip_ws();
+                        out.objects.push(parse_exposure_object(scan)?);
+                        if out.objects.len() > MAX_EXPOSURE_OBJECTS {
+                            return Err(ValidationError::new(WHAT, "too many items"));
+                        }
+                        if !array_next(scan, WHAT)? {
+                            break;
+                        }
+                    }
+                }
+                scan.end_array(WHAT)?;
+                has_objects = true;
+            } else if key == "baseline_samples" {
+                if has_samples {
+                    return Err(ValidationError::new(WHAT, "duplicate"));
+                }
+                scan.begin_array(WHAT)?;
+                if !array_is_empty(scan, WHAT)? {
+                    loop {
+                        scan.skip_ws();
+                        out.samples.push(parse_baseline_sample(scan)?);
+                        if out.samples.len() > MAX_BASELINE_SAMPLES {
+                            return Err(ValidationError::new(WHAT, "too many items"));
+                        }
+                        if !array_next(scan, WHAT)? {
+                            break;
+                        }
+                    }
+                }
+                scan.end_array(WHAT)?;
+                has_samples = true;
+            } else {
+                return Err(ValidationError::new(WHAT, "unknown exposure field"));
+            }
+            if !object_next(scan, WHAT)? {
+                break;
+            }
+        }
+    }
+    scan.end_object(WHAT)?;
+    if !has_sources || !has_objects || !has_samples {
+        return Err(ValidationError::new(WHAT, "missing field"));
+    }
+    Ok(out)
+}
+
 fn parse_device_catalog(scan: &mut Scanner) -> Result<Vec<DeviceEntry>, ValidationError> {
     scan.begin_object("device_catalog")?;
     let mut out: Vec<DeviceEntry> = Vec::new();
@@ -1933,6 +2624,12 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 }
                 parse_verdict(&mut scan, &mut out)?;
                 has_verdict_key = true;
+            } else if key == "exposure" {
+                if out.has_exposure {
+                    return Err(ValidationError::new("exposure", "duplicate"));
+                }
+                out.exposure = parse_exposure(&mut scan)?;
+                out.has_exposure = true;
             } else {
                 return Err(ValidationError::new("session", "unknown session field"));
             }
@@ -1971,6 +2668,18 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     if (out_version == JOURNAL_SCHEMA_VERSION) != out.has_journal {
         return Err(ValidationError::new("journal", "requires schema 0.2.0"));
     }
+    if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE) != out.has_exposure {
+        return Err(ValidationError::new("exposure", "requires schema 0.3.0"));
+    }
+    if out.has_integrity
+        && out.integrity.has_exposure_fact
+        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
+    {
+        return Err(ValidationError::new(
+            "capture.integrity.kinds",
+            "requires schema 0.3.0",
+        ));
+    }
     if out.has_journal {
         out.journal.window(out.window_start_ns, out.finalized)?;
         if out.journal.observation_end_ns != out.window_end_ns {
@@ -1983,6 +2692,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     if out.has_integrity
         && out_version != SESSION_SCHEMA_VERSION_INTEGRITY
         && out_version != SESSION_SCHEMA_VERSION_FILTERED
+        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
         && out_version != JOURNAL_SCHEMA_VERSION
     {
         return Err(ValidationError::new(
@@ -1990,7 +2700,9 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             "required only by schema 0.1.4",
         ));
     }
-    if (out_version == SESSION_SCHEMA_VERSION_INTEGRITY || out_version == JOURNAL_SCHEMA_VERSION)
+    if (out_version == SESSION_SCHEMA_VERSION_INTEGRITY
+        || out_version == SESSION_SCHEMA_VERSION_EXPOSURE
+        || out_version == JOURNAL_SCHEMA_VERSION)
         && !out.has_integrity
     {
         return Err(ValidationError::new(
@@ -2033,6 +2745,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     if out_version != SESSION_SCHEMA_VERSION
         && out_version != SESSION_SCHEMA_VERSION_INTEGRITY
         && out_version != SESSION_SCHEMA_VERSION_FILTERED
+        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
         && out_version != JOURNAL_SCHEMA_VERSION
     {
         if out.has_verdict {
@@ -2079,6 +2792,8 @@ mod tests {
         include_str!("../../tests/fixtures/reader/f6-absent-driver/session.json");
     const BASELINE_WINDOW: &str =
         include_str!("../../tests/fixtures/reader/baseline-after-window/session.json");
+    const EXPOSURE_030: &str =
+        include_str!("../../tests/fixtures/reader/exposure-030/session.json");
 
     fn parse(text: &str) -> Result<Session, ValidationError> {
         parse_session(text.as_bytes())
@@ -2087,6 +2802,102 @@ mod tests {
     fn err_of(text: &str) -> (String, String) {
         let err = parse(text).unwrap_err();
         (err.what, err.message)
+    }
+
+    #[test]
+    fn fixture_exposure_030_values() {
+        let s = parse(EXPOSURE_030).unwrap();
+        assert!(s.has_exposure);
+        assert_eq!(s.exposure.sources.len(), 1);
+        let source = &s.exposure.sources[0];
+        assert_eq!(source.source_id, "sharing-census");
+        assert_eq!(source.capability, "census");
+        assert_eq!(source.status, "available");
+        assert_eq!(source.reason, "none");
+        assert_eq!(source.window_start_ns, 10);
+        assert_eq!(source.window_end_ns, 20);
+        assert!(s.exposure.objects.is_empty());
+        assert_eq!(s.exposure.samples.len(), 1);
+        let sample = &s.exposure.samples[0];
+        assert_eq!(sample.sample_id, "sample-1");
+        assert_eq!(sample.source_id, "sharing-census");
+        assert_eq!(sample.counts, vec![("pool-used-bytes".to_string(), 0)]);
+        assert_eq!(sample.units, "bytes");
+        assert_eq!(sample.visited, 7);
+        assert_eq!(sample.returned, 1);
+        assert!(sample.bounded);
+        assert_eq!(sample.atomicity, "interval");
+    }
+
+    #[test]
+    fn kinds_fact_key_needs_schema_030() {
+        // The exposure_fact kinds key exists only on
+        // 0.3.0 sessions (frozen schema): a legacy
+        // session carrying it refuses even at zero,
+        // while 0.3.0 accepts an explicit zero.
+        let with_key = SEALED.replacen(
+            "\"counter_snapshot\": \"0\"",
+            "\"counter_snapshot\": \"0\", \"exposure_fact\": \"0\"",
+            1,
+        );
+        assert_eq!(
+            err_of(&with_key),
+            (
+                "capture.integrity.kinds".to_string(),
+                "requires schema 0.3.0".to_string()
+            )
+        );
+        let allowed = EXPOSURE_030.replacen(
+            "\"counter_snapshot\": \"0\"",
+            "\"counter_snapshot\": \"0\", \"exposure_fact\": \"0\"",
+            1,
+        );
+        parse_session(allowed.as_bytes()).expect("0.3.0 explicit zero parses");
+    }
+
+    #[test]
+    fn exposure_block_needs_schema_030() {
+        // 0.3.0 without the block, and the block on older
+        // versions, both refuse: version and block match
+        // exactly, like the journal gate.
+        let cut = EXPOSURE_030
+            .rfind(",\n  \"exposure\": {")
+            .expect("fixture carries the block last");
+        let no_block = format!("{}\n}}\n", &EXPOSURE_030[..cut]);
+        assert_eq!(
+            err_of(&no_block),
+            ("exposure".to_string(), "requires schema 0.3.0".to_string())
+        );
+        let old_version = EXPOSURE_030.replacen("\"0.3.0\"", "\"0.1.4\"", 1);
+        assert_eq!(
+            err_of(&old_version),
+            ("exposure".to_string(), "requires schema 0.3.0".to_string())
+        );
+    }
+
+    #[test]
+    fn exposure_entries_refuse_cleanly() {
+        // Bad enums, unknown keys, and duplicates refuse
+        // with the exposure path attached.
+        let bad_unit = EXPOSURE_030.replacen("\"units\": \"bytes\"", "\"units\": \"furlongs\"", 1);
+        let (what, _) = err_of(&bad_unit);
+        assert!(what.starts_with("exposure.samples"), "{what}");
+        let bad_key = EXPOSURE_030.replacen("\"sample_id\":", "\"sample_idx\":", 1);
+        let (what, message) = err_of(&bad_key);
+        assert_eq!(what, "exposure.samples");
+        assert!(
+            message.contains("unknown") || message.contains("missing"),
+            "{message}"
+        );
+        let dup = EXPOSURE_030.replacen(
+            "\"objects\": [],",
+            "\"objects\": [],\n  \"objects\": [],",
+            1,
+        );
+        assert_eq!(
+            err_of(&dup),
+            ("exposure".to_string(), "duplicate".to_string())
+        );
     }
 
     #[test]

@@ -702,7 +702,7 @@ Example:
   sudo memveil bind-profile --output my-host.json --object attempt.bpf.o
   sudo memveil bind-profile --output my-host.json --object attempt.bpf.o --profile-id my-host
 "#;
-    const VERSION_OUT: &str = r#"memveil-0.2.0
+    const VERSION_OUT: &str = r#"memveil-0.3.0
 "#;
     let cases: &[(&[&str], &str, i32)] = &[
         (&["--help"], TOP_HELP, 0),
@@ -1145,6 +1145,38 @@ fn doctor_json_shape_and_schema() {
         "{}",
         String::from_utf8_lossy(&check.stderr)
     );
+    // Unwired planned ids ride the same schema: a channel-less row
+    // must validate too, with the shared unsupported code.
+    let out = run(
+        &bin(),
+        &[
+            "doctor",
+            "--json",
+            "--profiles-dir",
+            "profiles",
+            "--capability",
+            "attempt-trace,dma-paths",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("capability dma-paths has no record channel"));
+    let tmp = std::env::temp_dir().join(format!("memveil-doctor-{}.json", std::process::id()));
+    std::fs::write(&tmp, &out.stdout).expect("write doctor json");
+    let schema = repo_root().join("schemas/doctor-v0.1.1.schema.json");
+    let check = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("import json,jsonschema,sys; jsonschema.validate(json.load(open(sys.argv[1])), json.load(open(sys.argv[2])))")
+        .arg(&tmp)
+        .arg(schema)
+        .output()
+        .expect("run jsonschema");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 }
 
 #[test]
@@ -1181,7 +1213,7 @@ fn doctor_usage_errors() {
     );
     assert_eq!(
         out.stderr,
-        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all\n"
+        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all\n"
     );
 }
 
@@ -1279,7 +1311,7 @@ fn bind_refusals() {
     assert_eq!(bad.status.code(), Some(2));
     assert_eq!(
         bad.stderr,
-        b"memveil bind-profile: unknown capability: bogus-cap; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all\n"
+        b"memveil bind-profile: unknown capability: bogus-cap; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all\n"
     );
     // The inline spelling shares the spaced error path.
     let output_eq = format!("--output={path}");

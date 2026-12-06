@@ -1,0 +1,1 @@
+{"case": "mixed-ordinary-census", "description": "A mixed ordinary plus shipped-exposure list keeps the attempt dependency and selects.", "expected": {"device": null, "exit": 0, "reason": null, "requires_attempt_hook": true, "selected": ["attempt-trace", "census"]}, "selection": {"capabilities": "attempt-trace,census", "device": null, "legacy": false}}

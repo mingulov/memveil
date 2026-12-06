@@ -1251,19 +1251,17 @@ pub fn parse_integrity_seal(text: &str) -> Result<IntegritySeal, SealError> {
     };
     let mut table: Vec<(String, u64)> = Vec::new();
     for name in INTEGRITY_KINDS {
-        let Some(JsonValue::Str(text)) = find_field(kinds, name) else {
+        let Some(found) = find_field(kinds, name) else {
+            // Only the exposure-fact extension key may be
+            // absent (a fact-free stream keeps the ten-key
+            // table); consumers treat a missing entry as
+            // zero, like the model parser.
+            if name == EXPOSURE_FACT_KIND {
+                continue;
+            }
             return Err(SealError::new("kinds", "missing kind"));
         };
-        if !is_canonical_u64(text) {
-            return Err(SealError::new("kinds", "non-canonical u64"));
-        }
-        let count = text
-            .parse::<u64>()
-            .map_err(|_| SealError::new("kinds", "non-canonical u64"))?;
-        table.push((name.to_string(), count));
-    }
-    if let Some(extra) = find_field(kinds, EXPOSURE_FACT_KIND) {
-        let JsonValue::Str(text) = extra else {
+        let JsonValue::Str(text) = found else {
             return Err(SealError::new("kinds", "expected decimal string"));
         };
         if !is_canonical_u64(text) {
@@ -1272,7 +1270,7 @@ pub fn parse_integrity_seal(text: &str) -> Result<IntegritySeal, SealError> {
         let count = text
             .parse::<u64>()
             .map_err(|_| SealError::new("kinds", "non-canonical u64"))?;
-        table.push((EXPOSURE_FACT_KIND.to_string(), count));
+        table.push((name.to_string(), count));
     }
     if kinds.len() != table.len() {
         return Err(SealError::new("kinds", "unknown kind"));
@@ -2814,9 +2812,10 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     let seal_text =
         String::from_utf8(rendered).map_err(|_| SealError::new("integrity", "invalid text"))?;
     let seal = parse_integrity_seal(&seal_text)?;
-    // The model integrity parser admits exactly the ten legacy
-    // kinds; a non-exposure seal census naming exposure_fact
-    // matches no contract and fails closed, like any census gap.
+    // The model integrity parser admits the ten legacy kinds
+    // plus the optional exposure-fact extension key; a
+    // non-exposure seal census naming exposure_fact matches
+    // no contract and fails closed, like any census gap.
     let stray_fact_key = contract != Some(SealContract::Exposure)
         && seal
             .kinds
@@ -4893,12 +4892,6 @@ mod tests {
             }
             table.push_str(&format!("\"{name}\":\"{committed}\""));
         }
-        let facts = counts
-            .iter()
-            .find(|(seen, _)| *seen == EXPOSURE_FACT_KIND)
-            .map(|(_, total)| *total)
-            .unwrap_or(0);
-        table.push_str(&format!(",\"{EXPOSURE_FACT_KIND}\":\"{facts}\""));
         let integrity = format!(
             "{{\"algorithm\":\"sha256\",\"events_bytes\":\"{bytes}\",\"line_count\":\"{count}\",\
             \"first_seq\":\"0\",\"last_seq\":\"{}\",\"events_sha256\":\"{digest}\",\
@@ -4928,15 +4921,20 @@ mod tests {
         let digest = sha256_hex(literal.as_bytes());
         let count = lines.len() as u64;
         let mut table = String::new();
-        for (index, name) in INTEGRITY_KINDS.iter().enumerate() {
+        let mut first = true;
+        for name in INTEGRITY_KINDS {
+            if name == EXPOSURE_FACT_KIND {
+                continue;
+            }
             let committed = counts
                 .iter()
-                .find(|(seen, _)| seen == name)
+                .find(|(seen, _)| *seen == name)
                 .map(|(_, total)| *total)
                 .unwrap_or(0);
-            if index > 0 {
+            if !first {
                 table.push(',');
             }
+            first = false;
             table.push_str(&format!("\"{name}\":\"{committed}\""));
         }
         let integrity = format!(

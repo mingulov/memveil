@@ -19,6 +19,7 @@ use crate::capture::reader::{
     ReaderLimits, read_capture, read_capture_os, read_remedy,
 };
 use crate::cli::durations::parse_duration_ns;
+use crate::model::exposure::{JOURNAL_CAPABILITIES, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
 use crate::model::report::{Report, apply_checkpoint, apply_integrity};
 use crate::platform::stdout::write_stdout;
 use crate::render::json::render_journal_json;
@@ -519,15 +520,22 @@ pub fn expand_flag_eq_os(args: &[OsString], value_flags: &[&[u8]]) -> Vec<OsStri
 }
 
 /// Accepted `--capability` ids: the three record channels, the two
-/// journal-only names (parseable, refused later as channel-less),
-/// and the `all` alias.
-pub const CAPABILITY_IDS: &str =
-    "attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all";
+/// journal-only names and the seven planned names (all parseable,
+/// refused later as channel-less), and the `all` alias. Built
+/// from the model-owned family lists so the error vocabulary
+/// cannot drift from the parser.
+pub fn capability_ids() -> String {
+    let mut ids: Vec<&str> = ORDINARY_CAPABILITIES.to_vec();
+    ids.extend(JOURNAL_CAPABILITIES.iter());
+    ids.extend(PLANNED_CAPABILITIES.iter());
+    ids.push("all");
+    ids.join(", ")
+}
 
 /// Usage detail for a rejected `--capability` list: the parser reason
 /// plus the accepted ids, so the error teaches the vocabulary.
 pub fn invalid_capability_message(err: &str) -> String {
-    format!("{err}; valid capabilities: {CAPABILITY_IDS}")
+    format!("{err}; valid capabilities: {}", capability_ids())
 }
 
 /// Strict decimal limit: 1..cap, no leading zeros.
@@ -1271,7 +1279,7 @@ mod tests {
         assert_eq!(
             msg,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, conversion-observe, conversion-journal, all"
+             copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
         );
     }
 

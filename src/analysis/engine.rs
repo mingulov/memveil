@@ -120,13 +120,23 @@ pub fn budget_rows(rows: &[Metric], budget: i64) -> TruncatedRows {
 /// Tracker notes share one 256-note budget: keep the first
 /// notes in merge order and summarize the rest. When rows
 /// were withheld, their disclosure reserves the last slot so
-/// the omission notice always survives capping.
-pub fn finalize_limitations(notes: &[String], withheld_rows: usize) -> Vec<String> {
+/// the omission notice always survives capping. Reports
+/// carrying exposure reserve one more slot: the JSON
+/// renderer appends the exposure-omission note after this
+/// merge, and the 256 bound must hold there too.
+pub fn finalize_limitations(
+    notes: &[String],
+    withheld_rows: usize,
+    reserve_exposure: bool,
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut room = MAX_REPORT_LIMITATIONS as i64;
     let mut extra = String::new();
     if withheld_rows > 0 {
         extra = format!("{withheld_rows} metric rows withheld (4096-row report budget).");
+        room -= 1;
+    }
+    if reserve_exposure {
         room -= 1;
     }
     if notes.len() as i64 > room {
@@ -402,7 +412,8 @@ impl Analyzer {
         // Merged tracker notes share one 256-note schema budget;
         // the row-budget disclosure keeps the last slot, then
         // every note is capped at 1024 codepoints.
-        rep.limitations = finalize_limitations(&rep.limitations.clone(), withheld_rows);
+        rep.limitations =
+            finalize_limitations(&rep.limitations.clone(), withheld_rows, rep.has_exposure);
         for n in rep.limitations.iter_mut() {
             *n = truncate_note(n);
         }
@@ -417,7 +428,7 @@ mod tests {
     use crate::model::event::Event;
     use crate::model::metric::Metric;
     use crate::model::report::Report;
-    use crate::model::session::{Channel, Session};
+    use crate::model::session::{Capability, Channel, Session};
 
     fn fixture(rel: &str) -> String {
         format!("{}/{rel}", env!("CARGO_MANIFEST_DIR"))
@@ -451,6 +462,10 @@ mod tests {
             q_correlation: channel("complete_for_scope", true),
             q_baseline: channel("not_applicable", false),
             q_terminal: channel("complete_for_scope", false),
+            cap_bounce_attempts: Capability {
+                status: "partial".to_string(),
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
@@ -1509,7 +1524,7 @@ mod tests {
     fn finalize_limitations_keeps_row_disclosure() {
         // Both ceilings at once: 300 tracker notes plus withheld
         // rows still disclose the row omission in the last slot.
-        let capped = finalize_limitations(&notes(300), 17);
+        let capped = finalize_limitations(&notes(300), 17, false);
         assert_eq!(capped.len(), 256);
         assert_eq!(capped[0], "note0");
         assert_eq!(capped[253], "note253");
@@ -1522,19 +1537,35 @@ mod tests {
 
     #[test]
     fn finalize_limitations_without_rows() {
-        let same = finalize_limitations(&notes(10), 0);
+        let same = finalize_limitations(&notes(10), 0, false);
         assert_eq!(same.len(), 10);
         assert_eq!(same[9], "note9");
-        let capped = finalize_limitations(&notes(300), 0);
+        let capped = finalize_limitations(&notes(300), 0, false);
         assert_eq!(capped.len(), 256);
         assert_eq!(capped[254], "note254");
         assert!(capped[255].contains("further limitations withheld"));
-        let edge = finalize_limitations(&notes(255), 5);
+        let edge = finalize_limitations(&notes(255), 5, false);
         assert_eq!(edge.len(), 256);
         assert_eq!(edge[254], "note254");
         assert_eq!(
             edge[255],
             "5 metric rows withheld (4096-row report budget)."
         );
+    }
+
+    #[test]
+    fn finalize_limitations_reserves_exposure_slot() {
+        // A full note merge on an exposure report caps at
+        // 255: the JSON renderer appends the omission note
+        // into the reserved slot, never a 257th entry.
+        let capped = finalize_limitations(&notes(300), 17, true);
+        assert_eq!(capped.len(), 255);
+        assert_eq!(
+            capped[254],
+            "17 metric rows withheld (4096-row report budget)."
+        );
+        let plain = finalize_limitations(&notes(300), 0, true);
+        assert_eq!(plain.len(), 255);
+        assert!(plain[254].contains("further limitations withheld"));
     }
 }

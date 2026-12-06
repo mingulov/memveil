@@ -322,12 +322,12 @@ def expect_uncertainty(left, right):
 
 
 # Frozen census unit vocabulary from the exposure
-# catalog (units ["bytes", "unknown"]): only these labels
-# compare; anything else (a blank label included) refuses
-# as unknown and records the unknown result unit. Count
-# metrics use "unknown": no admitted source freezes an
-# event-count unit, and only a catalog revision may add one.
-KNOWN_UNITS = ("bytes", "unknown")
+# catalog (units ["bytes", "count", "unknown"]): only
+# these labels compare; anything else (a blank label
+# included) refuses as unknown and records the unknown
+# result unit. The 0.1.2 catalog revision froze "count"
+# for event-count metrics.
+KNOWN_UNITS = ("bytes", "count", "unknown")
 
 
 def expect_unit(left, right, class_id, reason):

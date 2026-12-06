@@ -1,0 +1,1 @@
+{"case": "census-selected", "description": "A shipped exposure adapter selects cleanly with no attempt-hook dependency.", "expected": {"device": null, "exit": 0, "reason": null, "requires_attempt_hook": false, "selected": ["census"]}, "selection": {"capabilities": "census", "device": null, "legacy": false}}

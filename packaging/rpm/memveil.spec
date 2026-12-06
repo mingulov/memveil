@@ -13,7 +13,7 @@
 #   cargo build --release --locked --offline   # at the root
 #   scripts/package-tarball.py --out dist
 #   scripts/package-rpm.py --work build/rpm --out dist \
-#       --bundle "$PWD/dist/memveil-0.2.0"
+#       --bundle "$PWD/dist/memveil-0.3.0"
 #
 # The Version tag tracks the engine version printed by
 # `memveil version` (bump together; the package gate fails
@@ -54,7 +54,7 @@ AutoReq: no
 %global __os_install_post %{nil}
 
 Name: memveil
-Version: 0.2.0
+Version: 0.3.0
 # Pinned across hosts: only the build-host header (the
 # packager defines _buildhost to build.invalid). Release
 # keeps the distro %{?dist} expansion, so the same source
@@ -271,6 +271,8 @@ EOF
 %dir /var/lib/memveil/receipts
 
 %changelog
+* Sun Dec 06 2026 Denis Mingulov <denis@mingulov.com> - 0.3.0-1
+- Version 0.3.0 release (census and mapping-inventory exposure channels).
 * Sun Nov 22 2026 Denis Mingulov <denis@mingulov.com> - 0.2.0-1
 - Version 0.2.0 release (Rust userspace, statically linked Aya loader).
 * Sat Nov 21 2026 Denis Mingulov <denis@mingulov.com> - 0.1.1-1

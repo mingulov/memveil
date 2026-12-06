@@ -951,6 +951,7 @@
         "unit": {
           "enum": [
             "bytes",
+            "count",
             "unknown"
           ]
         },

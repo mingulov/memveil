@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """F2-6: the extracted shipping bundle through three phases.
 
-Extracts dist/memveil-0.2.0.tar.gz in the guest, verifies every
+Extracts dist/memveil-0.3.0.tar.gz in the guest, verifies every
 file against MANIFEST.json, and runs the extracted record with
 all three channels through oracle-exact, outer-failure, and
 block+vnet phases in one capture, rendered by the extracted
@@ -43,7 +43,7 @@ from vm_boot import (cleanup, guest_artifact_paths, run_guest,
 
 REPO = os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BUNDLE_VERSION = "0.2.0"
+BUNDLE_VERSION = "0.3.0"
 TARBALL = os.path.join(REPO, "dist",
                        "memveil-%s.tar.gz" % BUNDLE_VERSION)
 MANIFEST = os.path.join(REPO, "dist",

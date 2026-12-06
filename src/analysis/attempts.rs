@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use crate::ENGINE_VERSION;
 use crate::capture::correlation::rollup_correlation;
 use crate::model::event::Event;
+use crate::model::exposure::ExposureFact;
 use crate::model::metric::{Finding, Metric};
 use crate::model::report::{
     LIFECYCLE_LOWER_BOUND_LABEL, Report, ReportCap, ReportEnv, detail_loss_is_lower_bound,
@@ -33,6 +34,7 @@ use crate::model::session::{Capability, Channel, Session, truncate_codepoints};
 use crate::model::validate::{checked_add, format_u64};
 
 const MAX_SUMMANDS: usize = 8;
+const MAX_EXPOSURE_FACTS: usize = 4096;
 const MAX_METRICS: usize = 4096;
 const MAX_COUNTER_GROUPS: usize = 4096;
 const MAX_LIMITATIONS: usize = 256;
@@ -337,6 +339,17 @@ fn detail_metric(
     m
 }
 
+/// True when the attempt channel ran: observed detail
+/// events prove it regardless of the capability claim
+/// (the claim is unattested; the events are what the
+/// verdict counts), otherwise only running statuses
+/// qualify. Unavailable, disabled, and empty (never
+/// persisted; the live template always sets it) all mean
+/// unrun when no events were observed.
+fn attempt_channel_ran(status: &str, events_observed: bool) -> bool {
+    events_observed || matches!(status, "verified" | "partial")
+}
+
 fn unavailable_metric(name: &str, unit: &str, scope: &str, notes: &str) -> Metric {
     Metric {
         name: name.to_string(),
@@ -401,6 +414,8 @@ pub struct AttemptAnalyzer {
     disagree_extra: usize,
     disagree_refs: Vec<String>,
     scope_elided: bool,
+    facts: Vec<ExposureFact>,
+    facts_withheld: usize,
 }
 
 impl AttemptAnalyzer {
@@ -443,6 +458,8 @@ impl AttemptAnalyzer {
             detail_max_ts: 0,
             detail_non_observed: false,
             disagree_text: String::new(),
+            facts: Vec::new(),
+            facts_withheld: 0,
             disagree_extra: 0,
             disagree_refs: Vec::new(),
             scope_elided: false,
@@ -515,6 +532,17 @@ impl AttemptAnalyzer {
         } else if ev.kind == "sync_request" {
             self.saw_sync = true;
             self.detail_total += 1;
+        } else if ev.kind == "exposure_fact" {
+            // Exposure records ride the stream but are not
+            // detail events: they accumulate for the report
+            // without feeding the detail verdict. The bound
+            // mirrors the reader entry cap; excess is
+            // counted, never silently kept.
+            if self.facts.len() < MAX_EXPOSURE_FACTS {
+                self.facts.push(ev.fact.clone());
+            } else {
+                self.facts_withheld += 1;
+            }
         }
     }
 
@@ -767,11 +795,19 @@ impl AttemptAnalyzer {
                     .to_string(),
             );
         }
-        let mut scope = plural(
-            self.total_count,
-            "bounce_attempt event",
-            "bounce_attempt events",
+        let ran = attempt_channel_ran(
+            &self.session.cap_bounce_attempts.status,
+            self.total_count > 0,
         );
+        let mut scope = if ran {
+            plural(
+                self.total_count,
+                "bounce_attempt event",
+                "bounce_attempt events",
+            )
+        } else {
+            "attempt source did not run".to_string()
+        };
         if gaps {
             scope += &format!(
                 ", {}",
@@ -782,6 +818,15 @@ impl AttemptAnalyzer {
             scope += ", truncated tail dropped";
         }
         ch.scope = scope;
+        let observed = if ran {
+            plural(
+                self.total_count,
+                "event observed without gaps.",
+                "events observed without gaps.",
+            )
+        } else {
+            "attempt source did not run.".to_string()
+        };
         if gaps {
             ch.reason = plural(
                 self.detail_gaps,
@@ -806,32 +851,18 @@ impl AttemptAnalyzer {
             }
             ch.reason = format!(
                 "Producer detail status {} ({}); {}",
-                producer.status,
-                loss_desc,
-                plural(
-                    self.total_count,
-                    "event observed without gaps.",
-                    "events observed without gaps."
-                )
+                producer.status, loss_desc, observed
             );
         } else if producer.has_loss_count && producer.loss_count > 0 {
             ch.reason = format!(
                 "Producer detail status complete_for_scope (loss {}); {}",
                 format_u64(producer.loss_count),
-                plural(
-                    self.total_count,
-                    "event observed without gaps.",
-                    "events observed without gaps."
-                )
+                observed
             );
         } else if !producer.has_loss_count {
             ch.reason = format!(
                 "Producer detail status complete_for_scope (loss unknown); {}",
-                plural(
-                    self.total_count,
-                    "event observed without gaps.",
-                    "events observed without gaps."
-                )
+                observed
             );
         } else if self.session.synthetic {
             ch.reason = "Authored fixture: no loss.".to_string();
@@ -1183,7 +1214,31 @@ impl AttemptAnalyzer {
             || producer_detail == "complete_for_scope"
             || producer_detail == "partial";
         let all_scope = self.bounded_device_scope(window, ", detail channel");
-        if usable_detail {
+        // Attempt metrics need a running attempt source:
+        // exposure-only captures carry no attempt
+        // evidence, so valued zeros would claim unrun
+        // counts. The unavailable rows keep the gap
+        // explicit like the lifecycle placeholders below.
+        let attempt_ran = attempt_channel_ran(
+            &self.session.cap_bounce_attempts.status,
+            self.total_count > 0,
+        );
+        if !attempt_ran {
+            let ascope = self.bounded_device_scope(window, "");
+            out.metrics.push(unavailable_metric(
+                "bounce_attempts",
+                "count",
+                &ascope,
+                &format!("No attempt source in this {noun}."),
+            ));
+            out.metrics.push(unavailable_metric(
+                "requested_bounce_bytes",
+                "bytes",
+                &ascope,
+                &format!("No attempt source in this {noun}."),
+            ));
+        }
+        if attempt_ran && usable_detail {
             out.metrics.push(detail_metric(
                 "bounce_attempts",
                 "count",
@@ -1201,7 +1256,7 @@ impl AttemptAnalyzer {
                     partial_frag
                 ),
             ));
-        } else {
+        } else if attempt_ran {
             out.metrics.push(detail_metric(
                 "bounce_attempts",
                 "count",
@@ -1225,6 +1280,9 @@ impl AttemptAnalyzer {
         }
         let withheld_devs = ids.len() - detailed;
         for si in 0..detailed {
+            if !attempt_ran {
+                continue;
+            }
             let idx = self.dev_index[&ids[si]];
             let dev_id = self.devs[idx].device_id.clone();
             let dev_count = self.devs[idx].count;
@@ -1254,7 +1312,7 @@ impl AttemptAnalyzer {
                 &note,
             ));
         }
-        if usable_detail && !self.total_overflow {
+        if attempt_ran && usable_detail && !self.total_overflow {
             let text = summand_text(&self.total_summands, self.total_bytes, self.total_count);
             let mut outcome_frag = format!("; allocation outcomes are unavailable in this {noun}.");
             if self.saw_map {
@@ -1277,7 +1335,7 @@ impl AttemptAnalyzer {
                     partial_frag
                 ),
             ));
-        } else if usable_detail {
+        } else if attempt_ran && usable_detail {
             out.metrics.push(detail_metric(
                 "requested_bounce_bytes",
                 "bytes",
@@ -1289,7 +1347,7 @@ impl AttemptAnalyzer {
                 &all_scope,
                 "Requested-byte total exceeds u64 range; value withheld.",
             ));
-        } else {
+        } else if attempt_ran {
             out.metrics.push(detail_metric(
                 "requested_bounce_bytes",
                 "bytes",
@@ -1305,6 +1363,9 @@ impl AttemptAnalyzer {
             ));
         }
         for si in 0..detailed {
+            if !attempt_ran {
+                continue;
+            }
             let idx = self.dev_index[&ids[si]];
             let dev_id = self.devs[idx].device_id.clone();
             let scope = format!("{window}, device {dev_id}, detail channel");
@@ -1835,7 +1896,27 @@ impl AttemptAnalyzer {
                     .to_string(),
             );
         }
+        if self.facts_withheld > 0 {
+            self.note_fixed(format!(
+                "{} exposure fact rows withheld ({}-row report budget).",
+                self.facts_withheld, MAX_EXPOSURE_FACTS
+            ));
+        }
         self.merge_limitations(&mut out);
+        // Exposure renders verbatim from the session block;
+        // analysis adds no derived exposure rows. The block
+        // is final-capture state (the sweep runs at close),
+        // so replay prefixes before the full horizon carry
+        // none: a prefix must never show future measurements.
+        if end_ns == self.session.window_end_ns {
+            out.has_exposure = self.session.has_exposure;
+            out.exposure = self.session.exposure.clone();
+        }
+        // Stream facts ride the consumed prefix (close-time
+        // records naturally fall past early horizons); the
+        // withheld count stays visible, never silent.
+        out.exposure_facts = self.facts.clone();
+        out.exposure_facts_withheld = self.facts_withheld;
         out
     }
 
@@ -1960,8 +2041,13 @@ impl AttemptAnalyzer {
         // notes fill the remaining room in emission order, and any
         // excess collapses into one withheld note. A final backstop
         // truncates defensively so the bound holds absolutely.
+        // Sessions carrying exposure reserve one slot: the JSON
+        // renderer appends the exposure-omission note after the
+        // merge, and the bound must hold there too. Prefixes
+        // over-reserve one slot; harmless.
         out.limitations.extend(self.fixed_notes.iter().cloned());
-        let mut budget = MAX_LIMITATIONS as i64 - 1 - out.limitations.len() as i64;
+        let reserve = if self.session.has_exposure { 1 } else { 0 };
+        let mut budget = MAX_LIMITATIONS as i64 - 1 - reserve - out.limitations.len() as i64;
         if budget < 0 {
             budget = 0;
         }
@@ -1999,8 +2085,10 @@ mod tests {
     use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap};
     use crate::model::metric::Metric;
     use crate::model::report::{Report, verdict_for_session};
+    use crate::model::session::Capability;
     use crate::model::session::Channel;
     use crate::model::session::Session;
+    use crate::platform::test_support::TestDir;
 
     fn fixture(rel: &str) -> String {
         format!("{}/{rel}", env!("CARGO_MANIFEST_DIR"))
@@ -2221,7 +2309,7 @@ mod tests {
         assert_eq!(rep.engine_version, ENGINE_VERSION);
         // Version pin: fails on a Cargo.toml bump until
         // every literal copy is moved with it.
-        assert_eq!(crate::ENGINE_VERSION, "memveil-0.2.0");
+        assert_eq!(crate::ENGINE_VERSION, "memveil-0.3.0");
         assert_eq!(rep.metrics.len(), 14);
         let attempts = metric_by_name(&rep, "bounce_attempts", "");
         assert!(attempts.has_value);
@@ -2973,6 +3061,171 @@ mod tests {
     }
 
     #[test]
+    fn attempt_channel_ran_matches_statuses() {
+        for status in ["verified", "partial"] {
+            assert!(attempt_channel_ran(status, false), "{status}");
+        }
+        for status in ["unavailable", "disabled", ""] {
+            assert!(!attempt_channel_ran(status, false), "{status}");
+        }
+        // Observed events prove the channel ran whatever
+        // the unattested claim says.
+        for status in ["verified", "partial", "unavailable", "disabled", ""] {
+            assert!(attempt_channel_ran(status, true), "{status}");
+        }
+    }
+
+    #[test]
+    fn merge_reserves_exposure_note_slot() {
+        // The JSON renderer appends the exposure-omission
+        // note after the merge: sessions carrying exposure
+        // merge at most 255 so the rendered array never
+        // exceeds the 256 schema bound.
+        for has_exposure in [false, true] {
+            let session = crate::model::session::Session {
+                has_exposure,
+                ..Default::default()
+            };
+            let mut analyzer = AttemptAnalyzer::new(session);
+            analyzer.data_notes = (0..300).map(|n| format!("note {n}")).collect();
+            let mut out = crate::model::report::Report::default();
+            analyzer.merge_limitations(&mut out);
+            let want = if has_exposure { 255 } else { 256 };
+            assert_eq!(out.limitations.len(), want);
+            assert!(
+                out.limitations
+                    .last()
+                    .expect("withheld note")
+                    .contains("withheld")
+            );
+        }
+    }
+
+    #[test]
+    fn tampered_cap_status_does_not_deny_recorded_events() {
+        // The capability claim is unattested; recorded
+        // detail events prove the channel ran. Flipping
+        // the claim to disabled must not withhold the
+        // observed totals the verdict still counts.
+        let tmp = TestDir::create("memveil-tampered-cap").expect("scratch");
+        let raw = std::fs::read(fixture("tests/fixtures/reader/exposure-030/session.json"))
+            .expect("read fixture");
+        let text = String::from_utf8(raw).expect("utf-8");
+        let patched = text.replacen(
+            "\"bounce_attempts\": {\n      \"status\": \"verified\"",
+            "\"bounce_attempts\": {\n      \"status\": \"disabled\"",
+            1,
+        );
+        assert_ne!(patched, text);
+        std::fs::write(format!("{}/session.json", tmp.as_str()), &patched).expect("write");
+        std::fs::copy(
+            fixture("tests/fixtures/reader/exposure-030/events.ndjson"),
+            format!("{}/events.ndjson", tmp.as_str()),
+        )
+        .expect("copy events");
+        let mut r = read_capture(tmp.as_str(), false, default_limits()).expect("read capture");
+        let mut a = AttemptAnalyzer::new(r.session.clone());
+        while r.has_more().expect("has_more") {
+            a.consume(&r.next_event().expect("next"));
+        }
+        let end = r.session.window_end_ns;
+        let rep = a.finish(end, false, false, false).expect("finish");
+        let attempts = metric_by_name(&rep, "bounce_attempts", "");
+        assert!(attempts.has_value);
+        assert_eq!(attempts.value, 3);
+        assert_eq!(rep.verdict.name, "complete");
+    }
+
+    #[test]
+    fn facts_accumulate_without_feeding_verdict() {
+        // Exposure facts ride the stream into the report
+        // without joining the detail verdict: one bounce
+        // delivers the complete verdict, two facts ride
+        // along.
+        let rep = analyze("tests/fixtures/reader/mapping-030", false);
+        assert_eq!(rep.exposure_facts.len(), 2);
+        assert_eq!(rep.exposure_facts[0].evidence_id, "iomem-0001");
+        assert_eq!(rep.exposure_facts[1].native_result, Some(-22));
+        assert_eq!(rep.exposure_facts_withheld, 0);
+        assert_eq!(rep.verdict.name, "complete");
+    }
+
+    #[test]
+    fn snapshot_prefix_excludes_close_time_facts() {
+        // Close-time fact records fall past early
+        // horizons by stream position: a prefix that
+        // consumed only the bounce line carries no facts,
+        // while the full finish carries both.
+        let mut r = read_capture(
+            &fixture("tests/fixtures/reader/mapping-030"),
+            false,
+            default_limits(),
+        )
+        .expect("read");
+        let mut pre = AttemptAnalyzer::new(r.session.clone());
+        pre.consume(&r.next_event().expect("first"));
+        let rep = pre
+            .snapshot(1500000000, false, false, false)
+            .expect("prefix");
+        assert!(rep.exposure_facts.is_empty());
+        let rep = analyze("tests/fixtures/reader/mapping-030", false);
+        assert_eq!(rep.exposure_facts.len(), 2);
+    }
+
+    #[test]
+    fn facts_withheld_past_budget_with_note() {
+        // Fact accumulation caps at the report budget;
+        // excess counts into a limitation, never silently.
+        let session = Session {
+            window_end_ns: 100,
+            ..Default::default()
+        };
+        let mut a = AttemptAnalyzer::new(session);
+        for _ in 0..(MAX_EXPOSURE_FACTS + 1) {
+            a.consume(&Event {
+                kind: "exposure_fact".to_string(),
+                ..Default::default()
+            });
+        }
+        let rep = a.finish(100, false, false, false).expect("finish");
+        assert_eq!(rep.exposure_facts.len(), MAX_EXPOSURE_FACTS);
+        assert_eq!(rep.exposure_facts_withheld, 1);
+        assert!(
+            rep.limitations
+                .iter()
+                .any(|note| note.contains("fact rows withheld")),
+            "{:?}",
+            rep.limitations
+        );
+    }
+
+    #[test]
+    fn snapshot_prefix_carries_no_exposure() {
+        // The exposure block is final-capture state: a
+        // replay prefix must not show the closing sweep.
+        let r = read_capture(
+            &fixture("tests/fixtures/reader/exposure-030"),
+            false,
+            default_limits(),
+        )
+        .expect("read");
+        assert!(r.session.has_exposure);
+        let mut pre = AttemptAnalyzer::new(r.session.clone());
+        let rep = pre
+            .snapshot(2500000000, false, false, false)
+            .expect("prefix");
+        assert_eq!(rep.window_end_ns, 2500000000);
+        assert!(!rep.has_exposure);
+        assert!(rep.exposure.sources.is_empty());
+        let mut full = AttemptAnalyzer::new(r.session.clone());
+        let rep = full
+            .finish(4000000000, false, false, false)
+            .expect("finish");
+        assert!(rep.has_exposure);
+        assert_eq!(rep.exposure.sources.len(), 1);
+    }
+
+    #[test]
     fn snapshot_narrowed_ok() {
         let r = read_capture(&fixture("tests/fixtures/attempts"), false, default_limits())
             .expect("read");
@@ -3012,6 +3265,10 @@ mod tests {
             q_correlation: channel("not_applicable", false),
             q_baseline: channel("not_applicable", false),
             q_terminal: channel("partial", false),
+            cap_bounce_attempts: Capability {
+                status: "partial".to_string(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut a = AttemptAnalyzer::new(s);
@@ -3255,6 +3512,10 @@ mod tests {
             q_correlation: channel("not_applicable", false),
             q_baseline: channel("not_applicable", false),
             q_terminal: channel("partial", false),
+            cap_bounce_attempts: Capability {
+                status: "partial".to_string(),
+                ..Default::default()
+            },
             ..Default::default()
         }
     }

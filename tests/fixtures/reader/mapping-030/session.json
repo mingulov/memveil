@@ -1,0 +1,244 @@
+{
+  "schema_version": "0.3.0",
+  "session_id": "mapping-2-session",
+  "synthetic": true,
+  "product": {
+    "name": "memveil",
+    "version": "memveil-0.2.0"
+  },
+  "environment": {
+    "mode": "unknown",
+    "detection": "unverified",
+    "asserted_mode": null,
+    "attestation": "not_performed",
+    "evidence": []
+  },
+  "capture": {
+    "mode": "synthetic",
+    "window": {
+      "start_ns": "1000000000",
+      "end_ns": "4000000000"
+    },
+    "filters": {
+      "device": null
+    },
+    "finalized": true,
+    "end_reason": "duration",
+    "integrity": {
+      "algorithm": "sha256",
+      "events_bytes": "2505",
+      "line_count": "3",
+      "first_seq": "0",
+      "last_seq": "2",
+      "events_sha256": "b4eb949236479655c2bd5b6c97dff1f2605c86c01b70dead96133323f157fa1c",
+      "kinds": {
+        "bounce_attempt": "1",
+        "map_result": "0",
+        "unmap": "0",
+        "copy": "0",
+        "sync_request": "0",
+        "transition_result": "0",
+        "pool_sample": "0",
+        "gap": "0",
+        "marker": "0",
+        "counter_snapshot": "0",
+        "exposure_fact": "2"
+      }
+    }
+  },
+  "device_catalog": {
+    "devices": [
+      {
+        "device_id": "dev-1",
+        "name": "testdev0",
+        "driver": "synthetic-test",
+        "identity_status": "resolved"
+      }
+    ]
+  },
+  "baseline": {
+    "complete": false,
+    "region_observations": []
+  },
+  "capabilities": {
+    "bounce_attempts": {
+      "status": "verified",
+      "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
+      "hooks": [
+        "swiotlb:swiotlb_bounced"
+      ],
+      "profile_id": "synthetic-attempts-1"
+    },
+    "mapping_lifecycle": {
+      "status": "unavailable",
+      "reason": "No map_result source in this fixture.",
+      "hooks": []
+    },
+    "copy_bytes": {
+      "status": "unavailable",
+      "reason": "No copy source in this fixture.",
+      "hooks": []
+    },
+    "sync_requests": {
+      "status": "unavailable",
+      "reason": "No sync source in this fixture.",
+      "hooks": []
+    },
+    "conversion_results": {
+      "status": "unavailable",
+      "reason": "No conversion source in this fixture.",
+      "hooks": []
+    },
+    "region_state": {
+      "status": "unavailable",
+      "reason": "No region source in this fixture.",
+      "hooks": []
+    },
+    "pool_stats": {
+      "status": "unavailable",
+      "reason": "No pool source in this fixture.",
+      "hooks": []
+    },
+    "task_context": {
+      "status": "unavailable",
+      "reason": "No observer context in this fixture.",
+      "hooks": []
+    }
+  },
+  "quality": {
+    "detail": {
+      "status": "complete_for_scope",
+      "loss_count": "0",
+      "scope": "1 bounce_attempt event",
+      "reason": "Authored fixture: no loss."
+    },
+    "aggregate": {
+      "status": "unavailable",
+      "loss_count": null,
+      "scope": "counter snapshots",
+      "reason": "No counter snapshots in this fixture."
+    },
+    "correlation": {
+      "status": "complete_for_scope",
+      "loss_count": "0",
+      "scope": "attempt counting",
+      "reason": "Attempt counting needs no cross-event correlation."
+    },
+    "baseline": {
+      "status": "not_applicable",
+      "loss_count": null,
+      "scope": "attempt metrics",
+      "reason": "Attempt metrics need no baseline."
+    },
+    "terminal": {
+      "status": "complete_for_scope",
+      "loss_count": "0",
+      "scope": "authored fixture finalization",
+      "reason": "Authored fixture: finalized."
+    }
+  },
+  "stop": {
+    "outcome": "complete",
+    "reason": "",
+    "budget_ms": "5000",
+    "elapsed_ms": "120",
+    "admission_closed": true,
+    "quiescence_observed": true,
+    "writers_settled": "1",
+    "in_flight_at_close": "0",
+    "late_submits_drained": "0",
+    "drained_records": "3",
+    "drain_completed": true,
+    "submit_after_drain": false,
+    "busy_at_drain": false,
+    "counters_valid": true,
+    "open_mappings": "0"
+  },
+  "verdict": {
+    "name": "complete",
+    "loss_ratio_bps": "0",
+    "delivered": "1"
+  },
+  "exposure": {
+    "sources": [
+      {
+        "source_id": "mapping-inventory-scan",
+        "capability": "mapping-inventory",
+        "profile_id": "prof-1",
+        "subject_id": "guest-kernel-memory-management",
+        "platform_cell": "ordinary-linux",
+        "address_namespace": "guest_physical",
+        "phase": "observed",
+        "status": "available",
+        "reason": "none",
+        "window": {
+          "start_ns": "2000000000",
+          "end_ns": "2000000100"
+        },
+        "quality": {
+          "detail": {
+            "status": "complete_for_scope",
+            "loss_count": "0"
+          },
+          "aggregate": {
+            "status": "complete_for_scope",
+            "loss_count": "0"
+          },
+          "identity": {
+            "status": "complete_for_scope",
+            "loss_count": "0"
+          },
+          "baseline": {
+            "status": "complete_for_scope",
+            "loss_count": "0"
+          },
+          "terminal": {
+            "status": "complete_for_scope",
+            "loss_count": "0"
+          }
+        }
+      }
+    ],
+    "objects": [],
+    "baseline_samples": [
+      {
+        "sample_id": "mapping-sweep-count",
+        "source_id": "mapping-inventory-scan",
+        "start_time": "2000000000",
+        "end_time": "2000000100",
+        "scope": "guest-view",
+        "counts": {
+          "dax-entries": "1",
+          "mmio-entries": "1"
+        },
+        "units": "count",
+        "visited": "4",
+        "returned": "2",
+        "bounded": false,
+        "atomicity": "interval",
+        "quality": {
+          "detail": {
+            "status": "complete_for_scope",
+            "loss_count": "0"
+          },
+          "aggregate": {
+            "status": "complete_for_scope",
+            "loss_count": "0"
+          },
+          "identity": {
+            "status": "complete_for_scope",
+            "loss_count": "0"
+          },
+          "baseline": {
+            "status": "complete_for_scope",
+            "loss_count": "0"
+          },
+          "terminal": {
+            "status": "complete_for_scope",
+            "loss_count": "0"
+          }
+        }
+      }
+    ]
+  }
+}

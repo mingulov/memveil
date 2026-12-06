@@ -9,6 +9,10 @@ use crate::cli::report::{
     CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
     invalid_capability_message, sanitize_diagnostic, write_stderr,
 };
+use crate::model::exposure::{
+    CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE,
+    is_planned_capability,
+};
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::platform::artifact_files::join_root;
 use crate::platform::evidence::{KernelInfo, detect_environment, parse_kernel_triple};
@@ -24,10 +28,6 @@ use crate::platform::reader::{open_evidence_reader, read_host_file, readlink_sel
 use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
 
-const LIFECYCLE: &str = "mapping-lifecycle";
-const COPY: &str = "copy-actual";
-const CONVERT: &str = "conversion-observe";
-const JOURNAL: &str = "conversion-journal";
 const ZLIB: &str = "libz.so.1";
 const RING_ATTEMPT: &str = "8388608";
 const RING_EXTRA: &str = "33554432";
@@ -89,6 +89,7 @@ pub fn parse_bind_args(args: &[String]) -> Result<BindOptions, CliError> {
     let expanded = expand_flag_eq(args, BIND_VALUE_FLAGS);
     let args = &expanded;
     let mut opts = BindOptions::default();
+    let mut seen_capability = false;
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
@@ -143,12 +144,20 @@ pub fn parse_bind_args(args: &[String]) -> Result<BindOptions, CliError> {
             opts.cp_object = args[i + 1].clone();
             i += 2;
         } else if tok == "--capability" {
+            // A repeated flag refuses instead of silently
+            // keeping the last list (see record).
+            if seen_capability {
+                return Err(CliError {
+                    message: "duplicate --capability flag".to_string(),
+                });
+            }
             if i + 1 >= args.len() || args[i + 1].is_empty() {
                 return Err(CliError {
                     message: "--capability needs a value".to_string(),
                 });
             }
             opts.capabilities = args[i + 1].clone();
+            seen_capability = true;
             i += 2;
         } else if tok == "--profile-id" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
@@ -413,7 +422,9 @@ fn cap_json(cap: &str, hooks: &[String]) -> String {
     out
 }
 
-/// Render the minted 0.1.1 document text.
+/// Render the minted document text: 0.1.3 when planned
+/// ids are present (older id sets cannot name them), else
+/// 0.1.1.
 #[allow(clippy::too_many_arguments)]
 pub fn render_bound_profile(
     profile_id: &str,
@@ -428,7 +439,12 @@ pub fn render_bound_profile(
     cap_hooks: &[Vec<String>],
 ) -> String {
     let mut out = String::from("{\n");
-    out += "  \"schema_version\": \"0.1.1\",\n";
+    let version = if caps.iter().any(|cap| is_planned_capability(cap)) {
+        "0.1.3"
+    } else {
+        "0.1.1"
+    };
+    out += &format!("  \"schema_version\": \"{version}\",\n");
     out += &format!("  \"profile_id\": {},\n", escape_json(profile_id));
     out += "  \"status\": \"reference-unvalidated\",\n";
     out += "  \"identity\": {\n";
@@ -500,7 +516,7 @@ pub fn mint_bound_profile(
     let mut out = MintOut::default();
     let mut want_extra = false;
     for cap in caps {
-        if cap == LIFECYCLE || cap == COPY {
+        if cap == CAP_MAPPING_LIFECYCLE || cap == CAP_COPY_ACTUAL {
             want_extra = true;
         }
     }
@@ -510,7 +526,20 @@ pub fn mint_bound_profile(
     for cap in caps {
         let names = base_hooks_for(base, cap);
         if names.is_empty() {
+            // A declared hookless planned cap mints with
+            // empty hooks; an undeclared cap still refuses.
+            // Hook-backed planned caps extend this in
+            // their batch with object measurement.
+            let declared = base.caps.iter().any(|decl| decl.id == *cap);
+            if is_planned_capability(cap) && declared {
+                cap_hooks.push(Vec::new());
+                continue;
+            }
             out.err = format!("base profile has no hooks for {cap}");
+            return out;
+        }
+        if is_planned_capability(cap) {
+            out.err = format!("planned hooks are not measurable yet for {cap}");
             return out;
         }
         let mut one: Vec<String> = Vec::new();
@@ -649,12 +678,15 @@ pub fn run_bind_with(root: &str, exe_path: &str, profiles_dir: &str, opts: &Bind
         return bind_failed(&ask.err);
     }
     for cap in &ask.caps {
-        if cap == CONVERT {
+        if cap == CAP_CONVERSION_OBSERVE {
             return bind_failed("capability conversion-observe has no record channel");
         }
-        if cap == JOURNAL {
+        if cap == CAP_CONVERSION_JOURNAL {
             return bind_failed(JOURNAL_PROFILE_NOT_ADMITTED);
         }
+    }
+    if let Some(cap) = ask.unwired.first() {
+        return bind_failed(&format!("capability {cap} has no record channel"));
     }
     if opts.has_profile_id && !valid_profile_id(&opts.profile_id) {
         return bind_misused(&format!("bad --profile-id: {}", opts.profile_id));
@@ -745,7 +777,7 @@ mod tests {
         render_bound_profile, run_bind_with, valid_profile_id,
     };
     use crate::platform::narrow::{parse_narrow_note, read_live_object};
-    use crate::platform::profiles::{Profile, parse_profile_bytes};
+    use crate::platform::profiles::{Profile, ProfileCapability, parse_profile_bytes};
     use crate::platform::reader::read_host_file;
     use crate::platform::test_support::{TestDir, repo_root};
 
@@ -865,8 +897,18 @@ mod tests {
         assert_eq!(
             err.message,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, conversion-observe, conversion-journal, all"
+             copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
         );
+        let err = parse_bind_args(&[
+            "--output".to_string(),
+            "x".to_string(),
+            "--capability".to_string(),
+            "census".to_string(),
+            "--capability".to_string(),
+            "attempt-trace".to_string(),
+        ])
+        .expect_err("repeated flag rejects");
+        assert_eq!(err.message, "duplicate --capability flag");
     }
 
     #[test]
@@ -999,6 +1041,62 @@ mod tests {
     }
 
     #[test]
+    fn mint_census_emits_013_with_empty_hooks() {
+        // A declared hookless census cap mints into a 0.1.3
+        // document that reparses; the attempt base still
+        // carries the tracepoint binding.
+        let mut base = base_doc();
+        base.caps.push(ProfileCapability {
+            id: "census".to_string(),
+            status: "candidate".to_string(),
+            hooks: Vec::new(),
+            reason: "r".to_string(),
+        });
+        let minted = mint_bound_profile(
+            &host(),
+            "",
+            &base,
+            &["attempt-trace".to_string(), "census".to_string()],
+            &obj(),
+            "",
+            "",
+            "test-bind-census",
+            "7.0.0-test",
+            "x86_64",
+        );
+        assert!(minted.ok, "{}", minted.err);
+        assert!(minted.text.contains("\"schema_version\": \"0.1.3\""));
+        let doc = parse_profile_bytes(minted.text.as_bytes()).expect("minted parses");
+        assert_eq!(doc.schema_version, "0.1.3");
+        let census = doc
+            .caps
+            .iter()
+            .find(|cap| cap.id == "census")
+            .expect("census kept");
+        assert!(census.hooks.is_empty());
+        // An undeclared census cap still refuses.
+        let bare = base_doc();
+        let refused = mint_bound_profile(
+            &host(),
+            "",
+            &bare,
+            &["attempt-trace".to_string(), "census".to_string()],
+            &obj(),
+            "",
+            "",
+            "test-bind-census-bare",
+            "7.0.0-test",
+            "x86_64",
+        );
+        assert!(!refused.ok);
+        assert!(
+            refused.err.contains("no hooks for census"),
+            "{}",
+            refused.err
+        );
+    }
+
+    #[test]
     fn mint_refusals_name_cause() {
         let base = base_doc();
         let bad_root = mint_bound_profile(
@@ -1125,5 +1223,11 @@ mod tests {
         let mut opts6 = bind_opts(format!("{}/u.json", tmp.as_str()));
         opts6.capabilities = "conversion-journal".to_string();
         assert_eq!(run_bind_with(&host(), "", &pdir(), &opts6), 3);
+        let mut opts7 = bind_opts(format!("{}/t.json", tmp.as_str()));
+        opts7.capabilities = "dma-paths".to_string();
+        assert_eq!(run_bind_with(&host(), "", &pdir(), &opts7), 3);
+        let mut opts8 = bind_opts(format!("{}/s.json", tmp.as_str()));
+        opts8.capabilities = "attempt-trace,dma-paths".to_string();
+        assert_eq!(run_bind_with(&host(), "", &pdir(), &opts8), 3);
     }
 }

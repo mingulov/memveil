@@ -194,38 +194,81 @@ fn invented_names_refuse_as_unknown() {
     expect_parse_refusal(&outcome, "unknown-capability");
 }
 
-// case: planned-census
+// case: planned-dma-paths
 #[test]
-fn planned_census_refuses_until_its_adapter_ships() {
-    let outcome = resolve_cli_selection(&request(Some("census"), None, false));
-    expect_parse_refusal(&outcome, "unknown-capability");
+fn planned_dma_paths_refuses_until_its_adapter_ships() {
+    let outcome = resolve_cli_selection(&request(Some("dma-paths"), None, false));
+    expect_channel_refusal(&outcome, &["dma-paths"], false);
 }
 
 // case: planned-shared-buffers
 #[test]
 fn planned_heap_channel_refuses_until_its_adapter_ships() {
     let outcome = resolve_cli_selection(&request(Some("shared-buffers"), None, false));
-    expect_parse_refusal(&outcome, "unknown-capability");
+    expect_channel_refusal(&outcome, &["shared-buffers"], false);
+}
+
+// case: mixed-ordinary-planned
+#[test]
+fn mixed_ordinary_planned_keeps_hook_then_refuses_channel() {
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,dma-paths"), None, false));
+    expect_channel_refusal(&outcome, &["attempt-trace", "dma-paths"], true);
+}
+
+// case: census-selected
+#[test]
+fn shipped_census_selects_cleanly() {
+    let outcome = resolve_cli_selection(&request(Some("census"), None, false));
+    expect_selected(&outcome, &["census"], false, None);
+}
+
+// case: mixed-ordinary-census
+#[test]
+fn mixed_ordinary_census_selects_with_hook() {
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,census"), None, false));
+    expect_selected(&outcome, &["attempt-trace", "census"], true, None);
+}
+
+// case: mapping-selected
+#[test]
+fn shipped_mapping_selects_cleanly() {
+    let outcome = resolve_cli_selection(&request(Some("mapping-inventory"), None, false));
+    expect_selected(&outcome, &["mapping-inventory"], false, None);
+}
+
+// case: mixed-ordinary-mapping
+#[test]
+fn mixed_ordinary_mapping_selects_with_hook() {
+    let outcome = resolve_cli_selection(&request(
+        Some("attempt-trace,mapping-inventory"),
+        None,
+        false,
+    ));
+    expect_selected(
+        &outcome,
+        &["attempt-trace", "mapping-inventory"],
+        true,
+        None,
+    );
 }
 
 #[test]
-fn every_planned_channel_refuses_as_unknown() {
+fn every_unwired_channel_refuses_channel_less() {
     for id in [
-        "census",
         "object-lifetimes",
         "dma-paths",
         "shared-buffers",
         "host-interfaces",
-        "mapping-inventory",
         "exposure-context",
     ] {
         let outcome = resolve_cli_selection(&request(Some(id), None, false));
-        assert_eq!(outcome.exit, memveil::cli::compare::EXIT_INVALID, "id {id}");
+        assert_eq!(outcome.exit, memveil::cli::compare::EXIT_REFUSAL, "id {id}");
         assert_eq!(
             outcome.reason.as_deref(),
-            Some("unknown-capability"),
+            Some("no-record-channel"),
             "id {id}"
         );
+        assert_eq!(outcome.selected, vec![id.to_string()], "id {id}");
     }
 }
 

@@ -30,6 +30,11 @@ use super::kernel::AyaKernel;
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
+use crate::model::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES, is_adapter_shipped,
+    is_ordinary_capability, is_planned_capability, split_capability_items,
+};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::EvidenceItem;
 use crate::model::validate::check_opaque_id;
@@ -37,7 +42,9 @@ use crate::platform::artifact_files::{join_root, open_bridge_snapshot, restore_c
 use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::capabilities::{attempt_loss_exact, cap_floor_ok, cap_floor_refusal};
 use crate::platform::clock::{MonoClock, check_timens_live};
-use crate::platform::evidence::{KernelInfo, detect_environment};
+use crate::platform::evidence::{
+    GuestInfo, KernelInfo, detect_environment, platform_cell_for_guest,
+};
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
@@ -71,17 +78,14 @@ pub const MAX_RECORD_BYTES: u64 = 4294967296;
 pub const MAX_PROFILE_DOC_BYTES: usize = 1048576;
 pub(crate) const ZLIB: &str = "libz.so.1";
 const PROGRAM: &str = "mv_swiotlb_attempt";
-const ATTEMPT_CAP: &str = "attempt-trace";
-const LIFECYCLE_CAP: &str = "mapping-lifecycle";
-const COPY_CAP: &str = "copy-actual";
-const CONVERT_CAP: &str = "conversion-observe";
-/// Journal selector (`docs/conversion-journal.md`): recognized
-/// by the parser so admission answers it with the frozen
-/// admission code (exit 3) instead of as an unknown id (exit 2).
-/// The record channel behind it admits only on an exact
-/// rebound-evidence match; anything else refuses before native
-/// or output creation.
-const JOURNAL_CAP: &str = "conversion-journal";
+// Capability ids and family classifiers import from the model
+// contract, the single owner (see `model::exposure`). The
+// journal selector (`docs/conversion-journal.md`) stays
+// recognized by the parser so admission answers it with the
+// frozen admission code (exit 3) instead of as an unknown id
+// (exit 2): the record channel behind it admits only on an
+// exact rebound-evidence match, refusing before native or
+// output creation otherwise.
 const RING_LC_MAP: &str = "mv_lifecycle";
 const RING_CP_MAP: &str = "mv_copies";
 
@@ -248,10 +252,22 @@ pub struct ScanDecision {
     pub selected_caps: String,
     /// One line per checked layout item.
     pub layout_evidence: Vec<String>,
-    /// Admitted lifecycle channel.
-    pub lc: ExtraChannel,
-    /// Admitted copy channel.
-    pub cp: ExtraChannel,
+    /// Admitted extra channels as (word, channel) pairs in
+    /// admission order ("lc", "cp"); later batches append
+    /// exposure channels here instead of growing fields.
+    pub channels: Vec<(String, ExtraChannel)>,
+}
+
+impl ScanDecision {
+    /// Admitted extra channel by word, or a default absent
+    /// channel when the word was not admitted.
+    pub fn channel(&self, name: &str) -> ExtraChannel {
+        self.channels
+            .iter()
+            .find(|(word, _)| word == name)
+            .map(|(_, channel)| channel.clone())
+            .unwrap_or_default()
+    }
 }
 
 impl Default for ScanDecision {
@@ -303,17 +319,38 @@ impl Default for ScanDecision {
             },
             selected_caps: String::new(),
             layout_evidence: Vec::new(),
-            lc: ExtraChannel::default(),
-            cp: ExtraChannel::default(),
+            channels: Vec::new(),
         }
     }
 }
 
+/// One admitted extra channel from its verified object.
+///
+/// The caller verified the object already (unwanted
+/// channels carry a default verification); presence
+/// follows the request, bytes follow presence.
+fn channel_state(want: bool, verified: &ExtraOut) -> ExtraChannel {
+    if !want {
+        return ExtraChannel::default();
+    }
+    ExtraChannel {
+        present: true,
+        elf: verified.elf.clone(),
+        ring_bytes: verified.ring,
+        object_sha: verified.sha.clone(),
+    }
+}
+
 fn refuse_scan(reason: String) -> ScanDecision {
+    refuse_scan_code(reason, "profile")
+}
+
+/// One admission refusal with an explicit machine code.
+fn refuse_scan_code(reason: String, code: &str) -> ScanDecision {
     ScanDecision {
         ok: false,
         refusal: reason,
-        refusal_code: "profile".to_string(),
+        refusal_code: code.to_string(),
         ..Default::default()
     }
 }
@@ -374,24 +411,22 @@ pub struct CapsOut {
     pub ok: bool,
     /// Requested caps in order.
     pub caps: Vec<String>,
+    /// Requested caps with no record channel yet, in order.
+    pub unwired: Vec<String>,
     /// Parse failure; empty when ok.
     pub err: String,
 }
 
-/// Split a comma capability list (strict, no spaces).
-fn split_caps(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = Vec::new();
-    for byte in text.as_bytes() {
-        if *byte == 0x2C {
-            out.push(String::from_utf8(cur.clone()).unwrap_or_default());
-            cur = Vec::new();
-        } else {
-            cur.push(*byte);
-        }
-    }
-    out.push(String::from_utf8(cur).unwrap_or_default());
-    out
+/// Requested ids with no record channel yet: planned ids
+/// whose collection adapter has not shipped. Consumers
+/// refuse `no-record-channel` (exit 3) on a non-empty list
+/// before attach or output creation, never as unknown
+/// (exit 2).
+pub fn unwired_caps(caps: &[String]) -> Vec<String> {
+    caps.iter()
+        .filter(|cap| is_planned_capability(cap) && !is_adapter_shipped(cap))
+        .cloned()
+        .collect()
 }
 
 /// Resolve the capability list plus journal options into a selection.
@@ -409,7 +444,7 @@ pub fn collection_selection(
 ) -> Result<JournalSelection, crate::model::validate::ValidationError> {
     let mut selected = capabilities.to_string();
     if selected == "all" {
-        selected = "attempt-trace,mapping-lifecycle,copy-actual".to_string();
+        selected = ORDINARY_CAPABILITIES.join(",");
     }
     select_journal(&selected, callers, device, journal_object)
 }
@@ -425,36 +460,33 @@ pub fn collection_selection(
 /// Journal-only lists (conversion-journal and conversion-observe,
 /// which name global conversion collection) need no
 /// attempt hook; every consumer refuses them explicitly
-/// (exit 3), never as unknown (exit 2).
+/// (exit 3), never as unknown (exit 2). Planned ids parse
+/// and land in `unwired` for the same exit-3 treatment.
 pub fn parse_requested_caps(want: &str) -> CapsOut {
     let mut out = CapsOut::default();
     if want == "all" {
-        out.caps.push(ATTEMPT_CAP.to_string());
-        out.caps.push(LIFECYCLE_CAP.to_string());
-        out.caps.push(COPY_CAP.to_string());
+        out.caps
+            .extend(ORDINARY_CAPABILITIES.iter().map(|cap| cap.to_string()));
         out.ok = true;
         return out;
     }
     let mut items = Vec::new();
     if want.is_empty() {
-        items.push(ATTEMPT_CAP.to_string());
+        items.push(CAP_ATTEMPT_TRACE.to_string());
     } else {
-        items = split_caps(want);
+        match split_capability_items(want) {
+            Ok(parsed) => items = parsed,
+            Err(err) if err.code == "empty-item" => {
+                out.err = "bad capability list".to_string();
+                return out;
+            }
+            Err(err) => {
+                out.err = format!("unknown capability: {}", err.item);
+                return out;
+            }
+        }
     }
     for item in &items {
-        if item.is_empty() {
-            out.err = "bad capability list".to_string();
-            return out;
-        }
-        if item != ATTEMPT_CAP
-            && item != LIFECYCLE_CAP
-            && item != COPY_CAP
-            && item != CONVERT_CAP
-            && item != JOURNAL_CAP
-        {
-            out.err = format!("unknown capability: {item}");
-            return out;
-        }
         for previous in &out.caps {
             if previous == item {
                 out.err = format!("duplicate capability: {item}");
@@ -466,18 +498,19 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
     let mut has_attempt = false;
     let mut has_ordinary = false;
     for cap in &out.caps {
-        if cap == ATTEMPT_CAP {
+        if cap == CAP_ATTEMPT_TRACE {
             has_attempt = true;
         }
-        if cap == ATTEMPT_CAP || cap == LIFECYCLE_CAP || cap == COPY_CAP {
+        if is_ordinary_capability(cap) {
             has_ordinary = true;
         }
     }
     if has_ordinary && !has_attempt {
-        let mut caps = vec![ATTEMPT_CAP.to_string()];
+        let mut caps = vec![CAP_ATTEMPT_TRACE.to_string()];
         caps.extend(out.caps.iter().cloned());
         out.caps = caps;
     }
+    out.unwired = unwired_caps(&out.caps);
     out.ok = true;
     out
 }
@@ -846,25 +879,28 @@ fn check_binding(
 /// Reads the same live sources `check_binding`
 /// hashes (config plus source, btf, format, image,
 /// image build-id) for live-path candidates, which
-/// carry no parsed note to compare against. The hook
-/// rides along for the call shape only; no format
-/// text comparison runs here.
-fn measure_binding(
-    root: &str,
-    release: &str,
-    _hook: &ProfileHook,
-    format_bytes: &[u8],
-) -> BindingOut {
+/// carry no parsed note to compare against. No format
+/// text comparison runs here. Hookless requests pass
+/// no format bytes, and the format identity records
+/// unmeasured instead of hashing empty input.
+fn measure_binding(root: &str, release: &str, format_bytes: Option<&[u8]>) -> BindingOut {
     let mut out = BindingOut::default();
     let mut live = NarrowLive::new();
     let cfg = read_live_config(root, release, ZLIB);
     live.config = cfg.value;
     live.config_src = cfg.src;
     live.btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", MAX_NARROW_BTF_BYTES);
-    live.format = LiveValue {
-        state: "value".to_string(),
-        value: sha256_hex(format_bytes),
-        detail: String::new(),
+    live.format = match format_bytes {
+        Some(bytes) => LiveValue {
+            state: "value".to_string(),
+            value: sha256_hex(bytes),
+            detail: String::new(),
+        },
+        None => LiveValue {
+            state: "unmeasured".to_string(),
+            value: String::new(),
+            detail: "no attempt hook selected".to_string(),
+        },
     };
     live.image = read_live_bytes(
         root,
@@ -988,6 +1024,24 @@ struct AdmittedHook {
     probe: OffsetProbe,
 }
 
+/// Copy an admitted attempt hook into the decision.
+///
+/// Hookless requests (census-only, mapping-only, or
+/// both) admit no hook: the decision keeps its default
+/// empty hook, offsets, and tracepoint site instead of
+/// probing tracefs.
+fn apply_hook(out: &mut ScanDecision, admitted: &Option<AdmittedHook>) {
+    if let Some(a) = admitted {
+        out.hook = a.hook.clone();
+        out.off_loc = a.probe.loc_off;
+        out.off_size = a.probe.size_off;
+        out.off_force = a.probe.force_off;
+        out.off_fixed_end = a.probe.fixed_end;
+        out.tp_system = a.sys.clone();
+        out.tp_event = a.evt.clone();
+    }
+}
+
 /// Select, read, verify, and probe one doc's hook.
 ///
 /// "" when admitted, with the table offsets probed from
@@ -1028,7 +1082,7 @@ fn admit_hook(root: &str, doc: &Profile) -> Result<AdmittedHook, String> {
 /// legacy hook selection and refusals below.
 fn selection_gap(doc: &Profile, caps: &[String]) -> String {
     for cap in caps {
-        if cap == ATTEMPT_CAP {
+        if cap == CAP_ATTEMPT_TRACE {
             continue;
         }
         if !cap_selectable(doc, cap) {
@@ -1160,19 +1214,41 @@ pub fn decide_record(
     if !ask.ok {
         return refuse_scan(ask.err);
     }
+    // Unwired channels refuse before profiles, hooks, or
+    // objects are even considered: a mixed request never
+    // records its wired half alone.
+    if !ask.unwired.is_empty() {
+        return refuse_scan_code(
+            format!(
+                "capability {} has no record channel",
+                ask.unwired.join(", ")
+            ),
+            "no-record-channel",
+        );
+    }
     let mut want_lc = false;
     let mut want_cp = false;
+    // Hookless requests (census-only, mapping-only, or
+    // both) admit no attempt hook: nothing attaches, so
+    // tracefs format reads and offset probes must not
+    // gate them.
+    let mut want_attempt_hook = false;
     for cap in &ask.caps {
-        if cap == LIFECYCLE_CAP {
+        if cap == CAP_MAPPING_LIFECYCLE {
             want_lc = true;
         }
-        if cap == COPY_CAP {
+        if cap == CAP_COPY_ACTUAL {
             want_cp = true;
         }
-        if cap == CONVERT_CAP {
-            return refuse_scan("capability conversion-observe has no record channel".to_string());
+        if cap == CAP_ATTEMPT_TRACE {
+            want_attempt_hook = true;
         }
-        if cap == JOURNAL_CAP {
+        if cap == CAP_CONVERSION_OBSERVE {
+            return refuse_scan(format!(
+                "capability {CAP_CONVERSION_OBSERVE} has no record channel"
+            ));
+        }
+        if cap == CAP_CONVERSION_JOURNAL {
             return refuse_scan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
         }
     }
@@ -1416,17 +1492,21 @@ pub fn decide_record(
             skip_unknown = false;
             continue;
         }
-        let admitted = match admit_hook(root, &doc) {
-            Ok(admitted) => admitted,
-            Err(herr) => {
-                if want_explicit {
-                    return refuse_scan(herr);
+        let admitted: Option<AdmittedHook> = if want_attempt_hook {
+            match admit_hook(root, &doc) {
+                Ok(admitted) => Some(admitted),
+                Err(herr) => {
+                    if want_explicit {
+                        return refuse_scan(herr);
+                    }
+                    skip_reason = herr;
+                    skip_code = "profile".to_string();
+                    skip_unknown = false;
+                    continue;
                 }
-                skip_reason = herr;
-                skip_code = "profile".to_string();
-                skip_unknown = false;
-                continue;
             }
+        } else {
+            None
         };
         if order_live[oi] {
             let live = verify_live_interfaces(root, &doc, &ask.caps);
@@ -1446,16 +1526,10 @@ pub fn decide_record(
                         doc.profile_id, live.reason
                     );
                     out.profile = doc;
-                    out.hook = admitted.hook;
+                    apply_hook(&mut out, &admitted);
                     out.object_sha = sha.clone();
                     out.ring_bytes = ring;
-                    out.off_loc = admitted.probe.loc_off;
-                    out.off_size = admitted.probe.size_off;
-                    out.off_force = admitted.probe.force_off;
-                    out.off_fixed_end = admitted.probe.fixed_end;
                     out.elf = elf.clone();
-                    out.tp_system = admitted.sys;
-                    out.tp_event = admitted.evt;
                     out.selected_caps = selected.clone();
                     return out;
                 }
@@ -1465,7 +1539,11 @@ pub fn decide_record(
                 continue;
             }
             out.layout_evidence = live.evidence;
-            let measured = measure_binding(root, &kernel.release, &admitted.hook, &admitted.raw);
+            let measured = measure_binding(
+                root,
+                &kernel.release,
+                admitted.as_ref().map(|a| a.raw.as_slice()),
+            );
             out.ok = true;
             out.kind = "candidate".to_string();
             out.reason = format!(
@@ -1473,16 +1551,10 @@ pub fn decide_record(
                 doc.profile_id
             );
             out.profile = doc;
-            out.hook = admitted.hook;
+            apply_hook(&mut out, &admitted);
             out.object_sha = sha.clone();
             out.ring_bytes = ring;
-            out.off_loc = admitted.probe.loc_off;
-            out.off_size = admitted.probe.size_off;
-            out.off_force = admitted.probe.force_off;
-            out.off_fixed_end = admitted.probe.fixed_end;
             out.elf = elf.clone();
-            out.tp_system = admitted.sys;
-            out.tp_event = admitted.evt;
             out.measured_config = measured.config;
             out.measured_config_src = measured.config_src;
             out.measured_btf = measured.btf;
@@ -1490,18 +1562,10 @@ pub fn decide_record(
             out.measured_image = measured.image;
             out.measured_image_bid = measured.image_bid;
             out.selected_caps = selected.clone();
-            out.lc.present = want_lc;
-            out.cp.present = want_cp;
-            if want_lc {
-                out.lc.elf = lc.elf.clone();
-                out.lc.object_sha = lc.sha.clone();
-                out.lc.ring_bytes = lc.ring;
-            }
-            if want_cp {
-                out.cp.elf = cp.elf.clone();
-                out.cp.object_sha = cp.sha.clone();
-                out.cp.ring_bytes = cp.ring;
-            }
+            out.channels = vec![
+                ("lc".to_string(), channel_state(want_lc, &lc)),
+                ("cp".to_string(), channel_state(want_cp, &cp)),
+            ];
             return out;
         }
         let parsed = parse_narrow_note(&doc.identity.source.note);
@@ -1524,16 +1588,10 @@ pub fn decide_record(
                     out.reason = format!("explicit {} (reference, no bindings)", doc.profile_id);
                 }
                 out.profile = doc;
-                out.hook = admitted.hook;
+                apply_hook(&mut out, &admitted);
                 out.object_sha = sha.clone();
                 out.ring_bytes = ring;
-                out.off_loc = admitted.probe.loc_off;
-                out.off_size = admitted.probe.size_off;
-                out.off_force = admitted.probe.force_off;
-                out.off_fixed_end = admitted.probe.fixed_end;
                 out.elf = elf.clone();
-                out.tp_system = admitted.sys;
-                out.tp_event = admitted.evt;
                 out.selected_caps = selected.clone();
                 return out;
             }
@@ -1542,21 +1600,34 @@ pub fn decide_record(
             skip_unknown = false;
             continue;
         }
-        let bound = check_binding(
-            root,
-            &kernel.release,
-            &doc,
-            &admitted.hook,
-            &sha,
-            ring,
-            &admitted.raw,
-            &lc.sha,
-            lc.ring,
-            &cp.sha,
-            cp.ring,
-            want_lc,
-            want_cp,
-        );
+        // Binding-checked paths (validated, receipt, narrow
+        // note) verify attempt-channel artifacts a hookless
+        // request never admits: without an attempt hook
+        // there is nothing to bind, so the check fails
+        // closed with a hookless reason instead of running
+        // against empty bytes.
+        let bound = match admitted.as_ref() {
+            Some(a) => check_binding(
+                root,
+                &kernel.release,
+                &doc,
+                &a.hook,
+                &sha,
+                ring,
+                &a.raw,
+                &lc.sha,
+                lc.ring,
+                &cp.sha,
+                cp.ring,
+                want_lc,
+                want_cp,
+            ),
+            None => BindingOut {
+                ok: false,
+                reason: "hookless request cannot verify attempt bindings".to_string(),
+                ..Default::default()
+            },
+        };
         if !bound.ok {
             if want_explicit {
                 return refuse_scan(format!("binding failed: {}", bound.reason));
@@ -1584,16 +1655,10 @@ pub fn decide_record(
             );
         }
         out.profile = doc;
-        out.hook = admitted.hook;
+        apply_hook(&mut out, &admitted);
         out.object_sha = sha.clone();
         out.ring_bytes = ring;
-        out.off_loc = admitted.probe.loc_off;
-        out.off_size = admitted.probe.size_off;
-        out.off_force = admitted.probe.force_off;
-        out.off_fixed_end = admitted.probe.fixed_end;
         out.elf = elf.clone();
-        out.tp_system = admitted.sys;
-        out.tp_event = admitted.evt;
         out.measured_config = bound.config;
         out.measured_config_src = bound.config_src;
         out.measured_btf = bound.btf;
@@ -1601,18 +1666,10 @@ pub fn decide_record(
         out.measured_image = bound.image;
         out.measured_image_bid = bound.image_bid;
         out.selected_caps = selected.clone();
-        out.lc.present = want_lc;
-        out.cp.present = want_cp;
-        if want_lc {
-            out.lc.elf = lc.elf.clone();
-            out.lc.object_sha = lc.sha.clone();
-            out.lc.ring_bytes = lc.ring;
-        }
-        if want_cp {
-            out.cp.elf = cp.elf.clone();
-            out.cp.object_sha = cp.sha.clone();
-            out.cp.ring_bytes = cp.ring;
-        }
+        out.channels = vec![
+            ("lc".to_string(), channel_state(want_lc, &lc)),
+            ("cp".to_string(), channel_state(want_cp, &cp)),
+        ];
         return out;
     }
     // Scan mode only: explicit always returns inside the loop.
@@ -1630,9 +1687,24 @@ pub fn decide_record(
         return refuse_scan_live(skip_reason, &skip_code, skip_unknown);
     }
     let first = candidates[0].clone();
-    let admitted = match admit_hook(root, &first) {
-        Ok(admitted) => admitted,
-        Err(perr) => return refuse_scan(perr),
+    // The fallback admits the first doc without the
+    // in-loop checks: re-verify declarations and tracing
+    // bindings here, or a hookless request would record
+    // under a profile that never declared it (or declared
+    // it with hooks that bind nothing). Attempt-trace
+    // never gaps either check (legacy hook selection
+    // below), so its fallback is unchanged.
+    let gap = static_gap(&first, &ask.caps);
+    if !gap.is_empty() {
+        return refuse_scan(gap);
+    }
+    let admitted: Option<AdmittedHook> = if want_attempt_hook {
+        match admit_hook(root, &first) {
+            Ok(admitted) => Some(admitted),
+            Err(perr) => return refuse_scan(perr),
+        }
+    } else {
+        None
     };
     out.ok = true;
     out.kind = "partial".to_string();
@@ -1651,16 +1723,10 @@ pub fn decide_record(
         out.reason = format!("partial {}: no validated profile", first.profile_id);
     }
     out.profile = first;
-    out.hook = admitted.hook;
+    apply_hook(&mut out, &admitted);
     out.object_sha = sha.clone();
     out.ring_bytes = ring;
-    out.off_loc = admitted.probe.loc_off;
-    out.off_size = admitted.probe.size_off;
-    out.off_force = admitted.probe.force_off;
-    out.off_fixed_end = admitted.probe.fixed_end;
     out.elf = elf.clone();
-    out.tp_system = admitted.sys;
-    out.tp_event = admitted.evt;
     out.selected_caps = selected.clone();
     out
 }
@@ -1867,7 +1933,7 @@ fn resolve_journal_object(explicit: &str) -> Option<Vec<u8>> {
 fn strip_journal_caps(capabilities: &str) -> String {
     capabilities
         .split(',')
-        .filter(|item| *item != JOURNAL_CAP)
+        .filter(|item| *item != CAP_CONVERSION_JOURNAL)
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -1957,6 +2023,7 @@ fn run_journal_only<W: WriterSource>(
         journal_callers: opts.journal_callers,
         journal_profile: ready.profile_id.clone(),
         strict: opts.strict,
+        has_attempt: false,
         ..Default::default()
     };
     if let Some(boot_id) = read_boot_id(root) {
@@ -1974,6 +2041,37 @@ fn run_journal_only<W: WriterSource>(
     let mut signal = LiveSignalSource::new();
     let mut collector = Collector::new(cfg);
     collector.run_with_journal(&mut kernel, &mut journal, &mut clock, &mut signal, writer)
+}
+
+/// Map one requested exposure capability to its platform
+/// cell, or refuse when the guest verdict cannot map.
+///
+/// Empty string when the capability was not requested.
+/// Each exposure capability maps independently; a mixed
+/// request refuses as a whole on the first unmappable
+/// channel.
+fn exposure_cell(caps: &[String], cap: &str, guest: &GuestInfo) -> Result<String, String> {
+    if !caps.iter().any(|candidate| candidate == cap) {
+        return Ok(String::new());
+    }
+    match platform_cell_for_guest(guest) {
+        Some(cell) => Ok(cell.to_string()),
+        None => Err(format!(
+            "platform cell unknown for {cap}: guest tech {}",
+            guest.tech
+        )),
+    }
+}
+
+/// True when a journal-ready request takes the ordinary
+/// path (journal armed): attempts always do, and so does
+/// hookless exposure the journal-only path cannot
+/// record (no census or mapping rows there).
+fn journal_takes_ordinary_path(selection_attempts: bool, caps: &[String]) -> bool {
+    selection_attempts
+        || caps
+            .iter()
+            .any(|cap| cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY)
 }
 
 /// Run admission plus collection; return the raw outcome.
@@ -2012,6 +2110,27 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
+    // Unwired channels refuse before journal admission,
+    // native setup, or output creation: standalone and
+    // mixed requests alike never record a partial set.
+    // (CLI parsing already rejected malformed lists, so a
+    // failed re-parse here falls through untouched.)
+    let precheck = parse_requested_caps(&opts.capabilities);
+    if precheck.ok && !precheck.unwired.is_empty() {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: format!(
+                "capability {} has no record channel",
+                precheck.unwired.join(", ")
+            ),
+            fix: String::new(),
+            code: "no-record-channel".to_string(),
+            unknown: false,
+            trusted: true,
+        };
+    }
     // Capabilities the ordinary stage decides: journal requests
     // strip the journal cap after the journal admits, so the
     // ordinary decision never sees it.
@@ -2064,7 +2183,7 @@ pub fn run_collector_with<W: WriterSource>(
                 };
             }
             JournalDispatch::Ready(ready) => {
-                if !selection.attempts {
+                if !journal_takes_ordinary_path(selection.attempts, &precheck.caps) {
                     return run_journal_only(root, &opts, writer, ready, elf.unwrap_or_default());
                 }
                 ordinary_caps = strip_journal_caps(&opts.capabilities);
@@ -2137,6 +2256,41 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
+    // Exposure coverage names an exact platform cell: refuse
+    // requests the guest verdict cannot map before
+    // profiles, attach, or output. Other channels proceed;
+    // a mixed request still refuses as a whole, never
+    // records its wired half alone.
+    let census_cell = match exposure_cell(&precheck.caps, CAP_CENSUS, &env.guest) {
+        Ok(cell) => cell,
+        Err(diagnostic) => {
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: String::new(),
+                outcome: String::new(),
+                diagnostic,
+                fix: String::new(),
+                code: "profile".to_string(),
+                unknown: false,
+                trusted: true,
+            };
+        }
+    };
+    let mapping_cell = match exposure_cell(&precheck.caps, CAP_MAPPING_INVENTORY, &env.guest) {
+        Ok(cell) => cell,
+        Err(diagnostic) => {
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: String::new(),
+                outcome: String::new(),
+                diagnostic,
+                fix: String::new(),
+                code: "profile".to_string(),
+                unknown: false,
+                trusted: true,
+            };
+        }
+    };
     let profiles = match load_profiles(profiles_dir) {
         Ok(profiles) => profiles,
         Err(e) => {
@@ -2204,10 +2358,13 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
-    if decision.off_loc < 0
-        || decision.off_size < 0
-        || decision.off_force < 0
-        || decision.off_fixed_end < 0
+    // Offset probes gate attempt-channel runs only:
+    // hookless requests admit no hook to probe.
+    if selection.attempts
+        && (decision.off_loc < 0
+            || decision.off_size < 0
+            || decision.off_force < 0
+            || decision.off_fixed_end < 0)
     {
         return RunResult {
             exit_code: EXIT_REFUSAL,
@@ -2237,13 +2394,20 @@ pub fn run_collector_with<W: WriterSource>(
         pid: std::process::id() as i64,
         has_ring_bytes: true,
         ring_bytes: decision.ring_bytes as u32,
-        has_lifecycle: decision.lc.present,
-        lifecycle_ring_bytes: decision.lc.ring_bytes as u32,
-        has_copy: decision.cp.present,
-        copy_ring_bytes: decision.cp.ring_bytes as u32,
+        has_lifecycle: decision.channel("lc").present,
+        lifecycle_ring_bytes: decision.channel("lc").ring_bytes as u32,
+        has_copy: decision.channel("cp").present,
+        copy_ring_bytes: decision.channel("cp").ring_bytes as u32,
         has_device_filter: opts.has_device,
         device_filter: opts.device.clone(),
         strict: opts.strict,
+        census_cell,
+        mapping_cell,
+        // The scan follows the evidence root the cell
+        // came from: a fixture root must never receive
+        // live-host facts under its guest cell.
+        mapping_root: root.to_string(),
+        has_attempt: precheck.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
         ..Default::default()
     };
     if let Some(armed) = &journal_armed {
@@ -2275,8 +2439,9 @@ pub fn run_collector_with<W: WriterSource>(
         cfg.evidence.push(item.clone());
     }
     cfg.attempt_loss_lower_bound = !attempt_loss_exact(&env.kernel.release);
-    append_channel_evidence(&mut cfg.evidence, "lc", &decision.lc);
-    append_channel_evidence(&mut cfg.evidence, "cp", &decision.cp);
+    for (word, channel) in &decision.channels {
+        append_channel_evidence(&mut cfg.evidence, word, channel);
+    }
     append_layout_evidence(&mut cfg.evidence, &decision.layout_evidence);
     if env.kernel.release.is_empty() {
         cfg.evidence.push(value_item(
@@ -2329,10 +2494,10 @@ pub fn run_collector_with<W: WriterSource>(
         decision.elf.clone(),
         &decision.tp_system,
         &decision.tp_event,
-        decision.lc.elf.clone(),
-        decision.lc.present,
-        decision.cp.elf.clone(),
-        decision.cp.present,
+        decision.channel("lc").elf.clone(),
+        decision.channel("lc").present,
+        decision.channel("cp").elf.clone(),
+        decision.channel("cp").present,
     );
     let mut clock = MonoClock::new();
     let mut signal = LiveSignalSource::new();
@@ -2359,9 +2524,9 @@ pub fn run_collector_with<W: WriterSource>(
     if is_load_errno_failure(refusal.as_ref()) {
         let fail_ch = load_fail_channel(refusal.as_ref());
         let diag: LoadDiag = if fail_ch == 1 {
-            diagnose_load(&decision.lc.elf, &lifecycle_program_names())
+            diagnose_load(&decision.channel("lc").elf, &lifecycle_program_names())
         } else if fail_ch == 2 {
-            diagnose_load(&decision.cp.elf, &copy_program_names())
+            diagnose_load(&decision.channel("cp").elf, &copy_program_names())
         } else {
             diagnose_load(&decision.elf, &attempt_program_names())
         };
@@ -2459,10 +2624,10 @@ pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
 mod tests {
     use super::{
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
-        is_load_errno_failure, load_fail_channel, loadcheck_bridge_sha, ownership_warning,
-        parse_requested_caps, refusal_fix, render_provenance, repair_warning_for, resolve_bridge,
-        resolve_channel_object, resolve_object, run_collector_with, split_site,
-        stamp_load_refusal_code,
+        is_load_errno_failure, journal_takes_ordinary_path, load_fail_channel,
+        loadcheck_bridge_sha, ownership_warning, parse_requested_caps, refusal_fix,
+        render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
+        resolve_object, run_collector_with, split_site, stamp_load_refusal_code,
     };
     use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
     use crate::capture::collector::EXIT_REFUSAL;
@@ -2536,6 +2701,50 @@ mod tests {
         assert!(mixed_ok.ok);
     }
 
+    #[test]
+    fn caps_planned_parse_as_unwired() {
+        // Unwired planned ids parse like journal ids and land
+        // in `unwired` for the exit-3 treatment; wired-only
+        // requests carry an empty unwired list.
+        let solo = parse_requested_caps("dma-paths");
+        assert!(solo.ok, "{}", solo.err);
+        assert_eq!(solo.caps, vec!["dma-paths".to_string()]);
+        assert_eq!(solo.unwired, vec!["dma-paths".to_string()]);
+        let mixed = parse_requested_caps("attempt-trace,dma-paths");
+        assert!(mixed.ok, "{}", mixed.err);
+        assert_eq!(mixed.caps, vec!["attempt-trace", "dma-paths"]);
+        assert_eq!(mixed.unwired, vec!["dma-paths".to_string()]);
+        // Attempt injection still fires beside unwired ids.
+        let injected = parse_requested_caps("mapping-lifecycle,dma-paths");
+        assert!(injected.ok, "{}", injected.err);
+        assert_eq!(
+            injected.caps,
+            vec!["attempt-trace", "mapping-lifecycle", "dma-paths"]
+        );
+        assert_eq!(injected.unwired, vec!["dma-paths".to_string()]);
+        let wired = parse_requested_caps("attempt-trace,mapping-lifecycle");
+        assert!(wired.ok, "{}", wired.err);
+        assert!(wired.unwired.is_empty());
+        let journal = parse_requested_caps("conversion-journal");
+        assert!(journal.ok);
+        assert!(journal.unwired.is_empty());
+        // Shipped adapters parse with nothing unwired.
+        let census = parse_requested_caps("census");
+        assert!(census.ok, "{}", census.err);
+        assert_eq!(census.caps, vec!["census".to_string()]);
+        assert!(census.unwired.is_empty());
+        let mapping = parse_requested_caps("mapping-inventory");
+        assert!(mapping.ok, "{}", mapping.err);
+        assert_eq!(mapping.caps, vec!["mapping-inventory".to_string()]);
+        assert!(mapping.unwired.is_empty());
+        let both = parse_requested_caps("census,mapping-inventory");
+        assert!(both.ok, "{}", both.err);
+        assert!(both.unwired.is_empty());
+        let census_mixed = parse_requested_caps("attempt-trace,census");
+        assert!(census_mixed.ok, "{}", census_mixed.err);
+        assert!(census_mixed.unwired.is_empty());
+    }
+
     fn scan_kernel() -> KernelInfo {
         KernelInfo {
             release: "7.0.0-test".to_string(),
@@ -2571,21 +2780,63 @@ mod tests {
         assert!(decision.ok, "{}", decision.refusal);
         assert_eq!(decision.kind, "validated");
         assert_eq!(decision.ring_bytes, 8388608);
-        assert!(decision.lc.present);
-        assert!(decision.cp.present);
-        assert_eq!(decision.lc.ring_bytes, 33554432);
-        assert_eq!(decision.cp.ring_bytes, 33554432);
+        assert!(decision.channel("lc").present);
+        assert!(decision.channel("cp").present);
+        assert_eq!(decision.channel("lc").ring_bytes, 33554432);
+        assert_eq!(decision.channel("cp").ring_bytes, 33554432);
         // Hashes bind the exact admitted bytes.
         assert_eq!(decision.object_sha.len(), 64);
-        assert_eq!(decision.lc.object_sha.len(), 64);
-        assert_eq!(decision.cp.object_sha.len(), 64);
+        assert_eq!(decision.channel("lc").object_sha.len(), 64);
+        assert_eq!(decision.channel("cp").object_sha.len(), 64);
         assert!(!decision.elf.is_empty());
-        assert!(!decision.lc.elf.is_empty());
-        assert!(!decision.cp.elf.is_empty());
+        assert!(!decision.channel("lc").elf.is_empty());
+        assert!(!decision.channel("cp").elf.is_empty());
         assert_eq!(
             decision.selected_caps,
             "attempt-trace,mapping-lifecycle,copy-actual"
         );
+        // The channel map keeps admission order: evidence
+        // lines render lc before cp exactly as before.
+        let words: Vec<&str> = decision
+            .channels
+            .iter()
+            .map(|(word, _)| word.as_str())
+            .collect();
+        assert_eq!(words, vec!["lc", "cp"]);
+        assert!(decision.channel("nope").elf.is_empty());
+        assert!(!decision.channel("nope").present);
+    }
+
+    #[test]
+    fn service_unwired_channel_refuses_pre_decision() {
+        // Standalone and mixed unwired requests refuse with
+        // the channel-less code before profiles, hooks, or
+        // objects are considered: the mixed half never
+        // records alone.
+        let profiles = scan_profiles();
+        for want in ["dma-paths", "attempt-trace,dma-paths"] {
+            let decision = decide_record(
+                &fixture("tests/fixtures/scan/ok"),
+                &scan_kernel(),
+                &profiles,
+                "",
+                false,
+                &fixture("tests/fixtures/elf/ok.o"),
+                "",
+                "",
+                want,
+                &fixture("tests/fixtures/scan/profiles"),
+                "",
+            );
+            assert!(!decision.ok, "want {want}");
+            assert_eq!(decision.refusal_code, "no-record-channel", "want {want}");
+            assert!(
+                decision.refusal.contains("dma-paths")
+                    && decision.refusal.contains("has no record channel"),
+                "want {want}: {}",
+                decision.refusal
+            );
+        }
     }
 
     #[test]
@@ -2847,6 +3098,9 @@ mod tests {
                 kind: String::new(),
             }
         }
+        fn group_end(&mut self) -> crate::capture::live::AppendOut {
+            self.append(&[])
+        }
         fn group_abort(&mut self, _mark: u64) -> crate::capture::live::AppendOut {
             self.append(&[])
         }
@@ -2913,6 +3167,316 @@ mod tests {
     }
 
     #[test]
+    fn service_run_unwired_channel_refuses_pre_attach() {
+        // The run path refuses unwired channels before
+        // evidence, profiles, journal, or output: the
+        // nonexistent root and profiles dir below would
+        // refuse first if the check ran any later. Both
+        // standalone and mixed requests refuse alike.
+        for want in ["dma-paths", "attempt-trace,dma-paths"] {
+            let mut opts = run_opts();
+            opts.capabilities = want.to_string();
+            let mut writer = NullWriter;
+            let out = run_collector_with(
+                "/nonexistent-evidence-root-xyz",
+                "/nonexistent-profiles-dir-xyz",
+                opts,
+                &mut writer,
+            );
+            assert_eq!(out.exit_code, EXIT_REFUSAL, "want {want}");
+            assert_eq!(out.code, "no-record-channel", "want {want}");
+            assert!(
+                out.diagnostic.contains("dma-paths")
+                    && out.diagnostic.contains("has no record channel"),
+                "want {want}: {}",
+                out.diagnostic
+            );
+            assert!(out.trusted, "want {want}");
+        }
+    }
+
+    #[test]
+    fn service_census_only_skips_tracing_admission() {
+        // Hookless census admits on a host with no
+        // tracefs, no BTF, and no config: nothing
+        // attaches, so the tracing stack must not gate
+        // it. The decision keeps the default empty hook
+        // and an unmeasured format identity.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            &fixture("tests/fixtures/scan/profiles/census-ref.json"),
+            true,
+            "",
+            "",
+            "",
+            "census",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(decision.ok, "{}", decision.refusal);
+        assert_eq!(decision.kind, "candidate");
+        assert_eq!(decision.off_loc, -1);
+        assert!(decision.tp_system.is_empty());
+        assert_eq!(decision.measured_format.state, "unmeasured");
+    }
+
+    #[test]
+    fn journal_mixed_takes_ordinary_path() {
+        fn caps(ids: &[&str]) -> Vec<String> {
+            ids.iter().map(|id| id.to_string()).collect()
+        }
+        // Attempts always take the ordinary path.
+        assert!(journal_takes_ordinary_path(true, &caps(&[])));
+        assert!(journal_takes_ordinary_path(
+            true,
+            &caps(&["conversion-journal"])
+        ));
+        // Hookless exposure takes the ordinary path: the
+        // journal-only path records no census or mapping
+        // rows.
+        assert!(journal_takes_ordinary_path(false, &caps(&["census"])));
+        assert!(journal_takes_ordinary_path(
+            false,
+            &caps(&["mapping-inventory"])
+        ));
+        assert!(journal_takes_ordinary_path(
+            false,
+            &caps(&["conversion-journal", "census", "mapping-inventory"])
+        ));
+        // Journal alone stays journal-only.
+        assert!(!journal_takes_ordinary_path(
+            false,
+            &caps(&["conversion-journal"])
+        ));
+        assert!(!journal_takes_ordinary_path(false, &caps(&[])));
+    }
+
+    #[test]
+    fn service_mapping_only_skips_tracing_admission() {
+        // Hookless mapping admits on a host with no
+        // tracefs, no BTF, and no config: the snapshot
+        // reads /proc and sysfs, so the tracing stack
+        // must not gate it.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            &fixture("tests/fixtures/scan/profiles/mapping-ref.json"),
+            true,
+            "",
+            "",
+            "",
+            "mapping-inventory",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(decision.ok, "{}", decision.refusal);
+        assert_eq!(decision.kind, "candidate");
+        assert_eq!(decision.off_loc, -1);
+        assert!(decision.tp_system.is_empty());
+        assert_eq!(decision.measured_format.state, "unmeasured");
+    }
+
+    #[test]
+    fn service_attempt_still_needs_tracepoint_format() {
+        // The hookless skip is census-only: attempt-trace
+        // on the same bare root refuses naming the
+        // unreadable tracepoint format.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            &fixture("tests/fixtures/scan/profiles/ref.json"),
+            true,
+            &fixture("tests/fixtures/elf/ok.o"),
+            "",
+            "",
+            "attempt-trace",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("format unreadable")
+                || decision.refusal.contains("tracepoint")
+                || decision.refusal.contains("tracefs"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn service_fallback_refuses_undeclared_census() {
+        // Scan mode without an explicit profile: the only
+        // manifest profile never declared census, so the
+        // partial fallback must refuse instead of
+        // recording under it.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            "",
+            false,
+            "",
+            "",
+            "",
+            "census",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("unsupported by"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn service_fallback_refuses_undeclared_mapping() {
+        // Scan mode without an explicit profile: the only
+        // manifest profile never declared
+        // mapping-inventory, so the partial fallback must
+        // refuse instead of recording under it.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            "",
+            false,
+            "",
+            "",
+            "",
+            "mapping-inventory",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("unsupported by"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn service_fallback_refuses_hooked_census_doc() {
+        // A doc declaring census with hooks binds nothing
+        // frozen: the in-loop tracing check skips it, and
+        // the fallback must not admit it leniently.
+        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/census-hooked.json"))
+            .expect("read doc");
+        let doc = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &[doc],
+            "",
+            false,
+            "",
+            "",
+            "",
+            "census",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("binds no frozen")
+                || decision.refusal.contains("not a tracing hook"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn service_fallback_refuses_hooked_mapping_doc() {
+        // A doc declaring mapping-inventory with hooks
+        // binds nothing frozen: the in-loop tracing
+        // check skips it, and the fallback must not
+        // admit it leniently.
+        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/mapping-hooked.json"))
+            .expect("read doc");
+        let doc = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &[doc],
+            "",
+            false,
+            "",
+            "",
+            "",
+            "mapping-inventory",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("binds no frozen")
+                || decision.refusal.contains("not a tracing hook"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn service_run_census_cell_unknown_refuses() {
+        // Census on a contradicted guest verdict refuses
+        // naming the gap before profiles, attach, or output:
+        // coverage names an exact cell or nothing.
+        let mut opts = run_opts();
+        opts.capabilities = "census".to_string();
+        let mut writer = NullWriter;
+        let out = run_collector_with(
+            &fixture("tests/fixtures/capabilities/conflicting-evidence"),
+            "/nonexistent-profiles-dir-xyz",
+            opts,
+            &mut writer,
+        );
+        assert_eq!(out.exit_code, EXIT_REFUSAL);
+        assert_eq!(out.code, "profile");
+        assert!(
+            out.diagnostic.contains("platform cell unknown for census"),
+            "{}",
+            out.diagnostic
+        );
+        assert!(out.trusted);
+    }
+
+    #[test]
+    fn service_run_mapping_cell_unknown_refuses() {
+        // Mapping on a contradicted guest verdict refuses
+        // naming the gap before profiles, attach, or output:
+        // coverage names an exact cell or nothing.
+        let mut opts = run_opts();
+        opts.capabilities = "mapping-inventory".to_string();
+        let mut writer = NullWriter;
+        let out = run_collector_with(
+            &fixture("tests/fixtures/capabilities/conflicting-evidence"),
+            "/nonexistent-profiles-dir-xyz",
+            opts,
+            &mut writer,
+        );
+        assert_eq!(out.exit_code, EXIT_REFUSAL);
+        assert_eq!(out.code, "profile");
+        assert!(
+            out.diagnostic
+                .contains("platform cell unknown for mapping-inventory"),
+            "{}",
+            out.diagnostic
+        );
+        assert!(out.trusted);
+    }
+
+    #[test]
     fn service_run_cannot_open_evidence() {
         let opts = run_opts();
         let mut writer = NullWriter;
@@ -2949,8 +3513,8 @@ mod tests {
         assert_eq!(d.off_size, -1);
         assert_eq!(d.off_force, -1);
         assert_eq!(d.off_fixed_end, -1);
-        assert!(!d.lc.present);
-        assert!(!d.cp.present);
+        assert!(!d.channel("lc").present);
+        assert!(!d.channel("cp").present);
     }
 
     #[test]

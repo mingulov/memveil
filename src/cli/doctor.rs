@@ -29,11 +29,16 @@ use crate::cli::report::{
     invalid_capability_message, no_profiles_lines, profiles_manifest_missing, sanitize_diagnostic,
     write_stderr, write_stderr_trusted,
 };
+use crate::model::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, is_adapter_shipped, is_planned_capability,
+};
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::platform::btf::read_object_map_bytes;
 use crate::platform::capabilities::attempt_loss_exact;
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, KernelInfo, PreflightFacts, detect_environment,
+    platform_cell_for_guest,
 };
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
@@ -534,9 +539,9 @@ fn precheck_line(pc: &PreCheck) -> String {
 /// Channel kind for one capability, else `""`.
 fn load_kind(cap_id: &str) -> &str {
     match cap_id {
-        "attempt-trace" => "attempt",
-        "mapping-lifecycle" => "lifecycle",
-        "copy-actual" => "copy",
+        CAP_ATTEMPT_TRACE => "attempt",
+        CAP_MAPPING_LIFECYCLE => "lifecycle",
+        CAP_COPY_ACTUAL => "copy",
         _ => "",
     }
 }
@@ -592,7 +597,7 @@ fn apply_lifecycle_dma_verify(
     mut res: LoadResult,
     verdict: &Result<(), SessionError>,
 ) -> LoadResult {
-    if cap_id != "mapping-lifecycle" || res.state != "loaded" {
+    if cap_id != CAP_MAPPING_LIFECYCLE || res.state != "loaded" {
         return res;
     }
     if let Err(e) = verdict {
@@ -629,7 +634,7 @@ fn apply_copy_preflight(
     mut res: LoadResult,
     verdict: &Result<(), SessionError>,
 ) -> LoadResult {
-    if cap_id != "copy-actual" || res.state != "loaded" {
+    if cap_id != CAP_COPY_ACTUAL || res.state != "loaded" {
         return res;
     }
     if let Err(e) = verdict {
@@ -715,11 +720,11 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     let mut need: i64 = 0;
     for cap in &ask.caps {
         let mut p = object_path.clone();
-        if cap == "mapping-lifecycle" {
+        if cap == CAP_MAPPING_LIFECYCLE {
             p = lc_path.clone();
-        } else if cap == "copy-actual" {
+        } else if cap == CAP_COPY_ACTUAL {
             p = cp_path.clone();
-        } else if cap != "attempt-trace" {
+        } else if cap != CAP_ATTEMPT_TRACE {
             continue;
         }
         if p.is_empty() {
@@ -775,9 +780,9 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             id: cap.clone(),
             ..DoctorCap::default()
         };
-        if cap == "conversion-observe" || cap == "conversion-journal" {
+        if cap == CAP_CONVERSION_OBSERVE || cap == CAP_CONVERSION_JOURNAL {
             entry.status = "unsupported".to_string();
-            entry.reason = if cap == "conversion-journal" {
+            entry.reason = if cap == CAP_CONVERSION_JOURNAL {
                 JOURNAL_PROFILE_NOT_ADMITTED.to_string()
             } else {
                 format!("capability {cap} has no record channel")
@@ -786,10 +791,41 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             out.caps.push(entry);
             continue;
         }
-        let mut want = "attempt-trace".to_string();
-        if cap != "attempt-trace" {
-            want = format!("attempt-trace,{cap}");
+        if is_planned_capability(cap) && !is_adapter_shipped(cap) {
+            entry.status = "unsupported".to_string();
+            entry.reason = format!("capability {cap} has no record channel");
+            // Same code as conversion-observe: the doctor
+            // schema has no channel-less code, and the row
+            // means the same thing (unsupported channel).
+            entry.reason_code = "unsupported".to_string();
+            out.caps.push(entry);
+            continue;
         }
+        // Shipped census needs an exact platform cell, like
+        // the record path: unmapped guest verdicts refuse
+        // the row instead of claiming a cell.
+        if is_planned_capability(cap) && platform_cell_for_guest(&env.guest).is_none() {
+            entry.status = "unavailable".to_string();
+            entry.reason = format!(
+                "platform cell unknown for {cap}: guest tech {}",
+                env.guest.tech
+            );
+            entry.reason_code = "profile".to_string();
+            out.caps.push(entry);
+            continue;
+        }
+        // Hookless caps check alone: pairing census or
+        // mapping with the attempt channel would demand
+        // tracepoint interfaces the channel never uses.
+        let want = if cap == CAP_ATTEMPT_TRACE {
+            CAP_ATTEMPT_TRACE.to_string()
+        } else if cap == CAP_CENSUS {
+            CAP_CENSUS.to_string()
+        } else if cap == CAP_MAPPING_INVENTORY {
+            CAP_MAPPING_INVENTORY.to_string()
+        } else {
+            format!("attempt-trace,{cap}")
+        };
         let pick = decide_record(
             &opts.root,
             &env.kernel,
@@ -839,7 +875,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 entry.evidence.push(line.clone());
             }
         }
-        if entry.id == "attempt-trace"
+        if entry.id == CAP_ATTEMPT_TRACE
             && entry.status == "available-load-unchecked"
             && !attempt_loss_exact(&env.kernel.release)
             && entry.evidence.len() < 64
@@ -929,6 +965,13 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         };
         for i in 0..out.caps.len() {
             let cap_id = out.caps[i].id.clone();
+            // No load target, no ledger entry: hookless
+            // rows load nothing, so synthesizing a
+            // "passive checks did not pass" result for
+            // them would misreport healthy rows.
+            if load_kind(&cap_id).is_empty() {
+                continue;
+            }
             let res = result_for_cap(
                 target_for_cap[i],
                 &results,
@@ -940,7 +983,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             // Record refuses OP_LOAD on DMA-direction drift, so a
             // loaded lifecycle row is not available until the same
             // verify passes here.
-            let res = if cap_id == "mapping-lifecycle" && res.state == "loaded" {
+            let res = if cap_id == CAP_MAPPING_LIFECYCLE && res.state == "loaded" {
                 apply_lifecycle_dma_verify(&cap_id, res, &verify_lifecycle_dirs())
             } else {
                 res
@@ -948,7 +991,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             // Record refuses OP_LOAD when the copy slots pointee
             // mismatches, so a loaded copy row is not available
             // until the same preflight passes here.
-            let res = if cap_id == "copy-actual" && res.state == "loaded" {
+            let res = if cap_id == CAP_COPY_ACTUAL && res.state == "loaded" {
                 apply_copy_preflight(
                     &cap_id,
                     res,
@@ -979,13 +1022,17 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             out.load.push(res);
         }
     }
-    let mut want = "available-load-unchecked";
-    if loading {
-        want = "available";
-    }
     let mut all_ok = true;
     let mut first_refusal = String::new();
     for cap in &out.caps {
+        // Rows with nothing to load (hookless exposure)
+        // satisfy --load-check at load-unchecked: no
+        // load can prove more, and demanding
+        // "available" would fail healthy rows.
+        let mut want = "available-load-unchecked";
+        if loading && !load_kind(&cap.id).is_empty() {
+            want = "available";
+        }
         if cap.status != want {
             all_ok = false;
             if first_refusal.is_empty() {
@@ -1602,6 +1649,7 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let mut profiles_dir = String::new();
     let mut has_profiles_dir = false;
     let mut capabilities = "all".to_string();
+    let mut seen_capability = false;
     let mut object = String::new();
     let mut lc_object = String::new();
     let mut cp_object = String::new();
@@ -1625,10 +1673,16 @@ pub fn run_doctor(args: &[String]) -> i64 {
             has_profiles_dir = true;
             i += 2;
         } else if tok == "--capability" {
+            // A repeated flag refuses instead of silently
+            // keeping the last list (see record).
+            if seen_capability {
+                return doctor_failed("duplicate --capability flag");
+            }
             if i + 1 >= args.len() || args[i + 1].is_empty() {
                 return doctor_failed("--capability needs a value");
             }
             capabilities = args[i + 1].clone();
+            seen_capability = true;
             i += 2;
         } else if tok == "--object" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
@@ -1726,6 +1780,7 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     let mut profiles_dir = String::new();
     let mut has_profiles_dir = false;
     let mut capabilities = "all".to_string();
+    let mut seen_capability = false;
     let mut object = String::new();
     let mut lc_object = String::new();
     let mut cp_object = String::new();
@@ -1751,12 +1806,20 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
             has_profiles_dir = true;
             i += 2;
         } else if tok == b"--capability" {
+            // A repeated flag refuses instead of silently
+            // keeping the last list (see record).
+            if seen_capability {
+                return Err(OsDoctorFail::Message(
+                    "duplicate --capability flag".to_string(),
+                ));
+            }
             if i + 1 >= args.len() || args[i + 1].is_empty() {
                 return Err(OsDoctorFail::Message(
                     "--capability needs a value".to_string(),
                 ));
             }
             capabilities = args[i + 1].to_str().unwrap_or(",").to_string();
+            seen_capability = true;
             i += 2;
         } else if tok == b"--object" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
@@ -2503,11 +2566,21 @@ mod tests {
         // no record channel for observe); unknown ids stay a
         // usage error (exit 2). The live-campaign probe maps 3
         // to SKIP-with-reason and any other failure to fail.
-        for (cap, reason) in [
-            ("conversion-journal", "journal_profile_not_admitted"),
+        for (cap, reason, code) in [
+            (
+                "conversion-journal",
+                "journal_profile_not_admitted",
+                "unsupported",
+            ),
             (
                 "conversion-observe",
                 "capability conversion-observe has no record channel",
+                "unsupported",
+            ),
+            (
+                "dma-paths",
+                "capability dma-paths has no record channel",
+                "unsupported",
             ),
         ] {
             let opts = doctor2_opts(
@@ -2522,6 +2595,7 @@ mod tests {
             assert_eq!(rep.caps.len(), 1, "{cap}");
             assert_eq!(rep.caps[0].status, "unsupported", "{cap}");
             assert_eq!(rep.caps[0].reason, reason, "{cap}");
+            assert_eq!(rep.caps[0].reason_code, code, "{cap}");
             assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE, "{cap}");
         }
         let bad = doctor2_opts(
@@ -3044,12 +3118,146 @@ mod tests {
     }
 
     #[test]
+    fn doctor2_census_cell_rows() {
+        // A contradicted guest verdict refuses the census
+        // row with the cell gap instead of claiming a cell.
+        let conflicted = doctor2_opts(
+            fx("conflicting-evidence"),
+            profiles_dir(),
+            "census",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&conflicted);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "census");
+        assert_eq!(rep.caps[0].status, "unavailable");
+        assert!(
+            rep.caps[0]
+                .reason
+                .contains("platform cell unknown for census"),
+            "{}",
+            rep.caps[0].reason
+        );
+        assert_eq!(rep.caps[0].reason_code, "profile");
+        assert_eq!(rep.verdict, "unavailable");
+        // An ordinary verdict lets census reach admission.
+        let ordinary = doctor2_opts(
+            fx("ordinary-7.0"),
+            profiles_dir(),
+            "census",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&ordinary);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "census");
+        assert_ne!(rep.caps[0].status, "unsupported");
+        assert_ne!(rep.caps[0].reason_code, "unsupported");
+    }
+
+    #[test]
+    fn doctor2_census_skips_tracing_check() {
+        // The census row checks census alone: on a host
+        // with no tracefs and no BTF the row stays
+        // usable instead of inheriting the attempt
+        // channel's interfaces.
+        let bare = doctor2_opts(
+            fx("ordinary-7.0-notracing"),
+            profiles_dir(),
+            "census",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&bare);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "census");
+        assert_eq!(rep.caps[0].status, "available-load-unchecked");
+    }
+
+    #[test]
+    fn doctor2_mapping_cell_rows() {
+        // A contradicted guest verdict refuses the
+        // mapping row with the cell gap instead of
+        // claiming a cell.
+        let conflicted = doctor2_opts(
+            fx("conflicting-evidence"),
+            profiles_dir(),
+            "mapping-inventory",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&conflicted);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "mapping-inventory");
+        assert_eq!(rep.caps[0].status, "unavailable");
+        assert!(
+            rep.caps[0]
+                .reason
+                .contains("platform cell unknown for mapping-inventory"),
+            "{}",
+            rep.caps[0].reason
+        );
+        assert_eq!(rep.caps[0].reason_code, "profile");
+        assert_eq!(rep.verdict, "unavailable");
+        // An ordinary verdict lets mapping reach admission.
+        let ordinary = doctor2_opts(
+            fx("ordinary-7.0"),
+            profiles_dir(),
+            "mapping-inventory",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&ordinary);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "mapping-inventory");
+        assert_ne!(rep.caps[0].status, "unsupported");
+        assert_ne!(rep.caps[0].reason_code, "unsupported");
+    }
+
+    #[test]
+    fn doctor2_mapping_skips_tracing_check() {
+        // The mapping row checks mapping alone: on a
+        // host with no tracefs and no BTF the row stays
+        // usable instead of inheriting the attempt
+        // channel's interfaces.
+        let bare = doctor2_opts(
+            fx("ordinary-7.0-notracing"),
+            profiles_dir(),
+            "mapping-inventory",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&bare);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "mapping-inventory");
+        assert_eq!(rep.caps[0].status, "available-load-unchecked");
+    }
+
+    #[test]
     fn doctor2_flags() {
         assert_eq!(
             run_doctor(&args(&["--capability", "attempt-trace,nope"])),
             2
         );
         assert_eq!(run_doctor(&args(&["--capability"])), 2);
+        // A repeated flag refuses instead of silently
+        // keeping the last list.
+        assert_eq!(
+            run_doctor(&args(&[
+                "--capability",
+                "census",
+                "--capability",
+                "attempt-trace"
+            ])),
+            2
+        );
         let pdir = profiles_dir();
         let live = run_doctor(&[
             "--load-check".to_string(),
@@ -3057,6 +3265,43 @@ mod tests {
             pdir,
         ]);
         assert_ne!(live, 2);
+    }
+
+    #[test]
+    fn load_check_hookless_rows_satisfy_verdict_live() {
+        // Hookless rows have nothing to load: under
+        // --load-check on the live host they satisfy
+        // the verdict at load-unchecked instead of
+        // failing it. Unprivileged is fine (no tracefs,
+        // no BPF); needs an ordinary host whose guest
+        // verdict maps to a cell.
+        let mut opts = doctor2_opts(
+            String::new(),
+            profiles_dir(),
+            "census,mapping-inventory",
+            "",
+            "",
+            "",
+        );
+        opts.load_check = true;
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.mode, "load-check");
+        for id in ["census", "mapping-inventory"] {
+            let cap = rep.caps.iter().find(|c| c.id == id).expect("row");
+            if cap.status != "available-load-unchecked" {
+                eprintln!(
+                    "SKIP load_check_hookless_rows_satisfy_verdict_live: {id} not admitted here ({})",
+                    cap.reason
+                );
+                return;
+            }
+        }
+        assert!(
+            rep.load.is_empty(),
+            "hookless loads nothing: {:?}",
+            rep.load.iter().map(|l| &l.object).collect::<Vec<_>>()
+        );
+        assert_eq!(rep.verdict, "ready", "{}", rep.summary);
     }
 
     #[test]
@@ -3440,6 +3685,17 @@ mod tests {
                 assert_eq!(detail, "unknown option: --bogus");
             }
             other => panic!("--bogus must fail loudly, got {other:?}"),
+        }
+        match super::parse_doctor_args_os(&os(&[
+            b"--capability".as_slice(),
+            b"census".as_slice(),
+            b"--capability".as_slice(),
+            b"attempt-trace".as_slice(),
+        ])) {
+            Err(super::OsDoctorFail::Message(detail)) => {
+                assert_eq!(detail, "duplicate --capability flag");
+            }
+            other => panic!("repeated flag must fail loudly, got {other:?}"),
         }
     }
 

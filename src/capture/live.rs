@@ -60,6 +60,8 @@ pub trait WriterSource {
     fn append_closing(&mut self, line: &[u8]) -> AppendOut;
     /// Mark the pre-group offset for rollback.
     fn group_begin(&mut self) -> GroupOut;
+    /// Close a group after success; pairs each begin.
+    fn group_end(&mut self) -> AppendOut;
     /// Roll back to a group mark.
     fn group_abort(&mut self, mark: u64) -> AppendOut;
     /// Publish a checkpoint document.
@@ -224,6 +226,30 @@ impl WriterSource for LiveWriter {
         out
     }
 
+    fn group_end(&mut self) -> AppendOut {
+        let Some(mut w) = self.writer.take() else {
+            return AppendOut {
+                ok: false,
+                kind: "misuse".to_string(),
+                message: "end before create".to_string(),
+            };
+        };
+        let out = match w.group_end() {
+            Ok(()) => AppendOut {
+                ok: true,
+                kind: String::new(),
+                message: String::new(),
+            },
+            Err(e) => AppendOut {
+                ok: false,
+                kind: e.kind,
+                message: e.message,
+            },
+        };
+        self.writer = Some(w);
+        out
+    }
+
     fn group_abort(&mut self, mark: u64) -> AppendOut {
         let Some(mut w) = self.writer.take() else {
             return AppendOut {
@@ -382,6 +408,7 @@ mod tests {
         assert_eq!(out.kind, "misuse");
         assert!(!w.append_closing(&line("x")).ok);
         assert!(!w.group_begin().ok);
+        assert!(!w.group_end().ok);
         assert!(!w.group_abort(0).ok);
         assert!(!w.checkpoint(&line("{}")).ok);
         assert_eq!(w.finalize(&line("{}")).status, "unfinalized");

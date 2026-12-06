@@ -1,21 +1,37 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Exposure coverage beyond SWIOTLB
 
-This document freezes what the planned 0.3.0 security
-capabilities cover, what each claim requires, and what
-stays unknown. The machine-readable companion is the
+This document freezes what the 0.3.0 exposure
+capabilities (census, mapping-inventory) cover, what each
+claim requires, and what stays unknown. Wider security
+families moved to the 0.4.0 backlog when 0.3.0's scope
+froze. The machine-readable companion is the
 [exposure catalog](../profiles/exposure/catalog.json):
 capability, source, platform, record, reason, reservation,
 exit and scenario entries. The two stay in lockstep; when
 they disagree, the catalog wins and this document is fixed.
 
-None of the capabilities below ship yet. Requesting a
-planned exposure capability rejects it as unknown (exit
-2) until its adapter lands with test evidence on an
-admitted cell; the reserved journal names parse but
-refuse as having no record channel (exit 3).
-Ordinary-Linux evidence never qualifies a
-confidential-guest claim.
+The `census` and `mapping-inventory` capabilities
+ship: `record --capability census` runs a hookless
+sweep on profiles that declare it (candidate status:
+pool files and event counts are read passively,
+semantics unproven) and writes a 0.3.0 session with a
+coverage row plus byte and count baseline samples, and
+`record --capability mapping-inventory` runs a hookless
+mapping scan on profiles that declare it (candidate
+status: `/proc/iomem` and bus listings are read
+passively, semantics unproven) and writes a 0.3.0
+session with a coverage row, a count baseline sample,
+and one fact event per label-matched MMIO/DAX entry:
+classes match kernel label keywords (labels are
+hints, classes are closed), regions with unmatched
+labels stay out of scope and uncounted, and the flat
+scan counts nested entries separately. The other five
+capabilities below parse and refuse as having no record
+channel (exit 3) until their adapters land with test
+evidence on an admitted cell; the reserved journal
+names refuse the same way. Ordinary-Linux evidence
+never qualifies a confidential-guest claim.
 
 ## Capability families
 
@@ -102,10 +118,12 @@ the session block the digest does not cover, so
 evaluation consistency-checks them without
 authenticating them against a rewriter.
 
-Session, event and report 0.3.0 plus standalone policy
-0.1.0 are reserved for this milestone; their schema files
-ship for contract review and offline validation only,
-and current readers refuse them. See
+Report 0.3.0 plus standalone policy 0.1.0 are
+reserved for this milestone; their schema files ship
+for contract review and offline validation only, and
+current readers refuse them. Session and event 0.3.0
+are current instead of reserved: readers accept them
+and exposure captures emit them. See
 [format compatibility](format-compatibility.md) for the
 reservation table.
 
@@ -214,14 +232,15 @@ selects the default `attempt-trace` channel; the sole item
 `all` expands to the three ordinary channels and never
 implies an opt-in channel. Splitting is strict, so a
 spaced item names nothing; duplicates collapse with the
-first occurrence winning. The three partitions behave
+first occurrence winning. The four partitions behave
 differently:
 
 | Partition | Ids | Attempt hook | Outcome |
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
 | Journal (opt-in) | `conversion-observe`, `conversion-journal` | Never required, and never implied by the default or `all` | Parses, then refuses: no record channel exists yet |
-| Planned exposure | `census`, `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces`, `mapping-inventory`, `exposure-context` | None yet | Refuses as unknown until its collection adapter ships |
+| Shipped exposure | `census`, `mapping-inventory` | None: a hookless sweep or scan attaches nothing and needs no attempt base | Selects on profiles declaring it (candidate); exposure-only runs record no attempts |
+| Planned exposure | `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces`, `exposure-context` | None yet | Parses, then refuses: no record channel exists yet |
 
 Any selection containing an ordinary channel keeps the
 existing attempt dependency, as does legacy input on an
@@ -248,14 +267,14 @@ Refusal reasons:
 
 | Reason | Meaning |
 | --- | --- |
-| `unknown-capability` | A name outside the catalog, or a catalog name whose adapter is unshipped |
+| `unknown-capability` | A name outside the catalog |
 | `bad-capability-list` | An empty item in the list |
 | `empty-capability-list` | An explicitly empty list; the default applies only when absent |
 | `attempt-trace-required` | An ordinary channel without the attempt base |
 | `invalid-device` | An empty or overlong device filter |
 | `device-hides-global-evidence` | A device filter with a journal selection |
 | `legacy-input` | Legacy input with a journal selection |
-| `no-record-channel` | A parsed journal selection with nowhere to record |
+| `no-record-channel` | A parsed journal or planned selection with nowhere to record |
 | `invalid-capture` | A comparison side that failed validation |
 | `no-requested-metrics` | A comparison with no requested rows |
 | `duplicate-metric` | A comparison naming one metric twice |

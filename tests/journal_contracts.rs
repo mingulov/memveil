@@ -317,6 +317,26 @@ fn selection_covers_edge_cases() {
     let mixed =
         select_journal("conversion-journal,copy-actual", false, true, false).expect("mixed device");
     assert!(mixed.journal && mixed.attempts);
+    // A device filter without an ordinary channel refuses:
+    // hookless exposure records no attempts, so nothing
+    // can match it (admitting it would unfinalize at the
+    // encoder instead).
+    let err = select_journal("census", false, true, false).expect_err("census device must refuse");
+    assert_eq!(
+        err.message,
+        "device selects alongside ordinary channels only"
+    );
+    let err = select_journal("mapping-inventory", false, true, false)
+        .expect_err("mapping device must refuse");
+    assert_eq!(
+        err.message,
+        "device selects alongside ordinary channels only"
+    );
+    let err = select_journal("conversion-journal", false, true, false)
+        .expect_err("journal device must refuse");
+    assert_eq!(err.message, "journal-only scope is global");
+    select_journal("attempt-trace,mapping-inventory", false, true, false)
+        .expect("ordinary mixed device");
     // An explicit journal object still needs the journal.
     assert!(select_journal("copy-actual", false, false, true).is_err());
     select_journal("conversion-journal", false, false, true).expect("journal object");

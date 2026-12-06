@@ -12,7 +12,7 @@
 //! any refusal names its exact cause.
 
 use crate::ENGINE_VERSION;
-use crate::capture::live::LiveWriter;
+use crate::capture::live::{LiveWriter, WriterSource};
 use crate::capture::run::{
     MAX_PROFILE_DOC_BYTES, RecordOptions, collection_selection, parse_requested_caps,
     repair_warning_for, resolve_bridge, resolve_object, run_collector_with,
@@ -22,10 +22,14 @@ use crate::cli::report::{
     CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
     invalid_capability_message, sanitize_diagnostic, write_capture_location, write_stderr,
 };
+use crate::model::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+};
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::model::session::parse_session;
 use crate::platform::artifact_files::{
-    BridgeSnapshot, join_root, open_bridge_snapshot, open_object_snapshot,
+    BridgeSnapshot, join_root, open_bridge_snapshot, open_object_snapshot, read_bound_child,
 };
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::clock::wall_ns;
@@ -45,12 +49,8 @@ use crate::platform::stdout::write_stdout;
 const BTF_PATH: &str = "/sys/kernel/btf/vmlinux";
 const SMOKE_DURATION_S: u64 = 3;
 const SMOKE_NOTE: &str = "smoke: attach/poll/detach, no traffic required";
+const SMOKE_NOTE_HOOKLESS: &str = "smoke: window elapsed, nothing attached; no traffic required";
 const ZLIB: &str = "libz.so.1";
-const ATTEMPT: &str = "attempt-trace";
-const CONVERT: &str = "conversion-observe";
-const JOURNAL: &str = "conversion-journal";
-const LIFECYCLE: &str = "mapping-lifecycle";
-const COPY: &str = "copy-actual";
 
 /// Parsed qualify arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -109,6 +109,7 @@ pub fn parse_qualify_args(args: &[String]) -> Result<QualifyOptions, CliError> {
     let expanded = expand_flag_eq(args, QUALIFY_VALUE_FLAGS);
     let args = &expanded;
     let mut opts = QualifyOptions::default();
+    let mut seen_capability = false;
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
@@ -183,12 +184,20 @@ pub fn parse_qualify_args(args: &[String]) -> Result<QualifyOptions, CliError> {
             opts.journal_callers = true;
             i += 1;
         } else if tok == "--capability" {
+            // A repeated flag refuses instead of silently
+            // keeping the last list (see record).
+            if seen_capability {
+                return Err(CliError {
+                    message: "duplicate --capability flag".to_string(),
+                });
+            }
             if i + 1 >= args.len() || args[i + 1].is_empty() {
                 return Err(CliError {
                     message: "--capability needs a value".to_string(),
                 });
             }
             opts.capabilities = args[i + 1].clone();
+            seen_capability = true;
             i += 2;
         } else if is_option(tok) {
             return Err(CliError {
@@ -448,12 +457,15 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
         return refuse_plan(ask.err.clone());
     }
     for cap in &ask.caps {
-        if cap == CONVERT {
+        if cap == CAP_CONVERSION_OBSERVE {
             return refuse_plan("capability conversion-observe has no record channel".to_string());
         }
-        if cap == JOURNAL {
+        if cap == CAP_CONVERSION_JOURNAL {
             return refuse_plan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
         }
+    }
+    if let Some(cap) = ask.unwired.first() {
+        return refuse_plan(format!("capability {cap} has no record channel"));
     }
     let reader = match open_evidence_reader(root) {
         Ok(reader) => reader,
@@ -804,10 +816,67 @@ pub fn smoke_shutdown_ok(output: &str) -> bool {
         Ok(raw) => raw,
         Err(_) => return false,
     };
-    match parse_session(&raw) {
+    smoke_shutdown_ok_bytes(&raw)
+}
+
+/// Shutdown bit from already-bound session bytes.
+fn smoke_shutdown_ok_bytes(raw: &[u8]) -> bool {
+    match parse_session(raw) {
         Ok(session) => session.stop.admission_closed,
         Err(_) => false,
     }
+}
+
+/// Receipt workload note for the qualified set.
+///
+/// A hookless-only smoke sleeps through its window
+/// and attaches nothing: its receipt must not claim
+/// an attach/poll/detach workload. Mixed smokes attach.
+fn smoke_note_for(caps: &[String]) -> &'static str {
+    if caps
+        .iter()
+        .all(|cap| cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY)
+    {
+        SMOKE_NOTE_HOOKLESS
+    } else {
+        SMOKE_NOTE
+    }
+}
+
+/// Census coverage status from the smoke's own session.
+///
+/// `None` when the session is unreadable, unparseable, or
+/// carries no census coverage row: the smoke observed
+/// nothing usable either way.
+pub fn smoke_census_status(output: &str) -> Option<String> {
+    smoke_source_status(output, "sharing-census")
+}
+
+/// Mapping coverage status from the smoke's own session.
+///
+/// Same nothing-usable rule as the census readback:
+/// `None` when the session is unreadable, unparseable,
+/// or carries no mapping coverage row.
+pub fn smoke_mapping_status(output: &str) -> Option<String> {
+    smoke_source_status(output, "mapping-inventory-scan")
+}
+
+/// Coverage status for one exposure source id from the
+/// smoke's own session.
+fn smoke_source_status(output: &str, source_id: &str) -> Option<String> {
+    let raw = read_host_file(&format!("{output}/session.json"), "session", 8388608).ok()?;
+    smoke_source_status_bytes(&raw, source_id)
+}
+
+/// Coverage status from already-bound session bytes.
+fn smoke_source_status_bytes(raw: &[u8], source_id: &str) -> Option<String> {
+    let session = parse_session(raw).ok()?;
+    session
+        .exposure
+        .sources
+        .iter()
+        .find(|source| source.source_id == source_id)
+        .map(|source| source.status.clone())
 }
 
 /// sha256: hash of the smoke's exercised bridge bytes.
@@ -913,10 +982,10 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     let mut want_lc = false;
     let mut want_cp = false;
     for cap in &plan.caps {
-        if cap == LIFECYCLE {
+        if cap == CAP_MAPPING_LIFECYCLE {
             want_lc = true;
         }
-        if cap == COPY {
+        if cap == CAP_COPY_ACTUAL {
             want_cp = true;
         }
     }
@@ -952,10 +1021,22 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     };
     let mut writer = LiveWriter::new();
     let result = run_collector_with(root, profiles_dir, ropts, &mut writer);
+    // The mint decision parses session bytes bound to
+    // the writer-pinned file identity, read BEFORE the
+    // ownership repair hands the files to the invoking
+    // user: a post-chown pathname re-read would let a
+    // concurrent edit change the receipt decision.
+    // Every later check parses these same bytes;
+    // nothing re-reads the capture dir. The repair
+    // itself runs on every finalized smoke, refused or
+    // minted: a refused smoke must not stay root-owned
+    // without its warning.
+    let mut session_raw: Option<Vec<u8>> = None;
     if result.outcome == "finalized" {
-        // A published capture lands root-owned under sudo; hand it to
-        // the invoking user. Warn-only: the capture stands whatever
-        // ownership repair does.
+        let pinned = writer.finalized_identity();
+        if let [_, _, _, _, sess_dev, sess_ino] = pinned.as_slice() {
+            session_raw = read_bound_child(&output, "session.json", *sess_dev, *sess_ino, 8388608);
+        }
         let repair_line = repair_warning_for(&output, &writer);
         if !repair_line.is_empty() {
             let _ = write_stderr(&repair_line);
@@ -968,7 +1049,12 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         }
         return qualify_failed(&detail);
     }
-    if !smoke_shutdown_ok(&output) {
+    let Some(session_raw) = session_raw else {
+        return qualify_failed(
+            "smoke evidence unbound: session.json identity changed or unreadable",
+        );
+    };
+    if !smoke_shutdown_ok_bytes(&session_raw) {
         return qualify_failed(
             "smoke shutdown unproven: session stop.admission_closed is false or unreadable",
         );
@@ -983,11 +1069,46 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     );
     let mut caps: Vec<CapQualification> = Vec::new();
     for cap in &plan.caps {
-        if cap == ATTEMPT {
+        if cap == CAP_ATTEMPT_TRACE {
             caps.push(CapQualification::new(
                 cap.clone(),
                 format!("layout holds; {smoke}"),
             ));
+        } else if cap == CAP_CENSUS {
+            // Hookless census has no signatures to hold:
+            // the receipt certifies observed coverage, so
+            // a smoke that observed nothing usable mints
+            // nothing.
+            match smoke_source_status_bytes(&session_raw, "sharing-census") {
+                Some(status) if status == "available" || status == "partial" => {
+                    caps.push(CapQualification::new(
+                        cap.clone(),
+                        format!("sweep observed, coverage {status}; {smoke}"),
+                    ));
+                }
+                _ => {
+                    return qualify_failed(
+                        "smoke observed no usable census evidence: coverage unavailable or missing",
+                    );
+                }
+            }
+        } else if cap == CAP_MAPPING_INVENTORY {
+            // Hookless mapping mints on observed scans
+            // only, like census: unavailable or missing
+            // coverage refuses the receipt.
+            match smoke_source_status_bytes(&session_raw, "mapping-inventory-scan") {
+                Some(status) if status == "available" || status == "partial" => {
+                    caps.push(CapQualification::new(
+                        cap.clone(),
+                        format!("scan observed, coverage {status}; {smoke}"),
+                    ));
+                }
+                _ => {
+                    return qualify_failed(
+                        "smoke observed no usable mapping evidence: coverage unavailable or missing",
+                    );
+                }
+            }
         } else {
             caps.push(CapQualification::new(
                 cap.clone(),
@@ -1031,7 +1152,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         &obj_lc,
         &obj_cp,
         SMOKE_DURATION_S,
-        SMOKE_NOTE,
+        smoke_note_for(&plan.caps),
     );
     let pid = plan.doc.profile_id.clone();
     let path = format!("{}/{pid}.json", default_receipts_dir(profiles_dir));
@@ -1084,7 +1205,8 @@ mod tests {
     use super::{
         EXIT_REFUSAL, QualifyOptions, missing_channel_object, parse_qualify_args,
         plan_qualification, publish_receipt, qualify_usage, run_qualify_with, smoke_bridge_hash,
-        smoke_object_hash, smoke_shutdown_ok,
+        smoke_census_status, smoke_mapping_status, smoke_note_for, smoke_object_hash,
+        smoke_shutdown_ok,
     };
     use crate::capture::run::decide_record;
     use crate::platform::artifact_files::{open_bridge_snapshot, open_object_snapshot};
@@ -1208,8 +1330,18 @@ mod tests {
         assert_eq!(
             err.message,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, conversion-observe, conversion-journal, all"
+             copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
         );
+        let err = parse_qualify_args(&args(&[
+            "--output",
+            "out",
+            "--capability",
+            "census",
+            "--capability",
+            "attempt-trace",
+        ]))
+        .expect_err("repeated flag rejects");
+        assert_eq!(err.message, "duplicate --capability flag");
     }
 
     #[test]
@@ -1339,6 +1471,20 @@ mod tests {
             plan.refusal,
             "capability conversion-observe has no record channel"
         );
+    }
+
+    #[test]
+    fn plan_unwired_refuses() {
+        for want in ["dma-paths", "attempt-trace,dma-paths"] {
+            let mut opts = base_opts();
+            opts.capabilities = want.to_string();
+            let plan = plan_qualification(&host(), &pdir(), &opts);
+            assert!(!plan.ok, "want {want}");
+            assert_eq!(
+                plan.refusal, "capability dma-paths has no record channel",
+                "want {want}"
+            );
+        }
     }
 
     #[test]
@@ -1622,6 +1768,74 @@ mod tests {
     fn smoke_shutdown_unproven() {
         // A session that never closed admission proves nothing.
         assert!(!smoke_shutdown_ok(&repo("tests/fixtures/attempts")));
+    }
+
+    #[test]
+    fn smoke_note_matches_workload() {
+        let census = vec!["census".to_string()];
+        assert!(smoke_note_for(&census).contains("nothing attached"));
+        let mapping = vec!["mapping-inventory".to_string()];
+        assert!(smoke_note_for(&mapping).contains("nothing attached"));
+        let hookless = vec!["census".to_string(), "mapping-inventory".to_string()];
+        assert!(smoke_note_for(&hookless).contains("nothing attached"));
+        let mixed = vec!["attempt-trace".to_string(), "census".to_string()];
+        assert!(smoke_note_for(&mixed).contains("attach/poll/detach"));
+    }
+
+    #[test]
+    fn smoke_census_status_reads_coverage() {
+        // The live census capture observed partial
+        // coverage; a capture without exposure yields no
+        // status at all.
+        assert_eq!(
+            smoke_census_status(&repo("tests/fixtures/reader/exposure-030-live-a")),
+            Some("partial".to_string())
+        );
+        assert_eq!(smoke_census_status(&repo("tests/fixtures/attempts")), None);
+    }
+
+    #[test]
+    fn smoke_census_status_sees_unavailable() {
+        // An unavailable census row reads back as
+        // unavailable (never upgraded): the mint gate
+        // refuses it.
+        let tmp = TestDir::create("memveil-qual-census").expect("scratch");
+        let raw = read_host_file(
+            &repo("tests/fixtures/reader/exposure-030-live-a/session.json"),
+            "session",
+            8388608,
+        )
+        .expect("read fixture");
+        let text = String::from_utf8(raw).expect("utf-8");
+        let patched = text
+            .replacen(
+                "\"phase\":\"pre_attach\",\"status\":\"partial\"",
+                "\"phase\":\"pre_attach\",\"status\":\"unavailable\"",
+                1,
+            )
+            .replacen(
+                "\"reason\":\"access-denied\"",
+                "\"reason\":\"quarantined\"",
+                1,
+            );
+        assert_ne!(patched, text);
+        std::fs::write(format!("{}/session.json", tmp.as_str()), patched).expect("write");
+        assert_eq!(
+            smoke_census_status(tmp.as_str()),
+            Some("unavailable".to_string())
+        );
+    }
+
+    #[test]
+    fn smoke_mapping_status_reads_coverage() {
+        // The mapping fixture observed available
+        // coverage; a capture without exposure yields no
+        // status at all.
+        assert_eq!(
+            smoke_mapping_status(&repo("tests/fixtures/reader/mapping-030")),
+            Some("available".to_string())
+        );
+        assert_eq!(smoke_mapping_status(&repo("tests/fixtures/attempts")), None);
     }
 
     #[test]

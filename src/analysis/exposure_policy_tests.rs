@@ -15,7 +15,8 @@ use super::{EvalInput, Fact, Object, SourceEvidence, VerifiedScope, evaluate, st
 use crate::capture::exposure_records::{
     RequiredSourceEvidence, SealReport, verify_sealed_snapshot,
 };
-use crate::model::exposure::{ExposureObject, PolicyResult};
+use crate::model::exposure::{DETAIL, ExposureObject, PolicyResult};
+use crate::model::session::parse_session;
 use crate::platform::policy_reader::{
     Json, parse_decimal_u64, parse_json, parse_policy_text, read_policy_file,
 };
@@ -2963,4 +2964,148 @@ fn resolved_global_violation_keeps_one_lossy_source_visible() {
         "{}",
         result.reason
     );
+}
+
+const CENSUS_CLOSED_POLICY: &str = r#"{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "closed-census",
+  "subject_scope": "census-absence-probe",
+  "applies_to": {"platform": "ordinary-linux", "profile": "prof-1"},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "no-unexpected-census",
+      "selector": {"capability": "census", "source_id": "sharing-census", "semantics": "inventory"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+
+const RECORDED_SYNTHETIC: &str =
+    include_str!("../../tests/fixtures/reader/exposure-030/session.json");
+const RECORDED_LIVE: &str =
+    include_str!("../../tests/fixtures/reader/exposure-030-live-a/session.json");
+
+/// Attest a scope from a recorded 0.3.0 session.
+///
+/// The derivation mirrors the sealed-snapshot evidence
+/// rules exactly: usability follows `decode_coverage_row`
+/// (a `complete_for_scope` or `partial` channel),
+/// detail-complete follows `spans_cover` (a
+/// complete-detail span covering the capture window) plus
+/// the session detail gate (`session_detail_clear`:
+/// complete detail with measured-zero loss). The session
+/// reader validates the coverage row first, so reversed
+/// windows never reach the span check.
+///
+/// Two honest deviations, both documented because they
+/// bound what this readback can prove:
+///
+/// * Recorded captures carry no seal, so the scope binds
+///   the genuine unsealed witness with its trust bit
+///   false. Seal bridging (a sealed snapshot writer for
+///   recorded sessions) is future work; until it lands,
+///   absence stays unproved whatever the detail says.
+/// * `session.json` carries no sealed gap stream, so the
+///   global gate reads only the recorded detail channel
+///   (the writer's final word over its event stream,
+///   gaps included) instead of re-checking sealed gap
+///   lines.
+fn scope_from_recorded(text: &str) -> VerifiedScope {
+    let session = parse_session(text.as_bytes()).expect("recorded session parses");
+    let coverage = session
+        .exposure
+        .sources
+        .iter()
+        .find(|source| source.source_id == "sharing-census")
+        .expect("recorded census coverage");
+    let usable = coverage
+        .quality
+        .iter()
+        .any(|channel| channel.status == "complete_for_scope" || channel.status == "partial");
+    let detail = &coverage.quality[DETAIL];
+    let span = detail.status == "complete_for_scope" && detail.loss == Some(0);
+    let covers = span
+        && coverage.window_start_ns <= session.window_start_ns
+        && session.window_end_ns <= coverage.window_end_ns;
+    let global = session.q_detail.status == "complete_for_scope"
+        && session.q_detail.has_loss_count
+        && session.q_detail.loss_count == 0;
+    let loss = if session.q_terminal.has_loss_count {
+        Some(session.q_terminal.loss_count)
+    } else {
+        None
+    };
+    VerifiedScope::attest(
+        "census-absence-probe".to_string(),
+        session.session_id.clone(),
+        &seal_report(false),
+        &session.q_terminal.status,
+        loss,
+        session.finalized,
+        coverage.platform_cell.clone(),
+        coverage.profile_id.clone(),
+        vec![SourceEvidence {
+            source: "sharing-census".to_string(),
+            evidence: RequiredSourceEvidence {
+                present: true,
+                status: coverage.status.clone(),
+                quality_usable: usable,
+                detail_complete: covers && global,
+            },
+        }],
+    )
+    .expect("recorded scope attests")
+}
+
+/// One policy readback through the reviewed evaluator.
+///
+/// A closed census policy (zero unexpected operations,
+/// zero recorded facts) evaluates over two recorded
+/// captures: the synthetic exposure fixture (settled,
+/// complete-detail span that does not cover its capture
+/// window) and a live census capture (unsettled terminal,
+/// partial detail). Both read through to `inconclusive`
+/// with the census source gapped, never a vacuous pass:
+/// the evaluator fail-closes on point-sample evidence.
+/// Promoting either input to `conforms` needs seal
+/// bridging plus window-covering complete detail plus
+/// settlement, all still future work.
+#[test]
+fn recorded_census_policy_readback() {
+    for (text, settled) in [(RECORDED_SYNTHETIC, true), (RECORDED_LIVE, false)] {
+        let scope = scope_from_recorded(text);
+        assert!(!scope.sealed, "recorded captures carry no seal");
+        assert_eq!(scope.settled, settled, "settlement follows the terminal");
+        let mut policy = parse_policy_text(CENSUS_CLOSED_POLICY).expect("parse");
+        policy.platform = scope.platform_cell.clone();
+        policy.profile = scope.profile.clone();
+        let input = EvalInput {
+            scope,
+            facts: vec![],
+            objects: vec![],
+        };
+        let out = evaluate(&policy, &input).expect("evaluate");
+        assert_eq!(out.overall, "inconclusive");
+        assert_eq!(out.refused_cross_capture, 0);
+        assert!(out.unselected_evidence.is_empty());
+        let result = only(&out.results);
+        assert_eq!(result.rule_id, "no-unexpected-census");
+        assert_eq!(result.result, "inconclusive");
+        assert_eq!(result.missing_sources, Vec::<String>::new());
+        assert_eq!(result.detail_gaps, vec!["sharing-census".to_string()]);
+        assert!(
+            result
+                .reason
+                .contains("complete detail missing for: [sharing-census]"),
+            "{}",
+            result.reason
+        );
+    }
 }

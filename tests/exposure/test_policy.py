@@ -337,14 +337,29 @@ def rust_string_list(text, name):
         r"pub const %s: \[&str[^\]]*\]\s*=\s*\[(.*?)\];" % name,
         text, re.S)
     assert match, "model lacks %s" % name
-    return re.findall(r'"([^"]*)"', match.group(1))
+    consts = dict(re.findall(
+        r'pub const ([A-Z0-9_]+): &str\s*=\s*"([^"]*)";', text))
+    out = []
+    for token in match.group(1).split(","):
+        token = token.strip()
+        if not token:
+            continue
+        lit = re.fullmatch(r'"([^"]*)"', token)
+        if lit:
+            out.append(lit.group(1))
+            continue
+        assert re.fullmatch(r"[A-Z][A-Z0-9_]*", token), \
+            "unexpected %s item %r" % (name, token)
+        assert token in consts, "model lacks const %s" % token
+        out.append(consts[token])
+    return out
 
 
 def test_model_lists_match_catalog():
     """Transcribed frozen lists cannot drift from the catalog."""
     with open(MODEL, encoding="utf-8") as handle:
         text = handle.read()
-    assert catalog()["exposure_catalog_version"] == "0.1.1"
+    assert catalog()["exposure_catalog_version"] == "0.1.2"
     assert sorted(rust_string_list(text, "SEMANTICS")) == \
         sorted(catalog_vocab("semantics"))
     assert sorted(rust_string_list(text, "PEER_CLASSES")) == \

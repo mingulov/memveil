@@ -17,6 +17,9 @@
 //! family.
 
 use super::common::MaybeU64;
+use super::exposure::{
+    CAP_CONVERSION_JOURNAL, is_journal_capability, is_ordinary_capability, split_capability_items,
+};
 use super::validate::ValidationError;
 
 /// Journal contract version carried by the 0.2.0 schemas.
@@ -62,8 +65,9 @@ pub struct JournalSelection {
 ///
 /// The empty list keeps the ordinary attempt-only default. Duplicate or
 /// unknown capability ids are usage errors, as are journal options without
-/// the journal and a device filter on a journal-only request (conversion
-/// scope is global).
+/// the journal and a device filter without an ordinary channel (a device
+/// narrows bounce attempts only: journal scope is global and hookless
+/// exposure records no attempts, so neither can match it).
 pub fn select_journal(
     capabilities: &str,
     callers: bool,
@@ -77,22 +81,26 @@ pub fn select_journal(
     let mut ordinary = capabilities.is_empty();
     let mut seen: Vec<&str> = Vec::new();
     if !capabilities.is_empty() {
-        for item in capabilities.split(',') {
-            if seen.contains(&item) {
+        // Shape comes from the shared check; an empty item
+        // keeps its historical "unknown" refusal here.
+        let items = match split_capability_items(capabilities) {
+            Ok(items) => items,
+            Err(_) => return Err(ValidationError::new("capability", "unknown")),
+        };
+        for item in &items {
+            if seen.contains(&item.as_str()) {
                 return Err(ValidationError::new("capability", "duplicate"));
             }
-            seen.push(item);
-            if item == "conversion-journal" {
+            seen.push(item.as_str());
+            if item == CAP_CONVERSION_JOURNAL {
                 journal = true;
-            } else if item == "attempt-trace"
-                || item == "mapping-lifecycle"
-                || item == "copy-actual"
-                || item == "conversion-observe"
-            {
+            } else if is_ordinary_capability(item) || is_journal_capability(item) {
                 ordinary = true;
-            } else {
-                return Err(ValidationError::new("capability", "unknown"));
             }
+            // Planned ids set neither flag: exposure-only
+            // requests skip the journal block below and reach
+            // the ordinary decision, which refuses unwired
+            // channels before attach or output creation.
         }
     }
     if (callers || journal_object) && !journal {
@@ -101,10 +109,16 @@ pub fn select_journal(
             "requires conversion-journal",
         ));
     }
-    if journal && !ordinary && device {
+    if device && !ordinary {
+        if journal {
+            return Err(ValidationError::new(
+                "device",
+                "journal-only scope is global",
+            ));
+        }
         return Err(ValidationError::new(
             "device",
-            "journal-only scope is global",
+            "device selects alongside ordinary channels only",
         ));
     }
     Ok(JournalSelection {

@@ -372,13 +372,26 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         }
         out.push_str("  ],\n");
     }
-    if rep.limitations.is_empty() {
+    // JSON stays on the 0.1.4 shape, which has no exposure
+    // section: sessions carrying exposure note it here so
+    // machine readers learn where to look instead of
+    // silently missing the block and any fact lines. Full
+    // exposure JSON ships with report 0.3.0.
+    let mut limitations = rep.limitations.clone();
+    if rep.has_exposure || !rep.exposure_facts.is_empty() {
+        limitations.push(
+            "Session carries exposure records; JSON omits them (see session.json exposure and \
+             events.ndjson exposure_fact lines). Full exposure JSON ships with report 0.3.0."
+                .to_string(),
+        );
+    }
+    if limitations.is_empty() {
         out.push_str("  \"limitations\": []\n");
     } else {
         out.push_str("  \"limitations\": [\n");
-        for (i, limitation) in rep.limitations.iter().enumerate() {
+        for (i, limitation) in limitations.iter().enumerate() {
             out.push_str(&format!("    {}", escape_json(limitation)));
-            if i + 1 < rep.limitations.len() {
+            if i + 1 < limitations.len() {
                 out.push(',');
             }
             out.push('\n');
@@ -739,6 +752,8 @@ mod tests {
             "tests/fixtures/regions/region-union",
             "tests/fixtures/regions/gen-lineage",
             "tests/fixtures/regions/conversion-uncertain",
+            "tests/fixtures/reader/exposure-030",
+            "tests/fixtures/reader/mapping-030",
         ] {
             assert_wellformed(&render_json(&analyze_fixture(dir), ""));
         }
@@ -896,5 +911,49 @@ mod tests {
     fn golden_inputs_render_deterministically() {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(render_json(&rep, ""), render_json(&rep, ""));
+    }
+
+    #[test]
+    fn json_omits_exposure_with_limitation() {
+        let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
+        let out = render_json(&rep, "");
+        assert!(out.contains("\"schema_version\": \"0.1.4\""));
+        assert!(!out.contains("\"exposure\""));
+        assert!(
+            out.contains("exposure")
+                && out.contains("session.json")
+                && out.contains("events.ndjson")
+        );
+    }
+
+    #[test]
+    fn json_exposure_note_respects_256_bound() {
+        // A full limitation list plus the exposure note
+        // still fits the 0.1.4 array bound: the analyzer
+        // reserves the slot, the renderer fills it.
+        let rep = Report {
+            has_exposure: true,
+            limitations: (0..255).map(|n| format!("note {n}")).collect(),
+            ..Default::default()
+        };
+        let out = render_json(&rep, "");
+        assert!(out.contains("session.json exposure"));
+        let mut in_array = false;
+        let mut entries = 0;
+        for line in out.lines() {
+            if line.contains("\"limitations\"") {
+                in_array = true;
+                continue;
+            }
+            if in_array {
+                if line.starts_with("  ]") {
+                    break;
+                }
+                if line.starts_with("    \"") {
+                    entries += 1;
+                }
+            }
+        }
+        assert_eq!(entries, 256);
     }
 }

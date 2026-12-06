@@ -13,6 +13,7 @@
 //! accepted within the int64 domain; schema maxima for observer cpu,
 //! pid, and tgid are enforced exactly.
 
+use super::exposure::{ChannelQuality, EXPOSURE_EVENT_VERSION, ExposureFact};
 use super::journal::JOURNAL_SCHEMA_VERSION;
 use super::journal_event::{JournalEvent, parse_journal_event};
 use super::scan::{
@@ -25,8 +26,8 @@ use super::validate::{ValidationError, check_bounded_text, checked_add};
 pub const EVENT_SCHEMA_VERSION: &str = "0.1.2";
 /// Previous event-line schema version, still accepted per record.
 pub const EVENT_SCHEMA_VERSION_PREV: &str = "0.1.1";
-const MAX_CPU: i64 = 1048575;
-const MAX_PID: i64 = 4194304;
+pub(crate) const MAX_CPU: i64 = 1048575;
+pub(crate) const MAX_PID: i64 = 4194304;
 
 /// One bounce-attempt observation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -315,6 +316,12 @@ pub struct Event {
     pub marker: Marker,
     /// Counter-snapshot payload.
     pub snapshot: CounterSnapshot,
+    /// True when the line carried the exposure schema version.
+    pub exposure_version: bool,
+    /// True when a typed exposure-fact payload was present.
+    pub has_fact: bool,
+    /// Typed exposure-fact payload; default unless `has_fact`.
+    pub fact: ExposureFact,
 }
 
 fn check_measurement(value: &str) -> Result<(), ValidationError> {
@@ -342,6 +349,7 @@ fn check_kind(value: &str) -> Result<(), ValidationError> {
         || value == "gap"
         || value == "marker"
         || value == "counter_snapshot"
+        || value == "exposure_fact"
     {
         return Ok(());
     }
@@ -673,7 +681,7 @@ fn parse_copy(scan: &mut Scanner, out: &mut Event, version: &str) -> Result<(), 
                 if has_private {
                     return Err(ValidationError::new("pool_private", "duplicate"));
                 }
-                if version != EVENT_SCHEMA_VERSION {
+                if version != EVENT_SCHEMA_VERSION && version != EXPOSURE_EVENT_VERSION {
                     return Err(ValidationError::new(
                         "copy",
                         "0.1.1 line carries 0.1.2 field",
@@ -689,7 +697,7 @@ fn parse_copy(scan: &mut Scanner, out: &mut Event, version: &str) -> Result<(), 
                 if has_past {
                     return Err(ValidationError::new("offset_past_allocation", "duplicate"));
                 }
-                if version != EVENT_SCHEMA_VERSION {
+                if version != EVENT_SCHEMA_VERSION && version != EXPOSURE_EVENT_VERSION {
                     return Err(ValidationError::new(
                         "copy",
                         "0.1.1 line carries 0.1.2 field",
@@ -1410,6 +1418,283 @@ pub(crate) fn parse_observer(scan: &mut Scanner, out: &mut Event) -> Result<(), 
     Ok(())
 }
 
+/// Parse one exposure-quality channel object.
+pub(crate) fn parse_fact_channel(
+    scan: &mut Scanner,
+    what: &str,
+) -> Result<ChannelQuality, ValidationError> {
+    scan.begin_object(what)?;
+    let mut status = String::new();
+    let mut has_status = false;
+    let mut loss: Option<u64> = None;
+    let mut has_loss = false;
+    if !object_is_empty(scan, what)? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string(what)?;
+            expect_colon(scan, what)?;
+            if key == "status" {
+                if has_status {
+                    return Err(ValidationError::new(what, "duplicate"));
+                }
+                status = scan.parse_string(what)?;
+                has_status = true;
+            } else if key == "loss_count" {
+                if has_loss {
+                    return Err(ValidationError::new(what, "duplicate"));
+                }
+                let m = parse_nullable_u64(scan, what)?;
+                if m.has {
+                    loss = Some(m.value);
+                }
+                has_loss = true;
+            } else {
+                return Err(ValidationError::new(what, "unknown quality field"));
+            }
+            if !object_next(scan, what)? {
+                break;
+            }
+        }
+    }
+    scan.end_object(what)?;
+    if !has_status || !has_loss {
+        return Err(ValidationError::new(what, "missing field"));
+    }
+    Ok(ChannelQuality { status, loss })
+}
+
+/// Parse one closed observed-interval object: all three bounds required.
+pub(crate) fn parse_fact_interval(scan: &mut Scanner) -> Result<(u64, u64, u64), ValidationError> {
+    scan.begin_object("fact.observed_interval")?;
+    let mut start: Option<u64> = None;
+    let mut end: Option<u64> = None;
+    let mut uncertainty: Option<u64> = None;
+    if !object_is_empty(scan, "fact.observed_interval")? {
+        loop {
+            scan.skip_ws();
+            let ikey = scan.parse_string("fact.observed_interval")?;
+            expect_colon(scan, "fact.observed_interval")?;
+            if ikey == "start" {
+                if start.is_some() {
+                    return Err(ValidationError::new("start", "duplicate"));
+                }
+                start = Some(parse_u64_field(scan, "fact.observed_interval")?);
+            } else if ikey == "end" {
+                if end.is_some() {
+                    return Err(ValidationError::new("end", "duplicate"));
+                }
+                end = Some(parse_u64_field(scan, "fact.observed_interval")?);
+            } else if ikey == "uncertainty" {
+                if uncertainty.is_some() {
+                    return Err(ValidationError::new("uncertainty", "duplicate"));
+                }
+                uncertainty = Some(parse_u64_field(scan, "fact.observed_interval")?);
+            } else {
+                return Err(ValidationError::new(
+                    "fact.observed_interval",
+                    "unknown interval field",
+                ));
+            }
+            if !object_next(scan, "fact.observed_interval")? {
+                break;
+            }
+        }
+    }
+    scan.end_object("fact.observed_interval")?;
+    match (start, end, uncertainty) {
+        (Some(from), Some(to), Some(spread)) => Ok((from, to, spread)),
+        _ => Err(ValidationError::new(
+            "fact.observed_interval",
+            "missing field",
+        )),
+    }
+}
+
+/// Parse one closed quality object: all five channels required.
+pub(crate) fn parse_fact_quality(
+    scan: &mut Scanner,
+) -> Result<super::exposure::Quality, ValidationError> {
+    scan.begin_object("fact.quality")?;
+    let mut channels: [Option<super::exposure::ChannelQuality>; 5] = [None, None, None, None, None];
+    if !object_is_empty(scan, "fact.quality")? {
+        loop {
+            scan.skip_ws();
+            let qkey = scan.parse_string("fact.quality")?;
+            expect_colon(scan, "fact.quality")?;
+            let qi = match qkey.as_str() {
+                "detail" => 0,
+                "aggregate" => 1,
+                "identity" => 2,
+                "baseline" => 3,
+                "terminal" => 4,
+                _ => {
+                    return Err(ValidationError::new("fact.quality", "unknown channel"));
+                }
+            };
+            if channels[qi].is_some() {
+                return Err(ValidationError::new(qkey, "duplicate"));
+            }
+            channels[qi] = Some(parse_fact_channel(scan, "fact.quality.channel")?);
+            if !object_next(scan, "fact.quality")? {
+                break;
+            }
+        }
+    }
+    scan.end_object("fact.quality")?;
+    let mut quality = super::exposure::Quality::default();
+    for (qi, channel) in channels.into_iter().enumerate() {
+        match channel {
+            Some(parsed) => quality[qi] = parsed,
+            None => {
+                return Err(ValidationError::new("fact.quality", "missing channel"));
+            }
+        }
+    }
+    Ok(quality)
+}
+
+/// Parse one exposure-fact data object into the event.
+///
+/// Shapes parse here; closed vocabularies, identifier
+/// grammars, and interval order check once through the
+/// model validator, which owns them. Window containment
+/// of the claimed interval is a policy-layer question:
+/// the reader checks the line timestamp, and evaluation
+/// fail-closes uncovered spans.
+fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
+    scan.begin_object("exposure_fact")?;
+    let mut fact = ExposureFact::default();
+    // evidence_id 0, source_id 1, epoch 2, operation_id 3,
+    // kind 4, direction 5, generation 6, offset 7,
+    // length_bytes 8, native_result 9, caller_class 10,
+    // peer_class 11, clock_domain 12, observed_interval 13,
+    // semantics 14, quality 15, object_token 16,
+    // object_token_reason 17, parent_operation_id 18,
+    // parent_operation_id_reason 19, native_result_reason 20.
+    let mut has = [false; 21];
+    if !object_is_empty(scan, "exposure_fact")? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string("exposure_fact")?;
+            expect_colon(scan, "exposure_fact")?;
+            let slot = match key.as_str() {
+                "evidence_id" => 0,
+                "source_id" => 1,
+                "epoch" => 2,
+                "operation_id" => 3,
+                "kind" => 4,
+                "direction" => 5,
+                "generation" => 6,
+                "offset" => 7,
+                "length_bytes" => 8,
+                "native_result" => 9,
+                "caller_class" => 10,
+                "peer_class" => 11,
+                "clock_domain" => 12,
+                "observed_interval" => 13,
+                "semantics" => 14,
+                "quality" => 15,
+                "object_token" => 16,
+                "object_token_reason" => 17,
+                "parent_operation_id" => 18,
+                "parent_operation_id_reason" => 19,
+                "native_result_reason" => 20,
+                _ => return Err(ValidationError::new("exposure_fact", "unknown fact field")),
+            };
+            if has[slot] {
+                return Err(ValidationError::new(key, "duplicate"));
+            }
+            has[slot] = true;
+            match slot {
+                0 => fact.evidence_id = parse_id_field(scan, "fact.evidence_id")?,
+                1 => fact.source_id = scan.parse_string("fact.source_id")?,
+                2 => fact.epoch = parse_u64_field(scan, "fact.epoch")?,
+                3 => fact.operation_id = parse_id_field(scan, "fact.operation_id")?,
+                4 => fact.kind = parse_id_field(scan, "fact.kind")?,
+                5 => fact.direction = parse_id_field(scan, "fact.direction")?,
+                6 => fact.generation = parse_u64_field(scan, "fact.generation")?,
+                7 => fact.offset = parse_u64_field(scan, "fact.offset")?,
+                8 => fact.length_bytes = parse_u64_field(scan, "fact.length_bytes")?,
+                9 => {
+                    let m = parse_nullable_int(scan, "fact.native_result")?;
+                    if m.has {
+                        fact.native_result = Some(m.value);
+                    }
+                }
+                10 => fact.caller_class = parse_id_field(scan, "fact.caller_class")?,
+                11 => fact.peer_class = scan.parse_string("fact.peer_class")?,
+                12 => fact.clock_domain = scan.parse_string("fact.clock_domain")?,
+                13 => {
+                    let (from, to, spread) = parse_fact_interval(scan)?;
+                    fact.observed_start = from;
+                    fact.observed_end = to;
+                    fact.observed_uncertainty = spread;
+                }
+                14 => fact.semantics = scan.parse_string("fact.semantics")?,
+                15 => {
+                    fact.quality = parse_fact_quality(scan)?;
+                }
+                16 => {
+                    let m = parse_nullable_id(scan, "fact.object_token")?;
+                    fact.object_token.present = true;
+                    if m.has {
+                        fact.object_token.value = Some(m.value);
+                    }
+                }
+                17 => {
+                    let reason = scan.parse_string("fact.object_token_reason")?;
+                    if reason.is_empty() {
+                        return Err(ValidationError::new(
+                            "fact.object_token_reason",
+                            "empty reason",
+                        ));
+                    }
+                    fact.object_token.reason = reason;
+                }
+                18 => {
+                    let m = parse_nullable_id(scan, "fact.parent_operation_id")?;
+                    fact.parent_operation_id.present = true;
+                    if m.has {
+                        fact.parent_operation_id.value = Some(m.value);
+                    }
+                }
+                19 => {
+                    let reason = scan.parse_string("fact.parent_operation_id_reason")?;
+                    if reason.is_empty() {
+                        return Err(ValidationError::new(
+                            "fact.parent_operation_id_reason",
+                            "empty reason",
+                        ));
+                    }
+                    fact.parent_operation_id.reason = reason;
+                }
+                _ => {
+                    let reason = scan.parse_string("fact.native_result_reason")?;
+                    if reason.is_empty() {
+                        return Err(ValidationError::new(
+                            "fact.native_result_reason",
+                            "empty reason",
+                        ));
+                    }
+                    fact.native_result_reason = reason;
+                }
+            }
+            if !object_next(scan, "exposure_fact")? {
+                break;
+            }
+        }
+    }
+    scan.end_object("exposure_fact")?;
+    if has[..16].iter().any(|seen| !seen) {
+        return Err(ValidationError::new("exposure_fact", "missing field"));
+    }
+    fact.validate()
+        .map_err(|err| ValidationError::new(err.what, err.message))?;
+    out.fact = fact;
+    out.has_fact = true;
+    Ok(())
+}
+
 /// Parse a deferred data object now that the kind is known.
 pub(crate) fn parse_data_span(
     kind: &str,
@@ -1444,6 +1729,17 @@ pub(crate) fn parse_data_span(
         parse_marker(&mut scan, out)?;
     } else if kind == "counter_snapshot" {
         parse_snapshot(&mut scan, out)?;
+    } else if kind == "exposure_fact" {
+        // Fact records need the exposure line version:
+        // legacy-labeled fact lines refuse like mislabeled
+        // markers.
+        if version != EXPOSURE_EVENT_VERSION {
+            return Err(ValidationError::new(
+                "exposure_fact",
+                "needs line version 0.3.0",
+            ));
+        }
+        parse_exposure_fact(&mut scan, out)?;
     } else {
         return Err(ValidationError::new("kind", "unknown event kind"));
     }
@@ -1486,6 +1782,7 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
                 if v != EVENT_SCHEMA_VERSION
                     && v != EVENT_SCHEMA_VERSION_PREV
                     && v != JOURNAL_SCHEMA_VERSION
+                    && v != EXPOSURE_EVENT_VERSION
                 {
                     return Err(ValidationError::new("schema_version", "bad const"));
                 }
@@ -1548,6 +1845,30 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
         }
     }
     scan.end_object("event")?;
+    // Envelope contradictions precede completeness: the
+    // 0.3.0 envelope carries no execution-context block
+    // (frozen schema), so a line carrying one is
+    // definitively invalid even when truncated past it.
+    // (Legacy versions keep the block; journal scoping
+    // stays payload-dependent below.)
+    if out.has_observer && has_version && line_version == EXPOSURE_EVENT_VERSION {
+        return Err(ValidationError::new(
+            "observer_context",
+            "forbidden on line version 0.3.0",
+        ));
+    }
+    // Fact records exist only on the exposure line
+    // version: a legacy-labeled fact kind refuses here
+    // (not only in the data arm below) so truncated
+    // tails read definitive instead of recoverable.
+    // Both gates need a known version: with the label
+    // itself cut, a 0.3.0 completion stays possible.
+    if has_version && out.kind == "exposure_fact" && line_version != EXPOSURE_EVENT_VERSION {
+        return Err(ValidationError::new(
+            "exposure_fact",
+            "needs line version 0.3.0",
+        ));
+    }
     if !has_version || !has_session || !has_seq || !has_ts || !has_kind || !has_source || !has_data
     {
         return Err(ValidationError::new("event", "missing field"));
@@ -1568,6 +1889,7 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
         ));
     }
     out.journal_version = line_version == JOURNAL_SCHEMA_VERSION;
+    out.exposure_version = line_version == EXPOSURE_EVENT_VERSION;
     let kind = out.kind.clone();
     parse_data_span(&kind, span, &line_version, &mut out)?;
     if out.has_journal {
@@ -1594,6 +1916,7 @@ mod tests {
     const COMPAT_LINE: &str =
         include_str!("../../tests/fixtures/reader/compat-major/events.ndjson");
     const SEALED: &str = include_str!("../../tests/fixtures/reader/sealed-complete/events.ndjson");
+    const MAPPING_030: &str = include_str!("../../tests/fixtures/reader/mapping-030/events.ndjson");
 
     fn lines_of(doc: &str) -> Vec<&str> {
         doc.split('\n').filter(|l| !l.is_empty()).collect()
@@ -1751,7 +2074,7 @@ mod tests {
     }
 
     #[test]
-    fn event_versions_accept_three_and_refuse_the_rest() {
+    fn event_versions_accept_four_and_refuse_the_rest() {
         let line = lines_of(EV012)[0].to_string();
         assert!(parse(&line).is_ok());
         let prev = line.replace("0.1.2", "0.1.1");
@@ -1761,6 +2084,11 @@ mod tests {
         let journal_mode = line.replacen("0.1.2", "0.2.0", 1);
         let flagged = parse(&journal_mode).expect("0.2.0 line parses");
         assert!(flagged.journal_version && !flagged.has_journal);
+        // A 0.3.0 line of a legacy kind parses with the
+        // exposure mode flag set and no fact payload.
+        let exposure_mode = line.replacen("0.1.2", "0.3.0", 1);
+        let flagged = parse(&exposure_mode).expect("0.3.0 line parses");
+        assert!(flagged.exposure_version && !flagged.has_fact);
         for bad in ["0.1.0", "0.1.3", "1.0.0", "9.0.0"] {
             let mutated = line.replacen("0.1.2", bad, 1);
             assert_eq!(
@@ -1769,6 +2097,132 @@ mod tests {
                 "version {bad} must refuse"
             );
         }
+    }
+
+    #[test]
+    fn exposure_fact_lines_parse_fully() {
+        let lines = lines_of(MAPPING_030);
+        assert_eq!(lines.len(), 3);
+        let first = parse(lines[1]).expect("fact line parses");
+        assert_eq!(first.kind, "exposure_fact");
+        assert!(first.exposure_version && first.has_fact);
+        let fact = &first.fact;
+        assert_eq!(fact.evidence_id, "iomem-0001");
+        assert_eq!(fact.source_id, "mapping-inventory-scan");
+        assert_eq!(fact.epoch, 0);
+        assert_eq!(fact.operation_id, "inventory-scan");
+        assert_eq!(fact.kind, "mmio-entry");
+        assert_eq!(fact.direction, "none");
+        assert_eq!(fact.native_result, Some(0));
+        assert_eq!(fact.caller_class, "inventory-scanner");
+        assert_eq!(fact.peer_class, "device");
+        assert_eq!(fact.clock_domain, "guest_monotonic_active");
+        assert_eq!(fact.observed_start, 2000000000);
+        assert_eq!(fact.observed_end, 2000000050);
+        assert_eq!(fact.semantics, "inventory");
+        assert_eq!(fact.quality[0].status, "complete_for_scope");
+        assert_eq!(fact.quality[0].loss, Some(0));
+        let second = parse(lines[2]).expect("second fact parses");
+        assert_eq!(second.fact.kind, "dax-entry");
+        assert_eq!(second.fact.native_result, Some(-22));
+        assert!(!second.fact.object_token.present);
+    }
+
+    #[test]
+    fn exposure_fact_rejects_bad_shapes() {
+        let line = lines_of(MAPPING_030)[1].to_string();
+        // Unknown peer: the model validator owns the closed
+        // vocabularies.
+        let bad_peer = line.replacen("\"peer_class\": \"device\"", "\"peer_class\": \"bogus\"", 1);
+        assert_eq!(parse(&bad_peer).unwrap_err().what, "peer_class");
+        // Dropped required field.
+        let dropped = line.replacen("\"semantics\": \"inventory\", ", "", 1);
+        assert!(parse(&dropped).is_err());
+        // Unknown field.
+        let extra = line.replacen(
+            "\"semantics\": \"inventory\"",
+            "\"semantics\": \"inventory\", \"zzz\": 1",
+            1,
+        );
+        assert!(parse(&extra).is_err());
+        // Null native result needs its reason; a bare null
+        // refuses through the model shape rule.
+        let nulled = line.replacen("\"native_result\": 0", "\"native_result\": null", 1);
+        assert!(parse(&nulled).is_err());
+        let reasoned = line.replacen(
+            "\"native_result\": 0",
+            "\"native_result\": null, \"native_result_reason\": \"unobserved\"",
+            1,
+        );
+        let parsed = parse(&reasoned).expect("reasoned null parses");
+        assert_eq!(parsed.fact.native_result, None);
+        assert_eq!(parsed.fact.native_result_reason, "unobserved");
+    }
+
+    #[test]
+    fn exposure_fact_needs_line_version_030() {
+        // Fact records refuse legacy labels: the kind
+        // exists only on the exposure line version.
+        let line = lines_of(MAPPING_030)[1].to_string();
+        for old in ["0.1.1", "0.1.2", "0.2.0"] {
+            let relabeled = line.replacen("\"0.3.0\"", &format!("\"{old}\""), 1);
+            let err = parse(&relabeled).unwrap_err();
+            assert_eq!(err.what, "exposure_fact");
+        }
+    }
+
+    #[test]
+    fn observer_context_forbidden_on_line_version_030() {
+        // The 0.3.0 envelope carries no execution-context
+        // block (frozen schema): the same observer block
+        // parses on a legacy line and refuses on 0.3.0.
+        let legacy = lines_of(MAPPING_030)[0].to_string();
+        let with_observer = legacy.replacen(
+            ", \"data\":",
+            ", \"observer_context\": {\"cpu\": 3, \"relation\": \"execution_context_only\"}, \"data\":",
+            1,
+        );
+        let parsed = parse(&with_observer).expect("legacy observer parses");
+        assert!(parsed.has_observer);
+        let fact = lines_of(MAPPING_030)[1].to_string();
+        let with_observer = fact.replacen(
+            ", \"data\":",
+            ", \"observer_context\": {\"cpu\": 3, \"relation\": \"execution_context_only\"}, \"data\":",
+            1,
+        );
+        assert_eq!(
+            err_of(&with_observer),
+            (
+                "observer_context".to_string(),
+                "forbidden on line version 0.3.0".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn fact_reasons_reject_explicit_empty() {
+        // Reason keys are optional, but present means
+        // non-empty (opaque_id, minLength 1): an explicit
+        // "" refuses on all three reason arms.
+        let line = lines_of(MAPPING_030)[1].to_string();
+        let empty_native = line.replacen(
+            "\"native_result\": 0",
+            "\"native_result\": 0, \"native_result_reason\": \"\"",
+            1,
+        );
+        assert_eq!(err_of(&empty_native).0, "fact.native_result_reason");
+        let empty_token = line.replacen(
+            "\"semantics\": \"inventory\"",
+            "\"semantics\": \"inventory\", \"object_token_reason\": \"\"",
+            1,
+        );
+        assert_eq!(err_of(&empty_token).0, "fact.object_token_reason");
+        let empty_parent = line.replacen(
+            "\"semantics\": \"inventory\"",
+            "\"semantics\": \"inventory\", \"parent_operation_id_reason\": \"\"",
+            1,
+        );
+        assert_eq!(err_of(&empty_parent).0, "fact.parent_operation_id_reason");
     }
 
     #[test]
@@ -1795,6 +2249,13 @@ mod tests {
         let event = parse(&line).unwrap();
         assert!(!event.copy.pool_private);
         assert!(!event.copy.offset_past_allocation);
+        // The 0.3.0 copy shape is byte-identical to 0.1.2,
+        // markers included.
+        let marked = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "pool_private": true}"#;
+        let line = doc("copy", marked).replace("0.1.1", "0.3.0");
+        let event = parse(&line).expect("0.3.0 markers parse");
+        assert!(event.copy.pool_private);
+        assert!(event.exposure_version);
         // Present markers must be true.
         let off = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "pool_private": false}"#;
         let line = doc("copy", off).replace("0.1.1", "0.1.2");

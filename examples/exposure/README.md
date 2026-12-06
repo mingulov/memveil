@@ -51,20 +51,26 @@ call `<bundle-root>`.
 
 Every coverage request below links to its exercise case
 or to an explicit blocker. No row is silently skipped.
-The exercise build serves none of these requests: the
-seven planned ids refuse as unknown (exit 2),
+Current builds serve none of these requests yet: the
+seven planned ids parse and refuse without a record
+channel (exit 3),
 `conversion-observe` refuses without a record channel
 (exit 3, verified offline), and `conversion-journal`
 refuses at the kernel floor on a below-floor host
-(exit 3, floor leg). That refusal shape was verified
+(exit 3, floor leg). That refusal shape is verified
 offline on
-the exercise build (unprivileged build-host check, not
+the current build (unprivileged build-host check, not
 a lease leg) for all seven planned ids; each refuses
 before any host binding with, for example:
 
 ```
-memveil record: unknown capability: census; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, all
+memveil record: capability census has no record channel
+memveil record: code: no-record-channel
 ```
+
+The 2026-11-29 live legs below predate this contract:
+planned ids refused as unknown (exit 2) then, and the
+linked receipts record that earlier shape exactly.
 
 | Coverage request | Exercise case | Live status |
 | --- | --- | --- |

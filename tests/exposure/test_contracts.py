@@ -46,7 +46,7 @@ FROZEN_SUBJECT = ("guest-kernel-memory-management", "guest-direct-map",
                   "capture-evidence")
 FROZEN_CELL = ("ordinary-linux", "sev-snp", "tdx-standalone",
                "hyper-v")
-FROZEN_REASON = ("adapter-unimplemented", "no-safe-source",
+FROZEN_REASON = ("none", "channel-not-recorded", "adapter-unimplemented", "no-safe-source",
                  "lease-pending", "access-denied", "hook-absent",
                  "cell-unselected", "quarantined",
                  "not-applicable-platform")
@@ -59,7 +59,7 @@ FROZEN_OBJECT_CLASS = ("queue", "buffer", "channel", "mapping",
                        "heap_object")
 FROZEN_LIFECYCLE = ("created", "live", "released", "quarantined",
                     "unknown")
-FROZEN_UNITS = ("bytes", "unknown")
+FROZEN_UNITS = ("bytes", "count", "unknown")
 FROZEN_POLICY_RESULT = ("conforms", "deviates_known", "violates",
                         "inconclusive", "unavailable")
 FROZEN_COMPATIBILITY = ("compatible", "incompatible", "unavailable")
@@ -804,7 +804,7 @@ def pool_sample_valid(data):
             if data[field] is not None \
                     and not is_u64_text(data[field]):
                 return False
-        if data["unit"] not in ("bytes", "unknown"):
+        if data["unit"] not in ("bytes", "count", "unknown"):
             return False
         if "allocator" in data \
                 and not is_opaque_text(data["allocator"]):
@@ -3926,6 +3926,14 @@ def test_all_fixtures_validate_against_schemas():
         jsonschema.validate(json.loads(line), event_schema)
     jsonschema.validate(load("report_valid.json"), report_schema)
     jsonschema.validate(load("policy_valid.json"), policy_schema)
+    with open(os.path.join(REPO, "tests", "fixtures", "reader",
+                           "exposure-030", "session.json"),
+              encoding="utf-8") as handle:
+        jsonschema.validate(json.load(handle), session_schema)
+    with open(os.path.join(REPO, "tests", "fixtures", "reader",
+                           "mapping-030", "session.json"),
+              encoding="utf-8") as handle:
+        jsonschema.validate(json.load(handle), session_schema)
 
 
 def test_schema_valid_oversized_policy_exists_for_reader_cap():

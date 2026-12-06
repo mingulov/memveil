@@ -64,7 +64,7 @@
 //!   id, since virtual handles never identify host bytes.
 //!
 //! Frozen labels transcribed from exposure catalog
-//! version 0.1.1: lifecycle statuses `created`, `live`,
+//! version 0.1.2: lifecycle statuses `created`, `live`,
 //! `released`, `quarantined`, `unknown`; object classes
 //! `queue`, `buffer`, `channel`, `mapping`, `heap_object`;
 //! clock domains `guest_monotonic_active`,

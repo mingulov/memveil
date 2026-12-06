@@ -228,7 +228,7 @@ def expect_compatible(left_metric, right_metric):
 # catalog: only these labels compare; anything else
 # (a blank label included) refuses as unknown and
 # records the catalog unknown result unit.
-KNOWN_UNITS = ("bytes", "unknown")
+KNOWN_UNITS = ("bytes", "count", "unknown")
 
 
 def expect_unit(left, right, metric_id, reason):

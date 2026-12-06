@@ -882,6 +882,22 @@ impl EventWriter {
         Ok(self.committed)
     }
 
+    /// Close a rollback group after success.
+    ///
+    /// Groups never nest and never survive past their
+    /// section: every `group_begin` pairs with exactly
+    /// one `group_abort` or `group_end`, so sequential
+    /// groups (snapshots, then mapping facts) never
+    /// collide. Ending without a begin is misuse.
+    pub fn group_end(&mut self) -> Result<(), WriteError> {
+        self.check_open()?;
+        if self.group_mark.is_none() {
+            return Err(WriteError::new("misuse", "end without begin"));
+        }
+        self.group_mark = None;
+        Ok(())
+    }
+
     /// Roll back to a group mark, erasing partial lines.
     ///
     /// Rollback failure closes the writer: the caller asked for atomicity
@@ -2048,6 +2064,31 @@ mod tests {
         assert_eq!(w.committed_len(), budget);
         let events = read_bytes(&tmp.path().join("cap/events.ndjson"));
         assert_eq!(events.len() as u64, budget);
+    }
+
+    #[test]
+    fn group_end_pairs_begin() {
+        // Sequential groups never nest: ending one
+        // group frees the next begin, and ending
+        // without a begin is misuse.
+        let tmp = scratch();
+        let mut w = EventWriter::new(tmp.path().join("cap").to_str().unwrap(), MIN_EVENTS_BUDGET)
+            .expect("create");
+        let err = w.group_end().unwrap_err();
+        assert_eq!(err.kind, "misuse");
+        w.append(&line(0x41, 100)).expect("a");
+        w.group_begin().expect("begin1");
+        w.append(&line(0x42, 100)).expect("b");
+        w.group_end().expect("end1");
+        assert_eq!(w.committed_len(), 200);
+        w.group_begin().expect("begin2");
+        w.append(&line(0x43, 100)).expect("c");
+        w.group_end().expect("end2");
+        assert_eq!(w.committed_len(), 300);
+        let outcome = w.finalize(&line(0x7B, 10)).expect("finalize");
+        assert_eq!(outcome.status, "finalized");
+        let events = read_bytes(&tmp.path().join("cap/events.ndjson"));
+        assert_eq!(events.len(), 300);
     }
 
     #[test]
