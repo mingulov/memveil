@@ -1183,7 +1183,28 @@ impl AttemptAnalyzer {
             || producer_detail == "complete_for_scope"
             || producer_detail == "partial";
         let all_scope = self.bounded_device_scope(window, ", detail channel");
-        if usable_detail {
+        // Attempt metrics need a running attempt source:
+        // exposure-only captures carry no attempt
+        // evidence, so valued zeros would claim unrun
+        // counts. The unavailable rows keep the gap
+        // explicit like the lifecycle placeholders below.
+        let attempt_ran = self.session.cap_bounce_attempts.status != "unavailable";
+        if !attempt_ran {
+            let ascope = self.bounded_device_scope(window, "");
+            out.metrics.push(unavailable_metric(
+                "bounce_attempts",
+                "count",
+                &ascope,
+                &format!("No attempt source in this {noun}."),
+            ));
+            out.metrics.push(unavailable_metric(
+                "requested_bounce_bytes",
+                "bytes",
+                &ascope,
+                &format!("No attempt source in this {noun}."),
+            ));
+        }
+        if attempt_ran && usable_detail {
             out.metrics.push(detail_metric(
                 "bounce_attempts",
                 "count",
@@ -1201,7 +1222,7 @@ impl AttemptAnalyzer {
                     partial_frag
                 ),
             ));
-        } else {
+        } else if attempt_ran {
             out.metrics.push(detail_metric(
                 "bounce_attempts",
                 "count",
@@ -1225,6 +1246,9 @@ impl AttemptAnalyzer {
         }
         let withheld_devs = ids.len() - detailed;
         for si in 0..detailed {
+            if !attempt_ran {
+                continue;
+            }
             let idx = self.dev_index[&ids[si]];
             let dev_id = self.devs[idx].device_id.clone();
             let dev_count = self.devs[idx].count;
@@ -1254,7 +1278,7 @@ impl AttemptAnalyzer {
                 &note,
             ));
         }
-        if usable_detail && !self.total_overflow {
+        if attempt_ran && usable_detail && !self.total_overflow {
             let text = summand_text(&self.total_summands, self.total_bytes, self.total_count);
             let mut outcome_frag = format!("; allocation outcomes are unavailable in this {noun}.");
             if self.saw_map {
@@ -1277,7 +1301,7 @@ impl AttemptAnalyzer {
                     partial_frag
                 ),
             ));
-        } else if usable_detail {
+        } else if attempt_ran && usable_detail {
             out.metrics.push(detail_metric(
                 "requested_bounce_bytes",
                 "bytes",
@@ -1289,7 +1313,7 @@ impl AttemptAnalyzer {
                 &all_scope,
                 "Requested-byte total exceeds u64 range; value withheld.",
             ));
-        } else {
+        } else if attempt_ran {
             out.metrics.push(detail_metric(
                 "requested_bounce_bytes",
                 "bytes",
@@ -1305,6 +1329,9 @@ impl AttemptAnalyzer {
             ));
         }
         for si in 0..detailed {
+            if !attempt_ran {
+                continue;
+            }
             let idx = self.dev_index[&ids[si]];
             let dev_id = self.devs[idx].device_id.clone();
             let scope = format!("{window}, device {dev_id}, detail channel");
@@ -1837,9 +1864,14 @@ impl AttemptAnalyzer {
         }
         self.merge_limitations(&mut out);
         // Exposure renders verbatim from the session block;
-        // analysis adds no derived exposure rows.
-        out.has_exposure = self.session.has_exposure;
-        out.exposure = self.session.exposure.clone();
+        // analysis adds no derived exposure rows. The block
+        // is final-capture state (the sweep runs at close),
+        // so replay prefixes before the full horizon carry
+        // none: a prefix must never show future measurements.
+        if end_ns == self.session.window_end_ns {
+            out.has_exposure = self.session.has_exposure;
+            out.exposure = self.session.exposure.clone();
+        }
         out
     }
 
@@ -1964,8 +1996,13 @@ impl AttemptAnalyzer {
         // notes fill the remaining room in emission order, and any
         // excess collapses into one withheld note. A final backstop
         // truncates defensively so the bound holds absolutely.
+        // Sessions carrying exposure reserve one slot: the JSON
+        // renderer appends the exposure-omission note after the
+        // merge, and the bound must hold there too. Prefixes
+        // over-reserve one slot; harmless.
         out.limitations.extend(self.fixed_notes.iter().cloned());
-        let mut budget = MAX_LIMITATIONS as i64 - 1 - out.limitations.len() as i64;
+        let reserve = if self.session.has_exposure { 1 } else { 0 };
+        let mut budget = MAX_LIMITATIONS as i64 - 1 - reserve - out.limitations.len() as i64;
         if budget < 0 {
             budget = 0;
         }
@@ -2974,6 +3011,58 @@ mod tests {
         let mut ok = AttemptAnalyzer::new(r.session.clone());
         let rep = ok.finish(4000000000, false, false, false).expect("finish");
         assert_eq!(rep.window_end_ns, 4000000000);
+    }
+
+    #[test]
+    fn merge_reserves_exposure_note_slot() {
+        // The JSON renderer appends the exposure-omission
+        // note after the merge: sessions carrying exposure
+        // merge at most 255 so the rendered array never
+        // exceeds the 256 schema bound.
+        for has_exposure in [false, true] {
+            let session = crate::model::session::Session {
+                has_exposure,
+                ..Default::default()
+            };
+            let mut analyzer = AttemptAnalyzer::new(session);
+            analyzer.data_notes = (0..300).map(|n| format!("note {n}")).collect();
+            let mut out = crate::model::report::Report::default();
+            analyzer.merge_limitations(&mut out);
+            let want = if has_exposure { 255 } else { 256 };
+            assert_eq!(out.limitations.len(), want);
+            assert!(
+                out.limitations
+                    .last()
+                    .expect("withheld note")
+                    .contains("withheld")
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_prefix_carries_no_exposure() {
+        // The exposure block is final-capture state: a
+        // replay prefix must not show the closing sweep.
+        let r = read_capture(
+            &fixture("tests/fixtures/reader/exposure-030"),
+            false,
+            default_limits(),
+        )
+        .expect("read");
+        assert!(r.session.has_exposure);
+        let mut pre = AttemptAnalyzer::new(r.session.clone());
+        let rep = pre
+            .snapshot(2500000000, false, false, false)
+            .expect("prefix");
+        assert_eq!(rep.window_end_ns, 2500000000);
+        assert!(!rep.has_exposure);
+        assert!(rep.exposure.sources.is_empty());
+        let mut full = AttemptAnalyzer::new(r.session.clone());
+        let rep = full
+            .finish(4000000000, false, false, false)
+            .expect("finish");
+        assert!(rep.has_exposure);
+        assert_eq!(rep.exposure.sources.len(), 1);
     }
 
     #[test]

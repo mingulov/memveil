@@ -607,31 +607,45 @@ pub fn kernel_gate(
             break;
         }
     }
+    // Hookless requests skip the tracing stack: census
+    // reads pool files and persisted counters, never
+    // tracefs, ftrace, or BPF hooks. Any non-census
+    // capability keeps the full gate; future hookless
+    // caps extend the skip set.
+    let mut want_tracing = false;
+    for cap in caps {
+        if cap != crate::model::exposure::CAP_CENSUS {
+            want_tracing = true;
+            break;
+        }
+    }
     let mut code = String::new();
     let mut reason = String::new();
     let mut unknown = false;
     let mut refused = false;
     let troot = out.tracefs.root.clone();
-    if out.lockdown.mode == "confidentiality" {
+    if want_tracing && out.lockdown.mode == "confidentiality" {
         let lsrc = out.lockdown.src.clone();
         code = "lockdown-confidentiality".to_string();
         reason = format!(
             "kernel lockdown is confidentiality ({lsrc}): tracefs is hidden and bpf_probe_read_kernel is denied"
         );
         refused = true;
-    } else if config_has_line(&cfg_text, "# CONFIG_FTRACE is not set") {
+    } else if want_tracing && config_has_line(&cfg_text, "# CONFIG_FTRACE is not set") {
         code = "no-bpf-tracing".to_string();
         reason =
             "kernel has no BPF tracing support (config has # CONFIG_FTRACE is not set)".to_string();
         refused = true;
-    } else if config_has_line(&cfg_text, "CONFIG_FTRACE=y")
+    } else if want_tracing
+        && config_has_line(&cfg_text, "CONFIG_FTRACE=y")
         && !config_has_line(&cfg_text, "CONFIG_BPF_EVENTS=y")
     {
         code = "no-bpf-tracing".to_string();
         reason = "kernel has no BPF tracing support (config has CONFIG_FTRACE=y without CONFIG_BPF_EVENTS=y)"
             .to_string();
         refused = true;
-    } else if out.tracefs.mounted == "yes"
+    } else if want_tracing
+        && out.tracefs.mounted == "yes"
         && out.tracefs.events == EVIDENCE_ABSENT
         && out.lockdown.mode != "unknown"
     {
@@ -640,28 +654,31 @@ pub fn kernel_gate(
             "kernel has no BPF tracing support (tracefs mounted at {troot} but has no events/)"
         );
         refused = true;
-    } else if !out.tracefs.has_root {
+    } else if want_tracing && !out.tracefs.has_root {
         code = "tracefs-not-mounted".to_string();
         reason =
             "tracefs not found: neither /sys/kernel/debug/tracing nor /sys/kernel/tracing exists"
                 .to_string();
         refused = true;
-    } else if out.tracefs.events == EVIDENCE_DENIED {
+    } else if want_tracing && out.tracefs.events == EVIDENCE_DENIED {
         code = "tracefs-denied".to_string();
         reason = format!("tracefs denied (privilege): {troot}/events");
         unknown = true;
         refused = true;
-    } else if out.tracefs.events == EVIDENCE_ABSENT && out.tracefs.mounted == "no" {
+    } else if want_tracing && out.tracefs.events == EVIDENCE_ABSENT && out.tracefs.mounted == "no" {
         code = "tracefs-not-mounted".to_string();
         reason = format!("tracefs not mounted at {troot} (no tracefs entry in /proc/mounts)");
         refused = true;
-    } else if out.tracefs.events == EVIDENCE_ABSENT && out.lockdown.mode == "unknown" {
+    } else if want_tracing
+        && out.tracefs.events == EVIDENCE_ABSENT
+        && out.lockdown.mode == "unknown"
+    {
         code = "tracefs-hidden".to_string();
         reason =
             "tracepoint absent or tracefs hidden by lockdown (lockdown state unknown)".to_string();
         unknown = true;
         refused = true;
-    } else if out.tracefs.events == EVIDENCE_ABSENT {
+    } else if want_tracing && out.tracefs.events == EVIDENCE_ABSENT {
         code = "tracefs-not-mounted".to_string();
         reason = format!("{troot}/events absent (tracefs not mounted or mount state unreadable)");
         unknown = true;
@@ -739,6 +756,10 @@ mod tests {
 
     fn attempt_only() -> Vec<String> {
         one_cap("attempt-trace")
+    }
+
+    fn census_only() -> Vec<String> {
+        one_cap("census")
     }
 
     fn all_caps() -> Vec<String> {
@@ -872,6 +893,23 @@ mod tests {
         assert!(!ed.ok);
         assert!(ed.unknown);
         assert_eq!(ed.code, "tracefs-denied");
+        // Hookless census skips the tracing stack: no
+        // lockdown, ftrace, tracefs, or BTF demand.
+        for name in [
+            "lockdown-conf",
+            "notracing-config",
+            "notracing-bpfevents",
+            "tracefs-noevents",
+            "tracefs-unmounted",
+            "tracefs-gone",
+            "tracefs-hidden",
+            "events-denied",
+        ] {
+            let v = gate_of(name, &census_only());
+            assert!(v.ok, "{name}: {}", v.reason);
+        }
+        let btf = gate_of("btf-absent-config", &census_only());
+        assert!(btf.ok, "census needs no BTF: {}", btf.reason);
         let b = gate_of("base", &all_caps());
         assert!(b.ok);
     }

@@ -764,9 +764,10 @@ pub struct Collector {
     unknown_cause: String,
     persisted: u64,
     persisted_attempt: u64,
-    persisted_attempt_bytes: u64,
     persisted_map: u64,
     persisted_map_ok: u64,
+    persisted_bounced_bytes: u64,
+    bounced_overflowed: bool,
     persisted_unmap: u64,
     persisted_copy: u64,
     persisted_sync: u64,
@@ -899,9 +900,10 @@ impl Collector {
             unknown_cause: String::new(),
             persisted: 0,
             persisted_attempt: 0,
-            persisted_attempt_bytes: 0,
             persisted_map: 0,
             persisted_map_ok: 0,
+            persisted_bounced_bytes: 0,
+            bounced_overflowed: false,
             persisted_unmap: 0,
             persisted_copy: 0,
             persisted_sync: 0,
@@ -2363,11 +2365,6 @@ impl Collector {
             }
             if kind == "bounce_attempt" {
                 self.persisted_attempt += 1;
-                // No overflow guard: every caller bounds
-                // byte_count by u64::MAX - persisted_sum,
-                // and this parts sum never exceeds that
-                // whole, so the addition cannot wrap.
-                self.persisted_attempt_bytes += byte_count;
             } else if kind == "map_result" {
                 self.persisted_map += 1;
             } else if kind == "unmap" {
@@ -2520,6 +2517,15 @@ impl Collector {
         let res = self.persist_line(writer, line, decoded.size, decoded.ktime, &kind);
         if res.is_empty() && ok_map {
             self.persisted_map_ok += 1;
+            // Successful slot allocations are bounced bytes;
+            // the sum latches on overflow so the sweep
+            // quarantines instead of wrapping.
+            if !self.bounced_overflowed {
+                match self.persisted_bounced_bytes.checked_add(decoded.size) {
+                    Some(total) => self.persisted_bounced_bytes = total,
+                    None => self.bounced_overflowed = true,
+                }
+            }
         }
         res
     }
@@ -5079,17 +5085,44 @@ impl Collector {
         if !self.cfg.census_cell.is_empty() && self.end_ns >= self.attach_ns {
             let pool = &self.pool_final;
             let attempt_ran = self.cfg.has_attempt;
+            let lifecycle_ran = self.cfg.has_lifecycle;
+            // Bounced bytes need observed outcomes: without
+            // the lifecycle channel the sum is unobserved
+            // (never requested bytes: failed attempts bounce
+            // nothing). Overflow latches to unobserved with
+            // the overflow flag so the sweep quarantines.
+            let bounced_bytes = if lifecycle_ran && !self.bounced_overflowed {
+                Some(self.persisted_bounced_bytes)
+            } else {
+                None
+            };
+            // Loss reaches the sweep only through the same
+            // known gate as session quality: unresolved
+            // legs stay unknown, never zero.
+            let loss_measured = if self.loss_known() {
+                self.checked_detail_loss().map(|(_, total)| total)
+            } else {
+                None
+            };
+            let terminal_loss = if out.q_terminal.has_loss_count {
+                Some(out.q_terminal.loss_count)
+            } else {
+                None
+            };
             let input = SweepInput {
                 pool_used_bytes: pool.has_used_bytes.then_some(pool.used_bytes),
                 pool_capacity_bytes: pool.has_capacity_bytes.then_some(pool.capacity_bytes),
                 pool_hiwater_bytes: pool.has_hiwater_bytes.then_some(pool.hiwater_bytes),
                 pool_residual: pool.reason.clone(),
                 attempts: attempt_ran.then_some(self.persisted_attempt),
-                bounced_bytes: attempt_ran.then_some(self.persisted_attempt_bytes),
-                maps: self.cfg.has_lifecycle.then_some(self.persisted_map),
-                unmaps: self.cfg.has_lifecycle.then_some(self.persisted_unmap),
+                bounced_bytes,
+                bounced_overflowed: lifecycle_ran && self.bounced_overflowed,
+                maps: lifecycle_ran.then_some(self.persisted_map),
+                unmaps: lifecycle_ran.then_some(self.persisted_unmap),
                 copies: self.cfg.has_copy.then_some(self.persisted_copy),
-                loss_measured: self.checked_detail_loss().map(|(_, total)| total),
+                loss_measured,
+                terminal_status: out.q_terminal.status.clone(),
+                terminal_loss,
                 profile_id: self.cfg.profile_id.clone(),
                 platform_cell: self.cfg.census_cell.clone(),
                 window_start_ns: self.attach_ns,
@@ -7159,6 +7192,7 @@ mod tests {
         op_limited, stable_cut, submit_valid,
     };
     use crate::capture::live::WriterSource;
+    use crate::model::exposure::{DETAIL, TERMINAL};
     use crate::model::session::{Session, parse_session};
     use crate::platform::outcome::OpOut;
     use crate::platform::test_support::TestDir;
@@ -7933,17 +7967,18 @@ mod tests {
 
     #[test]
     fn assemble_sweep_counts_ran_channels_only() {
-        // Attempt ran with zero events: attempts and bytes
-        // are present zeros, while lifecycle/copy classes
-        // stay unknown. The pool halves come from the final
-        // sample; loss is unobserved without final stats.
+        // Attempt ran (5 events) without lifecycle: attempts
+        // are present while bounced bytes stay unobserved
+        // (requested bytes are never a substitute) and
+        // lifecycle/copy classes stay unknown. The pool
+        // halves come from the final sample; loss is
+        // unobserved without final stats.
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.census_cell = "ordinary-linux".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
         collector.persisted_attempt = 5;
-        collector.persisted_attempt_bytes = 5000;
         collector.pool_final = crate::capture::pools::NormalizedPoolSample {
             pool_id: "default".to_string(),
             has_used_bytes: true,
@@ -7964,15 +7999,16 @@ mod tests {
         let coverage = &session.exposure.sources[0];
         assert_eq!(coverage.status, "partial");
         assert_eq!(coverage.platform_cell, "ordinary-linux");
+        // Loss legs never resolved (no end cut, no final
+        // stats): the sweep claims no zero.
+        assert_eq!(coverage.quality[DETAIL].loss, None);
+        // The census terminal copies the session terminal,
+        // never better than the capture proved.
+        assert_eq!(coverage.quality[TERMINAL].status, session.q_terminal.status);
         let bytes = &session.exposure.samples[0];
         assert_eq!(bytes.units, "bytes");
-        assert_eq!(bytes.returned, 3);
-        assert!(
-            bytes
-                .counts
-                .iter()
-                .any(|(name, value)| name == "bounced-bytes" && *value == 5000)
-        );
+        assert_eq!(bytes.returned, 2);
+        assert!(!bytes.counts.iter().any(|(name, _)| name == "bounced-bytes"));
         assert!(
             !bytes
                 .counts
@@ -7993,6 +8029,48 @@ mod tests {
                 .iter()
                 .any(|(name, _)| name == "copies-observed")
         );
+    }
+
+    #[test]
+    fn assemble_sweep_bounced_bytes_need_slot_successes() {
+        // Lifecycle ran with two successful slot
+        // allocations: bounced bytes sum their sizes, not
+        // requested bytes. Overflow latches the sum to
+        // unobserved with the overflow flag.
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.has_attempt = true;
+        cfg.has_lifecycle = true;
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.persisted_attempt = 5;
+        collector.persisted_map = 3;
+        collector.persisted_map_ok = 2;
+        collector.persisted_bounced_bytes = 7000;
+        let session = collector.assemble().expect("assemble");
+        let bytes = &session.exposure.samples[0];
+        assert!(
+            bytes
+                .counts
+                .iter()
+                .any(|(name, value)| name == "bounced-bytes" && *value == 7000)
+        );
+
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.has_attempt = true;
+        cfg.has_lifecycle = true;
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.persisted_attempt = 5;
+        collector.persisted_map = 3;
+        collector.persisted_map_ok = 2;
+        collector.bounced_overflowed = true;
+        let session = collector.assemble().expect("assemble");
+        let bytes = &session.exposure.samples[0];
+        assert!(!bytes.counts.iter().any(|(name, _)| name == "bounced-bytes"));
     }
 
     fn run_timer_case(

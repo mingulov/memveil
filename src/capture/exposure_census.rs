@@ -738,16 +738,33 @@ pub struct SweepInput {
     pub pool_residual: String,
     /// Observed bounce attempts; `None` when unrecorded.
     pub attempts: Option<u64>,
-    /// Bounced bytes summed over attempts.
+    /// Bounced bytes summed over successful slot
+    /// allocations; `None` when unobserved. Requested
+    /// bytes are never a substitute: failed attempts
+    /// bounce nothing.
     pub bounced_bytes: Option<u64>,
+    /// True when bounced bytes overflowed (`None` means
+    /// quarantined); false means the lifecycle channel
+    /// did not record (`None` means channel-not-recorded).
+    /// Meaningless unless `attempts` is `Some` and
+    /// `bounced_bytes` is `None`.
+    pub bounced_overflowed: bool,
     /// Observed maps; `None` when unrecorded.
     pub maps: Option<u64>,
     /// Observed unmaps; `None` when unrecorded.
     pub unmaps: Option<u64>,
     /// Observed copies; `None` when unrecorded.
     pub copies: Option<u64>,
-    /// Measured run event loss, if observed.
+    /// Measured run event loss. `Some` only when the loss
+    /// legs resolved; zero is claimed only when measured
+    /// as zero, never when unobserved.
     pub loss_measured: Option<u64>,
+    /// Session terminal status; the census terminal
+    /// channel copies it verbatim and so never claims
+    /// better settlement than the capture proved.
+    pub terminal_status: String,
+    /// Session terminal loss when counted.
+    pub terminal_loss: Option<u64>,
     /// Semantic profile that admitted the source.
     pub profile_id: String,
     /// Exact admitted platform cell.
@@ -796,12 +813,21 @@ fn sweep_channel(status: &str, loss: Option<u64>) -> ChannelQuality {
     }
 }
 
-/// Sweep quality: detail and aggregate degrade to partial
-/// on any unknown class; identity, baseline, and terminal
-/// describe the well-formed sample itself. Loss is the
-/// measured run event loss wherever events flow.
-fn sweep_quality(complete: bool, loss: Option<u64>) -> ModelQuality {
-    let graded = if complete {
+/// Sweep quality: detail and aggregate claim complete
+/// only when every class is known and the loss legs
+/// measured zero; unknown or positive loss degrades to
+/// partial, mirroring the session detail rule. Identity
+/// and baseline describe the well-formed sample itself
+/// (bound ids, structured observation) with unobservable
+/// loss; the terminal copies the session terminal, never
+/// better than the capture proved.
+fn sweep_quality(
+    complete: bool,
+    loss: Option<u64>,
+    terminal_status: &str,
+    terminal_loss: Option<u64>,
+) -> ModelQuality {
+    let graded = if complete && loss == Some(0) {
         "complete_for_scope"
     } else {
         "partial"
@@ -817,7 +843,7 @@ fn sweep_quality(complete: bool, loss: Option<u64>) -> ModelQuality {
     quality[AGGREGATE] = sweep_channel(graded, loss);
     quality[IDENTITY] = sweep_channel("complete_for_scope", None);
     quality[BASELINE] = sweep_channel("complete_for_scope", None);
-    quality[TERMINAL] = sweep_channel("complete_for_scope", None);
+    quality[TERMINAL] = sweep_channel(terminal_status, terminal_loss);
     quality
 }
 
@@ -850,10 +876,16 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
     match (input.attempts, input.bounced_bytes) {
         (Some(_), Some(bytes)) => byte_counts.push(("bounced-bytes".to_string(), bytes)),
         (Some(_), None) => {
-            // Attempts were counted but their bytes are not
-            // summable: the byte sum overflowed.
+            // Attempts were counted but bounced bytes are
+            // not summable: either the success-byte sum
+            // overflowed, or the lifecycle channel never
+            // recorded outcomes.
             if first_residual.is_none() {
-                first_residual = Some(class_residual("", true, false));
+                first_residual = Some(class_residual(
+                    "",
+                    input.bounced_overflowed,
+                    !input.bounced_overflowed,
+                ));
             }
         }
         (None, _) => {
@@ -909,7 +941,12 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
         reason: reason.to_string(),
         window_start_ns: input.window_start_ns,
         window_end_ns: input.window_end_ns,
-        quality: sweep_quality(known == total, input.loss_measured),
+        quality: sweep_quality(
+            known == total,
+            input.loss_measured,
+            &input.terminal_status,
+            input.terminal_loss,
+        ),
     };
     let bytes_returned = byte_counts.len() as u64;
     let count_returned = count_counts.len() as u64;
@@ -925,7 +962,12 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
         returned: bytes_returned,
         bounded: false,
         atomicity: "interval".to_string(),
-        quality: sweep_quality(bytes_complete, input.loss_measured),
+        quality: sweep_quality(
+            bytes_complete,
+            input.loss_measured,
+            &input.terminal_status,
+            input.terminal_loss,
+        ),
     };
     let count_sample = BaselineSample {
         sample_id: "census-sweep-count".to_string(),
@@ -939,7 +981,12 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
         returned: count_returned,
         bounded: false,
         atomicity: "interval".to_string(),
-        quality: sweep_quality(count_complete, input.loss_measured),
+        quality: sweep_quality(
+            count_complete,
+            input.loss_measured,
+            &input.terminal_status,
+            input.terminal_loss,
+        ),
     };
     // Coverage reason `none` holds only when available.
     debug_assert!((status == "available") == (reason == "none"));

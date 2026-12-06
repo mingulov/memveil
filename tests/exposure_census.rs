@@ -1114,8 +1114,9 @@ fn unit_mismatch_refuses_comparison() {
 
 use memveil::capture::exposure_census::{SweepInput, sweep_census};
 use memveil::model::exposure::{
-    is_address_namespace, is_atomicity, is_exposure_capability, is_exposure_source,
-    is_platform_cell, is_source_reason, is_source_status, is_subject_class, is_unit,
+    DETAIL, TERMINAL, is_address_namespace, is_atomicity, is_exposure_capability,
+    is_exposure_source, is_platform_cell, is_source_reason, is_source_status, is_subject_class,
+    is_unit,
 };
 
 fn sweep_input() -> SweepInput {
@@ -1126,10 +1127,13 @@ fn sweep_input() -> SweepInput {
         pool_residual: String::new(),
         attempts: Some(10),
         bounced_bytes: Some(40960),
+        bounced_overflowed: false,
         maps: Some(7),
         unmaps: Some(6),
         copies: Some(3),
         loss_measured: Some(0),
+        terminal_status: "complete_for_scope".to_string(),
+        terminal_loss: Some(0),
         profile_id: "prof-1".to_string(),
         platform_cell: "ordinary-linux".to_string(),
         window_start_ns: 100,
@@ -1209,6 +1213,7 @@ fn sweep_byte_overflow_quarantines() {
     // overflowed: the class is held out, never wrapped.
     let mut input = sweep_input();
     input.bounced_bytes = None;
+    input.bounced_overflowed = true;
     let out = sweep_census(&input);
     assert_eq!(out.coverage.status, "partial");
     assert_eq!(out.coverage.reason, "quarantined");
@@ -1218,6 +1223,92 @@ fn sweep_byte_overflow_quarantines() {
             .iter()
             .any(|(name, _)| name == "bounced-bytes")
     );
+    out.coverage.validate().expect("coverage validates");
+    for sample in &out.samples {
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn sweep_attempts_without_lifecycle_omit_bounced() {
+    // Attempts ran but outcomes were never recorded: the
+    // bounced class stays unknown with the channel
+    // residual, never requested bytes, never quarantined.
+    let mut input = sweep_input();
+    input.bounced_bytes = None;
+    input.bounced_overflowed = false;
+    input.maps = None;
+    input.unmaps = None;
+    input.copies = None;
+    let out = sweep_census(&input);
+    assert_eq!(out.coverage.status, "partial");
+    assert_eq!(out.coverage.reason, "channel-not-recorded");
+    assert!(
+        !out.samples[0]
+            .counts
+            .iter()
+            .any(|(name, _)| name == "bounced-bytes")
+    );
+    out.coverage.validate().expect("coverage validates");
+    for sample in &out.samples {
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn sweep_unknown_loss_degrades_detail() {
+    // Every class known but the loss legs unresolved:
+    // coverage stays available (every class produced a
+    // value) while detail and aggregate degrade to
+    // partial with unknown loss. Zero is never claimed
+    // from unmeasured legs.
+    let mut input = sweep_input();
+    input.loss_measured = None;
+    let out = sweep_census(&input);
+    assert_eq!(out.coverage.status, "available");
+    assert_eq!(out.coverage.quality[DETAIL].status, "partial");
+    assert_eq!(out.coverage.quality[DETAIL].loss, None);
+    for sample in &out.samples {
+        assert_eq!(sample.quality[DETAIL].loss, None);
+    }
+    out.coverage.validate().expect("coverage validates");
+    for sample in &out.samples {
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn sweep_positive_loss_degrades_detail() {
+    // Every class known with measured-positive loss:
+    // detail carries the count under partial, never
+    // complete.
+    let mut input = sweep_input();
+    input.loss_measured = Some(3);
+    let out = sweep_census(&input);
+    assert_eq!(out.coverage.status, "available");
+    assert_eq!(out.coverage.quality[DETAIL].status, "partial");
+    assert_eq!(out.coverage.quality[DETAIL].loss, Some(3));
+    out.coverage.validate().expect("coverage validates");
+    for sample in &out.samples {
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn sweep_terminal_copies_session() {
+    // The census terminal never claims better settlement
+    // than the capture proved: an unsettled session
+    // yields an unsettled census terminal on coverage
+    // and on both samples.
+    let mut input = sweep_input();
+    input.terminal_status = "partial".to_string();
+    input.terminal_loss = None;
+    let out = sweep_census(&input);
+    assert_eq!(out.coverage.quality[TERMINAL].status, "partial");
+    assert_eq!(out.coverage.quality[TERMINAL].loss, None);
+    for sample in &out.samples {
+        assert_eq!(sample.quality[TERMINAL].status, "partial");
+    }
     out.coverage.validate().expect("coverage validates");
     for sample in &out.samples {
         sample.validate().expect("sample validates");

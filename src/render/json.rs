@@ -920,4 +920,35 @@ mod tests {
         assert!(!out.contains("\"exposure\""));
         assert!(out.contains("exposure") && out.contains("session.json"));
     }
+
+    #[test]
+    fn json_exposure_note_respects_256_bound() {
+        // A full limitation list plus the exposure note
+        // still fits the 0.1.4 array bound: the analyzer
+        // reserves the slot, the renderer fills it.
+        let rep = Report {
+            has_exposure: true,
+            limitations: (0..255).map(|n| format!("note {n}")).collect(),
+            ..Default::default()
+        };
+        let out = render_json(&rep, "");
+        assert!(out.contains("session.json exposure"));
+        let mut in_array = false;
+        let mut entries = 0;
+        for line in out.lines() {
+            if line.contains("\"limitations\"") {
+                in_array = true;
+                continue;
+            }
+            if in_array {
+                if line.starts_with("  ]") {
+                    break;
+                }
+                if line.starts_with("    \"") {
+                    entries += 1;
+                }
+            }
+        }
+        assert_eq!(entries, 256);
+    }
 }

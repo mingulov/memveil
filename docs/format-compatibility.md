@@ -26,9 +26,10 @@ capability id for hookless exposure admission. Session 0.1.1 requires terminal
 optional record verdict and `drain_completed`/`submit_after_drain` stop keys.
 Session 0.1.5 adds the optional `capture.filters.matched` key for filters
 recorded without a literal; integrity stays optional there. Session 0.3.0
-adds the optional exposure block (coverage sources, objects, baseline
-samples); writers emit 0.3.0 only when exposure content is present, and
-readers accept it alongside every older session.
+adds the exposure block (coverage sources, objects, baseline samples),
+present only in, and required by, 0.3.0; writers emit 0.3.0 only when
+exposure content is present, and readers accept it alongside every older
+session.
 Fields introduced in a later version are refused in older documents. Session
 0.1.1/0.1.2/0.1.3 can carry optional `boot_id`. Report 0.1.2 adds the required
 verdict, and 0.1.3 adds `LONG_LIVED_NOT_EVALUATED`. Reports are output only;

@@ -23,7 +23,7 @@ use crate::cli::report::{
     invalid_capability_message, sanitize_diagnostic, write_capture_location, write_stderr,
 };
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
     CAP_MAPPING_LIFECYCLE,
 };
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
@@ -821,6 +821,22 @@ pub fn smoke_shutdown_ok(output: &str) -> bool {
     }
 }
 
+/// Census coverage status from the smoke's own session.
+///
+/// `None` when the session is unreadable, unparseable, or
+/// carries no census coverage row: the smoke observed
+/// nothing usable either way.
+pub fn smoke_census_status(output: &str) -> Option<String> {
+    let raw = read_host_file(&format!("{output}/session.json"), "session", 8388608).ok()?;
+    let session = parse_session(&raw).ok()?;
+    session
+        .exposure
+        .sources
+        .iter()
+        .find(|source| source.source_id == "sharing-census")
+        .map(|source| source.status.clone())
+}
+
 /// sha256: hash of the smoke's exercised bridge bytes.
 ///
 /// The receipt binds the snapshot taken before the smoke, never a
@@ -999,6 +1015,24 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
                 cap.clone(),
                 format!("layout holds; {smoke}"),
             ));
+        } else if cap == CAP_CENSUS {
+            // Hookless census has no signatures to hold:
+            // the receipt certifies observed coverage, so
+            // a smoke that observed nothing usable mints
+            // nothing.
+            match smoke_census_status(&output) {
+                Some(status) if status == "available" || status == "partial" => {
+                    caps.push(CapQualification::new(
+                        cap.clone(),
+                        format!("sweep observed, coverage {status}; {smoke}"),
+                    ));
+                }
+                _ => {
+                    return qualify_failed(
+                        "smoke observed no usable census evidence: coverage unavailable or missing",
+                    );
+                }
+            }
         } else {
             caps.push(CapQualification::new(
                 cap.clone(),
@@ -1095,7 +1129,7 @@ mod tests {
     use super::{
         EXIT_REFUSAL, QualifyOptions, missing_channel_object, parse_qualify_args,
         plan_qualification, publish_receipt, qualify_usage, run_qualify_with, smoke_bridge_hash,
-        smoke_object_hash, smoke_shutdown_ok,
+        smoke_census_status, smoke_object_hash, smoke_shutdown_ok,
     };
     use crate::capture::run::decide_record;
     use crate::platform::artifact_files::{open_bridge_snapshot, open_object_snapshot};
@@ -1657,6 +1691,50 @@ mod tests {
     fn smoke_shutdown_unproven() {
         // A session that never closed admission proves nothing.
         assert!(!smoke_shutdown_ok(&repo("tests/fixtures/attempts")));
+    }
+
+    #[test]
+    fn smoke_census_status_reads_coverage() {
+        // The live census capture observed partial
+        // coverage; a capture without exposure yields no
+        // status at all.
+        assert_eq!(
+            smoke_census_status(&repo("tests/fixtures/reader/exposure-030-live-a")),
+            Some("partial".to_string())
+        );
+        assert_eq!(smoke_census_status(&repo("tests/fixtures/attempts")), None);
+    }
+
+    #[test]
+    fn smoke_census_status_sees_unavailable() {
+        // An unavailable census row reads back as
+        // unavailable (never upgraded): the mint gate
+        // refuses it.
+        let tmp = TestDir::create("memveil-qual-census").expect("scratch");
+        let raw = read_host_file(
+            &repo("tests/fixtures/reader/exposure-030-live-a/session.json"),
+            "session",
+            8388608,
+        )
+        .expect("read fixture");
+        let text = String::from_utf8(raw).expect("utf-8");
+        let patched = text
+            .replacen(
+                "\"phase\":\"pre_attach\",\"status\":\"partial\"",
+                "\"phase\":\"pre_attach\",\"status\":\"unavailable\"",
+                1,
+            )
+            .replacen(
+                "\"reason\":\"access-denied\"",
+                "\"reason\":\"quarantined\"",
+                1,
+            );
+        assert_ne!(patched, text);
+        std::fs::write(format!("{}/session.json", tmp.as_str()), patched).expect("write");
+        assert_eq!(
+            smoke_census_status(tmp.as_str()),
+            Some("unavailable".to_string())
+        );
     }
 
     #[test]

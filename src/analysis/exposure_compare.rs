@@ -525,9 +525,11 @@ mod recorded_tests {
     //! * One [`Capture`](super::Capture) per baseline
     //!   sample: `bounded` is a sample property, so
     //!   samples never merge into one capture.
-    //! * Identity (profile, cell, window, subject meaning)
-    //!   copies the census coverage row verbatim; the
-    //!   coverage window is the compared window.
+    //! * Identity (profile, cell, subject meaning) copies
+    //!   the census coverage row verbatim; the compared
+    //!   window is each sample's own interval, so samples
+    //!   with disjoint intervals never net a delta even
+    //!   under one shared coverage row.
     //! * 0.3.0 sessions carry no workload label and
     //!   census samples are epochless, so both project
     //!   vacuously (empty workload, epoch zero). Two
@@ -542,6 +544,10 @@ mod recorded_tests {
     //! * Unknown classes stay omitted (never zeroed): a
     //!   sample with no known counts yields a capture
     //!   with no metrics, which compares to zero rows.
+    //! * Row quality judges the compared values, not the
+    //!   sample grade: a partial sample's known metrics
+    //!   still compare exact, with the sample's own gaps
+    //!   visible in the session, never in the delta.
     //!
     //! Pinned verdicts: a bounded synthetic capture
     //! refuses against itself (`partial-census`); a live
@@ -585,8 +591,8 @@ mod recorded_tests {
                     sample.source_id.clone(),
                     coverage.subject_id.clone(),
                 )]),
-                window_start: coverage.window_start_ns,
-                window_end: coverage.window_end_ns,
+                window_start: sample.start_time,
+                window_end: sample.end_time,
                 clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
                 census_bounded: sample.bounded,
                 legacy: false,

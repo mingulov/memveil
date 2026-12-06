@@ -877,25 +877,28 @@ fn check_binding(
 /// Reads the same live sources `check_binding`
 /// hashes (config plus source, btf, format, image,
 /// image build-id) for live-path candidates, which
-/// carry no parsed note to compare against. The hook
-/// rides along for the call shape only; no format
-/// text comparison runs here.
-fn measure_binding(
-    root: &str,
-    release: &str,
-    _hook: &ProfileHook,
-    format_bytes: &[u8],
-) -> BindingOut {
+/// carry no parsed note to compare against. No format
+/// text comparison runs here. Hookless requests pass
+/// no format bytes, and the format identity records
+/// unmeasured instead of hashing empty input.
+fn measure_binding(root: &str, release: &str, format_bytes: Option<&[u8]>) -> BindingOut {
     let mut out = BindingOut::default();
     let mut live = NarrowLive::new();
     let cfg = read_live_config(root, release, ZLIB);
     live.config = cfg.value;
     live.config_src = cfg.src;
     live.btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", MAX_NARROW_BTF_BYTES);
-    live.format = LiveValue {
-        state: "value".to_string(),
-        value: sha256_hex(format_bytes),
-        detail: String::new(),
+    live.format = match format_bytes {
+        Some(bytes) => LiveValue {
+            state: "value".to_string(),
+            value: sha256_hex(bytes),
+            detail: String::new(),
+        },
+        None => LiveValue {
+            state: "unmeasured".to_string(),
+            value: String::new(),
+            detail: "no attempt hook selected".to_string(),
+        },
     };
     live.image = read_live_bytes(
         root,
@@ -1017,6 +1020,23 @@ struct AdmittedHook {
     sys: String,
     evt: String,
     probe: OffsetProbe,
+}
+
+/// Copy an admitted attempt hook into the decision.
+///
+/// Hookless requests (census-only) admit no hook: the
+/// decision keeps its default empty hook, offsets, and
+/// tracepoint site instead of probing tracefs.
+fn apply_hook(out: &mut ScanDecision, admitted: &Option<AdmittedHook>) {
+    if let Some(a) = admitted {
+        out.hook = a.hook.clone();
+        out.off_loc = a.probe.loc_off;
+        out.off_size = a.probe.size_off;
+        out.off_force = a.probe.force_off;
+        out.off_fixed_end = a.probe.fixed_end;
+        out.tp_system = a.sys.clone();
+        out.tp_event = a.evt.clone();
+    }
 }
 
 /// Select, read, verify, and probe one doc's hook.
@@ -1205,12 +1225,19 @@ pub fn decide_record(
     }
     let mut want_lc = false;
     let mut want_cp = false;
+    // Hookless requests (census-only) admit no attempt
+    // hook: nothing attaches, so tracefs format reads
+    // and offset probes must not gate them.
+    let mut want_attempt_hook = false;
     for cap in &ask.caps {
         if cap == CAP_MAPPING_LIFECYCLE {
             want_lc = true;
         }
         if cap == CAP_COPY_ACTUAL {
             want_cp = true;
+        }
+        if cap == CAP_ATTEMPT_TRACE {
+            want_attempt_hook = true;
         }
         if cap == CAP_CONVERSION_OBSERVE {
             return refuse_scan(format!(
@@ -1461,17 +1488,21 @@ pub fn decide_record(
             skip_unknown = false;
             continue;
         }
-        let admitted = match admit_hook(root, &doc) {
-            Ok(admitted) => admitted,
-            Err(herr) => {
-                if want_explicit {
-                    return refuse_scan(herr);
+        let admitted: Option<AdmittedHook> = if want_attempt_hook {
+            match admit_hook(root, &doc) {
+                Ok(admitted) => Some(admitted),
+                Err(herr) => {
+                    if want_explicit {
+                        return refuse_scan(herr);
+                    }
+                    skip_reason = herr;
+                    skip_code = "profile".to_string();
+                    skip_unknown = false;
+                    continue;
                 }
-                skip_reason = herr;
-                skip_code = "profile".to_string();
-                skip_unknown = false;
-                continue;
             }
+        } else {
+            None
         };
         if order_live[oi] {
             let live = verify_live_interfaces(root, &doc, &ask.caps);
@@ -1491,16 +1522,10 @@ pub fn decide_record(
                         doc.profile_id, live.reason
                     );
                     out.profile = doc;
-                    out.hook = admitted.hook;
+                    apply_hook(&mut out, &admitted);
                     out.object_sha = sha.clone();
                     out.ring_bytes = ring;
-                    out.off_loc = admitted.probe.loc_off;
-                    out.off_size = admitted.probe.size_off;
-                    out.off_force = admitted.probe.force_off;
-                    out.off_fixed_end = admitted.probe.fixed_end;
                     out.elf = elf.clone();
-                    out.tp_system = admitted.sys;
-                    out.tp_event = admitted.evt;
                     out.selected_caps = selected.clone();
                     return out;
                 }
@@ -1510,7 +1535,11 @@ pub fn decide_record(
                 continue;
             }
             out.layout_evidence = live.evidence;
-            let measured = measure_binding(root, &kernel.release, &admitted.hook, &admitted.raw);
+            let measured = measure_binding(
+                root,
+                &kernel.release,
+                admitted.as_ref().map(|a| a.raw.as_slice()),
+            );
             out.ok = true;
             out.kind = "candidate".to_string();
             out.reason = format!(
@@ -1518,16 +1547,10 @@ pub fn decide_record(
                 doc.profile_id
             );
             out.profile = doc;
-            out.hook = admitted.hook;
+            apply_hook(&mut out, &admitted);
             out.object_sha = sha.clone();
             out.ring_bytes = ring;
-            out.off_loc = admitted.probe.loc_off;
-            out.off_size = admitted.probe.size_off;
-            out.off_force = admitted.probe.force_off;
-            out.off_fixed_end = admitted.probe.fixed_end;
             out.elf = elf.clone();
-            out.tp_system = admitted.sys;
-            out.tp_event = admitted.evt;
             out.measured_config = measured.config;
             out.measured_config_src = measured.config_src;
             out.measured_btf = measured.btf;
@@ -1561,16 +1584,10 @@ pub fn decide_record(
                     out.reason = format!("explicit {} (reference, no bindings)", doc.profile_id);
                 }
                 out.profile = doc;
-                out.hook = admitted.hook;
+                apply_hook(&mut out, &admitted);
                 out.object_sha = sha.clone();
                 out.ring_bytes = ring;
-                out.off_loc = admitted.probe.loc_off;
-                out.off_size = admitted.probe.size_off;
-                out.off_force = admitted.probe.force_off;
-                out.off_fixed_end = admitted.probe.fixed_end;
                 out.elf = elf.clone();
-                out.tp_system = admitted.sys;
-                out.tp_event = admitted.evt;
                 out.selected_caps = selected.clone();
                 return out;
             }
@@ -1579,21 +1596,34 @@ pub fn decide_record(
             skip_unknown = false;
             continue;
         }
-        let bound = check_binding(
-            root,
-            &kernel.release,
-            &doc,
-            &admitted.hook,
-            &sha,
-            ring,
-            &admitted.raw,
-            &lc.sha,
-            lc.ring,
-            &cp.sha,
-            cp.ring,
-            want_lc,
-            want_cp,
-        );
+        // Binding-checked paths (validated, receipt, narrow
+        // note) verify attempt-channel artifacts a hookless
+        // request never admits: without an attempt hook
+        // there is nothing to bind, so the check fails
+        // closed with a hookless reason instead of running
+        // against empty bytes.
+        let bound = match admitted.as_ref() {
+            Some(a) => check_binding(
+                root,
+                &kernel.release,
+                &doc,
+                &a.hook,
+                &sha,
+                ring,
+                &a.raw,
+                &lc.sha,
+                lc.ring,
+                &cp.sha,
+                cp.ring,
+                want_lc,
+                want_cp,
+            ),
+            None => BindingOut {
+                ok: false,
+                reason: "hookless request cannot verify attempt bindings".to_string(),
+                ..Default::default()
+            },
+        };
         if !bound.ok {
             if want_explicit {
                 return refuse_scan(format!("binding failed: {}", bound.reason));
@@ -1621,16 +1651,10 @@ pub fn decide_record(
             );
         }
         out.profile = doc;
-        out.hook = admitted.hook;
+        apply_hook(&mut out, &admitted);
         out.object_sha = sha.clone();
         out.ring_bytes = ring;
-        out.off_loc = admitted.probe.loc_off;
-        out.off_size = admitted.probe.size_off;
-        out.off_force = admitted.probe.force_off;
-        out.off_fixed_end = admitted.probe.fixed_end;
         out.elf = elf.clone();
-        out.tp_system = admitted.sys;
-        out.tp_event = admitted.evt;
         out.measured_config = bound.config;
         out.measured_config_src = bound.config_src;
         out.measured_btf = bound.btf;
@@ -1659,9 +1683,13 @@ pub fn decide_record(
         return refuse_scan_live(skip_reason, &skip_code, skip_unknown);
     }
     let first = candidates[0].clone();
-    let admitted = match admit_hook(root, &first) {
-        Ok(admitted) => admitted,
-        Err(perr) => return refuse_scan(perr),
+    let admitted: Option<AdmittedHook> = if want_attempt_hook {
+        match admit_hook(root, &first) {
+            Ok(admitted) => Some(admitted),
+            Err(perr) => return refuse_scan(perr),
+        }
+    } else {
+        None
     };
     out.ok = true;
     out.kind = "partial".to_string();
@@ -1680,16 +1708,10 @@ pub fn decide_record(
         out.reason = format!("partial {}: no validated profile", first.profile_id);
     }
     out.profile = first;
-    out.hook = admitted.hook;
+    apply_hook(&mut out, &admitted);
     out.object_sha = sha.clone();
     out.ring_bytes = ring;
-    out.off_loc = admitted.probe.loc_off;
-    out.off_size = admitted.probe.size_off;
-    out.off_force = admitted.probe.force_off;
-    out.off_fixed_end = admitted.probe.fixed_end;
     out.elf = elf.clone();
-    out.tp_system = admitted.sys;
-    out.tp_event = admitted.evt;
     out.selected_caps = selected.clone();
     out
 }
@@ -2287,10 +2309,13 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
-    if decision.off_loc < 0
-        || decision.off_size < 0
-        || decision.off_force < 0
-        || decision.off_fixed_end < 0
+    // Offset probes gate attempt-channel runs only:
+    // hookless requests admit no hook to probe.
+    if selection.attempts
+        && (decision.off_loc < 0
+            || decision.off_size < 0
+            || decision.off_force < 0
+            || decision.off_fixed_end < 0)
     {
         return RunResult {
             exit_code: EXIT_REFUSAL,
@@ -3104,6 +3129,63 @@ mod tests {
             );
             assert!(out.trusted, "want {want}");
         }
+    }
+
+    #[test]
+    fn service_census_only_skips_tracing_admission() {
+        // Hookless census admits on a host with no
+        // tracefs, no BTF, and no config: nothing
+        // attaches, so the tracing stack must not gate
+        // it. The decision keeps the default empty hook
+        // and an unmeasured format identity.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            &fixture("tests/fixtures/scan/profiles/census-ref.json"),
+            true,
+            "",
+            "",
+            "",
+            "census",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(decision.ok, "{}", decision.refusal);
+        assert_eq!(decision.kind, "candidate");
+        assert_eq!(decision.off_loc, -1);
+        assert!(decision.tp_system.is_empty());
+        assert_eq!(decision.measured_format.state, "unmeasured");
+    }
+
+    #[test]
+    fn service_attempt_still_needs_tracepoint_format() {
+        // The hookless skip is census-only: attempt-trace
+        // on the same bare root refuses naming the
+        // unreadable tracepoint format.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            &fixture("tests/fixtures/scan/profiles/ref.json"),
+            true,
+            &fixture("tests/fixtures/elf/ok.o"),
+            "",
+            "",
+            "attempt-trace",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("format unreadable")
+                || decision.refusal.contains("tracepoint")
+                || decision.refusal.contains("tracefs"),
+            "{}",
+            decision.refusal
+        );
     }
 
     #[test]

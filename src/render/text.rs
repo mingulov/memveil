@@ -1216,6 +1216,24 @@ mod tests {
     }
 
     #[test]
+    fn exposure_only_reports_attempts_unknown() {
+        // The attempt source never ran on an exposure-only
+        // capture: no valued attempt rows, and the summary
+        // claims no counting.
+        let rep = analyze_fixture("tests/fixtures/reader/exposure-030-live-a");
+        assert!(
+            rep.metrics
+                .iter()
+                .filter(|m| m.name == "bounce_attempts" || m.name == "requested_bounce_bytes")
+                .all(|m| !m.has_value),
+            "unrun channels stay valueless"
+        );
+        let out = render_text(&rep, "");
+        assert!(out.contains("summary scope: proves nothing (attempts uncounted)"));
+        assert!(out.contains("bounce_attempts = unavailable"));
+    }
+
+    #[test]
     fn render_compact_exposure() {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         assert_eq!(

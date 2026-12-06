@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "session-v0.3.0.schema.json",
   "title": "MemVeil capture session with exposure records",
-  "description": "Capture session with required committed-byte SHA-256 integrity plus the sealed exposure record section. The integrity kinds table carries the ten legacy event kinds plus the exposure_fact extension key; a pure legacy stream keeps the ten-key table. Legacy schemas remain immutable.",
+  "description": "Capture session with required committed-byte SHA-256 integrity plus the recorded exposure record section. The integrity kinds table carries the ten legacy event kinds plus the exposure_fact extension key; a pure legacy stream keeps the ten-key table. Legacy schemas remain immutable.",
   "type": "object",
   "required": [
     "schema_version",
@@ -493,7 +493,7 @@
         "baseline_samples"
       ],
       "additionalProperties": false,
-      "description": "Sealed exposure records sharing the durable capture protocol. No unsealed sidecar can supply policy evidence.",
+      "description": "Recorded exposure records sharing the durable capture protocol. Absence claims additionally need a sealed, settled snapshot; see the exposure policy contract.",
       "properties": {
         "sources": {
           "type": "array",
