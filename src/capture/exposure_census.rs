@@ -722,10 +722,12 @@ pub const SWEEP_COUNT_CLASSES: [&str; 4] = [
 /// residual (`absent`, `denied`, `unparseable`, or `""`
 /// when every half read). Event counts are `None` exactly
 /// when their channel did not run, except `bounced_bytes`:
-/// callers pass `None` there with `attempts` present only
-/// on byte-sum overflow. `loss_measured` carries the run's
-/// measured event loss, or `None` when unobserved: zero is
-/// claimed only when measured as zero.
+/// callers pass `None` there with `attempts` present on
+/// byte-sum overflow (`bounced_overflowed`) or when the
+/// lifecycle channel never recorded outcomes.
+/// `loss_measured` carries the resolved session detail
+/// loss, or `None` when unobserved: zero is claimed only
+/// when measured as zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepInput {
     /// Pool used bytes; `None` when unreadable.
@@ -755,10 +757,19 @@ pub struct SweepInput {
     pub unmaps: Option<u64>,
     /// Observed copies; `None` when unrecorded.
     pub copies: Option<u64>,
-    /// Measured run event loss. `Some` only when the loss
-    /// legs resolved; zero is claimed only when measured
+    /// Resolved session detail loss. `Some` only when
+    /// the session kept a loss count after every
+    /// downgrade (unverified liveness, silent hooks,
+    /// lower bounds); zero is claimed only when measured
     /// as zero, never when unobserved.
     pub loss_measured: Option<u64>,
+    /// True when the session detail closed complete. The
+    /// census grades detail complete only under a closed
+    /// session detail: lifecycle lower bounds, unverified
+    /// liveness, and silent hooks all flow through this
+    /// bit, so the sweep can never out-claim the detail
+    /// accounting its count classes come from.
+    pub session_detail_complete: bool,
     /// Session terminal status; the census terminal
     /// channel copies it verbatim and so never claims
     /// better settlement than the capture proved.
@@ -814,9 +825,9 @@ fn sweep_channel(status: &str, loss: Option<u64>) -> ChannelQuality {
 }
 
 /// Sweep quality: detail and aggregate claim complete
-/// only when every class is known and the loss legs
-/// measured zero; unknown or positive loss degrades to
-/// partial, mirroring the session detail rule. Identity
+/// only when every class is known, the session detail
+/// closed complete, and the loss legs measured zero;
+/// unknown or positive loss degrades to partial. Identity
 /// and baseline describe the well-formed sample itself
 /// (bound ids, structured observation) with unobservable
 /// loss; the terminal copies the session terminal, never
@@ -929,6 +940,10 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
     };
     let bytes_complete = byte_counts.len() == SWEEP_BYTE_CLASSES.len();
     let count_complete = count_counts.len() == SWEEP_COUNT_CLASSES.len();
+    // Detail completeness additionally needs a closed
+    // session detail (see the input bit): class coverage
+    // alone never out-claims the detail accounting.
+    let closed = input.session_detail_complete;
     let coverage = CoverageSource {
         source_id: SWEEP_SOURCE_ID.to_string(),
         capability: SWEEP_CAPABILITY.to_string(),
@@ -942,7 +957,7 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
         window_start_ns: input.window_start_ns,
         window_end_ns: input.window_end_ns,
         quality: sweep_quality(
-            known == total,
+            known == total && closed,
             input.loss_measured,
             &input.terminal_status,
             input.terminal_loss,
@@ -963,7 +978,7 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
         bounded: false,
         atomicity: "interval".to_string(),
         quality: sweep_quality(
-            bytes_complete,
+            bytes_complete && closed,
             input.loss_measured,
             &input.terminal_status,
             input.terminal_loss,
@@ -982,7 +997,7 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
         bounded: false,
         atomicity: "interval".to_string(),
         quality: sweep_quality(
-            count_complete,
+            count_complete && closed,
             input.loss_measured,
             &input.terminal_status,
             input.terminal_loss,

@@ -1683,6 +1683,15 @@ pub fn decide_record(
         return refuse_scan_live(skip_reason, &skip_code, skip_unknown);
     }
     let first = candidates[0].clone();
+    // The fallback admits the first doc without the
+    // in-loop checks: re-verify declarations here, or a
+    // hookless request would record under a profile that
+    // never declared it. Attempt-trace never gaps (legacy
+    // hook selection below), so its fallback is unchanged.
+    let gap = selection_gap(&first, &ask.caps);
+    if !gap.is_empty() {
+        return refuse_scan(gap);
+    }
     let admitted: Option<AdmittedHook> = if want_attempt_hook {
         match admit_hook(root, &first) {
             Ok(admitted) => Some(admitted),
@@ -3183,6 +3192,34 @@ mod tests {
             decision.refusal.contains("format unreadable")
                 || decision.refusal.contains("tracepoint")
                 || decision.refusal.contains("tracefs"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn service_fallback_refuses_undeclared_census() {
+        // Scan mode without an explicit profile: the only
+        // manifest profile never declared census, so the
+        // partial fallback must refuse instead of
+        // recording under it.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            "",
+            false,
+            "",
+            "",
+            "",
+            "census",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("unsupported by"),
             "{}",
             decision.refusal
         );

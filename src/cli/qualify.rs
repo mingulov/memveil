@@ -49,6 +49,7 @@ use crate::platform::stdout::write_stdout;
 const BTF_PATH: &str = "/sys/kernel/btf/vmlinux";
 const SMOKE_DURATION_S: u64 = 3;
 const SMOKE_NOTE: &str = "smoke: attach/poll/detach, no traffic required";
+const SMOKE_NOTE_HOOKLESS: &str = "smoke: window elapsed, nothing attached; no traffic required";
 const ZLIB: &str = "libz.so.1";
 
 /// Parsed qualify arguments.
@@ -821,6 +822,19 @@ pub fn smoke_shutdown_ok(output: &str) -> bool {
     }
 }
 
+/// Receipt workload note for the qualified set.
+///
+/// A census-only smoke sleeps through its window and
+/// attaches nothing: its receipt must not claim an
+/// attach/poll/detach workload. Mixed smokes attach.
+fn smoke_note_for(caps: &[String]) -> &'static str {
+    if caps.iter().all(|cap| cap == CAP_CENSUS) {
+        SMOKE_NOTE_HOOKLESS
+    } else {
+        SMOKE_NOTE
+    }
+}
+
 /// Census coverage status from the smoke's own session.
 ///
 /// `None` when the session is unreadable, unparseable, or
@@ -1076,7 +1090,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         &obj_lc,
         &obj_cp,
         SMOKE_DURATION_S,
-        SMOKE_NOTE,
+        smoke_note_for(&plan.caps),
     );
     let pid = plan.doc.profile_id.clone();
     let path = format!("{}/{pid}.json", default_receipts_dir(profiles_dir));
@@ -1129,7 +1143,7 @@ mod tests {
     use super::{
         EXIT_REFUSAL, QualifyOptions, missing_channel_object, parse_qualify_args,
         plan_qualification, publish_receipt, qualify_usage, run_qualify_with, smoke_bridge_hash,
-        smoke_census_status, smoke_object_hash, smoke_shutdown_ok,
+        smoke_census_status, smoke_note_for, smoke_object_hash, smoke_shutdown_ok,
     };
     use crate::capture::run::decide_record;
     use crate::platform::artifact_files::{open_bridge_snapshot, open_object_snapshot};
@@ -1691,6 +1705,14 @@ mod tests {
     fn smoke_shutdown_unproven() {
         // A session that never closed admission proves nothing.
         assert!(!smoke_shutdown_ok(&repo("tests/fixtures/attempts")));
+    }
+
+    #[test]
+    fn smoke_note_matches_workload() {
+        let census = vec!["census".to_string()];
+        assert!(smoke_note_for(&census).contains("nothing attached"));
+        let mixed = vec!["attempt-trace".to_string(), "census".to_string()];
+        assert!(smoke_note_for(&mixed).contains("attach/poll/detach"));
     }
 
     #[test]

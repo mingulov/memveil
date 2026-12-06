@@ -5096,14 +5096,19 @@ impl Collector {
             } else {
                 None
             };
-            // Loss reaches the sweep only through the same
-            // known gate as session quality: unresolved
-            // legs stay unknown, never zero.
-            let loss_measured = if self.loss_known() {
-                self.checked_detail_loss().map(|(_, total)| total)
+            // Loss and closure reach the sweep from the
+            // resolved session detail, never recomputed:
+            // later downgrades (unverified liveness, silent
+            // hooks, lifecycle lower bounds) clear the
+            // count or the complete grade, and the sweep
+            // must follow both instead of republishing a
+            // zero the session itself withdrew.
+            let loss_measured = if out.q_detail.has_loss_count {
+                Some(out.q_detail.loss_count)
             } else {
                 None
             };
+            let session_detail_complete = out.q_detail.status == "complete_for_scope";
             let terminal_loss = if out.q_terminal.has_loss_count {
                 Some(out.q_terminal.loss_count)
             } else {
@@ -5121,6 +5126,7 @@ impl Collector {
                 unmaps: lifecycle_ran.then_some(self.persisted_unmap),
                 copies: self.cfg.has_copy.then_some(self.persisted_copy),
                 loss_measured,
+                session_detail_complete,
                 terminal_status: out.q_terminal.status.clone(),
                 terminal_loss,
                 profile_id: self.cfg.profile_id.clone(),

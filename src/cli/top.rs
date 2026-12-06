@@ -42,7 +42,8 @@ use crate::capture::reader::{
     ReaderLimits, read_capture, read_capture_os, read_remedy,
 };
 use crate::capture::run::{
-    RecordOptions, collection_selection, repair_warning_for, run_collector_with,
+    RecordOptions, collection_selection, parse_requested_caps, repair_warning_for,
+    run_collector_with,
 };
 use crate::capture::tee::{LiveAnalyzer, RefreshSink, TeeWriter};
 use crate::cli::doctor::resolve_profiles_dir;
@@ -1105,7 +1106,7 @@ impl LiveAnalyzer for TopLiveAnalyzer {
 /// Region and conversion caps stay unadmitted, matching the collector,
 /// which attests no region source; revisit when conversion collection
 /// lands.
-fn live_template() -> Session {
+fn live_template(requested: &str) -> Session {
     let mut s = Session {
         product_name: "memveil".to_string(),
         product_version: ENGINE_VERSION.to_string(),
@@ -1116,6 +1117,24 @@ fn live_template() -> Session {
         window_end_ns: u64::MAX,
         ..Session::default()
     };
+    // The attempt capability row follows the live
+    // selection: exposure-only refreshes must not read
+    // valued zeros off an empty row. Running channels
+    // stay provisional partial; anything else is
+    // unavailable, mirroring the collector.
+    let selected = parse_requested_caps(requested);
+    let attempt_selected = if selected.ok {
+        selected.caps.iter().any(|cap| cap == "attempt-trace")
+    } else {
+        true
+    };
+    if attempt_selected {
+        s.cap_bounce_attempts.status = "partial".to_string();
+        s.cap_bounce_attempts.reason = "provisional: live prefix".to_string();
+    } else {
+        s.cap_bounce_attempts.status = "unavailable".to_string();
+        s.cap_bounce_attempts.reason = "Attempt source not selected.".to_string();
+    }
     for q in [
         &mut s.q_detail,
         &mut s.q_aggregate,
@@ -1216,7 +1235,7 @@ pub fn run_top_live(opts: &TopOptions) -> i64 {
             }
         }
     };
-    let template = live_template();
+    let template = live_template(&opts.live.capabilities);
     let sink = StdoutSink::new(opts);
     let mut writer =
         TeeWriter::<StdoutSink, TopLiveAnalyzer>::new(template, opts.interval_ns, sink);
@@ -2601,7 +2620,7 @@ mod tests {
     }
 
     fn sink_report(horizon: u64) -> Report {
-        let mut s = live_template();
+        let mut s = live_template("");
         s.window_start_ns = 100;
         s.window_end_ns = u64::MAX;
         let mut a = Analyzer::new(s);
@@ -2611,7 +2630,7 @@ mod tests {
     }
 
     fn sink_report_dev(horizon: u64) -> Report {
-        let mut s = live_template();
+        let mut s = live_template("");
         s.window_start_ns = 100;
         s.window_end_ns = u64::MAX;
         let mut a = Analyzer::new(s);
@@ -2817,7 +2836,7 @@ mod tests {
             let ok = sink.emit(rep, 200);
             restore_fd(1, saved);
             assert!(ok);
-            let mut s = live_template();
+            let mut s = live_template("");
             s.window_start_ns = 100;
             s.window_end_ns = u64::MAX;
             let mut a = Analyzer::new(s);
@@ -2848,7 +2867,7 @@ mod tests {
     }
 
     fn live_prefix_report() -> Report {
-        let mut s = live_template();
+        let mut s = live_template("");
         s.window_start_ns = 100;
         s.window_end_ns = u64::MAX;
         let mut a = Analyzer::new(s);
@@ -2909,7 +2928,8 @@ mod tests {
 
     #[test]
     fn live_template_provisional() {
-        let s = live_template();
+        let s = live_template("");
+        assert_eq!(s.cap_bounce_attempts.status, "partial");
         assert_eq!(s.capture_mode, "live");
         assert!(!s.synthetic);
         assert!(!s.finalized);
@@ -2933,6 +2953,19 @@ mod tests {
         assert_eq!(s.q_baseline.reason, "Attempt metrics need no baseline.");
         assert_eq!(s.product_name, "memveil");
         assert!(!s.product_version.is_empty());
+    }
+
+    #[test]
+    fn live_template_follows_selection() {
+        // The attempt row follows the live selection:
+        // exposure-only refreshes carry unavailable, never
+        // valued zeros off an empty row.
+        let census = live_template("census");
+        assert_eq!(census.cap_bounce_attempts.status, "unavailable");
+        let mixed = live_template("attempt-trace,census");
+        assert_eq!(mixed.cap_bounce_attempts.status, "partial");
+        let all = live_template("all");
+        assert_eq!(all.cap_bounce_attempts.status, "partial");
     }
 
     #[test]
@@ -3285,7 +3318,7 @@ mod tests {
     }
 
     fn snapshot_analyzer() -> Analyzer {
-        let mut s = live_template();
+        let mut s = live_template("");
         s.window_start_ns = 100;
         s.window_end_ns = u64::MAX;
         let mut a = Analyzer::new(s);
@@ -3397,7 +3430,7 @@ mod tests {
                 full: true,
                 ..TopOptions::default()
             };
-            let mut s = live_template();
+            let mut s = live_template("");
             s.window_start_ns = 100;
             s.window_end_ns = u64::MAX;
             let mut a = Analyzer::new(s);
@@ -3621,7 +3654,7 @@ mod tests {
         // AnalysisError(message=...), matching Mojo's String(e)
         // over the raised AnalysisError; consume stays bare
         // because it raises only the generic error.
-        let mut session = live_template();
+        let mut session = live_template("");
         session.window_end_ns = 100;
         let analyzer = TopLiveAnalyzer::new(session);
         let err = analyzer.snapshot(200, false).unwrap_err();
@@ -3639,7 +3672,7 @@ mod tests {
         // past the event parser, so the stub drives both real arms
         // (drain and finish_after_signal) with the exact trigger
         // message pinned below.
-        let mut probe = Analyzer::new(live_template());
+        let mut probe = Analyzer::new(live_template(""));
         let message = probe
             .consume(&unobserved_copy())
             .expect_err("unobserved copy fails")

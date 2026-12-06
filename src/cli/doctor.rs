@@ -30,7 +30,7 @@ use crate::cli::report::{
     write_stderr, write_stderr_trusted,
 };
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
     CAP_MAPPING_LIFECYCLE, is_adapter_shipped, is_planned_capability,
 };
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
@@ -814,10 +814,16 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             out.caps.push(entry);
             continue;
         }
-        let mut want = CAP_ATTEMPT_TRACE.to_string();
-        if cap != CAP_ATTEMPT_TRACE {
-            want = format!("attempt-trace,{cap}");
-        }
+        // Hookless caps check alone: pairing census with
+        // the attempt channel would demand tracepoint
+        // interfaces the channel never uses.
+        let want = if cap == CAP_ATTEMPT_TRACE {
+            CAP_ATTEMPT_TRACE.to_string()
+        } else if cap == CAP_CENSUS {
+            CAP_CENSUS.to_string()
+        } else {
+            format!("attempt-trace,{cap}")
+        };
         let pick = decide_record(
             &opts.root,
             &env.kernel,
@@ -3137,6 +3143,26 @@ mod tests {
         assert_eq!(rep.caps[0].id, "census");
         assert_ne!(rep.caps[0].status, "unsupported");
         assert_ne!(rep.caps[0].reason_code, "unsupported");
+    }
+
+    #[test]
+    fn doctor2_census_skips_tracing_check() {
+        // The census row checks census alone: on a host
+        // with no tracefs and no BTF the row stays
+        // usable instead of inheriting the attempt
+        // channel's interfaces.
+        let bare = doctor2_opts(
+            fx("ordinary-7.0-notracing"),
+            profiles_dir(),
+            "census",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&bare);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "census");
+        assert_eq!(rep.caps[0].status, "available-load-unchecked");
     }
 
     #[test]

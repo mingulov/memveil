@@ -1132,6 +1132,7 @@ fn sweep_input() -> SweepInput {
         unmaps: Some(6),
         copies: Some(3),
         loss_measured: Some(0),
+        session_detail_complete: true,
         terminal_status: "complete_for_scope".to_string(),
         terminal_loss: Some(0),
         profile_id: "prof-1".to_string(),
@@ -1288,6 +1289,28 @@ fn sweep_positive_loss_degrades_detail() {
     assert_eq!(out.coverage.status, "available");
     assert_eq!(out.coverage.quality[DETAIL].status, "partial");
     assert_eq!(out.coverage.quality[DETAIL].loss, Some(3));
+    out.coverage.validate().expect("coverage validates");
+    for sample in &out.samples {
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn sweep_open_session_detail_degrades_detail() {
+    // Every class known with measured-zero loss, but the
+    // session detail never closed (lower bounds,
+    // unverified liveness, silent hooks): the census
+    // cannot out-claim the detail accounting, so detail
+    // stays partial even at loss zero.
+    let mut input = sweep_input();
+    input.session_detail_complete = false;
+    let out = sweep_census(&input);
+    assert_eq!(out.coverage.status, "available");
+    assert_eq!(out.coverage.quality[DETAIL].status, "partial");
+    assert_eq!(out.coverage.quality[DETAIL].loss, Some(0));
+    for sample in &out.samples {
+        assert_eq!(sample.quality[DETAIL].status, "partial");
+    }
     out.coverage.validate().expect("coverage validates");
     for sample in &out.samples {
         sample.validate().expect("sample validates");

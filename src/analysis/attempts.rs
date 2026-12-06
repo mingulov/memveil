@@ -337,6 +337,14 @@ fn detail_metric(
     m
 }
 
+/// True when the attempt channel ran: only running
+/// capability statuses qualify. Unavailable, disabled,
+/// and empty (never persisted; the live template always
+/// sets it) all mean unrun.
+fn attempt_channel_ran(status: &str) -> bool {
+    matches!(status, "verified" | "partial")
+}
+
 fn unavailable_metric(name: &str, unit: &str, scope: &str, notes: &str) -> Metric {
     Metric {
         name: name.to_string(),
@@ -767,11 +775,16 @@ impl AttemptAnalyzer {
                     .to_string(),
             );
         }
-        let mut scope = plural(
-            self.total_count,
-            "bounce_attempt event",
-            "bounce_attempt events",
-        );
+        let ran = attempt_channel_ran(&self.session.cap_bounce_attempts.status);
+        let mut scope = if ran {
+            plural(
+                self.total_count,
+                "bounce_attempt event",
+                "bounce_attempt events",
+            )
+        } else {
+            "attempt source did not run".to_string()
+        };
         if gaps {
             scope += &format!(
                 ", {}",
@@ -782,6 +795,15 @@ impl AttemptAnalyzer {
             scope += ", truncated tail dropped";
         }
         ch.scope = scope;
+        let observed = if ran {
+            plural(
+                self.total_count,
+                "event observed without gaps.",
+                "events observed without gaps.",
+            )
+        } else {
+            "attempt source did not run.".to_string()
+        };
         if gaps {
             ch.reason = plural(
                 self.detail_gaps,
@@ -806,32 +828,18 @@ impl AttemptAnalyzer {
             }
             ch.reason = format!(
                 "Producer detail status {} ({}); {}",
-                producer.status,
-                loss_desc,
-                plural(
-                    self.total_count,
-                    "event observed without gaps.",
-                    "events observed without gaps."
-                )
+                producer.status, loss_desc, observed
             );
         } else if producer.has_loss_count && producer.loss_count > 0 {
             ch.reason = format!(
                 "Producer detail status complete_for_scope (loss {}); {}",
                 format_u64(producer.loss_count),
-                plural(
-                    self.total_count,
-                    "event observed without gaps.",
-                    "events observed without gaps."
-                )
+                observed
             );
         } else if !producer.has_loss_count {
             ch.reason = format!(
                 "Producer detail status complete_for_scope (loss unknown); {}",
-                plural(
-                    self.total_count,
-                    "event observed without gaps.",
-                    "events observed without gaps."
-                )
+                observed
             );
         } else if self.session.synthetic {
             ch.reason = "Authored fixture: no loss.".to_string();
@@ -1188,7 +1196,7 @@ impl AttemptAnalyzer {
         // evidence, so valued zeros would claim unrun
         // counts. The unavailable rows keep the gap
         // explicit like the lifecycle placeholders below.
-        let attempt_ran = self.session.cap_bounce_attempts.status != "unavailable";
+        let attempt_ran = attempt_channel_ran(&self.session.cap_bounce_attempts.status);
         if !attempt_ran {
             let ascope = self.bounded_device_scope(window, "");
             out.metrics.push(unavailable_metric(
@@ -2040,6 +2048,7 @@ mod tests {
     use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap};
     use crate::model::metric::Metric;
     use crate::model::report::{Report, verdict_for_session};
+    use crate::model::session::Capability;
     use crate::model::session::Channel;
     use crate::model::session::Session;
 
@@ -3014,6 +3023,16 @@ mod tests {
     }
 
     #[test]
+    fn attempt_channel_ran_matches_statuses() {
+        for status in ["verified", "partial"] {
+            assert!(attempt_channel_ran(status), "{status}");
+        }
+        for status in ["unavailable", "disabled", ""] {
+            assert!(!attempt_channel_ran(status), "{status}");
+        }
+    }
+
+    #[test]
     fn merge_reserves_exposure_note_slot() {
         // The JSON renderer appends the exposure-omission
         // note after the merge: sessions carrying exposure
@@ -3105,6 +3124,10 @@ mod tests {
             q_correlation: channel("not_applicable", false),
             q_baseline: channel("not_applicable", false),
             q_terminal: channel("partial", false),
+            cap_bounce_attempts: Capability {
+                status: "partial".to_string(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut a = AttemptAnalyzer::new(s);
@@ -3348,6 +3371,10 @@ mod tests {
             q_correlation: channel("not_applicable", false),
             q_baseline: channel("not_applicable", false),
             q_terminal: channel("partial", false),
+            cap_bounce_attempts: Capability {
+                status: "partial".to_string(),
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
