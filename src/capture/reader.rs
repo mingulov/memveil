@@ -698,6 +698,30 @@ fn data_field_known(kind: &str, key: &str) -> bool {
         "counter_snapshot" => {
             matches!(key, "counter_id" | "epoch" | "scope" | "value" | "unit")
         }
+        "exposure_fact" => matches!(
+            key,
+            "evidence_id"
+                | "source_id"
+                | "epoch"
+                | "operation_id"
+                | "kind"
+                | "direction"
+                | "generation"
+                | "offset"
+                | "length_bytes"
+                | "native_result"
+                | "caller_class"
+                | "peer_class"
+                | "clock_domain"
+                | "observed_interval"
+                | "semantics"
+                | "quality"
+                | "object_token"
+                | "object_token_reason"
+                | "parent_operation_id"
+                | "parent_operation_id_reason"
+                | "native_result_reason"
+        ),
         _ => false,
     }
 }
@@ -783,6 +807,27 @@ const TYPE_ROWS: &[(&str, &str, &str, &str)] = &[
     ("data", "counter_snapshot", "scope", "o"),
     ("data", "counter_snapshot", "value", "s"),
     ("data", "counter_snapshot", "unit", "s"),
+    ("data", "exposure_fact", "evidence_id", "s"),
+    ("data", "exposure_fact", "source_id", "s"),
+    ("data", "exposure_fact", "epoch", "s"),
+    ("data", "exposure_fact", "operation_id", "s"),
+    ("data", "exposure_fact", "kind", "s"),
+    ("data", "exposure_fact", "direction", "s"),
+    ("data", "exposure_fact", "generation", "s"),
+    ("data", "exposure_fact", "offset", "s"),
+    ("data", "exposure_fact", "length_bytes", "s"),
+    ("data", "exposure_fact", "native_result", "N"),
+    ("data", "exposure_fact", "caller_class", "s"),
+    ("data", "exposure_fact", "peer_class", "s"),
+    ("data", "exposure_fact", "clock_domain", "s"),
+    ("data", "exposure_fact", "observed_interval", "o"),
+    ("data", "exposure_fact", "semantics", "s"),
+    ("data", "exposure_fact", "quality", "o"),
+    ("data", "exposure_fact", "object_token", "S"),
+    ("data", "exposure_fact", "object_token_reason", "s"),
+    ("data", "exposure_fact", "parent_operation_id", "S"),
+    ("data", "exposure_fact", "parent_operation_id_reason", "s"),
+    ("data", "exposure_fact", "native_result_reason", "s"),
 ];
 
 /// Look up one field's expected JSON shape code, or "".
@@ -1062,6 +1107,106 @@ fn prefix_compatible(cut: &[u8], session_id: &str) -> bool {
     session_id.as_bytes().starts_with(content)
 }
 
+/// Complete measurement token from a source object, if proven.
+///
+/// Parses complete source objects and scans cut ones for a
+/// complete measurement member. Decode or shape failures
+/// yield nothing: the nested walks judge shapes while
+/// this feeds only the joint kind search.
+fn complete_measurement(data: &[u8], members: &[TailMember]) -> Option<String> {
+    for m in members {
+        let key = decode_span(&data[m.key_start..m.key_end]).ok()?;
+        if key != "source" {
+            continue;
+        }
+        let has_val = m.val_start < data.len();
+        if m.val_verdict == TAIL_COMPLETE {
+            if !has_val || data[m.val_start] != 0x7B {
+                continue;
+            }
+            let mut dummy = Event::default();
+            let mut scan = Scanner::new(&data[m.val_start..m.val_end]);
+            if parse_source(&mut scan, &mut dummy).is_err() {
+                continue;
+            }
+            return Some(dummy.source_measurement);
+        }
+        if !has_val || data[m.val_start] != 0x7B {
+            continue;
+        }
+        let mut sub = Vec::new();
+        let mut sp = m.val_start;
+        let sv = tail_scan_members(data, &mut sp, 1, MAX_TAIL_DEPTH, &mut sub);
+        if sv == TAIL_INVALID {
+            continue;
+        }
+        for member in &sub {
+            if member.val_verdict != TAIL_COMPLETE {
+                continue;
+            }
+            let nested = match decode_span(&data[member.key_start..member.key_end]) {
+                Ok(nested) => nested,
+                Err(_) => continue,
+            };
+            if nested != "measurement" {
+                continue;
+            }
+            if let Ok(value) = decode_span(&data[member.val_start..member.val_end]) {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+/// Synthetic object of complete members inside cut data.
+///
+/// Completions only add members and closers, so complete
+/// nested bytes persist into every one of them: parsing
+/// this object per (version, kind) completion proves
+/// nested contradictions the envelope parse cannot see
+/// (its missing members mask them). `None` when no cut
+/// data object holds complete members.
+fn nested_data_synthetic(data: &[u8], members: &[TailMember]) -> Option<Vec<u8>> {
+    for m in members {
+        let key = decode_span(&data[m.key_start..m.key_end]).ok()?;
+        if key != "data" {
+            continue;
+        }
+        if m.val_verdict == TAIL_COMPLETE {
+            continue;
+        }
+        let has_val = m.val_start < data.len();
+        if !has_val || data[m.val_start] != 0x7B {
+            continue;
+        }
+        let mut sub = Vec::new();
+        let mut sp = m.val_start;
+        let sv = tail_scan_members(data, &mut sp, 1, MAX_TAIL_DEPTH, &mut sub);
+        if sv == TAIL_INVALID {
+            continue;
+        }
+        let mut out = vec![0x7B];
+        let mut first = true;
+        for member in &sub {
+            if member.val_verdict != TAIL_COMPLETE {
+                continue;
+            }
+            if !first {
+                out.push(0x2C);
+            }
+            first = false;
+            out.extend_from_slice(&data[member.key_start..member.val_end]);
+        }
+        if first {
+            continue;
+        }
+        out.push(0x7D);
+        return Some(out);
+    }
+    None
+}
+
 /// Span of a complete top-level data value, if present.
 fn complete_data_span<'a>(data: &'a [u8], members: &[TailMember]) -> Option<&'a [u8]> {
     for m in members {
@@ -1178,8 +1323,25 @@ pub fn partial_record_definitive(
     // all join here, so no single cut can smuggle a
     // contradiction past the others. Empty sets (an
     // uncompletable cut) satisfy nothing.
+    // A trailing top-level comma demands a ninth member:
+    // with all eight known keys already present, every
+    // completion duplicates or invents. (Nested commas
+    // stay recoverable: per-kind nested key sets would
+    // need centralizing first.)
+    if keys.len() == 8
+        && let Some(last) = members.last()
+        && data[last.val_end.min(data.len())..]
+            .iter()
+            .copied()
+            .filter(|b| !b.is_ascii_whitespace())
+            .eq(b",".iter().copied())
+    {
+        return true;
+    }
     let observer_present = keys.iter().any(|key| key == "observer_context");
     let data_span = complete_data_span(data, &members);
+    let nested = nested_data_synthetic(data, &members);
+    let measurement = complete_measurement(data, &members);
     let mut ok = false;
     'done: for version in &versions {
         if (*version == JOURNAL_SCHEMA_VERSION) != has_journal {
@@ -1195,9 +1357,35 @@ pub fn partial_record_definitive(
             if *kind == "exposure_fact" && *version != EXPOSURE_EVENT_VERSION {
                 continue;
             }
+            // Journal payloads are forced under journal
+            // transitions, so an observer block is
+            // already forbidden there without seeing
+            // the data.
+            if observer_present
+                && *version == JOURNAL_SCHEMA_VERSION
+                && *kind == "transition_result"
+            {
+                continue;
+            }
+            // Copies observe; anything else measured
+            // fails this kind under every version.
+            if measurement.as_deref().is_some_and(|m| m != "observed") && *kind == "copy" {
+                continue;
+            }
             if let Some(span) = data_span {
                 let mut dummy = Event::default();
                 if parse_data_span(kind, span, version, &mut dummy).is_err() {
+                    continue;
+                }
+            }
+            // Nested complete members persist into every
+            // completion: anything but a missing field
+            // disproves this one.
+            if let Some(synth) = nested.as_deref() {
+                let mut dummy = Event::default();
+                if let Err(e) = parse_data_span(kind, synth, version, &mut dummy)
+                    && !e.to_string().contains("missing field")
+                {
                     continue;
                 }
             }
@@ -1227,9 +1415,9 @@ pub fn partial_record_definitive(
                 if parse_source(&mut scan, &mut dummy).is_err() {
                     return true;
                 }
-                if kinds.as_slice() == ["copy"] && dummy.source_measurement != "observed" {
-                    return true;
-                }
+                // Measurement-vs-kind joins the joint
+                // search above (it needs the kind set,
+                // not just a pinned copy).
                 continue;
             }
             if key == "observer_context" {
@@ -1257,30 +1445,6 @@ pub fn partial_record_definitive(
         let sv = tail_scan_members(data, &mut sp, 1, MAX_TAIL_DEPTH, &mut sub);
         if sv == TAIL_INVALID {
             return true;
-        }
-        // Even an unfinished source object can contain a complete
-        // measurement token that proves this copy invalid. The
-        // kind set pins copy (complete or prefix-closed),
-        // regardless of key order.
-        if key == "source" && kinds.as_slice() == ["copy"] {
-            for member in &sub {
-                if member.val_verdict != TAIL_COMPLETE {
-                    continue;
-                }
-                let source_key = match decode_span(&data[member.key_start..member.key_end]) {
-                    Ok(k) => k,
-                    Err(_) => return true,
-                };
-                if source_key == "measurement" {
-                    let measurement = match decode_span(&data[member.val_start..member.val_end]) {
-                        Ok(v) => v,
-                        Err(_) => return true,
-                    };
-                    if measurement != "observed" {
-                        return true;
-                    }
-                }
-            }
         }
         let only_kind = match kinds.as_slice() {
             [only] => *only,
@@ -3354,6 +3518,56 @@ mod tests {
         let bare_ok = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"source\":{";
         assert!(!partial_record_definitive(
             bare_ok,
+            "mapping-2-session",
+            false,
+            true
+        ));
+        // Measurement joins the kind search: derived
+        // measurement plus copy-shaped data disproves
+        // every kind in a cut "co set.
+        let derived = b"{\"schema_version\":\"0.1.1\",\"source\":{\"hook\":\"h\",\"backend\":\"b\",\"profile_id\":\"p\",\"measurement\":\"derived\",\"correlation\":\"direct\"},\"data\":{\"operation_id\":\"op\",\"mapping_id\":null,\"direction\":\"original_to_bounce\",\"bytes\":\"4\"},\"kind\":\"co";
+        assert!(partial_record_definitive(derived, sid, false, false));
+        let observed = b"{\"schema_version\":\"0.1.1\",\"source\":{\"hook\":\"h\",\"backend\":\"b\",\"profile_id\":\"p\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\"data\":{\"operation_id\":\"op\",\"mapping_id\":null,\"direction\":\"original_to_bounce\",\"bytes\":\"4\"},\"kind\":\"co";
+        assert!(!partial_record_definitive(observed, sid, false, false));
+        // Nested complete members persist into every
+        // completion: version-gated fields and jointly
+        // impossible key sets read definitive.
+        let gated_nested =
+            b"{\"schema_version\":\"0.1.1\",\"kind\":\"copy\",\"data\":{\"pool_private\":true,";
+        assert!(partial_record_definitive(gated_nested, sid, false, false));
+        let joint_keys =
+            b"{\"schema_version\":\"0.1.1\",\"data\":{\"text\":\"x\",\"requested_bytes\":\"1\",";
+        assert!(partial_record_definitive(joint_keys, sid, false, false));
+        // A trailing top-level comma demands a ninth
+        // member: with all eight keys present, every
+        // completion duplicates or invents.
+        let eight = "{\"schema_version\":\"0.1.1\",\"session_id\":\"attempts-3-session\",\"seq\":\"0\",\"ts_ns\":\"1\",\"kind\":\"marker\",\"source\":{\"hook\":\"h\",\"backend\":\"b\",\"profile_id\":\"p\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\"observer_context\":{\"relation\":\"execution_context_only\"},\"data\":{\"text\":\"t\"}";
+        let comma = format!("{eight},");
+        assert!(partial_record_definitive(
+            comma.as_bytes(),
+            sid,
+            false,
+            false
+        ));
+        // Seven keys plus a comma stays recoverable: the
+        // eighth valid key may still follow.
+        let seven = "{\"schema_version\":\"0.1.1\",\"session_id\":\"attempts-3-session\",\"seq\":\"0\",\"ts_ns\":\"1\",\"kind\":\"marker\",\"source\":{\"hook\":\"h\",\"backend\":\"b\",\"profile_id\":\"p\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\"data\":{\"text\":\"t\"},";
+        assert!(!partial_record_definitive(
+            seven.as_bytes(),
+            sid,
+            false,
+            false
+        ));
+        // Journal transitions force journal payloads, so
+        // an observer block is already forbidden there.
+        let jobserver = b"{\"kind\":\"transition_result\",\"observer_context\":";
+        assert!(partial_record_definitive(jobserver, sid, true, false));
+        assert!(!partial_record_definitive(jobserver, sid, false, false));
+        // Fact nested keys are known: a genuine fact
+        // tail cut after evidence_id stays recoverable.
+        let fact_cut = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"evidence_id\":\"iomem-0001\",";
+        assert!(!partial_record_definitive(
+            fact_cut,
             "mapping-2-session",
             false,
             true
