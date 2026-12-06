@@ -262,3 +262,84 @@ fn pending_low_surrogate_recovers_on_the_read_path() {
     assert!(drain(&dir).expect("pending low recovers"), "partial is set");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn timestamp_at_window_end_is_definitive_on_the_read_path() {
+    // The fixture window ends at 4000000000 (exclusive): a cut line
+    // with that timestamp can never admit.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"ts_ns\":\"4000000000\",");
+    let dir = stage(
+        "ts-end",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("window-end timestamp refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn timestamp_before_window_floor_is_definitive_on_the_read_path() {
+    // The fixture window starts at 1000000000: earlier cuts refuse.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"ts_ns\":\"999999999\",");
+    let dir = stage(
+        "ts-floor",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("pre-window timestamp refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repeated_sequence_is_definitive_on_the_read_path() {
+    // The staged prefix line carries seq 0: a cut repeating it can
+    // never pass order admission.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"seq\":\"0\",");
+    let dir = stage(
+        "seq-repeat",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("repeated sequence refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn line_past_budget_is_definitive_on_the_read_path() {
+    // 65534 spaces plus `{` stage at 65535 bytes: no completion fits
+    // its missing bytes plus newline in the 65536-byte budget.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(format!("{} {{", " ".repeat(65533)).as_bytes());
+    let dir = stage(
+        "line-budget",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("over-budget line refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn admissible_cut_recovers_on_the_read_path() {
+    // Inside the window, past the previous sequence, and within
+    // budget: admission stays silent and the cut recovers.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"seq\":\"1\",\"ts_ns\":\"3999999999\",");
+    let dir = stage(
+        "admit-ok",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    assert!(
+        drain(&dir).expect("admissible cut recovers"),
+        "partial is set"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

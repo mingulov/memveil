@@ -96,10 +96,14 @@ pub(crate) fn required_uint(span: &[u8]) -> Result<u64, ValidationError> {
 }
 
 /// Read a JSON integer span into the signed native range.
+///
+/// The whole span must be the integer: lenient int prefixes (`1.5`,
+/// `1e`) are rejected rather than silently truncated.
 pub(crate) fn native_int(span: &[u8]) -> Result<i32, ValidationError> {
     let mut scan = Scanner::new(span);
     scan.skip_ws();
     let value = scan.parse_int("integer")?;
+    scan.expect_end("journal")?;
     if value < i64::from(i32::MIN) || value > i64::from(i32::MAX) {
         return Err(ValidationError::new("journal", "native int32 range"));
     }
@@ -496,4 +500,28 @@ pub(crate) fn encode_journal_event(value: &JournalEvent) -> Result<String, Valid
     ];
     p.push(member("caller", &object_text(&c)));
     Ok(object_text(&p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_int_rejects_trailing_bytes() {
+        assert_eq!(native_int(b"1").unwrap(), 1);
+        assert_eq!(native_int(b"-3").unwrap(), -3);
+        assert_eq!(native_int(b" 12 ").unwrap(), 12);
+        for span in [
+            b"1.".as_slice(),
+            b"1.5",
+            b"1e",
+            b"1e5",
+            b"1ee",
+            b"1-",
+            b"0.5",
+            b"",
+        ] {
+            assert!(native_int(span).is_err(), "span {span:?} refuses");
+        }
+    }
 }

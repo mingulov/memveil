@@ -91,6 +91,15 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// Require end of input past optional whitespace.
+    pub(crate) fn expect_end(&mut self, what: &str) -> Result<(), ValidationError> {
+        self.skip_ws();
+        if self.pos != self.data.len() {
+            return Err(ValidationError::scan(self.pos, what, "trailing bytes"));
+        }
+        Ok(())
+    }
+
     /// Peek the next byte without consuming it.
     pub(crate) fn peek(&self, what: &str) -> Result<u8, ValidationError> {
         if self.pos >= self.data.len() {

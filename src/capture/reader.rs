@@ -1612,9 +1612,9 @@ fn digit_range_admits(range: (u32, u32)) -> bool {
 ///
 /// The decoded prefix must be digits without a leading zero past `0`,
 /// within 20 digits and u64 range. Pending input adds at least one more
-/// character, so a full-width prefix or a lone `0` already fails there,
-/// and split tails and digitless hex ranges fail outright.
-/// `positive` additionally forbids zero itself.
+/// character, so a full-width or overflow-on-extend prefix, or a lone
+/// `0`, already fails there, and split tails and digitless hex ranges
+/// fail outright. `positive` additionally forbids zero itself.
 fn u64_cut_ok(content: &[u8], positive: bool) -> bool {
     let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
         CutText::Decoded {
@@ -1636,6 +1636,16 @@ fn u64_cut_ok(content: &[u8], positive: bool) -> bool {
         return false;
     }
     if digits.len() == 20 && (pending || digits > b"18446744073709551615".as_slice()) {
+        return false;
+    }
+    // Pending input always adds a character: when the decoded value
+    // already overflows on any extension, every completion fails (a
+    // digit overflows, anything else breaks the digit grammar).
+    if pending
+        && !digits.is_empty()
+        && let Ok(closed) = text.parse::<u64>()
+        && closed.checked_mul(10).is_none()
+    {
         return false;
     }
     if pending_utf8 {
@@ -2362,8 +2372,9 @@ fn member_completions<'a>(data: &[u8], m: &TailMember, vocab: &[&'a str]) -> Vec
 
 /// True when cut bytes can still equal the session id.
 ///
-/// Complete values compare exactly; cut values prefix-match their
-/// decoded content after one optional opening quote.
+/// Complete values compare exactly; cut values must keep the session
+/// id compatible, including its pending character: an unfinished
+/// escape always adds one, and partial hex bounds which.
 fn prefix_compatible(cut: &[u8], session_id: &str) -> bool {
     if cut.is_empty() {
         return true;
@@ -2372,10 +2383,7 @@ fn prefix_compatible(cut: &[u8], session_id: &str) -> bool {
         Some(rest) => rest,
         None => return false,
     };
-    match decode_cut_content(content) {
-        CutText::Decoded { text, .. } => session_id.as_bytes().starts_with(text.as_bytes()),
-        CutText::Malformed => false,
-    }
+    !vocab_compatible(&[session_id], content).is_empty()
 }
 
 /// Complete measurement token from a source object, if proven.
@@ -2457,10 +2465,45 @@ fn member_u64_max(data: &[u8], members: &[TailMember], key: &str) -> Option<u64>
     if span.is_empty() || span[0] != 0x22 {
         return None;
     }
-    match decode_cut_content(&span[1..]) {
-        CutText::Decoded { text, pending, .. } if text == "0" && !pending => Some(0),
-        _ => None,
+    let text = match decode_cut_content(&span[1..]) {
+        CutText::Decoded { text, .. } => text,
+        CutText::Malformed => return None,
+    };
+    cut_u64_max(&text)
+}
+
+/// Largest u64 a decoded digit cut can still complete.
+///
+/// The digits must be canonical (no leading zero past `0`); the max
+/// extends them with nines up to u64 range. Pending input only removes
+/// the close-it option, so the clean-cut max still bounds it.
+fn cut_u64_max(text: &str) -> Option<u64> {
+    let digits = text.as_bytes();
+    if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) {
+        return None;
     }
+    if digits.len() > 1 && digits[0] == b'0' {
+        return None;
+    }
+    if digits.len() > 20 {
+        return None;
+    }
+    if digits == b"0" {
+        return Some(0);
+    }
+    // The close-it value plus every nines extension up to twenty
+    // digits; extensions only grow, so the last parsing one wins.
+    // Anything longer overflows u64 and stays unknown.
+    let mut best: Option<u64> = text.parse().ok();
+    let mut grown = text.to_string();
+    while grown.len() < 20 {
+        grown.push('9');
+        match grown.parse::<u64>() {
+            Ok(value) => best = Some(value),
+            Err(_) => break,
+        }
+    }
+    best
 }
 
 /// Value start of the cut top-level data object, if it scans as one.
@@ -2556,6 +2599,12 @@ fn nested_data_synthetic(data: &[u8], members: &[TailMember]) -> Option<Vec<u8>>
     let mut first = true;
     for member in &sub {
         if member.val_verdict != TAIL_COMPLETE {
+            continue;
+        }
+        // Trailing raw numbers still grow, so their value is not
+        // present: freezing them here would refuse completions that
+        // grow into agreement (cut-aware rules judge them instead).
+        if nested_frozen_span(data, member).is_none() {
             continue;
         }
         if !first {
@@ -2780,10 +2829,24 @@ fn nested_u64_min(data: &[u8], sub: &[TailMember], key: &str) -> Option<u64> {
 /// The decoded prefix must prefix-match the value, and an exact match
 /// additionally needs room to close (pending input forbids it).
 fn u64_cut_matches_value(content: &[u8], value: u64) -> bool {
-    let (text, pending) = match decode_cut_content(content) {
-        CutText::Decoded { text, pending, .. } => (text, pending),
+    let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
+        CutText::Decoded {
+            text,
+            pending,
+            pending_utf8,
+            pending_hex,
+        } => (text, pending, pending_utf8, pending_hex),
         CutText::Malformed => return false,
     };
+    // A forced non-digit can never complete a canonical value.
+    if pending_utf8 {
+        return false;
+    }
+    if let Some(range) = pending_hex
+        && !digit_range_admits(range)
+    {
+        return false;
+    }
     let digits = text.as_bytes();
     if !digits.iter().all(|b| b.is_ascii_digit()) {
         return false;
@@ -2829,10 +2892,23 @@ fn nested_cut_digits<'a>(data: &'a [u8], sub: &[TailMember], key: &str) -> Optio
 /// pending input only ever extends, so comparability alone decides.
 fn u64_cuts_agree(first: &[u8], second: &[u8]) -> bool {
     fn digits_of(content: &[u8]) -> Option<String> {
-        let text = match decode_cut_content(content) {
-            CutText::Decoded { text, .. } => text,
+        let (text, pending_utf8, pending_hex) = match decode_cut_content(content) {
+            CutText::Decoded {
+                text,
+                pending_utf8,
+                pending_hex,
+                ..
+            } => (text, pending_utf8, pending_hex),
             CutText::Malformed => return None,
         };
+        if pending_utf8 {
+            return None;
+        }
+        if let Some(range) = pending_hex
+            && !digit_range_admits(range)
+        {
+            return None;
+        }
         let digits = text.as_bytes();
         if !digits.iter().all(|b| b.is_ascii_digit()) {
             return None;
@@ -2846,6 +2922,74 @@ fn u64_cuts_agree(first: &[u8], second: &[u8]) -> bool {
         return false;
     };
     a.starts_with(&b) || b.starts_with(&a)
+}
+
+/// True when a bytes cut can still complete a native multiple.
+///
+/// Closed values must be in-range multiples; otherwise some decimal
+/// extension must land on one. Forced non-digits, unparseable digits,
+/// and cuts past every in-range multiple admit nothing.
+fn bytes_cut_admits_multiple(cut: &[u8]) -> bool {
+    const MAX: u64 = i32::MAX as u64 * 4096;
+    let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(cut) {
+        CutText::Decoded {
+            text,
+            pending,
+            pending_utf8,
+            pending_hex,
+        } => (text, pending, pending_utf8, pending_hex),
+        CutText::Malformed => return false,
+    };
+    if pending_utf8 {
+        return false;
+    }
+    if let Some(range) = pending_hex
+        && !digit_range_admits(range)
+    {
+        return false;
+    }
+    let digits = text.as_bytes();
+    if !digits.iter().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if digits.len() > 1 && digits[0] == b'0' {
+        return false;
+    }
+    if digits.is_empty() {
+        return true;
+    }
+    let closed: u64 = match text.parse() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    if !pending && closed.is_multiple_of(4096) && closed <= MAX {
+        return true;
+    }
+    if digits == b"0" {
+        // A lone zero only closes; any forced character breaks it.
+        return false;
+    }
+    // Extensions append digits; one works exactly when some decimal
+    // range ahead holds a multiple within bounds.
+    let mut scale: u64 = 10;
+    for _ in 0..19 {
+        let lo = match closed.checked_mul(scale) {
+            Some(value) => value,
+            None => return false,
+        };
+        if lo > MAX {
+            return false;
+        }
+        let hi = lo.saturating_add(scale - 1).min(MAX);
+        if lo.div_ceil(4096) * 4096 <= hi {
+            return true;
+        }
+        scale = match scale.checked_mul(10) {
+            Some(value) => value,
+            None => return false,
+        };
+    }
+    false
 }
 
 /// Determined non-zeroness of a nested u64-string member.
@@ -3152,6 +3296,30 @@ fn journal_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
     // natives need null, and no native multiplies to a non-multiple.
     if let Some(bytes) = nested_u64(data, sub, "requested_bytes")
         && bytes % 4096 != 0
+    {
+        return true;
+    }
+    // One-side-cut size agreement: a complete count fixes its partner
+    // exactly (bytes = pages * 4096), while a bytes cut with pages
+    // absent must still admit some in-range multiple. Cut/cut pairs
+    // stay unknown: that joint search is unbounded.
+    if let Some(pages) = nested_u64(data, sub, "requested_pages")
+        && let Some(cut) = nested_cut_digits(data, sub, "requested_bytes")
+        && let Some(want) = pages.checked_mul(4096)
+        && !u64_cut_matches_value(cut, want)
+    {
+        return true;
+    }
+    if let Some(bytes) = nested_u64(data, sub, "requested_bytes")
+        && bytes % 4096 == 0
+        && let Some(cut) = nested_cut_digits(data, sub, "requested_pages")
+        && !u64_cut_matches_value(cut, bytes / 4096)
+    {
+        return true;
+    }
+    if nested_find(data, sub, "requested_pages").is_none()
+        && let Some(cut) = nested_cut_digits(data, sub, "requested_bytes")
+        && !bytes_cut_admits_multiple(cut)
     {
         return true;
     }
@@ -3520,6 +3688,25 @@ fn caller_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
                 None => return true,
                 _ => {}
             }
+        }
+    }
+    // A cut status already fails when no status word fits it, or when
+    // every fitting word avoids `resolved` while a side is already
+    // non-null (every remaining status needs both sides null).
+    if let Some(member) = nested_find(data, &inner, "status")
+        && member.val_verdict != TAIL_COMPLETE
+    {
+        let span = &data[member.val_start..member.val_end.min(data.len())];
+        let content = span.strip_prefix(b"\"").unwrap_or(span);
+        let compat = vocab_compatible(STATUSES, content);
+        if compat.is_empty() {
+            return true;
+        }
+        if !compat.contains(&"resolved")
+            && (nested_maybe_null(data, &inner, "label") == Some(true)
+                || nested_maybe_null(data, &inner, "class") == Some(true))
+        {
+            return true;
         }
     }
     let status = nested_vocab_singleton(data, &inner, "status", STATUSES);
@@ -4167,20 +4354,6 @@ pub fn partial_record_definitive(
         if observer_present && *version == EXPOSURE_EVENT_VERSION {
             continue;
         }
-        // The envelope joins per version: a trailing comma with no
-        // admittable key left, or a cut key fitting none, disproves it.
-        let present = present_keys(data, &members);
-        let available: Vec<&str> = version_top_set(version)
-            .iter()
-            .copied()
-            .filter(|key| !present.iter().any(|name| name == key))
-            .collect();
-        if comma_pending(data, &members) && available.is_empty() {
-            continue;
-        }
-        if cut_key_rejected(data, &members, top_start, &available) {
-            continue;
-        }
         for kind in &kinds {
             if *kind == "exposure_fact" && *version != EXPOSURE_EVENT_VERSION {
                 continue;
@@ -4193,6 +4366,28 @@ pub fn partial_record_definitive(
                 && *version == JOURNAL_SCHEMA_VERSION
                 && *kind == "transition_result"
             {
+                continue;
+            }
+            // The envelope joins per version and kind: a trailing
+            // comma with no admittable key left, or a cut key
+            // fitting none, disproves it. Observer blocks are
+            // forbidden on journal transitions, so the key is
+            // unavailable there.
+            let present = present_keys(data, &members);
+            let observer_banned =
+                *version == JOURNAL_SCHEMA_VERSION && *kind == "transition_result";
+            let available: Vec<&str> = version_top_set(version)
+                .iter()
+                .copied()
+                .filter(|key| {
+                    (*key != "observer_context" || !observer_banned)
+                        && !present.iter().any(|name| name == key)
+                })
+                .collect();
+            if comma_pending(data, &members) && available.is_empty() {
+                continue;
+            }
+            if cut_key_rejected(data, &members, top_start, &available) {
                 continue;
             }
             // Copies observe; anything else measured
@@ -4520,6 +4715,56 @@ impl CaptureReader {
         Ok(ev)
     }
 
+    /// True when the staged tail's determined members already fail
+    /// session admission or the line budget.
+    ///
+    /// Complete seq/ts values persist into every completion, so a
+    /// repeated sequence, a timestamp outside the session window, or a
+    /// tail too long to ever fit its missing bytes plus newline proves
+    /// the record invalid. Cut or absent members stay silent: they
+    /// decide nothing here.
+    fn tail_admission_failed(&self) -> bool {
+        // Any completion appends at least one byte (the tail alone does
+        // not parse) plus the terminating newline.
+        if self.pending.len().saturating_add(2) > self.limits.max_line_bytes {
+            return true;
+        }
+        let mut members = Vec::new();
+        let mut p = 0;
+        if tail_scan_members(&self.pending, &mut p, 0, MAX_TAIL_DEPTH, &mut members) == TAIL_INVALID
+        {
+            return false;
+        }
+        if self.has_prev
+            && let Some(seq) = nested_u64(&self.pending, &members, "seq")
+            && seq <= self.prev_seq
+        {
+            return true;
+        }
+        let Some(ts) = nested_u64(&self.pending, &members, "ts_ns") else {
+            return false;
+        };
+        if ts >= self.session.window_end_ns {
+            return true;
+        }
+        // Snapshots read from the vouched baseline cut when the session
+        // carries one; every other record must clear the window floor.
+        // An undetermined kind takes the lower floor.
+        let floor = if self.session.has_baseline_start_ns {
+            match nested_vocab_singleton(&self.pending, &members, "kind", &TAIL_KINDS) {
+                Some(kind) if kind != "counter_snapshot" => self.session.window_start_ns,
+                Some(_) => self.session.baseline_start_ns,
+                None => self
+                    .session
+                    .window_start_ns
+                    .min(self.session.baseline_start_ns),
+            }
+        } else {
+            self.session.window_start_ns
+        };
+        ts < floor
+    }
+
     /// Decide the final unterminated line: recover, or raise.
     ///
     /// Recovery is only for clean truncation: an incomplete tail whose
@@ -4551,7 +4796,8 @@ impl CaptureReader {
                         &self.session.session_id,
                         self.session.has_journal,
                         self.session.has_exposure,
-                    ) {
+                    ) || self.tail_admission_failed()
+                    {
                         return Err(ReadError {
                             code: READ_PARSE,
                             line_no: lineno,
@@ -6282,6 +6528,18 @@ mod tests {
             false,
             false
         ));
+        // Cut session ids respect their pending character: an
+        // unfinished escape always adds one, and partial hex bounds
+        // which. A full id plus pending input, or hex that cannot
+        // produce the needed character, refuses.
+        let sid_pending = b"{\"session_id\":\"attempts-3-session\\";
+        assert!(partial_record_definitive(sid_pending, sid, false, false));
+        let sid_uesc = b"{\"session_id\":\"attempts-3-session\\u";
+        assert!(partial_record_definitive(sid_uesc, sid, false, false));
+        let sid_hex = b"{\"session_id\":\"attempts-3-sessio\\u007";
+        assert!(partial_record_definitive(sid_hex, sid, false, false));
+        let sid_hex_ok = b"{\"session_id\":\"attempts-3-sessio\\u006";
+        assert!(!partial_record_definitive(sid_hex_ok, sid, false, false));
         // A truncated 0.3.0 line whose complete prefix
         // already contradicts the frozen envelope (an
         // observer block) is definitive, never
@@ -6442,6 +6700,36 @@ mod tests {
         let jobserver = b"{\"kind\":\"transition_result\",\"observer_context\":";
         assert!(partial_record_definitive(jobserver, sid, true, false));
         assert!(!partial_record_definitive(jobserver, sid, false, false));
+        // The ban covers cut keys and trailing commas too: a cut key
+        // fitting only the observer, or a comma with nothing else
+        // left, disproves the journal transition.
+        let jobserver_cut = b"{\"kind\":\"transition_result\",\"obs";
+        assert!(partial_record_definitive(jobserver_cut, sid, true, false));
+        let jobserver_kindcut = b"{\"kind\":\"transition_resul\",\"obs";
+        assert!(partial_record_definitive(
+            jobserver_kindcut,
+            sid,
+            true,
+            false
+        ));
+        let jobserver_open = b"{\"obs";
+        assert!(!partial_record_definitive(jobserver_open, sid, true, false));
+        let journal_line = std::fs::read_to_string("tests/fixtures/journal/disabled/events.ndjson")
+            .expect("read fixture");
+        let journal_full = journal_line.lines().next().expect("journal line");
+        let seven_comma = format!("{},", &journal_full[..journal_full.len() - 1]);
+        assert!(partial_record_definitive(
+            seven_comma.as_bytes(),
+            "journal-disabled",
+            true,
+            false
+        ));
+        assert!(!partial_record_definitive(
+            &journal_full.as_bytes()[..journal_full.len() - 1],
+            "journal-disabled",
+            true,
+            false
+        ));
         // Fact nested keys are known: a genuine fact
         // tail cut after evidence_id stays recoverable.
         let fact_cut = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"evidence_id\":\"iomem-0001\",";
@@ -7001,6 +7289,14 @@ mod tests {
         assert!(!partial_record_definitive(unit_five, adv, false, false));
         let seq_lead = b"{\"schema_version\":\"0.1.2\",\"seq\":\"01";
         assert!(partial_record_definitive(seq_lead, adv, false, false));
+        // Pending input after nineteen digits overflows unless the
+        // value still fits another digit.
+        let seq_overflow = b"{\"schema_version\":\"0.1.2\",\"seq\":\"9999999999999999999\\";
+        assert!(partial_record_definitive(seq_overflow, adv, false, false));
+        let seq_room = b"{\"schema_version\":\"0.1.2\",\"seq\":\"999999999999999999\\";
+        assert!(!partial_record_definitive(seq_room, adv, false, false));
+        let seq_small = b"{\"schema_version\":\"0.1.2\",\"seq\":\"1000000000000000000\\";
+        assert!(!partial_record_definitive(seq_small, adv, false, false));
         // Raw-integer cuts check their range: journal natives are int32,
         // the transition generation is positive.
         let native_wide =
@@ -7044,6 +7340,38 @@ mod tests {
         let minus_null =
             b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":null,\"requested_native_pages\":-";
         assert!(!partial_record_definitive(minus_null, sid, true, false));
+        // Trailing natives grow in the synthetic: `1` beside agreeing
+        // sizes recovers, while a cut that cannot agree refuses.
+        let native_grow =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"12\",\"requested_bytes\":\"49152\",\"requested_native_pages\":1";
+        assert!(!partial_record_definitive(native_grow, sid, true, false));
+        let native_exact =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"12\",\"requested_bytes\":\"49152\",\"requested_native_pages\":12";
+        assert!(!partial_record_definitive(native_exact, sid, true, false));
+        let native_miss =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"12\",\"requested_bytes\":\"49152\",\"requested_native_pages\":13";
+        assert!(partial_record_definitive(native_miss, sid, true, false));
+        // One-side-cut sizes agree exactly: bytes must reach
+        // pages * 4096, pages must reach bytes / 4096.
+        let bytes_cut =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"1\",\"requested_bytes\":\"5";
+        assert!(partial_record_definitive(bytes_cut, sid, true, false));
+        let bytes_cut_ok =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"1\",\"requested_bytes\":\"409";
+        assert!(!partial_record_definitive(bytes_cut_ok, sid, true, false));
+        let pages_cut =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_bytes\":\"4096\",\"requested_pages\":\"2";
+        assert!(partial_record_definitive(pages_cut, sid, true, false));
+        // A bytes cut with pages absent must still admit some
+        // in-range multiple: past the last one refuses.
+        let bytes_late =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_bytes\":\"8796093018111";
+        assert!(partial_record_definitive(bytes_late, sid, true, false));
+        let bytes_early = b"{\"kind\":\"transition_result\",\"data\":{\"requested_bytes\":\"5";
+        assert!(!partial_record_definitive(bytes_early, sid, true, false));
+        let bytes_max =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_bytes\":\"8796093018112";
+        assert!(!partial_record_definitive(bytes_max, sid, true, false));
         // Closed vocabularies prefix-check: incompatible cuts refuse,
         // compatible ones (even singletons) pass.
         let peer_bad = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"peer_class\":\"bog";
@@ -7184,6 +7512,26 @@ mod tests {
         assert!(partial_record_definitive(caller_bad, sid, true, false));
         let caller_null = b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"status\":\"resolved\",\"label\":null,";
         assert!(partial_record_definitive(caller_null, sid, true, false));
+        // A cut status whose completions all avoid `resolved` fails
+        // beside a non-null side; null sides, or a still-possible
+        // `resolved`, recover.
+        let caller_nores =
+            b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"class\":\"owned\",\"status\":\"\\u006";
+        assert!(partial_record_definitive(caller_nores, sid, true, false));
+        let caller_amb =
+            b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"class\":\"owned\",\"status\":\"amb";
+        assert!(partial_record_definitive(caller_amb, sid, true, false));
+        let caller_res =
+            b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"class\":\"owned\",\"status\":\"res";
+        assert!(!partial_record_definitive(caller_res, sid, true, false));
+        let caller_amb_null =
+            b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"class\":null,\"label\":null,\"status\":\"amb";
+        assert!(!partial_record_definitive(
+            caller_amb_null,
+            sid,
+            true,
+            false
+        ));
         let caller_closed =
             b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"status\":\"disabled\",\"class\":null,\"label\":null},";
         assert!(!partial_record_definitive(caller_closed, sid, true, false));
@@ -7271,6 +7619,39 @@ mod tests {
         let entry_ok =
             b"{\"kind\":\"transition_result\",\"ts_ns\":\"1\",\"data\":{\"entry_ns\":\"1\",";
         assert!(!partial_record_definitive(entry_ok, sid, true, false));
+        // Cut ends bound above: a fixed start past every end
+        // completion fails interval order.
+        let end_cut =
+            b"{\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"18446744073709551615\",\"end\":\"2";
+        assert!(partial_record_definitive(end_cut, sid, false, true));
+        let end_wide =
+            b"{\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"1\",\"end\":\"9";
+        assert!(!partial_record_definitive(end_wide, sid, false, true));
+        // Cut line timestamps bound above too: a closed entry past
+        // every timestamp completion postdates the result.
+        let journal_line = std::fs::read_to_string("tests/fixtures/journal/disabled/events.ndjson")
+            .expect("read fixture");
+        let journal_full = journal_line.lines().next().expect("journal line");
+        let data_at = journal_full.find("\"data\":{").expect("data member") + 7;
+        let journal_data = journal_full[data_at..journal_full.len() - 1].replacen(
+            "\"entry_ns\":\"1000000010\"",
+            "\"entry_ns\":\"10000000000000000000\"",
+            1,
+        );
+        let late = format!("{{\"data\":{journal_data},\"ts_ns\":\"9");
+        assert!(partial_record_definitive(
+            late.as_bytes(),
+            "journal-disabled",
+            true,
+            false
+        ));
+        let timely = format!("{{\"data\":{journal_data},\"ts_ns\":\"10000000000000000000");
+        assert!(!partial_record_definitive(
+            timely.as_bytes(),
+            "journal-disabled",
+            true,
+            false
+        ));
         // Partial blocks still judge their decided members.
         let interval_partial =
             b"{\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"2\",\"end\":\"1\",";
