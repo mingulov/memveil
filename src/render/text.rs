@@ -12,6 +12,7 @@ use super::context::{measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
 use crate::analysis::journal_regions::JournalRegions;
+use crate::model::exposure::{DETAIL, Quality};
 use crate::model::metric::Metric;
 use crate::model::report::Report;
 use crate::model::session::Channel;
@@ -68,6 +69,101 @@ fn channel_block(label: &str, ch: &Channel) -> String {
     out.push_str("\n    reason: ");
     out.push_str(&escape_text(&ch.reason));
     out.push('\n');
+    out
+}
+
+fn quality_loss_text(quality: &Quality) -> String {
+    let detail = &quality[DETAIL];
+    let mut out = escape_text(&detail.status);
+    out.push('/');
+    match detail.loss {
+        Some(loss) => out.push_str(&format_u64(loss)),
+        None => out.push_str("unknown"),
+    }
+    out
+}
+
+/// Exposure coverage, objects, and baseline samples, or ""
+/// when the session carries no exposure block (older
+/// sessions render byte-identically to before).
+fn exposure_text(rep: &Report) -> String {
+    if !rep.has_exposure {
+        return String::new();
+    }
+    let mut out = String::new();
+    out.push_str("exposure coverage (");
+    out.push_str(&rep.exposure.sources.len().to_string());
+    out.push_str("):\n");
+    for source in &rep.exposure.sources {
+        out.push_str("  ");
+        out.push_str(&escape_text(&source.source_id));
+        out.push('/');
+        out.push_str(&escape_text(&source.capability));
+        out.push_str(": ");
+        out.push_str(&escape_text(&source.status));
+        out.push_str(" [");
+        out.push_str(&escape_text(&source.reason));
+        out.push_str("] profile=");
+        out.push_str(&escape_text(&source.profile_id));
+        out.push_str(" cell=");
+        out.push_str(&escape_text(&source.platform_cell));
+        out.push_str(" window=[");
+        out.push_str(&format_u64(source.window_start_ns));
+        out.push(',');
+        out.push_str(&format_u64(source.window_end_ns));
+        out.push_str(") detail=");
+        out.push_str(&quality_loss_text(&source.quality));
+        out.push('\n');
+    }
+    out.push_str("exposure objects (");
+    out.push_str(&rep.exposure.objects.len().to_string());
+    out.push_str("):\n");
+    for object in &rep.exposure.objects {
+        out.push_str("  ");
+        out.push_str(&escape_text(&object.object_token));
+        out.push_str(" gen=");
+        out.push_str(&format_u64(object.generation));
+        out.push(' ');
+        out.push_str(&escape_text(&object.object_class));
+        out.push(' ');
+        out.push_str(&escape_text(&object.lifecycle_status));
+        out.push(' ');
+        out.push_str(&escape_text(&object.state));
+        out.push('\n');
+    }
+    out.push_str("exposure samples (");
+    out.push_str(&rep.exposure.samples.len().to_string());
+    out.push_str("):\n");
+    for sample in &rep.exposure.samples {
+        out.push_str("  ");
+        out.push_str(&escape_text(&sample.sample_id));
+        out.push_str(" [");
+        out.push_str(&escape_text(&sample.source_id));
+        out.push_str("] ");
+        out.push_str(&escape_text(&sample.units));
+        out.push(' ');
+        out.push_str(&escape_text(&sample.atomicity));
+        out.push_str(": ");
+        if sample.counts.is_empty() {
+            out.push_str("(none)");
+        } else {
+            for (i, (name, value)) in sample.counts.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&escape_text(name));
+                out.push('=');
+                out.push_str(&format_u64(*value));
+            }
+        }
+        out.push_str(" (visited ");
+        out.push_str(&format_u64(sample.visited));
+        out.push_str(", returned ");
+        out.push_str(&format_u64(sample.returned));
+        out.push_str(") detail=");
+        out.push_str(&quality_loss_text(&sample.quality));
+        out.push('\n');
+    }
     out
 }
 
@@ -452,6 +548,32 @@ pub fn render_compact(rep: &Report) -> String {
         }
         out.push('\n');
     }
+    if rep.has_exposure {
+        out.push_str("exposure: ");
+        let mut parts: Vec<String> = Vec::new();
+        for source in &rep.exposure.sources {
+            parts.push(format!(
+                "{}/{} {}",
+                escape_text(&source.source_id),
+                escape_text(&source.capability),
+                escape_text(&source.status)
+            ));
+        }
+        for sample in &rep.exposure.samples {
+            parts.push(format!(
+                "{} {}/{}",
+                escape_text(&sample.sample_id),
+                format_u64(sample.returned),
+                format_u64(sample.visited)
+            ));
+        }
+        if parts.is_empty() {
+            out.push_str("block present, no entries");
+        } else {
+            out.push_str(&parts.join(", "));
+        }
+        out.push('\n');
+    }
     out
 }
 
@@ -543,6 +665,7 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     out.push_str(&channel_block("correlation", &rep.q_correlation));
     out.push_str(&channel_block("baseline", &rep.q_baseline));
     out.push_str(&channel_block("terminal", &rep.q_terminal));
+    out.push_str(&exposure_text(rep));
     let shown_count = rep.metrics.iter().filter(|m| shown(m, &filt)).count();
     out.push_str("metrics (");
     out.push_str(&shown_count.to_string());
@@ -912,9 +1035,10 @@ pub fn integrity_line(rep: &Report) -> String {
 mod tests {
     use super::super::{analyze_fixture, golden};
     use super::*;
+    use crate::model::exposure::ExposureObject;
     use crate::model::metric::Metric;
     use crate::model::report::ReportCap;
-    use crate::model::session::DeviceEntry;
+    use crate::model::session::{DeviceEntry, SessionExposure};
 
     #[test]
     fn escape_text_neutralizes_controls() {
@@ -938,6 +1062,29 @@ mod tests {
             render_text(&rep, ""),
             golden("tests/golden/report-attempts.txt")
         );
+    }
+
+    #[test]
+    fn golden_text_exposure() {
+        let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
+        assert_eq!(
+            render_text(&rep, ""),
+            golden("tests/golden/report-exposure.txt")
+        );
+    }
+
+    #[test]
+    fn render_text_exposure_object() {
+        let rep = Report {
+            has_exposure: true,
+            exposure: SessionExposure {
+                objects: vec![ExposureObject::example()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let out = render_text(&rep, "");
+        assert!(out.contains("exposure objects (1):\n  tok-1 gen=1 buffer live shared\n"));
     }
 
     #[test]
@@ -1065,6 +1212,15 @@ mod tests {
         assert_eq!(
             render_compact(&rep),
             "verdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld\nattempts: 3  requested bytes: 9216\ndetail: partial, loss 0\nterminal: partial\nfindings: none\n"
+        );
+    }
+
+    #[test]
+    fn render_compact_exposure() {
+        let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
+        assert_eq!(
+            render_compact(&rep),
+            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
         );
     }
 

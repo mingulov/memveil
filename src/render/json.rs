@@ -372,13 +372,26 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         }
         out.push_str("  ],\n");
     }
-    if rep.limitations.is_empty() {
+    // JSON stays on the 0.1.4 shape, which has no exposure
+    // section: sessions carrying exposure note it here so
+    // machine readers learn where to look (session.json)
+    // instead of silently missing the block. Full exposure
+    // JSON ships with report 0.3.0.
+    let mut limitations = rep.limitations.clone();
+    if rep.has_exposure {
+        limitations.push(
+            "Session carries an exposure block; JSON omits it (see session.json exposure). \
+             Full exposure JSON ships with report 0.3.0."
+                .to_string(),
+        );
+    }
+    if limitations.is_empty() {
         out.push_str("  \"limitations\": []\n");
     } else {
         out.push_str("  \"limitations\": [\n");
-        for (i, limitation) in rep.limitations.iter().enumerate() {
+        for (i, limitation) in limitations.iter().enumerate() {
             out.push_str(&format!("    {}", escape_json(limitation)));
-            if i + 1 < rep.limitations.len() {
+            if i + 1 < limitations.len() {
                 out.push(',');
             }
             out.push('\n');
@@ -739,6 +752,7 @@ mod tests {
             "tests/fixtures/regions/region-union",
             "tests/fixtures/regions/gen-lineage",
             "tests/fixtures/regions/conversion-uncertain",
+            "tests/fixtures/reader/exposure-030",
         ] {
             assert_wellformed(&render_json(&analyze_fixture(dir), ""));
         }
@@ -896,5 +910,14 @@ mod tests {
     fn golden_inputs_render_deterministically() {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(render_json(&rep, ""), render_json(&rep, ""));
+    }
+
+    #[test]
+    fn json_omits_exposure_with_limitation() {
+        let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
+        let out = render_json(&rep, "");
+        assert!(out.contains("\"schema_version\": \"0.1.4\""));
+        assert!(!out.contains("\"exposure\""));
+        assert!(out.contains("exposure") && out.contains("session.json"));
     }
 }

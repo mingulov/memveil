@@ -1836,6 +1836,10 @@ impl AttemptAnalyzer {
             );
         }
         self.merge_limitations(&mut out);
+        // Exposure renders verbatim from the session block;
+        // analysis adds no derived exposure rows.
+        out.has_exposure = self.session.has_exposure;
+        out.exposure = self.session.exposure.clone();
         out
     }
 

@@ -20,6 +20,7 @@ use super::text::{
 };
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
 use crate::analysis::journal_regions::JournalRegions;
+use crate::model::exposure::{DETAIL, Quality};
 use crate::model::report::Report;
 use crate::model::session::Channel;
 use crate::model::validate::format_u64;
@@ -86,6 +87,104 @@ fn quality_row(label: &str, ch: &Channel) -> String {
     out.push_str(" | ");
     out.push_str(&escape_markdown(&ch.reason));
     out.push_str(" |\n");
+    out
+}
+
+fn quality_loss_cell(quality: &Quality) -> String {
+    let detail = &quality[DETAIL];
+    let mut out = detail.status.clone();
+    out.push('/');
+    match detail.loss {
+        Some(loss) => out.push_str(&format_u64(loss)),
+        None => out.push_str("unknown"),
+    }
+    out
+}
+
+/// Exposure coverage, objects, and samples tables, or ""
+/// when the session carries no exposure block.
+///
+/// Frozen-vocabulary cells render verbatim like the
+/// quality table; id-shaped cells (profiles, samples,
+/// counters, tokens, states) pass through `escape_text`
+/// like session ids, so controls can never split a row.
+fn exposure_markdown(rep: &Report) -> String {
+    if !rep.has_exposure {
+        return String::new();
+    }
+    let mut out = String::from("\n## Exposure\n\n");
+    out.push_str("| source | capability | status | reason | profile | cell | window | detail |\n");
+    out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
+    for source in &rep.exposure.sources {
+        out.push_str("| ");
+        out.push_str(&source.source_id);
+        out.push_str(" | ");
+        out.push_str(&source.capability);
+        out.push_str(" | ");
+        out.push_str(&source.status);
+        out.push_str(" | ");
+        out.push_str(&source.reason);
+        out.push_str(" | ");
+        out.push_str(&escape_text(&source.profile_id));
+        out.push_str(" | ");
+        out.push_str(&source.platform_cell);
+        out.push_str(" | [");
+        out.push_str(&format_u64(source.window_start_ns));
+        out.push(',');
+        out.push_str(&format_u64(source.window_end_ns));
+        out.push_str(") | ");
+        out.push_str(&quality_loss_cell(&source.quality));
+        out.push_str(" |\n");
+    }
+    out.push_str("\n| object | generation | class | lifecycle | state |\n");
+    out.push_str("| --- | --- | --- | --- | --- |\n");
+    for object in &rep.exposure.objects {
+        out.push_str("| ");
+        out.push_str(&escape_text(&object.object_token));
+        out.push_str(" | ");
+        out.push_str(&format_u64(object.generation));
+        out.push_str(" | ");
+        out.push_str(&object.object_class);
+        out.push_str(" | ");
+        out.push_str(&object.lifecycle_status);
+        out.push_str(" | ");
+        out.push_str(&escape_text(&object.state));
+        out.push_str(" |\n");
+    }
+    out.push_str(
+        "\n| sample | source | units | atomicity | counts | visited | returned | detail |\n",
+    );
+    out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
+    for sample in &rep.exposure.samples {
+        out.push_str("| ");
+        out.push_str(&escape_text(&sample.sample_id));
+        out.push_str(" | ");
+        out.push_str(&sample.source_id);
+        out.push_str(" | ");
+        out.push_str(&sample.units);
+        out.push_str(" | ");
+        out.push_str(&sample.atomicity);
+        out.push_str(" | ");
+        if sample.counts.is_empty() {
+            out.push_str("(none)");
+        } else {
+            for (i, (name, value)) in sample.counts.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&escape_text(name));
+                out.push('=');
+                out.push_str(&format_u64(*value));
+            }
+        }
+        out.push_str(" | ");
+        out.push_str(&format_u64(sample.visited));
+        out.push_str(" | ");
+        out.push_str(&format_u64(sample.returned));
+        out.push_str(" | ");
+        out.push_str(&quality_loss_cell(&sample.quality));
+        out.push_str(" |\n");
+    }
     out
 }
 
@@ -181,6 +280,7 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
     out.push_str(&quality_row("correlation", &rep.q_correlation));
     out.push_str(&quality_row("baseline", &rep.q_baseline));
     out.push_str(&quality_row("terminal", &rep.q_terminal));
+    out.push_str(&exposure_markdown(rep));
     out.push_str("\n## Metrics\n\n");
     out.push_str(
         "| name | dimensions | value | unit | measurement | coverage | confidence | scope | notes |\n",
@@ -462,8 +562,9 @@ pub fn render_journal_markdown(
 mod tests {
     use super::super::{analyze_fixture, golden};
     use super::*;
+    use crate::model::exposure::ExposureObject;
     use crate::model::report::ReportCap;
-    use crate::model::session::DeviceEntry;
+    use crate::model::session::{DeviceEntry, SessionExposure};
 
     #[test]
     fn escape_markdown_matrix() {
@@ -494,6 +595,32 @@ mod tests {
             render_markdown(&rep, ""),
             golden("tests/golden/report-attempts.md")
         );
+    }
+
+    #[test]
+    fn golden_markdown_exposure() {
+        let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
+        assert_eq!(
+            render_markdown(&rep, ""),
+            golden("tests/golden/report-exposure.md")
+        );
+    }
+
+    #[test]
+    fn render_markdown_exposure_object() {
+        let mut hostile = ExposureObject::example();
+        hostile.object_token = "tok\n1".to_string();
+        let rep = Report {
+            has_exposure: true,
+            exposure: SessionExposure {
+                objects: vec![ExposureObject::example(), hostile],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let out = render_markdown(&rep, "");
+        assert!(out.contains("| tok-1 | 1 | buffer | live | shared |\n"));
+        assert!(out.contains("| tok\\n1 | 1 | buffer | live | shared |\n"));
     }
 
     #[test]

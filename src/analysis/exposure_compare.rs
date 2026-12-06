@@ -510,3 +510,176 @@ fn compare_metric(left: &Capture, right: &Capture, metric_id: &str) -> Compariso
         quality,
     }
 }
+
+#[cfg(test)]
+mod recorded_tests {
+    //! One real comparison across recorded 0.3.0 captures.
+    //!
+    //! The helper projects persisted census sessions (the
+    //! synthetic `exposure-030` capture plus two live
+    //! `record --capability census` captures) into
+    //! comparator inputs through the product session
+    //! reader, then asserts the verdicts below. Derivation
+    //! rules, each documented where it could surprise:
+    //!
+    //! * One [`Capture`](super::Capture) per baseline
+    //!   sample: `bounded` is a sample property, so
+    //!   samples never merge into one capture.
+    //! * Identity (profile, cell, window, subject meaning)
+    //!   copies the census coverage row verbatim; the
+    //!   coverage window is the compared window.
+    //! * 0.3.0 sessions carry no workload label and
+    //!   census samples are epochless, so both project
+    //!   vacuously (empty workload, epoch zero). Two
+    //!   captures agree on these by construction, never
+    //!   by observation; the window and profile checks
+    //!   still refuse genuinely different runs.
+    //! * The clock is the schema-defined capture-window
+    //!   frame: no other frame can occur.
+    //! * `census_bounded` copies the sample `bounded`
+    //!   flag verbatim: a scan that hit a bound refuses
+    //!   deltas by design.
+    //! * Unknown classes stay omitted (never zeroed): a
+    //!   sample with no known counts yields a capture
+    //!   with no metrics, which compares to zero rows.
+    //!
+    //! Pinned verdicts: a bounded synthetic capture
+    //! refuses against itself (`partial-census`); a live
+    //! unbounded capture compares exact-zero against
+    //! itself; two live captures refuse
+    //! (`window-mismatch`); a synthetic/live pair refuses
+    //! on the first differing check
+    //! (`profile-mismatch`) with the one-sided metric
+    //! unavailable.
+
+    use super::*;
+    use crate::model::exposure::WINDOW_CLOCK_DOMAIN;
+    use crate::model::session::parse_session;
+
+    const SYNTHETIC: &str = include_str!("../../tests/fixtures/reader/exposure-030/session.json");
+    const LIVE_A: &str =
+        include_str!("../../tests/fixtures/reader/exposure-030-live-a/session.json");
+    const LIVE_B: &str =
+        include_str!("../../tests/fixtures/reader/exposure-030-live-b/session.json");
+
+    fn captures_from_session(text: &str) -> Vec<Capture> {
+        let session = parse_session(text.as_bytes()).expect("recorded session parses");
+        let coverage = session
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "sharing-census")
+            .expect("recorded census coverage");
+        session
+            .exposure
+            .samples
+            .iter()
+            .filter(|sample| sample.source_id == "sharing-census")
+            .map(|sample| Capture {
+                evidence_id: format!("{}:{}", session.session_id, sample.sample_id),
+                profile_id: coverage.profile_id.clone(),
+                workload: String::new(),
+                epoch: 0,
+                platform_cell: coverage.platform_cell.clone(),
+                source_meanings: BTreeMap::from([(
+                    sample.source_id.clone(),
+                    coverage.subject_id.clone(),
+                )]),
+                window_start: coverage.window_start_ns,
+                window_end: coverage.window_end_ns,
+                clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
+                census_bounded: sample.bounded,
+                legacy: false,
+                metrics: sample
+                    .counts
+                    .iter()
+                    .map(|(name, value)| Metric {
+                        metric_id: name.clone(),
+                        value: Some(*value),
+                        value_reason: None,
+                        unit: sample.units.clone(),
+                        scope: sample.scope.clone(),
+                        source_id: sample.source_id.clone(),
+                        census_derived: true,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn sample(captures: &[Capture], sample_id: &str) -> Capture {
+        captures
+            .iter()
+            .find(|capture| capture.evidence_id.ends_with(sample_id))
+            .unwrap_or_else(|| panic!("sample {sample_id} recorded"))
+            .clone()
+    }
+
+    #[test]
+    fn recorded_census_comparisons() {
+        let synthetic = captures_from_session(SYNTHETIC);
+        let live_a = captures_from_session(LIVE_A);
+        let live_b = captures_from_session(LIVE_B);
+        assert_eq!(synthetic.len(), 1, "one synthetic census sample");
+        assert_eq!(live_a.len(), 2, "two live sweep samples");
+        assert_eq!(live_b.len(), 2, "two live sweep samples");
+
+        // A bounded scan refuses against itself: the
+        // fixture sample hit a bound, so no delta runs.
+        let rows = compare_captures(&synthetic[0], &synthetic[0]).expect("valid comparison inputs");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].metric_id, "pool-used-bytes");
+        assert_eq!(rows[0].compatibility, "incompatible");
+        assert_eq!(rows[0].reason, "partial-census");
+        assert_eq!(rows[0].delta, None);
+
+        // A live unbounded capture compares exact-zero
+        // against itself: the projection is valid and the
+        // delta math is exact.
+        let bytes_a = sample(&live_a, "census-sweep-bytes");
+        let rows = compare_captures(&bytes_a, &bytes_a).expect("valid comparison inputs");
+        assert_eq!(rows.len(), 2, "two known byte classes");
+        for row in &rows {
+            assert_eq!(row.compatibility, "compatible");
+            assert_eq!(row.reason, "compatible");
+            assert_eq!(row.delta, Some(0));
+            assert_eq!(row.quality, Quality::complete());
+        }
+
+        // Unknowns stay omitted end to end: the live
+        // count sample recorded no known class, so its
+        // capture carries no metrics and compares to zero
+        // rows rather than phantom zeroes.
+        let count_a = sample(&live_a, "census-sweep-count");
+        assert!(count_a.metrics.is_empty(), "no known count class");
+        let rows = compare_captures(&count_a, &count_a).expect("valid comparison inputs");
+        assert!(rows.is_empty(), "no metrics, no rows");
+
+        // Two genuinely different live captures refuse on
+        // the window: cross-window census data never nets
+        // into a delta.
+        let bytes_b = sample(&live_b, "census-sweep-bytes");
+        let rows = compare_captures(&bytes_a, &bytes_b).expect("valid comparison inputs");
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(row.compatibility, "incompatible");
+            assert_eq!(row.reason, "window-mismatch");
+            assert_eq!(row.delta, None);
+        }
+
+        // A synthetic/live pair refuses on the first
+        // differing check (the profile); the metric only
+        // the live side knows is unavailable, never
+        // guessed from the other side.
+        let rows = compare_captures(&synthetic[0], &bytes_a).expect("valid comparison inputs");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].metric_id, "pool-used-bytes");
+        assert_eq!(rows[0].compatibility, "incompatible");
+        assert_eq!(rows[0].reason, "profile-mismatch");
+        assert_eq!(rows[0].delta, None);
+        assert_eq!(rows[1].metric_id, "pool-capacity-bytes");
+        assert_eq!(rows[1].compatibility, "unavailable");
+        assert_eq!(rows[1].reason, "metric-missing");
+        assert_eq!(rows[1].delta, None);
+    }
+}
