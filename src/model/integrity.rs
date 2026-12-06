@@ -70,6 +70,10 @@ pub struct Integrity {
     pub events_sha256: String,
     /// Per-kind line counts in [`integrity_kind`] order.
     pub kinds: [u64; INTEGRITY_KIND_COUNT],
+    /// True when the kinds table carried the
+    /// exposure-fact extension key (even at zero):
+    /// presence, not count, gates the schema check.
+    pub has_exposure_fact: bool,
 }
 
 impl Default for Integrity {
@@ -82,6 +86,7 @@ impl Default for Integrity {
             last_seq: 0,
             events_sha256: EMPTY_SHA256.to_string(),
             kinds: [0; INTEGRITY_KIND_COUNT],
+            has_exposure_fact: false,
         }
     }
 }
@@ -187,6 +192,9 @@ pub(crate) fn parse_integrity(scan: &mut Scanner) -> Result<Integrity, Validatio
                                 ));
                             }
                         };
+                        if name == "exposure_fact" {
+                            out.has_exposure_fact = true;
+                        }
                         kinds_seen.push(name);
                         expect_colon(scan, "capture.integrity.kinds")?;
                         out.kinds[index] = parse_u64_field(scan, "capture.integrity.kinds")?;
@@ -286,6 +294,7 @@ mod tests {
             last_seq: 2,
             events_sha256: DIGEST.to_string(),
             kinds: [2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
+            has_exposure_fact: false,
         };
         v.validate().unwrap();
     }
@@ -342,6 +351,7 @@ mod tests {
             last_seq: u64::MAX - 1,
             events_sha256: DIGEST.to_string(),
             kinds: [u64::MAX, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            has_exposure_fact: false,
         };
         let err = big.validate().unwrap_err();
         assert_eq!(err.message, "overflow");

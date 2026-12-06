@@ -5082,11 +5082,17 @@ impl Collector {
                 &format!("unknown: {}", self.unknown_cause),
             );
         }
-        Self::provenance(
-            &mut out,
-            "measurement_scope",
-            "ordinals below observed at the end cut",
-        );
+        // Ordinals exist only at a taken end cut:
+        // runs without one (hookless, or a failed cut)
+        // carry no measurement_scope instead of
+        // claiming an observation that never happened.
+        if self.has_end_cut {
+            Self::provenance(
+                &mut out,
+                "measurement_scope",
+                "ordinals below observed at the end cut",
+            );
+        }
         if self.output_fs.is_empty() {
             Self::provenance(&mut out, "output.fs", "unavailable: filesystem unmeasured");
         } else {
@@ -8317,6 +8323,15 @@ mod tests {
         assert!(!session.contains("baseline_start_ns"));
         assert_eq!(parsed.q_aggregate.scope, "counter snapshots");
         assert_eq!(parsed.q_aggregate.status, "unavailable");
+        // No end cut, no ordinals: the session claims no
+        // measurement scope.
+        assert!(
+            !parsed
+                .evidence
+                .iter()
+                .any(|item| item.source == "measurement_scope"),
+            "hookless sessions carry no end-cut scope"
+        );
         let coverage = &parsed.exposure.sources[0];
         assert_eq!(coverage.source_id, "mapping-inventory-scan");
         assert_eq!(coverage.status, "available");

@@ -572,8 +572,12 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
         }
         // Entries exist past the listing cap: held out,
         // never silently dropped (bounded marks it).
+        // The drain examines exactly cap+1 names before
+        // refusing, so visited counts them like refused
+        // iomem lines: scanned but not returned.
         SourceRead::Capped => {
             bounded = true;
+            visited = visited.saturating_add(BUS_LIST_CAP as u64 + 1);
             if residual == "none" {
                 residual = "quarantined";
             }
@@ -622,6 +626,7 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
         }
         SourceRead::Capped => {
             bounded = true;
+            visited = visited.saturating_add(BUS_LIST_CAP as u64 + 1);
             if residual == "none" {
                 residual = "quarantined";
             }

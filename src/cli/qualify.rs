@@ -1021,6 +1021,27 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
     };
     let mut writer = LiveWriter::new();
     let result = run_collector_with(root, profiles_dir, ropts, &mut writer);
+    // The mint decision parses session bytes bound to
+    // the writer-pinned file identity, read BEFORE the
+    // ownership repair hands the files to the invoking
+    // user: a post-chown pathname re-read would let a
+    // concurrent edit change the receipt decision.
+    // Every later check parses these same bytes;
+    // nothing re-reads the capture dir. The repair
+    // itself runs on every finalized smoke, refused or
+    // minted: a refused smoke must not stay root-owned
+    // without its warning.
+    let mut session_raw: Option<Vec<u8>> = None;
+    if result.outcome == "finalized" {
+        let pinned = writer.finalized_identity();
+        if let [_, _, _, _, sess_dev, sess_ino] = pinned.as_slice() {
+            session_raw = read_bound_child(&output, "session.json", *sess_dev, *sess_ino, 8388608);
+        }
+        let repair_line = repair_warning_for(&output, &writer);
+        if !repair_line.is_empty() {
+            let _ = write_stderr(&repair_line);
+        }
+    }
     if result.outcome != "finalized" || result.end_reason != "duration" {
         let mut detail = format!("smoke {}/{}", result.end_reason, result.outcome);
         if !result.diagnostic.is_empty() {
@@ -1028,21 +1049,6 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         }
         return qualify_failed(&detail);
     }
-    // The mint decision reads the smoke's own session
-    // bytes, bound to the writer-pinned file identity
-    // BEFORE the ownership repair hands the files to
-    // the invoking user: a post-chown pathname re-read
-    // would let a concurrent edit change the receipt
-    // decision, and the receipt must certify bytes the
-    // smoke wrote. Every later check parses these same
-    // bytes; nothing re-reads the capture dir.
-    let pinned = writer.finalized_identity();
-    let session_raw = match pinned.as_slice() {
-        [_, _, _, _, sess_dev, sess_ino] => {
-            read_bound_child(&output, "session.json", *sess_dev, *sess_ino, 8388608)
-        }
-        _ => None,
-    };
     let Some(session_raw) = session_raw else {
         return qualify_failed(
             "smoke evidence unbound: session.json identity changed or unreadable",
@@ -1148,14 +1154,6 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         SMOKE_DURATION_S,
         smoke_note_for(&plan.caps),
     );
-    // The mint decision is made on bound bytes above;
-    // only now hand the capture to the invoking user.
-    // Warn-only: the capture stands whatever ownership
-    // repair does.
-    let repair_line = repair_warning_for(&output, &writer);
-    if !repair_line.is_empty() {
-        let _ = write_stderr(&repair_line);
-    }
     let pid = plan.doc.profile_id.clone();
     let path = format!("{}/{pid}.json", default_receipts_dir(profiles_dir));
     if let Err(e) = publish_receipt(&path, &receipt) {

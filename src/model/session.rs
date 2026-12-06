@@ -2671,6 +2671,15 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE) != out.has_exposure {
         return Err(ValidationError::new("exposure", "requires schema 0.3.0"));
     }
+    if out.has_integrity
+        && out.integrity.has_exposure_fact
+        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
+    {
+        return Err(ValidationError::new(
+            "capture.integrity.kinds",
+            "requires schema 0.3.0",
+        ));
+    }
     if out.has_journal {
         out.journal.window(out.window_start_ns, out.finalized)?;
         if out.journal.observation_end_ns != out.window_end_ns {
@@ -2818,6 +2827,32 @@ mod tests {
         assert_eq!(sample.returned, 1);
         assert!(sample.bounded);
         assert_eq!(sample.atomicity, "interval");
+    }
+
+    #[test]
+    fn kinds_fact_key_needs_schema_030() {
+        // The exposure_fact kinds key exists only on
+        // 0.3.0 sessions (frozen schema): a legacy
+        // session carrying it refuses even at zero,
+        // while 0.3.0 accepts an explicit zero.
+        let with_key = SEALED.replacen(
+            "\"counter_snapshot\": \"0\"",
+            "\"counter_snapshot\": \"0\", \"exposure_fact\": \"0\"",
+            1,
+        );
+        assert_eq!(
+            err_of(&with_key),
+            (
+                "capture.integrity.kinds".to_string(),
+                "requires schema 0.3.0".to_string()
+            )
+        );
+        let allowed = EXPOSURE_030.replacen(
+            "\"counter_snapshot\": \"0\"",
+            "\"counter_snapshot\": \"0\", \"exposure_fact\": \"0\"",
+            1,
+        );
+        parse_session(allowed.as_bytes()).expect("0.3.0 explicit zero parses");
     }
 
     #[test]

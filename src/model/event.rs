@@ -1637,7 +1637,16 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                         fact.object_token.value = Some(m.value);
                     }
                 }
-                17 => fact.object_token.reason = scan.parse_string("fact.object_token_reason")?,
+                17 => {
+                    let reason = scan.parse_string("fact.object_token_reason")?;
+                    if reason.is_empty() {
+                        return Err(ValidationError::new(
+                            "fact.object_token_reason",
+                            "empty reason",
+                        ));
+                    }
+                    fact.object_token.reason = reason;
+                }
                 18 => {
                     let m = parse_nullable_id(scan, "fact.parent_operation_id")?;
                     fact.parent_operation_id.present = true;
@@ -1646,11 +1655,24 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                     }
                 }
                 19 => {
-                    fact.parent_operation_id.reason =
-                        scan.parse_string("fact.parent_operation_id_reason")?;
+                    let reason = scan.parse_string("fact.parent_operation_id_reason")?;
+                    if reason.is_empty() {
+                        return Err(ValidationError::new(
+                            "fact.parent_operation_id_reason",
+                            "empty reason",
+                        ));
+                    }
+                    fact.parent_operation_id.reason = reason;
                 }
                 _ => {
-                    fact.native_result_reason = scan.parse_string("fact.native_result_reason")?;
+                    let reason = scan.parse_string("fact.native_result_reason")?;
+                    if reason.is_empty() {
+                        return Err(ValidationError::new(
+                            "fact.native_result_reason",
+                            "empty reason",
+                        ));
+                    }
+                    fact.native_result_reason = reason;
                 }
             }
             if !object_next(scan, "exposure_fact")? {
@@ -1850,6 +1872,15 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
             ));
         }
         out.journal.to_result(out.ts_ns, 0)?;
+    }
+    // The 0.3.0 envelope carries no execution-context
+    // block (frozen schema): facts name their catalog
+    // source and caller class instead.
+    if out.has_observer && out.exposure_version {
+        return Err(ValidationError::new(
+            "observer_context",
+            "forbidden on line version 0.3.0",
+        ));
     }
     Ok(out)
 }
@@ -2119,6 +2150,60 @@ mod tests {
             let err = parse(&relabeled).unwrap_err();
             assert_eq!(err.what, "exposure_fact");
         }
+    }
+
+    #[test]
+    fn observer_context_forbidden_on_line_version_030() {
+        // The 0.3.0 envelope carries no execution-context
+        // block (frozen schema): the same observer block
+        // parses on a legacy line and refuses on 0.3.0.
+        let legacy = lines_of(MAPPING_030)[0].to_string();
+        let with_observer = legacy.replacen(
+            ", \"data\":",
+            ", \"observer_context\": {\"cpu\": 3, \"relation\": \"execution_context_only\"}, \"data\":",
+            1,
+        );
+        let parsed = parse(&with_observer).expect("legacy observer parses");
+        assert!(parsed.has_observer);
+        let fact = lines_of(MAPPING_030)[1].to_string();
+        let with_observer = fact.replacen(
+            ", \"data\":",
+            ", \"observer_context\": {\"cpu\": 3, \"relation\": \"execution_context_only\"}, \"data\":",
+            1,
+        );
+        assert_eq!(
+            err_of(&with_observer),
+            (
+                "observer_context".to_string(),
+                "forbidden on line version 0.3.0".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn fact_reasons_reject_explicit_empty() {
+        // Reason keys are optional, but present means
+        // non-empty (opaque_id, minLength 1): an explicit
+        // "" refuses on all three reason arms.
+        let line = lines_of(MAPPING_030)[1].to_string();
+        let empty_native = line.replacen(
+            "\"native_result\": 0",
+            "\"native_result\": 0, \"native_result_reason\": \"\"",
+            1,
+        );
+        assert_eq!(err_of(&empty_native).0, "fact.native_result_reason");
+        let empty_token = line.replacen(
+            "\"semantics\": \"inventory\"",
+            "\"semantics\": \"inventory\", \"object_token_reason\": \"\"",
+            1,
+        );
+        assert_eq!(err_of(&empty_token).0, "fact.object_token_reason");
+        let empty_parent = line.replacen(
+            "\"semantics\": \"inventory\"",
+            "\"semantics\": \"inventory\", \"parent_operation_id_reason\": \"\"",
+            1,
+        );
+        assert_eq!(err_of(&empty_parent).0, "fact.parent_operation_id_reason");
     }
 
     #[test]

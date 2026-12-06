@@ -297,6 +297,9 @@ fn scan_capped_listing_marks_bounded() {
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "quarantined");
     assert!(!shot.pci_read);
+    // The drain examines cap+1 names before refusing;
+    // visited counts them like refused iomem lines.
+    assert_eq!(shot.visited, 4097);
     // Sysfs unproven (PCI unreadable), so the absent
     // DAX bus stays unknown too.
     assert!(!shot.dax_known);
@@ -316,6 +319,25 @@ fn scan_capped_listing_marks_bounded() {
         .map(|(name, _)| name.as_str())
         .collect();
     assert_eq!(names, vec!["dax-entries", "mmio-entries"]);
+}
+
+#[test]
+fn scan_capped_dax_listing_marks_bounded() {
+    // The DAX arm mirrors PCI: over-cap listings hold
+    // out with bounded set and presence unknown.
+    let capped = MappingInputs {
+        iomem: SourceRead::Present(String::new()),
+        pci_devices: SourceRead::Present(vec![]),
+        dax_devices: SourceRead::Capped,
+    };
+    let shot = scan(&capped, "cap-1").expect("scans");
+    assert!(shot.bounded);
+    assert_eq!(shot.status, "partial");
+    assert_eq!(shot.residual, "quarantined");
+    assert_eq!(shot.visited, 4097);
+    assert!(!shot.dax_known);
+    assert_eq!(shot.inventory.dax.presence, "unknown");
+    assert_eq!(shot.inventory.dax.support, "unknown");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.4",
+  "schema_version": "0.1.3",
   "session_id": "mapping-2-session",
   "synthetic": true,
   "product": {
@@ -23,28 +23,7 @@
       "device": null
     },
     "finalized": true,
-    "end_reason": "duration",
-    "integrity": {
-      "algorithm": "sha256",
-      "events_bytes": "2505",
-      "line_count": "3",
-      "first_seq": "0",
-      "last_seq": "2",
-      "events_sha256": "b4eb949236479655c2bd5b6c97dff1f2605c86c01b70dead96133323f157fa1c",
-      "kinds": {
-        "bounce_attempt": "1",
-        "map_result": "0",
-        "unmap": "0",
-        "copy": "0",
-        "sync_request": "0",
-        "transition_result": "0",
-        "pool_sample": "0",
-        "gap": "0",
-        "marker": "0",
-        "counter_snapshot": "0",
-        "exposure_fact": "2"
-      }
-    }
+    "end_reason": "duration"
   },
   "device_catalog": {
     "devices": [
