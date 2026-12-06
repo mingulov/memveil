@@ -43,7 +43,7 @@ prerelease.
 >   confidential guests. One historical SEV-SNP run exists
 >   (older binary); TDX has not been run.
 >   Ordinary-Linux results do not transfer. MemVeil performs
->   **no attestation** and its output is **not evidence about
+>   **no attestation** and its output is not evidence about
 >   what a host or hypervisor did or could read**.
 > - **Exposure facts are point samples.** A census sweep or
 >   mapping scan never proves absence over the capture
