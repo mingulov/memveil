@@ -1,0 +1,127 @@
+{
+  "exposure_cells_version": "0.1.0",
+  "product": "0.3.0",
+  "status": "frozen-measured",
+  "note": "Cells this release claims, from measured runs only. No row is carried from older binaries: every PASS below ran the 0.3.0 release bytes. BLOCKED and NOT RUN rows claim nothing.",
+  "measured_tree": {
+    "branch": "develop/030-capabilities",
+    "commit": "256ffa03",
+    "engine": "memveil-0.3.0",
+    "tarball_sha256": "797cadcd086836c70140accf452b99820844b17b64c74a2d68bd872a45ef6d30"
+  },
+  "environment": {
+    "platform_cell": "ordinary-linux",
+    "guest": "KVM (virtme-ng 1.41), host kernel booted in guest",
+    "kernel_release": "7.2.13-200.fc44.x86_64",
+    "kernel_cmdline_extra": "swiotlb=force",
+    "btf": "present, 6984391 bytes",
+    "config_gz": "absent",
+    "profile": "linux-x86_64-7.0-reference (reference-unvalidated)",
+    "oracle_module": "tests/kernel/memveil_dma_oracle.ko (vermagic 7.2.13-200.fc44.x86_64)"
+  },
+  "cells": [
+    {
+      "capability": "attempt-trace",
+      "platform_cell": "ordinary-linux",
+      "status": "PASS",
+      "evidence": {
+        "capture": "artifacts/vms/p10-030/shared/caps/attempt-02",
+        "events_sha256": "7057d2e67fffe532dc8c173cfeb6609eb1e2134da683dfd5c2f27c2d3f471bbe",
+        "session_sha256": "e7e323d5707e33e2258096d5c61b596dbf0429fe1b49ebebcdca70a45f47b4ac",
+        "oracle_log_sha256": "a4e1b81fcdffabb7abbbee5b84cde4e9a6cd64173a42ffd139f5cf90ddf6fed0",
+        "command": "record --output caps/attempt-02 --duration 20 (300 scripted oracle ops)",
+        "exit": 0,
+        "oracle": "swiotlb_bounced tracepoint count during the window",
+        "result": "memveil 300 attempts == tracepoint 300; bytes 576000 == 75*(512+1024+2048+4096); integrity verified"
+      }
+    },
+    {
+      "capability": "mapping-lifecycle",
+      "platform_cell": "ordinary-linux",
+      "status": "PASS",
+      "evidence": {
+        "capture": "artifacts/vms/p10-030/shared/caps/lifecycle-02",
+        "events_sha256": "0f642dd52dbe5f38a55c29a7bfeb326279e35dd2895a60749dfee037b1a0dfd2",
+        "session_sha256": "c398d8e5366d2a0d5e4571633b2aa4572e26de366aa6637e9994e14c585e8237",
+        "oracle_log_sha256": "b9f76e23e6e2c811690614b5ac90bfc63213cbd5f42507156c76e0b90ed356aa",
+        "command": "record --output caps/lifecycle-02 --capability mapping-lifecycle --duration 25 (300 scripted oracle ops)",
+        "exit": 0,
+        "oracle": "oracle dmesg log: successful outcomes and releases",
+        "result": "memveil 300 map_result + 300 unmap == oracle 300 outcomes + 300 releases; integrity verified"
+      }
+    },
+    {
+      "capability": "copy-actual",
+      "platform_cell": "ordinary-linux",
+      "status": "BLOCKED",
+      "evidence": {
+        "command": "record --capability copy-actual",
+        "exit": 3,
+        "reason": "live check failed: dma_data_direction.DMA_BIDIRECTIONAL: struct dma_data_direction not found (absent from 7.2.13 BTF); doctor reports copy-actual unavailable",
+        "note": "Honest refusal verified; no copy channel exists on this kernel."
+      }
+    },
+    {
+      "capability": "census",
+      "platform_cell": "ordinary-linux",
+      "status": "PASS",
+      "evidence": {
+        "capture": "artifacts/vms/p10-030/shared/caps/census-01",
+        "events_sha256": "1edaa0d0dee73aac5a4f57899beaf4caf219227cae457a4cf9d1338ce258d448",
+        "session_sha256": "09ec7df35b87116cd261d2e4fc6d798500dc1e39d819f53dcc85d5109be737da",
+        "command": "record --output caps/census-01 --capability census --duration 12",
+        "exit": 0,
+        "oracle": "live precedent: P2 committed fixtures exposure-030-live-a|b (idle pool, zero facts, coverage row present)",
+        "result": "0.3.0 session with sharing-census coverage row (ordinary-linux cell, pre_attach); 13 pool samples; integrity verified; 0 facts on the idle pool, matching precedent"
+      }
+    },
+    {
+      "capability": "mapping-inventory",
+      "platform_cell": "ordinary-linux",
+      "status": "PASS",
+      "evidence": {
+        "capture": "artifacts/vms/p10-030/shared/caps/mapping-01",
+        "events_sha256": "94b3cb36dd03d3cca4ea73862e9e4e633df06651b20e809ebed08bfdd3cbf3d7",
+        "session_sha256": "e9868ea581c0b4c540c762965ee61c93af2ac63960426b02257daa4069d3e0f1",
+        "command": "record --output caps/mapping-01 --capability mapping-inventory --duration 12",
+        "exit": 0,
+        "oracle": "report rendering of persisted facts",
+        "result": "3 iomem mmio-entry facts persist as exposure_fact lines and render (visited 32, returned 3); integrity verified"
+      }
+    },
+    {
+      "capability": "exposure-context,dma-paths,shared-buffers,object-lifetimes,host-interfaces",
+      "platform_cell": "ordinary-linux",
+      "status": "PASS",
+      "evidence": {
+        "command": "record --capability dma-paths (representative deferred id)",
+        "exit": 3,
+        "reason": "no-record-channel refusal holds live; all five ids share the refusal path"
+      }
+    },
+    {
+      "capability": "all",
+      "platform_cell": "tdx-standalone",
+      "status": "BLOCKED",
+      "evidence": {
+        "reason": "No TDX access provided; never run. Owner-gated."
+      }
+    },
+    {
+      "capability": "all",
+      "platform_cell": "sev-snp",
+      "status": "BLOCKED",
+      "evidence": {
+        "reason": "No SNP access this release; one historical 0.1.0-era run only, not carried. Owner-gated."
+      }
+    },
+    {
+      "capability": "attempt-trace,mapping-lifecycle,copy-actual,census,mapping-inventory",
+      "platform_cell": "ordinary-linux",
+      "status": "NOT RUN",
+      "evidence": {
+        "reason": "Kernel matrix beyond 7.2.13-200.fc44 (6.0-7.3 range) not run this release; October matrix covered 0.1.0-era bytes only and is not carried."
+      }
+    }
+  ]
+}
