@@ -101,18 +101,23 @@ fn quality_loss_cell(quality: &Quality) -> String {
     out
 }
 
-/// Exposure coverage, objects, and samples tables, or ""
-/// when the session carries no exposure block.
+/// Exposure coverage, objects, samples, and fact tables,
+/// or "" when the session carries no exposure block and
+/// no facts were reduced.
 ///
 /// Frozen-vocabulary cells render verbatim like the
 /// quality table; id-shaped cells (profiles, samples,
 /// counters, tokens, states) pass through `escape_text`
 /// like session ids, so controls can never split a row.
 fn exposure_markdown(rep: &Report) -> String {
-    if !rep.has_exposure {
+    if !rep.has_exposure && rep.exposure_facts.is_empty() {
         return String::new();
     }
     let mut out = String::from("\n## Exposure\n\n");
+    if !rep.has_exposure {
+        out.push_str(&exposure_facts_markdown(rep));
+        return out;
+    }
     out.push_str("| source | capability | status | reason | profile | cell | window | detail |\n");
     out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
     for source in &rep.exposure.sources {
@@ -184,6 +189,44 @@ fn exposure_markdown(rep: &Report) -> String {
         out.push_str(" | ");
         out.push_str(&quality_loss_cell(&sample.quality));
         out.push_str(" |\n");
+    }
+    out.push_str(&exposure_facts_markdown(rep));
+    out
+}
+
+/// Exposure-fact rows table, or "" when none were reduced.
+///
+/// Frozen-vocabulary cells render verbatim like the
+/// quality table; id-shaped cells pass through
+/// `escape_text` like session ids.
+fn exposure_facts_markdown(rep: &Report) -> String {
+    if rep.exposure_facts.is_empty() {
+        return String::new();
+    }
+    let mut out =
+        String::from("\n| evidence | source | kind | semantics | peer | result | window |\n");
+    out.push_str("| --- | --- | --- | --- | --- | --- | --- |\n");
+    for fact in &rep.exposure_facts {
+        out.push_str("| ");
+        out.push_str(&escape_text(&fact.evidence_id));
+        out.push_str(" | ");
+        out.push_str(&fact.source_id);
+        out.push_str(" | ");
+        out.push_str(&escape_text(&fact.kind));
+        out.push_str(" | ");
+        out.push_str(&fact.semantics);
+        out.push_str(" | ");
+        out.push_str(&fact.peer_class);
+        out.push_str(" | ");
+        match fact.native_result {
+            Some(result) => out.push_str(&result.to_string()),
+            None => out.push_str(&escape_text(&fact.native_result_reason)),
+        }
+        out.push_str(" | [");
+        out.push_str(&format_u64(fact.observed_start));
+        out.push(',');
+        out.push_str(&format_u64(fact.observed_end));
+        out.push_str(") |\n");
     }
     out
 }
@@ -621,6 +664,15 @@ mod tests {
         let out = render_markdown(&rep, "");
         assert!(out.contains("| tok-1 | 1 | buffer | live | shared |\n"));
         assert!(out.contains("| tok\\n1 | 1 | buffer | live | shared |\n"));
+    }
+
+    #[test]
+    fn golden_markdown_mapping() {
+        let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
+        assert_eq!(
+            render_markdown(&rep, ""),
+            golden("tests/golden/report-mapping.md")
+        );
     }
 
     #[test]

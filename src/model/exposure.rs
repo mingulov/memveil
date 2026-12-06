@@ -631,7 +631,7 @@ fn check_closed(field: &str, value: &str, table: &[&str]) -> Result<(), Exposure
 /// Absent and null differ: `present == false` means the field does not
 /// apply to this record, while a present null carries a reason naming
 /// why the value is unknown. Unknown is never zero or an empty string.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Maybe<T> {
     /// True when the key is present on the record.
     pub present: bool,
@@ -665,7 +665,7 @@ impl<T> Maybe<T> {
 ///
 /// `loss` is `None` when unobservable and `Some(0)` only when measured
 /// as zero; the two never collapse.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChannelQuality {
     /// One of [`QUALITY_STATUSES`].
     pub status: String,
@@ -819,7 +819,7 @@ impl CoverageSource {
 }
 
 /// One persisted exposure evidence record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExposureFact {
     /// Session-unique evidence handle.
     pub evidence_id: String,

@@ -7,6 +7,7 @@
 //! The terminal-loss leg and quiescence predicate live here with
 //! the record verdict they feed.
 
+use super::exposure::ExposureFact;
 use super::metric::{Finding, Metric};
 use super::session::{Channel, DeviceEntry, EvidenceItem, Session, SessionExposure, StopState};
 use crate::ENGINE_VERSION;
@@ -122,6 +123,11 @@ pub struct Report {
     pub has_exposure: bool,
     /// Exposure coverage, objects, and baseline samples.
     pub exposure: SessionExposure,
+    /// Exposure-fact records reduced from the event
+    /// stream, bounded like the reader entry cap.
+    pub exposure_facts: Vec<ExposureFact>,
+    /// Fact records withheld past the report budget.
+    pub exposure_facts_withheld: usize,
 }
 
 impl Default for Report {
@@ -159,6 +165,8 @@ impl Default for Report {
             pool_samples_refused: 0,
             has_exposure: false,
             exposure: SessionExposure::default(),
+            exposure_facts: Vec::new(),
+            exposure_facts_withheld: 0,
         }
     }
 }

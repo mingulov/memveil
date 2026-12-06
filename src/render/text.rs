@@ -87,10 +87,17 @@ fn quality_loss_text(quality: &Quality) -> String {
 /// when the session carries no exposure block (older
 /// sessions render byte-identically to before).
 fn exposure_text(rep: &Report) -> String {
-    if !rep.has_exposure {
+    if !rep.has_exposure && rep.exposure_facts.is_empty() {
         return String::new();
     }
     let mut out = String::new();
+    if !rep.has_exposure {
+        // Prefix stream honesty: facts ride the consumed
+        // stream while the session block gates on the
+        // full horizon.
+        out.push_str(&exposure_facts_text(rep));
+        return out;
+    }
     out.push_str("exposure coverage (");
     out.push_str(&rep.exposure.sources.len().to_string());
     out.push_str("):\n");
@@ -163,6 +170,41 @@ fn exposure_text(rep: &Report) -> String {
         out.push_str(") detail=");
         out.push_str(&quality_loss_text(&sample.quality));
         out.push('\n');
+    }
+    out.push_str(&exposure_facts_text(rep));
+    out
+}
+
+/// Exposure-fact rows, or "" when none were reduced.
+fn exposure_facts_text(rep: &Report) -> String {
+    if rep.exposure_facts.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    out.push_str("exposure facts (");
+    out.push_str(&rep.exposure_facts.len().to_string());
+    out.push_str("):\n");
+    for fact in &rep.exposure_facts {
+        out.push_str("  ");
+        out.push_str(&escape_text(&fact.evidence_id));
+        out.push_str(" [");
+        out.push_str(&escape_text(&fact.source_id));
+        out.push_str("] ");
+        out.push_str(&escape_text(&fact.kind));
+        out.push(' ');
+        out.push_str(&escape_text(&fact.semantics));
+        out.push_str(" peer=");
+        out.push_str(&escape_text(&fact.peer_class));
+        out.push_str(" result=");
+        match fact.native_result {
+            Some(result) => out.push_str(&result.to_string()),
+            None => out.push_str(&escape_text(&fact.native_result_reason)),
+        }
+        out.push_str(" [");
+        out.push_str(&format_u64(fact.observed_start));
+        out.push(',');
+        out.push_str(&format_u64(fact.observed_end));
+        out.push_str(")\n");
     }
     out
 }
@@ -548,7 +590,7 @@ pub fn render_compact(rep: &Report) -> String {
         }
         out.push('\n');
     }
-    if rep.has_exposure {
+    if rep.has_exposure || !rep.exposure_facts.is_empty() {
         out.push_str("exposure: ");
         let mut parts: Vec<String> = Vec::new();
         for source in &rep.exposure.sources {
@@ -566,6 +608,9 @@ pub fn render_compact(rep: &Report) -> String {
                 format_u64(sample.returned),
                 format_u64(sample.visited)
             ));
+        }
+        if !rep.exposure_facts.is_empty() {
+            parts.push(format!("{} facts", rep.exposure_facts.len()));
         }
         if parts.is_empty() {
             out.push_str("block present, no entries");
@@ -1088,6 +1133,15 @@ mod tests {
     }
 
     #[test]
+    fn golden_text_mapping() {
+        let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
+        assert_eq!(
+            render_text(&rep, ""),
+            golden("tests/golden/report-mapping.txt")
+        );
+    }
+
+    #[test]
     fn golden_text_escape() {
         let rep = analyze_fixture("tests/fixtures/reader/escape");
         assert_eq!(
@@ -1239,6 +1293,15 @@ mod tests {
         assert_eq!(
             render_compact(&rep),
             "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
+        );
+    }
+
+    #[test]
+    fn render_compact_mapping() {
+        let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
+        assert_eq!(
+            render_compact(&rep),
+            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2505, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
         );
     }
 

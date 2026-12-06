@@ -20,8 +20,12 @@ use super::validate::{ValidationError, checked_add};
 /// because the build script path-includes it.
 pub const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-/// Integrity kind table: exactly the ten event kinds, in census order.
-pub const INTEGRITY_KINDS: [&str; 10] = [
+/// Integrity kind table: the ten legacy event kinds plus the
+/// exposure-fact extension key, in census order with the
+/// extension last. Pure legacy streams keep the ten-key
+/// table; the eleventh key appears exactly when fact lines
+/// persist.
+pub const INTEGRITY_KINDS: [&str; 11] = [
     "bounce_attempt",
     "map_result",
     "unmap",
@@ -32,6 +36,7 @@ pub const INTEGRITY_KINDS: [&str; 10] = [
     "gap",
     "marker",
     "counter_snapshot",
+    "exposure_fact",
 ];
 
 /// Integrity kind table size, derived from the table itself so the
@@ -191,11 +196,18 @@ pub(crate) fn parse_integrity(scan: &mut Scanner) -> Result<Integrity, Validatio
                     }
                 }
                 scan.end_object("capture.integrity.kinds")?;
-                if kinds_seen.len() != INTEGRITY_KIND_COUNT {
-                    return Err(ValidationError::new(
-                        "capture.integrity.kinds",
-                        "missing kind",
-                    ));
+                // Every legacy kind stays mandatory; only the
+                // exposure-fact extension key may be absent
+                // (a pure legacy stream keeps the ten-key
+                // table) and defaults to zero. The sum
+                // check still binds any present fact lines.
+                for kind in INTEGRITY_KINDS {
+                    if kind != "exposure_fact" && !kinds_seen.iter().any(|seen| seen == kind) {
+                        return Err(ValidationError::new(
+                            "capture.integrity.kinds",
+                            "missing kind",
+                        ));
+                    }
                 }
             } else {
                 return Err(ValidationError::new("capture.integrity", "unknown field"));
@@ -228,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn kind_table_covers_ten_names_in_order() {
+    fn kind_table_covers_eleven_names_in_order() {
         let names = [
             "bounce_attempt",
             "map_result",
@@ -240,6 +252,7 @@ mod tests {
             "gap",
             "marker",
             "counter_snapshot",
+            "exposure_fact",
         ];
         assert_eq!(names.len(), INTEGRITY_KIND_COUNT);
         for (index, name) in names.iter().enumerate() {
@@ -272,7 +285,7 @@ mod tests {
             first_seq: 0,
             last_seq: 2,
             events_sha256: DIGEST.to_string(),
-            kinds: [2, 0, 0, 0, 0, 0, 0, 0, 1, 0],
+            kinds: [2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
         };
         v.validate().unwrap();
     }
@@ -285,7 +298,7 @@ mod tests {
             last_seq: 0,
             events_bytes: 10,
             events_sha256: DIGEST.to_string(),
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             ..Integrity::default()
         };
         v.validate().unwrap();
@@ -315,7 +328,7 @@ mod tests {
         assert!(noseq.validate().is_err());
 
         let sum = Integrity {
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 1, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
             ..v.clone()
         };
         let err = sum.validate().unwrap_err();
@@ -328,7 +341,7 @@ mod tests {
             first_seq: 0,
             last_seq: u64::MAX - 1,
             events_sha256: DIGEST.to_string(),
-            kinds: [u64::MAX, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [u64::MAX, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         };
         let err = big.validate().unwrap_err();
         assert_eq!(err.message, "overflow");
@@ -359,7 +372,7 @@ mod tests {
             has_seq: true,
             last_seq: 0,
             events_bytes: 1,
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             events_sha256: "0123".to_string(),
             ..Integrity::default()
         };
@@ -372,7 +385,7 @@ mod tests {
             has_seq: true,
             last_seq: 0,
             events_bytes: 1,
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             events_sha256: DIGEST.to_uppercase(),
             ..Integrity::default()
         };

@@ -17,8 +17,8 @@
 
 use super::event::{EVENT_SCHEMA_VERSION, EVENT_SCHEMA_VERSION_PREV, Event};
 use super::exposure::{
-    AGGREGATE, BASELINE, BaselineSample, CoverageSource, DETAIL, ExposureObject, IDENTITY, Quality,
-    TERMINAL,
+    AGGREGATE, BASELINE, BaselineSample, CoverageSource, DETAIL, EXPOSURE_EVENT_VERSION,
+    ExposureFact, ExposureObject, IDENTITY, Quality, TERMINAL,
 };
 use super::integrity::{Integrity, integrity_kind};
 use super::journal::JOURNAL_SCHEMA_VERSION;
@@ -221,6 +221,96 @@ fn put_opt_i64(buf: &mut Vec<u8>, has: bool, v: i64) {
     }
 }
 
+fn put_fact_channel(buf: &mut Vec<u8>, quality: &Quality, index: usize) -> Result<(), EncodeError> {
+    buf.extend_from_slice(b"{\"status\":");
+    put_str(buf, &quality[index].status)?;
+    buf.extend_from_slice(b",\"loss_count\":");
+    match quality[index].loss {
+        Some(loss) => put_qu64(buf, loss),
+        None => buf.extend_from_slice(b"null"),
+    }
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_fact(buf: &mut Vec<u8>, fact: &ExposureFact) -> Result<(), EncodeError> {
+    buf.extend_from_slice(b"{\"evidence_id\":");
+    put_str(buf, &fact.evidence_id)?;
+    buf.extend_from_slice(b",\"source_id\":");
+    put_str(buf, &fact.source_id)?;
+    buf.extend_from_slice(b",\"epoch\":");
+    put_qu64(buf, fact.epoch);
+    buf.extend_from_slice(b",\"operation_id\":");
+    put_str(buf, &fact.operation_id)?;
+    buf.extend_from_slice(b",\"kind\":");
+    put_str(buf, &fact.kind)?;
+    buf.extend_from_slice(b",\"direction\":");
+    put_str(buf, &fact.direction)?;
+    buf.extend_from_slice(b",\"generation\":");
+    put_qu64(buf, fact.generation);
+    buf.extend_from_slice(b",\"offset\":");
+    put_qu64(buf, fact.offset);
+    buf.extend_from_slice(b",\"length_bytes\":");
+    put_qu64(buf, fact.length_bytes);
+    buf.extend_from_slice(b",\"native_result\":");
+    match fact.native_result {
+        Some(result) => put_i64(buf, result),
+        None => buf.extend_from_slice(b"null"),
+    }
+    buf.extend_from_slice(b",\"caller_class\":");
+    put_str(buf, &fact.caller_class)?;
+    buf.extend_from_slice(b",\"peer_class\":");
+    put_str(buf, &fact.peer_class)?;
+    buf.extend_from_slice(b",\"clock_domain\":");
+    put_str(buf, &fact.clock_domain)?;
+    buf.extend_from_slice(b",\"observed_interval\":{\"start\":");
+    put_qu64(buf, fact.observed_start);
+    buf.extend_from_slice(b",\"end\":");
+    put_qu64(buf, fact.observed_end);
+    buf.extend_from_slice(b",\"uncertainty\":");
+    put_qu64(buf, fact.observed_uncertainty);
+    buf.extend_from_slice(b"},\"semantics\":");
+    put_str(buf, &fact.semantics)?;
+    buf.extend_from_slice(b",\"quality\":{\"detail\":");
+    put_fact_channel(buf, &fact.quality, DETAIL)?;
+    buf.extend_from_slice(b",\"aggregate\":");
+    put_fact_channel(buf, &fact.quality, AGGREGATE)?;
+    buf.extend_from_slice(b",\"identity\":");
+    put_fact_channel(buf, &fact.quality, IDENTITY)?;
+    buf.extend_from_slice(b",\"baseline\":");
+    put_fact_channel(buf, &fact.quality, BASELINE)?;
+    buf.extend_from_slice(b",\"terminal\":");
+    put_fact_channel(buf, &fact.quality, TERMINAL)?;
+    buf.push(b'}');
+    if fact.object_token.present {
+        buf.extend_from_slice(b",\"object_token\":");
+        match fact.object_token.value.as_ref() {
+            Some(token) => put_str(buf, token)?,
+            None => buf.extend_from_slice(b"null"),
+        }
+    }
+    if !fact.object_token.reason.is_empty() {
+        buf.extend_from_slice(b",\"object_token_reason\":");
+        put_str(buf, &fact.object_token.reason)?;
+    }
+    if fact.parent_operation_id.present {
+        buf.extend_from_slice(b",\"parent_operation_id\":");
+        match fact.parent_operation_id.value.as_ref() {
+            Some(parent) => put_str(buf, parent)?,
+            None => buf.extend_from_slice(b"null"),
+        }
+    }
+    if !fact.parent_operation_id.reason.is_empty() {
+        buf.extend_from_slice(b",\"parent_operation_id_reason\":");
+        put_str(buf, &fact.parent_operation_id.reason)?;
+    }
+    if !fact.native_result_reason.is_empty() {
+        buf.extend_from_slice(b",\"native_result_reason\":");
+        put_str(buf, &fact.native_result_reason)?;
+    }
+    Ok(())
+}
+
 fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
     if ev.kind == "bounce_attempt" {
         buf.extend_from_slice(b"{\"device_id\":");
@@ -371,6 +461,8 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
         put_qu64(buf, n.value);
         buf.extend_from_slice(b",\"unit\":");
         put_str(buf, &n.unit)?;
+    } else if ev.kind == "exposure_fact" {
+        put_fact(buf, &ev.fact)?;
     } else {
         return Err(EncodeError::new(
             "kind",
@@ -383,7 +475,9 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
 
 fn put_event(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
     buf.extend_from_slice(b"{\"schema_version\":");
-    if ev.journal_version || ev.has_journal {
+    if ev.exposure_version || ev.has_fact {
+        put_span(buf, EXPOSURE_EVENT_VERSION.as_bytes())?;
+    } else if ev.journal_version || ev.has_journal {
         put_span(buf, JOURNAL_SCHEMA_VERSION.as_bytes())?;
     } else if ev.kind == "copy" && (ev.copy.pool_private || ev.copy.offset_past_allocation) {
         put_span(buf, EVENT_SCHEMA_VERSION.as_bytes())?;
@@ -614,10 +708,18 @@ fn put_integrity(buf: &mut Vec<u8>, value: &Integrity) -> Result<(), EncodeError
     buf.push(b',');
     put_key(buf, "kinds")?;
     buf.push(b'{');
+    // The exposure-fact extension key appears exactly when
+    // fact lines persist; pure legacy streams keep the
+    // ten-key table.
+    let mut first = true;
     for (i, count) in value.kinds.iter().enumerate() {
-        if i > 0 {
+        if integrity_kind(i) == "exposure_fact" && *count == 0 {
+            continue;
+        }
+        if !first {
             buf.push(b',');
         }
+        first = false;
         put_key(buf, integrity_kind(i))?;
         put_qu64(buf, *count);
     }

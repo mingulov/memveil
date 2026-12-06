@@ -1579,6 +1579,17 @@ impl CaptureReader {
                 message: format!("line {lineno}: event/session schema mode mismatch"),
             });
         }
+        // Exposure-version lines need the exposure envelope;
+        // the reverse is fine (exposure sessions mix
+        // versions per record: census samples persist no
+        // fact lines).
+        if ev.exposure_version && !self.session.has_exposure {
+            return Err(ReadError {
+                code: READ_INVALID,
+                line_no: lineno,
+                message: format!("line {lineno}: exposure line without exposure session"),
+            });
+        }
         if ev.has_journal {
             let checked = (|| -> Result<(), ValidationError> {
                 let window = self
@@ -2401,6 +2412,7 @@ mod tests {
     #[test]
     fn reader_cross_record() {
         let limits = default_limits();
+        expect_error(&fixture("fact-no-envelope"), false, limits, READ_INVALID, 2);
         expect_error(&fixture("foreign"), false, limits, READ_INVALID, 1);
         expect_error(&fixture("badseq"), false, limits, READ_INVALID, 2);
         expect_error(&fixture("ts-end"), false, limits, READ_INVALID, 1);

@@ -204,7 +204,6 @@ SCHEMA_FAMILIES = (
 # pin without its file, or a file matching no current/retained/reserved
 # pin, fails exactly like any other schema drift.
 RESERVED_SCHEMAS = {
-    "event": ["0.3.0"],
     "report": ["0.3.0"],
     "policy": ["0.1.0"],
     "confidential-guest-manifest": ["1"],
@@ -228,8 +227,8 @@ READABLE_SCHEMAS = {
 # The readable 0.2.0 journal line is pinned separately below.
 SCHEMA_CONTRACTS = {
     "schema_version": "0.3.0",
-    "event_schema_version": "0.1.2",
-    "event_retained_versions": ["0.1.1"],
+    "event_schema_version": "0.3.0",
+    "event_retained_versions": ["0.1.2", "0.1.1"],
     "profile_schema_version": "0.1.3",
     "profile_retained_versions": ["0.1.2", "0.1.1"],
     "doctor_schema_version": "0.1.1",
@@ -367,7 +366,7 @@ def run_selftest():
         real + ["policy-v9.9.9.schema.json"], contracts)
     check("reserved-other-version-fails",
           bad == ["policy-v9.9.9.schema.json"], "; ".join(bad))
-    dropped = "event-v0.3.0.schema.json"
+    dropped = "report-v0.3.0.schema.json"
     _, missing, _ = schema_file_status(
         [base for base in real if base != dropped], contracts)
     check("missing-reserved-fails", missing == [dropped],

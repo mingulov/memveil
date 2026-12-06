@@ -232,6 +232,8 @@ VERSION_COPIES = (
      r"engine memveil-(\d+\.\d+\.\d+)\)"),
     ("tests/golden/report-lifecycle-nested.txt",
      r"engine memveil-(\d+\.\d+\.\d+)\)"),
+    ("tests/golden/report-mapping.txt",
+     r"engine memveil-(\d+\.\d+\.\d+)\)"),
     ("tests/golden/report-pool-pressure.txt",
      r"engine memveil-(\d+\.\d+\.\d+)\)"),
     ("tests/golden/report-region-union.txt",
@@ -241,6 +243,8 @@ VERSION_COPIES = (
     ("tests/golden/report-escape.md",
      r"- engine: memveil-(\d+\.\d+\.\d+)"),
     ("tests/golden/report-exposure.md",
+     r"- engine: memveil-(\d+\.\d+\.\d+)"),
+    ("tests/golden/report-mapping.md",
      r"- engine: memveil-(\d+\.\d+\.\d+)"),
     # Dev-bundle version pins: the 0.2.0 bundle rename left
     # these on 0.1.1, so they are pinned like the rest.

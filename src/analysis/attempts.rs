@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 use crate::ENGINE_VERSION;
 use crate::capture::correlation::rollup_correlation;
 use crate::model::event::Event;
+use crate::model::exposure::ExposureFact;
 use crate::model::metric::{Finding, Metric};
 use crate::model::report::{
     LIFECYCLE_LOWER_BOUND_LABEL, Report, ReportCap, ReportEnv, detail_loss_is_lower_bound,
@@ -33,6 +34,7 @@ use crate::model::session::{Capability, Channel, Session, truncate_codepoints};
 use crate::model::validate::{checked_add, format_u64};
 
 const MAX_SUMMANDS: usize = 8;
+const MAX_EXPOSURE_FACTS: usize = 4096;
 const MAX_METRICS: usize = 4096;
 const MAX_COUNTER_GROUPS: usize = 4096;
 const MAX_LIMITATIONS: usize = 256;
@@ -412,6 +414,8 @@ pub struct AttemptAnalyzer {
     disagree_extra: usize,
     disagree_refs: Vec<String>,
     scope_elided: bool,
+    facts: Vec<ExposureFact>,
+    facts_withheld: usize,
 }
 
 impl AttemptAnalyzer {
@@ -454,6 +458,8 @@ impl AttemptAnalyzer {
             detail_max_ts: 0,
             detail_non_observed: false,
             disagree_text: String::new(),
+            facts: Vec::new(),
+            facts_withheld: 0,
             disagree_extra: 0,
             disagree_refs: Vec::new(),
             scope_elided: false,
@@ -526,6 +532,17 @@ impl AttemptAnalyzer {
         } else if ev.kind == "sync_request" {
             self.saw_sync = true;
             self.detail_total += 1;
+        } else if ev.kind == "exposure_fact" {
+            // Exposure records ride the stream but are not
+            // detail events: they accumulate for the report
+            // without feeding the detail verdict. The bound
+            // mirrors the reader entry cap; excess is
+            // counted, never silently kept.
+            if self.facts.len() < MAX_EXPOSURE_FACTS {
+                self.facts.push(ev.fact.clone());
+            } else {
+                self.facts_withheld += 1;
+            }
         }
     }
 
@@ -1879,6 +1896,12 @@ impl AttemptAnalyzer {
                     .to_string(),
             );
         }
+        if self.facts_withheld > 0 {
+            self.note_fixed(format!(
+                "{} exposure fact rows withheld ({}-row report budget).",
+                self.facts_withheld, MAX_EXPOSURE_FACTS
+            ));
+        }
         self.merge_limitations(&mut out);
         // Exposure renders verbatim from the session block;
         // analysis adds no derived exposure rows. The block
@@ -1889,6 +1912,11 @@ impl AttemptAnalyzer {
             out.has_exposure = self.session.has_exposure;
             out.exposure = self.session.exposure.clone();
         }
+        // Stream facts ride the consumed prefix (close-time
+        // records naturally fall past early horizons); the
+        // withheld count stays visible, never silent.
+        out.exposure_facts = self.facts.clone();
+        out.exposure_facts_withheld = self.facts_withheld;
         out
     }
 
@@ -3106,6 +3134,69 @@ mod tests {
         assert!(attempts.has_value);
         assert_eq!(attempts.value, 3);
         assert_eq!(rep.verdict.name, "complete");
+    }
+
+    #[test]
+    fn facts_accumulate_without_feeding_verdict() {
+        // Exposure facts ride the stream into the report
+        // without joining the detail verdict: one bounce
+        // delivers the complete verdict, two facts ride
+        // along.
+        let rep = analyze("tests/fixtures/reader/mapping-030", false);
+        assert_eq!(rep.exposure_facts.len(), 2);
+        assert_eq!(rep.exposure_facts[0].evidence_id, "iomem-0001");
+        assert_eq!(rep.exposure_facts[1].native_result, Some(-22));
+        assert_eq!(rep.exposure_facts_withheld, 0);
+        assert_eq!(rep.verdict.name, "complete");
+    }
+
+    #[test]
+    fn snapshot_prefix_excludes_close_time_facts() {
+        // Close-time fact records fall past early
+        // horizons by stream position: a prefix that
+        // consumed only the bounce line carries no facts,
+        // while the full finish carries both.
+        let mut r = read_capture(
+            &fixture("tests/fixtures/reader/mapping-030"),
+            false,
+            default_limits(),
+        )
+        .expect("read");
+        let mut pre = AttemptAnalyzer::new(r.session.clone());
+        pre.consume(&r.next_event().expect("first"));
+        let rep = pre
+            .snapshot(1500000000, false, false, false)
+            .expect("prefix");
+        assert!(rep.exposure_facts.is_empty());
+        let rep = analyze("tests/fixtures/reader/mapping-030", false);
+        assert_eq!(rep.exposure_facts.len(), 2);
+    }
+
+    #[test]
+    fn facts_withheld_past_budget_with_note() {
+        // Fact accumulation caps at the report budget;
+        // excess counts into a limitation, never silently.
+        let session = Session {
+            window_end_ns: 100,
+            ..Default::default()
+        };
+        let mut a = AttemptAnalyzer::new(session);
+        for _ in 0..(MAX_EXPOSURE_FACTS + 1) {
+            a.consume(&Event {
+                kind: "exposure_fact".to_string(),
+                ..Default::default()
+            });
+        }
+        let rep = a.finish(100, false, false, false).expect("finish");
+        assert_eq!(rep.exposure_facts.len(), MAX_EXPOSURE_FACTS);
+        assert_eq!(rep.exposure_facts_withheld, 1);
+        assert!(
+            rep.limitations
+                .iter()
+                .any(|note| note.contains("fact rows withheld")),
+            "{:?}",
+            rep.limitations
+        );
     }
 
     #[test]

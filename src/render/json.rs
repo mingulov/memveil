@@ -374,14 +374,14 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
     }
     // JSON stays on the 0.1.4 shape, which has no exposure
     // section: sessions carrying exposure note it here so
-    // machine readers learn where to look (session.json)
-    // instead of silently missing the block. Full exposure
-    // JSON ships with report 0.3.0.
+    // machine readers learn where to look instead of
+    // silently missing the block and any fact lines. Full
+    // exposure JSON ships with report 0.3.0.
     let mut limitations = rep.limitations.clone();
-    if rep.has_exposure {
+    if rep.has_exposure || !rep.exposure_facts.is_empty() {
         limitations.push(
-            "Session carries an exposure block; JSON omits it (see session.json exposure). \
-             Full exposure JSON ships with report 0.3.0."
+            "Session carries exposure records; JSON omits them (see session.json exposure and \
+             events.ndjson exposure_fact lines). Full exposure JSON ships with report 0.3.0."
                 .to_string(),
         );
     }
@@ -753,6 +753,7 @@ mod tests {
             "tests/fixtures/regions/gen-lineage",
             "tests/fixtures/regions/conversion-uncertain",
             "tests/fixtures/reader/exposure-030",
+            "tests/fixtures/reader/mapping-030",
         ] {
             assert_wellformed(&render_json(&analyze_fixture(dir), ""));
         }
@@ -918,7 +919,11 @@ mod tests {
         let out = render_json(&rep, "");
         assert!(out.contains("\"schema_version\": \"0.1.4\""));
         assert!(!out.contains("\"exposure\""));
-        assert!(out.contains("exposure") && out.contains("session.json"));
+        assert!(
+            out.contains("exposure")
+                && out.contains("session.json")
+                && out.contains("events.ndjson")
+        );
     }
 
     #[test]

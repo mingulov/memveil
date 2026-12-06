@@ -3930,6 +3930,10 @@ def test_all_fixtures_validate_against_schemas():
                            "exposure-030", "session.json"),
               encoding="utf-8") as handle:
         jsonschema.validate(json.load(handle), session_schema)
+    with open(os.path.join(REPO, "tests", "fixtures", "reader",
+                           "mapping-030", "session.json"),
+              encoding="utf-8") as handle:
+        jsonschema.validate(json.load(handle), session_schema)
 
 
 def test_schema_valid_oversized_policy_exists_for_reader_cap():
