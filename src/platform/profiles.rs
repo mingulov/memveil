@@ -18,7 +18,8 @@
 //! release covers nothing.
 
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_MAPPING_INVENTORY,
+    CAP_MAPPING_LIFECYCLE,
 };
 use crate::model::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -852,7 +853,7 @@ fn parse_layout_v012(scan: &mut Scanner<'_>) -> Result<ProfileLayout, Validation
 /// Parse one capabilities[] item: id, status, hooks, reason.
 fn parse_capability(
     scan: &mut Scanner<'_>,
-    allow_census: bool,
+    allow_exposure: bool,
 ) -> Result<ProfileCapability, ValidationError> {
     scan.begin_object("capability")?;
     let mut out = ProfileCapability::default();
@@ -874,7 +875,8 @@ fn parse_capability(
                     && v != CAP_MAPPING_LIFECYCLE
                     && v != CAP_COPY_ACTUAL
                     && v != CAP_CONVERSION_OBSERVE
-                    && !(allow_census && v == CAP_CENSUS)
+                    && !(allow_exposure && v == CAP_CENSUS)
+                    && !(allow_exposure && v == CAP_MAPPING_INVENTORY)
                 {
                     return Err(ValidationError::new("capability.id", "bad enum"));
                 }
@@ -1490,12 +1492,13 @@ pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
         if cap == CAP_ATTEMPT_TRACE {
             continue;
         }
-        // Hookless census wants no tracing bindings: an empty
-        // want list passes only an empty hook list, and any
-        // named hook refuses as binding nothing frozen.
+        // Hookless exposure wants no tracing bindings: an
+        // empty want list passes only an empty hook list,
+        // and any named hook refuses as binding nothing
+        // frozen.
         let wants = if cap == CAP_MAPPING_LIFECYCLE {
             lc_trace()
-        } else if cap == CAP_CENSUS {
+        } else if cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY {
             Vec::new()
         } else {
             cp_trace()
@@ -4020,10 +4023,13 @@ mod tests {
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
         assert_eq!(ps[0].hooks.len(), 9);
-        assert_eq!(ps[0].caps.len(), 4);
+        assert_eq!(ps[0].caps.len(), 5);
         assert_eq!(ps[0].caps[3].id, "census");
         assert_eq!(ps[0].caps[3].status, "candidate");
         assert!(ps[0].caps[3].hooks.is_empty());
+        assert_eq!(ps[0].caps[4].id, "mapping-inventory");
+        assert_eq!(ps[0].caps[4].status, "candidate");
+        assert!(ps[0].caps[4].hooks.is_empty());
         assert_eq!(ps[0].notes.len(), 3);
         assert_eq!(ps[0].layouts.len(), 17);
         assert_eq!(ps[0].hooks[0].kind, "tracepoint");

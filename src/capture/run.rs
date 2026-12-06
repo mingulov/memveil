@@ -32,8 +32,8 @@ use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal}
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES, is_adapter_shipped, is_ordinary_capability,
-    is_planned_capability, split_capability_items,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES, is_adapter_shipped,
+    is_ordinary_capability, is_planned_capability, split_capability_items,
 };
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::EvidenceItem;
@@ -42,7 +42,9 @@ use crate::platform::artifact_files::{join_root, open_bridge_snapshot, restore_c
 use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::capabilities::{attempt_loss_exact, cap_floor_ok, cap_floor_refusal};
 use crate::platform::clock::{MonoClock, check_timens_live};
-use crate::platform::evidence::{KernelInfo, detect_environment, platform_cell_for_guest};
+use crate::platform::evidence::{
+    GuestInfo, KernelInfo, detect_environment, platform_cell_for_guest,
+};
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
@@ -1024,9 +1026,10 @@ struct AdmittedHook {
 
 /// Copy an admitted attempt hook into the decision.
 ///
-/// Hookless requests (census-only) admit no hook: the
-/// decision keeps its default empty hook, offsets, and
-/// tracepoint site instead of probing tracefs.
+/// Hookless requests (census-only, mapping-only, or
+/// both) admit no hook: the decision keeps its default
+/// empty hook, offsets, and tracepoint site instead of
+/// probing tracefs.
 fn apply_hook(out: &mut ScanDecision, admitted: &Option<AdmittedHook>) {
     if let Some(a) = admitted {
         out.hook = a.hook.clone();
@@ -1225,9 +1228,10 @@ pub fn decide_record(
     }
     let mut want_lc = false;
     let mut want_cp = false;
-    // Hookless requests (census-only) admit no attempt
-    // hook: nothing attaches, so tracefs format reads
-    // and offset probes must not gate them.
+    // Hookless requests (census-only, mapping-only, or
+    // both) admit no attempt hook: nothing attaches, so
+    // tracefs format reads and offset probes must not
+    // gate them.
     let mut want_attempt_hook = false;
     for cap in &ask.caps {
         if cap == CAP_MAPPING_LIFECYCLE {
@@ -2039,6 +2043,37 @@ fn run_journal_only<W: WriterSource>(
     collector.run_with_journal(&mut kernel, &mut journal, &mut clock, &mut signal, writer)
 }
 
+/// Map one requested exposure capability to its platform
+/// cell, or refuse when the guest verdict cannot map.
+///
+/// Empty string when the capability was not requested.
+/// Each exposure capability maps independently; a mixed
+/// request refuses as a whole on the first unmappable
+/// channel.
+fn exposure_cell(caps: &[String], cap: &str, guest: &GuestInfo) -> Result<String, String> {
+    if !caps.iter().any(|candidate| candidate == cap) {
+        return Ok(String::new());
+    }
+    match platform_cell_for_guest(guest) {
+        Some(cell) => Ok(cell.to_string()),
+        None => Err(format!(
+            "platform cell unknown for {cap}: guest tech {}",
+            guest.tech
+        )),
+    }
+}
+
+/// True when a journal-ready request takes the ordinary
+/// path (journal armed): attempts always do, and so does
+/// hookless exposure the journal-only path cannot
+/// record (no census or mapping rows there).
+fn journal_takes_ordinary_path(selection_attempts: bool, caps: &[String]) -> bool {
+    selection_attempts
+        || caps
+            .iter()
+            .any(|cap| cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY)
+}
+
 /// Run admission plus collection; return the raw outcome.
 ///
 /// `root` is the evidence root ("" for the live host) and
@@ -2148,12 +2183,7 @@ pub fn run_collector_with<W: WriterSource>(
                 };
             }
             JournalDispatch::Ready(ready) => {
-                // Journal+census mixed requests take the
-                // ordinary path (journal armed, no attempt
-                // hooks): the journal-only path records no
-                // census.
-                let wants_census = precheck.caps.iter().any(|cap| cap == CAP_CENSUS);
-                if !selection.attempts && !wants_census {
+                if !journal_takes_ordinary_path(selection.attempts, &precheck.caps) {
                     return run_journal_only(root, &opts, writer, ready, elf.unwrap_or_default());
                 }
                 ordinary_caps = strip_journal_caps(&opts.capabilities);
@@ -2226,32 +2256,40 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
-    // Census coverage names an exact platform cell: refuse
-    // census requests the guest verdict cannot map before
+    // Exposure coverage names an exact platform cell: refuse
+    // requests the guest verdict cannot map before
     // profiles, attach, or output. Other channels proceed;
     // a mixed request still refuses as a whole, never
     // records its wired half alone.
-    let census_cell = if precheck.caps.iter().any(|cap| cap == CAP_CENSUS) {
-        match platform_cell_for_guest(&env.guest) {
-            Some(cell) => cell.to_string(),
-            None => {
-                return RunResult {
-                    exit_code: EXIT_REFUSAL,
-                    end_reason: String::new(),
-                    outcome: String::new(),
-                    diagnostic: format!(
-                        "platform cell unknown for census: guest tech {}",
-                        env.guest.tech
-                    ),
-                    fix: String::new(),
-                    code: "profile".to_string(),
-                    unknown: false,
-                    trusted: true,
-                };
-            }
+    let census_cell = match exposure_cell(&precheck.caps, CAP_CENSUS, &env.guest) {
+        Ok(cell) => cell,
+        Err(diagnostic) => {
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: String::new(),
+                outcome: String::new(),
+                diagnostic,
+                fix: String::new(),
+                code: "profile".to_string(),
+                unknown: false,
+                trusted: true,
+            };
         }
-    } else {
-        String::new()
+    };
+    let mapping_cell = match exposure_cell(&precheck.caps, CAP_MAPPING_INVENTORY, &env.guest) {
+        Ok(cell) => cell,
+        Err(diagnostic) => {
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: String::new(),
+                outcome: String::new(),
+                diagnostic,
+                fix: String::new(),
+                code: "profile".to_string(),
+                unknown: false,
+                trusted: true,
+            };
+        }
     };
     let profiles = match load_profiles(profiles_dir) {
         Ok(profiles) => profiles,
@@ -2364,6 +2402,7 @@ pub fn run_collector_with<W: WriterSource>(
         device_filter: opts.device.clone(),
         strict: opts.strict,
         census_cell,
+        mapping_cell,
         has_attempt: precheck.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
         ..Default::default()
     };
@@ -2581,10 +2620,10 @@ pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
 mod tests {
     use super::{
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
-        is_load_errno_failure, load_fail_channel, loadcheck_bridge_sha, ownership_warning,
-        parse_requested_caps, refusal_fix, render_provenance, repair_warning_for, resolve_bridge,
-        resolve_channel_object, resolve_object, run_collector_with, split_site,
-        stamp_load_refusal_code,
+        is_load_errno_failure, journal_takes_ordinary_path, load_fail_channel,
+        loadcheck_bridge_sha, ownership_warning, parse_requested_caps, refusal_fix,
+        render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
+        resolve_object, run_collector_with, split_site, stamp_load_refusal_code,
     };
     use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
     use crate::capture::collector::EXIT_REFUSAL;
@@ -2690,6 +2729,13 @@ mod tests {
         assert!(census.ok, "{}", census.err);
         assert_eq!(census.caps, vec!["census".to_string()]);
         assert!(census.unwired.is_empty());
+        let mapping = parse_requested_caps("mapping-inventory");
+        assert!(mapping.ok, "{}", mapping.err);
+        assert_eq!(mapping.caps, vec!["mapping-inventory".to_string()]);
+        assert!(mapping.unwired.is_empty());
+        let both = parse_requested_caps("census,mapping-inventory");
+        assert!(both.ok, "{}", both.err);
+        assert!(both.unwired.is_empty());
         let census_mixed = parse_requested_caps("attempt-trace,census");
         assert!(census_mixed.ok, "{}", census_mixed.err);
         assert!(census_mixed.unwired.is_empty());
@@ -3171,6 +3217,64 @@ mod tests {
     }
 
     #[test]
+    fn journal_mixed_takes_ordinary_path() {
+        fn caps(ids: &[&str]) -> Vec<String> {
+            ids.iter().map(|id| id.to_string()).collect()
+        }
+        // Attempts always take the ordinary path.
+        assert!(journal_takes_ordinary_path(true, &caps(&[])));
+        assert!(journal_takes_ordinary_path(
+            true,
+            &caps(&["conversion-journal"])
+        ));
+        // Hookless exposure takes the ordinary path: the
+        // journal-only path records no census or mapping
+        // rows.
+        assert!(journal_takes_ordinary_path(false, &caps(&["census"])));
+        assert!(journal_takes_ordinary_path(
+            false,
+            &caps(&["mapping-inventory"])
+        ));
+        assert!(journal_takes_ordinary_path(
+            false,
+            &caps(&["conversion-journal", "census", "mapping-inventory"])
+        ));
+        // Journal alone stays journal-only.
+        assert!(!journal_takes_ordinary_path(
+            false,
+            &caps(&["conversion-journal"])
+        ));
+        assert!(!journal_takes_ordinary_path(false, &caps(&[])));
+    }
+
+    #[test]
+    fn service_mapping_only_skips_tracing_admission() {
+        // Hookless mapping admits on a host with no
+        // tracefs, no BTF, and no config: the snapshot
+        // reads /proc and sysfs, so the tracing stack
+        // must not gate it.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            &fixture("tests/fixtures/scan/profiles/mapping-ref.json"),
+            true,
+            "",
+            "",
+            "",
+            "mapping-inventory",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(decision.ok, "{}", decision.refusal);
+        assert_eq!(decision.kind, "candidate");
+        assert_eq!(decision.off_loc, -1);
+        assert!(decision.tp_system.is_empty());
+        assert_eq!(decision.measured_format.state, "unmeasured");
+    }
+
+    #[test]
     fn service_attempt_still_needs_tracepoint_format() {
         // The hookless skip is census-only: attempt-trace
         // on the same bare root refuses naming the
@@ -3228,6 +3332,34 @@ mod tests {
     }
 
     #[test]
+    fn service_fallback_refuses_undeclared_mapping() {
+        // Scan mode without an explicit profile: the only
+        // manifest profile never declared
+        // mapping-inventory, so the partial fallback must
+        // refuse instead of recording under it.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            "",
+            false,
+            "",
+            "",
+            "",
+            "mapping-inventory",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("unsupported by"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
     fn service_fallback_refuses_hooked_census_doc() {
         // A doc declaring census with hooks binds nothing
         // frozen: the in-loop tracing check skips it, and
@@ -3258,6 +3390,37 @@ mod tests {
     }
 
     #[test]
+    fn service_fallback_refuses_hooked_mapping_doc() {
+        // A doc declaring mapping-inventory with hooks
+        // binds nothing frozen: the in-loop tracing
+        // check skips it, and the fallback must not
+        // admit it leniently.
+        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/mapping-hooked.json"))
+            .expect("read doc");
+        let doc = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &[doc],
+            "",
+            false,
+            "",
+            "",
+            "",
+            "mapping-inventory",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("binds no frozen")
+                || decision.refusal.contains("not a tracing hook"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
     fn service_run_census_cell_unknown_refuses() {
         // Census on a contradicted guest verdict refuses
         // naming the gap before profiles, attach, or output:
@@ -3275,6 +3438,31 @@ mod tests {
         assert_eq!(out.code, "profile");
         assert!(
             out.diagnostic.contains("platform cell unknown for census"),
+            "{}",
+            out.diagnostic
+        );
+        assert!(out.trusted);
+    }
+
+    #[test]
+    fn service_run_mapping_cell_unknown_refuses() {
+        // Mapping on a contradicted guest verdict refuses
+        // naming the gap before profiles, attach, or output:
+        // coverage names an exact cell or nothing.
+        let mut opts = run_opts();
+        opts.capabilities = "mapping-inventory".to_string();
+        let mut writer = NullWriter;
+        let out = run_collector_with(
+            &fixture("tests/fixtures/capabilities/conflicting-evidence"),
+            "/nonexistent-profiles-dir-xyz",
+            opts,
+            &mut writer,
+        );
+        assert_eq!(out.exit_code, EXIT_REFUSAL);
+        assert_eq!(out.code, "profile");
+        assert!(
+            out.diagnostic
+                .contains("platform cell unknown for mapping-inventory"),
             "{}",
             out.diagnostic
         );

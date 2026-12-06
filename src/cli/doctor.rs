@@ -31,7 +31,7 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_MAPPING_LIFECYCLE, is_adapter_shipped, is_planned_capability,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, is_adapter_shipped, is_planned_capability,
 };
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::platform::btf::read_object_map_bytes;
@@ -814,13 +814,15 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             out.caps.push(entry);
             continue;
         }
-        // Hookless caps check alone: pairing census with
-        // the attempt channel would demand tracepoint
-        // interfaces the channel never uses.
+        // Hookless caps check alone: pairing census or
+        // mapping with the attempt channel would demand
+        // tracepoint interfaces the channel never uses.
         let want = if cap == CAP_ATTEMPT_TRACE {
             CAP_ATTEMPT_TRACE.to_string()
         } else if cap == CAP_CENSUS {
             CAP_CENSUS.to_string()
+        } else if cap == CAP_MAPPING_INVENTORY {
+            CAP_MAPPING_INVENTORY.to_string()
         } else {
             format!("attempt-trace,{cap}")
         };
@@ -3162,6 +3164,68 @@ mod tests {
         let rep = assess_doctor(&bare);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "census");
+        assert_eq!(rep.caps[0].status, "available-load-unchecked");
+    }
+
+    #[test]
+    fn doctor2_mapping_cell_rows() {
+        // A contradicted guest verdict refuses the
+        // mapping row with the cell gap instead of
+        // claiming a cell.
+        let conflicted = doctor2_opts(
+            fx("conflicting-evidence"),
+            profiles_dir(),
+            "mapping-inventory",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&conflicted);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "mapping-inventory");
+        assert_eq!(rep.caps[0].status, "unavailable");
+        assert!(
+            rep.caps[0]
+                .reason
+                .contains("platform cell unknown for mapping-inventory"),
+            "{}",
+            rep.caps[0].reason
+        );
+        assert_eq!(rep.caps[0].reason_code, "profile");
+        assert_eq!(rep.verdict, "unavailable");
+        // An ordinary verdict lets mapping reach admission.
+        let ordinary = doctor2_opts(
+            fx("ordinary-7.0"),
+            profiles_dir(),
+            "mapping-inventory",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&ordinary);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "mapping-inventory");
+        assert_ne!(rep.caps[0].status, "unsupported");
+        assert_ne!(rep.caps[0].reason_code, "unsupported");
+    }
+
+    #[test]
+    fn doctor2_mapping_skips_tracing_check() {
+        // The mapping row checks mapping alone: on a
+        // host with no tracefs and no BTF the row stays
+        // usable instead of inheriting the attempt
+        // channel's interfaces.
+        let bare = doctor2_opts(
+            fx("ordinary-7.0-notracing"),
+            profiles_dir(),
+            "mapping-inventory",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&bare);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "mapping-inventory");
         assert_eq!(rep.caps[0].status, "available-load-unchecked");
     }
 

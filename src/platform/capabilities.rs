@@ -7,7 +7,8 @@
 
 use super::evidence::{parse_kernel_triple, triple_ge};
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_MAPPING_INVENTORY,
+    CAP_MAPPING_LIFECYCLE,
 };
 
 /// Lowest `major.minor` serving one capability id.
@@ -15,14 +16,15 @@ use crate::model::exposure::{
 /// Attempt-trace rides the tracepoint that is stable from
 /// 6.0 on; lifecycle, copy, and the conversion journal need
 /// the tracing interfaces verified from 6.11 on. Census
-/// needs no hooks and rides the record floor; per-half
-/// degradation handles absent pool files. Unknown ids
-/// need nothing because no gate admits them.
+/// and mapping-inventory need no hooks and ride the
+/// record floor; per-half degradation handles absent
+/// pool files. Unknown ids need nothing because no gate
+/// admits them.
 pub fn cap_floor_need(cap_id: &str) -> String {
     if cap_id == CAP_ATTEMPT_TRACE {
         return "6.0".to_string();
     }
-    if cap_id == CAP_CENSUS {
+    if cap_id == CAP_CENSUS || cap_id == CAP_MAPPING_INVENTORY {
         return "6.0".to_string();
     }
     if cap_id == CAP_MAPPING_LIFECYCLE {
@@ -95,6 +97,13 @@ mod tests {
         assert!(cap_floor_ok("census", "6.0.19"));
         assert!(!cap_floor_ok("census", "5.15.0"));
         assert_eq!(cap_floor_need("census"), "6.0");
+    }
+
+    #[test]
+    fn cap_floor_mapping_60() {
+        assert!(cap_floor_ok("mapping-inventory", "6.0.19"));
+        assert!(!cap_floor_ok("mapping-inventory", "5.15.0"));
+        assert_eq!(cap_floor_need("mapping-inventory"), "6.0");
     }
 
     #[test]

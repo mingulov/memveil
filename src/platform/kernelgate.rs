@@ -608,13 +608,16 @@ pub fn kernel_gate(
         }
     }
     // Hookless requests skip the tracing stack: census
-    // reads pool files and persisted counters, never
-    // tracefs, ftrace, or BPF hooks. Any non-census
-    // capability keeps the full gate; future hookless
-    // caps extend the skip set.
+    // reads pool files and persisted counters, mapping
+    // reads /proc and sysfs snapshots, never tracefs,
+    // ftrace, or BPF hooks. Any other capability keeps
+    // the full gate; future hookless caps extend the
+    // skip set.
     let mut want_tracing = false;
     for cap in caps {
-        if cap != crate::model::exposure::CAP_CENSUS {
+        if cap != crate::model::exposure::CAP_CENSUS
+            && cap != crate::model::exposure::CAP_MAPPING_INVENTORY
+        {
             want_tracing = true;
             break;
         }

@@ -1036,11 +1036,14 @@ pub fn preflight_state(reader: &EvidenceReader, path: &str) -> i32 {
 
 /// True when `path` is an allowlisted preflight directory listing.
 ///
-/// Only `/sys/block` (partition-parent scan) and `.../slaves`
-/// (topology walk) list; every other allowlisted path reads
-/// as a file.
-fn preflight_listable(path: &str) -> bool {
+/// Only `/sys/block` (partition-parent scan), `.../slaves`
+/// (topology walk), and the mapping-inventory bus device
+/// dirs list; every other allowlisted path reads as a file.
+fn evidence_listable(path: &str) -> bool {
     if path == "/sys/block" {
+        return true;
+    }
+    if path == "/sys/bus/pci/devices" || path == "/sys/bus/dax/devices" {
         return true;
     }
     if !preflight_path_allowed(path) {
@@ -1134,7 +1137,7 @@ pub fn list_preflight_dir(
     path: &str,
     cap: usize,
 ) -> Result<Vec<String>, EvidenceError> {
-    if !preflight_listable(path) {
+    if !evidence_listable(path) {
         return Err(EvidenceError::new(
             E_DENIED,
             format!("{path}: not an allowlisted preflight listing"),

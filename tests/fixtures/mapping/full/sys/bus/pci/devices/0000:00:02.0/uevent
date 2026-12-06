@@ -1,0 +1,2 @@
+DRIVER=fixture
+PCI_SLOT_NAME=0000:00:02.0

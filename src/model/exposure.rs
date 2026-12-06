@@ -416,7 +416,7 @@ pub fn is_planned_capability(value: &str) -> bool {
 /// ordinary always records, journal refuses on its own
 /// channel-less path. Each capability batch flips its id
 /// here when the adapter, admission, and tests land.
-pub const SHIPPED_ADAPTERS: [&str; 1] = [CAP_CENSUS];
+pub const SHIPPED_ADAPTERS: [&str; 2] = [CAP_CENSUS, CAP_MAPPING_INVENTORY];
 
 /// True when the planned channel's collection adapter shipped.
 pub fn is_adapter_shipped(value: &str) -> bool {

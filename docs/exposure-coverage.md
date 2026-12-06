@@ -9,17 +9,23 @@ capability, source, platform, record, reason, reservation,
 exit and scenario entries. The two stay in lockstep; when
 they disagree, the catalog wins and this document is fixed.
 
-The `census` capability ships: `record --capability
-census` runs a hookless sweep on profiles that declare
-it (candidate status: pool files and event counts are
-read passively, semantics unproven) and writes a 0.3.0
-session with a coverage row plus byte and count baseline
-samples. The other six capabilities below parse and
-refuse as having no record channel (exit 3) until their
-adapters land with test evidence on an admitted cell;
-the reserved journal names refuse the same way.
-Ordinary-Linux evidence never qualifies a
-confidential-guest claim.
+The `census` and `mapping-inventory` capabilities
+ship: `record --capability census` runs a hookless
+sweep on profiles that declare it (candidate status:
+pool files and event counts are read passively,
+semantics unproven) and writes a 0.3.0 session with a
+coverage row plus byte and count baseline samples, and
+`record --capability mapping-inventory` runs a hookless
+mapping scan on profiles that declare it (candidate
+status: `/proc/iomem` and bus listings are read
+passively, semantics unproven) and writes a 0.3.0
+session with a coverage row, a count baseline sample,
+and one fact event per MMIO/DAX entry. The other five
+capabilities below parse and refuse as having no record
+channel (exit 3) until their adapters land with test
+evidence on an admitted cell; the reserved journal
+names refuse the same way. Ordinary-Linux evidence
+never qualifies a confidential-guest claim.
 
 ## Capability families
 
@@ -225,8 +231,8 @@ differently:
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
 | Journal (opt-in) | `conversion-observe`, `conversion-journal` | Never required, and never implied by the default or `all` | Parses, then refuses: no record channel exists yet |
-| Shipped exposure | `census` | None: the hookless sweep attaches nothing and needs no attempt base | Selects on profiles declaring it (candidate); exposure-only runs record no attempts |
-| Planned exposure | `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces`, `mapping-inventory`, `exposure-context` | None yet | Parses, then refuses: no record channel exists yet |
+| Shipped exposure | `census`, `mapping-inventory` | None: a hookless sweep or scan attaches nothing and needs no attempt base | Selects on profiles declaring it (candidate); exposure-only runs record no attempts |
+| Planned exposure | `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces`, `exposure-context` | None yet | Parses, then refuses: no record channel exists yet |
 
 Any selection containing an ordinary channel keeps the
 existing attempt dependency, as does legacy input on an

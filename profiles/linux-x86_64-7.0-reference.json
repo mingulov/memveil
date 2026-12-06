@@ -125,6 +125,12 @@
       "status": "candidate",
       "hooks": [],
       "reason": "Candidate hookless census sweep; pool files and event counts are read passively, semantics are unproven under this profile."
+    },
+    {
+      "id": "mapping-inventory",
+      "status": "candidate",
+      "hooks": [],
+      "reason": "Candidate hookless mapping scan; /proc/iomem and bus listings are read passively, semantics are unproven under this profile."
     }
   ],
   "notes": [

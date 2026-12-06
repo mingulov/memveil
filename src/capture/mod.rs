@@ -14,6 +14,7 @@ pub mod lifecycle;
 pub mod live;
 pub mod liveness;
 pub mod loadcheck;
+pub mod mapping_scan;
 pub mod normalize;
 pub mod pools;
 pub mod reader;

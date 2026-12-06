@@ -229,6 +229,29 @@ fn mixed_ordinary_census_selects_with_hook() {
     expect_selected(&outcome, &["attempt-trace", "census"], true, None);
 }
 
+// case: mapping-selected
+#[test]
+fn shipped_mapping_selects_cleanly() {
+    let outcome = resolve_cli_selection(&request(Some("mapping-inventory"), None, false));
+    expect_selected(&outcome, &["mapping-inventory"], false, None);
+}
+
+// case: mixed-ordinary-mapping
+#[test]
+fn mixed_ordinary_mapping_selects_with_hook() {
+    let outcome = resolve_cli_selection(&request(
+        Some("attempt-trace,mapping-inventory"),
+        None,
+        false,
+    ));
+    expect_selected(
+        &outcome,
+        &["attempt-trace", "mapping-inventory"],
+        true,
+        None,
+    );
+}
+
 #[test]
 fn every_unwired_channel_refuses_channel_less() {
     for id in [
@@ -236,7 +259,6 @@ fn every_unwired_channel_refuses_channel_less() {
         "dma-paths",
         "shared-buffers",
         "host-interfaces",
-        "mapping-inventory",
         "exposure-context",
     ] {
         let outcome = resolve_cli_selection(&request(Some(id), None, false));

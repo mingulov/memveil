@@ -1217,7 +1217,7 @@ suite_profiles() {
         --object "copy-actual=$ROOT/tests/fixtures/elf/cp-ok.o" \
         --check "$ROOT/tests/fixtures/scan/profiles-core/core-ref.json" \
         || return 1
-    # Shipped profiles stay schema 0.1.2 with a non-empty
+    # Shipped profiles stay schema 0.1.3 with a non-empty
     # curated layout set (admission-enforced against live
     # BTF). The C-object equality leg retired with the C
     # build: Aya objects carry no core_relo records, so
@@ -1232,7 +1232,7 @@ suite_profiles() {
 import json
 import sys
 doc = json.load(open(sys.argv[1]))
-assert doc.get("schema_version") == "0.1.2", "schema drift"
+assert doc.get("schema_version") == "0.1.3", "schema drift"
 layouts = doc.get("layouts")
 assert isinstance(layouts, list) and layouts, "layouts emptied"
 EOF

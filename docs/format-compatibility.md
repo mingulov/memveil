@@ -23,7 +23,8 @@ Events 0.1.2 adds true-only copy markers `pool_private` and
 legacy-kind shapes are byte-identical to 0.1.2, and fact lines require
 an exposure session (refused otherwise). Profile 0.1.2 adds CO-RE-derived layouts checked by
 kind and size instead of exact offsets. Profile 0.1.3 adds the `census`
-capability id for hookless exposure admission. Session 0.1.1 requires terminal
+and `mapping-inventory` capability ids for hookless exposure admission.
+Session 0.1.1 requires terminal
 `stop` evidence; 0.1.2 adds optional correlation relations; 0.1.3 adds the
 optional record verdict and `drain_completed`/`submit_after_drain` stop keys.
 Session 0.1.5 adds the optional `capture.filters.matched` key for filters
