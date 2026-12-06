@@ -1103,6 +1103,14 @@ pub fn partial_record_definitive(
         if exposure_line && keys.iter().any(|key| key == "observer_context") {
             return true;
         }
+        // Fact records exist only on the exposure line
+        // version (complete-path rule): complete kind
+        // and legacy label prove corruption even when
+        // the value cut drops the member from the
+        // rebuilt subdocument below.
+        if has_kind && kind == "exposure_fact" && !exposure_line {
+            return true;
+        }
     }
     for (i, m) in members.iter().enumerate() {
         let key = &keys[i];
@@ -3111,6 +3119,18 @@ mod tests {
             false,
             true
         ));
+        // The literal key-only cut (colon, no value at
+        // all) reads the same way.
+        let at = with_observer
+            .find("\"observer_context\":")
+            .expect("observer key present")
+            + "\"observer_context\":".len();
+        assert!(partial_record_definitive(
+            &with_observer.as_bytes()[..at],
+            "mapping-2-session",
+            false,
+            true
+        ));
         // The same cut without the observer stays
         // recoverable: only absent members are missing.
         let clean_cut = prefix_before(&fact, "\"data\"");
@@ -3167,6 +3187,25 @@ mod tests {
         // after the data stays recoverable.
         assert!(!partial_record_definitive(
             &cut_last(&fact),
+            "mapping-2-session",
+            false,
+            true
+        ));
+        // Complete kind and legacy label prove corruption
+        // even when the value cut drops later members
+        // from the rebuilt subdocument.
+        let bare = b"{\"schema_version\":\"0.1.2\",\"kind\":\"exposure_fact\",\"source\":{";
+        assert!(partial_record_definitive(
+            bare,
+            "mapping-2-session",
+            false,
+            false
+        ));
+        // ... while the 0.3.0-labeled twin stays
+        // recoverable: only absent members are missing.
+        let bare_ok = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"source\":{";
+        assert!(!partial_record_definitive(
+            bare_ok,
             "mapping-2-session",
             false,
             true

@@ -1847,7 +1847,7 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
     // definitively invalid even when truncated past it.
     // (Legacy versions keep the block; journal scoping
     // stays payload-dependent below.)
-    if out.has_observer && line_version == EXPOSURE_EVENT_VERSION {
+    if out.has_observer && has_version && line_version == EXPOSURE_EVENT_VERSION {
         return Err(ValidationError::new(
             "observer_context",
             "forbidden on line version 0.3.0",
@@ -1857,7 +1857,9 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
     // version: a legacy-labeled fact kind refuses here
     // (not only in the data arm below) so truncated
     // tails read definitive instead of recoverable.
-    if out.kind == "exposure_fact" && line_version != EXPOSURE_EVENT_VERSION {
+    // Both gates need a known version: with the label
+    // itself cut, a 0.3.0 completion stays possible.
+    if has_version && out.kind == "exposure_fact" && line_version != EXPOSURE_EVENT_VERSION {
         return Err(ValidationError::new(
             "exposure_fact",
             "needs line version 0.3.0",
