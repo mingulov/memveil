@@ -1411,7 +1411,7 @@ def run_topwalk(gate):
     print(f"guest_lifecycle: topwalk exported top_exit={rc}")
 
 
-BUNDLE_VERSION = "0.2.0"
+BUNDLE_VERSION = "0.3.0"
 
 
 def bundle_run_inputs(repo):
@@ -1450,7 +1450,7 @@ def bundle_record_argv(bundle_bin, objects, profile, cap):
 def run_bundle(gate):
     """Shipped bundle, three phases, extracted-binary report.
 
-    Extracts dist/memveil-0.2.0.tar.gz, verifies every
+    Extracts dist/memveil-0.3.0.tar.gz, verifies every
     file against MANIFEST.json (no symlinks, exact set, exact
     hashes), and proves the shipped BPF copies equal the
     build, then runs the bundle record with all three channels

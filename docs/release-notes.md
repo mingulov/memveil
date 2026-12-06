@@ -1,12 +1,77 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil 0.2.0 release notes (development bundle)
+# MemVeil 0.3.0 release notes (development bundle)
+
+Status: **attempt/lifecycle/copy/census/mapping development
+preview**. The version names development bytes and schema
+compatibility, not a qualified full release. The [capability
+table](support.md#capabilities-by-mode) is the support contract
+for shipping collection, offline analysis, and laboratory work.
+
+0.3.0 adds census and mapping-inventory exposure channels on the
+shared 0.3.0 fact envelope: hookless sweep/scan collection from
+6.0 up with no hook or BTF requirement, exposure-only runs that
+attach nothing, and report rendering of the new evidence.
+Unwired capability ids (exposure-context, dma-paths,
+shared-buffers, object-lifetimes, host-interfaces) refuse
+honestly with exit 3; full compare and `--policy` stay planned
+for 0.4.0. The 0.2.0 notes below stay as the history of that
+prerelease.
+
+## What this bundle contains (0.3.0)
+
+- Everything in the 0.2.0 bundle: SWIOTLB bounce-attempt capture,
+  mapping lifetimes, executed copies, pool samples, offline
+  report/top/doctor, source/runtime packaging.
+- `record --capability census`: hookless existing-sharing sweep
+  with an honest late-attach baseline; unknown classes stay
+  omitted, never zeroed.
+- `record --capability mapping-inventory`: hookless MMIO/DAX/PCI
+  snapshot scan persisted as `exposure_fact` event lines.
+- Truncated-tail recovery verdicts and session admission for
+  determined members (sequence order, session window, budgets,
+  identities); see the support envelope for the exact rules.
+
+## Known issues (0.3.0)
+
+> **What this RnD release is — and is not**
+>
+> MemVeil 0.3.0 is a research-and-development preview for
+> explaining SWIOTLB bounce behaviour and guest-view sharing
+> from inside an ordinary x86-64 Linux guest.
+> - **Not qualified on confidential VMs.** Collection is not
+>   qualified on AMD SEV-SNP, Intel TDX, or Hyper-V
+>   confidential guests. One historical SEV-SNP run exists
+>   (older binary); TDX has not been run.
+>   Ordinary-Linux results do not transfer. MemVeil performs
+>   **no attestation** and its output is **not evidence about
+>   what a host or hypervisor did or could read**.
+> - **Exposure facts are point samples.** A census sweep or
+>   mapping scan never proves absence over the capture
+>   window, and guest-view inventory is never hardware
+>   truth. Compared values refuse across differing windows,
+>   profiles, or bounded scans.
+> - **Attempts are not copies.** `bounce_attempts` counts
+>   tries; only the copy channel reports bytes actually
+>   copied. **Unmapping is not erasure or re-privatization.**
+> - **Exit 0 does not mean a complete measurement.**
+>   `record`, `report`, and `top` exit 0 for valid output
+>   with *partial* evidence; see the 0.2.0 notes below
+>   for the full partial-evidence discipline, which
+>   still applies.
+>
+> The hardened 0.3.0 ordinary-Linux preview does not
+> qualify confidential collection; a later release must
+> earn real SNP I/O and owned conversion/reversion
+> evidence for its exact packaged bytes.
+
+## MemVeil 0.2.0 notes (history)
 
 Status: **attempt/lifecycle/copy development preview**. The version names
 development bytes and schema compatibility, not a qualified full release.
 The [capability table](support.md#capabilities-by-mode) is the support
 contract for shipping collection, offline analysis, and laboratory work.
 
-0.2.0 rebuilds the userspace in Rust: collection, CLI, and reporting
+The 0.2.0 line rebuilt the userspace in Rust: collection, CLI, and reporting
 come from the Cargo workspace, the BPF loader is statically linked,
 and the inspection objects are embedded in the binary. The 0.1.0
 bundle notes below stay as the history of that prerelease.
@@ -294,11 +359,12 @@ profiles accept `0.1.1`/`0.1.2`, and receipts remain `0.1.0`.
 Session/report `0.1.4` implement integrity with event `0.1.2`
 unchanged. Session/event/report `0.2.0` are the conversion
 request/result journal line: readable, not produced (no admitted
-journal profile). The hardened 0.2.0 ordinary-Linux
-preview does not qualify confidential collection; a later release must
-earn real SNP I/O and owned conversion/reversion evidence for its exact
-packaged bytes.
-The broader 0.3.0 security milestone remains separate.
+journal profile). The hardened 0.2.0-era ordinary-Linux
+preview did not qualify confidential collection; the 0.3.0
+section above carries the current claim.
+(The broader 0.3.0 security milestone named here at the time
+was later rescoped: 0.3.0 ships census/mapping-inventory, and
+the security families moved to the 0.4.0 backlog.)
 
 Normal successful `record`, `report` and `top` output returns 0 even with
 partial evidence; `--strict` returns 4 unless complete. Current legacy tail

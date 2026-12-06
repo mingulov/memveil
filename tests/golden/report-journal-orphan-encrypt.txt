@@ -2,7 +2,7 @@ summary: conversion journal 1 requests (1 successes, 0 failures), 0 unmatched ex
 summary scope: proves conversion requests were counted; does not prove conversions took effect, state changed, or bytes were shared
 verdict: partial_unknown_loss (loss >=0.00%, 0 delivered)
 integrity: verified (verified bytes=690, events=1); literal capture bytes match SHA-256; no authenticity claim
-memveil report journal-orphan-encrypt (synthetic, engine memveil-0.2.0)
+memveil report journal-orphan-encrypt (synthetic, engine memveil-0.3.0)
 window: [1000000000,2500000000)
 duration: 1.500000000 s (1500000000 ns)
 environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0

@@ -190,7 +190,7 @@ VERSION_COPIES = (
     ("docs/release-notes.md",
      r"# MemVeil (\d+\.\d+\.\d+) release notes"),
     ("docs/release-notes.md",
-     r"^(\d+\.\d+\.\d+) rebuilds the userspace in Rust"),
+     r"^(\d+\.\d+\.\d+) adds census and mapping-inventory"),
     ("docs/release-notes.md",
      r"The hardened (\d+\.\d+\.\d+) ordinary-Linux"),
     ("docs/support.md",

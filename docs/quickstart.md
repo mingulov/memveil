@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil quickstart (development bundle 0.2.0)
+# MemVeil quickstart (development bundle 0.3.0)
 
 MemVeil captures swiotlb bounce **attempts**, mapping **lifetimes**,
 and executed **copies** on x86-64 Linux and replays them offline as
@@ -28,9 +28,9 @@ extra lifecycle/copy channels.
 
 ## 1. Extract and check the version
 
-    tar -xzf memveil-0.2.0.tar.gz
-    cd memveil-0.2.0
-    ./bin/memveil version        # memveil-0.2.0, exit 0
+    tar -xzf memveil-0.3.0.tar.gz
+    cd memveil-0.3.0
+    ./bin/memveil version        # memveil-0.3.0, exit 0
     ./bin/memveil help           # verb list, exit 0
 
 This flow uses the tarball binary, which is byte-identical

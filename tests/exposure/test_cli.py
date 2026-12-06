@@ -139,13 +139,13 @@ FORBIDDEN_CONCLUSIONS = (
 # catalog edit cannot silently move an id.
 ORDINARY = ("attempt-trace", "mapping-lifecycle", "copy-actual")
 JOURNAL = ("conversion-observe", "conversion-journal")
-PLANNED = ("census", "object-lifetimes", "dma-paths",
+PLANNED = ("object-lifetimes", "dma-paths",
            "shared-buffers", "host-interfaces",
-           "mapping-inventory", "exposure-context")
+           "exposure-context")
 # Planned ids whose adapter shipped: they select cleanly
 # instead of refusing channel-less. Mirrors the model's
 # SHIPPED_ADAPTERS; each capability batch extends both.
-SHIPPED = ("census",)
+SHIPPED = ("census", "mapping-inventory")
 DEFAULT_IDS = ("attempt-trace",)
 
 # Device names are 1..256 characters, mirroring the
@@ -204,7 +204,7 @@ def expect_selection(sel):
         ids = []
         for item in items:
             if item not in ORDINARY and item not in JOURNAL \
-                    and item not in PLANNED:
+                    and item not in PLANNED and item not in SHIPPED:
                 return {"exit": 2, "reason": "unknown-capability",
                         "selected": [],
                         "requires_attempt_hook": False,

@@ -1,9 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Exposure coverage beyond SWIOTLB
 
-This document freezes what the planned 0.3.0 security
-capabilities cover, what each claim requires, and what
-stays unknown. The machine-readable companion is the
+This document freezes what the 0.3.0 exposure
+capabilities (census, mapping-inventory) cover, what each
+claim requires, and what stays unknown. Wider security
+families moved to the 0.4.0 backlog when 0.3.0's scope
+froze. The machine-readable companion is the
 [exposure catalog](../profiles/exposure/catalog.json):
 capability, source, platform, record, reason, reservation,
 exit and scenario entries. The two stay in lockstep; when

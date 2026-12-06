@@ -702,7 +702,7 @@ Example:
   sudo memveil bind-profile --output my-host.json --object attempt.bpf.o
   sudo memveil bind-profile --output my-host.json --object attempt.bpf.o --profile-id my-host
 "#;
-    const VERSION_OUT: &str = r#"memveil-0.2.0
+    const VERSION_OUT: &str = r#"memveil-0.3.0
 "#;
     let cases: &[(&[&str], &str, i32)] = &[
         (&["--help"], TOP_HELP, 0),

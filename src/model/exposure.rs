@@ -405,7 +405,8 @@ pub fn is_journal_capability(value: &str) -> bool {
     is_one_of(value, &JOURNAL_CAPABILITIES)
 }
 
-/// True for a planned exposure channel.
+/// True for an exposure-family channel, planned or shipped; pair
+/// with [`is_adapter_shipped`] to tell the two apart.
 pub fn is_planned_capability(value: &str) -> bool {
     is_one_of(value, &PLANNED_CAPABILITIES)
 }
@@ -1530,6 +1531,7 @@ mod tests {
         let mut ordinary = Vec::new();
         let mut journal = Vec::new();
         let mut planned = Vec::new();
+        let mut shipped = Vec::new();
         for entry in entries {
             let Json::Obj(fields) = entry else {
                 panic!("capability entry is an object");
@@ -1560,16 +1562,20 @@ mod tests {
                     assert_eq!(status, "reserved", "id {id}");
                     journal.push(id);
                 }
-                "exposure" => {
-                    assert_eq!(status, "planned", "id {id}");
-                    planned.push(id);
-                }
+                "exposure" => match status.as_str() {
+                    "implemented" => shipped.push(id),
+                    "planned" => planned.push(id),
+                    other => panic!("exposure catalog status '{other}'"),
+                },
                 other => panic!("unknown catalog kind '{other}'"),
             }
         }
         assert_eq!(ordinary, ORDINARY_CAPABILITIES.to_vec());
         assert_eq!(journal, JOURNAL_CAPABILITIES.to_vec());
-        assert_eq!(planned, PLANNED_CAPABILITIES.to_vec());
+        assert_eq!(shipped, SHIPPED_ADAPTERS.to_vec());
+        let mut want_planned: Vec<&str> = PLANNED_CAPABILITIES.to_vec();
+        want_planned.retain(|id| !SHIPPED_ADAPTERS.contains(id));
+        assert_eq!(planned, want_planned);
     }
 
     #[test]
