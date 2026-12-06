@@ -1853,6 +1853,16 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
             "forbidden on line version 0.3.0",
         ));
     }
+    // Fact records exist only on the exposure line
+    // version: a legacy-labeled fact kind refuses here
+    // (not only in the data arm below) so truncated
+    // tails read definitive instead of recoverable.
+    if out.kind == "exposure_fact" && line_version != EXPOSURE_EVENT_VERSION {
+        return Err(ValidationError::new(
+            "exposure_fact",
+            "needs line version 0.3.0",
+        ));
+    }
     if !has_version || !has_session || !has_seq || !has_ts || !has_kind || !has_source || !has_data
     {
         return Err(ValidationError::new("event", "missing field"));

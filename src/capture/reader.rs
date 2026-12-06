@@ -1138,8 +1138,18 @@ pub fn partial_record_definitive(
             }
             if key == "data" && !is_arr {
                 if has_kind {
+                    // Complete data validates under the
+                    // line's own complete version when
+                    // known (a valid 0.3.0 fact tail must
+                    // not read definitive); unknown
+                    // versions keep the legacy default.
+                    let check_version = if has_version {
+                        version.as_str()
+                    } else {
+                        EVENT_SCHEMA_VERSION
+                    };
                     let mut dummy = Event::default();
-                    if parse_data_span(&kind, span, EVENT_SCHEMA_VERSION, &mut dummy).is_err() {
+                    if parse_data_span(&kind, span, check_version, &mut dummy).is_err() {
                         return true;
                     }
                 } else if !parse_all_kinds(span) {
@@ -3092,6 +3102,15 @@ mod tests {
             false,
             true
         ));
+        // The key alone proves the block even when its
+        // value is cut: no completion removes the key.
+        let key_only = prefix_before(&with_observer, "\"cpu\"");
+        assert!(partial_record_definitive(
+            &key_only,
+            "mapping-2-session",
+            false,
+            true
+        ));
         // The same cut without the observer stays
         // recoverable: only absent members are missing.
         let clean_cut = prefix_before(&fact, "\"data\"");
@@ -3132,6 +3151,25 @@ mod tests {
             sid,
             true,
             false
+        ));
+        // A legacy-labeled fact kind is already refused
+        // on the complete path: the cut tail reads
+        // definitive, never recoverable.
+        let legacy_fact = fact.replacen("\"0.3.0\"", "\"0.1.2\"", 1);
+        assert!(partial_record_definitive(
+            &prefix_before(&legacy_fact, "\"data\""),
+            "mapping-2-session",
+            false,
+            false
+        ));
+        // Complete fact data on a 0.3.0 tail validates
+        // under its own version: a valid prefix cut
+        // after the data stays recoverable.
+        assert!(!partial_record_definitive(
+            &cut_last(&fact),
+            "mapping-2-session",
+            false,
+            true
         ));
         let missing_backend = line.replace(", \"backend\": \"synthetic\"", "");
         assert!(partial_record_definitive(
