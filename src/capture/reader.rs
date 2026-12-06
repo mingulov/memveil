@@ -30,9 +30,11 @@
 //! contiguous sequences before integrity_verified becomes true at checked
 //! EOF.
 
+use crate::model::common::parse_u64_field;
 use crate::model::event::{
     EVENT_SCHEMA_VERSION, EVENT_SCHEMA_VERSION_PREV, Event, parse_data_span, parse_event,
-    parse_observer, parse_snapshot_scope, parse_source,
+    parse_fact_channel, parse_fact_interval, parse_fact_quality, parse_observer,
+    parse_snapshot_scope, parse_source,
 };
 use crate::model::exposure::EXPOSURE_EVENT_VERSION;
 use crate::model::integrity::{
@@ -630,6 +632,21 @@ fn scope_field_known(key: &str) -> bool {
     matches!(key, "device_id" | "profile_id")
 }
 
+fn interval_field_known(key: &str) -> bool {
+    matches!(key, "start" | "end" | "uncertainty")
+}
+
+fn quality_field_known(key: &str) -> bool {
+    matches!(
+        key,
+        "detail" | "aggregate" | "identity" | "baseline" | "terminal"
+    )
+}
+
+fn channel_field_known(key: &str) -> bool {
+    matches!(key, "status" | "loss_count")
+}
+
 /// Mirror of the per-kind data parsers' accepted keys.
 fn data_field_known(kind: &str, key: &str) -> bool {
     match kind {
@@ -665,6 +682,10 @@ fn data_field_known(kind: &str, key: &str) -> bool {
                 "operation_id" | "mapping_id" | "offset_known" | "offset" | "length"
             )
         }
+        // Transition rows cover both wire shapes: the legacy
+        // region fields and the 0.2.0 journal payload keys. The
+        // joint search below pins the exact version, so listing
+        // both here only admits the key into that exact check.
         "transition_result" => matches!(
             key,
             "region_id"
@@ -676,6 +697,21 @@ fn data_field_known(kind: &str, key: &str) -> bool {
                 | "address_space"
                 | "resolution"
                 | "generation"
+                | "direction"
+                | "requested_native_pages"
+                | "requested_pages"
+                | "requested_bytes"
+                | "size_reason"
+                | "page_size"
+                | "native_result"
+                | "operation_token"
+                | "entry_ns"
+                | "epoch"
+                | "membership"
+                | "region"
+                | "region_reason"
+                | "effect"
+                | "caller"
         ),
         "pool_sample" => matches!(
             key,
@@ -754,6 +790,16 @@ const TYPE_ROWS: &[(&str, &str, &str, &str)] = &[
     ("observer", "", "relation", "s"),
     ("scope", "", "device_id", "S"),
     ("scope", "", "profile_id", "s"),
+    ("interval", "", "start", "s"),
+    ("interval", "", "end", "s"),
+    ("interval", "", "uncertainty", "s"),
+    ("quality", "", "detail", "o"),
+    ("quality", "", "aggregate", "o"),
+    ("quality", "", "identity", "o"),
+    ("quality", "", "baseline", "o"),
+    ("quality", "", "terminal", "o"),
+    ("channel", "", "status", "s"),
+    ("channel", "", "loss_count", "S"),
     ("data", "bounce_attempt", "device_id", "s"),
     ("data", "bounce_attempt", "requested_bytes", "s"),
     ("data", "bounce_attempt", "forced", "b"),
@@ -788,6 +834,21 @@ const TYPE_ROWS: &[(&str, &str, &str, &str)] = &[
     ("data", "transition_result", "address_space", "s"),
     ("data", "transition_result", "resolution", "s"),
     ("data", "transition_result", "generation", "n"),
+    ("data", "transition_result", "direction", "s"),
+    ("data", "transition_result", "requested_native_pages", "n"),
+    ("data", "transition_result", "requested_pages", "N"),
+    ("data", "transition_result", "requested_bytes", "N"),
+    ("data", "transition_result", "size_reason", "S"),
+    ("data", "transition_result", "page_size", "s"),
+    ("data", "transition_result", "native_result", "n"),
+    ("data", "transition_result", "operation_token", "N"),
+    ("data", "transition_result", "entry_ns", "N"),
+    ("data", "transition_result", "epoch", "n"),
+    ("data", "transition_result", "membership", "s"),
+    ("data", "transition_result", "region", "u"),
+    ("data", "transition_result", "region_reason", "s"),
+    ("data", "transition_result", "effect", "s"),
+    ("data", "transition_result", "caller", "o"),
     ("data", "pool_sample", "pool_id", "s"),
     ("data", "pool_sample", "used_bytes", "S"),
     ("data", "pool_sample", "capacity_bytes", "S"),
@@ -840,17 +901,42 @@ fn expected_lead(ctx: &str, kind: &str, key: &str) -> &'static str {
     ""
 }
 
-/// True when a truncated value's first byte can still grow valid.
-fn lead_ok(lead: &str, fb: u8) -> bool {
+/// True when a cut scalar prefix can still complete this JSON shape.
+///
+/// Strings only need their opening quote (the rest is content, and every
+/// escape still extends); literals and integers must stay prefix-compatible
+/// (`nx` never grows into `null`, `1e` never into an integer). All schema
+/// numbers are integers, so float forms fail everywhere. Empty cuts
+/// constrain nothing.
+fn cut_scalar_ok(lead: &str, cut: &[u8]) -> bool {
+    if cut.is_empty() {
+        return true;
+    }
     match lead {
-        "s" => fb == 0x22,
-        "b" => fb == 0x74 || fb == 0x66,
-        "n" => fb == 0x2D || (0x30..=0x39).contains(&fb),
-        "o" => fb == 0x7B,
-        "S" => fb == 0x22 || fb == 0x6E,
-        "N" => fb == 0x2D || (0x30..=0x39).contains(&fb) || fb == 0x6E,
+        "s" => cut[0] == 0x22,
+        "S" => cut[0] == 0x22 || b"null".starts_with(cut),
+        "b" => b"true".starts_with(cut) || b"false".starts_with(cut),
+        "n" => int_prefix_ok(cut),
+        "N" => int_prefix_ok(cut) || b"null".starts_with(cut),
+        "u" => b"null".starts_with(cut),
+        "o" => cut[0] == 0x7B,
         _ => true,
     }
+}
+
+/// True when bytes can still grow into a plain JSON integer.
+fn int_prefix_ok(cut: &[u8]) -> bool {
+    let digits = cut.strip_prefix(b"-").unwrap_or(cut);
+    if digits.is_empty() {
+        return true;
+    }
+    if !digits.iter().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if digits.len() > 1 && digits[0] == b'0' {
+        return false;
+    }
+    true
 }
 
 /// Decode one complete string token; the span is exact.
@@ -871,6 +957,9 @@ fn ctx_known(ctx: &str, kind: &str, key: &str) -> bool {
         "source" => source_field_known(key),
         "observer" => observer_field_known(key),
         "scope" => scope_field_known(key),
+        "interval" => interval_field_known(key),
+        "quality" => quality_field_known(key),
+        "channel" => channel_field_known(key),
         "data" => data_field_known(kind, key),
         _ => true,
     }
@@ -904,7 +993,8 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
         let is_arr = has_val && data[m.val_start] == 0x5B;
         if !ctx.is_empty() && m.val_verdict == TAIL_INCOMPLETE && has_val {
             let lead = expected_lead(ctx, kind, &key);
-            if !lead.is_empty() && !lead_ok(lead, data[m.val_start]) {
+            let cut = &data[m.val_start..m.val_end.min(data.len())];
+            if !lead.is_empty() && !cut_scalar_ok(lead, cut) {
                 return true;
             }
         }
@@ -916,6 +1006,30 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
                 let mut dummy = Event::default();
                 let mut scan = Scanner::new(&data[m.val_start..m.val_end]);
                 if parse_snapshot_scope(&mut scan, &mut dummy).is_err() {
+                    return true;
+                }
+                continue;
+            }
+            // Closed fact blocks validate by content: a valid
+            // interval or quality block persists into a valid
+            // completion, so only a failing block is definitive.
+            if ctx == "data" && key == "observed_interval" && kind == "exposure_fact" {
+                let mut scan = Scanner::new(&data[m.val_start..m.val_end]);
+                if parse_fact_interval(&mut scan).is_err() {
+                    return true;
+                }
+                continue;
+            }
+            if ctx == "data" && key == "quality" && kind == "exposure_fact" {
+                let mut scan = Scanner::new(&data[m.val_start..m.val_end]);
+                if parse_fact_quality(&mut scan).is_err() {
+                    return true;
+                }
+                continue;
+            }
+            if ctx == "quality" {
+                let mut scan = Scanner::new(&data[m.val_start..m.val_end]);
+                if parse_fact_channel(&mut scan, "fact.quality.channel").is_err() {
                     return true;
                 }
                 continue;
@@ -950,6 +1064,44 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
             // Scope rows carry an empty kind: passing the data kind here
             // would miss every shape lookup below.
             if walk_keys(data, &sub, "scope", "", depth + 1) {
+                return true;
+            }
+            continue;
+        }
+        // Cut fact blocks recurse into their own rows: without this a
+        // genuine cut inside an interval or a channel reads definitive.
+        if ctx == "data" && key == "observed_interval" && kind == "exposure_fact" {
+            let mut sub = Vec::new();
+            let mut p = m.val_start;
+            let v = tail_scan_members(data, &mut p, depth + 1, MAX_TAIL_DEPTH, &mut sub);
+            if v == TAIL_INVALID {
+                return true;
+            }
+            if walk_keys(data, &sub, "interval", "", depth + 1) {
+                return true;
+            }
+            continue;
+        }
+        if ctx == "data" && key == "quality" && kind == "exposure_fact" {
+            let mut sub = Vec::new();
+            let mut p = m.val_start;
+            let v = tail_scan_members(data, &mut p, depth + 1, MAX_TAIL_DEPTH, &mut sub);
+            if v == TAIL_INVALID {
+                return true;
+            }
+            if walk_keys(data, &sub, "quality", "", depth + 1) {
+                return true;
+            }
+            continue;
+        }
+        if ctx == "quality" {
+            let mut sub = Vec::new();
+            let mut p = m.val_start;
+            let v = tail_scan_members(data, &mut p, depth + 1, MAX_TAIL_DEPTH, &mut sub);
+            if v == TAIL_INVALID {
+                return true;
+            }
+            if walk_keys(data, &sub, "channel", "", depth + 1) {
                 return true;
             }
             continue;
@@ -1159,15 +1311,13 @@ fn complete_measurement(data: &[u8], members: &[TailMember]) -> Option<String> {
     None
 }
 
-/// Synthetic object of complete members inside cut data.
+/// Sub-members of the cut top-level data object, if it scans cleanly.
 ///
-/// Completions only add members and closers, so complete
-/// nested bytes persist into every one of them: parsing
-/// this object per (version, kind) completion proves
-/// nested contradictions the envelope parse cannot see
-/// (its missing members mask them). `None` when no cut
-/// data object holds complete members.
-fn nested_data_synthetic(data: &[u8], members: &[TailMember]) -> Option<Vec<u8>> {
+/// Shared by the synthetic rebuild and the contradiction predicates: both
+/// read only complete nested bytes, which persist into every completion.
+/// `None` when data is absent, complete, not an object, or internally
+/// invalid (the walk reports that case separately).
+fn cut_data_sub(data: &[u8], members: &[TailMember]) -> Option<Vec<TailMember>> {
     for m in members {
         let key = decode_span(&data[m.key_start..m.key_end]).ok()?;
         if key != "data" {
@@ -1186,25 +1336,393 @@ fn nested_data_synthetic(data: &[u8], members: &[TailMember]) -> Option<Vec<u8>>
         if sv == TAIL_INVALID {
             continue;
         }
-        let mut out = vec![0x7B];
-        let mut first = true;
-        for member in &sub {
-            if member.val_verdict != TAIL_COMPLETE {
-                continue;
-            }
-            if !first {
-                out.push(0x2C);
-            }
-            first = false;
-            out.extend_from_slice(&data[member.key_start..member.val_end]);
-        }
-        if first {
-            continue;
-        }
-        out.push(0x7D);
-        return Some(out);
+        return Some(sub);
     }
     None
+}
+
+/// Synthetic object of complete members inside cut data.
+///
+/// Completions only add members and closers, so complete
+/// nested bytes persist into every one of them: parsing
+/// this object per (version, kind) completion proves
+/// nested contradictions the envelope parse cannot see
+/// (its missing members mask them). `None` when no cut
+/// data object holds complete members.
+fn nested_data_synthetic(data: &[u8], members: &[TailMember]) -> Option<Vec<u8>> {
+    let sub = cut_data_sub(data, members)?;
+    let mut out = vec![0x7B];
+    let mut first = true;
+    for member in &sub {
+        if member.val_verdict != TAIL_COMPLETE {
+            continue;
+        }
+        if !first {
+            out.push(0x2C);
+        }
+        first = false;
+        out.extend_from_slice(&data[member.key_start..member.val_end]);
+    }
+    if first {
+        return None;
+    }
+    out.push(0x7D);
+    Some(out)
+}
+
+/// Decoded key of one nested member, if its key bytes decode.
+fn nested_key(data: &[u8], m: &TailMember) -> Option<String> {
+    decode_span(&data[m.key_start..m.key_end]).ok()
+}
+
+/// First nested member with this decoded key, if any.
+fn nested_find<'a>(data: &[u8], sub: &'a [TailMember], key: &str) -> Option<&'a TailMember> {
+    sub.iter()
+        .find(|m| nested_key(data, m).as_deref() == Some(key))
+}
+
+/// Determined bool of a nested member: complete `true`/`false`, or a cut
+/// prefix of exactly one literal (`tru` can only grow `true`). `None`
+/// when unknown (absent, empty cut) or malformed.
+fn nested_bool(data: &[u8], sub: &[TailMember], key: &str) -> Option<bool> {
+    let m = nested_find(data, sub, key)?;
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if m.val_verdict == TAIL_COMPLETE {
+        return match span {
+            b"true" => Some(true),
+            b"false" => Some(false),
+            _ => None,
+        };
+    }
+    if span.is_empty() {
+        return None;
+    }
+    if b"true".starts_with(span) {
+        return Some(true);
+    }
+    if b"false".starts_with(span) {
+        return Some(false);
+    }
+    None
+}
+
+/// Complete canonical-u64 string value of a nested member, parsed under
+/// the product's own rule. Unparseable spans stay silent: the synthetic
+/// parse refuses them with a non-missing error instead.
+fn nested_u64(data: &[u8], sub: &[TailMember], key: &str) -> Option<u64> {
+    let m = nested_find(data, sub, key)?;
+    if m.val_verdict != TAIL_COMPLETE {
+        return None;
+    }
+    let text = decode_span(&data[m.val_start..m.val_end]).ok()?;
+    parse_u64_field(&text, "tail").ok()
+}
+
+/// True when a nested value member is determined non-null: complete and
+/// not `null`, or cut toward a string or a number.
+fn nested_nonnull(data: &[u8], sub: &[TailMember], key: &str) -> bool {
+    let Some(m) = nested_find(data, sub, key) else {
+        return false;
+    };
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if m.val_verdict == TAIL_COMPLETE {
+        return span != b"null";
+    }
+    if span.is_empty() {
+        return false;
+    }
+    span[0] == 0x22 || span[0] == 0x2D || span[0].is_ascii_digit()
+}
+
+/// True when nested bytes inside cut data already disprove this kind.
+///
+/// Cross-field contradictions need only their own members present (a
+/// failed map beside an id); cut values cannot outgrow their shape
+/// (`nx` never becomes `null`); closed blocks validate fully. Absent
+/// members constrain nothing: every rule here fires on present bytes
+/// alone, so completions can only add members, never rescue these.
+fn nested_contradiction(data: &[u8], sub: &[TailMember], kind: &str) -> bool {
+    let cross = match kind {
+        "map_result" => map_contradiction(data, sub),
+        "sync_request" => sync_contradiction(data, sub),
+        "transition_result" => transition_contradiction(data, sub),
+        "exposure_fact" => fact_contradiction(data, sub),
+        _ => false,
+    };
+    cross
+        || nested_cut_rejected(data, sub, kind)
+        || nested_closed_rejected(data, sub, kind)
+        || nested_cut_object_rejected(data, sub, kind)
+}
+
+/// Map failures carry no identity: success pinned false beside a mapping
+/// id, mapped bytes or a wire identity contradicts outright (the product
+/// refuses the same triple after its required check).
+fn map_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    if nested_bool(data, sub, "success") != Some(false) {
+        return false;
+    }
+    ["mapping_id", "mapped_bytes", "wire_identity"]
+        .iter()
+        .any(|key| nested_find(data, sub, key).is_some())
+}
+
+/// Sync offset/known pairs: a determined flag against a complete offset
+/// must agree, and complete bounds must not overflow the span.
+fn sync_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    let Some(known) = nested_bool(data, sub, "offset_known") else {
+        return false;
+    };
+    let Some(om) = nested_find(data, sub, "offset") else {
+        return false;
+    };
+    if om.val_verdict != TAIL_COMPLETE {
+        return false;
+    }
+    let span = &data[om.val_start..om.val_end.min(data.len())];
+    if known != (span != b"null") {
+        return true;
+    }
+    if !known {
+        return false;
+    }
+    let (Some(off), Some(len)) = (
+        nested_u64(data, sub, "offset"),
+        nested_u64(data, sub, "length"),
+    ) else {
+        return false;
+    };
+    checked_add(off, len).is_err()
+}
+
+/// Transition bounds: complete offsets and lengths must not overflow.
+fn transition_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    let (Some(off), Some(len)) = (
+        nested_u64(data, sub, "offset"),
+        nested_u64(data, sub, "length"),
+    ) else {
+        return false;
+    };
+    checked_add(off, len).is_err()
+}
+
+/// Fact value/reason pairs: a non-null value beside a reason key
+/// contradicts outright (reasons only ride null values; empty reasons
+/// never even parse, so a present reason key already proves one).
+fn fact_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    for (value, reason) in [
+        ("object_token", "object_token_reason"),
+        ("parent_operation_id", "parent_operation_id_reason"),
+        ("native_result", "native_result_reason"),
+    ] {
+        if nested_nonnull(data, sub, value) && nested_find(data, sub, reason).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a nested key already disproves this completion.
+///
+/// Keys are complete bytes, so unknown ones persist into every completion;
+/// version-gated keys persist under a version that never admits them. This
+/// also covers cuts with no complete member at all, where no synthetic
+/// object exists to carry the unknown-key refusal. Values do not matter
+/// here: the synthetic parse and the cut checks own them.
+fn nested_key_rejected(data: &[u8], sub: &[TailMember], version: &str, kind: &str) -> bool {
+    for m in sub {
+        let Some(key) = nested_key(data, m) else {
+            continue;
+        };
+        if !data_field_known(kind, &key) {
+            return true;
+        }
+        if (key == "pool_private" || key == "offset_past_allocation")
+            && kind == "copy"
+            && version != EVENT_SCHEMA_VERSION
+            && version != EXPOSURE_EVENT_VERSION
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a cut nested value cannot complete its kind's shape.
+///
+/// Unknown keys stay silent here: the key rule above owns them.
+fn nested_cut_rejected(data: &[u8], sub: &[TailMember], kind: &str) -> bool {
+    for m in sub {
+        if m.val_verdict != TAIL_INCOMPLETE {
+            continue;
+        }
+        let Some(key) = nested_key(data, m) else {
+            continue;
+        };
+        if !data_field_known(kind, &key) {
+            continue;
+        }
+        let lead = expected_lead("data", kind, &key);
+        if lead.is_empty() {
+            continue;
+        }
+        let cut = &data[m.val_start..m.val_end.min(data.len())];
+        if !cut_scalar_ok(lead, cut) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a cut nested block already fails its kind's rows.
+///
+/// Cut blocks recurse like the singleton walk does, so open kind sets
+/// judge block content exactly instead of waving it through. Other keys
+/// stay silent: unknown-key refusal owns them.
+fn nested_cut_object_rejected(data: &[u8], sub: &[TailMember], kind: &str) -> bool {
+    for m in sub {
+        if m.val_verdict != TAIL_INCOMPLETE {
+            continue;
+        }
+        let has_val = m.val_start < data.len();
+        if !has_val || data[m.val_start] != 0x7B {
+            continue;
+        }
+        let Some(key) = nested_key(data, m) else {
+            continue;
+        };
+        let ctx = match (kind, key.as_str()) {
+            ("counter_snapshot", "scope") => "scope",
+            ("exposure_fact", "observed_interval") => "interval",
+            ("exposure_fact", "quality") => "quality",
+            _ => continue,
+        };
+        let mut inner = Vec::new();
+        let mut p = m.val_start;
+        if tail_scan_members(data, &mut p, 2, MAX_TAIL_DEPTH, &mut inner) == TAIL_INVALID {
+            return true;
+        }
+        if walk_keys(data, &inner, ctx, "", 2) {
+            return true;
+        }
+        if cut_block_content_rejected(data, &inner, ctx) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when complete bytes inside a cut block already fail its rows.
+///
+/// The block's complete members rebuild into a synthetic parsed
+/// missing-tolerantly (their bytes persist into every completion); cut
+/// sub-blocks recurse for their own complete members. Cut scalars and
+/// keys stay with the walk: this owns only complete-value shapes.
+fn cut_block_content_rejected(data: &[u8], inner: &[TailMember], ctx: &str) -> bool {
+    if block_synthetic_rejected(data, inner, ctx) {
+        return true;
+    }
+    if ctx != "quality" {
+        return false;
+    }
+    for m in inner {
+        if m.val_verdict != TAIL_INCOMPLETE {
+            continue;
+        }
+        let has_val = m.val_start < data.len();
+        if !has_val || data[m.val_start] != 0x7B {
+            continue;
+        }
+        let mut sub = Vec::new();
+        let mut p = m.val_start;
+        if tail_scan_members(data, &mut p, 3, MAX_TAIL_DEPTH, &mut sub) == TAIL_INVALID {
+            return true;
+        }
+        if cut_block_content_rejected(data, &sub, "channel") {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a cut block's complete members already fail its parser.
+///
+/// Anything but a missing member disproves the kind; absent members may
+/// still arrive. `false` when the block holds no complete member.
+fn block_synthetic_rejected(data: &[u8], inner: &[TailMember], ctx: &str) -> bool {
+    let mut out = vec![0x7B];
+    let mut first = true;
+    for member in inner {
+        if member.val_verdict != TAIL_COMPLETE {
+            continue;
+        }
+        if !first {
+            out.push(0x2C);
+        }
+        first = false;
+        out.extend_from_slice(&data[member.key_start..member.val_end]);
+    }
+    if first {
+        return false;
+    }
+    out.push(0x7D);
+    let mut scan = Scanner::new(&out);
+    let err = match ctx {
+        "scope" => {
+            let mut dummy = Event::default();
+            parse_snapshot_scope(&mut scan, &mut dummy).err()
+        }
+        "interval" => parse_fact_interval(&mut scan).err(),
+        "quality" => parse_fact_quality(&mut scan).err(),
+        "channel" => parse_fact_channel(&mut scan, "fact.quality.channel").err(),
+        _ => return false,
+    };
+    match err {
+        None => false,
+        Some(e) => !e.to_string().contains("missing"),
+    }
+}
+
+/// True when a closed nested object fails its kind's shape.
+///
+/// The synthetic parse tolerates missing members, so a closed-but-invalid
+/// block (an empty scope, a partial interval) needs this exact check.
+/// Other keys stay silent: unknown-key refusal owns them.
+fn nested_closed_rejected(data: &[u8], sub: &[TailMember], kind: &str) -> bool {
+    for m in sub {
+        if m.val_verdict != TAIL_COMPLETE {
+            continue;
+        }
+        let has_val = m.val_start < data.len();
+        if !has_val || data[m.val_start] != 0x7B {
+            continue;
+        }
+        let Some(key) = nested_key(data, m) else {
+            continue;
+        };
+        let span = &data[m.val_start..m.val_end];
+        let mut scan = Scanner::new(span);
+        if kind == "counter_snapshot" && key == "scope" {
+            let mut dummy = Event::default();
+            if parse_snapshot_scope(&mut scan, &mut dummy).is_err() {
+                return true;
+            }
+        } else if kind == "exposure_fact" && fact_block_rejected(&mut scan, &key) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a closed fact block fails its parser. Unknown keys stay silent.
+fn fact_block_rejected(scan: &mut Scanner, key: &str) -> bool {
+    if key == "observed_interval" {
+        return parse_fact_interval(scan).is_err();
+    }
+    if key == "quality" {
+        return parse_fact_quality(scan).is_err();
+    }
+    false
 }
 
 /// Span of a complete top-level data value, if present.
@@ -1287,7 +1805,8 @@ pub fn partial_record_definitive(
         }
         if m.val_verdict == TAIL_INCOMPLETE && m.val_start < data.len() {
             let lead = expected_lead("top", "", &key);
-            if !lead.is_empty() && !lead_ok(lead, data[m.val_start]) {
+            let cut = &data[m.val_start..m.val_end.min(data.len())];
+            if !lead.is_empty() && !cut_scalar_ok(lead, cut) {
                 return true;
             }
         }
@@ -1341,6 +1860,7 @@ pub fn partial_record_definitive(
     let observer_present = keys.iter().any(|key| key == "observer_context");
     let data_span = complete_data_span(data, &members);
     let nested = nested_data_synthetic(data, &members);
+    let cut_sub = cut_data_sub(data, &members);
     let measurement = complete_measurement(data, &members);
     let mut ok = false;
     'done: for version in &versions {
@@ -1388,6 +1908,23 @@ pub fn partial_record_definitive(
                 {
                     continue;
                 }
+            }
+            // Presence-proven contradictions the tolerant parse
+            // above masks (its required check fires first), cut
+            // values that cannot complete this kind's shape, and
+            // closed blocks that fail it outright.
+            if let Some(sub) = cut_sub.as_deref()
+                && nested_contradiction(data, sub, kind)
+            {
+                continue;
+            }
+            // Nested keys persist: unknown ones, and gated ones
+            // under a version that never admits them, disprove
+            // this completion whatever the values grow into.
+            if let Some(sub) = cut_sub.as_deref()
+                && nested_key_rejected(data, sub, version, kind)
+            {
+                continue;
             }
             ok = true;
             break 'done;
@@ -3783,6 +4320,201 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn partial_record_nested_contradictions() {
+        let sid = "attempts-3-session";
+        // Map failures carry no identity: success pinned false beside an id,
+        // mapped bytes or a wire identity contradicts outright, even cut.
+        let failed_id =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,\"mapping_id\":\"m\",";
+        assert!(partial_record_definitive(failed_id, sid, false, false));
+        let failed_bytes =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,\"mapped_bytes\":\"4\",";
+        assert!(partial_record_definitive(failed_bytes, sid, false, false));
+        let failed_wid =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,\"wire_identity\":\"w\",";
+        assert!(partial_record_definitive(failed_wid, sid, false, false));
+        let fals_id =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":fals,\"mapping_id\":\"m\",";
+        assert!(partial_record_definitive(fals_id, sid, false, false));
+        let f_id =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"mapping_id\":\"m\",\"success\":f";
+        assert!(partial_record_definitive(f_id, sid, false, false));
+        // Controls: the failure alone, a success beside an id, an
+        // undetermined or true success, and a null success (which the
+        // bool shape refuses) behave as their bytes prove.
+        let failed_alone =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,";
+        assert!(!partial_record_definitive(failed_alone, sid, false, false));
+        let ok_id =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":true,\"mapping_id\":\"m\",";
+        assert!(!partial_record_definitive(ok_id, sid, false, false));
+        let tru_id =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"mapping_id\":\"m\",\"success\":tru";
+        assert!(!partial_record_definitive(tru_id, sid, false, false));
+        let empty_id =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"mapping_id\":\"m\",\"success\":";
+        assert!(!partial_record_definitive(empty_id, sid, false, false));
+        let null_success =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":nul,";
+        assert!(partial_record_definitive(null_success, sid, false, false));
+        // Sync offset/known pairs must agree, and complete bounds must fit.
+        let mis_known =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"sync_request\",\"data\":{\"offset_known\":false,\"offset\":\"5\",";
+        assert!(partial_record_definitive(mis_known, sid, false, false));
+        let mis_null =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"sync_request\",\"data\":{\"offset_known\":true,\"offset\":null,";
+        assert!(partial_record_definitive(mis_null, sid, false, false));
+        let sync_ovf = b"{\"schema_version\":\"0.1.2\",\"kind\":\"sync_request\",\"data\":{\"offset_known\":true,\"offset\":\"18446744073709551615\",\"length\":\"1\",";
+        assert!(partial_record_definitive(sync_ovf, sid, false, false));
+        let sync_ok =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"sync_request\",\"data\":{\"offset_known\":true,\"offset\":\"5\",\"length\":\"1\",";
+        assert!(!partial_record_definitive(sync_ok, sid, false, false));
+        let sync_null_ok =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"sync_request\",\"data\":{\"offset_known\":false,\"offset\":null,";
+        assert!(!partial_record_definitive(sync_null_ok, sid, false, false));
+        // Transition bounds must fit.
+        let tr_ovf = b"{\"schema_version\":\"0.1.2\",\"kind\":\"transition_result\",\"data\":{\"offset\":\"18446744073709551615\",\"length\":\"1\",";
+        assert!(partial_record_definitive(tr_ovf, sid, false, false));
+        let tr_ok =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"transition_result\",\"data\":{\"offset\":\"5\",\"length\":\"1\",";
+        assert!(!partial_record_definitive(tr_ok, sid, false, false));
+        // Fact value/reason pairs: a non-null value beside a reason key
+        // contradicts; null (or null-bound) values keep the reason valid.
+        let xor_token =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"object_token\":\"t\",\"object_token_reason\":\"r\",";
+        assert!(partial_record_definitive(xor_token, sid, false, true));
+        let xor_parent =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"parent_operation_id\":\"p\",\"parent_operation_id_reason\":\"r\",";
+        assert!(partial_record_definitive(xor_parent, sid, false, true));
+        let xor_native =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"native_result\":5,\"native_result_reason\":\"r\",";
+        assert!(partial_record_definitive(xor_native, sid, false, true));
+        let null_token =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"object_token\":null,\"object_token_reason\":\"r\",";
+        assert!(!partial_record_definitive(null_token, sid, false, true));
+        let ncut_token =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"object_token_reason\":\"r\",\"object_token\":n";
+        assert!(!partial_record_definitive(ncut_token, sid, false, true));
+        let scut_token =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"object_token_reason\":\"r\",\"object_token\":\"t";
+        assert!(partial_record_definitive(scut_token, sid, false, true));
+        // Cut scalars cannot outgrow their kind's shape, whatever the
+        // kind set: `nul` is no string, `nx` is no null, `1e` no integer.
+        let nul_op = b"{\"schema_version\":\"0.1.2\",\"data\":{\"operation_id\":nul,";
+        assert!(partial_record_definitive(nul_op, sid, false, false));
+        let str_op = b"{\"schema_version\":\"0.1.2\",\"data\":{\"operation_id\":\"o,";
+        assert!(!partial_record_definitive(str_op, sid, false, false));
+        let nx_token = b"{\"schema_version\":\"0.3.0\",\"data\":{\"object_token\":nx";
+        assert!(partial_record_definitive(nx_token, sid, false, true));
+        // Closed blocks validate by content: valid interval and quality
+        // persist into valid completions, invalid ones fail outright,
+        // pinned kind or open kind set alike.
+        let interval_ok =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"1\",\"end\":\"2\",\"uncertainty\":\"0\"},";
+        assert!(!partial_record_definitive(interval_ok, sid, false, true));
+        let interval_bad =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"1\"},";
+        assert!(partial_record_definitive(interval_bad, sid, false, true));
+        let interval_open =
+            b"{\"schema_version\":\"0.3.0\",\"data\":{\"observed_interval\":{\"start\":\"1\"},";
+        assert!(partial_record_definitive(interval_open, sid, false, true));
+        let channel = "{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"}";
+        let quality_ok = format!(
+            "{{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{{\"quality\":{{\"detail\":{channel},\"aggregate\":{channel},\"identity\":{channel},\"baseline\":{channel},\"terminal\":{channel}}},"
+        );
+        assert!(!partial_record_definitive(
+            quality_ok.as_bytes(),
+            sid,
+            false,
+            true
+        ));
+        let quality_bad =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"quality\":{},";
+        assert!(partial_record_definitive(quality_bad, sid, false, true));
+        // Journal payload keys read under a journal transition; under a
+        // legacy version they stay unknown fields.
+        let journal_dir =
+            b"{\"schema_version\":\"0.2.0\",\"kind\":\"transition_result\",\"data\":{\"direction\":\"enc,";
+        assert!(!partial_record_definitive(journal_dir, sid, true, false));
+        let legacy_dir =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"transition_result\",\"data\":{\"direction\":\"encrypt\",";
+        assert!(partial_record_definitive(legacy_dir, sid, false, false));
+        // Nested keys persist even with no complete member to carry a
+        // synthetic object: unknown keys fail every kind, and gated keys
+        // fail the versions that never admit them.
+        let nul_end = b"{\"schema_version\":\"0.1.2\",\"data\":{\"operation_id\":nul";
+        assert!(partial_record_definitive(nul_end, sid, false, false));
+        let zzz_open = b"{\"schema_version\":\"0.1.2\",\"data\":{\"zzz\":";
+        assert!(partial_record_definitive(zzz_open, sid, false, false));
+        let zzz_pinned = b"{\"schema_version\":\"0.1.2\",\"kind\":\"copy\",\"data\":{\"zzz\":";
+        assert!(partial_record_definitive(zzz_pinned, sid, false, false));
+        let gated_cut =
+            b"{\"schema_version\":\"0.1.1\",\"kind\":\"copy\",\"data\":{\"pool_private\":";
+        assert!(partial_record_definitive(gated_cut, sid, false, false));
+        let gated_cut_ok =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"copy\",\"data\":{\"pool_private\":";
+        assert!(!partial_record_definitive(gated_cut_ok, sid, false, false));
+        // Cuts inside nested blocks judge content, not the cut: genuine
+        // cuts recover, misshaped bytes fail, pinned or open kind alike.
+        let cut_interval =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"1\",";
+        assert!(!partial_record_definitive(cut_interval, sid, false, true));
+        let cut_interval_open =
+            b"{\"schema_version\":\"0.3.0\",\"data\":{\"observed_interval\":{\"start\":\"1\",";
+        assert!(!partial_record_definitive(
+            cut_interval_open,
+            sid,
+            false,
+            true
+        ));
+        let cut_quality = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"quality\":{\"detail\":{\"status\":\"complete_for_scope\",";
+        assert!(!partial_record_definitive(cut_quality, sid, false, true));
+        let bad_interval =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"zzz\":1,";
+        assert!(partial_record_definitive(bad_interval, sid, false, true));
+        let bad_interval_open =
+            b"{\"schema_version\":\"0.3.0\",\"data\":{\"observed_interval\":{\"zzz\":1,";
+        assert!(partial_record_definitive(
+            bad_interval_open,
+            sid,
+            false,
+            true
+        ));
+        let bad_shape =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":12";
+        assert!(partial_record_definitive(bad_shape, sid, false, true));
+        let bad_channel =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"quality\":{\"detail\":{\"status\":123";
+        assert!(partial_record_definitive(bad_channel, sid, false, true));
+        let bad_channel_open =
+            b"{\"schema_version\":\"0.3.0\",\"data\":{\"quality\":{\"detail\":{\"status\":123";
+        assert!(partial_record_definitive(
+            bad_channel_open,
+            sid,
+            false,
+            true
+        ));
+        let unknown_channel =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"quality\":{\"bogus\":{";
+        assert!(partial_record_definitive(unknown_channel, sid, false, true));
+        let channel_ok_cut = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"quality\":{\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"},";
+        assert!(!partial_record_definitive(channel_ok_cut, sid, false, true));
+        let channel_bad_closed = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"quality\":{\"detail\":{\"status\":\"bogus\"}},";
+        assert!(partial_record_definitive(
+            channel_bad_closed,
+            sid,
+            false,
+            true
+        ));
+        let scope_bad_open =
+            b"{\"schema_version\":\"0.1.2\",\"data\":{\"scope\":{\"device_id\":tru,";
+        assert!(partial_record_definitive(scope_bad_open, sid, false, false));
+        let scope_ok_open =
+            b"{\"schema_version\":\"0.1.2\",\"data\":{\"scope\":{\"profile_id\":\"p\",";
+        assert!(!partial_record_definitive(scope_ok_open, sid, false, false));
     }
 
     #[test]

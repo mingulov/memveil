@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Truncated-tail recovery through the capture reader.
+//!
+//! The tail classifier's verdicts must survive the real read path: a cut
+//! final line with a presence-proven contradiction raises `definitive
+//! error in final record` under allow-partial, while a cleanly cut line
+//! recovers with `partial` set. Each case stages a copied session plus
+//! crafted events bytes (the final line deliberately unterminated).
+//!
+//! Only legacy sessions appear here: exposure and journal sessions
+//! require integrity, which refuses an unterminated tail before the
+//! classifier ever runs. Fact tails stay pinned at unit level.
+
+use memveil::capture::reader::{READ_PARSE, ReadError, default_limits, read_capture};
+use std::path::{Path, PathBuf};
+
+fn stage(tag: &str, session_src: &str, events: &[u8]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mv-tail-recovery-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("stage dir");
+    let session = std::fs::read(session_src).expect("read session fixture");
+    std::fs::write(dir.join("session.json"), session).expect("stage session");
+    std::fs::write(dir.join("events.ndjson"), events).expect("stage events");
+    dir
+}
+
+fn legacy_prefix() -> Vec<u8> {
+    let line = "{\"schema_version\": \"0.1.1\", \"session_id\": \"adv-bad-seq-int\", \"source\": {\"hook\": \"swiotlb:swiotlb_bounced\", \"backend\": \"synthetic\", \"profile_id\": \"synthetic-attempts-1\", \"measurement\": \"observed\", \"correlation\": \"direct\"}, \"seq\": \"0\", \"ts_ns\": \"1100000000\", \"kind\": \"bounce_attempt\", \"data\": {\"device_id\": \"dev-1\", \"requested_bytes\": \"4096\", \"forced\": true, \"operation_id\": \"op-1\"}}\n";
+    line.as_bytes().to_vec()
+}
+
+/// Drain one staged capture: `Ok(partial)` when the tail recovers,
+/// `Err(error)` when the reader refuses it.
+fn drain(dir: &Path) -> Result<bool, ReadError> {
+    let mut reader =
+        read_capture(dir.to_str().expect("utf8 dir"), true, default_limits()).expect("open");
+    let mut count = 0;
+    loop {
+        match reader.has_more() {
+            Ok(true) => {
+                reader.next_event()?;
+                count += 1;
+            }
+            Ok(false) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    assert_eq!(count, 1, "the complete prefix line reads");
+    Ok(reader.partial)
+}
+
+fn assert_definitive(err: &ReadError) {
+    assert_eq!(err.code, READ_PARSE, "parse-code refusal");
+    assert!(
+        err.message.contains("definitive error in final record"),
+        "unexpected refusal: {}",
+        err.message
+    );
+}
+
+#[test]
+fn failed_map_beside_an_id_is_definitive_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,\"mapping_id\":\"m\",",
+    );
+    let dir = stage(
+        "map-fail",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("failed map beside an id refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cleanly_cut_map_recovers_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,",
+    );
+    let dir = stage(
+        "map-cut",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    assert!(drain(&dir).expect("clean cut recovers"), "partial is set");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sync_mismatch_is_definitive_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"sync_request\",\"data\":{\"offset_known\":false,\"offset\":\"5\",",
+    );
+    let dir = stage(
+        "sync-mis",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("sync mismatch refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cleanly_cut_sync_recovers_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"sync_request\",\"data\":{\"offset_known\":true,\"offset\":\"5\",",
+    );
+    let dir = stage(
+        "sync-cut",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    assert!(drain(&dir).expect("clean cut recovers"), "partial is set");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overflowing_span_is_definitive_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"transition_result\",\"data\":{\"offset\":\"18446744073709551615\",\"length\":\"1\",",
+    );
+    let dir = stage(
+        "span-ovf",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("overflowing span refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn misshaped_cut_is_definitive_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"schema_version\":\"0.1.2\",\"data\":{\"operation_id\":nul");
+    let dir = stage(
+        "cut-lead",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("misshaped cut refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1419,7 +1419,10 @@ pub(crate) fn parse_observer(scan: &mut Scanner, out: &mut Event) -> Result<(), 
 }
 
 /// Parse one exposure-quality channel object.
-fn parse_fact_channel(scan: &mut Scanner, what: &str) -> Result<ChannelQuality, ValidationError> {
+pub(crate) fn parse_fact_channel(
+    scan: &mut Scanner,
+    what: &str,
+) -> Result<ChannelQuality, ValidationError> {
     scan.begin_object(what)?;
     let mut status = String::new();
     let mut has_status = false;
@@ -1458,6 +1461,96 @@ fn parse_fact_channel(scan: &mut Scanner, what: &str) -> Result<ChannelQuality, 
         return Err(ValidationError::new(what, "missing field"));
     }
     Ok(ChannelQuality { status, loss })
+}
+
+/// Parse one closed observed-interval object: all three bounds required.
+pub(crate) fn parse_fact_interval(scan: &mut Scanner) -> Result<(u64, u64, u64), ValidationError> {
+    scan.begin_object("fact.observed_interval")?;
+    let mut start: Option<u64> = None;
+    let mut end: Option<u64> = None;
+    let mut uncertainty: Option<u64> = None;
+    if !object_is_empty(scan, "fact.observed_interval")? {
+        loop {
+            scan.skip_ws();
+            let ikey = scan.parse_string("fact.observed_interval")?;
+            expect_colon(scan, "fact.observed_interval")?;
+            if ikey == "start" {
+                if start.is_some() {
+                    return Err(ValidationError::new("start", "duplicate"));
+                }
+                start = Some(parse_u64_field(scan, "fact.observed_interval")?);
+            } else if ikey == "end" {
+                if end.is_some() {
+                    return Err(ValidationError::new("end", "duplicate"));
+                }
+                end = Some(parse_u64_field(scan, "fact.observed_interval")?);
+            } else if ikey == "uncertainty" {
+                if uncertainty.is_some() {
+                    return Err(ValidationError::new("uncertainty", "duplicate"));
+                }
+                uncertainty = Some(parse_u64_field(scan, "fact.observed_interval")?);
+            } else {
+                return Err(ValidationError::new(
+                    "fact.observed_interval",
+                    "unknown interval field",
+                ));
+            }
+            if !object_next(scan, "fact.observed_interval")? {
+                break;
+            }
+        }
+    }
+    scan.end_object("fact.observed_interval")?;
+    match (start, end, uncertainty) {
+        (Some(from), Some(to), Some(spread)) => Ok((from, to, spread)),
+        _ => Err(ValidationError::new(
+            "fact.observed_interval",
+            "missing field",
+        )),
+    }
+}
+
+/// Parse one closed quality object: all five channels required.
+pub(crate) fn parse_fact_quality(
+    scan: &mut Scanner,
+) -> Result<super::exposure::Quality, ValidationError> {
+    scan.begin_object("fact.quality")?;
+    let mut channels: [Option<super::exposure::ChannelQuality>; 5] = [None, None, None, None, None];
+    if !object_is_empty(scan, "fact.quality")? {
+        loop {
+            scan.skip_ws();
+            let qkey = scan.parse_string("fact.quality")?;
+            expect_colon(scan, "fact.quality")?;
+            let qi = match qkey.as_str() {
+                "detail" => 0,
+                "aggregate" => 1,
+                "identity" => 2,
+                "baseline" => 3,
+                "terminal" => 4,
+                _ => {
+                    return Err(ValidationError::new("fact.quality", "unknown channel"));
+                }
+            };
+            if channels[qi].is_some() {
+                return Err(ValidationError::new(qkey, "duplicate"));
+            }
+            channels[qi] = Some(parse_fact_channel(scan, "fact.quality.channel")?);
+            if !object_next(scan, "fact.quality")? {
+                break;
+            }
+        }
+    }
+    scan.end_object("fact.quality")?;
+    let mut quality = super::exposure::Quality::default();
+    for (qi, channel) in channels.into_iter().enumerate() {
+        match channel {
+            Some(parsed) => quality[qi] = parsed,
+            None => {
+                return Err(ValidationError::new("fact.quality", "missing channel"));
+            }
+        }
+    }
+    Ok(quality)
 }
 
 /// Parse one exposure-fact data object into the event.
@@ -1532,103 +1625,14 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 11 => fact.peer_class = scan.parse_string("fact.peer_class")?,
                 12 => fact.clock_domain = scan.parse_string("fact.clock_domain")?,
                 13 => {
-                    scan.begin_object("fact.observed_interval")?;
-                    let mut start: Option<u64> = None;
-                    let mut end: Option<u64> = None;
-                    let mut uncertainty: Option<u64> = None;
-                    if !object_is_empty(scan, "fact.observed_interval")? {
-                        loop {
-                            scan.skip_ws();
-                            let ikey = scan.parse_string("fact.observed_interval")?;
-                            expect_colon(scan, "fact.observed_interval")?;
-                            if ikey == "start" {
-                                if start.is_some() {
-                                    return Err(ValidationError::new("start", "duplicate"));
-                                }
-                                start = Some(parse_u64_field(scan, "fact.observed_interval")?);
-                            } else if ikey == "end" {
-                                if end.is_some() {
-                                    return Err(ValidationError::new("end", "duplicate"));
-                                }
-                                end = Some(parse_u64_field(scan, "fact.observed_interval")?);
-                            } else if ikey == "uncertainty" {
-                                if uncertainty.is_some() {
-                                    return Err(ValidationError::new("uncertainty", "duplicate"));
-                                }
-                                uncertainty =
-                                    Some(parse_u64_field(scan, "fact.observed_interval")?);
-                            } else {
-                                return Err(ValidationError::new(
-                                    "fact.observed_interval",
-                                    "unknown interval field",
-                                ));
-                            }
-                            if !object_next(scan, "fact.observed_interval")? {
-                                break;
-                            }
-                        }
-                    }
-                    scan.end_object("fact.observed_interval")?;
-                    match (start, end, uncertainty) {
-                        (Some(from), Some(to), Some(spread)) => {
-                            fact.observed_start = from;
-                            fact.observed_end = to;
-                            fact.observed_uncertainty = spread;
-                        }
-                        _ => {
-                            return Err(ValidationError::new(
-                                "fact.observed_interval",
-                                "missing field",
-                            ));
-                        }
-                    }
+                    let (from, to, spread) = parse_fact_interval(scan)?;
+                    fact.observed_start = from;
+                    fact.observed_end = to;
+                    fact.observed_uncertainty = spread;
                 }
                 14 => fact.semantics = scan.parse_string("fact.semantics")?,
                 15 => {
-                    scan.begin_object("fact.quality")?;
-                    let mut channels: [Option<super::exposure::ChannelQuality>; 5] =
-                        [None, None, None, None, None];
-                    if !object_is_empty(scan, "fact.quality")? {
-                        loop {
-                            scan.skip_ws();
-                            let qkey = scan.parse_string("fact.quality")?;
-                            expect_colon(scan, "fact.quality")?;
-                            let qi = match qkey.as_str() {
-                                "detail" => 0,
-                                "aggregate" => 1,
-                                "identity" => 2,
-                                "baseline" => 3,
-                                "terminal" => 4,
-                                _ => {
-                                    return Err(ValidationError::new(
-                                        "fact.quality",
-                                        "unknown channel",
-                                    ));
-                                }
-                            };
-                            if channels[qi].is_some() {
-                                return Err(ValidationError::new(qkey, "duplicate"));
-                            }
-                            channels[qi] = Some(parse_fact_channel(scan, "fact.quality.channel")?);
-                            if !object_next(scan, "fact.quality")? {
-                                break;
-                            }
-                        }
-                    }
-                    scan.end_object("fact.quality")?;
-                    let mut quality = super::exposure::Quality::default();
-                    for (qi, channel) in channels.into_iter().enumerate() {
-                        match channel {
-                            Some(parsed) => quality[qi] = parsed,
-                            None => {
-                                return Err(ValidationError::new(
-                                    "fact.quality",
-                                    "missing channel",
-                                ));
-                            }
-                        }
-                    }
-                    fact.quality = quality;
+                    fact.quality = parse_fact_quality(scan)?;
                 }
                 16 => {
                     let m = parse_nullable_id(scan, "fact.object_token")?;
