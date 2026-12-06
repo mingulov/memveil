@@ -590,3 +590,303 @@ fn huge_bytes_under_unmetered_kind_recover_on_the_read_path() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A map_result creating `mid` in the adv session (seq/ts advance per
+/// call order; the caller stages lines in order).
+fn map_create(mid: &str, seq: u64, op: &str) -> Vec<u8> {
+    format!(
+        "{{\"schema_version\": \"0.1.1\", \"session_id\": \"adv-bad-seq-int\", \"seq\": \"{seq}\", \"ts_ns\": \"1100000000\", \"kind\": \"map_result\", \"source\": {{\"hook\": \"synthetic:map_result\", \"backend\": \"synthetic\", \"profile_id\": \"synthetic-lifecycle-1\", \"measurement\": \"observed\", \"correlation\": \"direct\"}}, \"data\": {{\"operation_id\": \"{op}\", \"success\": true, \"mapping_id\": \"{mid}\", \"return_code\": null, \"mapped_bytes\": \"4096\", \"wire_generation\": null, \"wire_identity\": null}}}}\n"
+    )
+    .into_bytes()
+}
+
+fn unmap_line(mid: &str, seq: u64) -> Vec<u8> {
+    format!(
+        "{{\"schema_version\": \"0.1.1\", \"session_id\": \"adv-bad-seq-int\", \"seq\": \"{seq}\", \"ts_ns\": \"1200000000\", \"kind\": \"unmap\", \"source\": {{\"hook\": \"synthetic:map_result\", \"backend\": \"synthetic\", \"profile_id\": \"synthetic-lifecycle-1\", \"measurement\": \"observed\", \"correlation\": \"direct\"}}, \"data\": {{\"mapping_id\": \"{mid}\", \"wire_generation\": null, \"wire_identity\": null}}}}\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn timestamp_cut_outside_window_is_definitive_on_the_read_path() {
+    // Window [1e9, 4e9): a cut whose every completion misses it
+    // refuses, while a cut admitting inside values recovers.
+    for (tag, tail, refuses) in [
+        ("ts4000", "{\"ts_ns\":\"4000000000", true),
+        ("ts4", "{\"ts_ns\":\"4", true),
+        ("ts1", "{\"ts_ns\":\"1", false),
+        ("ts39", "{\"ts_ns\":\"39", false),
+    ] {
+        let mut events = legacy_prefix();
+        events.extend_from_slice(tail.as_bytes());
+        let dir = stage(
+            &format!("tscut-{tag}"),
+            "tests/fixtures/reader/adv-bad-seq-int/session.json",
+            &events,
+        );
+        if refuses {
+            let err = drain(&dir).expect_err("outside cut refuses");
+            assert_definitive(&err);
+        } else {
+            assert!(drain(&dir).expect("inside cut recovers"), "partial is set");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn duplicate_mapping_cut_is_definitive_on_the_read_path() {
+    // m-1 is live: recreating it refuses under every success
+    // completion, while a fresh id recovers.
+    for (tag, tail, refuses) in [
+        (
+            "dup",
+            "{\"kind\":\"map_result\",\"data\":{\"mapping_id\":\"m-1\",",
+            true,
+        ),
+        (
+            "fresh",
+            "{\"kind\":\"map_result\",\"data\":{\"mapping_id\":\"m-9\",",
+            false,
+        ),
+    ] {
+        let mut events = map_create("m-1", 1, "op-1");
+        events.extend_from_slice(tail.as_bytes());
+        let dir = stage(
+            &format!("mapcut-{tag}"),
+            "tests/fixtures/reader/adv-bad-seq-int/session.json",
+            &events,
+        );
+        if refuses {
+            let err = drain(&dir).expect_err("mapping collision refuses");
+            assert_definitive(&err);
+        } else {
+            assert!(
+                drain(&dir).expect("fresh mapping recovers"),
+                "partial is set"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn unmap_cut_against_mapping_state_is_definitive_on_the_read_path() {
+    // Unknown mappings refuse without an excuse; released ones
+    // refuse as double releases; live ones recover.
+    for (tag, tail, refuses) in [
+        (
+            "unknown",
+            "{\"kind\":\"unmap\",\"data\":{\"mapping_id\":\"m-2\",",
+            true,
+        ),
+        (
+            "live",
+            "{\"kind\":\"unmap\",\"data\":{\"mapping_id\":\"m-1\",",
+            false,
+        ),
+    ] {
+        let mut events = map_create("m-1", 1, "op-1");
+        events.extend_from_slice(tail.as_bytes());
+        let dir = stage(
+            &format!("unmapcut-{tag}"),
+            "tests/fixtures/reader/adv-bad-seq-int/session.json",
+            &events,
+        );
+        if refuses {
+            let err = drain(&dir).expect_err("bad unmap refuses");
+            assert_definitive(&err);
+        } else {
+            assert!(drain(&dir).expect("live unmap recovers"), "partial is set");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // The released case stages two complete lines, so it drains its
+    // own count.
+    let mut events = map_create("m-1", 1, "op-1");
+    events.extend_from_slice(&unmap_line("m-1", 2));
+    events.extend_from_slice(b"{\"kind\":\"unmap\",\"data\":{\"mapping_id\":\"m-1\",");
+    let dir = stage(
+        "unmapcut-released",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let mut reader =
+        read_capture(dir.to_str().expect("utf8 dir"), true, default_limits()).expect("open");
+    let mut count = 0;
+    let err = loop {
+        match reader.has_more() {
+            Ok(true) => match reader.next_event() {
+                Ok(_) => count += 1,
+                Err(e) => break e,
+            },
+            Ok(false) => panic!("released unmap should refuse"),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(count, 2, "both prefix lines read");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn device_cut_outside_catalog_is_definitive_on_the_read_path() {
+    // Catalog holds dev-1: a cut admitting no catalog device refuses,
+    // while a prefix of one recovers.
+    for (tag, tail, refuses) in [
+        (
+            "outside",
+            "{\"kind\":\"bounce_attempt\",\"data\":{\"device_id\":\"dev-2",
+            true,
+        ),
+        (
+            "inside",
+            "{\"kind\":\"bounce_attempt\",\"data\":{\"device_id\":\"dev-",
+            false,
+        ),
+    ] {
+        let mut events = legacy_prefix();
+        events.extend_from_slice(tail.as_bytes());
+        let dir = stage(
+            &format!("devcut-{tag}"),
+            "tests/fixtures/reader/adv-bad-seq-int/session.json",
+            &events,
+        );
+        if refuses {
+            let err = drain(&dir).expect_err("foreign device cut refuses");
+            assert_definitive(&err);
+        } else {
+            assert!(
+                drain(&dir).expect("catalog device cut recovers"),
+                "partial is set"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn scope_device_outside_catalog_is_definitive_on_the_read_path() {
+    // Snapshot scopes name catalog devices too: dev-X refuses while
+    // dev-1 recovers.
+    for (tag, tail, refuses) in [
+        (
+            "outside",
+            "{\"kind\":\"counter_snapshot\",\"data\":{\"scope\":{\"device_id\":\"dev-X\",",
+            true,
+        ),
+        (
+            "inside",
+            "{\"kind\":\"counter_snapshot\",\"data\":{\"scope\":{\"device_id\":\"dev-1\",",
+            false,
+        ),
+    ] {
+        let mut events = legacy_prefix();
+        events.extend_from_slice(tail.as_bytes());
+        let dir = stage(
+            &format!("scopecut-{tag}"),
+            "tests/fixtures/reader/adv-bad-seq-int/session.json",
+            &events,
+        );
+        if refuses {
+            let err = drain(&dir).expect_err("foreign scope refuses");
+            assert_definitive(&err);
+        } else {
+            assert!(
+                drain(&dir).expect("catalog scope recovers"),
+                "partial is set"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn short_budget_tail_is_definitive_on_the_read_path() {
+    // A 352-byte tail ending mid-string needs quote plus two closers
+    // plus newline (4 bytes): budget 355 refuses it.
+    let op = b"{\"kind\":\"bounce_attempt\",\"data\":{\"operation_id\":\"op-2002";
+    let mut tail = vec![b' '; 352 - op.len()];
+    tail.extend_from_slice(op);
+    assert_eq!(tail.len(), 352);
+    let mut limits = default_limits();
+    limits.max_line_bytes = 355;
+    let mut events = Vec::new();
+    events.extend_from_slice(&tail);
+    let dir = stage(
+        "budget-walk",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    // Tail-only staging: no complete prefix line to count.
+    let mut reader = read_capture(dir.to_str().expect("utf8 dir"), true, limits).expect("open");
+    let err = loop {
+        match reader.has_more() {
+            Ok(true) => {
+                if let Err(e) = reader.next_event() {
+                    break e;
+                }
+            }
+            Ok(false) => panic!("short budget should refuse"),
+            Err(e) => break e,
+        }
+    };
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stream_exact_tail_without_completion_is_definitive_on_the_read_path() {
+    // Stream budget exactly two bytes under: only single-byte
+    // completions fit, and `{"s` admits none (the key prefix alone
+    // keeps every top-level key reachable, so only the budget
+    // refuses).
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"s");
+    let mut limits = default_limits();
+    limits.max_events_bytes = events.len() + 2;
+    let dir = stage(
+        "stream-exact",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain_limits(&dir, limits).expect_err("stream-exact refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sequence_cut_capped_by_previous_is_definitive_on_the_read_path() {
+    // Past 9999999999999999999 no `2`-led sequence exceeds it.
+    let first = String::from_utf8(legacy_prefix())
+        .expect("prefix utf8")
+        .replace("\"seq\": \"0\"", "\"seq\": \"9999999999999999999\"");
+    let mut events = first.into_bytes();
+    events.extend_from_slice(b"{\"seq\":\"2");
+    let dir = stage(
+        "seqcap",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("capped sequence refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bytes_cut_overflowing_total_is_definitive_on_the_read_path() {
+    // 4096 already counted: a u64::MAX cut overflows from its
+    // minimum up on every completion.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"kind\":\"bounce_attempt\",\"data\":{\"requested_bytes\":\"18446744073709551615",
+    );
+    let dir = stage(
+        "bytesmin",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("overflowing bytes cut refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}

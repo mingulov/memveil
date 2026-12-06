@@ -32,8 +32,8 @@
 
 use crate::model::common::parse_u64_field;
 use crate::model::event::{
-    EVENT_SCHEMA_VERSION, EVENT_SCHEMA_VERSION_PREV, Event, parse_data_span, parse_event,
-    parse_fact_channel, parse_fact_interval, parse_fact_quality, parse_observer,
+    EVENT_SCHEMA_VERSION, EVENT_SCHEMA_VERSION_PREV, Event, MAX_CPU, MAX_PID, parse_data_span,
+    parse_event, parse_fact_channel, parse_fact_interval, parse_fact_quality, parse_observer,
     parse_snapshot_scope, parse_source,
 };
 use crate::model::exposure::{
@@ -1170,9 +1170,9 @@ const INT_ROWS: &[(&str, &str, &str, i64, i64)] = &[
         i64::MIN,
         i64::MAX,
     ),
-    ("observer", "", "cpu", i64::MIN, i64::MAX),
-    ("observer", "", "pid", i64::MIN, i64::MAX),
-    ("observer", "", "tgid", i64::MIN, i64::MAX),
+    ("observer", "", "cpu", 0, MAX_CPU),
+    ("observer", "", "pid", 0, MAX_PID),
+    ("observer", "", "tgid", 0, MAX_PID),
 ];
 
 /// Look up one field's expected JSON shape code, or "".
@@ -2524,6 +2524,85 @@ fn cut_u64_max(text: &str) -> Option<u64> {
     Some(best)
 }
 
+/// True when a decoded u64 cut admits no completion inside
+/// `[floor, ceiling)`.
+///
+/// `pending_hex` bounds the first extension digit when a partial
+/// escape forces one. Unshaped cuts (non-digits, leading zeros,
+/// empty, lone zero, digitless hex, unparseable values) return
+/// false: the classifier's u64 screening owns those, and the
+/// determined path owns complete values and clean zeros.
+fn u64_cut_misses_window(
+    text: &str,
+    pending: bool,
+    pending_hex: Option<(u32, u32)>,
+    floor: u64,
+    ceiling: u64,
+) -> bool {
+    if let Some(range) = pending_hex
+        && !digit_range_admits(range)
+    {
+        return false;
+    }
+    let digits = text.as_bytes();
+    if !digits.iter().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if digits.len() > 1 && digits[0] == b'0' {
+        return false;
+    }
+    if digits.is_empty() || digits == b"0" {
+        return false;
+    }
+    if floor >= ceiling {
+        // Degenerate windows admit nothing (sessions validate
+        // start <= end, so empty windows stay possible).
+        return true;
+    }
+    // First-extension digit range from partial hex, if any.
+    let (mut first_min, mut first_max) = (0u64, 9u64);
+    if let Some((lo, hi)) = pending_hex {
+        first_min = u64::from(lo.max(0x30)) - 0x30;
+        first_max = u64::from(hi.min(0x39)) - 0x30;
+    }
+    let closed: u64 = match text.parse() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    if !pending && closed >= floor && closed < ceiling {
+        return false;
+    }
+    let mut scale: u64 = 10;
+    for _ in 0..19 {
+        let base = match closed.checked_mul(scale) {
+            Some(value) => value,
+            None => return true,
+        };
+        // Partial hex bounds the first extension digit at every
+        // length; later digits run free. Without hex the range is
+        // the full 0..=9.
+        let tail = scale / 10;
+        let lo = match base.checked_add(first_min.saturating_mul(tail)) {
+            Some(value) => value,
+            None => return true,
+        };
+        let hi = base.saturating_add(first_max.saturating_mul(tail).saturating_add(tail - 1));
+        // Ranges only rise: above the ceiling ends the search,
+        // an overlap hits the window, below continues longer.
+        if lo >= ceiling {
+            return true;
+        }
+        if hi >= floor {
+            return false;
+        }
+        scale = match scale.checked_mul(10) {
+            Some(value) => value,
+            None => return true,
+        };
+    }
+    true
+}
+
 /// Value start of the cut top-level data object, if it scans as one.
 ///
 /// Mirrors `cut_data_sub`'s lookup for cut-key anchoring.
@@ -2684,6 +2763,38 @@ fn nested_u64(data: &[u8], sub: &[TailMember], key: &str) -> Option<u64> {
     }
     let text = decode_span(&data[m.val_start..m.val_end]).ok()?;
     parse_u64_field(&text, "tail").ok()
+}
+
+/// Largest sequence a cut seq member can still complete, if shaped.
+///
+/// Unshaped cuts stay silent: the classifier's u64 screening owns
+/// those. Pending input only removes the close-it option, so the
+/// clean-cut maximum still bounds it.
+fn cut_seq_max(data: &[u8], members: &[TailMember]) -> Option<u64> {
+    let m = nested_find(data, members, "seq")?;
+    if m.val_verdict == TAIL_COMPLETE {
+        return None;
+    }
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    let content = span.strip_prefix(b"\"")?;
+    let text = match decode_cut_content(content) {
+        CutText::Decoded { text, .. } => text,
+        CutText::Malformed => return None,
+    };
+    cut_u64_max(&text)
+}
+
+/// Cut string content of a nested member, quote-stripped.
+///
+/// Complete values stay frozen and return nothing; raw cuts are not
+/// strings. `None` unless string-cut-shaped.
+fn nested_cut_string<'a>(data: &'a [u8], sub: &[TailMember], key: &str) -> Option<&'a [u8]> {
+    let m = nested_find(data, sub, key)?;
+    if m.val_verdict == TAIL_COMPLETE {
+        return None;
+    }
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    span.strip_prefix(b"\"")
 }
 
 /// Determined u64 of a member: its complete value, or a clean `0` cut.
@@ -4646,6 +4757,12 @@ pub struct CaptureReader {
     req_dev: HashMap<String, u64>,
 }
 
+/// A determined snapshot scope device for admission.
+enum ScopeDevice<'a> {
+    Complete(String),
+    Cut(&'a [u8]),
+}
+
 impl CaptureReader {
     /// An empty reader shell (streams start via read_capture).
     pub fn new() -> Self {
@@ -4769,22 +4886,25 @@ impl CaptureReader {
     /// stay silent, except a clean `0` cut, which can only close zero:
     /// they decide nothing else here.
     fn tail_admission_failed(&self) -> bool {
-        // Any completion appends at least one byte (the tail alone does
-        // not parse) plus the terminating newline.
-        if self.pending.len().saturating_add(2) > self.limits.max_line_bytes {
+        // Any completion appends the missing closers plus the
+        // terminating newline; provably more than fits refuses.
+        let min_suffix = self.tail_min_suffix();
+        if self.pending.len().saturating_add(min_suffix) > self.limits.max_line_bytes {
             return true;
         }
-        if self.total.saturating_add(2) > self.limits.max_events_bytes {
+        if self.total.saturating_add(min_suffix) > self.limits.max_events_bytes {
             return true;
         }
         // Past the maximum sequence, no greater one exists.
         if self.has_prev && self.prev_seq == u64::MAX {
             return true;
         }
-        // At exactly two bytes under either budget, only single-byte
-        // completions fit: fire when none of them parses and admits.
-        if (self.pending.len().saturating_add(2) == self.limits.max_line_bytes
-            || self.total.saturating_add(2) == self.limits.max_events_bytes)
+        // At exactly two bytes under either budget with nothing
+        // more provably open, only single-byte completions fit: fire
+        // when none of them parses and admits.
+        if min_suffix == 2
+            && (self.pending.len().saturating_add(2) == self.limits.max_line_bytes
+                || self.total.saturating_add(2) == self.limits.max_events_bytes)
             && !self.single_byte_completion_admits()
         {
             return true;
@@ -4798,47 +4918,153 @@ impl CaptureReader {
         {
             return false;
         }
-        if self.has_prev
-            && let Some(seq) = determined_u64(&self.pending, &members, "seq")
-            && seq <= self.prev_seq
-        {
-            return true;
+        if self.has_prev {
+            if let Some(seq) = determined_u64(&self.pending, &members, "seq") {
+                if seq <= self.prev_seq {
+                    return true;
+                }
+            } else if let Some(max) = cut_seq_max(&self.pending, &members)
+                && max <= self.prev_seq
+            {
+                return true;
+            }
         }
         if let Some(ts) = determined_u64(&self.pending, &members, "ts_ns") {
             if ts >= self.session.window_end_ns {
                 return true;
             }
-            // Snapshots read from the vouched baseline cut when the
-            // session carries one; kinds that exclude snapshots take
-            // the window floor, and the rest take the lower floor.
-            let floor = if self.session.has_baseline_start_ns {
-                let only_snapshot =
-                    nested_vocab_singleton(&self.pending, &members, "kind", &TAIL_KINDS).as_deref()
-                        == Some("counter_snapshot");
-                if only_snapshot {
-                    self.session.baseline_start_ns
-                } else {
-                    let snapshot_possible = match nested_find(&self.pending, &members, "kind") {
-                        None => true,
-                        Some(m) => member_completions(&self.pending, m, &TAIL_KINDS)
-                            .contains(&"counter_snapshot"),
-                    };
-                    if snapshot_possible {
-                        self.session
-                            .window_start_ns
-                            .min(self.session.baseline_start_ns)
-                    } else {
-                        self.session.window_start_ns
-                    }
-                }
-            } else {
-                self.session.window_start_ns
-            };
-            if ts < floor {
+            if self.ts_below_floor(&members, ts) {
                 return true;
             }
+        } else if self.ts_cut_outside_window(&members) {
+            return true;
         }
         self.determined_data_admission_failed(&members)
+    }
+
+    /// True when a determined timestamp falls below the session floor.
+    ///
+    /// Snapshots read from the vouched baseline cut when the session
+    /// carries one; kinds that exclude snapshots take the window
+    /// floor, and the rest take the lower floor.
+    fn ts_below_floor(&self, members: &[TailMember], ts: u64) -> bool {
+        let floor = self.window_floor(members);
+        ts < floor
+    }
+
+    /// Session floor for a tail: baseline for determined snapshots,
+    /// window start when snapshots are excluded, else the lower.
+    fn window_floor(&self, members: &[TailMember]) -> u64 {
+        if !self.session.has_baseline_start_ns {
+            return self.session.window_start_ns;
+        }
+        let only_snapshot = nested_vocab_singleton(&self.pending, members, "kind", &TAIL_KINDS)
+            .as_deref()
+            == Some("counter_snapshot");
+        if only_snapshot {
+            return self.session.baseline_start_ns;
+        }
+        let snapshot_possible = match nested_find(&self.pending, members, "kind") {
+            None => true,
+            Some(m) => {
+                member_completions(&self.pending, m, &TAIL_KINDS).contains(&"counter_snapshot")
+            }
+        };
+        if snapshot_possible {
+            self.session
+                .window_start_ns
+                .min(self.session.baseline_start_ns)
+        } else {
+            self.session.window_start_ns
+        }
+    }
+
+    /// True when a cut timestamp admits no completion inside the
+    /// session window.
+    ///
+    /// The closed value (when reachable) plus every decimal extension
+    /// length is checked for overlap with `[floor, window_end)`; a
+    /// pending escape removes the close-it option and bounds the
+    /// first extension digit. Malformed or unshaped cuts stay silent:
+    /// the classifier's u64 screening owns those.
+    fn ts_cut_outside_window(&self, members: &[TailMember]) -> bool {
+        let Some(m) = nested_find(&self.pending, members, "ts_ns") else {
+            return false;
+        };
+        if m.val_verdict == TAIL_COMPLETE {
+            return false;
+        }
+        let span = &self.pending[m.val_start..m.val_end.min(self.pending.len())];
+        let Some(content) = span.strip_prefix(b"\"") else {
+            return false;
+        };
+        let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
+            CutText::Decoded {
+                text,
+                pending,
+                pending_utf8,
+                pending_hex,
+            } => (text, pending, pending_utf8, pending_hex),
+            CutText::Malformed => return false,
+        };
+        if pending_utf8 {
+            return false;
+        }
+        let floor = self.window_floor(members);
+        let ceiling = self.session.window_end_ns;
+        u64_cut_misses_window(&text, pending, pending_hex, floor, ceiling)
+    }
+
+    /// Minimum suffix any completion appends, newline included.
+    ///
+    /// Incomplete tails always leave their top object open (one
+    /// closer), plus one closer per open object or array down the
+    /// last-member spine, plus a quote when the deepest value is an
+    /// unclosed string. Pending commas, cut keys, escape minima, and
+    /// cut literals need more but stay uncounted: this is a lower
+    /// bound, so it can only miss fires, never over-fire.
+    fn tail_min_suffix(&self) -> usize {
+        let mut min = 2;
+        let mut members = Vec::new();
+        let mut p = 0;
+        while p < self.pending.len() && tail_is_ws(self.pending[p]) {
+            p += 1;
+        }
+        if tail_scan_members(&self.pending, &mut p, 0, MAX_TAIL_DEPTH, &mut members) == TAIL_INVALID
+        {
+            return min;
+        }
+        let mut current = members;
+        let mut depth = 0usize;
+        while let Some(last) = current.last() {
+            if last.val_start >= self.pending.len() {
+                break;
+            }
+            let v = self.pending[last.val_start];
+            if v != 0x7B && v != 0x5B {
+                if v == 0x22 && last.val_verdict != TAIL_COMPLETE {
+                    min += 1;
+                }
+                break;
+            }
+            if last.val_verdict == TAIL_COMPLETE {
+                break;
+            }
+            min += 1;
+            if depth >= MAX_TAIL_DEPTH {
+                break;
+            }
+            let mut sub = Vec::new();
+            let mut sp = last.val_start;
+            if tail_scan_members(&self.pending, &mut sp, depth + 1, MAX_TAIL_DEPTH, &mut sub)
+                == TAIL_INVALID
+            {
+                break;
+            }
+            depth += 1;
+            current = sub;
+        }
+        min
     }
 
     /// True when some single-byte completion parses and passes the
@@ -4877,18 +5103,26 @@ impl CaptureReader {
         false
     }
 
-    /// True when determined bounce/map data members already fail
-    /// identity or accounting admission.
+    /// True when determined data members already fail identity,
+    /// mapping, or accounting admission.
     ///
-    /// Operation ids deduplicate per kind, bounce devices must come
-    /// from the session catalog, and bounce byte counts must fit the
-    /// running total. Undetermined kinds stay silent: other kinds
-    /// skip these checks.
+    /// Operation ids deduplicate per kind (bounce, map); bounce
+    /// devices must come from the session catalog, completely or by
+    /// cut prefix; bounce byte counts must fit the running total
+    /// from their minimum up; map creations collide with live or
+    /// excused mappings while failures forbid carried ids; unmaps
+    /// of released, excused, or uncreated-and-unexcused mappings
+    /// refuse; snapshot scopes name catalog devices. Undetermined
+    /// kinds stay silent: other kinds skip these checks.
     fn determined_data_admission_failed(&self, members: &[TailMember]) -> bool {
         let Some(kind) = nested_vocab_singleton(&self.pending, members, "kind", &TAIL_KINDS) else {
             return false;
         };
-        if kind != "bounce_attempt" && kind != "map_result" {
+        if kind != "bounce_attempt"
+            && kind != "map_result"
+            && kind != "unmap"
+            && kind != "counter_snapshot"
+        {
             return false;
         }
         let cut = cut_data_sub(&self.pending, members);
@@ -4896,26 +5130,90 @@ impl CaptureReader {
         let Some(sub) = cut.as_deref().or(complete.as_deref()) else {
             return false;
         };
-        if let Some(op) = nested_string(&self.pending, sub, "operation_id") {
-            let key = format!("{kind}#{}#{op}", op.len());
-            if self.ops.contains(&key) {
+        if (kind == "bounce_attempt" || kind == "map_result")
+            && let Some(op) = nested_string(&self.pending, sub, "operation_id")
+            && self.ops.contains(&format!("{kind}#{}#{op}", op.len()))
+        {
+            return true;
+        }
+        if kind == "bounce_attempt" {
+            if let Some(device) = nested_string(&self.pending, sub, "device_id") {
+                if !self.devices.contains(&device) {
+                    return true;
+                }
+            } else if let Some(content) = nested_cut_string(&self.pending, sub, "device_id") {
+                let catalog: Vec<&str> = self.devices.iter().map(String::as_str).collect();
+                if vocab_compatible(&catalog, content).is_empty() {
+                    return true;
+                }
+            }
+            if let Some(min) = nested_u64_min(&self.pending, sub, "requested_bytes")
+                && self.req_total.checked_add(min).is_none()
+            {
                 return true;
             }
-        }
-        if kind != "bounce_attempt" {
             return false;
         }
-        if let Some(device) = nested_string(&self.pending, sub, "device_id")
-            && !self.devices.contains(&device)
-        {
-            return true;
+        if kind == "map_result" {
+            let Some(mid) = nested_string(&self.pending, sub, "mapping_id") else {
+                return false;
+            };
+            if !self.maps.contains(&mid) && !self.excused.contains(&mid) {
+                return false;
+            }
+            // Creation collides; unknown success also kills the
+            // false branch, which forbids carried ids.
+            return match nested_bool(&self.pending, sub, "success") {
+                Some(true) => true,
+                Some(false) => false,
+                None => true,
+            };
         }
-        if let Some(bytes) = nested_u64(&self.pending, sub, "requested_bytes")
-            && self.req_total.checked_add(bytes).is_none()
-        {
-            return true;
+        if kind == "unmap" {
+            let Some(target) = nested_string(&self.pending, sub, "mapping_id") else {
+                return false;
+            };
+            if self.dead.contains(&target) || self.excused.contains(&target) {
+                return true;
+            }
+            if self.maps.contains(&target) {
+                return false;
+            }
+            return !self.class_expected(&self.session.q_corr_mapping.status);
         }
-        false
+        // Counter snapshots name catalog devices from their scope.
+        debug_assert_eq!(kind, "counter_snapshot");
+        let Some(scope) = self.snapshot_scope_device(sub) else {
+            return false;
+        };
+        match scope {
+            ScopeDevice::Complete(device) => !self.devices.contains(&device),
+            ScopeDevice::Cut(content) => {
+                let catalog: Vec<&str> = self.devices.iter().map(String::as_str).collect();
+                vocab_compatible(&catalog, content).is_empty()
+            }
+        }
+    }
+
+    /// Determined snapshot scope device: complete, or cut content.
+    ///
+    /// Scopes read from cut or complete data alike; null or absent
+    /// devices stay silent, matching the product's presence gate.
+    fn snapshot_scope_device(&self, sub: &[TailMember]) -> Option<ScopeDevice<'_>> {
+        let m = nested_find(&self.pending, sub, "scope")?;
+        let span = &self.pending[m.val_start..m.val_end.min(self.pending.len())];
+        if span.is_empty() || span[0] != 0x7B {
+            return None;
+        }
+        let mut inner = Vec::new();
+        let mut p = m.val_start;
+        if tail_scan_members(&self.pending, &mut p, 2, MAX_TAIL_DEPTH, &mut inner) == TAIL_INVALID {
+            return None;
+        }
+        if let Some(device) = nested_string(&self.pending, &inner, "device_id") {
+            return Some(ScopeDevice::Complete(device));
+        }
+        nested_cut_string(&self.pending, &inner, "device_id").map(ScopeDevice::Cut)
     }
 
     /// Decide the final unterminated line: recover, or raise.
@@ -5932,6 +6230,129 @@ mod tests {
         assert!(checked > 100, "oracle exercised {checked} prefixes");
     }
 
+    #[test]
+    fn u64_cut_misses_window_matches_enumeration() {
+        use super::u64_cut_misses_window;
+        // Independent oracle: enumerate every canonical completion
+        // up to four digits (longer ones exceed any tested ceiling)
+        // and check window membership directly.
+        fn oracle_hit(
+            digits: &str,
+            pending: bool,
+            first: Option<(u32, u32)>,
+            floor: u64,
+            ceiling: u64,
+            enumerated: &mut usize,
+        ) -> bool {
+            if floor >= ceiling {
+                return false;
+            }
+            if !pending {
+                let v: u64 = digits.parse().unwrap();
+                if v >= floor && v < ceiling {
+                    return true;
+                }
+            }
+            let (mut dmin, mut dmax) = (0u32, 9u32);
+            if let Some((lo, hi)) = first {
+                dmin = lo.max(0x30) - 0x30;
+                dmax = hi.min(0x39) - 0x30;
+            }
+            let n = digits.len();
+            let closed: u64 = digits.parse().unwrap();
+            // Lengths past four digits exceed every tested ceiling.
+            for len in n + 1..=4 {
+                let k = (len - n) as u32;
+                for d in dmin..=dmax {
+                    for r in 0..10u64.pow(k - 1) {
+                        *enumerated += 1;
+                        assert!(*enumerated < 5_000_000, "oracle bounded");
+                        let v = closed * 10u64.pow(k) + u64::from(d) * 10u64.pow(k - 1) + r;
+                        if v >= floor && v < ceiling {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+        let prefixes = [
+            "1", "2", "4", "5", "9", "10", "19", "20", "42", "99", "100", "101", "999", "1000",
+            "4096", "9999",
+        ];
+        let windows = [
+            (0, 1),
+            (0, 10),
+            (5, 15),
+            (9, 11),
+            (99, 101),
+            (100, 1000),
+            (0, 9999),
+            (5000, 5001),
+            (9998, 9999),
+            (4096, 4097),
+            (1, 2),
+            (5, 5),
+        ];
+        // Pending shapes: clean, bare escape, full-digit hex, partial
+        // hex. Digitless hex is a guard case below, not enumerated.
+        let pendings: [(bool, Option<(u32, u32)>); 4] = [
+            (false, None),
+            (true, None),
+            (true, Some((0x030, 0x03F))),
+            (true, Some((0x035, 0x039))),
+        ];
+        let mut checked = 0;
+        let mut enumerated = 0;
+        for prefix in prefixes {
+            for (floor, ceiling) in windows {
+                for (pending, hex) in pendings {
+                    checked += 1;
+                    let hit = oracle_hit(prefix, pending, hex, floor, ceiling, &mut enumerated);
+                    assert_eq!(
+                        u64_cut_misses_window(prefix, pending, hex, floor, ceiling),
+                        !hit,
+                        "prefix {prefix:?} pending={pending} hex={hex:?} window=[{floor},{ceiling})"
+                    );
+                }
+            }
+        }
+        assert!(checked > 500, "oracle exercised {checked} cases");
+        // Guard shapes stay silent for the classifier to own (except
+        // degenerate windows, which admit nothing at all).
+        for (text, pending, hex) in [
+            ("12a", false, None),
+            ("00", false, None),
+            ("", true, None),
+            ("0", true, None),
+            ("4", true, Some((0x040, 0x04F))),
+            ("99999999999999999999999", false, None),
+        ] {
+            assert!(
+                !u64_cut_misses_window(text, pending, hex, 0, 9999),
+                "guard {text:?} stays silent"
+            );
+        }
+        assert!(u64_cut_misses_window("4", false, None, 5, 5));
+        // Hand-verified boundaries past oracle range.
+        assert!(!u64_cut_misses_window("1", false, None, 1 << 63, u64::MAX));
+        assert!(u64_cut_misses_window("2", false, None, 1 << 63, u64::MAX));
+        assert!(!u64_cut_misses_window(
+            "184467440737095516",
+            false,
+            None,
+            1 << 63,
+            u64::MAX
+        ));
+        assert!(u64_cut_misses_window(
+            "9999999999999999999",
+            false,
+            None,
+            10_000_000_000_000_000_000,
+            u64::MAX
+        ));
+    }
+
     fn fixture(name: &str) -> String {
         repo_root()
             .join("tests/fixtures/reader")
@@ -6816,6 +7237,21 @@ mod tests {
             false,
             true
         ));
+        // Trailing observer integers keep their range: below zero
+        // or past the schema maxima refuses, while closable values
+        // (including `-0` via a bare sign) recover.
+        let cpu_neg = b"{\"observer_context\":{\"cpu\":-1";
+        assert!(partial_record_definitive(cpu_neg, sid, false, false));
+        let cpu_big = b"{\"observer_context\":{\"cpu\":1048576";
+        assert!(partial_record_definitive(cpu_big, sid, false, false));
+        let pid_big = b"{\"observer_context\":{\"pid\":4194305";
+        assert!(partial_record_definitive(pid_big, sid, false, false));
+        let cpu_ok = b"{\"observer_context\":{\"cpu\":1048575";
+        assert!(!partial_record_definitive(cpu_ok, sid, false, false));
+        let cpu_zero = b"{\"observer_context\":{\"cpu\":-0";
+        assert!(!partial_record_definitive(cpu_zero, sid, false, false));
+        let cpu_sign = b"{\"observer_context\":{\"cpu\":-";
+        assert!(!partial_record_definitive(cpu_sign, sid, false, false));
         // Complete version bytes already prove
         // session-mode contradictions, like the
         // per-event gate: a 0.3.0 tail without an

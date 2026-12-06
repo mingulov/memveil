@@ -26,8 +26,8 @@ use super::validate::{ValidationError, check_bounded_text, checked_add};
 pub const EVENT_SCHEMA_VERSION: &str = "0.1.2";
 /// Previous event-line schema version, still accepted per record.
 pub const EVENT_SCHEMA_VERSION_PREV: &str = "0.1.1";
-const MAX_CPU: i64 = 1048575;
-const MAX_PID: i64 = 4194304;
+pub(crate) const MAX_CPU: i64 = 1048575;
+pub(crate) const MAX_PID: i64 = 4194304;
 
 /// One bounce-attempt observation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
