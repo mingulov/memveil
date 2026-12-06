@@ -11,7 +11,7 @@
 //! require integrity, which refuses an unterminated tail before the
 //! classifier ever runs. Fact tails stay pinned at unit level.
 
-use memveil::capture::reader::{READ_PARSE, ReadError, default_limits, read_capture};
+use memveil::capture::reader::{READ_PARSE, ReadError, ReaderLimits, default_limits, read_capture};
 use std::path::{Path, PathBuf};
 
 fn stage(tag: &str, session_src: &str, events: &[u8]) -> PathBuf {
@@ -56,6 +56,25 @@ fn assert_definitive(err: &ReadError) {
         "unexpected refusal: {}",
         err.message
     );
+}
+
+/// Drain with explicit limits (the stream-budget pin below needs a
+/// tight byte allowance).
+fn drain_limits(dir: &Path, limits: ReaderLimits) -> Result<bool, ReadError> {
+    let mut reader = read_capture(dir.to_str().expect("utf8 dir"), true, limits).expect("open");
+    let mut count = 0;
+    loop {
+        match reader.has_more() {
+            Ok(true) => {
+                reader.next_event()?;
+                count += 1;
+            }
+            Ok(false) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    assert_eq!(count, 1, "the complete prefix line reads");
+    Ok(reader.partial)
 }
 
 #[test]
@@ -339,6 +358,234 @@ fn admissible_cut_recovers_on_the_read_path() {
     );
     assert!(
         drain(&dir).expect("admissible cut recovers"),
+        "partial is set"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn leading_space_does_not_blind_admission_on_the_read_path() {
+    // The admission scan skips leading whitespace like the
+    // classifier: the repeated sequence still refuses.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b" {\"seq\":\"0\",");
+    let dir = stage(
+        "ws-seq",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("spaced repeat refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn clean_zero_cut_is_determined_on_the_read_path() {
+    // A clean `0` cut can only close zero, so it repeats the staged
+    // sequence and refuses.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"seq\":\"0");
+    let dir = stage(
+        "seq-cut0",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("zero cut refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn max_sequence_admits_no_tail_on_the_read_path() {
+    // Past u64::MAX no greater sequence exists: even a bare `{`
+    // refuses.
+    let first = String::from_utf8(legacy_prefix())
+        .expect("prefix utf8")
+        .replace("\"seq\": \"0\"", "\"seq\": \"18446744073709551615\"");
+    let mut events = first.into_bytes();
+    events.extend_from_slice(b"{");
+    let dir = stage(
+        "seq-max",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("post-max tail refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn snapshot_excluding_kind_takes_window_floor_on_the_read_path() {
+    // Baseline window [100, 1000) with snapshot floor 50: a cut kind
+    // excluding snapshots holds ts 50 to the window floor and refuses,
+    // while a cut still admitting snapshots takes the lower floor.
+    let fixture = std::fs::read_to_string("tests/fixtures/reader/snap-baseline-ok/events.ndjson")
+        .expect("read fixture");
+    let first = fixture.lines().next().expect("snapshot line");
+    let mut events = first.as_bytes().to_vec();
+    events.push(b'\n');
+    events.extend_from_slice(b"{\"ts_ns\":\"50\",\"kind\":\"m");
+    let dir = stage(
+        "kind-floor",
+        "tests/fixtures/reader/snap-baseline-ok/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("non-snapshot floor refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut events = first.as_bytes().to_vec();
+    events.push(b'\n');
+    events.extend_from_slice(b"{\"ts_ns\":\"50\",\"kind\":\"c");
+    let dir = stage(
+        "kind-floor-ok",
+        "tests/fixtures/reader/snap-baseline-ok/session.json",
+        &events,
+    );
+    assert!(
+        drain(&dir).expect("snapshot-possible cut recovers"),
+        "partial is set"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exact_budget_tail_without_completion_is_definitive_on_the_read_path() {
+    // At exactly two bytes under budget only single-byte completions
+    // fit: `{` admits none and refuses.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(format!("{}{{", " ".repeat(65533)).as_bytes());
+    let dir = stage(
+        "exact-budget",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("exact-budget stub refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exact_budget_tail_with_completion_recovers_on_the_read_path() {
+    // The same budget with a near-complete line: `}` completes a
+    // parsing, admitted record, so the cut recovers.
+    let prefix = String::from_utf8(legacy_prefix()).expect("prefix utf8");
+    let mut line = prefix
+        .replace("\"seq\": \"0\"", "\"seq\": \"1\"")
+        .replace("\"op-1\"", "\"op-9\"");
+    line.truncate(line.trim_end().len() - 1);
+    let mut events = legacy_prefix();
+    events.extend_from_slice(vec![b' '; 65534 - line.len()].as_slice());
+    events.extend_from_slice(line.as_bytes());
+    let dir = stage(
+        "exact-ok",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    assert!(
+        drain(&dir).expect("exact-budget completion recovers"),
+        "partial is set"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exhausted_stream_budget_is_definitive_on_the_read_path() {
+    // With the byte allowance one byte short of suffix plus newline,
+    // every completion overflows the stream budget and refuses.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"seq\":\"1\",");
+    let mut limits = default_limits();
+    limits.max_events_bytes = events.len() + 1;
+    let dir = stage(
+        "stream-budget",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain_limits(&dir, limits).expect_err("stream cap refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn duplicate_operation_is_definitive_on_the_read_path() {
+    // The staged bounce already used op-1: a cut repeating it under
+    // the same kind can never pass identity admission.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"kind\":\"bounce_attempt\",\"data\":{\"operation_id\":\"op-1\",");
+    let dir = stage(
+        "dup-op",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("duplicate operation refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn operation_under_fresh_kind_recovers_on_the_read_path() {
+    // Operation ids deduplicate per kind: op-1 under map_result is a
+    // fresh key and recovers.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"kind\":\"map_result\",\"data\":{\"operation_id\":\"op-1\",");
+    let dir = stage(
+        "op-kind-ok",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    assert!(
+        drain(&dir).expect("fresh-kind operation recovers"),
+        "partial is set"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_device_is_definitive_on_the_read_path() {
+    // dev-X is outside the session catalog: a bounce naming it can
+    // never pass identity admission.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"kind\":\"bounce_attempt\",\"data\":{\"device_id\":\"dev-X\",");
+    let dir = stage(
+        "unknown-dev",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("unknown device refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overflowing_bytes_are_definitive_on_the_read_path() {
+    // The staged bounce already requested 4096 bytes: u64::MAX more
+    // overflows the running total on every completion.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"kind\":\"bounce_attempt\",\"data\":{\"requested_bytes\":\"18446744073709551615\",",
+    );
+    let dir = stage(
+        "bytes-overflow",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("overflowing bytes refuse");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn huge_bytes_under_unmetered_kind_recover_on_the_read_path() {
+    // Only bounces meter bytes: u64::MAX under copy never overflows.
+    let mut events = legacy_prefix();
+    events.extend_from_slice(b"{\"kind\":\"copy\",\"data\":{\"bytes\":\"18446744073709551615\",");
+    let dir = stage(
+        "bytes-kind-ok",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    assert!(
+        drain(&dir).expect("unmetered bytes recover"),
         "partial is set"
     );
     let _ = std::fs::remove_dir_all(&dir);

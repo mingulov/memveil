@@ -2257,10 +2257,11 @@ fn walk_keys(
 
 /// Rebuild one object from its complete members, recursively.
 ///
-/// Complete values copy verbatim; incomplete objects rebuild from their own
-/// complete members; anything else truncated drops out. The result holds no
-/// partial token, so parsing it can only fail on violations already present
-/// in the tail bytes.
+/// Frozen values copy verbatim; incomplete objects rebuild from their own
+/// complete members; anything else truncated (including still-growing
+/// trailing numbers) drops out. The result holds no partial token, so
+/// parsing it can only fail on violations already present in the tail
+/// bytes.
 fn completed_bytes(
     data: &[u8],
     members: &[TailMember],
@@ -2273,7 +2274,13 @@ fn completed_bytes(
         let mut use_sub = false;
         let mut sub = Vec::new();
         if m.val_verdict == TAIL_COMPLETE {
-            // Verbatim below.
+            // Verbatim below, unless the value still grows: a
+            // trailing raw number is not present yet, so freezing
+            // it would refuse completions that grow into agreement
+            // (cut-aware rules judge those instead).
+            if nested_frozen_span(data, m).is_none() {
+                continue;
+            }
         } else if m.val_start < data.len() && data[m.val_start] == 0x7B {
             let mut sub_members = Vec::new();
             let mut p = m.val_start;
@@ -2474,9 +2481,12 @@ fn member_u64_max(data: &[u8], members: &[TailMember], key: &str) -> Option<u64>
 
 /// Largest u64 a decoded digit cut can still complete.
 ///
-/// The digits must be canonical (no leading zero past `0`); the max
-/// extends them with nines up to u64 range. Pending input only removes
-/// the close-it option, so the clean-cut max still bounds it.
+/// The digits must be canonical (no leading zero past `0`). Every
+/// length from the prefix up to twenty digits contributes its range;
+/// the winner is the largest range top that fits u64 range (nines
+/// alone miss smaller suffixes like the `u64::MAX` tail). Pending
+/// input only removes the close-it option, so the clean-cut max
+/// still bounds it.
 fn cut_u64_max(text: &str) -> Option<u64> {
     let digits = text.as_bytes();
     if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) {
@@ -2491,19 +2501,27 @@ fn cut_u64_max(text: &str) -> Option<u64> {
     if digits == b"0" {
         return Some(0);
     }
-    // The close-it value plus every nines extension up to twenty
-    // digits; extensions only grow, so the last parsing one wins.
-    // Anything longer overflows u64 and stays unknown.
-    let mut best: Option<u64> = text.parse().ok();
-    let mut grown = text.to_string();
-    while grown.len() < 20 {
-        grown.push('9');
-        match grown.parse::<u64>() {
-            Ok(value) => best = Some(value),
-            Err(_) => break,
-        }
+    let closed: u64 = match text.parse() {
+        Ok(value) => value,
+        Err(_) => return None,
+    };
+    let mut best = closed;
+    let mut scale: u64 = 10;
+    for _ in digits.len()..20 {
+        let lo = match closed.checked_mul(scale) {
+            Some(value) => value,
+            None => break,
+        };
+        // Range top, saturating at u64::MAX: saturation only bites
+        // when the max itself carries this prefix (lo <= MAX < lo +
+        // scale forces MAX[..n] == prefix), so the cap stays exact.
+        best = best.max(lo.saturating_add(scale - 1));
+        scale = match scale.checked_mul(10) {
+            Some(value) => value,
+            None => break,
+        };
     }
-    best
+    Some(best)
 }
 
 /// Value start of the cut top-level data object, if it scans as one.
@@ -2666,6 +2684,31 @@ fn nested_u64(data: &[u8], sub: &[TailMember], key: &str) -> Option<u64> {
     }
     let text = decode_span(&data[m.val_start..m.val_end]).ok()?;
     parse_u64_field(&text, "tail").ok()
+}
+
+/// Determined u64 of a member: its complete value, or a clean `0` cut.
+///
+/// Growing a lone zero breaks canonicity, so closing zero is its only
+/// valid completion; admission verdicts over it stay sound (grown
+/// completions fail parsing instead).
+fn determined_u64(data: &[u8], sub: &[TailMember], key: &str) -> Option<u64> {
+    if let Some(value) = nested_u64(data, sub, key) {
+        return Some(value);
+    }
+    let m = nested_find(data, sub, key)?;
+    if m.val_verdict == TAIL_COMPLETE {
+        return None;
+    }
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    let content = span.strip_prefix(b"\"")?;
+    match decode_cut_content(content) {
+        CutText::Decoded {
+            text,
+            pending: false,
+            ..
+        } if text == "0" => Some(0),
+        _ => None,
+    }
 }
 
 /// Determined nullness of a nested member: complete values read
@@ -4716,53 +4759,163 @@ impl CaptureReader {
     }
 
     /// True when the staged tail's determined members already fail
-    /// session admission or the line budget.
+    /// session admission or the byte budgets.
     ///
     /// Complete seq/ts values persist into every completion, so a
     /// repeated sequence, a timestamp outside the session window, or a
     /// tail too long to ever fit its missing bytes plus newline proves
-    /// the record invalid. Cut or absent members stay silent: they
-    /// decide nothing here.
+    /// the record invalid, as do determined data members the identity
+    /// and accounting checks already refuse. Cut or absent members
+    /// stay silent, except a clean `0` cut, which can only close zero:
+    /// they decide nothing else here.
     fn tail_admission_failed(&self) -> bool {
         // Any completion appends at least one byte (the tail alone does
         // not parse) plus the terminating newline.
         if self.pending.len().saturating_add(2) > self.limits.max_line_bytes {
             return true;
         }
+        if self.total.saturating_add(2) > self.limits.max_events_bytes {
+            return true;
+        }
+        // Past the maximum sequence, no greater one exists.
+        if self.has_prev && self.prev_seq == u64::MAX {
+            return true;
+        }
+        // At exactly two bytes under either budget, only single-byte
+        // completions fit: fire when none of them parses and admits.
+        if (self.pending.len().saturating_add(2) == self.limits.max_line_bytes
+            || self.total.saturating_add(2) == self.limits.max_events_bytes)
+            && !self.single_byte_completion_admits()
+        {
+            return true;
+        }
         let mut members = Vec::new();
         let mut p = 0;
+        while p < self.pending.len() && tail_is_ws(self.pending[p]) {
+            p += 1;
+        }
         if tail_scan_members(&self.pending, &mut p, 0, MAX_TAIL_DEPTH, &mut members) == TAIL_INVALID
         {
             return false;
         }
         if self.has_prev
-            && let Some(seq) = nested_u64(&self.pending, &members, "seq")
+            && let Some(seq) = determined_u64(&self.pending, &members, "seq")
             && seq <= self.prev_seq
         {
             return true;
         }
-        let Some(ts) = nested_u64(&self.pending, &members, "ts_ns") else {
-            return false;
-        };
-        if ts >= self.session.window_end_ns {
+        if let Some(ts) = determined_u64(&self.pending, &members, "ts_ns") {
+            if ts >= self.session.window_end_ns {
+                return true;
+            }
+            // Snapshots read from the vouched baseline cut when the
+            // session carries one; kinds that exclude snapshots take
+            // the window floor, and the rest take the lower floor.
+            let floor = if self.session.has_baseline_start_ns {
+                let only_snapshot =
+                    nested_vocab_singleton(&self.pending, &members, "kind", &TAIL_KINDS).as_deref()
+                        == Some("counter_snapshot");
+                if only_snapshot {
+                    self.session.baseline_start_ns
+                } else {
+                    let snapshot_possible = match nested_find(&self.pending, &members, "kind") {
+                        None => true,
+                        Some(m) => member_completions(&self.pending, m, &TAIL_KINDS)
+                            .contains(&"counter_snapshot"),
+                    };
+                    if snapshot_possible {
+                        self.session
+                            .window_start_ns
+                            .min(self.session.baseline_start_ns)
+                    } else {
+                        self.session.window_start_ns
+                    }
+                }
+            } else {
+                self.session.window_start_ns
+            };
+            if ts < floor {
+                return true;
+            }
+        }
+        self.determined_data_admission_failed(&members)
+    }
+
+    /// True when some single-byte completion parses and passes the
+    /// pure admission prefix (session, order, window, schema mode).
+    ///
+    /// Stateful remainder checks (profiles, identities, accounting)
+    /// are optimistically assumed: this only ever clears the way to
+    /// recovery, never refuses.
+    fn single_byte_completion_admits(&self) -> bool {
+        let mut candidate = Vec::with_capacity(self.pending.len() + 1);
+        candidate.extend_from_slice(&self.pending);
+        candidate.push(0);
+        for byte in 0..=255u8 {
+            candidate[self.pending.len()] = byte;
+            let Ok(ev) = parse_event(&candidate) else {
+                continue;
+            };
+            if ev.session_id != self.session.session_id {
+                continue;
+            }
+            if self.has_prev && ev.seq <= self.prev_seq {
+                continue;
+            }
+            let mut floor = self.session.window_start_ns;
+            if ev.kind == "counter_snapshot" && self.session.has_baseline_start_ns {
+                floor = self.session.baseline_start_ns;
+            }
+            if ev.ts_ns < floor || ev.ts_ns >= self.session.window_end_ns {
+                continue;
+            }
+            if ev.journal_version != self.session.has_journal {
+                continue;
+            }
             return true;
         }
-        // Snapshots read from the vouched baseline cut when the session
-        // carries one; every other record must clear the window floor.
-        // An undetermined kind takes the lower floor.
-        let floor = if self.session.has_baseline_start_ns {
-            match nested_vocab_singleton(&self.pending, &members, "kind", &TAIL_KINDS) {
-                Some(kind) if kind != "counter_snapshot" => self.session.window_start_ns,
-                Some(_) => self.session.baseline_start_ns,
-                None => self
-                    .session
-                    .window_start_ns
-                    .min(self.session.baseline_start_ns),
-            }
-        } else {
-            self.session.window_start_ns
+        false
+    }
+
+    /// True when determined bounce/map data members already fail
+    /// identity or accounting admission.
+    ///
+    /// Operation ids deduplicate per kind, bounce devices must come
+    /// from the session catalog, and bounce byte counts must fit the
+    /// running total. Undetermined kinds stay silent: other kinds
+    /// skip these checks.
+    fn determined_data_admission_failed(&self, members: &[TailMember]) -> bool {
+        let Some(kind) = nested_vocab_singleton(&self.pending, members, "kind", &TAIL_KINDS) else {
+            return false;
         };
-        ts < floor
+        if kind != "bounce_attempt" && kind != "map_result" {
+            return false;
+        }
+        let cut = cut_data_sub(&self.pending, members);
+        let complete = complete_data_sub(&self.pending, members);
+        let Some(sub) = cut.as_deref().or(complete.as_deref()) else {
+            return false;
+        };
+        if let Some(op) = nested_string(&self.pending, sub, "operation_id") {
+            let key = format!("{kind}#{}#{op}", op.len());
+            if self.ops.contains(&key) {
+                return true;
+            }
+        }
+        if kind != "bounce_attempt" {
+            return false;
+        }
+        if let Some(device) = nested_string(&self.pending, sub, "device_id")
+            && !self.devices.contains(&device)
+        {
+            return true;
+        }
+        if let Some(bytes) = nested_u64(&self.pending, sub, "requested_bytes")
+            && self.req_total.checked_add(bytes).is_none()
+        {
+            return true;
+        }
+        false
     }
 
     /// Decide the final unterminated line: recover, or raise.
@@ -5692,6 +5845,7 @@ pub fn read_capture_os(
 
 #[cfg(test)]
 mod tests {
+    use super::cut_u64_max;
     use super::{
         BOUNDED_ROWS, CaptureReader, CutText, ID_ROWS, INT_ROWS, READ_INVALID, READ_IO, READ_PARSE,
         READ_TOO_BIG, ReaderLimits, TAIL_COMPLETE, TAIL_INCOMPLETE, TAIL_INVALID, U64_ROWS,
@@ -5704,6 +5858,79 @@ mod tests {
     use crate::model::session::parse_session;
     use crate::platform::hash::sha256_hex;
     use crate::platform::test_support::{TestDir, repo_root};
+
+    #[test]
+    fn cut_u64_max_matches_string_oracle() {
+        // Independent oracle: string-built nines extensions compared
+        // against u64::MAX textually, so no arithmetic is shared with
+        // the implementation under test.
+        fn oracle(prefix: &str) -> Option<u64> {
+            let digits = prefix.as_bytes();
+            if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            if digits.len() > 1 && digits[0] == b'0' {
+                return None;
+            }
+            if digits.len() > 20 {
+                return None;
+            }
+            if digits == b"0" {
+                return Some(0);
+            }
+            let max = u64::MAX.to_string();
+            let mut best: Option<u64> = prefix.parse().ok();
+            for len in digits.len() + 1..=20 {
+                let cand = format!("{prefix}{}", "9".repeat(len - digits.len()));
+                if cand.len() < 20 || cand <= max {
+                    best = cand.parse().ok();
+                } else if max.starts_with(prefix) {
+                    // Twenty nines overshoot, but the max itself
+                    // still carries this prefix.
+                    best = Some(u64::MAX);
+                }
+            }
+            best
+        }
+        let mut checked = 0;
+        let mut cases: Vec<String> = Vec::new();
+        for a in b'0'..=b'9' {
+            cases.push((a as char).to_string());
+            for b in b'0'..=b'9' {
+                cases.push(format!("{}{}", a as char, b as char));
+            }
+        }
+        for a in *b"01289" {
+            for b in *b"0189" {
+                for c in *b"0189" {
+                    cases.push(format!("{}{}{}", a as char, b as char, c as char));
+                }
+            }
+        }
+        let max = u64::MAX.to_string();
+        for len in 1..=20 {
+            cases.push(max[..len].to_string());
+        }
+        for extra in [
+            "18446744073709551615",
+            "18446744073709551616",
+            "184467440737095516150",
+            "99999999999999999999",
+            "10000000000000000000",
+            "123456789012345678901234",
+            "",
+            "12a",
+            "00",
+            "01",
+        ] {
+            cases.push(extra.to_string());
+        }
+        for case in &cases {
+            checked += 1;
+            assert_eq!(cut_u64_max(case), oracle(case), "prefix {case:?} agrees");
+        }
+        assert!(checked > 100, "oracle exercised {checked} prefixes");
+    }
 
     fn fixture(name: &str) -> String {
         repo_root()
@@ -6705,9 +6932,10 @@ mod tests {
         // left, disproves the journal transition.
         let jobserver_cut = b"{\"kind\":\"transition_result\",\"obs";
         assert!(partial_record_definitive(jobserver_cut, sid, true, false));
-        let jobserver_kindcut = b"{\"kind\":\"transition_resul\",\"obs";
+        let jobserver_versioned =
+            b"{\"schema_version\":\"0.2.0\",\"kind\":\"transition_result\",\"obs";
         assert!(partial_record_definitive(
-            jobserver_kindcut,
+            jobserver_versioned,
             sid,
             true,
             false
@@ -7340,14 +7568,57 @@ mod tests {
         let minus_null =
             b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":null,\"requested_native_pages\":-";
         assert!(!partial_record_definitive(minus_null, sid, true, false));
-        // Trailing natives grow in the synthetic: `1` beside agreeing
-        // sizes recovers, while a cut that cannot agree refuses.
-        let native_grow =
-            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"12\",\"requested_bytes\":\"49152\",\"requested_native_pages\":1";
-        assert!(!partial_record_definitive(native_grow, sid, true, false));
-        let native_exact =
-            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"12\",\"requested_bytes\":\"49152\",\"requested_native_pages\":12";
-        assert!(!partial_record_definitive(native_exact, sid, true, false));
+        // A trailing native still grows inside otherwise-complete
+        // data: `1` beside agreeing sizes recovers (the synthetic
+        // must not freeze it), an exact `12` recovers, and a cut that
+        // cannot agree refuses via the cut rule.
+        let journal_line = std::fs::read_to_string("tests/fixtures/journal/disabled/events.ndjson")
+            .expect("read fixture");
+        let journal_full = journal_line.lines().next().expect("journal line");
+        let data_at = journal_full.find("\"data\":{").expect("data member") + 7;
+        let mut inner = journal_full[data_at..journal_full.len() - 2].to_string();
+        inner = inner.replacen("\"requested_native_pages\":1,", "", 1);
+        inner = inner.replacen("\"requested_pages\":\"1\"", "\"requested_pages\":\"12\"", 1);
+        inner = inner.replacen(
+            "\"requested_bytes\":\"4096\"",
+            "\"requested_bytes\":\"49152\"",
+            1,
+        );
+        let native_grow = format!(
+            "{{\"kind\":\"transition_result\",\"data\":{inner},\"requested_native_pages\":1"
+        );
+        assert!(!partial_record_definitive(
+            native_grow.as_bytes(),
+            sid,
+            true,
+            false
+        ));
+        // The whole-record fallback needs the same guard: with the
+        // envelope present, only a frozen native may join it.
+        let moved = journal_full
+            .replacen(",\"requested_native_pages\":1", "", 1)
+            .replacen("\"requested_pages\":\"1\"", "\"requested_pages\":\"12\"", 1)
+            .replacen(
+                "\"requested_bytes\":\"4096\"",
+                "\"requested_bytes\":\"49152\"",
+                1,
+            );
+        let full_grow = format!("{},\"requested_native_pages\":1", &moved[..moved.len() - 2]);
+        assert!(!partial_record_definitive(
+            full_grow.as_bytes(),
+            "journal-disabled",
+            true,
+            false
+        ));
+        let native_exact = format!(
+            "{{\"kind\":\"transition_result\",\"data\":{inner},\"requested_native_pages\":12"
+        );
+        assert!(!partial_record_definitive(
+            native_exact.as_bytes(),
+            sid,
+            true,
+            false
+        ));
         let native_miss =
             b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"12\",\"requested_bytes\":\"49152\",\"requested_native_pages\":13";
         assert!(partial_record_definitive(native_miss, sid, true, false));
@@ -7624,6 +7895,9 @@ mod tests {
         let end_cut =
             b"{\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"18446744073709551615\",\"end\":\"2";
         assert!(partial_record_definitive(end_cut, sid, false, true));
+        let end_max =
+            b"{\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"18446744073709551615\",\"end\":\"1";
+        assert!(!partial_record_definitive(end_max, sid, false, true));
         let end_wide =
             b"{\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"1\",\"end\":\"9";
         assert!(!partial_record_definitive(end_wide, sid, false, true));
