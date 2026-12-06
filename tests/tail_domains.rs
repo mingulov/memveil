@@ -122,6 +122,7 @@ fn map_domain_differential() {
         }
     }
     eprintln!("map domain: checked={checked} mismatch={mismatch}");
+    assert!(checked > 0, "map differential checked nothing");
     assert_eq!(mismatch, 0, "map differential mismatches");
 }
 
@@ -182,6 +183,7 @@ fn unmap_domain_differential() {
         }
     }
     eprintln!("unmap domain: checked={checked} mismatch={mismatch}");
+    assert!(checked > 0, "unmap differential checked nothing");
     assert_eq!(mismatch, 0, "unmap differential mismatches");
 }
 
@@ -244,6 +246,7 @@ fn sync_domain_differential() {
         }
     }
     eprintln!("sync domain: checked={checked} mismatch={mismatch}");
+    assert!(checked > 0, "sync differential checked nothing");
     assert_eq!(mismatch, 0, "sync differential mismatches");
 }
 
@@ -391,6 +394,7 @@ fn flat_domain_differential() {
         ],
     );
     eprintln!("bounce domain: checked={c} mismatch={m}");
+    assert!(c > 0, "bounce differential checked nothing");
     assert_eq!(m, 0, "bounce differential mismatches");
     // Marker: bounded text only.
     let (c, m) = run_domain(
@@ -400,6 +404,7 @@ fn flat_domain_differential() {
         &[("text", &["\"x\""][..])],
     );
     eprintln!("marker domain: checked={c} mismatch={m}");
+    assert!(c > 0, "marker differential checked nothing");
     assert_eq!(m, 0, "marker differential mismatches");
     // Gap: closed channel, nullable count, free reason, u64 window.
     let (c, m) = run_domain(
@@ -421,6 +426,7 @@ fn flat_domain_differential() {
         ],
     );
     eprintln!("gap domain: checked={c} mismatch={m}");
+    assert!(c > 0, "gap differential checked nothing");
     assert_eq!(m, 0, "gap differential mismatches");
     // Pool: ids, nullable counts, closed unit/reason, positive unit size.
     let (c, m) = run_domain(
@@ -448,6 +454,7 @@ fn flat_domain_differential() {
         ],
     );
     eprintln!("pool domain: checked={c} mismatch={m}");
+    assert!(c > 0, "pool differential checked nothing");
     assert_eq!(m, 0, "pool differential mismatches");
     // Copy under 0.1.2: gated flags admit only true.
     let (c, m) = run_domain(
@@ -471,6 +478,7 @@ fn flat_domain_differential() {
         ],
     );
     eprintln!("copy domain: checked={c} mismatch={m}");
+    assert!(c > 0, "copy differential checked nothing");
     assert_eq!(m, 0, "copy differential mismatches");
     // Copy under 0.1.1: gated flags refuse entirely.
     let (c, m) = run_domain(
@@ -492,5 +500,6 @@ fn flat_domain_differential() {
         ],
     );
     eprintln!("copy-0.1.1 domain: checked={c} mismatch={m}");
+    assert!(c > 0, "copy-0.1.1 differential checked nothing");
     assert_eq!(m, 0, "copy-0.1.1 differential mismatches");
 }

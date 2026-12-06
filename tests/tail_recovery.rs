@@ -231,3 +231,34 @@ fn misshaped_cut_is_definitive_on_the_read_path() {
     assert_definitive(&err);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn impossible_low_surrogate_is_definitive_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"marker\",\"data\":{\"text\":\"x\\ud83d\\u0",
+    );
+    let dir = stage(
+        "low-sur",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("impossible low surrogate refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pending_low_surrogate_recovers_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"marker\",\"data\":{\"text\":\"x\\ud83d\\udc",
+    );
+    let dir = stage(
+        "low-pend",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    assert!(drain(&dir).expect("pending low recovers"), "partial is set");
+    let _ = std::fs::remove_dir_all(&dir);
+}

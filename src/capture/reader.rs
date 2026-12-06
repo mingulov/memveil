@@ -607,17 +607,7 @@ fn classify_tail_depth(data: &[u8], max_depth: usize) -> u8 {
 
 /// Mirror of parse_event's accepted top-level keys.
 fn top_field_known(key: &str) -> bool {
-    matches!(
-        key,
-        "schema_version"
-            | "session_id"
-            | "seq"
-            | "ts_ns"
-            | "kind"
-            | "source"
-            | "observer_context"
-            | "data"
-    )
+    TOP_FULL_KEYS.contains(&key)
 }
 
 /// Mirror of the per-context accepted keys, as slices so comma
@@ -1280,6 +1270,7 @@ enum CutText {
         text: String,
         pending: bool,
         pending_utf8: bool,
+        pending_hex: Option<(u32, u32)>,
     },
     Malformed,
 }
@@ -1290,15 +1281,33 @@ enum CutText {
 /// anything truncated at the end marks `pending` instead of failing.
 /// Malformed input fails exactly where `parse_string` fails it.
 fn decode_cut_content(content: &[u8]) -> CutText {
-    fn done(out: Vec<u8>, pending: bool, pending_utf8: bool) -> CutText {
+    fn done(
+        out: Vec<u8>,
+        pending: bool,
+        pending_utf8: bool,
+        pending_hex: Option<(u32, u32)>,
+    ) -> CutText {
         match String::from_utf8(out) {
             Ok(text) => CutText::Decoded {
                 text,
                 pending,
                 pending_utf8,
+                pending_hex,
             },
             Err(_) => CutText::Malformed,
         }
+    }
+    /// Code-point range forced by validated leading hex digits, if any.
+    fn hex_range(digits: &[u8]) -> Option<(u32, u32)> {
+        if digits.is_empty() || digits.len() > 3 {
+            return None;
+        }
+        let mut prefix: u32 = 0;
+        for b in digits {
+            prefix = prefix * 16 + hex_val(*b)?;
+        }
+        let shift = 4 * (4 - digits.len() as u32);
+        Some((prefix << shift, ((prefix + 1) << shift) - 1))
     }
     fn hex_val(b: u8) -> Option<u32> {
         match b {
@@ -1331,7 +1340,7 @@ fn decode_cut_content(content: &[u8]) -> CutText {
         let b = content[i];
         if b == b'\\' {
             if i + 1 >= content.len() {
-                return done(out, true, false);
+                return done(out, true, false, None);
             }
             let e = content[i + 1];
             match e {
@@ -1369,10 +1378,20 @@ fn decode_cut_content(content: &[u8]) -> CutText {
                 }
                 b'u' => {
                     if i + 6 > content.len() {
-                        if content[i + 2..].iter().all(|b| hex_val(*b).is_some()) {
-                            return done(out, true, false);
+                        let have = &content[i + 2..];
+                        if !have.iter().all(|b| hex_val(*b).is_some()) {
+                            return CutText::Malformed;
                         }
-                        return CutText::Malformed;
+                        if let Some((lo, hi)) = hex_range(have) {
+                            if lo >= 0xDC00 && hi < 0xE000 {
+                                return CutText::Malformed;
+                            }
+                            if lo > 0x7F {
+                                return done(out, true, true, None);
+                            }
+                            return done(out, true, false, Some((lo, hi)));
+                        }
+                        return done(out, true, false, None);
                     }
                     let mut unit: u32 = 0;
                     for k in 0..4 {
@@ -1383,23 +1402,33 @@ fn decode_cut_content(content: &[u8]) -> CutText {
                     }
                     i += 6;
                     if (0xD800..0xDC00).contains(&unit) {
+                        // A high unit only completes paired astral text.
                         if i >= content.len() {
-                            return done(out, true, false);
+                            return done(out, true, true, None);
                         }
                         if content[i] != b'\\' {
                             return CutText::Malformed;
                         }
                         if i + 1 >= content.len() {
-                            return done(out, true, false);
+                            return done(out, true, true, None);
                         }
                         if content[i + 1] != b'u' {
                             return CutText::Malformed;
                         }
                         if i + 6 > content.len() {
-                            if content[i + 2..].iter().all(|b| hex_val(*b).is_some()) {
-                                return done(out, true, false);
+                            let have = &content[i + 2..];
+                            if !have.iter().all(|b| hex_val(*b).is_some()) {
+                                return CutText::Malformed;
                             }
-                            return CutText::Malformed;
+                            // The pending unit must still admit a low
+                            // surrogate: partial hex already outside
+                            // DC00-DFFF can never pair the high unit.
+                            if let Some((lo, hi)) = hex_range(have)
+                                && (hi < 0xDC00 || lo > 0xDFFF)
+                            {
+                                return CutText::Malformed;
+                            }
+                            return done(out, true, true, None);
                         }
                         let mut low: u32 = 0;
                         for k in 0..4 {
@@ -1443,7 +1472,7 @@ fn decode_cut_content(content: &[u8]) -> CutText {
             return CutText::Malformed;
         };
         if i + width > content.len() {
-            return done(out, true, true);
+            return done(out, true, true, None);
         }
         for k in 1..width {
             if !(0x80..0xC0).contains(&content[i + k]) {
@@ -1469,16 +1498,46 @@ fn decode_cut_content(content: &[u8]) -> CutText {
         out.extend_from_slice(&content[i..i + width]);
         i += width;
     }
-    done(out, false, false)
+    done(out, false, false, None)
+}
+
+/// True when a code-point range still admits an identifier character.
+///
+/// Start positions need alphanumerics or underscore, later ones add dot
+/// and dash; astral-only ranges admit nothing.
+fn id_range_admits(range: (u32, u32), start: bool) -> bool {
+    let (lo, hi) = range;
+    if lo > 0x7F {
+        return false;
+    }
+    let hi = hi.min(0x7F);
+    const START: &[(u32, u32)] = &[(0x30, 0x39), (0x41, 0x5A), (0x5F, 0x5F), (0x61, 0x7A)];
+    const REST: &[(u32, u32)] = &[
+        (0x2D, 0x2D),
+        (0x2E, 0x2E),
+        (0x30, 0x39),
+        (0x41, 0x5A),
+        (0x5F, 0x5F),
+        (0x61, 0x7A),
+    ];
+    let classes = if start { START } else { REST };
+    classes.iter().any(|(from, to)| lo <= *to && *from <= hi)
 }
 
 /// True when cut string content can still complete the id grammar.
 ///
-/// The decoded prefix must match the start/rest classes, and the decoded
-/// length plus any pending character must fit 128 bytes.
+/// The decoded prefix must match the start/rest classes, the decoded
+/// length plus any pending character must fit 128 bytes, and pending
+/// input must still admit a class member (split tails and hex ranges
+/// decide here).
 fn id_cut_ok(content: &[u8]) -> bool {
-    let (text, pending) = match decode_cut_content(content) {
-        CutText::Decoded { text, pending, .. } => (text, pending),
+    let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
+        CutText::Decoded {
+            text,
+            pending,
+            pending_utf8,
+            pending_hex,
+        } => (text, pending, pending_utf8, pending_hex),
         CutText::Malformed => return false,
     };
     let raw = text.as_bytes();
@@ -1488,7 +1547,18 @@ fn id_cut_ok(content: &[u8]) -> bool {
     if raw.len() > 1 && !raw[1..].iter().all(|b| is_id_rest(*b)) {
         return false;
     }
-    raw.len() + usize::from(pending) <= 128
+    if raw.len() + usize::from(pending) > 128 {
+        return false;
+    }
+    if pending_utf8 {
+        return false;
+    }
+    if let Some(range) = pending_hex
+        && !id_range_admits(range, raw.is_empty())
+    {
+        return false;
+    }
+    true
 }
 
 /// Vocabulary values still compatible with cut string content.
@@ -1498,12 +1568,13 @@ fn id_cut_ok(content: &[u8]) -> bool {
 /// matches cannot close past it) and, for a split UTF-8 sequence, a
 /// non-ASCII next character.
 fn vocab_compatible<'a>(vocab: &[&'a str], content: &[u8]) -> Vec<&'a str> {
-    let (text, pending, pending_utf8) = match decode_cut_content(content) {
+    let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
         CutText::Decoded {
             text,
             pending,
             pending_utf8,
-        } => (text, pending, pending_utf8),
+            pending_hex,
+        } => (text, pending, pending_utf8, pending_hex),
         CutText::Malformed => return Vec::new(),
     };
     vocab
@@ -1519,20 +1590,39 @@ fn vocab_compatible<'a>(vocab: &[&'a str], content: &[u8]) -> Vec<&'a str> {
             let Some(next) = value[text.len()..].chars().next() else {
                 return false;
             };
-            !pending_utf8 || !next.is_ascii()
+            if pending_utf8 {
+                return !next.is_ascii();
+            }
+            if let Some((lo, hi)) = pending_hex {
+                let code = next as u32;
+                return lo <= code && code <= hi;
+            }
+            true
         })
         .collect()
+}
+
+/// True when a code-point range still admits a decimal digit.
+fn digit_range_admits(range: (u32, u32)) -> bool {
+    let (lo, hi) = range;
+    lo <= 0x39 && 0x30 <= hi
 }
 
 /// True when a cut u64 string can still complete canonically.
 ///
 /// The decoded prefix must be digits without a leading zero past `0`,
 /// within 20 digits and u64 range. Pending input adds at least one more
-/// character, so a full-width prefix or a lone `0` already fails there.
+/// character, so a full-width prefix or a lone `0` already fails there,
+/// and split tails and digitless hex ranges fail outright.
 /// `positive` additionally forbids zero itself.
 fn u64_cut_ok(content: &[u8], positive: bool) -> bool {
-    let (text, pending) = match decode_cut_content(content) {
-        CutText::Decoded { text, pending, .. } => (text, pending),
+    let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
+        CutText::Decoded {
+            text,
+            pending,
+            pending_utf8,
+            pending_hex,
+        } => (text, pending, pending_utf8, pending_hex),
         CutText::Malformed => return false,
     };
     let digits = text.as_bytes();
@@ -1546,6 +1636,14 @@ fn u64_cut_ok(content: &[u8], positive: bool) -> bool {
         return false;
     }
     if digits.len() == 20 && (pending || digits > b"18446744073709551615".as_slice()) {
+        return false;
+    }
+    if pending_utf8 {
+        return false;
+    }
+    if let Some(range) = pending_hex
+        && !digit_range_admits(range)
+    {
         return false;
     }
     !(digits == b"0" && (positive || pending))
@@ -1669,6 +1767,70 @@ fn decode_span(span: &[u8]) -> Result<String, ValidationError> {
     Ok(out)
 }
 
+/// Raw bytes of an unterminated key opening a new member, if any.
+///
+/// Scans past the last member (or the opening brace when empty) for a
+/// comma followed by an opening quote whose string never closes. Returns
+/// the bytes after the quote; complete, absent, and malformed keys stay
+/// silent (members, closers, and framing own those).
+fn cut_key_content<'a>(
+    data: &'a [u8],
+    members: &[TailMember],
+    obj_start: usize,
+) -> Option<&'a [u8]> {
+    let mut p = match members.last() {
+        Some(last) => {
+            if last.val_verdict != TAIL_COMPLETE {
+                return None;
+            }
+            last.val_end.min(data.len())
+        }
+        None => obj_start.min(data.len()),
+    };
+    while p < data.len() && tail_is_ws(data[p]) {
+        p += 1;
+    }
+    if members.is_empty() {
+        if p >= data.len() || data[p] != 0x7B {
+            return None;
+        }
+        p += 1;
+        while p < data.len() && tail_is_ws(data[p]) {
+            p += 1;
+        }
+    } else {
+        if p >= data.len() || data[p] != 0x2C {
+            return None;
+        }
+        p += 1;
+        while p < data.len() && tail_is_ws(data[p]) {
+            p += 1;
+        }
+    }
+    if p >= data.len() || data[p] != 0x22 {
+        return None;
+    }
+    let content = &data[p + 1..];
+    if cut_key_closed(content) {
+        return None;
+    }
+    Some(content)
+}
+
+/// True when raw key bytes already hold an unescaped closing quote.
+fn cut_key_closed(content: &[u8]) -> bool {
+    let mut i = 0;
+    while i < content.len() {
+        match content[i] {
+            b'"' => return true,
+            b'\\' => i += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 /// True when a cut object ends demanding another member.
 ///
 /// A trailing comma past the last complete member forces one more; a cut
@@ -1776,13 +1938,98 @@ fn version_data_set(version: &str, kind: &str) -> Option<&'static [&'static str]
 /// True when a trailing comma in cut data arrives with no admittable key
 /// left to take under this line version.
 fn data_comma_exhausted(data: &[u8], sub: &[TailMember], version: &str, kind: &str) -> bool {
-    if !comma_pending(data, sub) {
-        return false;
-    }
+    comma_pending(data, sub) && admittable_data_keys(data, sub, version, kind).is_empty()
+}
+
+/// Decoded keys of yielded members (all complete by construction).
+fn present_keys(data: &[u8], members: &[TailMember]) -> Vec<String> {
+    members.iter().filter_map(|m| nested_key(data, m)).collect()
+}
+
+/// True when a fact reason key may still complete validly: its companion
+/// value is not determined non-null (null, absent, and unknown companions
+/// all admit the reason).
+fn fact_reason_admissible(data: &[u8], sub: &[TailMember], reason: &str) -> bool {
+    let value = match reason {
+        "object_token_reason" => "object_token",
+        "parent_operation_id_reason" => "parent_operation_id",
+        "native_result_reason" => "native_result",
+        _ => return true,
+    };
+    nested_maybe_null(data, sub, value) != Some(true)
+}
+
+/// Data keys still admittable: version-admitted, not present, and (for
+/// fact reasons) with a possibly-null companion.
+fn admittable_data_keys(
+    data: &[u8],
+    sub: &[TailMember],
+    version: &str,
+    kind: &str,
+) -> Vec<&'static str> {
     let Some(set) = version_data_set(version, kind) else {
+        return Vec::new();
+    };
+    let present = present_keys(data, sub);
+    set.iter()
+        .copied()
+        .filter(|key| {
+            if present.iter().any(|name| name == key) {
+                return false;
+            }
+            if kind == "exposure_fact" {
+                return fact_reason_admissible(data, sub, key);
+            }
+            true
+        })
+        .collect()
+}
+
+const TOP_FULL_KEYS: &[&str] = &[
+    "schema_version",
+    "session_id",
+    "seq",
+    "ts_ns",
+    "kind",
+    "source",
+    "observer_context",
+    "data",
+];
+
+const TOP_EXPOSURE_KEYS: &[&str] = &[
+    "schema_version",
+    "session_id",
+    "seq",
+    "ts_ns",
+    "kind",
+    "source",
+    "data",
+];
+
+/// Top-level keys admittable under one line version.
+fn version_top_set(version: &str) -> &'static [&'static str] {
+    if version == EXPOSURE_EVENT_VERSION {
+        TOP_EXPOSURE_KEYS
+    } else {
+        TOP_FULL_KEYS
+    }
+}
+
+/// True when a cut key fits no still-available member.
+///
+/// Decoded content must prefix-match an admitted key that is neither
+/// present nor ruled out; versions gate the envelope, kinds and versions
+/// gate data members.
+fn cut_key_rejected(
+    data: &[u8],
+    members: &[TailMember],
+    obj_start: usize,
+    available: &[&str],
+) -> bool {
+    let Some(content) = cut_key_content(data, members, obj_start) else {
         return false;
     };
-    members_cover_set(data, sub, set)
+    vocab_compatible(available, content).is_empty()
 }
 
 /// True when key is accepted in this nested object context.
@@ -1807,7 +2054,14 @@ fn ctx_known(ctx: &str, kind: &str, key: &str) -> bool {
 /// complete objects where the schema is known, and recurses into the rest.
 /// Complete scalar values are left to the completed-subdocument parse; only
 /// key and value shape are judged here.
-fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: usize) -> bool {
+fn walk_keys(
+    data: &[u8],
+    members: &[TailMember],
+    ctx: &str,
+    kind: &str,
+    depth: usize,
+    obj_start: usize,
+) -> bool {
     let mut seen = HashSet::new();
     for m in members {
         let key = match decode_span(&data[m.key_start..m.key_end]) {
@@ -1878,7 +2132,7 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
                 if v == TAIL_INVALID {
                     return true;
                 }
-                if walk_keys(data, &sub, "", "", depth + 1) {
+                if walk_keys(data, &sub, "", "", depth + 1, m.val_start) {
                     return true;
                 }
                 continue;
@@ -1900,7 +2154,7 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
             }
             // Scope rows carry an empty kind: passing the data kind here
             // would miss every shape lookup below.
-            if walk_keys(data, &sub, "scope", "", depth + 1) {
+            if walk_keys(data, &sub, "scope", "", depth + 1, m.val_start) {
                 return true;
             }
             continue;
@@ -1914,7 +2168,7 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
             if v == TAIL_INVALID {
                 return true;
             }
-            if walk_keys(data, &sub, "interval", "", depth + 1) {
+            if walk_keys(data, &sub, "interval", "", depth + 1, m.val_start) {
                 return true;
             }
             continue;
@@ -1926,7 +2180,7 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
             if v == TAIL_INVALID {
                 return true;
             }
-            if walk_keys(data, &sub, "quality", "", depth + 1) {
+            if walk_keys(data, &sub, "quality", "", depth + 1, m.val_start) {
                 return true;
             }
             continue;
@@ -1938,7 +2192,7 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
             if v == TAIL_INVALID {
                 return true;
             }
-            if walk_keys(data, &sub, "channel", "", depth + 1) {
+            if walk_keys(data, &sub, "channel", "", depth + 1, m.val_start) {
                 return true;
             }
             continue;
@@ -1950,7 +2204,7 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
             if v == TAIL_INVALID {
                 return true;
             }
-            if walk_keys(data, &sub, "caller", "", depth + 1) {
+            if walk_keys(data, &sub, "caller", "", depth + 1, m.val_start) {
                 return true;
             }
             continue;
@@ -1962,7 +2216,7 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
             if v == TAIL_INVALID {
                 return true;
             }
-            if walk_keys(data, &sub, "", "", depth + 1) {
+            if walk_keys(data, &sub, "", "", depth + 1, m.val_start) {
                 return true;
             }
             continue;
@@ -1970,8 +2224,25 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
         return true;
     }
     // A trailing comma with every accepted key already present forces a
-    // duplicate or an invention, whatever closes next.
-    !ctx.is_empty() && comma_exhausted(data, members, ctx, kind)
+    // duplicate or an invention, whatever closes next. A cut key must
+    // likewise fit a still-available member; the joint loop re-checks
+    // data keys per version, so this stays version-blind.
+    if ctx.is_empty() {
+        return false;
+    }
+    if comma_exhausted(data, members, ctx, kind) {
+        return true;
+    }
+    let Some(set) = ctx_key_set(ctx, kind) else {
+        return false;
+    };
+    let present = present_keys(data, members);
+    let available: Vec<&str> = set
+        .iter()
+        .copied()
+        .filter(|key| !present.iter().any(|name| name == key))
+        .collect();
+    cut_key_rejected(data, members, obj_start, &available)
 }
 
 /// Rebuild one object from its complete members, recursively.
@@ -2057,13 +2328,11 @@ const TAIL_KINDS: [&str; 11] = [
 /// Vocabulary members a cut value can still complete.
 ///
 /// Complete values decode exactly (decode failure
-/// yields nothing); cut values prefix-match their
-/// present bytes after one optional opening quote.
+/// yields nothing); cut values decode their escapes,
+/// then prefix-match after one optional opening quote.
 /// Empty bytes constrain nothing (full set); bytes
 /// that cannot start a string member constrain to
-/// nothing. Escaped prefixes may over-refuse: canonical
-/// writers never escape these alphabets, so a cut
-/// backslash reads definitive (fail-closed).
+/// nothing.
 fn member_completions<'a>(data: &[u8], m: &TailMember, vocab: &[&'a str]) -> Vec<&'a str> {
     if m.val_verdict == TAIL_COMPLETE {
         return match decode_span(&data[m.val_start..m.val_end]) {
@@ -2088,17 +2357,13 @@ fn member_completions<'a>(data: &[u8], m: &TailMember, vocab: &[&'a str]) -> Vec
     } else {
         return Vec::new();
     }
-    vocab
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.as_bytes().starts_with(cut))
-        .collect()
+    vocab_compatible(vocab, cut)
 }
 
 /// True when cut bytes can still equal the session id.
 ///
-/// Complete values compare exactly; cut values
-/// prefix-match after one optional opening quote.
+/// Complete values compare exactly; cut values prefix-match their
+/// decoded content after one optional opening quote.
 fn prefix_compatible(cut: &[u8], session_id: &str) -> bool {
     if cut.is_empty() {
         return true;
@@ -2107,7 +2372,10 @@ fn prefix_compatible(cut: &[u8], session_id: &str) -> bool {
         Some(rest) => rest,
         None => return false,
     };
-    session_id.as_bytes().starts_with(content)
+    match decode_cut_content(content) {
+        CutText::Decoded { text, .. } => session_id.as_bytes().starts_with(text.as_bytes()),
+        CutText::Malformed => false,
+    }
 }
 
 /// Complete measurement token from a source object, if proven.
@@ -2174,18 +2442,72 @@ fn complete_measurement(data: &[u8], members: &[TailMember]) -> Option<String> {
     None
 }
 
-/// Complete top-level u64 scalar, parsed canonically.
-fn top_complete_u64(data: &[u8], members: &[TailMember], key: &str) -> Option<u64> {
+/// Greatest u64 a member can still complete: its complete value, or zero
+/// for a bare zero cut (any extension breaks canonicity). `None` when
+/// absent, unshaped, or unboundedly extendable.
+fn member_u64_max(data: &[u8], members: &[TailMember], key: &str) -> Option<u64> {
+    if let Some(value) = nested_u64(data, members, key) {
+        return Some(value);
+    }
+    let m = nested_find(data, members, key)?;
+    if m.val_verdict == TAIL_COMPLETE {
+        return None;
+    }
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if span.is_empty() || span[0] != 0x22 {
+        return None;
+    }
+    match decode_cut_content(&span[1..]) {
+        CutText::Decoded { text, pending, .. } if text == "0" && !pending => Some(0),
+        _ => None,
+    }
+}
+
+/// Value start of the cut top-level data object, if it scans as one.
+///
+/// Mirrors `cut_data_sub`'s lookup for cut-key anchoring.
+fn cut_data_start(data: &[u8], members: &[TailMember]) -> Option<usize> {
     for m in members {
+        let key = decode_span(&data[m.key_start..m.key_end]).ok()?;
+        if key != "data" {
+            continue;
+        }
+        if m.val_verdict == TAIL_COMPLETE {
+            continue;
+        }
+        let has_val = m.val_start < data.len();
+        if !has_val || data[m.val_start] != 0x7B {
+            continue;
+        }
+        return Some(m.val_start);
+    }
+    None
+}
+
+/// Sub-members of the complete top-level data object, if it scans.
+///
+/// The closed-data counterpart to `cut_data_sub`, for rules that join
+/// complete nested values with the envelope.
+fn complete_data_sub(data: &[u8], members: &[TailMember]) -> Option<Vec<TailMember>> {
+    for m in members {
+        let key = decode_span(&data[m.key_start..m.key_end]).ok()?;
+        if key != "data" {
+            continue;
+        }
         if m.val_verdict != TAIL_COMPLETE {
             continue;
         }
-        let name = decode_span(&data[m.key_start..m.key_end]).ok()?;
-        if name != key {
+        let has_val = m.val_start < data.len();
+        if !has_val || data[m.val_start] != 0x7B {
             continue;
         }
-        let text = decode_span(&data[m.val_start..m.val_end]).ok()?;
-        return parse_u64_field(&text, "tail").ok();
+        let mut sub = Vec::new();
+        let mut sp = m.val_start;
+        let sv = tail_scan_members(data, &mut sp, 1, MAX_TAIL_DEPTH, &mut sub);
+        if sv == TAIL_INVALID {
+            continue;
+        }
+        return Some(sub);
     }
     None
 }
@@ -2323,20 +2645,36 @@ fn nested_nonnull(data: &[u8], sub: &[TailMember], key: &str) -> bool {
     nested_maybe_null(data, sub, key) == Some(true)
 }
 
-/// Complete raw-integer value of a nested member, strictly parsed.
+/// Frozen value span of a member, if its value can no longer change.
 ///
-/// Only terminator-frozen values decide: a token running to the end still
-/// grows, so its value stays unknown. Unparseable spans stay silent: the
-/// synthetic parse refuses them.
-fn nested_i64(data: &[u8], sub: &[TailMember], key: &str) -> Option<i64> {
-    let m = nested_find(data, sub, key)?;
+/// Complete tokens freeze at a terminator; at the end of input only raw
+/// numbers still grow, except bare zero (any extension breaks canonicity,
+/// so it closes). Literals, closed strings, and closed brackets freeze
+/// everywhere; cuts never freeze.
+fn nested_frozen_span<'a>(data: &'a [u8], m: &TailMember) -> Option<&'a [u8]> {
     if m.val_verdict != TAIL_COMPLETE {
         return None;
     }
-    if m.val_end >= data.len() {
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if m.val_end >= data.len()
+        && !span.is_empty()
+        && (span[0].is_ascii_digit() || span[0] == 0x2D)
+        && span != b"0".as_slice()
+        && span != b"-0".as_slice()
+    {
         return None;
     }
-    let span = &data[m.val_start..m.val_end.min(data.len())];
+    Some(span)
+}
+
+/// Complete raw-integer value of a nested member, strictly parsed.
+///
+/// Only frozen values decide; trailing numbers still grow, so their
+/// value stays unknown (signs decide separately below). Unparseable
+/// spans stay silent: the synthetic parse refuses them.
+fn nested_i64(data: &[u8], sub: &[TailMember], key: &str) -> Option<i64> {
+    let m = nested_find(data, sub, key)?;
+    let span = nested_frozen_span(data, m)?;
     if span.is_empty() || !int_prefix_ok(span) {
         return None;
     }
@@ -2404,8 +2742,9 @@ fn nested_vocab_singleton(
 }
 
 /// Smallest closable u64 of a nested member: its complete value, or its
-/// cut's decoded digit prefix. `None` when absent, null, unshaped, or
-/// unparseable (shape and key rules own those).
+/// cut's decoded digit prefix times room for pending input. `None` when
+/// absent, null, unshaped, unparseable, or overflowing (shape and key
+/// rules own those).
 fn nested_u64_min(data: &[u8], sub: &[TailMember], key: &str) -> Option<u64> {
     if let Some(value) = nested_u64(data, sub, key) {
         return Some(value);
@@ -2418,8 +2757,8 @@ fn nested_u64_min(data: &[u8], sub: &[TailMember], key: &str) -> Option<u64> {
     if span.is_empty() || span[0] != 0x22 {
         return None;
     }
-    let text = match decode_cut_content(&span[1..]) {
-        CutText::Decoded { text, .. } => text,
+    let (text, pending) = match decode_cut_content(&span[1..]) {
+        CutText::Decoded { text, pending, .. } => (text, pending),
         CutText::Malformed => return None,
     };
     let digits = text.as_bytes();
@@ -2429,7 +2768,11 @@ fn nested_u64_min(data: &[u8], sub: &[TailMember], key: &str) -> Option<u64> {
     if digits.len() > 1 && digits[0] == b'0' {
         return None;
     }
-    text.parse().ok()
+    let closed: u64 = text.parse().ok()?;
+    if !pending {
+        return Some(closed);
+    }
+    closed.checked_mul(10)
 }
 
 /// True when a u64 cut can still complete exactly `value`.
@@ -2505,20 +2848,34 @@ fn u64_cuts_agree(first: &[u8], second: &[u8]) -> bool {
     a.starts_with(&b) || b.starts_with(&a)
 }
 
-/// Determined non-zeroness of a nested u64-string member: complete
-/// values parse; cuts decide only when the first digit is nonzero
-/// (a lone `0` still closes, and leading zeros fail the shape check).
+/// Determined non-zeroness of a nested u64-string member.
+///
+/// Complete values parse; cuts decide on their decoded digits (a leading
+/// nonzero digit persists, a lone `0` still closes). Unshaped cuts stay
+/// silent: the shape check owns them.
 fn nested_u64_nonzero(data: &[u8], sub: &[TailMember], key: &str) -> Option<bool> {
     let m = nested_find(data, sub, key)?;
-    let span = &data[m.val_start..m.val_end.min(data.len())];
     if m.val_verdict == TAIL_COMPLETE {
+        let span = &data[m.val_start..m.val_end.min(data.len())];
         let text = decode_span(span).ok()?;
         return parse_u64_field(&text, "tail").ok().map(|v| v != 0);
     }
-    if span.len() >= 2 && span[0] == 0x22 && span[1] != b'0' && span[1].is_ascii_digit() {
-        return Some(true);
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if span.is_empty() || span[0] != 0x22 {
+        return None;
     }
-    None
+    let text = match decode_cut_content(&span[1..]) {
+        CutText::Decoded { text, .. } => text,
+        CutText::Malformed => return None,
+    };
+    let digits = text.as_bytes();
+    if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if digits.len() > 1 && digits[0] == b'0' {
+        return None;
+    }
+    Some(digits[0] != b'0')
 }
 
 /// True when nested bytes inside cut data already disprove this kind.
@@ -2640,8 +2997,8 @@ fn map_wire_contradiction(data: &[u8], sub: &[TailMember], success: Option<bool>
 
 /// True when a wire identity can no longer complete `wanted`.
 ///
-/// Complete values compare literally; cuts compare by prefix, with
-/// backslashes staying unknown (escape decoding is unimplemented).
+/// Complete values compare literally (null stays possible: callers check
+/// nullness separately); cuts compare by decoded compatibility.
 fn wire_identity_excludes(data: &[u8], sub: &[TailMember], wanted: &str) -> bool {
     let Some(m) = nested_find(data, sub, "wire_identity") else {
         return false;
@@ -2656,14 +3013,7 @@ fn wire_identity_excludes(data: &[u8], sub: &[TailMember], wanted: &str) -> bool
     if span.is_empty() || span[0] != 0x22 {
         return false;
     }
-    let content = &span[1..];
-    if content.contains(&b'\\') {
-        return false;
-    }
-    match std::str::from_utf8(content) {
-        Ok(text) => !wanted.starts_with(text),
-        Err(_) => false,
-    }
+    vocab_compatible(&[wanted], &span[1..]).is_empty()
 }
 
 /// Unmap cross-field contradictions over determined values.
@@ -2770,11 +3120,10 @@ fn journal_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
         return true;
     }
     for key in ["requested_native_pages", "native_result"] {
-        // Frozen values decide range and shape; trailing tokens still
-        // grow, so the tolerant parse and the cut rules own them.
+        // Frozen values decide range and shape; growing tokens stay with
+        // the tolerant parse and the cut rules.
         if let Some(m) = nested_find(data, sub, key)
-            && m.val_verdict == TAIL_COMPLETE
-            && m.val_end < data.len()
+            && nested_frozen_span(data, m).is_some()
             && match nested_i64(data, sub, key) {
                 Some(value) => value < i64::from(i32::MIN) || value > i64::from(i32::MAX),
                 None => true,
@@ -2862,14 +3211,11 @@ fn journal_negative_impossible(data: &[u8], sub: &[TailMember]) -> bool {
         && m.val_verdict != TAIL_COMPLETE
     {
         let span = &data[m.val_start..m.val_end.min(data.len())];
-        if !span.is_empty() && span[0] == 0x22 {
-            let content = &span[1..];
-            if !content.contains(&b'\\')
-                && let Ok(text) = std::str::from_utf8(content)
-                && !"invalid_native_pages".starts_with(text)
-            {
-                return true;
-            }
+        if !span.is_empty()
+            && span[0] == 0x22
+            && vocab_compatible(&["invalid_native_pages"], &span[1..]).is_empty()
+        {
+            return true;
         }
     }
     false
@@ -2889,6 +3235,38 @@ fn journal_nonnegative_impossible(data: &[u8], sub: &[TailMember]) -> bool {
     ) && bytes as u128 != pages as u128 * 4096
     {
         return true;
+    }
+    // Minimal counts past the native range fail on their own: the native
+    // must equal pages and fit int32.
+    if let Some(pages) = nested_u64_min(data, sub, "requested_pages")
+        && pages > i32::MAX as u64
+    {
+        return true;
+    }
+    if let Some(bytes) = nested_u64_min(data, sub, "requested_bytes")
+        && bytes > i32::MAX as u64 * 4096
+    {
+        return true;
+    }
+    // A cut `-`-prefixed native closes non-negative only as `-0`, so the
+    // non-negative branch needs zero sizes; a determined nonzero size
+    // kills it (the negative branch needs sizes null, so the conjunction
+    // in the unknown-sign case stays sound; sibling members of a cut are
+    // necessarily complete, so cuts need no branch here).
+    if nested_negative(data, sub, "requested_native_pages") != Some(false)
+        && let Some(native) = nested_cut_digits(data, sub, "requested_native_pages")
+        && native.first() == Some(&0x2D)
+    {
+        if let Some(pages) = nested_u64(data, sub, "requested_pages")
+            && pages != 0
+        {
+            return true;
+        }
+        if let Some(bytes) = nested_u64(data, sub, "requested_bytes")
+            && bytes != 0
+        {
+            return true;
+        }
     }
     false
 }
@@ -3452,7 +3830,7 @@ fn nested_cut_object_rejected(data: &[u8], sub: &[TailMember], kind: &str) -> bo
         if tail_scan_members(data, &mut p, 2, MAX_TAIL_DEPTH, &mut inner) == TAIL_INVALID {
             return true;
         }
-        if walk_keys(data, &inner, ctx, "", 2) {
+        if walk_keys(data, &inner, ctx, "", 2, m.val_start) {
             return true;
         }
         if cut_block_content_rejected(data, &inner, ctx) {
@@ -3495,18 +3873,6 @@ fn cut_block_content_rejected(data: &[u8], inner: &[TailMember], ctx: &str) -> b
     false
 }
 
-/// Complete canonical-u64 value of a block member, if it parses.
-fn block_u64(data: &[u8], inner: &[TailMember], key: &str) -> Option<u64> {
-    let member = inner
-        .iter()
-        .find(|m| nested_key(data, m).as_deref() == Some(key))?;
-    if member.val_verdict != TAIL_COMPLETE {
-        return None;
-    }
-    let text = decode_span(&data[member.val_start..member.val_end]).ok()?;
-    parse_u64_field(&text, "tail").ok()
-}
-
 /// True when a cut block's complete members already fail its parser.
 ///
 /// Anything but a missing member disproves the kind; absent members may
@@ -3538,11 +3904,11 @@ fn block_synthetic_rejected(data: &[u8], inner: &[TailMember], ctx: &str) -> boo
             }
         }
         "interval" => {
-            // Order decides on its own members: missing uncertainty
-            // cannot repair reversed endpoints.
+            // Order decides on bounds: a minimal start past a maximal
+            // end fails whatever uncertainty arrives.
             if let (Some(start), Some(end)) = (
-                block_u64(data, inner, "start"),
-                block_u64(data, inner, "end"),
+                nested_u64_min(data, inner, "start"),
+                member_u64_max(data, inner, "end"),
             ) && start > end
             {
                 return true;
@@ -3694,11 +4060,10 @@ fn complete_data_span<'a>(data: &'a [u8], members: &[TailMember]) -> Option<&'a 
 /// inconclusive (members may have followed the cut); any other failure,
 /// on bytes fully present, is definitive.
 ///
-/// Boundary: cut keys never surface (the scanner drops
-/// them) and cut nested values stay unknown, so those
-/// read recoverable; canonical writers emit ASCII
-/// version/kind labels, so an escaped cut prefix reads
-/// definitive (fail-closed).
+/// Boundary: cut keys constrain their object's key set, and cut values
+/// decode escapes before their field rules run (pending low surrogates
+/// range-check, pending hex ranges constrain the field grammar);
+/// genuinely undecidable pending input stays recoverable.
 ///
 /// Note: probe_tail refuses partial recovery whenever
 /// integrity is present, and journal/exposure sessions
@@ -3719,6 +4084,7 @@ pub fn partial_record_definitive(
     if p >= data.len() || data[p] != 0x7B {
         return true;
     }
+    let top_start = p;
     let mut members = Vec::new();
     let verdict = tail_scan_members(data, &mut p, 0, MAX_TAIL_DEPTH, &mut members);
     if verdict == TAIL_INVALID {
@@ -3783,27 +4149,13 @@ pub fn partial_record_definitive(
     // all join here, so no single cut can smuggle a
     // contradiction past the others. Empty sets (an
     // uncompletable cut) satisfy nothing.
-    // A trailing top-level comma demands a ninth member:
-    // with all eight known keys already present, every
-    // completion duplicates or invents. (Nested commas
-    // stay recoverable: per-kind nested key sets would
-    // need centralizing first.)
-    if keys.len() == 8
-        && let Some(last) = members.last()
-        && data[last.val_end.min(data.len())..]
-            .iter()
-            .copied()
-            .filter(|b| !b.is_ascii_whitespace())
-            .eq(b",".iter().copied())
-    {
-        return true;
-    }
     let observer_present = keys.iter().any(|key| key == "observer_context");
     let data_span = complete_data_span(data, &members);
     let nested = nested_data_synthetic(data, &members);
     let cut_sub = cut_data_sub(data, &members);
     let measurement = complete_measurement(data, &members);
-    let top_ts = top_complete_u64(data, &members, "ts_ns");
+    let complete_sub = complete_data_sub(data, &members);
+    let data_start = cut_data_start(data, &members);
     let mut ok = false;
     'done: for version in &versions {
         if (*version == JOURNAL_SCHEMA_VERSION) != has_journal {
@@ -3813,6 +4165,20 @@ pub fn partial_record_definitive(
             continue;
         }
         if observer_present && *version == EXPOSURE_EVENT_VERSION {
+            continue;
+        }
+        // The envelope joins per version: a trailing comma with no
+        // admittable key left, or a cut key fitting none, disproves it.
+        let present = present_keys(data, &members);
+        let available: Vec<&str> = version_top_set(version)
+            .iter()
+            .copied()
+            .filter(|key| !present.iter().any(|name| name == key))
+            .collect();
+        if comma_pending(data, &members) && available.is_empty() {
+            continue;
+        }
+        if cut_key_rejected(data, &members, top_start, &available) {
             continue;
         }
         for kind in &kinds {
@@ -3834,11 +4200,13 @@ pub fn partial_record_definitive(
             if measurement.as_deref().is_some_and(|m| m != "observed") && *kind == "copy" {
                 continue;
             }
-            // Journal entry must not postdate the line timestamp.
+            // Journal entry must not postdate the line timestamp,
+            // cut or closed data alike.
             if *version == JOURNAL_SCHEMA_VERSION
                 && *kind == "transition_result"
-                && let (Some(exit), Some(sub)) = (top_ts, cut_sub.as_deref())
-                && let Some(entry) = nested_u64(data, sub, "entry_ns")
+                && let Some(exit) = member_u64_max(data, &members, "ts_ns")
+                && let Some(sub) = cut_sub.as_deref().or(complete_sub.as_deref())
+                && let Some(entry) = nested_u64_min(data, sub, "entry_ns")
                 && entry > exit
             {
                 continue;
@@ -3874,6 +4242,17 @@ pub fn partial_record_definitive(
             // this completion whatever the values grow into.
             if let Some(sub) = cut_sub.as_deref()
                 && nested_key_rejected(data, sub, version, kind)
+            {
+                continue;
+            }
+            // A cut nested key must still fit an admittable member.
+            if let (Some(sub), Some(start)) = (cut_sub.as_deref(), data_start)
+                && cut_key_rejected(
+                    data,
+                    sub,
+                    start,
+                    &admittable_data_keys(data, sub, version, kind),
+                )
             {
                 continue;
             }
@@ -3949,7 +4328,7 @@ pub fn partial_record_definitive(
         };
         // Keys without a schema context still screen duplicates; objects
         // under a known context walk against their rows.
-        if walk_keys(data, &sub, child, child_kind, 1) {
+        if walk_keys(data, &sub, child, child_kind, 1, m.val_start) {
             return true;
         }
     }
@@ -6651,6 +7030,20 @@ mod tests {
         ));
         let native_sign = b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":-";
         assert!(!partial_record_definitive(native_sign, sid, true, false));
+        // A bare minus closes non-negative only as `-0`: nonzero sizes
+        // refuse, zero or addable sizes pass.
+        let minus_pages =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"1\",\"requested_native_pages\":-";
+        assert!(partial_record_definitive(minus_pages, sid, true, false));
+        let minus_bytes =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"0\",\"requested_bytes\":\"5\",\"requested_native_pages\":-";
+        assert!(partial_record_definitive(minus_bytes, sid, true, false));
+        let minus_zero =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":\"0\",\"requested_native_pages\":-";
+        assert!(!partial_record_definitive(minus_zero, sid, true, false));
+        let minus_null =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_pages\":null,\"requested_native_pages\":-";
+        assert!(!partial_record_definitive(minus_null, sid, true, false));
         // Closed vocabularies prefix-check: incompatible cuts refuse,
         // compatible ones (even singletons) pass.
         let peer_bad = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"peer_class\":\"bog";
@@ -6909,9 +7302,22 @@ mod tests {
         assert!(partial_record_definitive(full_comma, adv, false, false));
         let full_open = b"{\"kind\":\"map_result\",\"data\":{\"operation_id\":\"op\",\"success\":true,\"mapping_id\":\"m\",\"return_code\":0,\"mapped_bytes\":\"4\",\"wire_generation\":\"1\",\"wire_identity\":\"known\"";
         assert!(!partial_record_definitive(full_open, adv, false, false));
-        // A null value with its reason still arriving recovers.
-        let reason_late = b"{\"kind\":\"exposure_fact\",\"data\":{\"native_result\":null,";
-        assert!(!partial_record_definitive(reason_late, sid, false, true));
+        // A null value with its reason still arriving recovers, even
+        // when every other required member is already complete (the
+        // synthetic reaches validation, and only the reason-shape
+        // tolerance keeps it recoverable).
+        let fixture = std::fs::read_to_string("tests/fixtures/reader/mapping-030/events.ndjson")
+            .expect("read fixture");
+        let full = fixture.lines().nth(1).expect("fact line");
+        let nulled = full.replacen("\"native_result\": 0", "\"native_result\": null", 1);
+        assert!(nulled.ends_with("}}"));
+        let reason_late = format!("{},", &nulled[..nulled.len() - 2]);
+        assert!(!partial_record_definitive(
+            reason_late.as_bytes(),
+            "mapping-2-session",
+            false,
+            true
+        ));
         // Open map outcomes fail in every combination, not just the
         // first one found.
         let disj_ident = b"{\"kind\":\"map_result\",\"data\":{\"mapped_bytes\":null,\"wire_identity\":\"known\",";
@@ -7064,7 +7470,15 @@ mod tests {
             );
         }
         // Truncated escapes and split sequences pend rather than fail.
-        for content in ["a\\", "a\\u00", "\\ud83d", "\\ud83d\\u", "\\ud800"] {
+        for content in [
+            "a\\",
+            "a\\u00",
+            "\\ud83d",
+            "\\ud83d\\u",
+            "\\ud83d\\ud",
+            "\\ud83d\\udc",
+            "\\ud800",
+        ] {
             match decode_cut_content(content.as_bytes()) {
                 CutText::Decoded { pending: true, .. } => {}
                 other => panic!(
@@ -7092,6 +7506,8 @@ mod tests {
             "\\udc00",
             "\\ud800x",
             "\\ud800\\u0041",
+            "\\ud83d\\u0",
+            "\\ud83d\\udb",
             "a\x00b",
         ] {
             assert!(
