@@ -133,6 +133,7 @@ jobs:
         uses: actions/attest@ce27ba3b4a9a139d9a20a4a07d69fabb52f1e5bc  # v2.4.0
         with:
           subject-path: dist/artifacts/*
+          predicate-type: https://slsa.dev/provenance/v1
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
