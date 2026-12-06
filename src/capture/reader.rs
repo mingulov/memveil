@@ -36,14 +36,23 @@ use crate::model::event::{
     parse_fact_channel, parse_fact_interval, parse_fact_quality, parse_observer,
     parse_snapshot_scope, parse_source,
 };
-use crate::model::exposure::EXPOSURE_EVENT_VERSION;
+use crate::model::exposure::{
+    CLOCK_DOMAINS, EXPOSURE_EVENT_VERSION, EXPOSURE_SOURCES, PEER_CLASSES, QUALITY_STATUSES,
+    SEMANTICS,
+};
 use crate::model::integrity::{
     INTEGRITY_KIND_COUNT, Integrity, integrity_kind, integrity_kind_index,
 };
 use crate::model::journal::JOURNAL_SCHEMA_VERSION;
+use crate::model::journal::{OPERATION_TOKEN_MAX, caller_label_class};
+use crate::model::journal_event::{
+    caller_class, caller_label, caller_status, fields as journal_fields, text as journal_text,
+};
 use crate::model::scan::Scanner;
 use crate::model::session::{Session, parse_session};
-use crate::model::validate::{ValidationError, checked_add};
+use crate::model::validate::{
+    ValidationError, check_opaque_id, checked_add, is_id_rest, is_id_start,
+};
 use crate::platform::capturefiles::{RecoveryFiles, file_stat};
 use crate::platform::hash::Sha256;
 use std::collections::{HashMap, HashSet};
@@ -647,6 +656,10 @@ fn channel_field_known(key: &str) -> bool {
     matches!(key, "status" | "loss_count")
 }
 
+fn caller_field_known(key: &str) -> bool {
+    matches!(key, "status" | "class" | "label")
+}
+
 /// Mirror of the per-kind data parsers' accepted keys.
 fn data_field_known(kind: &str, key: &str) -> bool {
     match kind {
@@ -800,6 +813,9 @@ const TYPE_ROWS: &[(&str, &str, &str, &str)] = &[
     ("quality", "", "terminal", "o"),
     ("channel", "", "status", "s"),
     ("channel", "", "loss_count", "S"),
+    ("caller", "", "status", "s"),
+    ("caller", "", "class", "S"),
+    ("caller", "", "label", "S"),
     ("data", "bounce_attempt", "device_id", "s"),
     ("data", "bounce_attempt", "requested_bytes", "s"),
     ("data", "bounce_attempt", "forced", "b"),
@@ -836,14 +852,14 @@ const TYPE_ROWS: &[(&str, &str, &str, &str)] = &[
     ("data", "transition_result", "generation", "n"),
     ("data", "transition_result", "direction", "s"),
     ("data", "transition_result", "requested_native_pages", "n"),
-    ("data", "transition_result", "requested_pages", "N"),
-    ("data", "transition_result", "requested_bytes", "N"),
+    ("data", "transition_result", "requested_pages", "S"),
+    ("data", "transition_result", "requested_bytes", "S"),
     ("data", "transition_result", "size_reason", "S"),
     ("data", "transition_result", "page_size", "s"),
     ("data", "transition_result", "native_result", "n"),
-    ("data", "transition_result", "operation_token", "N"),
-    ("data", "transition_result", "entry_ns", "N"),
-    ("data", "transition_result", "epoch", "n"),
+    ("data", "transition_result", "operation_token", "S"),
+    ("data", "transition_result", "entry_ns", "S"),
+    ("data", "transition_result", "epoch", "s"),
     ("data", "transition_result", "membership", "s"),
     ("data", "transition_result", "region", "u"),
     ("data", "transition_result", "region_reason", "s"),
@@ -889,6 +905,246 @@ const TYPE_ROWS: &[(&str, &str, &str, &str)] = &[
     ("data", "exposure_fact", "parent_operation_id", "S"),
     ("data", "exposure_fact", "parent_operation_id_reason", "s"),
     ("data", "exposure_fact", "native_result_reason", "s"),
+];
+
+/// Canonical-u64 string fields: `(ctx, kind, key, positive)`.
+///
+/// Values parse under `parse_u64_field`; `positive` fields additionally
+/// refuse zero (pool unit size, journal epoch). Raw JSON integers are
+/// never u64 fields: see [`INT_ROWS`].
+const U64_ROWS: &[(&str, &str, &str, bool)] = &[
+    ("top", "", "seq", false),
+    ("top", "", "ts_ns", false),
+    ("data", "bounce_attempt", "requested_bytes", false),
+    ("data", "map_result", "mapped_bytes", false),
+    ("data", "map_result", "wire_generation", false),
+    ("data", "unmap", "wire_generation", false),
+    ("data", "copy", "bytes", false),
+    ("data", "sync_request", "offset", false),
+    ("data", "sync_request", "length", false),
+    ("data", "transition_result", "offset", false),
+    ("data", "transition_result", "length", false),
+    ("data", "transition_result", "requested_pages", false),
+    ("data", "transition_result", "requested_bytes", false),
+    ("data", "transition_result", "operation_token", false),
+    ("data", "transition_result", "entry_ns", false),
+    ("data", "transition_result", "epoch", true),
+    ("data", "pool_sample", "used_bytes", false),
+    ("data", "pool_sample", "capacity_bytes", false),
+    ("data", "pool_sample", "unit_bytes", true),
+    ("data", "pool_sample", "hiwater_bytes", false),
+    ("data", "gap", "lost_count", false),
+    ("data", "gap", "window_start_ns", false),
+    ("data", "gap", "window_end_ns", false),
+    ("data", "counter_snapshot", "epoch", false),
+    ("data", "counter_snapshot", "value", false),
+    ("data", "exposure_fact", "epoch", false),
+    ("data", "exposure_fact", "generation", false),
+    ("data", "exposure_fact", "offset", false),
+    ("data", "exposure_fact", "length_bytes", false),
+    ("interval", "", "start", false),
+    ("interval", "", "end", false),
+    ("interval", "", "uncertainty", false),
+    ("channel", "", "loss_count", false),
+];
+
+/// Opaque-identifier string fields: `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`.
+///
+/// Both the event parsers and the exposure model enforce this grammar,
+/// so one prefix rule covers complete and cut values alike.
+const ID_ROWS: &[(&str, &str, &str)] = &[
+    ("data", "bounce_attempt", "device_id"),
+    ("data", "bounce_attempt", "operation_id"),
+    ("data", "map_result", "operation_id"),
+    ("data", "map_result", "mapping_id"),
+    ("data", "unmap", "mapping_id"),
+    ("data", "copy", "operation_id"),
+    ("data", "copy", "mapping_id"),
+    ("data", "sync_request", "operation_id"),
+    ("data", "sync_request", "mapping_id"),
+    ("data", "transition_result", "region_id"),
+    ("data", "pool_sample", "pool_id"),
+    ("data", "pool_sample", "allocator"),
+    ("data", "exposure_fact", "evidence_id"),
+    ("data", "exposure_fact", "operation_id"),
+    ("data", "exposure_fact", "kind"),
+    ("data", "exposure_fact", "direction"),
+    ("data", "exposure_fact", "caller_class"),
+    ("data", "exposure_fact", "object_token"),
+    ("data", "exposure_fact", "parent_operation_id"),
+    ("data", "exposure_fact", "object_token_reason"),
+    ("data", "exposure_fact", "parent_operation_id_reason"),
+    ("data", "exposure_fact", "native_result_reason"),
+    ("scope", "", "device_id"),
+    ("scope", "", "profile_id"),
+    ("observer", "", "cgroup_id"),
+];
+
+/// Closed-vocabulary string fields with their admitted values.
+///
+/// Parser-enforced rows (wire identities, copy direction, pool unit and
+/// reason, gap channel, legacy transition enums) duplicate what the
+/// synthetic parse already refuses; they exist so cut values prefix-check
+/// against the same lists. Model-enforced rows (fact source, peer, clock
+/// and semantics, journal payload enums, channel and caller status) are
+/// the only complete-value check their fields get.
+const VOCAB_ROWS: &[(&str, &str, &str, &[&str])] = &[
+    (
+        "data",
+        "map_result",
+        "wire_identity",
+        &["known", "unassigned"],
+    ),
+    ("data", "unmap", "wire_identity", &["known", "miss"]),
+    (
+        "data",
+        "copy",
+        "direction",
+        &["original_to_bounce", "bounce_to_original"],
+    ),
+    (
+        "data",
+        "transition_result",
+        "requested_state",
+        &["shared", "private"],
+    ),
+    (
+        "data",
+        "transition_result",
+        "address_space",
+        &["guest_physical", "kernel_virtual", "iova", "identity_only"],
+    ),
+    (
+        "data",
+        "transition_result",
+        "resolution",
+        &["resolved", "unresolved"],
+    ),
+    ("data", "pool_sample", "unit", &["bytes", "unknown"]),
+    (
+        "data",
+        "pool_sample",
+        "reason",
+        &["denied", "absent", "unparseable"],
+    ),
+    (
+        "data",
+        "gap",
+        "channel",
+        &["detail", "aggregate", "correlation", "baseline", "terminal"],
+    ),
+    ("data", "exposure_fact", "source_id", &EXPOSURE_SOURCES),
+    ("data", "exposure_fact", "peer_class", &PEER_CLASSES),
+    ("data", "exposure_fact", "clock_domain", &CLOCK_DOMAINS),
+    ("data", "exposure_fact", "semantics", &SEMANTICS),
+    (
+        "data",
+        "transition_result",
+        "direction",
+        &["encrypt", "decrypt"],
+    ),
+    (
+        "data",
+        "transition_result",
+        "membership",
+        &["admitted", "unmatched_exit"],
+    ),
+    ("data", "transition_result", "page_size", &["4096"]),
+    ("data", "transition_result", "effect", &["request_only"]),
+    (
+        "data",
+        "transition_result",
+        "region_reason",
+        &["request_only_source"],
+    ),
+    ("channel", "", "status", &QUALITY_STATUSES),
+    (
+        "source",
+        "",
+        "measurement",
+        &["observed", "derived", "estimated"],
+    ),
+    ("source", "", "correlation", &["direct", "unpaired"]),
+    ("observer", "", "relation", &["execution_context_only"]),
+    (
+        "caller",
+        "",
+        "status",
+        &[
+            "disabled",
+            "resolved",
+            "unresolved",
+            "ambiguous",
+            "truncated",
+        ],
+    ),
+    (
+        "caller",
+        "",
+        "label",
+        &[
+            "mv_command_set [memveil_region_oracle]",
+            "mv_restore [memveil_region_oracle]",
+            "swiotlb_init_late",
+            "swiotlb_alloc_tlb",
+            "swiotlb_free_tlb",
+            "swiotlb_exit",
+            "dma_set_decrypted",
+            "dma_set_encrypted",
+            "dma_direct_alloc",
+            "dma_direct_free",
+        ],
+    ),
+    ("caller", "", "class", &["owned", "swiotlb", "direct_dma"]),
+];
+
+/// Length-bounded free-text fields with their code-point cap.
+///
+/// Only the maximum constrains cuts (short content still extends); the
+/// minimum is enforced on complete values by the parsers.
+const BOUNDED_ROWS: &[(&str, &str, &str, usize)] = &[
+    ("source", "", "hook", 256),
+    ("source", "", "backend", 64),
+    ("source", "", "profile_id", 128),
+    ("data", "gap", "reason", 512),
+    ("data", "marker", "text", 256),
+    ("data", "counter_snapshot", "counter_id", 128),
+    ("data", "counter_snapshot", "unit", 32),
+    ("observer", "", "comm", 64),
+];
+
+/// Raw-integer fields with their admitted `[min, max]` range.
+///
+/// Journal natives are int32; the transition generation is positive;
+/// the rest span int64. Quoted u64 strings live in [`U64_ROWS`].
+const INT_ROWS: &[(&str, &str, &str, i64, i64)] = &[
+    (
+        "data",
+        "transition_result",
+        "requested_native_pages",
+        i32::MIN as i64,
+        i32::MAX as i64,
+    ),
+    (
+        "data",
+        "transition_result",
+        "native_result",
+        i32::MIN as i64,
+        i32::MAX as i64,
+    ),
+    ("data", "transition_result", "generation", 1, i64::MAX),
+    ("data", "exposure_fact", "native_result", i64::MIN, i64::MAX),
+    ("data", "map_result", "return_code", i64::MIN, i64::MAX),
+    (
+        "data",
+        "transition_result",
+        "return_code",
+        i64::MIN,
+        i64::MAX,
+    ),
+    ("observer", "", "cpu", i64::MIN, i64::MAX),
+    ("observer", "", "pid", i64::MIN, i64::MAX),
+    ("observer", "", "tgid", i64::MIN, i64::MAX),
 ];
 
 /// Look up one field's expected JSON shape code, or "".
@@ -939,6 +1195,232 @@ fn int_prefix_ok(cut: &[u8]) -> bool {
     true
 }
 
+fn u64_row(ctx: &str, kind: &str, key: &str) -> Option<bool> {
+    U64_ROWS
+        .iter()
+        .find(|(c, k, f, _)| *c == ctx && *k == kind && *f == key)
+        .map(|(_, _, _, positive)| *positive)
+}
+
+fn id_row(ctx: &str, kind: &str, key: &str) -> bool {
+    ID_ROWS
+        .iter()
+        .any(|(c, k, f)| *c == ctx && *k == kind && *f == key)
+}
+
+fn vocab_row(ctx: &str, kind: &str, key: &str) -> Option<&'static [&'static str]> {
+    VOCAB_ROWS
+        .iter()
+        .find(|(c, k, f, _)| *c == ctx && *k == kind && *f == key)
+        .map(|(_, _, _, vocab)| *vocab)
+}
+
+fn bounded_row(ctx: &str, kind: &str, key: &str) -> Option<usize> {
+    BOUNDED_ROWS
+        .iter()
+        .find(|(c, k, f, _)| *c == ctx && *k == kind && *f == key)
+        .map(|(_, _, _, max)| *max)
+}
+
+fn int_row(ctx: &str, kind: &str, key: &str) -> Option<(i64, i64)> {
+    INT_ROWS
+        .iter()
+        .find(|(c, k, f, _, _)| *c == ctx && *k == kind && *f == key)
+        .map(|(_, _, _, min, max)| (*min, *max))
+}
+
+/// True when cut string content can still complete the id grammar.
+///
+/// `content` is the bytes after the opening quote: first the start class,
+/// then the rest class, at most 128 bytes. Backslashes need escape
+/// decoding: a complete simple escape decodes outside the classes (fail),
+/// and so does a complete invalid escape (malformed forever); anything
+/// else with a backslash or undecodable tail stays unknown (pass).
+fn id_cut_ok(content: &[u8]) -> bool {
+    if content.is_empty() {
+        return true;
+    }
+    let mut i = 0;
+    while i < content.len() {
+        let b = content[i];
+        if b == b'\\' {
+            // An incomplete escape or a `\u` sequence may still decode
+            // valid; any other complete escape decodes outside the
+            // classes, or is malformed JSON outright.
+            if i + 1 >= content.len() || content[i + 1] == b'u' {
+                return true;
+            }
+            return false;
+        }
+        let ok = if i == 0 {
+            is_id_start(b)
+        } else {
+            is_id_rest(b)
+        };
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    content.len() <= 128
+}
+
+/// Vocabulary values still compatible with cut string content.
+///
+/// `None` when the content cannot be prefix-matched (a backslash needs
+/// escape decoding): the values stay unknown rather than empty. A tail
+/// that splits a code point still decides when its valid prefix already
+/// fits nothing: completions only extend it.
+fn vocab_compatible<'a>(vocab: &[&'a str], content: &[u8]) -> Option<Vec<&'a str>> {
+    if content.contains(&b'\\') {
+        return None;
+    }
+    let match_prefix = |text: &str| {
+        vocab
+            .iter()
+            .copied()
+            .filter(|value| value.starts_with(text))
+            .collect::<Vec<_>>()
+    };
+    match std::str::from_utf8(content) {
+        Ok(text) => Some(match_prefix(text)),
+        Err(e) => {
+            let valid = std::str::from_utf8(&content[..e.valid_up_to()])
+                .expect("valid_up_to splits valid UTF-8");
+            let set = match_prefix(valid);
+            if set.is_empty() { Some(set) } else { None }
+        }
+    }
+}
+
+/// True when a cut u64 string can still complete canonically.
+///
+/// `content` is the bytes after the opening quote: digits only, no
+/// leading zero past `0`, at most 20 digits within u64 range. `positive`
+/// additionally forbids zero, so a lone `0` already fails there: its
+/// only valid completion is `0` itself.
+fn u64_cut_ok(content: &[u8], positive: bool) -> bool {
+    if content.is_empty() {
+        return true;
+    }
+    if !content.iter().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if content.len() > 1 && content[0] == b'0' {
+        return false;
+    }
+    if content.len() > 20 {
+        return false;
+    }
+    if content.len() == 20 && content > b"18446744073709551615".as_slice() {
+        return false;
+    }
+    if positive && content == b"0" {
+        return false;
+    }
+    true
+}
+
+/// True when cut string content can still fit `max` code points.
+///
+/// Backslashes decode shorter, so they stay unknown (pass) rather than
+/// measured. A tail that splits a code point still fails when its valid
+/// prefix is already overlong: completions only add characters.
+fn bounded_cut_ok(content: &[u8], max: usize) -> bool {
+    if content.contains(&b'\\') {
+        return true;
+    }
+    match std::str::from_utf8(content) {
+        Ok(text) => text.chars().count() <= max,
+        Err(e) => {
+            let valid = std::str::from_utf8(&content[..e.valid_up_to()])
+                .expect("valid_up_to splits valid UTF-8");
+            valid.chars().count() <= max
+        }
+    }
+}
+
+/// True when a cut raw integer can still land inside `[min, max]`.
+///
+/// The JSON shape (`int_prefix_ok`) is checked first by the caller: here
+/// only the range binds. Short prefixes still close valid; overlong ones
+/// and full-width ones past the bound cannot.
+fn int_cut_ok(cut: &[u8], min: i64, max: i64) -> bool {
+    if cut.is_empty() {
+        return true;
+    }
+    let (negative, digits) = match cut.strip_prefix(b"-") {
+        Some(rest) => (true, rest),
+        None => (false, cut),
+    };
+    // A bare sign already decides against a strictly one-sided range:
+    // every signed completion stays on its side of zero.
+    if negative && min > 0 {
+        return false;
+    }
+    if !negative && max < 0 {
+        return false;
+    }
+    if digits.is_empty() {
+        return true;
+    }
+    let bound = if negative { min } else { max };
+    let bound_digits = bound.unsigned_abs().to_string();
+    if digits.len() > bound_digits.len() {
+        return false;
+    }
+    if digits.len() == bound_digits.len() && digits > bound_digits.as_bytes() {
+        return false;
+    }
+    true
+}
+
+/// True when a cut value can still complete its field's content rules.
+///
+/// The JSON shape leads; then, for quote-started cuts, the id pattern,
+/// the closed vocabulary, the canonical u64 form, and the bounded-text
+/// cap each reject content no completion can rescue. Raw-integer cuts
+/// check their range instead. Fields without a row stay silent: the key
+/// rule owns unknown keys, and free text constrains nothing.
+fn nested_cut_ok(ctx: &str, kind: &str, key: &str, cut: &[u8]) -> bool {
+    let lead = expected_lead(ctx, kind, key);
+    if !lead.is_empty() && !cut_scalar_ok(lead, cut) {
+        return false;
+    }
+    if cut.is_empty() {
+        return true;
+    }
+    if cut[0] == 0x22 {
+        let content = &cut[1..];
+        if id_row(ctx, kind, key) && !id_cut_ok(content) {
+            return false;
+        }
+        if let Some(vocab) = vocab_row(ctx, kind, key)
+            && let Some(compatible) = vocab_compatible(vocab, content)
+            && compatible.is_empty()
+        {
+            return false;
+        }
+        if let Some(positive) = u64_row(ctx, kind, key)
+            && !u64_cut_ok(content, positive)
+        {
+            return false;
+        }
+        if let Some(max) = bounded_row(ctx, kind, key)
+            && !bounded_cut_ok(content, max)
+        {
+            return false;
+        }
+        return true;
+    }
+    if let Some((min, max)) = int_row(ctx, kind, key)
+        && !int_cut_ok(cut, min, max)
+    {
+        return false;
+    }
+    true
+}
+
 /// Decode one complete string token; the span is exact.
 fn decode_span(span: &[u8]) -> Result<String, ValidationError> {
     let mut scan = Scanner::new(span);
@@ -960,6 +1442,7 @@ fn ctx_known(ctx: &str, kind: &str, key: &str) -> bool {
         "interval" => interval_field_known(key),
         "quality" => quality_field_known(key),
         "channel" => channel_field_known(key),
+        "caller" => caller_field_known(key),
         "data" => data_field_known(kind, key),
         _ => true,
     }
@@ -992,9 +1475,8 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
         let is_obj = has_val && data[m.val_start] == 0x7B;
         let is_arr = has_val && data[m.val_start] == 0x5B;
         if !ctx.is_empty() && m.val_verdict == TAIL_INCOMPLETE && has_val {
-            let lead = expected_lead(ctx, kind, &key);
             let cut = &data[m.val_start..m.val_end.min(data.len())];
-            if !lead.is_empty() && !cut_scalar_ok(lead, cut) {
+            if !nested_cut_ok(ctx, kind, &key, cut) {
                 return true;
             }
         }
@@ -1014,22 +1496,25 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
             // interval or quality block persists into a valid
             // completion, so only a failing block is definitive.
             if ctx == "data" && key == "observed_interval" && kind == "exposure_fact" {
-                let mut scan = Scanner::new(&data[m.val_start..m.val_end]);
-                if parse_fact_interval(&mut scan).is_err() {
+                if interval_block_rejected(&data[m.val_start..m.val_end]) {
                     return true;
                 }
                 continue;
             }
             if ctx == "data" && key == "quality" && kind == "exposure_fact" {
-                let mut scan = Scanner::new(&data[m.val_start..m.val_end]);
-                if parse_fact_quality(&mut scan).is_err() {
+                if quality_block_rejected(&data[m.val_start..m.val_end]) {
                     return true;
                 }
                 continue;
             }
             if ctx == "quality" {
-                let mut scan = Scanner::new(&data[m.val_start..m.val_end]);
-                if parse_fact_channel(&mut scan, "fact.quality.channel").is_err() {
+                if channel_block_rejected(&data[m.val_start..m.val_end]) {
+                    return true;
+                }
+                continue;
+            }
+            if ctx == "data" && key == "caller" && kind == "transition_result" {
+                if caller_block_rejected(&data[m.val_start..m.val_end]) {
                     return true;
                 }
                 continue;
@@ -1102,6 +1587,18 @@ fn walk_keys(data: &[u8], members: &[TailMember], ctx: &str, kind: &str, depth: 
                 return true;
             }
             if walk_keys(data, &sub, "channel", "", depth + 1) {
+                return true;
+            }
+            continue;
+        }
+        if ctx == "data" && key == "caller" && kind == "transition_result" {
+            let mut sub = Vec::new();
+            let mut p = m.val_start;
+            let v = tail_scan_members(data, &mut p, depth + 1, MAX_TAIL_DEPTH, &mut sub);
+            if v == TAIL_INVALID {
+                return true;
+            }
+            if walk_keys(data, &sub, "caller", "", depth + 1) {
                 return true;
             }
             continue;
@@ -1418,20 +1915,120 @@ fn nested_u64(data: &[u8], sub: &[TailMember], key: &str) -> Option<u64> {
     parse_u64_field(&text, "tail").ok()
 }
 
-/// True when a nested value member is determined non-null: complete and
-/// not `null`, or cut toward a string or a number.
-fn nested_nonnull(data: &[u8], sub: &[TailMember], key: &str) -> bool {
-    let Some(m) = nested_find(data, sub, key) else {
-        return false;
-    };
+/// Determined nullness of a nested member: complete values read
+/// literally; cuts decide only when prefixed (`n` can only grow `null`,
+/// a quote or digit can only grow non-null). `None` when unknown.
+fn nested_maybe_null(data: &[u8], sub: &[TailMember], key: &str) -> Option<bool> {
+    let m = nested_find(data, sub, key)?;
     let span = &data[m.val_start..m.val_end.min(data.len())];
     if m.val_verdict == TAIL_COMPLETE {
-        return span != b"null";
+        return Some(span != b"null");
     }
     if span.is_empty() {
-        return false;
+        return None;
     }
-    span[0] == 0x22 || span[0] == 0x2D || span[0].is_ascii_digit()
+    if b"null".starts_with(span) {
+        return Some(false);
+    }
+    if span[0] == 0x22 || span[0] == 0x2D || span[0].is_ascii_digit() {
+        return Some(true);
+    }
+    None
+}
+
+/// True when a nested value member is determined non-null.
+fn nested_nonnull(data: &[u8], sub: &[TailMember], key: &str) -> bool {
+    nested_maybe_null(data, sub, key) == Some(true)
+}
+
+/// Complete raw-integer value of a nested member, strictly parsed.
+/// Unparseable spans stay silent: the synthetic parse refuses them.
+fn nested_i64(data: &[u8], sub: &[TailMember], key: &str) -> Option<i64> {
+    let m = nested_find(data, sub, key)?;
+    if m.val_verdict != TAIL_COMPLETE {
+        return None;
+    }
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if span.is_empty() || !int_prefix_ok(span) {
+        return None;
+    }
+    std::str::from_utf8(span).ok()?.parse().ok()
+}
+
+/// Complete decoded string of a nested member, if string-shaped.
+fn nested_string(data: &[u8], sub: &[TailMember], key: &str) -> Option<String> {
+    let m = nested_find(data, sub, key)?;
+    if m.val_verdict != TAIL_COMPLETE {
+        return None;
+    }
+    decode_span(&data[m.val_start..m.val_end.min(data.len())]).ok()
+}
+
+/// Determined negativity of a nested raw-integer member: complete values
+/// read literally; cuts decide only when signed (`-5` is negative, `5`
+/// is not, and a lone `-` may still close `-0`).
+fn nested_negative(data: &[u8], sub: &[TailMember], key: &str) -> Option<bool> {
+    if let Some(value) = nested_i64(data, sub, key) {
+        return Some(value < 0);
+    }
+    let m = nested_find(data, sub, key)?;
+    if m.val_verdict == TAIL_COMPLETE {
+        return None;
+    }
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if span.is_empty() {
+        return None;
+    }
+    if span[0] == 0x2D {
+        return if span.len() > 1 && span[1].is_ascii_digit() {
+            Some(true)
+        } else {
+            None
+        };
+    }
+    if span[0].is_ascii_digit() {
+        return Some(false);
+    }
+    None
+}
+
+/// Single determined vocabulary value of a member: its complete value,
+/// or its cut's lone compatible value. `None` otherwise.
+fn nested_vocab_singleton(
+    data: &[u8],
+    members: &[TailMember],
+    key: &str,
+    vocab: &[&str],
+) -> Option<String> {
+    let m = nested_find(data, members, key)?;
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if m.val_verdict == TAIL_COMPLETE {
+        return decode_span(span).ok();
+    }
+    if span.is_empty() || span[0] != 0x22 {
+        return None;
+    }
+    let set = vocab_compatible(vocab, &span[1..])?;
+    if set.len() == 1 {
+        return Some(set[0].to_string());
+    }
+    None
+}
+
+/// Determined non-zeroness of a nested u64-string member: complete
+/// values parse; cuts decide only when the first digit is nonzero
+/// (a lone `0` still closes, and leading zeros fail the shape check).
+fn nested_u64_nonzero(data: &[u8], sub: &[TailMember], key: &str) -> Option<bool> {
+    let m = nested_find(data, sub, key)?;
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if m.val_verdict == TAIL_COMPLETE {
+        let text = decode_span(span).ok()?;
+        return parse_u64_field(&text, "tail").ok().map(|v| v != 0);
+    }
+    if span.len() >= 2 && span[0] == 0x22 && span[1] != b'0' && span[1].is_ascii_digit() {
+        return Some(true);
+    }
+    None
 }
 
 /// True when nested bytes inside cut data already disprove this kind.
@@ -1441,50 +2038,157 @@ fn nested_nonnull(data: &[u8], sub: &[TailMember], key: &str) -> bool {
 /// (`nx` never becomes `null`); closed blocks validate fully. Absent
 /// members constrain nothing: every rule here fires on present bytes
 /// alone, so completions can only add members, never rescue these.
-fn nested_contradiction(data: &[u8], sub: &[TailMember], kind: &str) -> bool {
+fn nested_contradiction(data: &[u8], sub: &[TailMember], version: &str, kind: &str) -> bool {
     let cross = match kind {
         "map_result" => map_contradiction(data, sub),
+        "unmap" => unmap_contradiction(data, sub),
+        "copy" => copy_contradiction(data, sub, version),
         "sync_request" => sync_contradiction(data, sub),
-        "transition_result" => transition_contradiction(data, sub),
+        "transition_result" => {
+            transition_contradiction(data, sub)
+                || (version == JOURNAL_SCHEMA_VERSION && journal_contradiction(data, sub))
+        }
         "exposure_fact" => fact_contradiction(data, sub),
         _ => false,
     };
     cross
+        || nested_value_rejected(data, sub, kind)
         || nested_cut_rejected(data, sub, kind)
         || nested_closed_rejected(data, sub, kind)
         || nested_cut_object_rejected(data, sub, kind)
 }
 
-/// Map failures carry no identity: success pinned false beside a mapping
-/// id, mapped bytes or a wire identity contradicts outright (the product
-/// refuses the same triple after its required check).
-fn map_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
-    if nested_bool(data, sub, "success") != Some(false) {
+/// Copy pool flags: both must be true where admitted.
+///
+/// A determined false contradicts outright; unadmitted versions are
+/// refused by the key rule, so only admitted ones arrive here.
+fn copy_contradiction(data: &[u8], sub: &[TailMember], version: &str) -> bool {
+    if version != EVENT_SCHEMA_VERSION && version != EXPOSURE_EVENT_VERSION {
         return false;
     }
-    ["mapping_id", "mapped_bytes", "wire_identity"]
-        .iter()
-        .any(|key| nested_find(data, sub, key).is_some())
+    nested_bool(data, sub, "pool_private") == Some(false)
+        || nested_bool(data, sub, "offset_past_allocation") == Some(false)
 }
 
-/// Sync offset/known pairs: a determined flag against a complete offset
-/// must agree, and complete bounds must not overflow the span.
-fn sync_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
-    let Some(known) = nested_bool(data, sub, "offset_known") else {
-        return false;
-    };
-    let Some(om) = nested_find(data, sub, "offset") else {
-        return false;
-    };
-    if om.val_verdict != TAIL_COMPLETE {
-        return false;
+/// Map cross-field contradictions over determined values.
+///
+/// Failures carry the identity keys but only as null: a determined
+/// non-null id, byte count or wire identity beside determined failure
+/// contradicts outright. Successes need a mapped byte count, and a null
+/// mapping needs the unassigned bypass still possible. The wire pair
+/// mirrors the product predicate exactly, including the nonzero
+/// disjunction: a failed nonzero generation fails against every identity
+/// completion (null mismatches, non-null carries, absent misses).
+fn map_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    let success = nested_bool(data, sub, "success");
+    if success == Some(false) {
+        for key in ["mapping_id", "mapped_bytes", "wire_identity"] {
+            if nested_maybe_null(data, sub, key) == Some(true) {
+                return true;
+            }
+        }
+        if nested_u64_nonzero(data, sub, "wire_generation") == Some(true)
+            && nested_maybe_null(data, sub, "wire_identity") != Some(true)
+        {
+            return true;
+        }
     }
-    let span = &data[om.val_start..om.val_end.min(data.len())];
-    if known != (span != b"null") {
+    if success == Some(true) {
+        if nested_maybe_null(data, sub, "mapped_bytes") == Some(false) {
+            return true;
+        }
+        // A null mapping needs the unassigned bypass still possible:
+        // a null generation, a null identity, or an identity that can
+        // no longer complete `unassigned` each close it for good.
+        if nested_maybe_null(data, sub, "mapping_id") == Some(false)
+            && (nested_maybe_null(data, sub, "wire_generation") == Some(false)
+                || nested_maybe_null(data, sub, "wire_identity") == Some(false)
+                || wire_identity_excludes(data, sub, "unassigned"))
+        {
+            return true;
+        }
+    }
+    map_wire_contradiction(data, sub, success)
+}
+
+/// True when determined wire values already mismatch the product rule.
+///
+/// Both nullnesses decided and different, plus one live disjunct: pinned
+/// success, a non-null identity, or a nonzero generation.
+fn map_wire_contradiction(data: &[u8], sub: &[TailMember], success: Option<bool>) -> bool {
+    let wgen = nested_maybe_null(data, sub, "wire_generation");
+    let ident = nested_maybe_null(data, sub, "wire_identity");
+    match (wgen, ident) {
+        (Some(wgen_nonnull), Some(ident_nonnull)) if wgen_nonnull != ident_nonnull => {}
+        _ => return false,
+    }
+    if success == Some(true) {
         return true;
     }
-    if !known {
+    if ident == Some(true) {
+        return true;
+    }
+    nested_u64_nonzero(data, sub, "wire_generation") == Some(true)
+}
+
+/// True when a wire identity can no longer complete `wanted`.
+///
+/// Complete values compare literally; cuts compare by prefix, with
+/// backslashes staying unknown (escape decoding is unimplemented).
+fn wire_identity_excludes(data: &[u8], sub: &[TailMember], wanted: &str) -> bool {
+    let Some(m) = nested_find(data, sub, "wire_identity") else {
         return false;
+    };
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if m.val_verdict == TAIL_COMPLETE {
+        return match decode_span(span).ok() {
+            Some(value) => value != wanted,
+            None => false,
+        };
+    }
+    if span.is_empty() || span[0] != 0x22 {
+        return false;
+    }
+    let content = &span[1..];
+    if content.contains(&b'\\') {
+        return false;
+    }
+    match std::str::from_utf8(content) {
+        Ok(text) => !wanted.starts_with(text),
+        Err(_) => false,
+    }
+}
+
+/// Unmap cross-field contradictions over determined values.
+///
+/// The wire pair must agree on nullness, and a null mapping needs the
+/// miss bypass still possible.
+fn unmap_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    let wgen = nested_maybe_null(data, sub, "wire_generation");
+    let ident = nested_maybe_null(data, sub, "wire_identity");
+    if let (Some(wgen_nonnull), Some(ident_nonnull)) = (wgen, ident)
+        && wgen_nonnull != ident_nonnull
+    {
+        return true;
+    }
+    nested_maybe_null(data, sub, "mapping_id") == Some(false)
+        && (wgen == Some(false)
+            || ident == Some(false)
+            || wire_identity_excludes(data, sub, "miss"))
+}
+
+/// Sync offset/known pairs over determined values.
+///
+/// A determined flag against a determined offset must agree, and complete
+/// bounds must not overflow the span. The overflow needs no flag: a
+/// non-null offset forces it true, and every other flag completion
+/// mismatches instead.
+fn sync_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    if let Some(known) = nested_bool(data, sub, "offset_known")
+        && let Some(offset_nonnull) = nested_maybe_null(data, sub, "offset")
+        && known != offset_nonnull
+    {
+        return true;
     }
     let (Some(off), Some(len)) = (
         nested_u64(data, sub, "offset"),
@@ -1506,6 +2210,332 @@ fn transition_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
     checked_add(off, len).is_err()
 }
 
+/// Journal payload contradictions over determined values.
+///
+/// Only runs for 0.2.0 transitions (the key rule pins the shape): the
+/// requested-state vocabulary and its direction joint, epoch positivity,
+/// native range, size agreement, token admission, region nullity, and
+/// the caller block. `fields()` masks all of these behind its missing
+/// check, so each present value is judged here instead.
+fn journal_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    if let Some(value) = nested_string(data, sub, "requested_state")
+        && value != "shared"
+        && value != "private"
+    {
+        return true;
+    }
+    if let Some(m) = nested_find(data, sub, "requested_state")
+        && m.val_verdict == TAIL_COMPLETE
+        && nested_string(data, sub, "requested_state").is_none()
+    {
+        return true;
+    }
+    // Journal counts are quoted canonical u64s (nullable but epoch):
+    // complete raw or misshaped values fail outright.
+    if let Some(m) = nested_find(data, sub, "epoch")
+        && m.val_verdict == TAIL_COMPLETE
+        && nested_u64(data, sub, "epoch").is_none()
+    {
+        return true;
+    }
+    for key in [
+        "requested_pages",
+        "requested_bytes",
+        "operation_token",
+        "entry_ns",
+    ] {
+        if let Some(m) = nested_find(data, sub, key)
+            && m.val_verdict == TAIL_COMPLETE
+            && &data[m.val_start..m.val_end.min(data.len())] != b"null"
+            && nested_u64(data, sub, key).is_none()
+        {
+            return true;
+        }
+    }
+    if let (Some(direction), Some(state)) = (
+        nested_vocab_singleton(data, sub, "direction", &["encrypt", "decrypt"]),
+        nested_vocab_singleton(data, sub, "requested_state", &["shared", "private"]),
+    ) && (direction == "decrypt") != (state == "shared")
+    {
+        return true;
+    }
+    if nested_u64(data, sub, "epoch") == Some(0) {
+        return true;
+    }
+    for key in ["requested_native_pages", "native_result"] {
+        if let Some(m) = nested_find(data, sub, key)
+            && m.val_verdict == TAIL_COMPLETE
+            && match nested_i64(data, sub, key) {
+                Some(value) => value < i64::from(i32::MIN) || value > i64::from(i32::MAX),
+                None => true,
+            }
+        {
+            return true;
+        }
+    }
+    if let Some(m) = nested_find(data, sub, "size_reason")
+        && m.val_verdict == TAIL_COMPLETE
+        && nested_string(data, sub, "size_reason").is_none()
+        && nested_maybe_null(data, sub, "size_reason") == Some(true)
+    {
+        return true;
+    }
+    if journal_size_contradiction(data, sub) {
+        return true;
+    }
+    if journal_token_contradiction(data, sub) {
+        return true;
+    }
+    if nested_maybe_null(data, sub, "region") == Some(true) {
+        return true;
+    }
+    caller_contradiction(data, sub)
+}
+
+/// Journal size agreement over determined values.
+///
+/// Negative natives keep sizes unavailable with the invalid marker;
+/// non-negative natives need present agreeing sizes and no reason.
+fn journal_size_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    let Some(negative) = nested_negative(data, sub, "requested_native_pages") else {
+        return false;
+    };
+    if negative {
+        if nested_maybe_null(data, sub, "requested_pages") == Some(true)
+            || nested_maybe_null(data, sub, "requested_bytes") == Some(true)
+            || nested_maybe_null(data, sub, "size_reason") == Some(false)
+        {
+            return true;
+        }
+        if let Some(reason) = nested_string(data, sub, "size_reason")
+            && reason != "invalid_native_pages"
+        {
+            return true;
+        }
+        if let Some(m) = nested_find(data, sub, "size_reason")
+            && m.val_verdict != TAIL_COMPLETE
+        {
+            let span = &data[m.val_start..m.val_end.min(data.len())];
+            if !span.is_empty() && span[0] == 0x22 {
+                let content = &span[1..];
+                if !content.contains(&b'\\')
+                    && let Ok(text) = std::str::from_utf8(content)
+                    && !"invalid_native_pages".starts_with(text)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if nested_maybe_null(data, sub, "requested_pages") == Some(false)
+        || nested_maybe_null(data, sub, "requested_bytes") == Some(false)
+        || nested_maybe_null(data, sub, "size_reason") == Some(true)
+    {
+        return true;
+    }
+    let native = nested_i64(data, sub, "requested_native_pages");
+    if let (Some(native), Some(pages)) = (native, nested_u64(data, sub, "requested_pages"))
+        && native >= 0
+        && pages != native as u64
+    {
+        return true;
+    }
+    if let (Some(native), Some(bytes)) = (native, nested_u64(data, sub, "requested_bytes"))
+        && native >= 0
+        && bytes != native as u64 * 4096
+    {
+        return true;
+    }
+    false
+}
+
+/// Journal token admission over determined values.
+///
+/// Admitted members carry a nonzero in-range token plus entry; the
+/// unmatched exit carries neither.
+fn journal_token_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    let membership =
+        nested_vocab_singleton(data, sub, "membership", &["admitted", "unmatched_exit"]);
+    if membership.as_deref() == Some("admitted") {
+        if nested_maybe_null(data, sub, "operation_token") == Some(false)
+            || nested_maybe_null(data, sub, "entry_ns") == Some(false)
+        {
+            return true;
+        }
+        if let Some(token) = nested_u64(data, sub, "operation_token")
+            && (token == 0 || token > OPERATION_TOKEN_MAX)
+        {
+            return true;
+        }
+    } else if membership.as_deref() == Some("unmatched_exit")
+        && (nested_maybe_null(data, sub, "operation_token") == Some(true)
+            || nested_maybe_null(data, sub, "entry_ns") == Some(true))
+    {
+        return true;
+    }
+    false
+}
+
+/// True when a closed caller block fails its shape or status rules.
+///
+/// Shared by the walk and the joint loop: full field shape through the
+/// product's own `fields()` reader, then the resolved/unresolved label
+/// discipline with the product's own code tables.
+fn caller_block_rejected(span: &[u8]) -> bool {
+    let mut scan = Scanner::new(span);
+    let c = match journal_fields(&mut scan, &["status", "class", "label"]) {
+        Ok(c) => c,
+        Err(_) => return true,
+    };
+    let status = match journal_text(c["status"], false) {
+        Ok(status) => status,
+        Err(_) => return true,
+    };
+    let class = match journal_text(c["class"], true) {
+        Ok(class) => class,
+        Err(_) => return true,
+    };
+    let label = match journal_text(c["label"], true) {
+        Ok(label) => label,
+        Err(_) => return true,
+    };
+    if !(0..5u16).any(|code| caller_status(code) == status) {
+        return true;
+    }
+    if status != "resolved" {
+        return !class.is_empty() || !label.is_empty();
+    }
+    for code in 1..=10u16 {
+        if label == caller_label(code) && class == caller_class(caller_label_class(code)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Caller label vocabulary: the ten resolvable labels.
+fn caller_labels() -> Vec<String> {
+    (1..=10u16)
+        .map(|code| caller_label(code).to_string())
+        .collect()
+}
+
+/// Caller class vocabulary: the three resolvable classes.
+fn caller_classes() -> Vec<String> {
+    (1..=3u16)
+        .map(|code| caller_class(code).to_string())
+        .collect()
+}
+
+/// True when nested caller bytes already fail the journal caller rules.
+///
+/// Complete blocks validate fully; cut blocks judge determined members:
+/// empty values, off-vocabulary strings, a non-resolved status beside a
+/// non-null label, and a resolved status with no consistent code.
+fn caller_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
+    const STATUSES: &[&str] = &[
+        "disabled",
+        "resolved",
+        "unresolved",
+        "ambiguous",
+        "truncated",
+    ];
+    let Some(m) = nested_find(data, sub, "caller") else {
+        return false;
+    };
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if m.val_verdict == TAIL_COMPLETE {
+        return caller_block_rejected(span);
+    }
+    if span.is_empty() || span[0] != 0x7B {
+        return false;
+    }
+    let mut inner = Vec::new();
+    let mut p = m.val_start;
+    if tail_scan_members(data, &mut p, 2, MAX_TAIL_DEPTH, &mut inner) == TAIL_INVALID {
+        return true;
+    }
+    for key in ["class", "label"] {
+        if let Some(value) = nested_string(data, &inner, key)
+            && value.is_empty()
+        {
+            return true;
+        }
+    }
+    let labels = caller_labels();
+    let label_vocab: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let classes = caller_classes();
+    let class_vocab: Vec<&str> = classes.iter().map(String::as_str).collect();
+    for (key, vocab) in [
+        ("status", STATUSES),
+        ("label", &label_vocab),
+        ("class", &class_vocab),
+    ] {
+        if let Some(member) = nested_find(data, &inner, key)
+            && member.val_verdict == TAIL_COMPLETE
+            && let Some(value) = nested_string(data, &inner, key)
+            && !vocab.contains(&value.as_str())
+        {
+            return true;
+        }
+    }
+    let status = nested_vocab_singleton(data, &inner, "status", STATUSES);
+    if let Some(status) = status {
+        if status != "resolved" {
+            if nested_maybe_null(data, &inner, "label") == Some(true)
+                || nested_maybe_null(data, &inner, "class") == Some(true)
+            {
+                return true;
+            }
+            return false;
+        }
+        if nested_maybe_null(data, &inner, "label") == Some(false)
+            || nested_maybe_null(data, &inner, "class") == Some(false)
+        {
+            return true;
+        }
+        let label_set = match nested_label_set(data, &inner, "label", &label_vocab) {
+            Some(set) => set,
+            None => return false,
+        };
+        let class_set = match nested_label_set(data, &inner, "class", &class_vocab) {
+            Some(set) => set,
+            None => return false,
+        };
+        for code in 1..=10u16 {
+            if label_set.contains(&caller_label(code).to_string())
+                && class_set.contains(&caller_class(caller_label_class(code)).to_string())
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// Compatible label/class values of a caller member: its complete value,
+/// its cut's compatible set, or the full vocabulary when absent.
+fn nested_label_set(
+    data: &[u8],
+    inner: &[TailMember],
+    key: &str,
+    vocab: &[&str],
+) -> Option<Vec<String>> {
+    let Some(m) = nested_find(data, inner, key) else {
+        return Some(vocab.iter().map(|s| s.to_string()).collect());
+    };
+    let span = &data[m.val_start..m.val_end.min(data.len())];
+    if m.val_verdict == TAIL_COMPLETE {
+        return decode_span(span).ok().map(|value| vec![value]);
+    }
+    if span.is_empty() || span[0] != 0x22 {
+        return None;
+    }
+    vocab_compatible(vocab, &span[1..]).map(|set| set.iter().map(|s| s.to_string()).collect())
+}
+
 /// Fact value/reason pairs: a non-null value beside a reason key
 /// contradicts outright (reasons only ride null values; empty reasons
 /// never even parse, so a present reason key already proves one).
@@ -1521,6 +2551,92 @@ fn fact_contradiction(data: &[u8], sub: &[TailMember]) -> bool {
     }
     false
 }
+
+/// True when a complete nested value already violates its model rule.
+///
+/// The tolerant synthetic parse only enforces parser shapes, so
+/// model-enforced grammars and vocabularies need this exact check:
+/// fact source/peer/clock/semantics values, fact reason identifiers,
+/// and journal payload constants. Parser-enforced fields stay out:
+/// any complete member carrying one already fails the synthetic.
+fn nested_value_rejected(data: &[u8], sub: &[TailMember], kind: &str) -> bool {
+    const MODEL_VOCABS: &[&str] = &[
+        "source_id",
+        "peer_class",
+        "clock_domain",
+        "semantics",
+        "direction",
+        "membership",
+        "page_size",
+        "effect",
+        "region_reason",
+    ];
+    const REASON_IDS: &[&str] = &[
+        "object_token_reason",
+        "parent_operation_id_reason",
+        "native_result_reason",
+    ];
+    for m in sub {
+        if m.val_verdict != TAIL_COMPLETE {
+            continue;
+        }
+        let Some(key) = nested_key(data, m) else {
+            continue;
+        };
+        let span = &data[m.val_start..m.val_end.min(data.len())];
+        if (kind == "exposure_fact" || kind == "transition_result")
+            && MODEL_VOCABS.contains(&key.as_str())
+            && let Some(vocab) = vocab_row("data", kind, &key)
+        {
+            match decode_span(span).ok() {
+                Some(value) if !vocab.contains(&value.as_str()) => return true,
+                None => return true,
+                _ => {}
+            }
+            continue;
+        }
+        if kind == "exposure_fact" && REASON_IDS.contains(&key.as_str()) {
+            match decode_span(span).ok() {
+                Some(value) if check_opaque_id(&value).is_err() => return true,
+                None => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// Transition keys of the legacy region shape (`requested_state` rides
+/// both shapes, so it sits in neither list).
+const LEGACY_TRANSITION_KEYS: &[&str] = &[
+    "region_id",
+    "success",
+    "return_code",
+    "offset",
+    "length",
+    "address_space",
+    "resolution",
+    "generation",
+];
+
+/// Transition keys of the 0.2.0 journal payload shape.
+const JOURNAL_TRANSITION_KEYS: &[&str] = &[
+    "direction",
+    "requested_native_pages",
+    "requested_pages",
+    "requested_bytes",
+    "size_reason",
+    "page_size",
+    "native_result",
+    "operation_token",
+    "entry_ns",
+    "epoch",
+    "membership",
+    "region",
+    "region_reason",
+    "effect",
+    "caller",
+];
 
 /// True when a nested key already disproves this completion.
 ///
@@ -1544,6 +2660,17 @@ fn nested_key_rejected(data: &[u8], sub: &[TailMember], version: &str, kind: &st
         {
             return true;
         }
+        // The transition table admits both wire shapes so the versioned
+        // checks below can run; the key itself already pins the shape.
+        if kind == "transition_result" {
+            if JOURNAL_TRANSITION_KEYS.contains(&key.as_str()) && version != JOURNAL_SCHEMA_VERSION
+            {
+                return true;
+            }
+            if LEGACY_TRANSITION_KEYS.contains(&key.as_str()) && version == JOURNAL_SCHEMA_VERSION {
+                return true;
+            }
+        }
     }
     false
 }
@@ -1562,12 +2689,8 @@ fn nested_cut_rejected(data: &[u8], sub: &[TailMember], kind: &str) -> bool {
         if !data_field_known(kind, &key) {
             continue;
         }
-        let lead = expected_lead("data", kind, &key);
-        if lead.is_empty() {
-            continue;
-        }
         let cut = &data[m.val_start..m.val_end.min(data.len())];
-        if !cut_scalar_ok(lead, cut) {
+        if !nested_cut_ok("data", kind, &key, cut) {
             return true;
         }
     }
@@ -1595,6 +2718,7 @@ fn nested_cut_object_rejected(data: &[u8], sub: &[TailMember], kind: &str) -> bo
             ("counter_snapshot", "scope") => "scope",
             ("exposure_fact", "observed_interval") => "interval",
             ("exposure_fact", "quality") => "quality",
+            ("transition_result", "caller") => "caller",
             _ => continue,
         };
         let mut inner = Vec::new();
@@ -1666,20 +2790,39 @@ fn block_synthetic_rejected(data: &[u8], inner: &[TailMember], ctx: &str) -> boo
         return false;
     }
     out.push(0x7D);
-    let mut scan = Scanner::new(&out);
-    let err = match ctx {
+    match ctx {
         "scope" => {
             let mut dummy = Event::default();
-            parse_snapshot_scope(&mut scan, &mut dummy).err()
+            let mut scan = Scanner::new(&out);
+            match parse_snapshot_scope(&mut scan, &mut dummy) {
+                Ok(()) => false,
+                Err(e) => !e.to_string().contains("missing"),
+            }
         }
-        "interval" => parse_fact_interval(&mut scan).err(),
-        "quality" => parse_fact_quality(&mut scan).err(),
-        "channel" => parse_fact_channel(&mut scan, "fact.quality.channel").err(),
-        _ => return false,
-    };
-    match err {
-        None => false,
-        Some(e) => !e.to_string().contains("missing"),
+        "interval" => {
+            let mut scan = Scanner::new(&out);
+            match parse_fact_interval(&mut scan) {
+                Ok((start, end, _)) => start > end,
+                Err(e) => !e.to_string().contains("missing"),
+            }
+        }
+        "quality" => {
+            let mut scan = Scanner::new(&out);
+            match parse_fact_quality(&mut scan) {
+                Ok(quality) => quality
+                    .iter()
+                    .any(|channel| channel.validate("tail").is_err()),
+                Err(e) => !e.to_string().contains("missing"),
+            }
+        }
+        "channel" => {
+            let mut scan = Scanner::new(&out);
+            match parse_fact_channel(&mut scan, "fact.quality.channel") {
+                Ok(channel) => channel.validate("tail").is_err(),
+                Err(e) => !e.to_string().contains("missing"),
+            }
+        }
+        _ => false,
     }
 }
 
@@ -1701,28 +2844,53 @@ fn nested_closed_rejected(data: &[u8], sub: &[TailMember], kind: &str) -> bool {
             continue;
         };
         let span = &data[m.val_start..m.val_end];
-        let mut scan = Scanner::new(span);
         if kind == "counter_snapshot" && key == "scope" {
             let mut dummy = Event::default();
+            let mut scan = Scanner::new(span);
             if parse_snapshot_scope(&mut scan, &mut dummy).is_err() {
                 return true;
             }
-        } else if kind == "exposure_fact" && fact_block_rejected(&mut scan, &key) {
+        } else if kind == "exposure_fact"
+            && ((key == "observed_interval" && interval_block_rejected(span))
+                || (key == "quality" && quality_block_rejected(span)))
+        {
             return true;
         }
     }
     false
 }
 
-/// True when a closed fact block fails its parser. Unknown keys stay silent.
-fn fact_block_rejected(scan: &mut Scanner, key: &str) -> bool {
-    if key == "observed_interval" {
-        return parse_fact_interval(scan).is_err();
+/// True when a closed interval block fails shape or ordering.
+///
+/// Start past end is a model rule the shape parser never checks.
+fn interval_block_rejected(span: &[u8]) -> bool {
+    let mut scan = Scanner::new(span);
+    match parse_fact_interval(&mut scan) {
+        Ok((start, end, _)) => start > end,
+        Err(_) => true,
     }
-    if key == "quality" {
-        return parse_fact_quality(scan).is_err();
+}
+
+/// True when a closed quality block fails shape or channel status.
+///
+/// Statuses validate through the model's own channel check.
+fn quality_block_rejected(span: &[u8]) -> bool {
+    let mut scan = Scanner::new(span);
+    match parse_fact_quality(&mut scan) {
+        Ok(quality) => quality
+            .iter()
+            .any(|channel| channel.validate("tail").is_err()),
+        Err(_) => true,
     }
-    false
+}
+
+/// True when a closed channel block fails shape or status.
+fn channel_block_rejected(span: &[u8]) -> bool {
+    let mut scan = Scanner::new(span);
+    match parse_fact_channel(&mut scan, "fact.quality.channel") {
+        Ok(channel) => channel.validate("tail").is_err(),
+        Err(_) => true,
+    }
 }
 
 /// Span of a complete top-level data value, if present.
@@ -1804,9 +2972,8 @@ pub fn partial_record_definitive(
             return true;
         }
         if m.val_verdict == TAIL_INCOMPLETE && m.val_start < data.len() {
-            let lead = expected_lead("top", "", &key);
             let cut = &data[m.val_start..m.val_end.min(data.len())];
-            if !lead.is_empty() && !cut_scalar_ok(lead, cut) {
+            if !nested_cut_ok("top", "", &key, cut) {
                 return true;
             }
         }
@@ -1914,7 +3081,7 @@ pub fn partial_record_definitive(
             // values that cannot complete this kind's shape, and
             // closed blocks that fail it outright.
             if let Some(sub) = cut_sub.as_deref()
-                && nested_contradiction(data, sub, kind)
+                && nested_contradiction(data, sub, version, kind)
             {
                 continue;
             }
@@ -2009,7 +3176,7 @@ pub fn partial_record_definitive(
     }
     match parse_event(&sub) {
         Ok(_) => false,
-        Err(e) => !e.to_string().contains("missing field"),
+        Err(e) => !e.to_string().contains("missing"),
     }
 }
 
@@ -3107,9 +4274,11 @@ pub fn read_capture_os(
 #[cfg(test)]
 mod tests {
     use super::{
-        CaptureReader, READ_INVALID, READ_IO, READ_PARSE, READ_TOO_BIG, ReaderLimits,
-        TAIL_COMPLETE, TAIL_INCOMPLETE, TAIL_INVALID, classify_tail, default_limits,
-        partial_record_definitive, read_capture, read_remedy,
+        BOUNDED_ROWS, CaptureReader, ID_ROWS, INT_ROWS, READ_INVALID, READ_IO, READ_PARSE,
+        READ_TOO_BIG, ReaderLimits, TAIL_COMPLETE, TAIL_INCOMPLETE, TAIL_INVALID, U64_ROWS,
+        VOCAB_ROWS, caller_class, caller_label, caller_status, classify_tail, ctx_known,
+        default_limits, expected_lead, partial_record_definitive, read_capture, read_remedy,
+        vocab_row,
     };
     use crate::model::encode::encode_session;
     use crate::model::event::{Event, parse_event};
@@ -4334,11 +5503,8 @@ mod tests {
             b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,\"mapped_bytes\":\"4\",";
         assert!(partial_record_definitive(failed_bytes, sid, false, false));
         let failed_wid =
-            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,\"wire_identity\":\"w\",";
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,\"wire_identity\":\"known\",";
         assert!(partial_record_definitive(failed_wid, sid, false, false));
-        let fals_id =
-            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":fals,\"mapping_id\":\"m\",";
-        assert!(partial_record_definitive(fals_id, sid, false, false));
         let f_id =
             b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"mapping_id\":\"m\",\"success\":f";
         assert!(partial_record_definitive(f_id, sid, false, false));
@@ -4358,7 +5524,7 @@ mod tests {
             b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"mapping_id\":\"m\",\"success\":";
         assert!(!partial_record_definitive(empty_id, sid, false, false));
         let null_success =
-            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":nul,";
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"mapping_id\":\"m\",\"success\":nul";
         assert!(partial_record_definitive(null_success, sid, false, false));
         // Sync offset/known pairs must agree, and complete bounds must fit.
         let mis_known =
@@ -4403,10 +5569,10 @@ mod tests {
         assert!(partial_record_definitive(scut_token, sid, false, true));
         // Cut scalars cannot outgrow their kind's shape, whatever the
         // kind set: `nul` is no string, `nx` is no null, `1e` no integer.
-        let nul_op = b"{\"schema_version\":\"0.1.2\",\"data\":{\"operation_id\":nul,";
-        assert!(partial_record_definitive(nul_op, sid, false, false));
+        // A comma inside the unfinished id breaks the identifier grammar
+        // on every completion.
         let str_op = b"{\"schema_version\":\"0.1.2\",\"data\":{\"operation_id\":\"o,";
-        assert!(!partial_record_definitive(str_op, sid, false, false));
+        assert!(partial_record_definitive(str_op, sid, false, false));
         let nx_token = b"{\"schema_version\":\"0.3.0\",\"data\":{\"object_token\":nx";
         assert!(partial_record_definitive(nx_token, sid, false, true));
         // Closed blocks validate by content: valid interval and quality
@@ -4436,9 +5602,14 @@ mod tests {
         assert!(partial_record_definitive(quality_bad, sid, false, true));
         // Journal payload keys read under a journal transition; under a
         // legacy version they stay unknown fields.
+        let journal_cut =
+            b"{\"schema_version\":\"0.2.0\",\"kind\":\"transition_result\",\"data\":{\"direction\":\"enc";
+        assert!(!partial_record_definitive(journal_cut, sid, true, false));
+        // A comma inside the unfinished direction fits neither journal
+        // verb on any completion.
         let journal_dir =
             b"{\"schema_version\":\"0.2.0\",\"kind\":\"transition_result\",\"data\":{\"direction\":\"enc,";
-        assert!(!partial_record_definitive(journal_dir, sid, true, false));
+        assert!(partial_record_definitive(journal_dir, sid, true, false));
         let legacy_dir =
             b"{\"schema_version\":\"0.1.2\",\"kind\":\"transition_result\",\"data\":{\"direction\":\"encrypt\",";
         assert!(partial_record_definitive(legacy_dir, sid, false, false));
@@ -4510,11 +5681,479 @@ mod tests {
             true
         ));
         let scope_bad_open =
-            b"{\"schema_version\":\"0.1.2\",\"data\":{\"scope\":{\"device_id\":tru,";
+            b"{\"schema_version\":\"0.1.2\",\"data\":{\"scope\":{\"profile_id\":\"p\",\"device_id\":tru";
         assert!(partial_record_definitive(scope_bad_open, sid, false, false));
         let scope_ok_open =
             b"{\"schema_version\":\"0.1.2\",\"data\":{\"scope\":{\"profile_id\":\"p\",";
         assert!(!partial_record_definitive(scope_ok_open, sid, false, false));
+    }
+
+    #[test]
+    fn partial_record_determined_values() {
+        let sid = "attempts-3-session";
+        let adv = "adv-bad-seq-int";
+        // Failed maps carry null identity: nulls and null-bound cuts
+        // recover, non-null values refuse.
+        let failed_null =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,\"mapping_id\":null,";
+        assert!(!partial_record_definitive(failed_null, adv, false, false));
+        let failed_ncut = b"{\"kind\":\"map_result\",\"data\":{\"success\":false,\"mapping_id\":n";
+        assert!(!partial_record_definitive(failed_ncut, adv, false, false));
+        let failed_scut =
+            b"{\"kind\":\"map_result\",\"data\":{\"success\":false,\"mapping_id\":\"m";
+        assert!(partial_record_definitive(failed_scut, adv, false, false));
+        // Successes need a mapped byte count and, with a null mapping,
+        // a still-possible unassigned bypass.
+        let success_bytes_null =
+            b"{\"kind\":\"map_result\",\"data\":{\"success\":true,\"mapped_bytes\":null,";
+        assert!(partial_record_definitive(
+            success_bytes_null,
+            adv,
+            false,
+            false
+        ));
+        let success_bypass_shut =
+            b"{\"kind\":\"map_result\",\"data\":{\"success\":true,\"mapping_id\":null,\"wire_generation\":null,";
+        assert!(partial_record_definitive(
+            success_bypass_shut,
+            adv,
+            false,
+            false
+        ));
+        let success_bypass_miss =
+            b"{\"kind\":\"map_result\",\"data\":{\"success\":true,\"mapping_id\":null,\"wire_identity\":\"known\",";
+        assert!(partial_record_definitive(
+            success_bypass_miss,
+            adv,
+            false,
+            false
+        ));
+        let success_bypass_open =
+            b"{\"kind\":\"map_result\",\"data\":{\"success\":true,\"mapping_id\":null,\"wire_generation\":\"1\",\"wire_identity\":\"un";
+        assert!(!partial_record_definitive(
+            success_bypass_open,
+            adv,
+            false,
+            false
+        ));
+        // Wire pairs decide on values: mismatched nullness plus a live
+        // disjunct refuses, while null pairs and zero generations pass.
+        let wire_mismatch =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"wire_generation\":\"5\",\"wire_identity\":null,";
+        assert!(partial_record_definitive(wire_mismatch, adv, false, false));
+        let wire_zero_ok =
+            b"{\"kind\":\"map_result\",\"data\":{\"success\":false,\"wire_generation\":\"0\",\"wire_identity\":null,";
+        assert!(!partial_record_definitive(wire_zero_ok, adv, false, false));
+        let wire_failed_nonzero =
+            b"{\"kind\":\"map_result\",\"data\":{\"success\":false,\"wire_generation\":\"1\",";
+        assert!(partial_record_definitive(
+            wire_failed_nonzero,
+            adv,
+            false,
+            false
+        ));
+        let unmap_mismatch =
+            b"{\"kind\":\"unmap\",\"data\":{\"wire_generation\":null,\"wire_identity\":\"known\",";
+        assert!(partial_record_definitive(unmap_mismatch, adv, false, false));
+        let unmap_bypass_shut =
+            b"{\"kind\":\"unmap\",\"data\":{\"mapping_id\":null,\"wire_generation\":null,";
+        assert!(partial_record_definitive(
+            unmap_bypass_shut,
+            adv,
+            false,
+            false
+        ));
+        let unmap_bypass_open =
+            b"{\"kind\":\"unmap\",\"data\":{\"mapping_id\":null,\"wire_generation\":\"1\",\"wire_identity\":\"m";
+        assert!(!partial_record_definitive(
+            unmap_bypass_open,
+            adv,
+            false,
+            false
+        ));
+        // Sync pairs decide on determined values; the overflow needs no
+        // flag, since a non-null offset forces it true.
+        let sync_ncut = b"{\"kind\":\"sync_request\",\"data\":{\"offset_known\":true,\"offset\":n";
+        assert!(partial_record_definitive(sync_ncut, adv, false, false));
+        let sync_qcut =
+            b"{\"kind\":\"sync_request\",\"data\":{\"offset_known\":false,\"offset\":\"";
+        assert!(partial_record_definitive(sync_qcut, adv, false, false));
+        let sync_ovf_noflag = b"{\"kind\":\"sync_request\",\"data\":{\"offset\":\"18446744073709551615\",\"length\":\"1\",";
+        assert!(partial_record_definitive(
+            sync_ovf_noflag,
+            adv,
+            false,
+            false
+        ));
+        // Pool flags admit only true.
+        let pool_false =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"copy\",\"data\":{\"pool_private\":f";
+        assert!(partial_record_definitive(pool_false, adv, false, false));
+        let pool_true =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"copy\",\"data\":{\"pool_private\":t";
+        assert!(!partial_record_definitive(pool_true, adv, false, false));
+        // Transition keys pin their shape: journal keys refuse legacy
+        // versions and legacy keys refuse journal ones.
+        let legacy_journal_key =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"transition_result\",\"data\":{\"direction\":";
+        assert!(partial_record_definitive(
+            legacy_journal_key,
+            adv,
+            false,
+            false
+        ));
+        let journal_legacy_key =
+            b"{\"schema_version\":\"0.2.0\",\"kind\":\"transition_result\",\"data\":{\"direction\":\"decrypt\",\"offset\":";
+        assert!(partial_record_definitive(
+            journal_legacy_key,
+            sid,
+            true,
+            false
+        ));
+        // Cut u64 strings prefix-check: leading zeros, overlong spans,
+        // and zero where positive refuse; clean prefixes pass.
+        let bytes_lead =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"copy\",\"data\":{\"bytes\":\"01";
+        assert!(partial_record_definitive(bytes_lead, adv, false, false));
+        let bytes_long =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"copy\",\"data\":{\"bytes\":\"123456789012345678901234";
+        assert!(partial_record_definitive(bytes_long, adv, false, false));
+        let unit_zero =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"pool_sample\",\"data\":{\"unit_bytes\":\"0";
+        assert!(partial_record_definitive(unit_zero, adv, false, false));
+        let unit_five =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"pool_sample\",\"data\":{\"unit_bytes\":\"5";
+        assert!(!partial_record_definitive(unit_five, adv, false, false));
+        let seq_lead = b"{\"schema_version\":\"0.1.2\",\"seq\":\"01";
+        assert!(partial_record_definitive(seq_lead, adv, false, false));
+        // Raw-integer cuts check their range: journal natives are int32,
+        // the transition generation is positive.
+        let native_wide =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":99999999999";
+        assert!(partial_record_definitive(native_wide, sid, true, false));
+        let native_narrow =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":999";
+        assert!(!partial_record_definitive(native_narrow, sid, true, false));
+        let generation_neg =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"transition_result\",\"data\":{\"generation\":-5";
+        assert!(partial_record_definitive(generation_neg, adv, false, false));
+        let generation_pos =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"transition_result\",\"data\":{\"generation\":5";
+        assert!(!partial_record_definitive(
+            generation_pos,
+            adv,
+            false,
+            false
+        ));
+        let generation_sign =
+            b"{\"schema_version\":\"0.1.2\",\"kind\":\"transition_result\",\"data\":{\"generation\":-";
+        assert!(partial_record_definitive(
+            generation_sign,
+            adv,
+            false,
+            false
+        ));
+        let native_sign = b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":-";
+        assert!(!partial_record_definitive(native_sign, sid, true, false));
+        // Closed vocabularies prefix-check: incompatible cuts refuse,
+        // compatible ones (even singletons) pass.
+        let peer_bad = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"peer_class\":\"bog";
+        assert!(partial_record_definitive(peer_bad, sid, false, true));
+        let peer_ok = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"peer_class\":\"device-or";
+        assert!(!partial_record_definitive(peer_ok, sid, false, true));
+        let reason_bad =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"object_token_reason\":\"r!";
+        assert!(partial_record_definitive(reason_bad, sid, false, true));
+        // Overlong bounded text refuses.
+        let text_long = format!(
+            "{{\"schema_version\":\"0.1.2\",\"kind\":\"marker\",\"data\":{{\"text\":\"{}",
+            "a".repeat(300)
+        );
+        assert!(partial_record_definitive(
+            text_long.as_bytes(),
+            adv,
+            false,
+            false
+        ));
+        // Split tails still decide when the valid prefix already fails.
+        let mut split_long = format!(
+            "{{\"schema_version\":\"0.1.2\",\"kind\":\"marker\",\"data\":{{\"text\":\"{}",
+            "a".repeat(300)
+        )
+        .into_bytes();
+        split_long.push(0xC3);
+        assert!(partial_record_definitive(&split_long, adv, false, false));
+        let mut split_vocab =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"peer_class\":\"bog"
+                .to_vec();
+        split_vocab.push(0xC3);
+        assert!(partial_record_definitive(&split_vocab, sid, false, true));
+        let mut split_vocab_ok =
+            b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"peer_class\":\"dev"
+                .to_vec();
+        split_vocab_ok.push(0xC3);
+        assert!(!partial_record_definitive(
+            &split_vocab_ok,
+            sid,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn partial_record_journal_payload() {
+        let sid = "attempts-3-session";
+        // Request-only constants refuse complete mismatches.
+        let page = b"{\"schema_version\":\"0.2.0\",\"kind\":\"transition_result\",\"data\":{\"page_size\":\"8192\",";
+        assert!(partial_record_definitive(page, sid, true, false));
+        let effect = b"{\"schema_version\":\"0.2.0\",\"kind\":\"transition_result\",\"data\":{\"effect\":\"bogus\",";
+        assert!(partial_record_definitive(effect, sid, true, false));
+        let pair = b"{\"schema_version\":\"0.2.0\",\"kind\":\"transition_result\",\"data\":{\"direction\":\"decrypt\",\"requested_state\":\"private\",";
+        assert!(partial_record_definitive(pair, sid, true, false));
+        let pair_ok = b"{\"kind\":\"transition_result\",\"data\":{\"direction\":\"decrypt\",\"requested_state\":\"shared\",";
+        assert!(!partial_record_definitive(pair_ok, sid, true, false));
+        // Epoch is positive; natives fit int32; region stays null.
+        let epoch_zero = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"0\",";
+        assert!(partial_record_definitive(epoch_zero, sid, true, false));
+        let epoch_raw = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":1,";
+        assert!(partial_record_definitive(epoch_raw, sid, true, false));
+        let epoch_cut = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"";
+        assert!(!partial_record_definitive(epoch_cut, sid, true, false));
+        let native_wide =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":9999999999,";
+        assert!(partial_record_definitive(native_wide, sid, true, false));
+        let native_unparseable =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":99999999999999999999,";
+        assert!(partial_record_definitive(
+            native_unparseable,
+            sid,
+            true,
+            false
+        ));
+        let native_string = b"{\"kind\":\"transition_result\",\"data\":{\"native_result\":\"5\",";
+        assert!(partial_record_definitive(native_string, sid, true, false));
+        let reason_raw = b"{\"kind\":\"transition_result\",\"data\":{\"size_reason\":5,";
+        assert!(partial_record_definitive(reason_raw, sid, true, false));
+        let region_set = b"{\"kind\":\"transition_result\",\"data\":{\"region\":\"x\",";
+        assert!(partial_record_definitive(region_set, sid, true, false));
+        let region_null = b"{\"kind\":\"transition_result\",\"data\":{\"region\":null,";
+        assert!(!partial_record_definitive(region_null, sid, true, false));
+        // Sizes agree with the native count and its sign.
+        let neg_sizes =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":-1,\"requested_pages\":\"5\",";
+        assert!(partial_record_definitive(neg_sizes, sid, true, false));
+        let neg_reason =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":-1,\"size_reason\":\"bogus\",";
+        assert!(partial_record_definitive(neg_reason, sid, true, false));
+        let neg_ok = b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":-1,\"requested_pages\":null,\"size_reason\":\"invalid_native_pages\",";
+        assert!(!partial_record_definitive(neg_ok, sid, true, false));
+        let pos_null =
+            b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":1,\"requested_pages\":null,";
+        assert!(partial_record_definitive(pos_null, sid, true, false));
+        let pos_reason = b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":1,\"size_reason\":\"x\",";
+        assert!(partial_record_definitive(pos_reason, sid, true, false));
+        let pos_pages = b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":1,\"requested_pages\":\"2\",";
+        assert!(partial_record_definitive(pos_pages, sid, true, false));
+        let pos_bytes = b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":1,\"requested_bytes\":\"5\",";
+        assert!(partial_record_definitive(pos_bytes, sid, true, false));
+        let pos_ok = b"{\"kind\":\"transition_result\",\"data\":{\"requested_native_pages\":1,\"requested_pages\":\"1\",\"requested_bytes\":\"4096\",";
+        assert!(!partial_record_definitive(pos_ok, sid, true, false));
+        // Tokens ride admitted members only, nonzero and in range.
+        let token_null =
+            b"{\"kind\":\"transition_result\",\"data\":{\"membership\":\"admitted\",\"operation_token\":null,";
+        assert!(partial_record_definitive(token_null, sid, true, false));
+        let token_zero =
+            b"{\"kind\":\"transition_result\",\"data\":{\"membership\":\"admitted\",\"operation_token\":\"0\",\"entry_ns\":\"5\",";
+        assert!(partial_record_definitive(token_zero, sid, true, false));
+        let token_max =
+            b"{\"kind\":\"transition_result\",\"data\":{\"membership\":\"admitted\",\"operation_token\":\"18446744073709551615\",\"entry_ns\":\"5\",";
+        assert!(partial_record_definitive(token_max, sid, true, false));
+        let token_edge =
+            b"{\"kind\":\"transition_result\",\"data\":{\"membership\":\"admitted\",\"operation_token\":\"18446744073709551614\",\"entry_ns\":\"5\",";
+        assert!(!partial_record_definitive(token_edge, sid, true, false));
+        let token_exit =
+            b"{\"kind\":\"transition_result\",\"data\":{\"membership\":\"unmatched_exit\",\"operation_token\":\"1\",";
+        assert!(partial_record_definitive(token_exit, sid, true, false));
+        let token_exit_ok =
+            b"{\"kind\":\"transition_result\",\"data\":{\"membership\":\"unmatched_exit\",\"operation_token\":null,\"entry_ns\":null,";
+        assert!(!partial_record_definitive(token_exit_ok, sid, true, false));
+        // Caller blocks judge status against labels.
+        let caller_open = b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{";
+        assert!(!partial_record_definitive(caller_open, sid, true, false));
+        let caller_label =
+            b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"status\":\"disabled\",\"label\":\"x\",";
+        assert!(partial_record_definitive(caller_label, sid, true, false));
+        let caller_ok = b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"status\":\"resolved\",\"label\":\"swiotlb_alloc_tlb\",\"class\":\"swiotlb\",";
+        assert!(!partial_record_definitive(caller_ok, sid, true, false));
+        let caller_bad = b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"status\":\"resolved\",\"label\":\"bogus\",\"class\":\"swiotlb\",";
+        assert!(partial_record_definitive(caller_bad, sid, true, false));
+        let caller_null = b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"status\":\"resolved\",\"label\":null,";
+        assert!(partial_record_definitive(caller_null, sid, true, false));
+        let caller_closed =
+            b"{\"kind\":\"transition_result\",\"data\":{\"caller\":{\"status\":\"disabled\",\"class\":null,\"label\":null},";
+        assert!(!partial_record_definitive(caller_closed, sid, true, false));
+    }
+
+    #[test]
+    fn partial_record_model_rules() {
+        let sid = "attempts-3-session";
+        // Fact model rules: interval order and closed vocabularies.
+        let reversed =
+            b"{\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"5\",\"end\":\"1\",\"uncertainty\":\"0\"},";
+        assert!(partial_record_definitive(reversed, sid, false, true));
+        let ordered =
+            b"{\"kind\":\"exposure_fact\",\"data\":{\"observed_interval\":{\"start\":\"1\",\"end\":\"5\",\"uncertainty\":\"0\"},";
+        assert!(!partial_record_definitive(ordered, sid, false, true));
+        let peer = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"peer_class\":\"bogus\",";
+        assert!(partial_record_definitive(peer, sid, false, true));
+        let semantics = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"semantics\":\"bogus\",";
+        assert!(partial_record_definitive(semantics, sid, false, true));
+        let source = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"source_id\":\"bogus\",";
+        assert!(partial_record_definitive(source, sid, false, true));
+        let clock = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"data\":{\"clock_domain\":\"bogus\",";
+        assert!(partial_record_definitive(clock, sid, false, true));
+        let status =
+            b"{\"kind\":\"exposure_fact\",\"data\":{\"quality\":{\"detail\":{\"status\":\"bogus\",\"loss_count\":\"0\"},";
+        assert!(partial_record_definitive(status, sid, false, true));
+    }
+
+    #[test]
+    fn tail_prefix_sweep_stays_recoverable() {
+        // Every byte prefix of a valid line keeps a valid completion
+        // (the line itself), so none may read definitive. This pins the
+        // fail-closed direction systematically across legacy, journal,
+        // and exposure sessions.
+        let files: &[(&str, &str, bool, bool)] = &[
+            (
+                "tests/fixtures/lifecycle/events-ok.ndjson",
+                "lifecycle-mini-session",
+                false,
+                false,
+            ),
+            (
+                "tests/fixtures/lifecycle/copy-before-failure/events.ndjson",
+                "copy-before-failure-session",
+                false,
+                false,
+            ),
+            (
+                "tests/fixtures/reader/ev012/events.ndjson",
+                "ev012-session",
+                false,
+                false,
+            ),
+            (
+                "tests/fixtures/journal/success/events.ndjson",
+                "journal-success",
+                true,
+                false,
+            ),
+            (
+                "tests/fixtures/reader/mapping-030/events.ndjson",
+                "mapping-2-session",
+                false,
+                true,
+            ),
+            (
+                "tests/fixtures/reader/exposure-030/events.ndjson",
+                "attempts-3-session",
+                false,
+                true,
+            ),
+        ];
+        for (path, sid, has_journal, has_exposure) in files {
+            let text = std::fs::read_to_string(path).expect("read fixture");
+            for (lineno, line) in text.lines().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let bytes = line.as_bytes();
+                for end in 1..bytes.len() {
+                    assert!(
+                        !partial_record_definitive(&bytes[..end], sid, *has_journal, *has_exposure),
+                        "{path}:{} prefix {end} reads definitive",
+                        lineno + 1
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tail_content_tables_stay_consistent() {
+        // Every content row names a known field, string-content tables
+        // never share a field, and vocabulary rows mirror the product's
+        // own checks where those are callable.
+        for (ctx, kind, key, _) in U64_ROWS {
+            assert!(ctx_known(ctx, kind, key), "u64 row {ctx}/{kind}/{key}");
+        }
+        for (ctx, kind, key) in ID_ROWS {
+            assert!(ctx_known(ctx, kind, key), "id row {ctx}/{kind}/{key}");
+        }
+        for (ctx, kind, key, _) in VOCAB_ROWS {
+            assert!(ctx_known(ctx, kind, key), "vocab row {ctx}/{kind}/{key}");
+        }
+        for (ctx, kind, key, _) in BOUNDED_ROWS {
+            assert!(ctx_known(ctx, kind, key), "bounded row {ctx}/{kind}/{key}");
+        }
+        for (ctx, kind, key, _, _) in INT_ROWS {
+            assert!(ctx_known(ctx, kind, key), "int row {ctx}/{kind}/{key}");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (ctx, kind, key, _) in U64_ROWS {
+            assert!(seen.insert((ctx, kind, key)), "u64 row repeats {key}");
+        }
+        for (ctx, kind, key) in ID_ROWS {
+            assert!(seen.insert((ctx, kind, key)), "id row repeats {key}");
+        }
+        for (ctx, kind, key, _) in VOCAB_ROWS {
+            assert!(seen.insert((ctx, kind, key)), "vocab row repeats {key}");
+        }
+        for (ctx, kind, key, _) in BOUNDED_ROWS {
+            assert!(seen.insert((ctx, kind, key)), "bounded row repeats {key}");
+        }
+        for (ctx, kind, key, _, _) in INT_ROWS {
+            assert!(seen.insert((ctx, kind, key)), "int row repeats {key}");
+        }
+        // Every content row also carries a JSON shape row, so cut checks
+        // never run content rules without their shape gate.
+        for (ctx, kind, key, _) in U64_ROWS {
+            assert!(
+                !expected_lead(ctx, kind, key).is_empty(),
+                "u64 row {ctx}/{kind}/{key} lacks a lead"
+            );
+        }
+        for (ctx, kind, key) in ID_ROWS {
+            assert!(
+                !expected_lead(ctx, kind, key).is_empty(),
+                "id row {ctx}/{kind}/{key} lacks a lead"
+            );
+        }
+        for (ctx, kind, key, _) in VOCAB_ROWS {
+            assert!(
+                !expected_lead(ctx, kind, key).is_empty(),
+                "vocab row {ctx}/{kind}/{key} lacks a lead"
+            );
+        }
+        for (ctx, kind, key, _) in BOUNDED_ROWS {
+            assert!(
+                !expected_lead(ctx, kind, key).is_empty(),
+                "bounded row {ctx}/{kind}/{key} lacks a lead"
+            );
+        }
+        for (ctx, kind, key, _, _) in INT_ROWS {
+            assert!(
+                !expected_lead(ctx, kind, key).is_empty(),
+                "int row {ctx}/{kind}/{key} lacks a lead"
+            );
+        }
+        // Caller rows reuse the product code tables exactly.
+        let labels: Vec<&str> = (1..=10u16).map(caller_label).collect();
+        assert_eq!(vocab_row("caller", "", "label"), Some(labels.as_slice()));
+        let classes: Vec<&str> = (1..=3u16).map(caller_class).collect();
+        assert_eq!(vocab_row("caller", "", "class"), Some(classes.as_slice()));
+        let statuses: Vec<&str> = (0..5u16).map(caller_status).collect();
+        assert_eq!(vocab_row("caller", "", "status"), Some(statuses.as_slice()));
     }
 
     #[test]

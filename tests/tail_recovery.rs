@@ -137,6 +137,56 @@ fn overflowing_span_is_definitive_on_the_read_path() {
 }
 
 #[test]
+fn failed_map_with_null_identity_recovers_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"success\":false,\"mapping_id\":null,\"mapped_bytes\":null,\"wire_identity\":null,",
+    );
+    let dir = stage(
+        "map-null",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    assert!(
+        drain(&dir).expect("null identity recovers"),
+        "partial is set"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn journal_key_on_legacy_line_is_definitive_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"transition_result\",\"data\":{\"direction\":",
+    );
+    let dir = stage(
+        "legacy-dir",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("legacy journal key refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn noncanonical_u64_cut_is_definitive_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"copy\",\"data\":{\"bytes\":\"01",
+    );
+    let dir = stage(
+        "u64-cut",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("noncanonical cut refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn misshaped_cut_is_definitive_on_the_read_path() {
     let mut events = legacy_prefix();
     events.extend_from_slice(b"{\"schema_version\":\"0.1.2\",\"data\":{\"operation_id\":nul");

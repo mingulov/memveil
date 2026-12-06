@@ -110,11 +110,11 @@ pub fn parse_u64(text: &str) -> Result<u64, ValidationError> {
     Ok(acc)
 }
 
-fn is_id_start(b: u8) -> bool {
+pub(crate) fn is_id_start(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn is_id_rest(b: u8) -> bool {
+pub(crate) fn is_id_rest(b: u8) -> bool {
     is_id_start(b) || b == b'.' || b == b'-'
 }
 
