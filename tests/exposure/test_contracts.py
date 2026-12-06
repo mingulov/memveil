@@ -46,7 +46,7 @@ FROZEN_SUBJECT = ("guest-kernel-memory-management", "guest-direct-map",
                   "capture-evidence")
 FROZEN_CELL = ("ordinary-linux", "sev-snp", "tdx-standalone",
                "hyper-v")
-FROZEN_REASON = ("none", "adapter-unimplemented", "no-safe-source",
+FROZEN_REASON = ("none", "channel-not-recorded", "adapter-unimplemented", "no-safe-source",
                  "lease-pending", "access-denied", "hook-absent",
                  "cell-unselected", "quarantined",
                  "not-applicable-platform")

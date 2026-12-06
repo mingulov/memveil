@@ -289,8 +289,9 @@ pub const EXPOSURE_SOURCES: [&str; 11] = [
 /// Exact platform cells.
 pub const PLATFORM_CELLS: [&str; 4] = ["ordinary-linux", "sev-snp", "tdx-standalone", "hyper-v"];
 /// Source reason codes.
-pub const SOURCE_REASONS: [&str; 9] = [
+pub const SOURCE_REASONS: [&str; 10] = [
     "none",
+    "channel-not-recorded",
     "adapter-unimplemented",
     "no-safe-source",
     "lease-pending",
@@ -407,6 +408,19 @@ pub fn is_journal_capability(value: &str) -> bool {
 /// True for a planned exposure channel.
 pub fn is_planned_capability(value: &str) -> bool {
     is_one_of(value, &PLANNED_CAPABILITIES)
+}
+
+/// Planned channels whose collection adapter shipped.
+///
+/// Ordinary and journal channels never consult this table:
+/// ordinary always records, journal refuses on its own
+/// channel-less path. Each capability batch flips its id
+/// here when the adapter, admission, and tests land.
+pub const SHIPPED_ADAPTERS: [&str; 1] = [CAP_CENSUS];
+
+/// True when the planned channel's collection adapter shipped.
+pub fn is_adapter_shipped(value: &str) -> bool {
+    is_one_of(value, &SHIPPED_ADAPTERS)
 }
 
 /// One raw-list shape failure: machine code plus the offending

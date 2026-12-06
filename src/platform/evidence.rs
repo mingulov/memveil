@@ -126,6 +126,24 @@ pub struct GuestInfo {
     pub conflict: String,
 }
 
+/// Admitted platform cell for a guest verdict, if any.
+///
+/// `ordinary`, `snp`, and `tdx` map to their exact cells;
+/// anything else (`sev-classic`, `unknown`) and any
+/// contradicted verdict map to nothing: exposure coverage
+/// names an exact cell or refuses, never a guessed one.
+pub fn platform_cell_for_guest(guest: &GuestInfo) -> Option<&'static str> {
+    if !guest.conflict.is_empty() {
+        return None;
+    }
+    match guest.tech.as_str() {
+        "ordinary" => Some("ordinary-linux"),
+        "snp" => Some("sev-snp"),
+        "tdx" => Some("tdx-standalone"),
+        _ => None,
+    }
+}
+
 /// All profile-independent doctor evidence for one reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentEvidence {
@@ -954,7 +972,10 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_environment, evidence_btf_cap, parse_kernel_triple};
+    use super::{
+        GuestInfo, detect_environment, evidence_btf_cap, parse_kernel_triple,
+        platform_cell_for_guest,
+    };
     use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_OK, open_evidence_reader};
     use crate::platform::test_support::{capabilities_fixture, gate_fixture};
 
@@ -968,6 +989,32 @@ mod tests {
 
     fn has_signal(signals: &[String], want: &str) -> bool {
         signals.iter().any(|s| s == want)
+    }
+
+    #[test]
+    fn platform_cell_maps_exact_techs_only() {
+        let guest = |tech: &str, conflict: &str| GuestInfo {
+            tech: tech.to_string(),
+            signals: Vec::new(),
+            asserted: false,
+            conflict: conflict.to_string(),
+        };
+        assert_eq!(
+            platform_cell_for_guest(&guest("ordinary", "")),
+            Some("ordinary-linux")
+        );
+        assert_eq!(platform_cell_for_guest(&guest("snp", "")), Some("sev-snp"));
+        assert_eq!(
+            platform_cell_for_guest(&guest("tdx", "")),
+            Some("tdx-standalone")
+        );
+        assert_eq!(platform_cell_for_guest(&guest("sev-classic", "")), None);
+        assert_eq!(platform_cell_for_guest(&guest("unknown", "")), None);
+        assert_eq!(
+            platform_cell_for_guest(&guest("ordinary", "snp-vs-tdx")),
+            None
+        );
+        assert_eq!(platform_cell_for_guest(&guest("bogus", "")), None);
     }
 
     #[test]

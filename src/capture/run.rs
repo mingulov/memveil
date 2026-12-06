@@ -31,9 +31,9 @@ use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES, is_ordinary_capability, is_planned_capability,
-    split_capability_items,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
+    CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES, is_adapter_shipped, is_ordinary_capability,
+    is_planned_capability, split_capability_items,
 };
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::EvidenceItem;
@@ -42,7 +42,7 @@ use crate::platform::artifact_files::{join_root, open_bridge_snapshot, restore_c
 use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::capabilities::{attempt_loss_exact, cap_floor_ok, cap_floor_refusal};
 use crate::platform::clock::{MonoClock, check_timens_live};
-use crate::platform::evidence::{KernelInfo, detect_environment};
+use crate::platform::evidence::{KernelInfo, detect_environment, platform_cell_for_guest};
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
@@ -415,13 +415,14 @@ pub struct CapsOut {
     pub err: String,
 }
 
-/// Requested ids with no record channel yet: every planned
-/// id until its collection adapter ships. Consumers refuse
-/// `no-record-channel` (exit 3) on a non-empty list before
-/// attach or output creation, never as unknown (exit 2).
+/// Requested ids with no record channel yet: planned ids
+/// whose collection adapter has not shipped. Consumers
+/// refuse `no-record-channel` (exit 3) on a non-empty list
+/// before attach or output creation, never as unknown
+/// (exit 2).
 pub fn unwired_caps(caps: &[String]) -> Vec<String> {
     caps.iter()
-        .filter(|cap| is_planned_capability(cap))
+        .filter(|cap| is_planned_capability(cap) && !is_adapter_shipped(cap))
         .cloned()
         .collect()
 }
@@ -1985,6 +1986,7 @@ fn run_journal_only<W: WriterSource>(
         journal_callers: opts.journal_callers,
         journal_profile: ready.profile_id.clone(),
         strict: opts.strict,
+        has_attempt: false,
         ..Default::default()
     };
     if let Some(boot_id) = read_boot_id(root) {
@@ -2113,7 +2115,12 @@ pub fn run_collector_with<W: WriterSource>(
                 };
             }
             JournalDispatch::Ready(ready) => {
-                if !selection.attempts {
+                // Journal+census mixed requests take the
+                // ordinary path (journal armed, no attempt
+                // hooks): the journal-only path records no
+                // census.
+                let wants_census = precheck.caps.iter().any(|cap| cap == CAP_CENSUS);
+                if !selection.attempts && !wants_census {
                     return run_journal_only(root, &opts, writer, ready, elf.unwrap_or_default());
                 }
                 ordinary_caps = strip_journal_caps(&opts.capabilities);
@@ -2186,6 +2193,33 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
+    // Census coverage names an exact platform cell: refuse
+    // census requests the guest verdict cannot map before
+    // profiles, attach, or output. Other channels proceed;
+    // a mixed request still refuses as a whole, never
+    // records its wired half alone.
+    let census_cell = if precheck.caps.iter().any(|cap| cap == CAP_CENSUS) {
+        match platform_cell_for_guest(&env.guest) {
+            Some(cell) => cell.to_string(),
+            None => {
+                return RunResult {
+                    exit_code: EXIT_REFUSAL,
+                    end_reason: String::new(),
+                    outcome: String::new(),
+                    diagnostic: format!(
+                        "platform cell unknown for census: guest tech {}",
+                        env.guest.tech
+                    ),
+                    fix: String::new(),
+                    code: "profile".to_string(),
+                    unknown: false,
+                    trusted: true,
+                };
+            }
+        }
+    } else {
+        String::new()
+    };
     let profiles = match load_profiles(profiles_dir) {
         Ok(profiles) => profiles,
         Err(e) => {
@@ -2293,6 +2327,8 @@ pub fn run_collector_with<W: WriterSource>(
         has_device_filter: opts.has_device,
         device_filter: opts.device.clone(),
         strict: opts.strict,
+        census_cell,
+        has_attempt: precheck.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
         ..Default::default()
     };
     if let Some(armed) = &journal_armed {
@@ -2588,31 +2624,39 @@ mod tests {
 
     #[test]
     fn caps_planned_parse_as_unwired() {
-        // Planned ids parse like journal ids and land in
-        // `unwired` for the exit-3 treatment; wired-only
+        // Unwired planned ids parse like journal ids and land
+        // in `unwired` for the exit-3 treatment; wired-only
         // requests carry an empty unwired list.
-        let solo = parse_requested_caps("census");
+        let solo = parse_requested_caps("dma-paths");
         assert!(solo.ok, "{}", solo.err);
-        assert_eq!(solo.caps, vec!["census".to_string()]);
-        assert_eq!(solo.unwired, vec!["census".to_string()]);
-        let mixed = parse_requested_caps("attempt-trace,census");
+        assert_eq!(solo.caps, vec!["dma-paths".to_string()]);
+        assert_eq!(solo.unwired, vec!["dma-paths".to_string()]);
+        let mixed = parse_requested_caps("attempt-trace,dma-paths");
         assert!(mixed.ok, "{}", mixed.err);
-        assert_eq!(mixed.caps, vec!["attempt-trace", "census"]);
-        assert_eq!(mixed.unwired, vec!["census".to_string()]);
+        assert_eq!(mixed.caps, vec!["attempt-trace", "dma-paths"]);
+        assert_eq!(mixed.unwired, vec!["dma-paths".to_string()]);
         // Attempt injection still fires beside unwired ids.
-        let injected = parse_requested_caps("mapping-lifecycle,census");
+        let injected = parse_requested_caps("mapping-lifecycle,dma-paths");
         assert!(injected.ok, "{}", injected.err);
         assert_eq!(
             injected.caps,
-            vec!["attempt-trace", "mapping-lifecycle", "census"]
+            vec!["attempt-trace", "mapping-lifecycle", "dma-paths"]
         );
-        assert_eq!(injected.unwired, vec!["census".to_string()]);
+        assert_eq!(injected.unwired, vec!["dma-paths".to_string()]);
         let wired = parse_requested_caps("attempt-trace,mapping-lifecycle");
         assert!(wired.ok, "{}", wired.err);
         assert!(wired.unwired.is_empty());
         let journal = parse_requested_caps("conversion-journal");
         assert!(journal.ok);
         assert!(journal.unwired.is_empty());
+        // Shipped adapters parse with nothing unwired.
+        let census = parse_requested_caps("census");
+        assert!(census.ok, "{}", census.err);
+        assert_eq!(census.caps, vec!["census".to_string()]);
+        assert!(census.unwired.is_empty());
+        let census_mixed = parse_requested_caps("attempt-trace,census");
+        assert!(census_mixed.ok, "{}", census_mixed.err);
+        assert!(census_mixed.unwired.is_empty());
     }
 
     fn scan_kernel() -> KernelInfo {
@@ -2684,7 +2728,7 @@ mod tests {
         // objects are considered: the mixed half never
         // records alone.
         let profiles = scan_profiles();
-        for want in ["census", "attempt-trace,census"] {
+        for want in ["dma-paths", "attempt-trace,dma-paths"] {
             let decision = decide_record(
                 &fixture("tests/fixtures/scan/ok"),
                 &scan_kernel(),
@@ -2701,7 +2745,7 @@ mod tests {
             assert!(!decision.ok, "want {want}");
             assert_eq!(decision.refusal_code, "no-record-channel", "want {want}");
             assert!(
-                decision.refusal.contains("census")
+                decision.refusal.contains("dma-paths")
                     && decision.refusal.contains("has no record channel"),
                 "want {want}: {}",
                 decision.refusal
@@ -3040,7 +3084,7 @@ mod tests {
         // nonexistent root and profiles dir below would
         // refuse first if the check ran any later. Both
         // standalone and mixed requests refuse alike.
-        for want in ["census", "attempt-trace,census"] {
+        for want in ["dma-paths", "attempt-trace,dma-paths"] {
             let mut opts = run_opts();
             opts.capabilities = want.to_string();
             let mut writer = NullWriter;
@@ -3053,13 +3097,37 @@ mod tests {
             assert_eq!(out.exit_code, EXIT_REFUSAL, "want {want}");
             assert_eq!(out.code, "no-record-channel", "want {want}");
             assert!(
-                out.diagnostic.contains("census")
+                out.diagnostic.contains("dma-paths")
                     && out.diagnostic.contains("has no record channel"),
                 "want {want}: {}",
                 out.diagnostic
             );
             assert!(out.trusted, "want {want}");
         }
+    }
+
+    #[test]
+    fn service_run_census_cell_unknown_refuses() {
+        // Census on a contradicted guest verdict refuses
+        // naming the gap before profiles, attach, or output:
+        // coverage names an exact cell or nothing.
+        let mut opts = run_opts();
+        opts.capabilities = "census".to_string();
+        let mut writer = NullWriter;
+        let out = run_collector_with(
+            &fixture("tests/fixtures/capabilities/conflicting-evidence"),
+            "/nonexistent-profiles-dir-xyz",
+            opts,
+            &mut writer,
+        );
+        assert_eq!(out.exit_code, EXIT_REFUSAL);
+        assert_eq!(out.code, "profile");
+        assert!(
+            out.diagnostic.contains("platform cell unknown for census"),
+            "{}",
+            out.diagnostic
+        );
+        assert!(out.trusted);
     }
 
     #[test]

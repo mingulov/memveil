@@ -194,11 +194,11 @@ fn invented_names_refuse_as_unknown() {
     expect_parse_refusal(&outcome, "unknown-capability");
 }
 
-// case: planned-census
+// case: planned-dma-paths
 #[test]
-fn planned_census_refuses_until_its_adapter_ships() {
-    let outcome = resolve_cli_selection(&request(Some("census"), None, false));
-    expect_channel_refusal(&outcome, &["census"], false);
+fn planned_dma_paths_refuses_until_its_adapter_ships() {
+    let outcome = resolve_cli_selection(&request(Some("dma-paths"), None, false));
+    expect_channel_refusal(&outcome, &["dma-paths"], false);
 }
 
 // case: planned-shared-buffers
@@ -211,14 +211,27 @@ fn planned_heap_channel_refuses_until_its_adapter_ships() {
 // case: mixed-ordinary-planned
 #[test]
 fn mixed_ordinary_planned_keeps_hook_then_refuses_channel() {
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,dma-paths"), None, false));
+    expect_channel_refusal(&outcome, &["attempt-trace", "dma-paths"], true);
+}
+
+// case: census-selected
+#[test]
+fn shipped_census_selects_cleanly() {
+    let outcome = resolve_cli_selection(&request(Some("census"), None, false));
+    expect_selected(&outcome, &["census"], false, None);
+}
+
+// case: mixed-ordinary-census
+#[test]
+fn mixed_ordinary_census_selects_with_hook() {
     let outcome = resolve_cli_selection(&request(Some("attempt-trace,census"), None, false));
-    expect_channel_refusal(&outcome, &["attempt-trace", "census"], true);
+    expect_selected(&outcome, &["attempt-trace", "census"], true, None);
 }
 
 #[test]
-fn every_planned_channel_refuses_channel_less() {
+fn every_unwired_channel_refuses_channel_less() {
     for id in [
-        "census",
         "object-lifetimes",
         "dma-paths",
         "shared-buffers",

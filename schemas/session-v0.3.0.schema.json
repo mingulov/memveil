@@ -1073,6 +1073,7 @@
           "description": "Residual reason; none when the source is available.",
           "enum": [
             "none",
+            "channel-not-recorded",
             "adapter-unimplemented",
             "no-safe-source",
             "lease-pending",

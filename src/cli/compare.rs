@@ -8,8 +8,8 @@
 //! rows the comparator lane emits. Capability ids, the
 //! composition rules, and the exits follow the frozen
 //! exposure catalog (`profiles/exposure/catalog.json`);
-//! unknown names and empty items refuse; planned and
-//! journal channels parse but refuse as channel-less
+//! unknown names and empty items refuse; unwired planned
+//! and journal channels parse but refuse as channel-less
 //! until their collection adapter ships.
 //! The frozen journal admission codes (`journal_profile_not_admitted`
 //! and its siblings) answer at the admission points (record, qualify,
@@ -44,8 +44,8 @@
 //! and exits.
 
 use crate::model::exposure::{
-    COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, is_journal_capability,
-    is_ordinary_capability, is_planned_capability, split_capability_items,
+    COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, is_adapter_shipped,
+    is_journal_capability, is_ordinary_capability, is_planned_capability, split_capability_items,
 };
 
 /// Clean exit: the stage accepted its input.
@@ -168,11 +168,12 @@ fn parse_refusal(reason: &str) -> SelectionOutcome {
 ///
 /// Check order is fixed: list shape and names first, the
 /// attempt-base rule, legacy input, the device value, then
-/// the device combination. A parsed journal or planned
-/// selection reports its ids and hook dependency with the
-/// frozen channel-less refusal (`no-record-channel`); only
-/// a clean ordinary selection exits 0. Admission points
-/// translate a conversion-journal selection to
+/// the device combination. A parsed journal or unwired
+/// planned selection reports its ids and hook dependency
+/// with the frozen channel-less refusal
+/// (`no-record-channel`); a clean ordinary or shipped
+/// exposure selection exits 0. Admission points translate
+/// a conversion-journal selection to
 /// `journal_profile_not_admitted`.
 pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
     let ids: Vec<String> = match request.capabilities.as_deref() {
@@ -203,7 +204,9 @@ pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
     };
     let has_ordinary = ids.iter().any(|id| is_ordinary_capability(id));
     let has_journal = ids.iter().any(|id| is_journal_capability(id));
-    let has_planned = ids.iter().any(|id| is_planned_capability(id));
+    let has_planned = ids
+        .iter()
+        .any(|id| is_planned_capability(id) && !is_adapter_shipped(id));
     if has_ordinary && !ids.iter().any(|id| id == DEFAULT_CAPABILITY) {
         return parse_refusal("attempt-trace-required");
     }
@@ -219,8 +222,8 @@ pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
         }
     }
     let hook = has_ordinary;
-    // Planned ids parse and refuse channel-less like
-    // journal ids: the adapter ships in a later batch.
+    // Unwired planned ids parse and refuse channel-less
+    // like journal ids; shipped adapters select cleanly.
     if has_journal || has_planned {
         return SelectionOutcome {
             exit: EXIT_REFUSAL,

@@ -31,13 +31,14 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_MAPPING_LIFECYCLE, is_planned_capability,
+    CAP_MAPPING_LIFECYCLE, is_adapter_shipped, is_planned_capability,
 };
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::platform::btf::read_object_map_bytes;
 use crate::platform::capabilities::attempt_loss_exact;
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, KernelInfo, PreflightFacts, detect_environment,
+    platform_cell_for_guest,
 };
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
@@ -790,13 +791,26 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             out.caps.push(entry);
             continue;
         }
-        if is_planned_capability(cap) {
+        if is_planned_capability(cap) && !is_adapter_shipped(cap) {
             entry.status = "unsupported".to_string();
             entry.reason = format!("capability {cap} has no record channel");
             // Same code as conversion-observe: the doctor
             // schema has no channel-less code, and the row
             // means the same thing (unsupported channel).
             entry.reason_code = "unsupported".to_string();
+            out.caps.push(entry);
+            continue;
+        }
+        // Shipped census needs an exact platform cell, like
+        // the record path: unmapped guest verdicts refuse
+        // the row instead of claiming a cell.
+        if is_planned_capability(cap) && platform_cell_for_guest(&env.guest).is_none() {
+            entry.status = "unavailable".to_string();
+            entry.reason = format!(
+                "platform cell unknown for {cap}: guest tech {}",
+                env.guest.tech
+            );
+            entry.reason_code = "profile".to_string();
             out.caps.push(entry);
             continue;
         }
@@ -2545,8 +2559,8 @@ mod tests {
                 "unsupported",
             ),
             (
-                "census",
-                "capability census has no record channel",
+                "dma-paths",
+                "capability dma-paths has no record channel",
                 "unsupported",
             ),
         ] {
@@ -3082,6 +3096,47 @@ mod tests {
             let drep = assess_doctor(&opts);
             assert!(!drep.notes.iter().any(|n| n == want), "fixture {name}");
         }
+    }
+
+    #[test]
+    fn doctor2_census_cell_rows() {
+        // A contradicted guest verdict refuses the census
+        // row with the cell gap instead of claiming a cell.
+        let conflicted = doctor2_opts(
+            fx("conflicting-evidence"),
+            profiles_dir(),
+            "census",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&conflicted);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "census");
+        assert_eq!(rep.caps[0].status, "unavailable");
+        assert!(
+            rep.caps[0]
+                .reason
+                .contains("platform cell unknown for census"),
+            "{}",
+            rep.caps[0].reason
+        );
+        assert_eq!(rep.caps[0].reason_code, "profile");
+        assert_eq!(rep.verdict, "unavailable");
+        // An ordinary verdict lets census reach admission.
+        let ordinary = doctor2_opts(
+            fx("ordinary-7.0"),
+            profiles_dir(),
+            "census",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&ordinary);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "census");
+        assert_ne!(rep.caps[0].status, "unsupported");
+        assert_ne!(rep.caps[0].reason_code, "unsupported");
     }
 
     #[test]

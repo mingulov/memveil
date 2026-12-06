@@ -1111,3 +1111,163 @@ fn unit_mismatch_refuses_comparison() {
         Quality::refused(),
     );
 }
+
+use memveil::capture::exposure_census::{SweepInput, sweep_census};
+use memveil::model::exposure::{
+    is_address_namespace, is_atomicity, is_exposure_capability, is_exposure_source,
+    is_platform_cell, is_source_reason, is_source_status, is_subject_class, is_unit,
+};
+
+fn sweep_input() -> SweepInput {
+    SweepInput {
+        pool_used_bytes: Some(1024),
+        pool_capacity_bytes: Some(4096),
+        pool_hiwater_bytes: Some(2048),
+        pool_residual: String::new(),
+        attempts: Some(10),
+        bounced_bytes: Some(40960),
+        maps: Some(7),
+        unmaps: Some(6),
+        copies: Some(3),
+        loss_measured: Some(0),
+        profile_id: "prof-1".to_string(),
+        platform_cell: "ordinary-linux".to_string(),
+        window_start_ns: 100,
+        window_end_ns: 200,
+    }
+}
+
+#[test]
+fn sweep_full_window_is_available() {
+    let out = sweep_census(&sweep_input());
+    assert_eq!(out.coverage.status, "available");
+    assert_eq!(out.coverage.reason, "none");
+    assert_eq!(out.coverage.source_id, "sharing-census");
+    assert_eq!(out.coverage.capability, "census");
+    assert_eq!(out.samples.len(), 2);
+    assert_eq!(out.samples[0].units, "bytes");
+    assert_eq!(out.samples[0].counts.len(), 4);
+    assert_eq!(out.samples[0].visited, 4);
+    assert_eq!(out.samples[0].returned, 4);
+    assert_eq!(out.samples[1].units, "count");
+    assert_eq!(out.samples[1].counts.len(), 4);
+    assert_eq!(out.samples[1].returned, 4);
+    out.coverage.validate().expect("coverage validates");
+    for sample in &out.samples {
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn sweep_census_only_run_is_partial_without_channels() {
+    // No event channels ran: pool classes known, event
+    // classes unknown with the channel residual. Nothing
+    // is zeroed.
+    let mut input = sweep_input();
+    input.attempts = None;
+    input.bounced_bytes = None;
+    input.maps = None;
+    input.unmaps = None;
+    input.copies = None;
+    input.loss_measured = None;
+    let out = sweep_census(&input);
+    assert_eq!(out.coverage.status, "partial");
+    assert_eq!(out.coverage.reason, "channel-not-recorded");
+    assert_eq!(out.samples[0].counts.len(), 3);
+    assert_eq!(out.samples[0].returned, 3);
+    assert!(out.samples[1].counts.is_empty());
+    assert_eq!(out.samples[1].returned, 0);
+    assert_eq!(out.samples[1].visited, 4);
+    out.coverage.validate().expect("coverage validates");
+    for sample in &out.samples {
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn sweep_denied_pool_maps_residual_first() {
+    // Unreadable pool halves omit their classes; the first
+    // class in sweep order names the coverage residual.
+    let mut input = sweep_input();
+    input.pool_used_bytes = None;
+    input.pool_capacity_bytes = None;
+    input.pool_hiwater_bytes = None;
+    input.pool_residual = "denied".to_string();
+    let out = sweep_census(&input);
+    assert_eq!(out.coverage.status, "partial");
+    assert_eq!(out.coverage.reason, "access-denied");
+    assert_eq!(out.samples[0].counts.len(), 1);
+    out.coverage.validate().expect("coverage validates");
+    for sample in &out.samples {
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn sweep_byte_overflow_quarantines() {
+    // Counted attempts with unsummable bytes mean the sum
+    // overflowed: the class is held out, never wrapped.
+    let mut input = sweep_input();
+    input.bounced_bytes = None;
+    let out = sweep_census(&input);
+    assert_eq!(out.coverage.status, "partial");
+    assert_eq!(out.coverage.reason, "quarantined");
+    assert!(
+        !out.samples[0]
+            .counts
+            .iter()
+            .any(|(name, _)| name == "bounced-bytes")
+    );
+    out.coverage.validate().expect("coverage validates");
+    for sample in &out.samples {
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn sweep_nothing_known_is_unavailable() {
+    let mut input = sweep_input();
+    input.pool_used_bytes = None;
+    input.pool_capacity_bytes = None;
+    input.pool_hiwater_bytes = None;
+    input.pool_residual = "absent".to_string();
+    input.attempts = None;
+    input.bounced_bytes = None;
+    input.maps = None;
+    input.unmaps = None;
+    input.copies = None;
+    input.loss_measured = None;
+    let out = sweep_census(&input);
+    assert_eq!(out.coverage.status, "unavailable");
+    assert_eq!(out.coverage.reason, "no-safe-source");
+    assert!(out.samples[0].counts.is_empty());
+    assert!(out.samples[1].counts.is_empty());
+    out.coverage.validate().expect("coverage validates");
+    for sample in &out.samples {
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn sweep_labels_stay_in_vocab() {
+    // Sweep label choices bind to the frozen vocabularies
+    // so drift fails loudly.
+    assert!(is_exposure_source("sharing-census"));
+    assert!(is_exposure_capability("census"));
+    assert!(is_subject_class("guest-direct-map"));
+    assert!(is_address_namespace("guest_physical"));
+    assert!(is_platform_cell("ordinary-linux"));
+    assert!(is_unit("bytes"));
+    assert!(is_unit("count"));
+    assert!(is_atomicity("interval"));
+    assert!(is_source_status("available"));
+    for reason in [
+        "none",
+        "access-denied",
+        "no-safe-source",
+        "quarantined",
+        "channel-not-recorded",
+    ] {
+        assert!(is_source_reason(reason), "{reason}");
+    }
+}

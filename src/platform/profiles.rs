@@ -17,7 +17,9 @@
 //! `matched` false with a reason that says so. An unparseable
 //! release covers nothing.
 
-use crate::model::exposure::{CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE};
+use crate::model::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE,
+};
 use crate::model::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
     parse_nullable_string, parse_u64_field,
@@ -848,7 +850,10 @@ fn parse_layout_v012(scan: &mut Scanner<'_>) -> Result<ProfileLayout, Validation
 }
 
 /// Parse one capabilities[] item: id, status, hooks, reason.
-fn parse_capability(scan: &mut Scanner<'_>) -> Result<ProfileCapability, ValidationError> {
+fn parse_capability(
+    scan: &mut Scanner<'_>,
+    allow_census: bool,
+) -> Result<ProfileCapability, ValidationError> {
     scan.begin_object("capability")?;
     let mut out = ProfileCapability::default();
     let mut has_id = false;
@@ -865,10 +870,11 @@ fn parse_capability(scan: &mut Scanner<'_>) -> Result<ProfileCapability, Validat
                     return Err(ValidationError::new("capability.id", "duplicate"));
                 }
                 let v = scan.parse_string("capability.id")?;
-                if v != "attempt-trace"
-                    && v != "mapping-lifecycle"
-                    && v != "copy-actual"
-                    && v != "conversion-observe"
+                if v != CAP_ATTEMPT_TRACE
+                    && v != CAP_MAPPING_LIFECYCLE
+                    && v != CAP_COPY_ACTUAL
+                    && v != CAP_CONVERSION_OBSERVE
+                    && !(allow_census && v == CAP_CENSUS)
                 {
                     return Err(ValidationError::new("capability.id", "bad enum"));
                 }
@@ -964,7 +970,9 @@ fn prescan_schema_version(data: &[u8]) -> String {
 
 /// Parse and validate one profile JSON document.
 pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
-    let is_v012 = prescan_schema_version(data) == "0.1.2";
+    let prescanned = prescan_schema_version(data);
+    let is_v012 = prescanned == "0.1.2" || prescanned == "0.1.3";
+    let is_v013 = prescanned == "0.1.3";
     let mut scan = Scanner::new(data);
     scan.skip_ws();
     scan.begin_object("profile")?;
@@ -987,7 +995,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                     return Err(ValidationError::new("schema_version", "duplicate"));
                 }
                 let v = scan.parse_string("schema_version")?;
-                if v != PROFILE_SCHEMA_VERSION && v != "0.1.2" {
+                if v != PROFILE_SCHEMA_VERSION && v != "0.1.2" && v != "0.1.3" {
                     return Err(ValidationError::new("schema_version", "bad const"));
                 }
                 out.schema_version = v;
@@ -1047,7 +1055,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                 scan.begin_array("capabilities")?;
                 if !array_is_empty(&mut scan, "capabilities")? {
                     loop {
-                        let c = parse_capability(&mut scan)?;
+                        let c = parse_capability(&mut scan, is_v013)?;
                         for prior in &out.caps {
                             if prior.id == c.id {
                                 return Err(ValidationError::new(
@@ -1482,8 +1490,13 @@ pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
         if cap == CAP_ATTEMPT_TRACE {
             continue;
         }
+        // Hookless census wants no tracing bindings: an empty
+        // want list passes only an empty hook list, and any
+        // named hook refuses as binding nothing frozen.
         let wants = if cap == CAP_MAPPING_LIFECYCLE {
             lc_trace()
+        } else if cap == CAP_CENSUS {
+            Vec::new()
         } else {
             cp_trace()
         };
@@ -4007,7 +4020,10 @@ mod tests {
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
         assert_eq!(ps[0].hooks.len(), 9);
-        assert_eq!(ps[0].caps.len(), 3);
+        assert_eq!(ps[0].caps.len(), 4);
+        assert_eq!(ps[0].caps[3].id, "census");
+        assert_eq!(ps[0].caps[3].status, "candidate");
+        assert!(ps[0].caps[3].hooks.is_empty());
         assert_eq!(ps[0].notes.len(), 3);
         assert_eq!(ps[0].layouts.len(), 17);
         assert_eq!(ps[0].hooks[0].kind, "tracepoint");
@@ -6727,6 +6743,23 @@ mod tests {
     }
 
     #[test]
+    fn census_capability_needs_schema_013() {
+        let with_census = minimal_doc().replace(
+            "\"capabilities\":[{\"id\":\"attempt-trace\",",
+            "\"capabilities\":[{\"id\":\"census\",\"status\":\"candidate\",\"hooks\":[],\"reason\":\"r\"},{\"id\":\"attempt-trace\",",
+        );
+        let err = parse_profile_bytes(with_census.as_bytes()).expect_err("0.1.1 refuses census");
+        assert!(err.to_string().contains("capability.id"), "{err}");
+        let v013 = with_census.replacen(
+            "\"schema_version\":\"0.1.1\"",
+            "\"schema_version\":\"0.1.3\"",
+            1,
+        );
+        let doc = parse_profile_bytes(v013.as_bytes()).expect("0.1.3 accepts census");
+        assert!(doc.caps.iter().any(|cap| cap.id == "census"));
+    }
+
+    #[test]
     fn tracing_gap_pins() {
         // attempt-trace never binds: it is skipped outright.
         let doc = parse_profile_bytes(live_ref_doc().as_bytes()).expect("parses");
@@ -6748,6 +6781,23 @@ mod tests {
         let tp = parse_profile_bytes(minimal_doc().as_bytes()).expect("parses");
         let gap_tp = tracing_gap(&tp, &caps_of(&["mapping-lifecycle"]));
         assert!(!gap_tp.is_empty());
+        // Hookless census wants no bindings: empty hooks
+        // pass, any named hook refuses as binding nothing.
+        let mut census_doc = parse_profile_bytes(live_ref_doc().as_bytes()).expect("parses");
+        census_doc.caps.push(ProfileCapability {
+            id: "census".to_string(),
+            status: "candidate".to_string(),
+            hooks: Vec::new(),
+            reason: "hookless snapshot sweep".to_string(),
+        });
+        assert_eq!(tracing_gap(&census_doc, &caps_of(&["census"])), "");
+        census_doc.caps.last_mut().expect("census cap").hooks =
+            vec!["fexit:swiotlb_tbl_map_single".to_string()];
+        let gap_census = tracing_gap(&census_doc, &caps_of(&["census"]));
+        assert!(
+            gap_census.contains("binds no frozen census hook"),
+            "names the bind failure: {gap_census}"
+        );
     }
 
     #[test]

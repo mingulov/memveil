@@ -22,6 +22,7 @@
 //! behavior and the scripted matrix exactly.
 
 use super::correlation::CorrelationRegistry;
+use super::exposure_census::{SweepInput, sweep_census};
 use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::lifecycle::{
@@ -391,6 +392,24 @@ pub struct CollectorConfig {
     /// True when the run must exit 4 unless the record
     /// verdict is complete (--strict).
     pub strict: bool,
+    /// Admitted census cell; empty disables the sweep.
+    ///
+    /// The run path sets this from the guest verdict after
+    /// refusing unmapped cells, so a non-empty value is the
+    /// sweep's admission token: assembly sweeps if and only
+    /// if it is set. Direct construction without it records
+    /// no census.
+    pub census_cell: String,
+    /// True when the attempt channel runs.
+    ///
+    /// Exposure-only runs set this false: startup skips the
+    /// kernel open, load, map checks, and attach, the poll
+    /// loop sleeps instead of polling rings, and close
+    /// skips detach, drain, and snapshots. Pool sampling,
+    /// checkpoints, journal, and the census sweep still
+    /// run. Defaults true: every existing construction
+    /// attaches.
+    pub has_attempt: bool,
 }
 
 impl Default for CollectorConfig {
@@ -431,6 +450,8 @@ impl Default for CollectorConfig {
             device_filter: String::new(),
             attempt_loss_lower_bound: false,
             strict: false,
+            census_cell: String::new(),
+            has_attempt: true,
         }
     }
 }
@@ -743,6 +764,7 @@ pub struct Collector {
     unknown_cause: String,
     persisted: u64,
     persisted_attempt: u64,
+    persisted_attempt_bytes: u64,
     persisted_map: u64,
     persisted_map_ok: u64,
     persisted_unmap: u64,
@@ -877,6 +899,7 @@ impl Collector {
             unknown_cause: String::new(),
             persisted: 0,
             persisted_attempt: 0,
+            persisted_attempt_bytes: 0,
             persisted_map: 0,
             persisted_map_ok: 0,
             persisted_unmap: 0,
@@ -1756,164 +1779,168 @@ impl Collector {
                 return self.open_journal(journal, clock);
             }
         }
-        let opened = kernel.open_session();
-        if !opened.ok {
-            return format!("open: {}", opened.message);
-        }
-        let loaded = kernel.load();
-        if !loaded.ok {
-            return format!("load: {}", loaded.message);
-        }
-        let counts = kernel.map_info("mv_counts");
-        if !counts.ok {
-            return format!("map mv_counts: {}", counts.message);
-        }
-        if counts.map_type != MAP_TYPE_ARRAY
-            || counts.key_size != 4
-            || counts.value_size != 8
-            || counts.max_entries != 6
-        {
-            return "map mv_counts geometry".to_string();
-        }
-        let ring = kernel.map_info("mv_attempts");
-        if !ring.ok {
-            return format!("map mv_attempts: {}", ring.message);
-        }
-        if ring.map_type != MAP_TYPE_RINGBUF {
-            return "map mv_attempts geometry".to_string();
-        }
-        if self.cfg.has_ring_bytes && ring.max_entries != self.cfg.ring_bytes {
-            return "map mv_attempts ring size".to_string();
-        }
-        // The load-time offset table installs between load
-        // and attach: the program reads every attempt field
-        // through it, so a bad install refuses here, before
-        // any firing can misread.
-        let offgeom = kernel.map_info("mv_offsets");
-        if !offgeom.ok {
-            return format!("map mv_offsets: {}", offgeom.message);
-        }
-        let offsets_len = crate::platform::narrow::MV_OFFSETS_TABLE_LEN as u32;
-        if offgeom.map_type != MAP_TYPE_ARRAY
-            || offgeom.key_size != 4
-            || offgeom.value_size != offsets_len
-            || offgeom.max_entries != 1
-        {
-            return "map mv_offsets geometry".to_string();
-        }
-        let bad = validate_table_extents(
-            self.cfg.off_loc,
-            self.cfg.off_size,
-            self.cfg.off_force,
-            self.cfg.off_fixed_end,
-        );
-        if !bad.is_empty() {
-            return format!("install offsets: {bad}");
-        }
-        let table = encode_offsets_table(
-            self.cfg.off_loc,
-            self.cfg.off_size,
-            self.cfg.off_force,
-            self.cfg.off_fixed_end,
-        );
-        let installed = kernel.install_offsets(&table);
-        if !installed.ok {
-            return format!("install offsets: {}", installed.message);
-        }
-        if self.cfg.has_lifecycle {
-            let lc_maps = self.check_channel_maps(
-                kernel,
-                1,
-                "lc",
-                "mv_lifecycle",
-                self.cfg.lifecycle_ring_bytes,
+        // Exposure-only runs load no kernel session: no hooks
+        // were requested, so nothing opens, loads, or attaches.
+        if self.cfg.has_attempt {
+            let opened = kernel.open_session();
+            if !opened.ok {
+                return format!("open: {}", opened.message);
+            }
+            let loaded = kernel.load();
+            if !loaded.ok {
+                return format!("load: {}", loaded.message);
+            }
+            let counts = kernel.map_info("mv_counts");
+            if !counts.ok {
+                return format!("map mv_counts: {}", counts.message);
+            }
+            if counts.map_type != MAP_TYPE_ARRAY
+                || counts.key_size != 4
+                || counts.value_size != 8
+                || counts.max_entries != 6
+            {
+                return "map mv_counts geometry".to_string();
+            }
+            let ring = kernel.map_info("mv_attempts");
+            if !ring.ok {
+                return format!("map mv_attempts: {}", ring.message);
+            }
+            if ring.map_type != MAP_TYPE_RINGBUF {
+                return "map mv_attempts geometry".to_string();
+            }
+            if self.cfg.has_ring_bytes && ring.max_entries != self.cfg.ring_bytes {
+                return "map mv_attempts ring size".to_string();
+            }
+            // The load-time offset table installs between load
+            // and attach: the program reads every attempt field
+            // through it, so a bad install refuses here, before
+            // any firing can misread.
+            let offgeom = kernel.map_info("mv_offsets");
+            if !offgeom.ok {
+                return format!("map mv_offsets: {}", offgeom.message);
+            }
+            let offsets_len = crate::platform::narrow::MV_OFFSETS_TABLE_LEN as u32;
+            if offgeom.map_type != MAP_TYPE_ARRAY
+                || offgeom.key_size != 4
+                || offgeom.value_size != offsets_len
+                || offgeom.max_entries != 1
+            {
+                return "map mv_offsets geometry".to_string();
+            }
+            let bad = validate_table_extents(
+                self.cfg.off_loc,
+                self.cfg.off_size,
+                self.cfg.off_force,
+                self.cfg.off_fixed_end,
             );
-            if !lc_maps.is_empty() {
-                return lc_maps;
+            if !bad.is_empty() {
+                return format!("install offsets: {bad}");
             }
-        }
-        if self.cfg.has_copy {
-            let cp_maps =
-                self.check_channel_maps(kernel, 2, "cp", "mv_copies", self.cfg.copy_ring_bytes);
-            if !cp_maps.is_empty() {
-                return cp_maps;
+            let table = encode_offsets_table(
+                self.cfg.off_loc,
+                self.cfg.off_size,
+                self.cfg.off_force,
+                self.cfg.off_fixed_end,
+            );
+            let installed = kernel.install_offsets(&table);
+            if !installed.ok {
+                return format!("install offsets: {}", installed.message);
             }
-            let fb = kernel.map_info_at(2, "mv_copy_fb");
-            if !fb.ok {
-                return format!("map cp mv_copy_fb: {}", fb.message);
-            }
-            if fb.map_type != MAP_TYPE_ARRAY
-                || fb.key_size != 4
-                || fb.value_size != 8
-                || fb.max_entries != 4
-            {
-                return "map cp mv_copy_fb geometry".to_string();
-            }
-            let claims = kernel.map_info_at(2, "mv_claims");
-            if !claims.ok {
-                return format!("map cp mv_claims: {}", claims.message);
-            }
-            if claims.map_type != MAP_TYPE_ARRAY
-                || claims.key_size != 4
-                || claims.value_size != 16
-                || claims.max_entries != 4096
-            {
-                return "map cp mv_claims geometry".to_string();
-            }
-        }
-        if !self.stable_pair_at(kernel, clock, 0) {
-            return "start snapshot unresolved".to_string();
-        }
-        self.start_vals = self.end_vals.clone();
-        self.start_pair_ts = self.end_pair_ts;
-        self.has_end_cut = false;
-        if !all_zero(&self.start_vals) {
-            return "start snapshot nonzero".to_string();
-        }
-        if self.cfg.has_lifecycle {
-            if !self.stable_pair_at(kernel, clock, 1) {
-                return "start lc snapshot unresolved".to_string();
-            }
-            self.start_vals_lc = self.end_vals_lc.clone();
-            self.has_end_cut_lc = false;
-            if !all_zero(&self.start_vals_lc) {
-                return "start lc snapshot nonzero".to_string();
-            }
-        }
-        if self.cfg.has_copy {
-            if !self.stable_pair_at(kernel, clock, 2) {
-                return "start cp snapshot unresolved".to_string();
-            }
-            self.start_vals_cp = self.end_vals_cp.clone();
-            self.has_end_cut_cp = false;
-            if !all_zero(&self.start_vals_cp) {
-                return "start cp snapshot nonzero".to_string();
-            }
-        }
-        let baseline = kernel.stats();
-        if !baseline.ok {
-            return format!("start stats: {}", baseline.message);
-        }
-        self.stats_start = baseline;
-        if self.extra_channels() {
-            let ch0 = kernel.stats_at(0);
-            if !ch0.ok {
-                return format!("start ch0 stats: {}", ch0.message);
-            }
-            self.stats_start_ch0 = ch0;
             if self.cfg.has_lifecycle {
-                let blc = kernel.stats_at(1);
-                if !blc.ok {
-                    return format!("start lc stats: {}", blc.message);
+                let lc_maps = self.check_channel_maps(
+                    kernel,
+                    1,
+                    "lc",
+                    "mv_lifecycle",
+                    self.cfg.lifecycle_ring_bytes,
+                );
+                if !lc_maps.is_empty() {
+                    return lc_maps;
                 }
-                self.stats_start_lc = blc;
             }
             if self.cfg.has_copy {
-                let bcp = kernel.stats_at(2);
-                if !bcp.ok {
-                    return format!("start cp stats: {}", bcp.message);
+                let cp_maps =
+                    self.check_channel_maps(kernel, 2, "cp", "mv_copies", self.cfg.copy_ring_bytes);
+                if !cp_maps.is_empty() {
+                    return cp_maps;
                 }
-                self.stats_start_cp = bcp;
+                let fb = kernel.map_info_at(2, "mv_copy_fb");
+                if !fb.ok {
+                    return format!("map cp mv_copy_fb: {}", fb.message);
+                }
+                if fb.map_type != MAP_TYPE_ARRAY
+                    || fb.key_size != 4
+                    || fb.value_size != 8
+                    || fb.max_entries != 4
+                {
+                    return "map cp mv_copy_fb geometry".to_string();
+                }
+                let claims = kernel.map_info_at(2, "mv_claims");
+                if !claims.ok {
+                    return format!("map cp mv_claims: {}", claims.message);
+                }
+                if claims.map_type != MAP_TYPE_ARRAY
+                    || claims.key_size != 4
+                    || claims.value_size != 16
+                    || claims.max_entries != 4096
+                {
+                    return "map cp mv_claims geometry".to_string();
+                }
+            }
+            if !self.stable_pair_at(kernel, clock, 0) {
+                return "start snapshot unresolved".to_string();
+            }
+            self.start_vals = self.end_vals.clone();
+            self.start_pair_ts = self.end_pair_ts;
+            self.has_end_cut = false;
+            if !all_zero(&self.start_vals) {
+                return "start snapshot nonzero".to_string();
+            }
+            if self.cfg.has_lifecycle {
+                if !self.stable_pair_at(kernel, clock, 1) {
+                    return "start lc snapshot unresolved".to_string();
+                }
+                self.start_vals_lc = self.end_vals_lc.clone();
+                self.has_end_cut_lc = false;
+                if !all_zero(&self.start_vals_lc) {
+                    return "start lc snapshot nonzero".to_string();
+                }
+            }
+            if self.cfg.has_copy {
+                if !self.stable_pair_at(kernel, clock, 2) {
+                    return "start cp snapshot unresolved".to_string();
+                }
+                self.start_vals_cp = self.end_vals_cp.clone();
+                self.has_end_cut_cp = false;
+                if !all_zero(&self.start_vals_cp) {
+                    return "start cp snapshot nonzero".to_string();
+                }
+            }
+            let baseline = kernel.stats();
+            if !baseline.ok {
+                return format!("start stats: {}", baseline.message);
+            }
+            self.stats_start = baseline;
+            if self.extra_channels() {
+                let ch0 = kernel.stats_at(0);
+                if !ch0.ok {
+                    return format!("start ch0 stats: {}", ch0.message);
+                }
+                self.stats_start_ch0 = ch0;
+                if self.cfg.has_lifecycle {
+                    let blc = kernel.stats_at(1);
+                    if !blc.ok {
+                        return format!("start lc stats: {}", blc.message);
+                    }
+                    self.stats_start_lc = blc;
+                }
+                if self.cfg.has_copy {
+                    let bcp = kernel.stats_at(2);
+                    if !bcp.ok {
+                        return format!("start cp stats: {}", bcp.message);
+                    }
+                    self.stats_start_cp = bcp;
+                }
             }
         }
         let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
@@ -1934,14 +1961,20 @@ impl Collector {
         // links exist, so a pre-attach floor stays tight without
         // backdating across the init gap.
         self.attach_ns = clock.now();
-        let attached = kernel.attach();
-        if !attached.ok {
-            return format!("attach: {}", attached.message);
+        if self.cfg.has_attempt {
+            let attached = kernel.attach();
+            if !attached.ok {
+                return format!("attach: {}", attached.message);
+            }
+            // Attempt attaches last, so attach completion bounds
+            // the attempt hook's live interval from below on the
+            // same clock as the window.
+            self.attempt_attach_done_ns = clock.now();
+        } else {
+            // No hooks were requested: the window floor doubles
+            // as the attach instant.
+            self.attempt_attach_done_ns = self.attach_ns;
         }
-        // Attempt attaches last, so attach completion bounds
-        // the attempt hook's live interval from below on the
-        // same clock as the window.
-        self.attempt_attach_done_ns = clock.now();
         if self.cfg.has_copy {
             // Arm only after every copy link exists, so no bare exit inflates recoveries.
             let armed = kernel.set_copy_armed(true);
@@ -2212,6 +2245,13 @@ impl Collector {
             if remaining_ms < wait as u64 {
                 wait = remaining_ms as i64;
             }
+            if !self.cfg.has_attempt {
+                // No rings were attached: sleep the quantum
+                // instead of polling, then recheck signals,
+                // deadline, and pool cadence above.
+                clock.sleep_ms(wait);
+                continue;
+            }
             let out = self.poll_one(kernel, wait);
             if out.kind == "timeout" {
                 continue;
@@ -2323,6 +2363,11 @@ impl Collector {
             }
             if kind == "bounce_attempt" {
                 self.persisted_attempt += 1;
+                // No overflow guard: every caller bounds
+                // byte_count by u64::MAX - persisted_sum,
+                // and this parts sum never exceeds that
+                // whole, so the addition cannot wrap.
+                self.persisted_attempt_bytes += byte_count;
             } else if kind == "map_result" {
                 self.persisted_map += 1;
             } else if kind == "unmap" {
@@ -2597,43 +2642,52 @@ impl Collector {
                 self.note_unknown(format!("copy disarm failed: {}", disarmed.message));
             }
         }
-        let detached = kernel.detach();
-        self.detach_ns = clock.now();
-        self.stop_close(detached.ok);
-        if !detached.ok {
-            self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
-        }
-        self.read_misses(kernel);
-        clock.sleep_ms(SETTLE_MS);
-        self.drain(kernel, clock);
-        if !self.stable_pair_at(kernel, clock, 0) {
-            self.note_unknown("snapshot unresolved".to_string());
-            self.has_end_cut = false;
+        // Exposure-only runs attached nothing: detach, drain,
+        // snapshots, and stats are skipped, and the drain is
+        // vacuously clean. Pool sampling and stop finalizing
+        // below still run.
+        let drain_busy = if self.cfg.has_attempt {
+            let detached = kernel.detach();
+            self.detach_ns = clock.now();
+            self.stop_close(detached.ok);
+            if !detached.ok {
+                self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
+            }
+            self.read_misses(kernel);
+            clock.sleep_ms(SETTLE_MS);
+            self.drain(kernel, clock);
+            if !self.stable_pair_at(kernel, clock, 0) {
+                self.note_unknown("snapshot unresolved".to_string());
+                self.has_end_cut = false;
+            } else {
+                if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
+                    self.note_unknown("lc snapshot unresolved".to_string());
+                    self.has_end_cut_lc = false;
+                }
+                if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
+                    self.note_unknown("cp snapshot unresolved".to_string());
+                    self.has_end_cut_cp = false;
+                }
+                let mut guard = 0;
+                let mut last_ts = self.end_pair_ts;
+                while last_ts <= self.max_persisted_ts && guard < ADVANCE_MAX {
+                    last_ts = clock.now();
+                    guard += 1;
+                }
+            }
+            let drain_stats = kernel.stats();
+            if drain_stats.ok {
+                self.stats_drain = drain_stats;
+            } else {
+                self.note_unknown("error shutdown".to_string());
+            }
+            self.confirm(kernel);
+            self.stop_drain_busy || !self.stats_drain.ok || self.stats_drain.staged != 0
         } else {
-            if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
-                self.note_unknown("lc snapshot unresolved".to_string());
-                self.has_end_cut_lc = false;
-            }
-            if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
-                self.note_unknown("cp snapshot unresolved".to_string());
-                self.has_end_cut_cp = false;
-            }
-            let mut guard = 0;
-            let mut last_ts = self.end_pair_ts;
-            while last_ts <= self.max_persisted_ts && guard < ADVANCE_MAX {
-                last_ts = clock.now();
-                guard += 1;
-            }
-        }
-        let drain_stats = kernel.stats();
-        if drain_stats.ok {
-            self.stats_drain = drain_stats;
-        } else {
-            self.note_unknown("error shutdown".to_string());
-        }
-        self.confirm(kernel);
-        let drain_busy =
-            self.stop_drain_busy || !self.stats_drain.ok || self.stats_drain.staged != 0;
+            self.detach_ns = clock.now();
+            self.stop_close(true);
+            false
+        };
         self.stop_record_drain(self.stop_drained, drain_busy);
         // The sample must follow the last drain: a new
         // boundary claim invalidates any earlier sample.
@@ -3036,35 +3090,44 @@ impl Collector {
                 self.note_unknown(format!("copy disarm failed: {}", disarmed.message));
             }
         }
-        let detached = kernel.detach();
-        self.detach_ns = clock.now();
-        self.stop_close(detached.ok);
-        if !detached.ok {
-            self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
-        }
-        self.read_misses(kernel);
-        let final_stats = kernel.stats();
-        if final_stats.ok {
-            self.stats_final = final_stats;
-            self.has_final_stats = true;
-        }
-        if self.extra_channels() {
-            self.read_channel_finals(kernel);
-        }
-        if !self.stable_pair_at(kernel, clock, 0) {
-            self.note_unknown("snapshot unresolved".to_string());
-            self.has_end_cut = false;
+        // Exposure-only runs attached nothing: detach,
+        // misses, stats, and snapshots are skipped.
+        if self.cfg.has_attempt {
+            let detached = kernel.detach();
+            self.detach_ns = clock.now();
+            self.stop_close(detached.ok);
+            if !detached.ok {
+                self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
+            }
+            self.read_misses(kernel);
+            let final_stats = kernel.stats();
+            if final_stats.ok {
+                self.stats_final = final_stats;
+                self.has_final_stats = true;
+            }
+            if self.extra_channels() {
+                self.read_channel_finals(kernel);
+            }
+            if !self.stable_pair_at(kernel, clock, 0) {
+                self.note_unknown("snapshot unresolved".to_string());
+                self.has_end_cut = false;
+            } else {
+                if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
+                    self.note_unknown("lc snapshot unresolved".to_string());
+                    self.has_end_cut_lc = false;
+                }
+                if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
+                    self.note_unknown("cp snapshot unresolved".to_string());
+                    self.has_end_cut_cp = false;
+                }
+            }
+            self.verify_misses_stable(kernel);
         } else {
-            if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
-                self.note_unknown("lc snapshot unresolved".to_string());
-                self.has_end_cut_lc = false;
-            }
-            if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
-                self.note_unknown("cp snapshot unresolved".to_string());
-                self.has_end_cut_cp = false;
-            }
+            // No rings were attached: close admission
+            // cleanly so the stop protocol still finalizes.
+            self.detach_ns = clock.now();
+            self.stop_close(true);
         }
-        self.verify_misses_stable(kernel);
         if self.cfg.has_pool_sample {
             let fin = self.sample_pool_now(clock);
             self.pool_final = fin.0;
@@ -5002,6 +5065,40 @@ impl Collector {
         }
         while out.evidence.len() > 64 {
             out.evidence.pop();
+        }
+        if !self.cfg.has_attempt && !self.cfg.journal_only {
+            Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
+            out.q_detail.scope = "exposure only".to_string();
+        }
+        // The census sweep runs at close over the final pool
+        // sample and persisted counters. Checkpoints assemble
+        // with no window end yet; they skip the sweep and
+        // emit the pre-exposure version instead. Channels
+        // that did not run yield unknown classes, never
+        // zeros; the sweep output always validates.
+        if !self.cfg.census_cell.is_empty() && self.end_ns >= self.attach_ns {
+            let pool = &self.pool_final;
+            let attempt_ran = self.cfg.has_attempt;
+            let input = SweepInput {
+                pool_used_bytes: pool.has_used_bytes.then_some(pool.used_bytes),
+                pool_capacity_bytes: pool.has_capacity_bytes.then_some(pool.capacity_bytes),
+                pool_hiwater_bytes: pool.has_hiwater_bytes.then_some(pool.hiwater_bytes),
+                pool_residual: pool.reason.clone(),
+                attempts: attempt_ran.then_some(self.persisted_attempt),
+                bounced_bytes: attempt_ran.then_some(self.persisted_attempt_bytes),
+                maps: self.cfg.has_lifecycle.then_some(self.persisted_map),
+                unmaps: self.cfg.has_lifecycle.then_some(self.persisted_unmap),
+                copies: self.cfg.has_copy.then_some(self.persisted_copy),
+                loss_measured: self.checked_detail_loss().map(|(_, total)| total),
+                profile_id: self.cfg.profile_id.clone(),
+                platform_cell: self.cfg.census_cell.clone(),
+                window_start_ns: self.attach_ns,
+                window_end_ns: self.end_ns,
+            };
+            let swept = sweep_census(&input);
+            out.has_exposure = true;
+            out.exposure.sources.push(swept.coverage);
+            out.exposure.samples.extend(swept.samples);
         }
         Ok(out)
     }
@@ -7776,6 +7873,126 @@ mod tests {
         end_reason: String,
         events: String,
         session: String,
+    }
+
+    #[test]
+    fn exposure_only_run_touches_no_kernel() {
+        // Census-only collection attaches nothing: every
+        // kernel operation fails, yet the run exits clean
+        // with a 0.3.0 session carrying swept coverage.
+        // Zero kernel calls prove the run path never
+        // reaches for sessions, maps, rings, or stats.
+        let tmp = TestDir::create("memveil-exposure-only").expect("mkdtemp");
+        let cfg = CollectorConfig {
+            duration_s: 1,
+            max_events_bytes: 134217728,
+            output: format!("{}/cap", tmp.as_str()),
+            profile_id: "test-profile-1".to_string(),
+            pid: 4242,
+            has_pool_sample: true,
+            pool_root: tmp.as_str().to_string(),
+            has_attempt: false,
+            census_cell: "ordinary-linux".to_string(),
+            ..Default::default()
+        };
+        let mut kernel = ScriptKernel::new();
+        let fail = OpOut {
+            ok: false,
+            message: "must not be called".to_string(),
+        };
+        kernel.open_out = fail.clone();
+        kernel.load_out = fail.clone();
+        kernel.attach_out = fail.clone();
+        kernel.detach_out = fail;
+        let mut clock = ScriptClock::new();
+        clock.add(0);
+        let mut signal = ScriptSignal::new();
+        signal.add("pending");
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+        assert_eq!(kernel.attach_calls, 0);
+        assert_eq!(kernel.polls_done, 0);
+        assert_eq!(kernel.stats_done, 0);
+        assert_eq!(kernel.snaps_done, 0);
+        assert_eq!(kernel.closes_done, 0);
+        assert_eq!(kernel.misses_reads, 0);
+        assert!(kernel.calls.is_empty());
+        let session = read_text(&format!("{}/cap/session.json", tmp.as_str()));
+        assert!(
+            session.contains("\"schema_version\":\"0.3.0\""),
+            "{session}"
+        );
+        let parsed = parse_session(session.as_bytes()).expect("parses");
+        assert!(parsed.has_exposure);
+        assert_eq!(parsed.exposure.sources.len(), 1);
+        assert_eq!(parsed.exposure.sources[0].source_id, "sharing-census");
+        assert_eq!(parsed.exposure.samples.len(), 2);
+    }
+
+    #[test]
+    fn assemble_sweep_counts_ran_channels_only() {
+        // Attempt ran with zero events: attempts and bytes
+        // are present zeros, while lifecycle/copy classes
+        // stay unknown. The pool halves come from the final
+        // sample; loss is unobserved without final stats.
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.persisted_attempt = 5;
+        collector.persisted_attempt_bytes = 5000;
+        collector.pool_final = crate::capture::pools::NormalizedPoolSample {
+            pool_id: "default".to_string(),
+            has_used_bytes: true,
+            used_bytes: 1024,
+            has_capacity_bytes: true,
+            capacity_bytes: 4096,
+            unit: "bytes".to_string(),
+            allocator: "swiotlb".to_string(),
+            has_unit_bytes: true,
+            unit_bytes: 2048,
+            has_hiwater_bytes: false,
+            hiwater_bytes: 0,
+            reason: String::new(),
+            notes: String::new(),
+        };
+        let session = collector.assemble().expect("assemble");
+        assert!(session.has_exposure);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.status, "partial");
+        assert_eq!(coverage.platform_cell, "ordinary-linux");
+        let bytes = &session.exposure.samples[0];
+        assert_eq!(bytes.units, "bytes");
+        assert_eq!(bytes.returned, 3);
+        assert!(
+            bytes
+                .counts
+                .iter()
+                .any(|(name, value)| name == "bounced-bytes" && *value == 5000)
+        );
+        assert!(
+            !bytes
+                .counts
+                .iter()
+                .any(|(name, _)| name == "pool-hiwater-bytes")
+        );
+        let counts = &session.exposure.samples[1];
+        assert_eq!(counts.units, "count");
+        assert!(
+            counts
+                .counts
+                .iter()
+                .any(|(name, value)| name == "bounce-attempts" && *value == 5)
+        );
+        assert!(
+            !counts
+                .counts
+                .iter()
+                .any(|(name, _)| name == "copies-observed")
+        );
     }
 
     fn run_timer_case(

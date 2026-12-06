@@ -1364,13 +1364,13 @@ mod tests {
 
     #[test]
     fn plan_unwired_refuses() {
-        for want in ["census", "attempt-trace,census"] {
+        for want in ["dma-paths", "attempt-trace,dma-paths"] {
             let mut opts = base_opts();
             opts.capabilities = want.to_string();
             let plan = plan_qualification(&host(), &pdir(), &opts);
             assert!(!plan.ok, "want {want}");
             assert_eq!(
-                plan.refusal, "capability census has no record channel",
+                plan.refusal, "capability dma-paths has no record channel",
                 "want {want}"
             );
         }
