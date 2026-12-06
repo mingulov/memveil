@@ -1112,6 +1112,14 @@ pub fn partial_record_definitive(
             return true;
         }
     }
+    // A complete fact kind without an exposure session
+    // proves corruption whatever the label holds: the
+    // kind needs 0.3.0, which the session forbids, so
+    // every version completion is invalid — including
+    // a cut one.
+    if has_kind && kind == "exposure_fact" && !has_exposure {
+        return true;
+    }
     for (i, m) in members.iter().enumerate() {
         let key = &keys[i];
         if m.val_verdict == TAIL_INVALID {
@@ -1148,13 +1156,21 @@ pub fn partial_record_definitive(
                 if has_kind {
                     // Complete data validates under the
                     // line's own complete version when
-                    // known (a valid 0.3.0 fact tail must
-                    // not read definitive); unknown
-                    // versions keep the legacy default.
+                    // known. Unknown versions validate
+                    // under 0.3.0, the most permissive
+                    // label: recoverable means some
+                    // completion is valid, and 0.3.0
+                    // accepts every shape any label
+                    // accepts. (A cut version in a
+                    // journal session with
+                    // version-gated data stays
+                    // recoverable; journal sessions
+                    // never admit, so no capture
+                    // reaches that combination.)
                     let check_version = if has_version {
                         version.as_str()
                     } else {
-                        EVENT_SCHEMA_VERSION
+                        EXPOSURE_EVENT_VERSION
                     };
                     let mut dummy = Event::default();
                     if parse_data_span(&kind, span, check_version, &mut dummy).is_err() {
@@ -3206,6 +3222,47 @@ mod tests {
         let bare_ok = b"{\"schema_version\":\"0.3.0\",\"kind\":\"exposure_fact\",\"source\":{";
         assert!(!partial_record_definitive(
             bare_ok,
+            "mapping-2-session",
+            false,
+            true
+        ));
+        // A complete fact kind without an exposure
+        // session proves corruption even when the
+        // label itself is cut: the kind needs 0.3.0,
+        // which the session forbids under every
+        // completion.
+        let bare_cut = b"{\"kind\":\"exposure_fact\",\"schema_version\":";
+        assert!(partial_record_definitive(
+            bare_cut,
+            "mapping-2-session",
+            false,
+            false
+        ));
+        // Reordered tail: complete kind and data with
+        // the version cut validate the data under the
+        // most permissive label, so a 0.3.0 completion
+        // stays recoverable.
+        let data_start = fact.find("\"data\": {").expect("fact data present");
+        let mut depth = 0usize;
+        let mut data_end = data_start;
+        for (i, byte) in fact.as_bytes().iter().enumerate().skip(data_start) {
+            if *byte == b'{' {
+                depth += 1;
+            } else if *byte == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    data_end = i + 1;
+                    break;
+                }
+            }
+        }
+        assert!(data_end > data_start);
+        let reordered = format!(
+            "{{\"kind\":\"exposure_fact\",{},\"schema_version\":\"0.3",
+            &fact[data_start..data_end]
+        );
+        assert!(!partial_record_definitive(
+            reordered.as_bytes(),
             "mapping-2-session",
             false,
             true
