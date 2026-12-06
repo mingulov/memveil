@@ -187,6 +187,38 @@ fn noncanonical_u64_cut_is_definitive_on_the_read_path() {
 }
 
 #[test]
+fn open_success_failing_both_outcomes_is_definitive_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"map_result\",\"data\":{\"mapping_id\":\"m\",\"mapped_bytes\":null,",
+    );
+    let dir = stage(
+        "map-disj",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("disjoined success refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exhausted_scope_comma_is_definitive_on_the_read_path() {
+    let mut events = legacy_prefix();
+    events.extend_from_slice(
+        b"{\"schema_version\":\"0.1.2\",\"kind\":\"counter_snapshot\",\"data\":{\"scope\":{\"device_id\":null,\"profile_id\":\"p\",",
+    );
+    let dir = stage(
+        "scope-comma",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let err = drain(&dir).expect_err("exhausted comma refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn misshaped_cut_is_definitive_on_the_read_path() {
     let mut events = legacy_prefix();
     events.extend_from_slice(b"{\"schema_version\":\"0.1.2\",\"data\":{\"operation_id\":nul");
