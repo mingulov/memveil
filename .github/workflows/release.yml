@@ -89,6 +89,7 @@ jobs:
       - name: Emit the frozen SBOM
         run: |
           set -eu
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
           env -u RUSTUP_TOOLCHAIN cargo build -p memveil-release-entry \
             --locked --offline
           DEB=$(echo dist/artifacts/*.deb)
