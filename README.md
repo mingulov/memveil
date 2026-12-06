@@ -99,12 +99,12 @@ binaries are byte-identical; matrix ran bundle mode of
 it, byte-identical to the `.deb` install (see [Known
 issues](docs/release-notes.md#known-issues) and [installed
 packages](docs/install.md)). Verify the download first.
-For 0.3.0 (checksum plus attestation):
+For 0.3.0 (checksum plus `gh attestation`):
 
     sha256sum -c SHA256SUMS
     gh attestation verify <file> --repo mingulov/memveil
 
-Expected: every file `OK`, then a verified attestation.
+Expected: every file `OK`, then a verified `gh attestation`.
 For 0.2.0 (signed checksums, history):
 
     sha256sum -c SHA256SUMS.txt
