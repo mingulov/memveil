@@ -11,4 +11,3 @@ cpu family	: 6
 model		: 142
 model name	: Decoy SEV_SNP sev snoop tdx_guest CPU
 flags		: fpu vme de pse tsc msr pae mce cx8 apic
-

@@ -1684,11 +1684,13 @@ pub fn decide_record(
     }
     let first = candidates[0].clone();
     // The fallback admits the first doc without the
-    // in-loop checks: re-verify declarations here, or a
-    // hookless request would record under a profile that
-    // never declared it. Attempt-trace never gaps (legacy
-    // hook selection below), so its fallback is unchanged.
-    let gap = selection_gap(&first, &ask.caps);
+    // in-loop checks: re-verify declarations and tracing
+    // bindings here, or a hookless request would record
+    // under a profile that never declared it (or declared
+    // it with hooks that bind nothing). Attempt-trace
+    // never gaps either check (legacy hook selection
+    // below), so its fallback is unchanged.
+    let gap = static_gap(&first, &ask.caps);
     if !gap.is_empty() {
         return refuse_scan(gap);
     }
@@ -3220,6 +3222,36 @@ mod tests {
         assert!(!decision.ok);
         assert!(
             decision.refusal.contains("unsupported by"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn service_fallback_refuses_hooked_census_doc() {
+        // A doc declaring census with hooks binds nothing
+        // frozen: the in-loop tracing check skips it, and
+        // the fallback must not admit it leniently.
+        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/census-hooked.json"))
+            .expect("read doc");
+        let doc = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &[doc],
+            "",
+            false,
+            "",
+            "",
+            "",
+            "census",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("binds no frozen")
+                || decision.refusal.contains("not a tracing hook"),
             "{}",
             decision.refusal
         );

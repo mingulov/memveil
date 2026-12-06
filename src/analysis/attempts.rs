@@ -337,12 +337,15 @@ fn detail_metric(
     m
 }
 
-/// True when the attempt channel ran: only running
-/// capability statuses qualify. Unavailable, disabled,
-/// and empty (never persisted; the live template always
-/// sets it) all mean unrun.
-fn attempt_channel_ran(status: &str) -> bool {
-    matches!(status, "verified" | "partial")
+/// True when the attempt channel ran: observed detail
+/// events prove it regardless of the capability claim
+/// (the claim is unattested; the events are what the
+/// verdict counts), otherwise only running statuses
+/// qualify. Unavailable, disabled, and empty (never
+/// persisted; the live template always sets it) all mean
+/// unrun when no events were observed.
+fn attempt_channel_ran(status: &str, events_observed: bool) -> bool {
+    events_observed || matches!(status, "verified" | "partial")
 }
 
 fn unavailable_metric(name: &str, unit: &str, scope: &str, notes: &str) -> Metric {
@@ -775,7 +778,10 @@ impl AttemptAnalyzer {
                     .to_string(),
             );
         }
-        let ran = attempt_channel_ran(&self.session.cap_bounce_attempts.status);
+        let ran = attempt_channel_ran(
+            &self.session.cap_bounce_attempts.status,
+            self.total_count > 0,
+        );
         let mut scope = if ran {
             plural(
                 self.total_count,
@@ -1196,7 +1202,10 @@ impl AttemptAnalyzer {
         // evidence, so valued zeros would claim unrun
         // counts. The unavailable rows keep the gap
         // explicit like the lifecycle placeholders below.
-        let attempt_ran = attempt_channel_ran(&self.session.cap_bounce_attempts.status);
+        let attempt_ran = attempt_channel_ran(
+            &self.session.cap_bounce_attempts.status,
+            self.total_count > 0,
+        );
         if !attempt_ran {
             let ascope = self.bounded_device_scope(window, "");
             out.metrics.push(unavailable_metric(
@@ -2051,6 +2060,7 @@ mod tests {
     use crate::model::session::Capability;
     use crate::model::session::Channel;
     use crate::model::session::Session;
+    use crate::platform::test_support::TestDir;
 
     fn fixture(rel: &str) -> String {
         format!("{}/{rel}", env!("CARGO_MANIFEST_DIR"))
@@ -3025,10 +3035,15 @@ mod tests {
     #[test]
     fn attempt_channel_ran_matches_statuses() {
         for status in ["verified", "partial"] {
-            assert!(attempt_channel_ran(status), "{status}");
+            assert!(attempt_channel_ran(status, false), "{status}");
         }
         for status in ["unavailable", "disabled", ""] {
-            assert!(!attempt_channel_ran(status), "{status}");
+            assert!(!attempt_channel_ran(status, false), "{status}");
+        }
+        // Observed events prove the channel ran whatever
+        // the unattested claim says.
+        for status in ["verified", "partial", "unavailable", "disabled", ""] {
+            assert!(attempt_channel_ran(status, true), "{status}");
         }
     }
 
@@ -3056,6 +3071,41 @@ mod tests {
                     .contains("withheld")
             );
         }
+    }
+
+    #[test]
+    fn tampered_cap_status_does_not_deny_recorded_events() {
+        // The capability claim is unattested; recorded
+        // detail events prove the channel ran. Flipping
+        // the claim to disabled must not withhold the
+        // observed totals the verdict still counts.
+        let tmp = TestDir::create("memveil-tampered-cap").expect("scratch");
+        let raw = std::fs::read(fixture("tests/fixtures/reader/exposure-030/session.json"))
+            .expect("read fixture");
+        let text = String::from_utf8(raw).expect("utf-8");
+        let patched = text.replacen(
+            "\"bounce_attempts\": {\n      \"status\": \"verified\"",
+            "\"bounce_attempts\": {\n      \"status\": \"disabled\"",
+            1,
+        );
+        assert_ne!(patched, text);
+        std::fs::write(format!("{}/session.json", tmp.as_str()), &patched).expect("write");
+        std::fs::copy(
+            fixture("tests/fixtures/reader/exposure-030/events.ndjson"),
+            format!("{}/events.ndjson", tmp.as_str()),
+        )
+        .expect("copy events");
+        let mut r = read_capture(tmp.as_str(), false, default_limits()).expect("read capture");
+        let mut a = AttemptAnalyzer::new(r.session.clone());
+        while r.has_more().expect("has_more") {
+            a.consume(&r.next_event().expect("next"));
+        }
+        let end = r.session.window_end_ns;
+        let rep = a.finish(end, false, false, false).expect("finish");
+        let attempts = metric_by_name(&rep, "bounce_attempts", "");
+        assert!(attempts.has_value);
+        assert_eq!(attempts.value, 3);
+        assert_eq!(rep.verdict.name, "complete");
     }
 
     #[test]
