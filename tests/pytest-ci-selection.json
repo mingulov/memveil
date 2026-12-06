@@ -61,6 +61,7 @@
     "tests/exposure/test_acceptance.py",
     "tests/exposure/test_adversarial.py",
     "tests/exposure/test_buffers.py",
+    "tests/exposure/test_cells.py",
     "tests/exposure/test_census.py",
     "tests/exposure/test_cli.py",
     "tests/exposure/test_context.py",
