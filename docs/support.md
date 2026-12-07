@@ -160,6 +160,12 @@ preflight notes.
 - `forced` mirrors the kernel's swiotlb force bit and is
   not a confidential-guest signal (see
   [privacy](privacy.md)).
+- A measured lifecycle total is always a lower bound:
+  detail reads `partial` with the reason suffix `lifecycle
+  loss counts are a lower bound`, and per-channel ring legs
+  that stay out of the counted total undercount only, never
+  overstate it (see
+  [lifecycle hooks](lifecycle-hooks.md)).
 - The 7.0 scenario guest admits, and the 12 detection
   scenarios are 12/12 legs green on 3 sealed-bytes runs
   (formal row receipt privately retained,
