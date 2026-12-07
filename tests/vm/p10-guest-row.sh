@@ -7,12 +7,18 @@
 #
 #   bash /tmp/export/p10-guest-row.sh <row>
 #
-# <row> is attempt, lifecycle, copy, census, mapping, or
-# refuse-<capability-id>. Captures record guest-local under
-# /tmp/work and copy out to /tmp/export/out with oracle logs
-# and input digests. This script never judges: the host
-# judges from the exports. Any unexpected failure exits
-# nonzero with the cause on stderr.
+# <row> is attempt, lifecycle, copy, census, mapping,
+# refuse-<capability-id>, or
+# refuse-mixed-<id>+<id>[+<id>...]. Captures record
+# guest-local under /tmp/work and copy out to
+# /tmp/export/out with oracle logs and input digests.
+# Refusal rows additionally export output-state (absent
+# versus present output dir, with session.json presence)
+# and attach-state (ready-line count) so the host can
+# tell a clean refusal from a partial effect. This
+# script never judges: the host judges from the
+# exports. Any unexpected failure exits nonzero with
+# the cause on stderr.
 set -u
 SHARE=/tmp/export
 WORK=/tmp/work
@@ -40,12 +46,24 @@ cat /proc/cmdline > "$OUT/identity-cmdline" || fail "cmdline failed"
 if [ -f /sys/kernel/btf/vmlinux ]; then
     stat -c %s /sys/kernel/btf/vmlinux > "$OUT/identity-btf-bytes" \
         || fail "btf stat failed"
+    sha256sum /sys/kernel/btf/vmlinux | awk '{print $1}' \
+        > "$OUT/identity-btf-sha256" \
+        || fail "btf digest failed"
 else
     echo "absent" > "$OUT/identity-btf-bytes"
+    echo "absent" > "$OUT/identity-btf-sha256"
+fi
+if [ -f /proc/config.gz ]; then
+    sha256sum /proc/config.gz | awk '{print $1}' \
+        > "$OUT/identity-config-sha256" \
+        || fail "config digest failed"
+else
+    echo "absent" > "$OUT/identity-config-sha256"
 fi
 (
     cd "$SHARE" && sha256sum memveil memveil_dma_oracle.ko \
-        profiles/battery-profile.json
+        profiles/battery-profile.json profiles/manifest.txt \
+        p10-guest-row.sh
 ) > "$OUT/input-digests" || fail "input digest failed"
 
 case "$ROW" in
@@ -101,9 +119,16 @@ if [ "$NEED_ORACLE" = 1 ]; then
         echo 1 > "$TR/events/swiotlb/swiotlb_bounced/enable" \
             || fail "tracepoint enable failed"
         echo 1 > "$TR/tracing_on" || fail "tracing on failed"
-        insmod "$SHARE/memveil_dma_oracle.ko" mv_oracle_arm=1 \
-            mv_oracle_ops=300 mv_oracle_delay_ms=20 \
-            || fail "insmod oracle failed"
+        if [ "$ROW" = "copy" ]; then
+            insmod "$SHARE/memveil_dma_oracle.ko" mv_oracle_arm=1 \
+                mv_oracle_ops=300 mv_oracle_delay_ms=20 \
+                mv_oracle_witness=1 \
+                || fail "insmod oracle failed"
+        else
+            insmod "$SHARE/memveil_dma_oracle.ko" mv_oracle_arm=1 \
+                mv_oracle_ops=300 mv_oracle_delay_ms=20 \
+                || fail "insmod oracle failed"
+        fi
         for _ in $(seq 150); do
             if ! kill -0 "$REC" 2> /dev/null; then
                 break
@@ -129,6 +154,8 @@ if [ "$NEED_ORACLE" = 1 ]; then
             > "$OUT/tracepoint-count" \
             || fail "tracepoint count failed"
         rmmod memveil_dma_oracle || fail "rmmod oracle failed"
+        dmesg | grep "mv-oracle:" > "$OUT/oracle-exit.log" \
+            || fail "dmesg exit snapshot failed"
     else
         wait "$REC"
         CODE=$?
@@ -152,7 +179,21 @@ else
                 --capability mapping-inventory \
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
             ;;
+        refuse-mixed-*)
+            SEL="${ROW#refuse-mixed-}"
+            case "$SEL" in
+                *+*) ;;
+                *) fail "mixed row needs '+'-joined ids: $ROW" ;;
+            esac
+            # shellcheck disable=SC2086
+            $RECORD_ARGV --duration 5 --output "$CAP" \
+                --capability "$(printf '%s' "$SEL" | tr '+' ',')" \
+                > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            ;;
         refuse-*)
+            case "${ROW#refuse-}" in
+                *+*) fail "use refuse-mixed- for '+'-joined ids: $ROW" ;;
+            esac
             # shellcheck disable=SC2086
             $RECORD_ARGV --duration 5 --output "$CAP" \
                 --capability "${ROW#refuse-}" \
@@ -160,10 +201,33 @@ else
             ;;
     esac
     echo "$?" > "$OUT/record.exit"
+    # Refusal evidence: output absence plus attachment
+    # absence. A present dir without session.json is a
+    # partial effect, never a clean refusal; a ready line
+    # would prove attachment happened.
+    if [ -e "$CAP" ]; then
+        {
+            echo "PRESENT"
+            find "$CAP" -mindepth 1 | sort
+            if [ -f "$CAP/session.json" ]; then
+                echo "session.json: present"
+            else
+                echo "session.json: absent"
+            fi
+        } > "$OUT/output-state" || fail "output-state failed"
+    else
+        echo "absent" > "$OUT/output-state" \
+            || fail "output-state failed"
+    fi
+    READY_COUNT=$(grep -c "ready session=" "$OUT/record.stdout" \
+        2> /dev/null || true)
+    echo "ready_lines=$READY_COUNT" > "$OUT/attach-state" \
+        || fail "attach-state failed"
 fi
 
 # 5. Copy out. The session/events pair copies only when the
-# record produced it; refusal rows export stdio plus exit.
+# record produced it; refusal rows export stdio plus exit,
+# output-state, and attach-state.
 mkdir -p "$SHARE/out" || fail "cannot create share out dir"
 cp -r "$OUT" "$SHARE/out/$ROW" || fail "copy-out failed"
 if [ -f "$CAP/session.json" ]; then
