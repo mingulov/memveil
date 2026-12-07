@@ -43,11 +43,18 @@ share/
   profiles/battery-profile.json   bound profile copy
   profiles/manifest.txt       names exactly battery-profile.json
   p10-guest-row.sh            guest row script copy
-  scratch-expect              `size=<bytes>` naming the staged
-                              scratch virtual size
+  scratch-expect              staged scratch identity: `size=<bytes>`
+                              plus `token=<label>` (short hyphenated
+                              label, at most 64 chars)
 out/                          guest copy-out target (created by guest)
 io-disk.img                   fresh 2G qcow2 scratch disk
-                              (`qemu-img create -f qcow2 io-disk.img 2G`)
+                              (`qemu-img create -f qcow2 io-disk.img 2G`),
+                              stamped with the identity token at byte
+                              offset 1MiB before boot
+                              (`printf %s "$TOKEN" | dd of=io-disk.img
+                              bs=1 seek=1048576 conv=notrunc`); the
+                              guest formats only the disk whose
+                              stamped token matches
 ```
 
 Record `sha256sum` of every staged input before booting; the
@@ -85,7 +92,7 @@ vng --run --user root --memory 4G --cpus 2 \
 
 `<row>` is `attempt`, `lifecycle`, `copy`, `census`,
 `mapping`, `context`, `context-transient`,
-`context-denied`,
+`context-denied`, `context-gap-change`,
 `refuse-<capability-id>`, or
 `refuse-mixed-<id>+<id>[+<id>...]` (mixed selections join
 ids with `+`, translated to the comma list `record`
@@ -136,21 +143,24 @@ short pointer so the kernel command line never truncates.
   swapfile workload inside the window, no module, no
   tracepoint. The script formats the scratch disk
   bound to the launcher-staged identity (the share
-  names the staged size; the only candidate is an
-  unmounted, unpartitioned whole disk at exactly that
-  size carrying neither mounts nor root on itself or
-  any descendant; anything else fails the row), mounts
-  it guest-local, snapshots the mapping and context
-  oracle inputs, awaits `ready session=`, then creates
-  a 256M swapfile plus `swapon` mid-window, samples
-  while the swap stays active, then `swapoff` with
-  cleanup verified (no residual test swap, file
-  removed). Every workload step logs its uptime beside
-  the wall clock into `timeline`; transitions bracket
-  with pre and post stamps on the same clock, and
-  `/proc/swaps` snapshots bracket the active span.
-  Workload failures past scratch setup release owned
-  swap and mount state before failing the row
+  names the staged size plus the stamped device
+  token; the only candidate is an unmounted,
+  unpartitioned whole disk at exactly that size whose
+  stamped token matches, carrying neither mounts nor
+  root on itself or any descendant; anything else
+  fails the row), mounts it guest-local, snapshots
+  the mapping and context oracle inputs, awaits
+  `ready session=`, then creates a 256M swapfile plus
+  `swapon` mid-window, samples while the swap stays
+  active, then `swapoff` with cleanup verified (no
+  residual test swap, file removed). Every workload
+  step logs its uptime beside the wall clock into
+  `timeline`; transitions bracket with pre and post
+  stamps on the same clock, and `/proc/swaps`
+  snapshots bracket the active span. Every failure
+  past scratch acquisition — workload or oracle
+  snapshot — releases owned swap and mount state
+  before failing the row
   (`P10_FAIL_WORKLOAD_AFTER_SWAPON=1` injects one for
   the cleanup proof). The guest never touches the
   read-only overlay or the shared export for the
@@ -161,8 +171,23 @@ short pointer so the kernel command line never truncates.
   mid-window for ~3 s (bracketed). The bound ticks
   skip their swap control behind an explicit interval
   gap with refused loss; no fact is fabricated for the
-  masked span. Scratch binding, oracles, timeline,
-  cleanup, and copy-out mirror the context row.
+  masked span. Cleanup restores the owned bind before
+  checking or releasing swap
+  (`P10_FAIL_WORKLOAD_MASKED=1` injects a failure
+  inside the masked span for the bind-cleanup proof).
+  Scratch binding, oracles, timeline, and copy-out
+  mirror the context row.
+- Gap-change row (`context-gap-change`): background
+  mixed 30 s record with a swapfile active early, a
+  malformed table bound over `/proc/swaps`
+  mid-window, and the `swapoff` driven inside the
+  masked span (bracketed). The between-samples change
+  is unobservable by construction: masked ticks skip
+  behind an explicit interval gap with refused loss,
+  facts cover the active side only, and the restored
+  snapshot proves the change landed inside the mask.
+  Scratch binding, oracles, timeline, cleanup, and
+  copy-out mirror the transient row.
 - Denied row (`context-denied`): foreground
   context-only 12 s record as the `nobody` user with an
   unreadable file bound over `/sys/power/state` for

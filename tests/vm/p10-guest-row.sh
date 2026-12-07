@@ -8,7 +8,8 @@
 #   bash /tmp/export/p10-guest-row.sh <row>
 #
 # <row> is attempt, lifecycle, copy, census, mapping,
-# context, refuse-<capability-id>, or
+# context, context-transient, context-denied,
+# context-gap-change, refuse-<capability-id>, or
 # refuse-mixed-<id>+<id>[+<id>...]. Captures record
 # guest-local under /tmp/work and copy out to
 # /tmp/export/out with oracle logs and input digests.
@@ -61,6 +62,16 @@ fail() {
         cp -r "$OUT" "$SHARE/out/$ROW-failed" 2> /dev/null
     fi
     exit 1
+}
+
+row_fail() {
+    # Row failure after shared helpers run: workload
+    # branches redefine this to their owned-resource
+    # cleanup failure once they acquire state, so
+    # oracle-snapshot failures past acquisition release
+    # owned swap, mounts, and binds instead of
+    # bypassing cleanup through the generic path.
+    fail "$1"
 }
 
 check_digest() {
@@ -269,12 +280,14 @@ snap_file() {
     # else record its DENIED/ABSENT marker. The host
     # judges captures against these snapshots with its
     # own classification, never the collector's.
+    # Failures route through the row handler so workload
+    # branches clean up owned state.
     if [ -r "$1" ]; then
-        cp "$1" "$2" || fail "oracle snapshot failed: $1"
+        cp "$1" "$2" || row_fail "oracle snapshot failed: $1"
     elif [ -e "$1" ]; then
-        echo "DENIED" > "$2" || fail "oracle marker failed: $1"
+        echo "DENIED" > "$2" || row_fail "oracle marker failed: $1"
     else
-        echo "ABSENT" > "$2" || fail "oracle marker failed: $1"
+        echo "ABSENT" > "$2" || row_fail "oracle marker failed: $1"
     fi
 }
 
@@ -290,14 +303,14 @@ snap_bus_dir() {
         tmp="$2.tmp"
         if ls "$1" > "$tmp" 2> /dev/null; then
             sort "$tmp" > "$2" \
-                || fail "oracle listing failed: $1"
+                || row_fail "oracle listing failed: $1"
         else
             echo "FAILED" > "$2" \
-                || fail "oracle marker failed: $1"
+                || row_fail "oracle marker failed: $1"
         fi
         rm -f "$tmp"
     else
-        echo "ABSENT" > "$2" || fail "oracle marker failed: $1"
+        echo "ABSENT" > "$2" || row_fail "oracle marker failed: $1"
     fi
 }
 
@@ -347,6 +360,23 @@ mounted_or_root() {
         "$node"|"${node}"[0-9]*) return 0 ;;
     esac
     return 1
+}
+
+scratch_token_ok() {
+    # $1=node $2=want: true when the node's
+    # launcher-stamped device token matches. The
+    # launcher writes the token at byte offset 1MiB of
+    # the staged scratch image; size alone cannot bind
+    # the format, since a same-size stranger disk with
+    # existing data would pass. Tokens are short
+    # hyphenated labels; anything else never matches.
+    node=$1 want=$2
+    case "$want" in
+        ''|*[!A-Za-z0-9-]*) return 1 ;;
+    esac
+    [ "${#want}" -le 64 ] || return 1
+    cmp -s <(printf '%s' "$want") \
+        <(dd if="$node" bs=1 skip=1048576 count="${#want}" 2>/dev/null)
 }
 
 export_strace_watches() {
@@ -420,7 +450,7 @@ case "$ROW" in
     attempt|lifecycle|copy)
         NEED_ORACLE=1
         ;;
-    census|mapping|context|context-transient|context-denied)
+    census|mapping|context|context-transient|context-denied|context-gap-change)
         NEED_ORACLE=0
         ;;
     refuse-*)
@@ -432,7 +462,7 @@ case "$ROW" in
 esac
 
 case "$ROW" in
-    census|mapping|context|context-transient|context-denied) ;;
+    census|mapping|context|context-transient|context-denied|context-gap-change) ;;
     *) command -v strace >/dev/null 2>&1 \
         || fail "strace missing: attach/output unobservable" ;;
 esac
@@ -444,10 +474,22 @@ CAP=$WORK/cap
 RECORD_ARGV="$SHARE/memveil record --profile $SHARE/profiles/battery-profile.json --profiles-dir $SHARE/profiles"
 context_cleanup() {
     # Best-effort release of owned workload state after a
-    # failure past scratch setup: owned swap off and its
+    # failure past scratch setup: the owned swaps bind
+    # restores first (a mask over /proc/swaps would hide
+    # owned swap from the check below and leak both the
+    # bind and the swap), then owned swap off and its
     # file removed, owned mount down. Logs, never fails
     # the row itself.
     {
+        if [ "${BIND_ACTIVE:-0}" = 1 ]; then
+            umount /proc/swaps 2> /dev/null || true
+            BIND_ACTIVE=0
+            if grep -q " /proc/swaps " /proc/mounts 2> /dev/null; then
+                echo "cleanup: swaps bind still active"
+            else
+                echo "cleanup: swaps bind restored"
+            fi
+        fi
         if [ -n "${SWAPFILE:-}" ]; then
             if grep -qF "$SWAPFILE" /proc/swaps 2> /dev/null; then
                 swapoff "$SWAPFILE" 2> /dev/null || true
@@ -475,31 +517,29 @@ fail_context() {
     context_cleanup
     fail "$1"
 }
-if [ "$ROW" = "context" ]; then
-    # 2c. Context row: background mixed
-    # mapping+exposure record with the swapfile workload
-    # inside its window. The mapping re-measurement
-    # shares this same window; the host judges both
-    # channels against the oracle snapshots plus the
-    # uptime-stamped timeline below. This branch owns
-    # its copy-out and exits; the sections after it
-    # never run for this row.
-    SCRATCH_MNT=/tmp/scratch
-    SWAPFILE=$SCRATCH_MNT/swapfile
-    # The io disk binds to the launcher-staged scratch
-    # identity: the share names the staged virtual size,
-    # and the only candidate is an unmounted,
-    # unpartitioned whole disk at exactly that size that
-    # carries neither mounts nor root on itself or any
-    # descendant. Anything else (missing identity, zero
-    # or several candidates, mounted, partitioned, the
-    # root device) fails the row instead of formatting
-    # a stranger.
+acquire_scratch_disk() {
+    # Select the launcher-staged scratch disk into
+    # IO_DISK and note the bound identity. The share
+    # names the staged virtual size plus the
+    # launcher-stamped device token, and the only
+    # candidate is an unmounted, unpartitioned whole
+    # disk at exactly that size whose stamped token
+    # matches and which carries neither mounts nor root
+    # on itself or any descendant. Anything else
+    # (missing identity, zero or several candidates,
+    # mounted, partitioned, the root device, a token
+    # mismatch) fails the row instead of formatting a
+    # stranger. Pre-acquisition failures use the generic
+    # path: nothing is owned yet.
     EXPECT_FILE=$SHARE/scratch-expect
     [ -f "$EXPECT_FILE" ] || fail "scratch identity missing: $EXPECT_FILE"
     EXPECT_SIZE=$(sed -n 's/^size=//p' "$EXPECT_FILE" | head -n 1)
+    EXPECT_TOKEN=$(sed -n 's/^token=//p' "$EXPECT_FILE" | head -n 1)
     case "$EXPECT_SIZE" in
         ''|*[!0-9]*) fail "scratch identity malformed" ;;
+    esac
+    case "$EXPECT_TOKEN" in
+        ''|*[!A-Za-z0-9-]*) fail "scratch token malformed" ;;
     esac
     ROOT_SRC=$(findmnt -n -o SOURCE / 2>/dev/null || true)
     CANDIDATES=""
@@ -522,19 +562,35 @@ if [ "$ROW" = "context" ]; then
         if [ "$partitioned" = 1 ]; then
             continue
         fi
+        scratch_token_ok "$node" "$EXPECT_TOKEN" || continue
         CANDIDATES="$CANDIDATES $node"
     done
     # shellcheck disable=SC2086
     set -- $CANDIDATES
     [ "$#" = 1 ] || fail "io disk not uniquely identified:$CANDIDATES (root $ROOT_SRC)"
     IO_DISK=$1
-    echo "$IO_DISK size=$EXPECT_SIZE" > "$OUT/io-disk" \
+    echo "$IO_DISK size=$EXPECT_SIZE token=$EXPECT_TOKEN" > "$OUT/io-disk" \
         || fail "io-disk note failed"
+}
+if [ "$ROW" = "context" ]; then
+    # 2c. Context row: background mixed
+    # mapping+exposure record with the swapfile workload
+    # inside its window. The mapping re-measurement
+    # shares this same window; the host judges both
+    # channels against the oracle snapshots plus the
+    # uptime-stamped timeline below. This branch owns
+    # its copy-out and exits; the sections after it
+    # never run for this row.
+    SCRATCH_MNT=/tmp/scratch
+    SWAPFILE=$SCRATCH_MNT/swapfile
+    BIND_ACTIVE=0
+    acquire_scratch_disk
     mkfs.ext4 -F -q "$IO_DISK" > "$OUT/mkfs.log" 2>&1 \
         || fail "mkfs $IO_DISK failed"
     mkdir -p "$SCRATCH_MNT" || fail "scratch mkdir failed"
     mount -t ext4 "$IO_DISK" "$SCRATCH_MNT" \
         || fail "scratch mount failed"
+    row_fail() { fail_context "$1"; }
     # Oracle inputs before record.
     snap_mapping_inputs before
     snap_context_inputs before
@@ -675,46 +731,14 @@ if [ "$ROW" = "context-transient" ]; then
     # and exits; the sections after it never run.
     SCRATCH_MNT=/tmp/scratch
     SWAPFILE=$SCRATCH_MNT/swapfile
-    EXPECT_FILE=$SHARE/scratch-expect
-    [ -f "$EXPECT_FILE" ] || fail "scratch identity missing: $EXPECT_FILE"
-    EXPECT_SIZE=$(sed -n 's/^size=//p' "$EXPECT_FILE" | head -n 1)
-    case "$EXPECT_SIZE" in
-        ''|*[!0-9]*) fail "scratch identity malformed" ;;
-    esac
-    ROOT_SRC=$(findmnt -n -o SOURCE / 2>/dev/null || true)
-    CANDIDATES=""
-    for node in /dev/vd[a-z] /dev/sd[a-z]; do
-        [ -b "$node" ] || continue
-        case "$node" in
-            *[0-9]) continue ;;
-        esac
-        SIZE=$(blockdev --getsize64 "$node" 2>/dev/null || echo 0)
-        [ "$SIZE" = "$EXPECT_SIZE" ] || continue
-        if mounted_or_root "$node" "$ROOT_SRC"; then
-            continue
-        fi
-        partitioned=0
-        for part in "${node}"[0-9]*; do
-            if [ -e "$part" ]; then
-                partitioned=1
-            fi
-        done
-        if [ "$partitioned" = 1 ]; then
-            continue
-        fi
-        CANDIDATES="$CANDIDATES $node"
-    done
-    # shellcheck disable=SC2086
-    set -- $CANDIDATES
-    [ "$#" = 1 ] || fail "io disk not uniquely identified:$CANDIDATES (root $ROOT_SRC)"
-    IO_DISK=$1
-    echo "$IO_DISK size=$EXPECT_SIZE" > "$OUT/io-disk" \
-        || fail "io-disk note failed"
+    BIND_ACTIVE=0
+    acquire_scratch_disk
     mkfs.ext4 -F -q "$IO_DISK" > "$OUT/mkfs.log" 2>&1 \
         || fail "mkfs $IO_DISK failed"
     mkdir -p "$SCRATCH_MNT" || fail "scratch mkdir failed"
     mount -t ext4 "$IO_DISK" "$SCRATCH_MNT" \
         || fail "scratch mount failed"
+    row_fail() { fail_context "$1"; }
     printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\nthis is not a swaps row\n' \
         > "$WORK/bad-swaps" || fail_context "bad swaps body failed"
     snap_mapping_inputs before
@@ -765,15 +789,21 @@ if [ "$ROW" = "context-transient" ]; then
         || fail_context "timeline failed"
     mount --bind "$WORK/bad-swaps" /proc/swaps \
         2> "$OUT/bind.log" || fail_context "bind over swaps failed"
+    BIND_ACTIVE=1
     echo "bind uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
         || fail_context "timeline failed"
     cp /proc/swaps "$OUT/oracle-swaps-bound" \
         || fail_context "bound swaps snapshot failed"
+    if [ "${P10_FAIL_WORKLOAD_MASKED:-}" = 1 ]; then
+        stop_tracer_tree "$REC"
+        fail_context "injected masked failure inside bind"
+    fi
     sleep 3
     echo "restore-pre uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
         || fail_context "timeline failed"
     umount /proc/swaps 2> "$OUT/restore.log" \
         || fail_context "swaps restore failed"
+    BIND_ACTIVE=0
     echo "restore uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
         || fail_context "timeline failed"
     cp /proc/swaps "$OUT/oracle-swaps-restored" \
@@ -783,6 +813,161 @@ if [ "$ROW" = "context-transient" ]; then
         || fail_context "swapoff failed"
     echo "swapoff uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
         || fail_context "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-after-off" \
+        || fail_context "post-swapoff snapshot failed"
+    if grep -q "swapfile" "$OUT/oracle-swaps-after-off"; then
+        stop_tracer_tree "$REC"
+        fail_context "residual test swap after swapoff"
+    fi
+    rm -f "$SWAPFILE" || fail_context "swapfile removal failed"
+    [ ! -e "$SWAPFILE" ] || fail_context "swapfile still present"
+    echo "cleanup uptime=$(guest_uptime)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    for _ in $(seq 150); do
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if kill -0 "$REC" 2> /dev/null; then
+        stop_tracer_tree "$REC"
+        fail_context "record hung past its window"
+    fi
+    wait "$REC"
+    echo "$?" > "$OUT/record.exit"
+    snap_mapping_inputs after
+    snap_context_inputs after
+    echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-after" \
+        || fail_context "uptime note failed"
+    if [ -e "$CAP" ]; then
+        {
+            echo "PRESENT"
+            find "$CAP" -mindepth 1 | sort
+            if [ -f "$CAP/session.json" ]; then
+                echo "session.json: present"
+            else
+                echo "session.json: absent"
+            fi
+        } > "$OUT/output-state" || fail_context "output-state failed"
+    else
+        echo "absent" > "$OUT/output-state" \
+            || fail_context "output-state failed"
+    fi
+    READY_COUNT=$(grep -c "ready session=" "$OUT/record.stdout" \
+        2> /dev/null || true)
+    echo "ready_lines=$READY_COUNT" > "$OUT/attach-state" \
+        || fail_context "attach-state failed"
+    mkdir -p "$SHARE/out" || fail_context "cannot create share out dir"
+    cp -r "$OUT" "$SHARE/out/$ROW" || fail_context "copy-out failed"
+    if [ -f "$CAP/session.json" ]; then
+        cp "$CAP/session.json" "$CAP/events.ndjson" \
+            "$SHARE/out/$ROW/" 2> /dev/null \
+            || fail_context "capture copy-out failed"
+    fi
+    echo "p10-guest-row: $ROW done, record exit $(cat "$OUT/record.exit")"
+    exit 0
+fi
+if [ "$ROW" = "context-gap-change" ]; then
+    # 2g. Gap-change row: background mixed
+    # mapping+exposure record with a swapfile active
+    # early, a malformed table bound over /proc/swaps
+    # mid-window, and the swapoff driven *inside* the
+    # masked span. The change between samples is
+    # unobservable by construction: the masked ticks
+    # skip their swap control behind an explicit
+    # interval gap with refused loss, facts cover the
+    # active side only, and nothing is fabricated for
+    # the span. The restored snapshot proves the
+    # change landed inside the mask (no swap after
+    # restore). This branch owns its copy-out and
+    # exits; the sections after it never run.
+    SCRATCH_MNT=/tmp/scratch
+    SWAPFILE=$SCRATCH_MNT/swapfile
+    BIND_ACTIVE=0
+    acquire_scratch_disk
+    mkfs.ext4 -F -q "$IO_DISK" > "$OUT/mkfs.log" 2>&1 \
+        || fail "mkfs $IO_DISK failed"
+    mkdir -p "$SCRATCH_MNT" || fail "scratch mkdir failed"
+    mount -t ext4 "$IO_DISK" "$SCRATCH_MNT" \
+        || fail "scratch mount failed"
+    row_fail() { fail_context "$1"; }
+    printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\nthis is not a swaps row\n' \
+        > "$WORK/bad-swaps" || fail_context "bad swaps body failed"
+    snap_mapping_inputs before
+    snap_context_inputs before
+    echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-before" \
+        || fail_context "uptime note failed"
+    # shellcheck disable=SC2086
+    $RECORD_ARGV --duration 30 --output "$CAP" \
+        --capability mapping-inventory,exposure-context \
+        > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
+    REC=$!
+    READY=0
+    for _ in $(seq 60); do
+        if grep -q "ready session=" "$OUT/record.stdout" \
+                2> /dev/null; then
+            READY=1
+            break
+        fi
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if [ "$READY" != 1 ]; then
+        if kill -0 "$REC" 2> /dev/null; then
+            stop_tracer_tree "$REC"
+            fail_context "record never reached readiness"
+        fi
+        wait "$REC"
+        fail_context "record exited $? before readiness: $(tail -c 300 "$OUT/record.stderr")"
+    fi
+    echo "ready uptime=$(guest_uptime)" > "$OUT/timeline" \
+        || fail_context "timeline failed"
+    sleep 8
+    fallocate -l 256M "$SWAPFILE" 2> "$OUT/swap-create.log" \
+        || fail_context "swapfile fallocate failed"
+    chmod 600 "$SWAPFILE" || fail_context "swapfile chmod failed"
+    mkswap "$SWAPFILE" > "$OUT/mkswap.log" 2>&1 \
+        || fail_context "mkswap failed"
+    swapon "$SWAPFILE" 2> "$OUT/swapon.log" \
+        || fail_context "swapon failed"
+    echo "swapon uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-active" \
+        || fail_context "active swaps snapshot failed"
+    sleep 6
+    echo "bind-pre uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    mount --bind "$WORK/bad-swaps" /proc/swaps \
+        2> "$OUT/bind.log" || fail_context "bind over swaps failed"
+    BIND_ACTIVE=1
+    echo "bind uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-bound" \
+        || fail_context "bound swaps snapshot failed"
+    sleep 1
+    echo "swapoff-pre uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    swapoff "$SWAPFILE" 2> "$OUT/swapoff.log" \
+        || fail_context "swapoff failed"
+    echo "swapoff uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    sleep 1
+    echo "restore-pre uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    umount /proc/swaps 2> "$OUT/restore.log" \
+        || fail_context "swaps restore failed"
+    BIND_ACTIVE=0
+    echo "restore uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-restored" \
+        || fail_context "restored swaps snapshot failed"
+    if grep -q "swapfile" "$OUT/oracle-swaps-restored"; then
+        stop_tracer_tree "$REC"
+        fail_context "test swap survived the inside-mask swapoff"
+    fi
+    sleep 4
     cp /proc/swaps "$OUT/oracle-swaps-after-off" \
         || fail_context "post-swapoff snapshot failed"
     if grep -q "swapfile" "$OUT/oracle-swaps-after-off"; then
@@ -868,6 +1053,7 @@ if [ "$ROW" = "context-denied" ]; then
         denied_cleanup
         fail "$1"
     }
+    row_fail() { fail_denied "$1"; }
     if setpriv --reuid "$NOBODY_UID" --regid "$NOBODY_GID" \
             --clear-groups cat "$DENIED_CTL" \
             > "$OUT/denied-probe-early" 2>&1; then

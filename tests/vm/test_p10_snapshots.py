@@ -3,16 +3,21 @@
 """Failure-path pins for p10 oracle snapshots and scratch binding.
 
 The mapping row brackets record with independent oracle
-snapshots, and the context row formats a staged scratch
-disk for its swapfile workload. These pins keep three
+snapshots, and the context rows format a staged scratch
+disk for their swapfile workloads. These pins keep the
 failure properties: a failed bus listing marks FAILED
 (never a silent empty success), the mapping branch banks
 the recorder exit before the after-snapshot (never the
-snapshot status), and scratch selection binds to the
-launcher-staged identity while rejecting mounted or root
-descendants. Functional probes source the real guest
-script with P10_GUEST_ROW_SOURCE_ONLY=1; structural pins
-keep the branch shapes. No boot, no privileges.
+snapshot status), scratch selection binds to the
+launcher-staged size plus the stamped device token
+while rejecting mounted or root descendants,
+snapshot failures past acquisition route through
+owned-resource cleanup, transient cleanup restores
+the owned swaps bind before releasing swap, and the
+gap-change row drives its swapoff inside the masked
+span. Functional probes source the real guest script
+with P10_GUEST_ROW_SOURCE_ONLY=1; structural pins keep
+the branch shapes. No boot, no privileges.
 """
 
 import os
