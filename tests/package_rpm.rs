@@ -565,6 +565,12 @@ fn rpm_fedora_journey() {
     if !need_rpm() {
         return;
     }
+    // The opt-out short-circuits before any docker check or image
+    // pull, like every other journey entry.
+    if j::journey_opted_out() {
+        eprintln!("skip: {}", j::OPT_OUT_REASON);
+        return;
+    }
     let usable = docker_usable();
     let ready = usable && fedora_image_ready();
     match fedora_gate(usable, ready) {

@@ -67,6 +67,10 @@ pub fn journey_opted_out() -> bool {
     std::env::var("MV_RUSTPKG_JOURNEY").as_deref() == Ok("0")
 }
 
+/// Shared opt-out skip reason, worded identically everywhere.
+pub const OPT_OUT_REASON: &str =
+    "MV_RUSTPKG_JOURNEY=0 opts out of the privileged journey";
+
 /// Install-journey entry verdict.
 #[derive(Debug, PartialEq, Eq)]
 pub enum JourneyGate {
@@ -87,9 +91,7 @@ pub fn journey_gate(tool: &str, tool_present: bool, sudo_ok: bool, opted_out: bo
         return JourneyGate::Skip(reason);
     }
     if opted_out {
-        return JourneyGate::Skip(
-            "MV_RUSTPKG_JOURNEY=0 opts out of the privileged journey".to_string(),
-        );
+        return JourneyGate::Skip(OPT_OUT_REASON.to_string());
     }
     JourneyGate::Proceed
 }
