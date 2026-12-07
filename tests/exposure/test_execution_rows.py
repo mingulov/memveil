@@ -169,19 +169,24 @@ def test_revision_roots_start_at_r1():
     check_revision_roots(section["rows"])
 
 
-def test_revision_roots_reject_r2_origin(tmp_path):
-    doc = load_catalog()
-    rows = [dict(row) for row in doc["execution_rows"]["rows"]]
-    victim = [row for row in rows
-              if row["key"] == "census-sharing-census-ordinary-linux-7.2-pos"]
-    assert len(victim) == 1, "exactly one r1 row carries the victim key"
-    victim[0]["revision"] = 2
-    victim[0]["id"] = victim[0]["key"] + "-r2"
+def test_revision_roots_reject_r2_origin():
+    # Controlled rows, never a live-catalog victim: a
+    # legitimate -r2 successor for any catalog key must not
+    # fail this invalid-root case.
+    rows = [{"key": "controlled-key", "revision": 2,
+             "id": "controlled-key-r2"}]
     try:
         check_revision_roots(rows)
-    except AssertionError:
+    except AssertionError as exc:
+        assert "controlled-key" in str(exc), exc
         return
     raise AssertionError("an -r2 first revision passed the root gate")
+
+
+def test_revision_roots_accept_r1_root():
+    check_revision_roots([{"key": "controlled-key",
+                           "revision": 1,
+                           "id": "controlled-key-r1"}])
 
 
 def test_runner_routes():
