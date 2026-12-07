@@ -141,3 +141,30 @@ def test_nobtf_oracle_missing_pin_refuses(tmp_path, monkeypatch):
     monkeypatch.setenv('MV_BPFTRACE_NOBTF', str(binary))
     with pytest.raises(ValueError, match='pin is missing'):
         harness_env.check_nobtf_oracle('')
+
+
+def test_retired_leg_skips_armed_with_rehome(monkeypatch):
+    import lifecycle_env
+    monkeypatch.setenv('MEMVEIL_VM_LIFECYCLE', '1')
+    with pytest.raises(pytest.skip.Exception,
+                       match='re-homed to the battery matrix case'):
+        lifecycle_env.require_lifecycle_env(
+            '/nonexistent-probe',
+            retired_to='the battery matrix case')
+
+
+def test_retired_leg_skips_unarmed_without_probes(monkeypatch):
+    import lifecycle_env
+    monkeypatch.delenv('MEMVEIL_VM_LIFECYCLE', raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        lifecycle_env.require_lifecycle_env(
+            '/nonexistent-probe',
+            retired_to='the battery matrix case')
+
+
+def test_unretired_leg_still_fails_armed_missing(monkeypatch):
+    import lifecycle_env
+    monkeypatch.setenv('MEMVEIL_VM_LIFECYCLE', '1')
+    with pytest.raises(pytest.fail.Exception,
+                       match='armed but missing probes'):
+        lifecycle_env.require_lifecycle_env('/nonexistent-probe')
