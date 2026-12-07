@@ -576,12 +576,13 @@
       "pos",
       "refuse-atomic",
       "refuse-binding",
+      "refuse-runtime",
       "inapplicable",
       "primary",
       "fallback",
       "over-budget"
     ],
-    "case_rule": "refuse-atomic: no record channel exists (unwired ids). refuse-binding: admission or binding fails (profile, floor, BTF, lockdown, technology). A case value is a suffix or ends with -<suffix>.",
+    "case_rule": "refuse-atomic: no record channel exists (unwired ids). refuse-binding: admission or binding fails (profile, floor, BTF, lockdown, technology). refuse-runtime: exact bindings match but the declared runtime technology is unbound. A case value is a suffix or ends with -<suffix>.",
     "kernel_anchors": {
       "5.15": "Below-floor control (matrix row 5.15): sub-6.0 refusals.",
       "6.0": "Attempt, census, and mapping floor boundary (matrix row 6.0).",
@@ -847,6 +848,52 @@
           "p10-host"
         ],
         "note": "No shipped admitted profile exists, so binding refuses; Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-binding",
+        "revision": 2,
+        "id": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-binding-r2",
+        "supersedes": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-binding-r1",
+        "capability": "conversion-journal",
+        "source": "conversion-requests",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "journal_profile_not_admitted"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "evidence": {
+          "workload": "record --capability conversion-journal over the provisional default, standalone and mixed with attempt-trace",
+          "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
+        },
+        "note": "The provisional default refuses binding; the shipped production profile refuses at the runtime leg on ordinary hosts instead (see the refuse-runtime route). Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-runtime",
+        "revision": 1,
+        "id": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-runtime-r1",
+        "supersedes": null,
+        "capability": "conversion-journal",
+        "source": "conversion-requests",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-runtime",
+        "expected": {
+          "verdict": "refusal",
+          "code": "journal_runtime_technology_not_bound"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "evidence": {
+          "workload": "record --capability conversion-journal with the explicit production profile, standalone and mixed with attempt-trace on the ordinary host",
+          "oracle": "typed exit-3 judge with the runtime-technology code, no output, no attach, and zero strace watches beside the attempt positive control"
+        },
+        "note": "An explicit otherwise-matching production selection without runtime evidence refuses at the runtime leg. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
       },
       {
         "key": "conversion-observe-conversion-observe-ordinary-linux-7.2-refuse-binding",
@@ -1646,10 +1693,10 @@
         "ceiling_bytes": 1073741824,
         "ceiling_note": "1 GiB independent ceiling: about twelve times the current ordinary-plus-journal charge near 81 MiB, bounding total BPF footprint on small guests while admitting foreseeable channels.",
         "formula": "Every distinct loaded map and ring allocation is charged once at conservative size: ringbuf maps at byte_size; array, hash, and LRU maps at max_entries times key_size plus value_size; per-CPU values multiplied by the possible-CPU count (the allocator basis), never the online count.",
-        "rule": "A shared pre-allocation guard evaluates the sum from declared geometry before the first loader allocation on either path. Over-budget selection refuses with code aggregate-over-budget or degrades with explicit exhaustion quality, never partial allocation or attach. Each channel-owning implementer declares its maximum charge; this global rule alone does not satisfy that.",
+        "rule": "A shared pre-allocation guard evaluates the sum from declared geometry before the first loader allocation on either path. Over-budget selection refuses with code aggregate-over-budget or degrades with explicit exhaustion quality, never partial allocation or attach. Each channel-owning implementer declares its maximum charge; this global rule alone does not satisfy that. The loader's fixed eight-map geometry check verifies the shipped journal object only; selecting an alternate journal object requires a full-map preflight of its declared geometry through this guard before load.",
         "current": {
           "ordinary_maps_rings": 76439872,
-          "journal_maps_rings_nonpercpu": 8815008,
+          "journal_maps_rings_nonpercpu": 8815120,
           "journal_percpu_bytes_per_cpu": 8,
           "note": "Near 81.3 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one."
         }

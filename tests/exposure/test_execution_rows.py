@@ -28,8 +28,8 @@ sys.path.insert(0, str(ROOT / "tests" / "vm" / "stress-consumer"))
 import battery_core  # noqa: E402
 
 CASE_SUFFIXES = ("pos", "refuse-atomic", "refuse-binding",
-                 "inapplicable", "primary", "fallback",
-                 "over-budget")
+                 "refuse-runtime", "inapplicable", "primary",
+                 "fallback", "over-budget")
 
 # Strict-policy route keys, spelled out verbatim. Keys are stable
 # logical names and never executable rows; revisions of these keys
