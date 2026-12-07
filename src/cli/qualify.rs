@@ -890,10 +890,14 @@ fn smoke_source_status_bytes(raw: &[u8], source_id: &str) -> Option<String> {
 
 /// True when already-bound session bytes show a usable
 /// context observation: an available or partial
-/// egress-controls row plus a returned fact. An
-/// all-skipped resample carries partial coverage with
-/// zero facts and an emitted-but-empty group, which
-/// observes nothing usable and mints nothing.
+/// egress-controls row plus a persisted usable fact.
+/// An all-skipped resample carries partial coverage
+/// with zero facts and an emitted-but-empty group,
+/// and an all-denied or all-unsupported resample
+/// returns facts that observe no usable control
+/// value: both observe nothing usable and mint
+/// nothing. Sessions recorded before the usable count
+/// existed refuse closed.
 pub fn smoke_context_observed_usable_bytes(raw: &[u8]) -> bool {
     let Ok(session) = parse_session(raw) else {
         return false;
@@ -909,7 +913,9 @@ pub fn smoke_context_observed_usable_bytes(raw: &[u8]) -> bool {
         .exposure
         .samples
         .iter()
-        .any(|sample| sample.source_id == "egress-controls" && sample.returned > 0)
+        .filter(|sample| sample.source_id == "egress-controls")
+        .flat_map(|sample| sample.counts.iter())
+        .any(|(name, value)| name == "usable-facts" && *value > 0)
 }
 
 /// sha256: hash of the smoke's exercised bridge bytes.
@@ -1146,14 +1152,16 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
             // Hookless context mints on observed
             // resamples only, like census: unavailable
             // or missing coverage refuses the receipt,
-            // and so does a resample with zero returned
-            // facts (an all-skipped scan covers partial
-            // with nothing observed).
+            // and so does a resample with no persisted
+            // usable fact (an all-skipped scan covers
+            // partial with nothing observed, and an
+            // all-denied or all-unsupported scan
+            // returns facts with no usable value).
             match smoke_source_status_bytes(&session_raw, "egress-controls") {
                 Some(status) if status == "available" || status == "partial" => {
                     if !smoke_context_observed_usable_bytes(&session_raw) {
                         return qualify_failed(
-                            "smoke observed no usable context evidence: zero resample facts",
+                            "smoke observed no usable context evidence: no usable resample fact",
                         );
                     }
                     caps.push(CapQualification::new(

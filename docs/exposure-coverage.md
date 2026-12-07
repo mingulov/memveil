@@ -38,9 +38,14 @@ resamples, and close, semantics unproven) and writes a
 0.3.0 session with a coverage row, a count baseline
 sample, and one fact event per control sample: denied
 reads stay unknown, missed ticks read as explicit
-interval gaps (gap-intervals and gap-ticks counters
-on the count sample; a skipped tail with no
-following fact counts in refused-record loss), and
+per-control interval gaps (gap-intervals and
+gap-ticks totals plus gap-{control}-{index}-from/to
+boundary counters on the count sample, derived from
+scheduled ticks plus per-control read outcomes, so a
+successfully read idle swap tick covers its tick; a
+skipped tail with no following covered tick counts
+in refused-record loss), the usable-facts counter
+carries the observed facts for the mint gate, and
 the channel, nic, and device controls have no live
 source and stay explicit gaps.
 The other four capabilities below parse and refuse as

@@ -14,13 +14,15 @@
 //! here, next to the expected-set rule it implements.
 //!
 //! Ticks count whole elapsed seconds since the open
-//! sample at a one-second resample cadence, so the
-//! reader's unit interval flags every missed second as
-//! an explicit gap. Denied reads keep access-denied
-//! samples (observed unknowns, never loss); failed or
-//! malformed reads skip their control for the tick,
-//! which the reader spans as an explicit interval gap;
-//! rows past the per-tick swap cap hold out as bounded.
+//! sample at a one-second resample cadence. Denied
+//! reads keep access-denied samples (observed unknowns,
+//! never loss); failed or malformed reads skip their
+//! control for the tick, and the scan derives one
+//! authoritative gap per live control per break from
+//! the scheduled ticks plus per-control read outcomes
+//! (a successfully read idle swap tick covers its tick,
+//! never a gap). Rows past the per-tick swap cap hold
+//! out as bounded.
 //! Channel, nic, and device controls have no approved
 //! live source on ordinary Linux and emit nothing: the
 //! row grades partial with the design-gap residual, and
@@ -122,6 +124,8 @@ pub struct TickOutcome {
     pub samples: Vec<BuiltSample>,
     /// Controls skipped (failed or malformed reads).
     pub skipped: u64,
+    /// Skipped controls by name, in emission order.
+    pub skipped_controls: Vec<&'static str>,
     /// Swap rows held out past the per-tick cap.
     pub dropped: u64,
     /// True when the per-tick cap held rows out.
@@ -140,10 +144,41 @@ pub struct TickRecord {
     pub samples: Vec<BuiltSample>,
     /// Controls skipped (failed or malformed reads).
     pub skipped: u64,
+    /// Skipped controls by name, in emission order.
+    pub skipped_controls: Vec<&'static str>,
     /// Swap rows held out past the per-tick cap.
     pub dropped: u64,
     /// True when the per-tick cap held rows out.
     pub bounded: bool,
+}
+
+/// Controls with a live ordinary source, in emission
+/// order. Gap derivation walks exactly this set: the
+/// sourceless controls never read, so they never span
+/// resample gaps.
+pub const LIVE_CONTROLS: &[&str] = &["swap", "dump", "hibernation", "module"];
+
+/// One authoritative resample gap: consecutive
+/// scheduled ticks with no observation for one live
+/// control, bounded by covered ticks on both sides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResampleGap {
+    /// Live control this gap spans.
+    pub control: &'static str,
+    /// Last covered tick before the gap.
+    pub from_tick: u64,
+    /// First covered tick after the gap.
+    pub to_tick: u64,
+}
+
+impl ResampleGap {
+    /// Missed ticks inside the span (the span less one
+    /// unit interval).
+    pub fn missed(&self) -> u64 {
+        self.to_tick
+            .saturating_sub(self.from_tick)
+            .saturating_sub(INTERVAL_TICKS)
+    }
 }
 
 /// One resample collection: parsed context plus accounting.
@@ -164,11 +199,21 @@ pub struct ContextScan {
     pub residual: &'static str,
     /// (swap, dump, hibernation, module) fact counts.
     pub counts: (u64, u64, u64, u64),
+    /// Facts with an observed (usable) control value;
+    /// denied and unsupported facts observe unknowns.
+    pub usable: u64,
     /// Explicit gap spans across the resample series.
     pub gap_intervals: u64,
     /// Resample ticks with no observation across those spans.
     pub gap_ticks: u64,
-    /// Parsed context: facts plus explicit gaps.
+    /// Authoritative gaps: one span per live control
+    /// per break, with boundaries.
+    pub gaps: Vec<ResampleGap>,
+    /// Parsed context: facts plus the reader's own
+    /// fact-span view (an idle swap tick emits no fact,
+    /// so the reader spans it; the authoritative gaps
+    /// above derive from scheduled ticks plus
+    /// per-control read outcomes instead).
     pub context: Context,
     /// Tick to monotonic stamp, in record order.
     pub tick_ts: Vec<(u64, u64)>,
@@ -335,6 +380,7 @@ fn emit(out: &mut TickOutcome, tick: u64, ordinal: &mut u64, control: &'static s
         }
         Class::Skip => {
             out.skipped += 1;
+            out.skipped_controls.push(control);
         }
     }
 }
@@ -541,6 +587,7 @@ pub fn classify_tick(inputs: &ContextInputs, tick: u64) -> TickOutcome {
     let mut out = TickOutcome {
         samples: Vec::new(),
         skipped: 0,
+        skipped_controls: Vec::new(),
         dropped: 0,
         bounded: false,
     };
@@ -581,7 +628,10 @@ pub fn classify_tick(inputs: &ContextInputs, tick: u64) -> TickOutcome {
         }
         SourceRead::Denied => emit(&mut out, tick, &mut ordinal, "swap", Class::Denied),
         SourceRead::Absent => emit(&mut out, tick, &mut ordinal, "swap", Class::Unsupported),
-        SourceRead::Failed | SourceRead::Capped => out.skipped += 1,
+        SourceRead::Failed | SourceRead::Capped => {
+            out.skipped += 1;
+            out.skipped_controls.push("swap");
+        }
     }
     emit(&mut out, tick, &mut ordinal, "dump", dump_class(inputs));
     emit(
@@ -611,11 +661,15 @@ fn read_word(reader: &EvidenceReader, path: &str) -> SourceRead<String> {
 
 /// Parse `/proc/swaps` text into rows with existence.
 ///
-/// The header must lead with `Filename`; blank lines
-/// are tolerated, and every other line must carry a
-/// full table row (source, closed type, numeric size,
-/// used, and priority). A `(deleted)` marker anywhere
-/// past the source flags the stale entry and drops out
+/// The header must name the full column set
+/// (`Filename`, `Type`, `Size`, `Used`, `Priority`: a
+/// bare `Filename` lead is a foreign table); blank
+/// lines are tolerated, and every other line must
+/// carry a full table row (source, closed type,
+/// numeric size, used, and priority) with used at most
+/// size (a row claiming more used than sized is
+/// contradictory). A `(deleted)` marker anywhere past
+/// the source flags the stale entry and drops out
 /// before shape validation. Malformed rows, overlong
 /// lines, overlong sources, and NUL bytes fail the
 /// whole read closed rather than parsing a hostile
@@ -628,8 +682,13 @@ fn read_word(reader: &EvidenceReader, path: &str) -> SourceRead<String> {
 fn parse_swaps(reader: &EvidenceReader, text: &str) -> SourceRead<Vec<SwapRow>> {
     let mut lines = text.lines();
     match lines.next() {
-        Some(header) if header.starts_with("Filename") => {}
-        _ => return SourceRead::Failed,
+        Some(header) => {
+            let columns: Vec<&str> = header.split_whitespace().collect();
+            if columns != ["Filename", "Type", "Size", "Used", "Priority"] {
+                return SourceRead::Failed;
+            }
+        }
+        None => return SourceRead::Failed,
     }
     let mut rows = Vec::new();
     for line in lines {
@@ -659,10 +718,16 @@ fn parse_swaps(reader: &EvidenceReader, text: &str) -> SourceRead<Vec<SwapRow>> 
         if shaped[0] != "partition" && shaped[0] != "file" {
             return SourceRead::Failed;
         }
-        if shaped[1].parse::<u64>().is_err()
-            || shaped[2].parse::<u64>().is_err()
-            || shaped[3].parse::<i64>().is_err()
-        {
+        let (Some(size), Some(used)) = (
+            shaped[1].parse::<u64>().ok(),
+            shaped[2].parse::<u64>().ok(),
+        ) else {
+            return SourceRead::Failed;
+        };
+        if used > size {
+            return SourceRead::Failed;
+        }
+        if shaped[3].parse::<i64>().is_err() {
             return SourceRead::Failed;
         }
         let exists = !deleted && crate::platform::reader::exists_f_ok(reader, source);
@@ -773,6 +838,53 @@ fn render_snapshot(records: &[TickRecord], capture_id: &str) -> String {
     out
 }
 
+/// Derive authoritative resample gaps from scheduled
+/// ticks plus per-control read outcomes.
+///
+/// A tick covers a control when the tick sampled it
+/// (observed, denied, and unsupported samples all
+/// observe) or when the tick read swap idle (a
+/// present-but-empty table: no sample, no loss, fully
+/// observed). Skipped ticks and ticks the schedule
+/// never fired cover nothing. Each live control keeps
+/// its own covered series: consecutive covered ticks
+/// wider than the unit interval apart span one gap.
+/// Spans without both bounds (a skipped head or tail)
+/// stay refused loss, never spans. Output runs in
+/// live-control order, then tick order.
+pub fn derive_gaps(records: &[TickRecord]) -> Vec<ResampleGap> {
+    let mut gaps = Vec::new();
+    for control in LIVE_CONTROLS {
+        let mut covered: Vec<u64> = Vec::new();
+        for record in records {
+            let sampled = record
+                .samples
+                .iter()
+                .any(|sample| sample.control == *control);
+            if sampled {
+                covered.push(record.tick);
+                continue;
+            }
+            let skipped = record.skipped_controls.iter().any(|name| name == control);
+            if *control == "swap" && !skipped {
+                covered.push(record.tick);
+            }
+        }
+        covered.sort();
+        covered.dedup();
+        for pair in covered.windows(2) {
+            if pair[1].saturating_sub(pair[0]) > INTERVAL_TICKS {
+                gaps.push(ResampleGap {
+                    control,
+                    from_tick: pair[0],
+                    to_tick: pair[1],
+                });
+            }
+        }
+    }
+    gaps
+}
+
 /// Run one resample collection over recorded ticks plus
 /// the capture id for the snapshot envelope.
 ///
@@ -827,16 +939,23 @@ pub fn scan_ticks(
         "no-safe-source"
     };
     // Gap accounting persists on the count sample (the
-    // intermediate vector never leaves this module):
-    // spans plus the missed ticks inside them. Missed,
-    // skipped-interior, and cap-stopped ticks all span
-    // this way; a skipped tail with no following fact
-    // counts in refused loss instead of a span.
-    let gap_intervals = context.gaps.len() as u64;
+    // authoritative vector below, never the reader's
+    // fact spans): per-control spans plus the missed
+    // ticks inside them. Missed, skipped-interior, and
+    // cap-stopped ticks all span this way; a skipped
+    // tail with no following covered tick counts in
+    // refused loss instead of a span.
+    let gaps = derive_gaps(records);
+    let gap_intervals = gaps.len() as u64;
     let mut gap_ticks: u64 = 0;
-    for gap in &context.gaps {
-        gap_ticks = gap_ticks.saturating_add(gap.ticks.saturating_sub(INTERVAL_TICKS));
+    for gap in &gaps {
+        gap_ticks = gap_ticks.saturating_add(gap.missed());
     }
+    let usable = context
+        .facts
+        .iter()
+        .filter(|fact| fact.status == "observed")
+        .count() as u64;
     Ok(ContextScan {
         visited,
         returned: context.facts.len() as u64,
@@ -845,8 +964,10 @@ pub fn scan_ticks(
         status: "partial",
         residual,
         counts,
+        usable,
         gap_intervals,
         gap_ticks,
+        gaps,
         context,
         tick_ts,
     })
@@ -890,9 +1011,16 @@ fn context_channel(status: &str, loss: Option<u64>) -> ChannelQuality {
 /// sourceless controls omit, never zeroed. Gap spans
 /// and missed ticks always list beside the fact
 /// classes, so a missed tick persists as explicit
-/// interval accounting even with zero counted loss.
-/// The terminal still copies the session terminal,
-/// never better than proved.
+/// interval accounting even with zero counted loss,
+/// and every span persists its control plus its
+/// from/to boundary ticks (`gap-{control}-{index}-from`
+/// and `-to`, per-control indexes in tick order), so
+/// replay locates each interval and its affected
+/// control from the session alone. The usable count
+/// carries the observed (usable) facts for the mint
+/// gate; denied and unsupported facts observe
+/// unknowns. The terminal still copies the session
+/// terminal, never better than proved.
 pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource, BaselineSample) {
     let graded = if scan.status == "available" {
         "complete_for_scope"
@@ -921,20 +1049,33 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
         quality: quality.clone(),
     };
     let (swap, dump, hibernation, module) = scan.counts;
+    let mut counts = vec![
+        ("swap-facts".to_string(), swap),
+        ("dump-facts".to_string(), dump),
+        ("hibernation-facts".to_string(), hibernation),
+        ("module-facts".to_string(), module),
+        ("usable-facts".to_string(), scan.usable),
+        ("gap-intervals".to_string(), scan.gap_intervals),
+        ("gap-ticks".to_string(), scan.gap_ticks),
+    ];
+    for control in LIVE_CONTROLS {
+        for (index, gap) in scan
+            .gaps
+            .iter()
+            .filter(|gap| gap.control == *control)
+            .enumerate()
+        {
+            counts.push((format!("gap-{control}-{index}-from"), gap.from_tick));
+            counts.push((format!("gap-{control}-{index}-to"), gap.to_tick));
+        }
+    }
     let sample = BaselineSample {
         sample_id: "context-resample-count".to_string(),
         source_id: SOURCE_ID.to_string(),
         start_time: ctx.start_ns,
         end_time: ctx.end_ns,
         scope: "guest-view".to_string(),
-        counts: vec![
-            ("swap-facts".to_string(), swap),
-            ("dump-facts".to_string(), dump),
-            ("hibernation-facts".to_string(), hibernation),
-            ("module-facts".to_string(), module),
-            ("gap-intervals".to_string(), scan.gap_intervals),
-            ("gap-ticks".to_string(), scan.gap_ticks),
-        ],
+        counts,
         units: "count".to_string(),
         visited: scan.visited,
         returned: scan.returned,
@@ -952,8 +1093,10 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
 /// are omitted from counts (never zeroed), detail and
 /// aggregate grade partial with unmeasured loss, and
 /// the terminal still copies the session terminal.
-/// `visited` names the six count classes the resample
-/// would have filled; `returned` is zero.
+/// `visited` names the seven fixed count classes the
+/// resample would have filled (per-gap boundary
+/// counters list dynamically beside them); `returned`
+/// is zero.
 pub fn build_unavailable_coverage(
     residual: &str,
     ctx: &CoverageCtx,
@@ -988,9 +1131,10 @@ pub fn build_unavailable_coverage(
         counts: Vec::new(),
         units: "count".to_string(),
         // swap-facts, dump-facts, hibernation-facts,
-        // module-facts, gap-intervals, gap-ticks: the
-        // taxonomy the resample fills.
-        visited: 6,
+        // module-facts, usable-facts, gap-intervals,
+        // gap-ticks: the fixed taxonomy the resample
+        // fills.
+        visited: 7,
         returned: 0,
         bounded: false,
         atomicity: "interval".to_string(),

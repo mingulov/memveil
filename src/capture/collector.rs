@@ -3682,6 +3682,7 @@ impl Collector {
             Err(_) => context_scan::TickOutcome {
                 samples: Vec::new(),
                 skipped: 4,
+                skipped_controls: vec!["swap", "dump", "hibernation", "module"],
                 dropped: 0,
                 bounded: false,
             },
@@ -3691,6 +3692,7 @@ impl Collector {
             ts_ns: now,
             samples: outcome.samples,
             skipped: outcome.skipped,
+            skipped_controls: outcome.skipped_controls,
             dropped: outcome.dropped,
             bounded: outcome.bounded,
         }
@@ -9052,6 +9054,7 @@ mod tests {
             ts_ns: 100,
             samples: outcome.samples,
             skipped: outcome.skipped,
+            skipped_controls: outcome.skipped_controls,
             dropped: outcome.dropped,
             bounded: outcome.bounded,
         };
@@ -9207,6 +9210,7 @@ mod tests {
                 ts_ns: 1000,
                 samples: Vec::new(),
                 skipped: 0,
+                skipped_controls: Vec::new(),
                 dropped: 0,
                 bounded: false,
             });
@@ -9306,6 +9310,7 @@ mod tests {
             ts_ns: 100,
             samples: outcome.samples,
             skipped: outcome.skipped,
+            skipped_controls: outcome.skipped_controls,
             dropped: outcome.dropped,
             bounded: outcome.bounded,
         };

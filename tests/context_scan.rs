@@ -109,6 +109,7 @@ fn tick_record(inputs: &ContextInputs, tick: u64, ts_ns: u64) -> TickRecord {
         ts_ns,
         samples: out.samples,
         skipped: out.skipped,
+        skipped_controls: out.skipped_controls,
         dropped: out.dropped,
         bounded: out.bounded,
     }
@@ -936,7 +937,7 @@ fn build_unavailable_coverage_omits_unknown_counts() {
     assert_eq!(coverage.status, "unavailable");
     assert_eq!(coverage.reason, "quarantined");
     assert!(sample.counts.is_empty());
-    assert_eq!(sample.visited, 6);
+    assert_eq!(sample.visited, 7);
     assert_eq!(sample.returned, 0);
     assert_eq!(coverage.quality[0].status, "partial");
     assert_eq!(coverage.quality[0].loss, None);
