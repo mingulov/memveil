@@ -335,6 +335,18 @@ def _fake_cleanup_bin(tmp_path, umount_code):
     return bindir
 
 
+def _cleanup_func_file(tmp_path):
+    # The shipped cleanup body, extracted verbatim from
+    # the guest script (it lives below the source guard,
+    # so sourcing alone never defines it).
+    text = _script_text()
+    start = text.index("context_cleanup() {")
+    end = text.index("\nfail_context()", start)
+    path = tmp_path / "cleanup-func.sh"
+    path.write_text(text[start:end] + "\n")
+    return path
+
+
 def _drive_cleanup(tmp_path, out, bind_active, swapfile, mounts_text,
                    swaps_text, umount_code):
     mounts = tmp_path / "mounts"
@@ -345,9 +357,11 @@ def _drive_cleanup(tmp_path, out, bind_active, swapfile, mounts_text,
     if log.exists():
         log.unlink()
     bindir = _fake_cleanup_bin(tmp_path, umount_code)
+    funcfile = _cleanup_func_file(tmp_path)
     driver = (
         "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
         "ROW=probe\n"
+        "source '%s'\n"
         "source '%s'\n"
         "SHARE='%s'\n"
         "OUT='%s'\n"
@@ -359,8 +373,8 @@ def _drive_cleanup(tmp_path, out, bind_active, swapfile, mounts_text,
         "PATH='%s:'\"$PATH\"\n"
         "context_cleanup\n"
         "echo \"bind_after=$BIND_ACTIVE\"\n"
-        % (SCRIPT, tmp_path, out, bind_active, swapfile, mounts,
-           swaps, log, bindir)
+        % (SCRIPT, funcfile, tmp_path, out, bind_active, swapfile,
+           mounts, swaps, log, bindir)
     )
     proc = _drive(driver)
     assert proc.returncode == 0, (proc.returncode, proc.stderr[-800:])

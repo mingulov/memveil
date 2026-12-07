@@ -9273,7 +9273,7 @@ mod tests {
         use crate::capture::exposure_context_scan::derive_gaps;
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.context_cell = "ordinary-linux".to_string();
-        cfgcontext_root = context_fixture("full");
+        cfg.context_root = context_fixture("full");
         let mut collector = Collector::new(cfg);
         let mut clock = ScriptClock::new();
         clock.add(1000);
