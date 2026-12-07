@@ -53,17 +53,21 @@ check_digest() {
 
 export_strace_watches() {
     # Derived counts over the raw strace.log the host
-    # judges beside. Every bpf-family call line starts
-    # with the tracer pid; resumed lines pair with an
-    # unfinished line that already matched, so each call
-    # counts once.
+    # judges beside. strace pads the pid-to-call gap,
+    # so the call column match allows spaces; resumed
+    # lines pair with an unfinished line that already
+    # matched, so each call counts once. Output creation
+    # matches the absolute capture path plus
+    # dirfd-relative mkdir/open of its basename (Rust
+    # issues mkdirat/openat against the parent fd).
     [ -f "$OUT/strace.log" ] || fail "strace produced no log"
-    BPF_LINES=$(grep -cE "^[0-9]+ (bpf|perf_event_open)\(" \
+    BPF_LINES=$(grep -cE "^[0-9]+ +(bpf|perf_event_open)\(" \
         "$OUT/strace.log" 2> /dev/null || true)
     echo "bpf_lines=$BPF_LINES" > "$OUT/attach-watch" \
         || fail "attach-watch failed"
-    CAP_REFS=$(grep -c -F "$CAP" "$OUT/strace.log" \
-        2> /dev/null || true)
+    CAP_BASE=${CAP##*/}
+    CAP_REFS=$(grep -cE "(mkdir|mkdirat|openat)\([^)]*\"$CAP_BASE\"|$CAP" \
+        "$OUT/strace.log" 2> /dev/null || true)
     echo "cap_refs=$CAP_REFS" > "$OUT/output-watch" \
         || fail "output-watch failed"
 }
