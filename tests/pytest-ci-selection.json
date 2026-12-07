@@ -111,6 +111,7 @@
     "tests/vm/test_mint_record3.py",
     "tests/vm/test_oracle_ledger.py",
     "tests/vm/test_output_stall.py",
+    "tests/vm/test_p10_tracer.py",
     "tests/vm/test_peer_oracle.py",
     "tests/vm/test_pool_read_oracle.py",
     "tests/vm/test_profile_semantics.py",
