@@ -137,8 +137,9 @@ def check(name, cond, detail=""):
     return bool(cond)
 
 
-def consumer_run(args, timeout=120):
-    return core.run([core.CONSUMER_RELEASE] + args,
+def consumer_run(args, timeout=120, binary=None):
+    exe = binary or core.CONSUMER_RELEASE
+    return core.run([exe] + args,
                     timeout=timeout)
 
 
@@ -256,18 +257,29 @@ def self_test_gate_constants():
 # -- Unarmed self-test: consumer build + layouts ----------------
 
 def self_test_consumer_build():
-    """Release consumer builds pinned; its self-check is green."""
+    """Release consumer builds pinned; its self-check is green.
+
+    Returns (ok, binary): every later offline check runs
+    the built executable, never the assumed in-tree path,
+    so an alternate target dir cannot silently validate
+    stale bytes. On a failed build the path falls back to
+    the in-tree default so the later checks still execute
+    (and fail loudly when it is absent).
+    """
     try:
         built = core.build_consumer()
     except ValueError as exc:
-        return check("build-consumer", False, str(exc)[:300])
+        return (check("build-consumer", False,
+                      str(exc)[:300]),
+                core.CONSUMER_RELEASE)
     ok = True
     ok = check("build-consumer", os.path.isfile(built["path"])) and ok
     ok = check("build-aya-pin",
                built["build"]["locked"].get("aya") == "0.14.0"
                and built["build"]["locked"].get("aya-obj") == "0.3.0",
                "%r" % (built["build"]["locked"],)) and ok
-    proc = consumer_run(["--self-check"])
+    proc = consumer_run(["--self-check"],
+                        binary=built["path"])
     ok = check("build-self-check",
                proc.returncode == 0 and "ok" in proc.stdout,
                (proc.stdout + proc.stderr).strip()[-200:]) and ok
@@ -275,13 +287,14 @@ def self_test_consumer_build():
     digest_proc = consumer_run(
         ["--verify-layout",
          str(REPO / "tests/vm/fixtures/aya/swiotlb_lifecycle.bpf.o"),
-         "mv_lifecycle"])
+         "mv_lifecycle"],
+        binary=built["path"])
     parsed = core.parse_verify_layout(digest_proc.stdout)
     ok = check("build-sha-agrees",
                parsed["sha256"] == sha_file(
                    str(REPO / "tests/vm/fixtures/aya/swiotlb_lifecycle.bpf.o"))
                == core.FIXTURE_LC_SHA256) and ok
-    return ok
+    return ok, built["path"]
 
 
 LAYOUT_WANT = {
@@ -349,14 +362,15 @@ LAYOUT_WANT = {
 }
 
 
-def self_test_layouts(tmp, pairs):
+def self_test_layouts(tmp, pairs, binary=None):
     """Both layouts verified against pinned bytes, offline."""
     rings = {"lc": "mv_lifecycle", "cp": "mv_copies"}
     ok = True
     for (name, channel), want in sorted(LAYOUT_WANT.items()):
         proc = consumer_run(["--verify-layout",
                              pairs[name][channel]["path"],
-                             rings[channel]])
+                             rings[channel]],
+                            binary=binary)
         parsed = core.parse_verify_layout(proc.stdout)
         tag = "layout-%s-%s" % (name, channel)
         good = proc.returncode == 0 and parsed["verdict"] == "PASS"
@@ -381,7 +395,7 @@ def self_test_layouts(tmp, pairs):
 
 # -- Unarmed self-test: refusals --------------------------------
 
-def self_test_wrong_pair(pairs):
+def self_test_wrong_pair(pairs, binary=None):
     """Wrong-pair refusals through the real consume entrypoint.
 
     The digest and family gates fire before any privilege or
@@ -414,19 +428,21 @@ def self_test_wrong_pair(pairs):
          "exactly the mv_lifecycle program set"),
     ]
     for name, argv, want in cases:
-        proc = consumer_run(argv)
+        proc = consumer_run(argv, binary=binary)
         ok = check("refuse-%s" % name,
                    proc.returncode == 1 and want in proc.stdout,
                    "exit=%d %s" % (proc.returncode,
                                    proc.stdout.strip()[-160:])) and ok
     proc = consumer_run(["--verify-layout",
-                         pairs["c9"]["cp"]["path"], "mv_lifecycle"])
+                         pairs["c9"]["cp"]["path"], "mv_lifecycle"],
+                        binary=binary)
     ok = check("refuse-cross-channel",
                proc.returncode == 1
                and "neither family" in proc.stdout,
                "exit=%d" % proc.returncode) and ok
     proc = consumer_run(["--verify-layout",
-                         pairs["baseline"]["lc"]["path"], "mv_copies"])
+                         pairs["baseline"]["lc"]["path"], "mv_copies"],
+                        binary=binary)
     ok = check("refuse-cross-channel-legacy",
                proc.returncode == 1
                and "neither family" in proc.stdout,
@@ -472,7 +488,7 @@ def cp_window():
     return wire, counts
 
 
-def self_test_replay(tmp):
+def self_test_replay(tmp, binary=None):
     """Replay determinism + gate-shape checks on synthetic logs."""
     ok = True
     wire, counts, _sizes = lc_window()
@@ -483,7 +499,8 @@ def self_test_replay(tmp):
     for i in range(2):
         out = os.path.join(tmp, "lc%d.txt" % i)
         proc = consumer_run(["--replay", wire_path, "mv_lifecycle",
-                             out, "--counts", counts_text])
+                             out, "--counts", counts_text],
+                            binary=binary)
         outs.append(out)
         ok = check("replay-lc-exit-%d" % i, proc.returncode == 0,
                    proc.stdout.strip()[-200:]) and ok
@@ -508,7 +525,8 @@ def self_test_replay(tmp):
     for i in range(2):
         out = os.path.join(tmp, "cp%d.txt" % i)
         proc = consumer_run(["--replay", wire_path, "mv_copies",
-                             out, "--counts", counts_text])
+                             out, "--counts", counts_text],
+                            binary=binary)
         outs.append(out)
         ok = check("replay-cp-exit-%d" % i, proc.returncode == 0,
                    proc.stdout.strip()[-200:]) and ok
@@ -521,7 +539,7 @@ def self_test_replay(tmp):
     return ok
 
 
-def self_test_malformed(tmp):
+def self_test_malformed(tmp, binary=None):
     """Malformed-wire refusals: exit 1 with a retained summary."""
     ok = True
     base_wire, _, _ = lc_window()
@@ -550,7 +568,8 @@ def self_test_malformed(tmp):
         open(wire_path, "wb").write(wire)
         out = os.path.join(tmp, "bad-%s.txt" % name)
         proc = consumer_run(["--replay", wire_path, ring, out,
-                             "--counts", "1,512,1,512,0,0"])
+                             "--counts", "1,512,1,512,0,0"],
+                            binary=binary)
         text = open(out).read() if os.path.isfile(out) else ""
         ok = check("malformed-%s" % name,
                    proc.returncode == 1 and marker in text
@@ -569,13 +588,14 @@ def self_test_cargo_unit():
     return check("cargo-unit", proc.returncode == 0, tail[-200:])
 
 
-def self_test_host_btf():
+def self_test_host_btf(binary=None):
     """Resolver proof on live host BTF bytes (unprivileged read)."""
     path = "/sys/kernel/btf/vmlinux"
     if not os.access(path, os.R_OK):
         print("ok host-btf SKIP (no readable host BTF)")
         return True
-    proc = consumer_run(["--resolve-copy-table"])
+    proc = consumer_run(["--resolve-copy-table"],
+                        binary=binary)
     lines = proc.stdout.strip().split("\n")
     fields = [line for line in lines if line.startswith("fields: ")]
     dirs = [line for line in lines if line.startswith("dirs: ")]
@@ -2687,15 +2707,23 @@ def self_test_identity():
 
 # -- Unarmed self-test: q3 mode --------------------------------
 
-def replay_window(tmp, tag, wire, ring, total, total_bytes):
-    """Replay one wire window through the real consumer."""
+def replay_window(tmp, tag, wire, ring, total, total_bytes,
+                  binary=None):
+    """Replay one wire window through the real consumer.
+
+    binary names the built executable under check; without
+    it the call falls back to the in-tree path (kept only
+    for out-of-band callers — the self-test always passes
+    the build it just stamped).
+    """
     wire_path = os.path.join(tmp, "%s.wire" % tag)
     open(wire_path, "wb").write(wire)
     out = os.path.join(tmp, "%s.txt" % tag)
     proc = consumer_run(["--replay", wire_path, ring, out,
                          "--counts", "%d,%d,%d,%d,0,0"
                          % (total, total_bytes, total,
-                            total_bytes)])
+                            total_bytes)],
+                        binary=binary)
     if proc.returncode != 0:
         raise ValueError("replay %s failed: %s"
                          % (tag, proc.stdout.strip()[-200:]))
@@ -2789,7 +2817,7 @@ def write_oracle_log(path, ops):
             handle.write("[    5.123456] %s\n" % line)
 
 
-def synth_q3_leg(tmp, name, miss_unmaps=0):
+def synth_q3_leg(tmp, name, miss_unmaps=0, binary=None):
     """One coherent synthetic q3 leg, replay-generated.
 
     miss_unmaps releases report gen 0 (misses): closure,
@@ -2818,7 +2846,8 @@ def synth_q3_leg(tmp, name, miss_unmaps=0):
         seq += 1
     lc_bytes = 2 * sum(sizes)
     lc = replay_window(tmp, "%s-p1-lc" % name, wire,
-                       "mv_lifecycle", 2 * ops, lc_bytes)
+                       "mv_lifecycle", 2 * ops, lc_bytes,
+                       binary=binary)
     wire = b""
     seq = 0
     cp_bytes = 0
@@ -2841,14 +2870,14 @@ def synth_q3_leg(tmp, name, miss_unmaps=0):
         cp_bytes += req
         seq += 1
     cp = replay_window(tmp, "%s-p1-cp" % name, wire, "mv_copies",
-                       seq, cp_bytes)
+                       seq, cp_bytes, binary=binary)
     oracle = os.path.join(tmp, "%s-p1-oracle.log" % name)
     write_oracle_log(oracle, ops)
     c0a = replay_window(
         tmp, "%s-c0a-lc" % name,
         core.encode_lc(1, True, False, 1, 0, 100, 512, 7)
         + core.encode_lc(2, True, True, 1, 1, 200, 512, 7),
-        "mv_lifecycle", 2, 1024)
+        "mv_lifecycle", 2, 1024, binary=binary)
     # The held release is op 1's (size 1024, dir 2): the
     # unmap probe emits the call's direction on every
     # unmap record, including gen-0 misses, so an honest
@@ -2857,7 +2886,7 @@ def synth_q3_leg(tmp, name, miss_unmaps=0):
         tmp, "%s-c0b-lc" % name,
         core.encode_lc(2, True, True, 2, 0, 100, 1024, 0,
                        miss=True),
-        "mv_lifecycle", 1, 1024)
+        "mv_lifecycle", 1, 1024, binary=binary)
     # The 2-op control script, in module order: op 0 runs
     # and releases, op 1 syncs twice and stays held-open
     # until the rmmod exit-release, then the completion
@@ -2894,7 +2923,7 @@ def synth_q3_leg(tmp, name, miss_unmaps=0):
             "%s-p1-oracle.log" % name: Path(oracle)}
 
 
-def synth_full_leg(tmp, name):
+def synth_full_leg(tmp, name, binary=None):
     """One coherent synthetic full leg, replay-generated.
 
     Controls plus the quiet phase come from the q3 leg;
@@ -2904,7 +2933,7 @@ def synth_full_leg(tmp, name):
     script, and sidecars proving the flood flowed inside
     the oracle window.
     """
-    files = synth_q3_leg(tmp, name)
+    files = synth_q3_leg(tmp, name, binary=binary)
     wire = b""
     seq = 0
     for i in range(100):
@@ -2916,7 +2945,8 @@ def synth_full_leg(tmp, name):
                                3000 + seq, 512, i + 1)
         seq += 1
     lc2 = replay_window(tmp, "%s-p2-lc" % name, wire,
-                        "mv_lifecycle", 200, 200 * 512)
+                        "mv_lifecycle", 200, 200 * 512,
+                        binary=binary)
     wire = b""
     seq = 0
     cp_bytes = 0
@@ -2932,7 +2962,8 @@ def synth_full_leg(tmp, name):
         cp_bytes += 1024
         seq += 1
     cp2 = replay_window(tmp, "%s-p2-cp" % name, wire,
-                        "mv_copies", seq, cp_bytes)
+                        "mv_copies", seq, cp_bytes,
+                        binary=binary)
     oracle2 = os.path.join(tmp, "%s-p2-oracle.log" % name)
     write_oracle_log(oracle2, core.P2_OPS)
     bpf = os.path.join(tmp, "%s-bpftrace.txt" % name)
@@ -2965,7 +2996,7 @@ def synth_full_leg(tmp, name):
     return files
 
 
-def self_test_q3_mode(tmp, pairs):
+def self_test_q3_mode(tmp, pairs, binary=None):
     """Q3 selection: legs judge without p2 files or comparison."""
     from types import SimpleNamespace
     ok = True
@@ -2980,8 +3011,9 @@ def self_test_q3_mode(tmp, pairs):
                            for n in q3)) and ok
     ok = check("q3-full-untouched", len(EXPORT_NAMES) == 33
                and "progress.log" in full) and ok
-    base = synth_q3_leg(tmp, "baseline")
-    c9 = synth_q3_leg(tmp, "c9", miss_unmaps=50)
+    base = synth_q3_leg(tmp, "baseline", binary=binary)
+    c9 = synth_q3_leg(tmp, "c9", miss_unmaps=50,
+                      binary=binary)
     bad, metrics = judge_q3_leg(base, "baseline", "syn-base")
     ok = check("q3-leg-pass", bad == []
                and metrics == {"M": 0, "D": 400},
@@ -3196,10 +3228,10 @@ def self_test_q3_mode(tmp, pairs):
     return ok
 
 
-def self_test_full_mode(tmp):
+def self_test_full_mode(tmp, binary=None):
     """Full-mode judge: honest legs pass, lossy legs refuse."""
     ok = True
-    base = synth_full_leg(tmp, "baseline")
+    base = synth_full_leg(tmp, "baseline", binary=binary)
     bad, metrics = judge_leg(base, "baseline", "syn-full")
     ok = check("full-leg-pass", bad == []
                and metrics["M"] == 0 and metrics["D"] == 200,
@@ -4316,7 +4348,8 @@ def run_self_test(work=None):
     try:
         ok = self_test_pins() and ok
         ok = self_test_gate_constants() and ok
-        ok = self_test_consumer_build() and ok
+        build_ok, consumer = self_test_consumer_build()
+        ok = build_ok and ok
         try:
             pairs = core.materialize(
                 str(REPO), os.path.join(tmp, "pairs"))
@@ -4324,23 +4357,26 @@ def run_self_test(work=None):
             ok = check("materialize", False, str(exc)) and ok
             pairs = None
         if pairs is not None:
-            ok = self_test_layouts(tmp, pairs) and ok
-            ok = self_test_wrong_pair(pairs) and ok
+            ok = self_test_layouts(tmp, pairs,
+                                   binary=consumer) and ok
+            ok = self_test_wrong_pair(pairs,
+                                      binary=consumer) and ok
             ok = self_test_manifest(tmp, pairs) and ok
             ok = self_test_guest_oracle(tmp, pairs) and ok
             ok = self_test_armed_entry(tmp, pairs) and ok
-        ok = self_test_replay(tmp) and ok
-        ok = self_test_malformed(tmp) and ok
+        ok = self_test_replay(tmp, binary=consumer) and ok
+        ok = self_test_malformed(tmp, binary=consumer) and ok
         ok = self_test_cargo_unit() and ok
-        ok = self_test_host_btf() and ok
+        ok = self_test_host_btf(binary=consumer) and ok
         ok = self_test_judge() and ok
         ok = self_test_compare() and ok
         ok = self_test_forensics(tmp) and ok
         ok = self_test_identity() and ok
         ok = self_test_clean_tree(tmp) and ok
         if pairs is not None:
-            ok = self_test_q3_mode(tmp, pairs) and ok
-        ok = self_test_full_mode(tmp) and ok
+            ok = self_test_q3_mode(tmp, pairs,
+                                   binary=consumer) and ok
+        ok = self_test_full_mode(tmp, binary=consumer) and ok
         ok = self_test_guest_argv() and ok
         ok = self_test_cmdline_budget(tmp) and ok
         ok = self_test_oracle_capacity(tmp) and ok
