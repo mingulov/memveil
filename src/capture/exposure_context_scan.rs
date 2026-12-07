@@ -564,10 +564,10 @@ pub fn classify_tick(inputs: &ContextInputs, tick: u64) -> TickOutcome {
                         if resolved { "resolved" } else { "unresolved" }.to_string(),
                     ),
                 ];
-                if !row.deleted {
-                    if let Some(name) = sanitize_name(&row.source) {
-                        detail.push(("name".to_string(), name));
-                    }
+                if !row.deleted
+                    && let Some(name) = sanitize_name(&row.source)
+                {
+                    detail.push(("name".to_string(), name));
                 }
                 out.samples.push(BuiltSample {
                     sample_id: format!("swap-{tick}-{ordinal}"),
@@ -647,7 +647,7 @@ fn parse_swaps(reader: &EvidenceReader, text: &str) -> SourceRead<Vec<SwapRow>> 
             return SourceRead::Failed;
         }
         let rest = &fields[1..];
-        let deleted = rest.iter().any(|field| *field == "(deleted)");
+        let deleted = rest.contains(&"(deleted)");
         let shaped: Vec<&str> = rest
             .iter()
             .filter(|field| **field != "(deleted)")
