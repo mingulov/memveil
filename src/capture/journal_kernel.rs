@@ -541,3 +541,37 @@ impl JournalSource for JournalKernel {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_object_charge_matches_frozen_formula() {
+        // The B0 accounting formula applied to the fixed
+        // eight-map geometry: ringbuf at byte size; array and
+        // hash at max entries times key plus value (keys
+        // count); per-CPU values times the possible-CPU
+        // count. Any geometry drift breaks this pin, and the
+        // catalog declaration must match it exactly.
+        let mut nonpercpu: u64 = 0;
+        let mut percpu_per_cpu: u64 = 0;
+        for (name, map_type, key, value, max) in EXPECTED_MAPS {
+            let (key, value, max) = (u64::from(key), u64::from(value), u64::from(max));
+            if map_type == BPF_MAP_TYPE_RINGBUF {
+                assert_eq!((key, value), (0, 0), "{name} ring geometry");
+                nonpercpu += max;
+            } else if map_type == BPF_MAP_TYPE_PERCPU_ARRAY {
+                nonpercpu += max * key;
+                percpu_per_cpu += max * value;
+            } else if map_type == BPF_MAP_TYPE_ARRAY || map_type == BPF_MAP_TYPE_HASH {
+                nonpercpu += max * (key + value);
+            } else {
+                panic!("{name} has an unchargeable map type {map_type}");
+            }
+        }
+        assert_eq!(EXPECTED_MAPS.len(), 8);
+        assert_eq!(nonpercpu, 8_815_120);
+        assert_eq!(percpu_per_cpu, 8);
+    }
+}

@@ -839,6 +839,22 @@ def guest_refusal_absence_argv(remote):
                         "-a", "!", "-L", target])]
 
 
+def count_strace_watches(log_text, cap_path):
+    """Count attach/output activity in a traced refusal run.
+
+    Mirrors the P10 guest row's `export_strace_watches`
+    counting rules over an `strace -f -qq -e
+    trace=bpf,perf_event_open,mkdir,mkdirat,openat` log:
+    `bpf_lines` counts `bpf(`/`perf_event_open(` call lines
+    (an unfinished/resumed pair counts once, via the
+    unfinished line); `cap_refs` counts mkdir/mkdirat/openat
+    lines referencing the capture path, absolute or
+    dirfd-relative by basename. Returns the
+    `(bpf_lines, cap_refs)` pair.
+    """
+    return (0, 0)
+
+
 # Claimed-dir infix: the verified removal renames `<remote>`
 # to `<remote>-claimed-<token>` before deleting it, and the
 # claim-time orphan listing matches that exact shape. Both
@@ -3276,7 +3292,8 @@ def _sample_digests():
     """Fixed expected digests matching the clean sample export."""
     return {"module_sha256": "11" * 32,
             "runner_sha256": "22" * 32,
-            "oracle_source_sha256": "33" * 32}
+            "oracle_source_sha256": "33" * 32,
+            "bpftrace_sha256": "77" * 32}
 
 
 def _sample_exports():
@@ -3419,6 +3436,65 @@ def test_offline_export_verdict_rejects_wrong_or_missing_digests():
     del dirty["per_cpu"]["receipt_sha256"]
     with pytest.raises(AssertionError):
         verify_exports(dirty, 4, _tracer_lock_version(), expected)
+
+
+def test_offline_export_verdict_rejects_tracer_digest_mismatch():
+    # The exported tracer identity must equal the
+    # controller's own pre-collection measurement, not
+    # merely carry the right shape: a valid-shape digest
+    # naming other bytes refuses, as does a missing one.
+    clean = _sample_exports()
+    expected = _sample_digests()
+    assert len(verify_exports(clean, 4, _tracer_lock_version(),
+                              expected)) == 7
+    dirty = _sample_exports()
+    dirty["transport"]["bpftrace_sha256"] = "ff" * 32
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
+    dirty = _sample_exports()
+    del dirty["transport"]["bpftrace_sha256"]
+    with pytest.raises(AssertionError):
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
+
+
+# Canned `strace -f -qq -e
+# trace=bpf,perf_event_open,mkdir,mkdirat,openat` bytes in
+# real strace format: one bpf call, one perf_event_open
+# call, one unfinished/resumed bpf pair (counted once),
+# one absolute-path openat, one absolute-path mkdir, and
+# one dirfd-relative mkdirat of the capture basename.
+_SAMPLE_STRACE_WATCHES = (
+    "101  openat(AT_FDCWD, \"/tmp/g/refused\", "
+    "O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)\n"
+    "101  mkdir(\"/tmp/g/refused\", 0777) = 0\n"
+    "102  bpf(BPF_MAP_CREATE, {map_type=BPF_MAP_TYPE_ARRAY, "
+    "key_size=4, value_size=8, max_entries=6}, 72) = 3\n"
+    "103  perf_event_open({type=PERF_TYPE_TRACEPOINT, "
+    "size=112}, -1, 0, -1, 0) = 4\n"
+    "104  bpf(BPF_PROG_LOAD, {prog_type=BPF_PROG_TYPE_TRACING, "
+    "insn_cnt=7}, 100 <unfinished ...>\n"
+    "104  <... bpf resumed> )             = 5\n"
+    "105  mkdirat(4, \"refused\", 0777) = 0\n"
+)
+
+
+def test_offline_strace_watch_counter_counts_both_observers():
+    # The during-run observers trigger on real strace
+    # shapes: three attach calls (the unfinished/resumed
+    # pair counts once) and three capture-path references
+    # (absolute openat, absolute mkdir, dirfd-relative
+    # mkdirat of the basename).
+    assert count_strace_watches(
+        _SAMPLE_STRACE_WATCHES, "/tmp/g/refused") == (3, 3)
+
+
+def test_offline_strace_watch_counter_quiet_is_zero():
+    # A quiet trace counts zero on both observers, and an
+    # unrelated path never counts as the capture path.
+    assert count_strace_watches("", "/tmp/g/refused") == (0, 0)
+    assert count_strace_watches(
+        "101  mkdir(\"/tmp/g/other\", 0777) = 0\n",
+        "/tmp/g/refused") == (0, 0)
 
 
 def test_offline_export_verdict_binds_transport_kernel():

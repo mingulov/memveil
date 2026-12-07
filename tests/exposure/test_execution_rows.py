@@ -243,8 +243,66 @@ def test_aggregate_memory_rule():
     assert rule["ceiling_bytes"] == 1073741824, rule
     assert "possible" in rule["formula"].lower(), rule
     assert rule["current"]["ordinary_maps_rings"] == 76439872, rule
-    assert rule["current"]["journal_maps_rings_nonpercpu"] == 8815008, rule
+    assert rule["current"]["journal_maps_rings_nonpercpu"] == 8815120, rule
     assert rule["current"]["journal_percpu_bytes_per_cpu"] == 8, rule
+
+
+def test_journal_charge_counts_array_keys():
+    # The frozen formula charges keys and values: the fixed
+    # eight-map journal object declares 8,815,120 non-per-CPU
+    # bytes plus 8 per possible CPU (control 52 + counts 180
+    # + sequence key 4 + tasks 196,608 + ops 229,376 +
+    # symbols 280 + ring 8,388,608 + offs 12). The loader's
+    # eight-map geometry check verifies the fixed object
+    # only, so the guard requires a full-map preflight for
+    # alternate objects; the rule text says so.
+    section = execution()
+    rule = section["reservations"]["aggregate_memory"]
+    current = rule["current"]
+    assert current["journal_maps_rings_nonpercpu"] == 8815120, rule
+    assert current["journal_percpu_bytes_per_cpu"] == 8, rule
+    assert "preflight" in rule["rule"].lower(), rule
+    assert "alternate" in rule["rule"].lower(), rule
+
+
+def test_journal_runtime_refusal_row():
+    # The ordinary journal surface has two refusal routes:
+    # the provisional default refuses binding, and an
+    # explicit otherwise-matching production selection
+    # without runtime evidence refuses at the runtime leg
+    # with its own code. Both active revisions carry
+    # evidence; the binding row's stale no-shipped-profile
+    # rationale stands superseded.
+    section = execution()
+    active = active_revisions(section["rows"])
+    bind_key = ("conversion-journal-conversion-requests-"
+                "ordinary-linux-7.2-refuse-binding")
+    assert bind_key in active, active
+    bound = active[bind_key]
+    assert bound["revision"] == 2, bound
+    assert bound["id"] == bind_key + "-r2", bound
+    assert bound["supersedes"] == bind_key + "-r1", bound
+    assert bound["expected"]["verdict"] == "refusal", bound
+    assert bound["expected"]["code"] == \
+        "journal_profile_not_admitted", bound
+    assert "no shipped admitted profile" not in \
+        bound.get("note", "").lower(), bound
+    assert bound.get("evidence"), bound
+    retired = [entry for entry in section["rows"]
+               if entry["id"] == bound["supersedes"]]
+    assert len(retired) == 1, retired
+    assert retired[0]["revision"] == 1, retired[0]
+    runtime_key = ("conversion-journal-conversion-requests-"
+                   "ordinary-linux-7.2-refuse-runtime")
+    assert runtime_key in active, active
+    runtime = active[runtime_key]
+    assert runtime["revision"] == 1, runtime
+    assert runtime["id"] == runtime_key + "-r1", runtime
+    assert runtime["supersedes"] is None, runtime
+    assert runtime["expected"]["verdict"] == "refusal", runtime
+    assert runtime["expected"]["code"] == \
+        "journal_runtime_technology_not_bound", runtime
+    assert runtime.get("evidence"), runtime
 
 
 def test_combined_cells_maximal():

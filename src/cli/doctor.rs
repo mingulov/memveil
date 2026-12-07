@@ -2565,17 +2565,13 @@ mod tests {
 
     #[test]
     fn exit_journal_admission_protocol() {
-        // Recognized journal names answer admission via exit 3
-        // (unsupported: the frozen admission code for the journal,
-        // no record channel for observe); unknown ids stay a
-        // usage error (exit 2). The live-campaign probe maps 3
-        // to SKIP-with-reason and any other failure to fail.
+        // Channel-less names answer via exit 3 (unsupported:
+        // no record channel for observe and unwired ids);
+        // unknown ids stay a usage error (exit 2). The
+        // live-campaign probe maps 3 to SKIP-with-reason and
+        // any other failure to fail. The journal has its own
+        // admission-wired row (see below), not this arm.
         for (cap, reason, code) in [
-            (
-                "conversion-journal",
-                "journal_profile_not_admitted",
-                "unsupported",
-            ),
             (
                 "conversion-observe",
                 "capability conversion-observe has no record channel",
@@ -2611,6 +2607,38 @@ mod tests {
             &elf("cp-ok.o"),
         );
         assert_eq!(run_doctor_opts(&bad), 2);
+    }
+
+    #[test]
+    fn doctor2_journal_default_refuses_through_admission() {
+        // The journal row judges the default selection through
+        // record admission (passive: no load, no attach): on
+        // this ordinary fixture the provisional default
+        // refuses with the binding code and the failed gate
+        // as remedy — unavailable, never unsupported — and
+        // the verdict refuses with it. Exit 3 either way, so
+        // the live-campaign probe mapping is unchanged.
+        let opts = doctor2_opts(
+            fx("ordinary-7.0"),
+            profiles_dir(),
+            "conversion-journal",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "conversion-journal");
+        assert_eq!(rep.caps[0].status, "unavailable");
+        assert_eq!(rep.caps[0].reason, "journal_profile_not_admitted");
+        assert_eq!(rep.caps[0].reason_code, "profile");
+        assert!(
+            rep.caps[0].remedy.contains("not admitted"),
+            "journal remedy names the gate: {}",
+            rep.caps[0].remedy
+        );
+        assert_eq!(rep.verdict, "unavailable");
+        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
     }
 
     #[test]

@@ -143,3 +143,73 @@ pub fn encode_caller_range(value: CallerRange) -> Vec<u8> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listing() -> String {
+        // Ten finite labels at ascending addresses with one
+        // trailing symbol bounding the last range. Owned
+        // labels (1-2) resolve only under stability.
+        [
+            "ffffffff81000000 t mv_command_set [memveil_region_oracle]",
+            "ffffffff81001000 t mv_restore [memveil_region_oracle]",
+            "ffffffff81002000 t swiotlb_init_late",
+            "ffffffff81003000 t swiotlb_alloc_tlb",
+            "ffffffff81004000 t swiotlb_free_tlb",
+            "ffffffff81005000 t swiotlb_exit",
+            "ffffffff81006000 t dma_set_decrypted",
+            "ffffffff81007000 t dma_set_encrypted",
+            "ffffffff81008000 t dma_direct_alloc",
+            "ffffffff81009000 t dma_direct_free",
+            "ffffffff8100a000 t next_symbol",
+        ]
+        .join("\n")
+    }
+
+    #[test]
+    fn owned_labels_zero_without_stability() {
+        // Shipping record asserts no owned module, so the
+        // owned labels stay zeroed (unresolved) even when
+        // uniquely present, while the other eight resolve.
+        // The Leg C witness relies on this shape: driven
+        // tuples carry unresolved callers, attributed by
+        // exact tuple-set agreement plus the tracer
+        // counters, never by an owned label.
+        let ranges = resolve_caller_ranges(&listing(), false).expect("listing resolves");
+        assert_eq!(ranges.len(), 10);
+        for (index, range) in ranges.iter().enumerate() {
+            if index < 2 {
+                assert_eq!(
+                    *range,
+                    CallerRange {
+                        start: 0,
+                        end: 0,
+                        ambiguous: false
+                    }
+                );
+            } else {
+                assert_ne!(range.start, 0, "label {} unresolved", index + 1);
+                assert!(range.end > range.start, "label {} unbounded", index + 1);
+                assert!(!range.ambiguous, "label {} ambiguous", index + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn owned_labels_resolve_under_stability() {
+        // The stability flag is the only gate on the owned
+        // labels: with it, all ten resolve from the same
+        // listing.
+        let ranges = resolve_caller_ranges(&listing(), true).expect("listing resolves");
+        assert_eq!(ranges.len(), 10);
+        for (index, range) in ranges.iter().enumerate() {
+            assert_ne!(range.start, 0, "label {} unresolved", index + 1);
+            assert!(range.end > range.start, "label {} unbounded", index + 1);
+            assert!(!range.ambiguous, "label {} ambiguous", index + 1);
+        }
+        assert_eq!(ranges[0].start, 0xffffffff81000000);
+        assert_eq!(ranges[0].end, 0xffffffff81001000);
+    }
+}

@@ -299,6 +299,45 @@ mod tests {
     use crate::model::journal::journal_admission as declared_admission;
 
     fn bound_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
+        // Admitted production bindings: the SNP id with the
+        // admitted class, the declared `snp` technology, and
+        // matching SNP runtime evidence. The provisional id
+        // never admits (see below), so every Ready path pins
+        // through this production shape.
+        let binding = JournalProfileBinding {
+            profile_id: "linux-7.0.14-x86-journal-snp".to_string(),
+            status: "admitted".to_string(),
+            evidence_class: "admitted".to_string(),
+            required_technology: "snp".to_string(),
+            architecture: "x86_64".to_string(),
+            page_size: 4096,
+            callers_admitted: true,
+            config_sha256: "aa".to_string(),
+            btf_sha256: "bb".to_string(),
+            object_sha256: "cc".to_string(),
+        };
+        let evidence = JournalRuntimeEvidence {
+            release: "9.9.9-test".to_string(),
+            architecture: "x86_64".to_string(),
+            page_size: 4096,
+            config_sha256: "aa".to_string(),
+            btf_sha256: "bb".to_string(),
+            object_sha256: "cc".to_string(),
+            guest_tech: "snp".to_string(),
+            guest_conflict: String::new(),
+        };
+        (binding, evidence)
+    }
+
+    fn snp_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
+        bound_pair()
+    }
+
+    fn provisional_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
+        // A provisional-id binding with the most favorable
+        // declarations possible: admitted status word and
+        // exactly rebound legs. Shipping dispatch still
+        // refuses the provisional id itself.
         let binding = JournalProfileBinding {
             profile_id: "linux-7.0.14-x86-journal-provisional".to_string(),
             status: "admitted".to_string(),
@@ -321,15 +360,6 @@ mod tests {
             guest_tech: "ordinary".to_string(),
             guest_conflict: String::new(),
         };
-        (binding, evidence)
-    }
-
-    fn snp_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
-        let (mut binding, mut evidence) = bound_pair();
-        binding.profile_id = "linux-7.0.14-x86-journal-snp".to_string();
-        binding.evidence_class = "admitted".to_string();
-        binding.required_technology = "snp".to_string();
-        evidence.guest_tech = "snp".to_string();
         (binding, evidence)
     }
 
@@ -397,16 +427,67 @@ mod tests {
                 }
             }
         }
-        // No declared technology skips the leg: the
-        // provisional pair admits on ordinary evidence.
-        let (binding, evidence) = bound_pair();
+        // No declared technology on a production binding
+        // refuses: production profiles must declare and bind
+        // runtime evidence, never skip the leg.
+        let (mut binding, evidence) = snp_pair();
+        binding.required_technology.clear();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+                assert_eq!(
+                    refusal.reason, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND,
+                    "undeclared production technology must refuse at the runtime leg"
+                );
+                assert!(!refusal.fix.is_empty());
+            }
+            JournalDispatch::Ready(_) => panic!("undeclared production technology admitted"),
+        }
+    }
+
+    #[test]
+    fn provisional_profile_refuses_despite_admitted_status() {
+        // The provisional id never admits in shipping
+        // dispatch, even with an admitted status word and
+        // exactly rebound legs: a profile edit alone (or a
+        // misplaced document) cannot reach native startup.
+        let (binding, evidence) = provisional_pair();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+                assert_eq!(refusal.reason, JOURNAL_PROFILE_NOT_ADMITTED);
+                assert!(refusal.fix.contains("not admitted"), "{}", refusal.fix);
+            }
+            JournalDispatch::Ready(_) => panic!("provisional id admitted"),
+        }
+    }
+
+    #[test]
+    fn status_and_class_decide_independently() {
+        // Binding status and evidence class are separate
+        // axes on production bindings, independent of the
+        // provisional gate: admitted status with the
+        // provisional class still reaches readiness (the
+        // class never gates), while the admitted class with
+        // an unadmitted status still refuses (the class
+        // never admits).
+        let (mut binding, evidence) = snp_pair();
+        binding.evidence_class = "source_reviewed_provisional".to_string();
         assert!(
             matches!(
                 admit_journal(journal_only(), false, &binding, &evidence),
                 JournalDispatch::Ready(_)
             ),
-            "undeclared runtime leg must skip"
+            "admitted production status with the provisional class must reach readiness"
         );
+        let (mut binding, evidence) = snp_pair();
+        binding.status = "unadmitted".to_string();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PROFILE_NOT_ADMITTED);
+            }
+            JournalDispatch::Ready(_) => panic!("admitted class admitted an unadmitted status"),
+        }
     }
 
     #[test]
@@ -449,7 +530,7 @@ mod tests {
                 config_sha256: "aa".to_string(),
                 btf_sha256: "bb".to_string(),
                 object_sha256: "cc".to_string(),
-                guest_tech: "ordinary".to_string(),
+                guest_tech: "snp".to_string(),
                 guest_conflict: String::new(),
             };
             match admit_journal(journal_only(), false, &binding, &evidence) {
@@ -477,7 +558,7 @@ mod tests {
                 config_sha256: "aa".to_string(),
                 btf_sha256: "bb".to_string(),
                 object_sha256: "cc".to_string(),
-                guest_tech: "ordinary".to_string(),
+                guest_tech: "snp".to_string(),
                 guest_conflict: String::new(),
             };
             assert!(
