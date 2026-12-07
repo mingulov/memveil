@@ -32,6 +32,15 @@ fn row(source: &str, exists: bool) -> SwapRow {
     SwapRow {
         source: source.to_string(),
         exists,
+        deleted: false,
+    }
+}
+
+fn deleted_row(source: &str) -> SwapRow {
+    SwapRow {
+        source: source.to_string(),
+        exists: true,
+        deleted: true,
     }
 }
 
@@ -216,6 +225,30 @@ fn classify_swap_backing_shapes() {
         detail_of(swaps[5]),
         vec![("backing", "partition"), ("path_state", "unresolved"),],
         "deleted-device label drops the name only"
+    );
+}
+
+#[test]
+fn classify_deleted_swap_row_never_resolves() {
+    // A stale listing never reports resolved, even when
+    // the constructed row claims a live node (a
+    // same-path replacement is a different object), and
+    // the stale label drops its name.
+    let inputs = ContextInputs {
+        swaps: SourceRead::Present(vec![deleted_row("/srv/swapfile")]),
+        ..clean_inputs()
+    };
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.skipped, 0);
+    let swaps: Vec<&memveil::capture::exposure_context_scan::BuiltSample> = out
+        .samples
+        .iter()
+        .filter(|sample| sample.control == "swap")
+        .collect();
+    assert_eq!(swaps.len(), 1);
+    assert_eq!(
+        detail_of(swaps[0]),
+        vec![("backing", "file"), ("path_state", "unresolved"),]
     );
 }
 

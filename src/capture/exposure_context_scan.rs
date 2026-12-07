@@ -70,8 +70,11 @@ const MAX_LABEL_LEN: usize = 64;
 pub struct SwapRow {
     /// Source path exactly as listed.
     pub source: String,
-    /// True when the source resolves (existence only).
+    /// True when the source resolves (existence only);
+    /// always false for deleted rows.
     pub exists: bool,
+    /// True when the listing marks the entry `(deleted)`.
+    pub deleted: bool,
 }
 
 /// Inputs for one resample tick: the swap rows plus one
@@ -524,8 +527,10 @@ fn swap_backing(source: &str) -> &'static str {
 /// Swap rows become one observed sample each (backing
 /// by source shape, path state by existence, name by
 /// grammatical basename; encryption is never minted:
-/// topology below a source stays unobserved); zero rows
-/// is an idle control with no sample and no loss.
+/// topology below a source stays unobserved); deleted
+/// rows stay unresolved with no carried name, since the
+/// listed object is stale. Zero rows is an idle control
+/// with no sample and no loss.
 /// Denied controls emit denied samples, absent
 /// facilities emit unsupported samples, and failed or
 /// malformed reads skip their control so the reader
@@ -548,15 +553,21 @@ pub fn classify_tick(inputs: &ContextInputs, tick: u64) -> TickOutcome {
                     out.bounded = true;
                     break;
                 }
+                // A deleted row never resolves and carries
+                // no name: the listed object is stale, and a
+                // same-path replacement is a different object.
+                let resolved = row.exists && !row.deleted;
                 let mut detail = vec![
                     ("backing".to_string(), swap_backing(&row.source).to_string()),
                     (
                         "path_state".to_string(),
-                        if row.exists { "resolved" } else { "unresolved" }.to_string(),
+                        if resolved { "resolved" } else { "unresolved" }.to_string(),
                     ),
                 ];
-                if let Some(name) = sanitize_name(&row.source) {
-                    detail.push(("name".to_string(), name));
+                if !row.deleted {
+                    if let Some(name) = sanitize_name(&row.source) {
+                        detail.push(("name".to_string(), name));
+                    }
                 }
                 out.samples.push(BuiltSample {
                     sample_id: format!("swap-{tick}-{ordinal}"),
@@ -601,13 +612,19 @@ fn read_word(reader: &EvidenceReader, path: &str) -> SourceRead<String> {
 /// Parse `/proc/swaps` text into rows with existence.
 ///
 /// The header must lead with `Filename`; blank lines
-/// are tolerated, and every other line contributes its
-/// first whitespace field as the source. Overlong
+/// are tolerated, and every other line must carry a
+/// full table row (source, closed type, numeric size,
+/// used, and priority). A `(deleted)` marker anywhere
+/// past the source flags the stale entry and drops out
+/// before shape validation. Malformed rows, overlong
 /// lines, overlong sources, and NUL bytes fail the
 /// whole read closed rather than parsing a hostile
-/// table. Existence stats each source for node presence
-/// only (no content is read); sources come from the
-/// kernel listing, never from user input.
+/// table: a garbled table is unknown, never partially
+/// judged. Existence stats each live source for node
+/// presence only (no content is read); deleted sources
+/// never resolve, since a same-path replacement is a
+/// different object. Sources come from the kernel
+/// listing, never from user input.
 fn parse_swaps(reader: &EvidenceReader, text: &str) -> SourceRead<Vec<SwapRow>> {
     let mut lines = text.lines();
     match lines.next() {
@@ -622,17 +639,37 @@ fn parse_swaps(reader: &EvidenceReader, text: &str) -> SourceRead<Vec<SwapRow>> 
         if line.trim().is_empty() {
             continue;
         }
-        let source = match line.split_whitespace().next() {
-            Some(source) => source,
-            None => continue,
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let Some(source) = fields.first().copied() else {
+            continue;
         };
         if source.len() > MAX_SOURCE_LEN || source.contains('\0') {
             return SourceRead::Failed;
         }
-        let exists = crate::platform::reader::exists_f_ok(reader, source);
+        let rest = &fields[1..];
+        let deleted = rest.iter().any(|field| *field == "(deleted)");
+        let shaped: Vec<&str> = rest
+            .iter()
+            .filter(|field| **field != "(deleted)")
+            .copied()
+            .collect();
+        if shaped.len() != 4 {
+            return SourceRead::Failed;
+        }
+        if shaped[0] != "partition" && shaped[0] != "file" {
+            return SourceRead::Failed;
+        }
+        if shaped[1].parse::<u64>().is_err()
+            || shaped[2].parse::<u64>().is_err()
+            || shaped[3].parse::<i64>().is_err()
+        {
+            return SourceRead::Failed;
+        }
+        let exists = !deleted && crate::platform::reader::exists_f_ok(reader, source);
         rows.push(SwapRow {
             source: source.to_string(),
             exists,
+            deleted,
         });
     }
     SourceRead::Present(rows)
