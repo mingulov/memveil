@@ -686,9 +686,10 @@ fn apply_copy_preflight(
 /// plus the admission gates, exactly like record's pre-native
 /// path, but with no load, no attach, and no output creation.
 /// Discovery failures answer the binding code with the
-/// discovery fix, mirroring record's discovery arm. The row
-/// and the whole-set verdict share this one call, so they
-/// can never disagree.
+/// discovery fix, mirroring record's discovery arm.
+/// `assess_doctor` calls this once per report and shares the
+/// decision between the row and the whole-set verdict, so the
+/// two consumers can never disagree.
 fn assess_journal_dispatch(
     root: &str,
     profiles_dir: &str,
@@ -762,8 +763,8 @@ fn doctor_verdict_name(
 /// judge through `decide_record` with record's explicit
 /// profile selector. Journal-plus-exposure mixes refuse as
 /// mixed-envelope-unsupported before admission; otherwise the
-/// journal judges through [`assess_journal_dispatch`] (a
-/// refused journal fails the whole set with the journal
+/// journal judges through the one shared passive decision
+/// (a refused journal fails the whole set with the journal
 /// code), and an admitted journal strips its cap so the
 /// remaining ordinary caps judge through `decide_record`
 /// with the same forwarded selector. Journal-only admitted
@@ -782,8 +783,7 @@ fn decide_doctor_whole(
     bridge_sha: &str,
     profile: &str,
     has_profile: bool,
-    journal_object: &str,
-    journal_callers: bool,
+    journal: &JournalDispatch,
 ) -> ScanDecision {
     let ask = parse_requested_caps(want);
     if !ask.ok
@@ -818,19 +818,12 @@ fn decide_doctor_whole(
             ..Default::default()
         };
     }
-    match assess_journal_dispatch(
-        root,
-        profiles_dir,
-        profile,
-        has_profile,
-        journal_object,
-        journal_callers,
-    ) {
+    match journal {
         JournalDispatch::Refused(refusal) => ScanDecision {
             ok: false,
-            refusal: refusal.reason,
+            refusal: refusal.reason.clone(),
             refusal_code: "profile".to_string(),
-            fix: refusal.fix,
+            fix: refusal.fix.clone(),
             ..Default::default()
         },
         JournalDispatch::Ready(_) => {
@@ -1010,6 +1003,19 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     if unp.state != "pass" && plines.len() < 64 {
         plines.push(clip_n(&precheck_line(&unp), 512));
     }
+    // One passive journal decision per report: the row and the
+    // whole-set verdict share it, so a profile, object, or host
+    // change between two reads can never give one report two
+    // admission decisions. Reports without the journal compute
+    // but ignore it.
+    let journal_dispatch = assess_journal_dispatch(
+        &opts.root,
+        &opts.profiles_dir,
+        &opts.profile,
+        opts.has_profile,
+        &opts.journal_object,
+        opts.journal_callers,
+    );
     for cap in &ask.caps {
         let mut entry = DoctorCap {
             id: cap.clone(),
@@ -1023,25 +1029,18 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             continue;
         }
         if cap == CAP_CONVERSION_JOURNAL {
-            // Passive journal admission: the same discovery
-            // plus rebound evidence plus gates as record's
-            // pre-native path, with record's selection flags
-            // (--profile, --journal-object, --journal-callers
+            // Passive journal admission: the report's one
+            // shared dispatch (discovery plus rebound
+            // evidence plus gates, like record's pre-native
+            // path, with record's selection flags:
+            // --profile, --journal-object, --journal-callers
             // judge this row only). Readiness reads
             // available-load-unchecked (the row loads
             // nothing, like the hookless rows); refusals read
             // unavailable with the frozen code and the failed
             // gate as remedy.
-            let dispatch = assess_journal_dispatch(
-                &opts.root,
-                &opts.profiles_dir,
-                &opts.profile,
-                opts.has_profile,
-                &opts.journal_object,
-                opts.journal_callers,
-            );
-            entry.reason_code = journal_reason_code(&dispatch);
-            match dispatch {
+            entry.reason_code = journal_reason_code(&journal_dispatch);
+            match &journal_dispatch {
                 JournalDispatch::Refused(refusal) => {
                     entry.status = "unavailable".to_string();
                     entry.reason = clip_n(&refusal.reason, 512);
@@ -1185,8 +1184,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         &bridge_sha,
         &opts.profile,
         opts.has_profile,
-        &opts.journal_object,
-        opts.journal_callers,
+        &journal_dispatch,
     );
     if loading {
         out.mode = "load-check".to_string();
