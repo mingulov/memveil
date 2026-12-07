@@ -249,6 +249,21 @@ def guest_binding(repo):
 RELEASE_CHANNELS = ("attempt", "lifecycle", "copy", "journal")
 
 
+def built_release_binary(repo, target_dir):
+    """Release executable path the cargo invocation wrote.
+
+    Mirrors cargo's CARGO_TARGET_DIR resolution: an
+    absolute target dir wins verbatim, a relative one
+    resolves against the build cwd (the repo), and an
+    unset or empty value keeps the in-tree target dir.
+    """
+    if not target_dir:
+        target_dir = os.path.join(repo, "target")
+    elif not os.path.isabs(target_dir):
+        target_dir = os.path.join(repo, target_dir)
+    return os.path.join(target_dir, "release", "memveil")
+
+
 def build_release(repo):
     """Fresh release build of the checked HEAD for staging.
 
@@ -260,24 +275,30 @@ def build_release(repo):
     rebuild versus fresh incrementally, so unchanged
     trees restage fast. Dirty trees refuse before any
     build; the checkout toolchain pin wins over any
-    session-wide override. Returns the build stamp.
+    session-wide override. The stamp carries the built
+    executable's path and digest resolved the way cargo
+    resolves CARGO_TARGET_DIR, so staging copies the
+    executable the successful build produced and refuses
+    a swap. Returns the build stamp.
     """
     head = core.assert_clean_tree(repo)
+    env = core.cargo_env()
     proc = core.run(["cargo", "build", "--release", "--locked"],
-                    cwd=repo, timeout=1800, env=core.cargo_env())
+                    cwd=repo, timeout=1800, env=env)
     if proc.returncode != 0:
         raise ValueError("release build failed: %s"
                          % (proc.stderr.strip()[-2000:]))
-    binary = os.path.join(repo, "target", "release", "memveil")
+    binary = built_release_binary(repo, env.get("CARGO_TARGET_DIR"))
     if not os.path.isfile(binary):
-        raise ValueError("release binary missing after build")
-    rustc = core.run(["rustc", "--version"], timeout=30,
-                     env=core.cargo_env())
-    cargo = core.run(["cargo", "--version"], timeout=30,
-                     env=core.cargo_env())
+        raise ValueError("release binary missing after build: %s"
+                         % binary)
+    rustc = core.run(["rustc", "--version"], timeout=30, env=env)
+    cargo = core.run(["cargo", "--version"], timeout=30, env=env)
     return {
         "source_commit": head,
         "tree_clean": True,
+        "binary": binary,
+        "binary_sha256": sha_file(binary),
         "rustc": rustc.stdout.strip(),
         "cargo": cargo.stdout.strip(),
         "profile": "release",
@@ -385,7 +406,7 @@ def read_embedded_manifest(binary):
     return parse_embedded_manifest(proc.stdout)
 
 
-def materialize(repo, work):
+def materialize(repo, work, built=None):
     """Stage the release run inputs under work, measured.
 
     Copies the release record binary plus the three channel
@@ -395,11 +416,24 @@ def materialize(repo, work):
     staged object digests must equal the staged binary's own
     --embedded-manifest rows: inspection copies that differ
     from the embedded bytes refuse. The objects are measured,
-    not pinned: they are the bytes under test. Returns the
+    not pinned: they are the bytes under test. When built is
+    the successful build_release stamp, the binary and its
+    OUT_DIR resolve from the executable that build
+    produced (never the assumed in-tree path), and the
+    staged binary digest must equal the stamped digest: a
+    swap between build and staging refuses. Returns the
     input dict the manifest carries. Any absence refuses.
     """
     os.makedirs(work, exist_ok=True)
-    binary = resolve_release_binary(repo)
+    if built is None:
+        binary = resolve_release_binary(repo)
+        want_digest = None
+    else:
+        binary = built["binary"]
+        want_digest = built["binary_sha256"]
+        if not os.path.isfile(binary):
+            raise ValueError("built release binary missing: %s"
+                             % binary)
     release_dir = os.path.dirname(binary)
     out_dir = resolve_bpf_out_dir(release_dir)
     staged = {
@@ -420,6 +454,13 @@ def materialize(repo, work):
         shutil.copyfile(src, dst)
         os.chmod(dst, 0o755 if name == "memveil" else 0o644)
         out[name] = {"path": dst, "sha256": sha_file(dst)}
+    if want_digest is not None \
+            and out["memveil"]["sha256"] != want_digest:
+        raise ValueError(
+            "staged binary digest differs from the successful "
+            "build: staged %s... vs built %s..."
+            % (out["memveil"]["sha256"][:16],
+               want_digest[:16]))
     manifest = read_embedded_manifest(out["memveil"]["path"])
     for name, channel in (("attempt.bpf.o", "attempt"),
                           ("lifecycle.bpf.o", "lifecycle"),

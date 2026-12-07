@@ -1808,7 +1808,7 @@ def armed_run(args):
     try:
         release = core.build_release(str(REPO))
         inputs = core.materialize(
-            str(REPO), str(work / "inputs"))
+            str(REPO), str(work / "inputs"), built=release)
         inputs["build"]["release_build"] = release
         built = score.build_consumer()
         commit = core.git_head(str(REPO))
