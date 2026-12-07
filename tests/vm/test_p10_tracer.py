@@ -87,6 +87,10 @@ def test_stop_tracer_tree_kills_tracer_and_tracee(tmp_path):
         assert proc.returncode == 0, proc.stderr[-800:]
         tracer.wait(timeout=10)
         for pid in tracees:
+            for _ in range(50):
+                if not _alive(pid):
+                    break
+                time.sleep(0.1)
             assert not _alive(pid), \
                 "tracee %d orphaned by the stop" % pid
         assert not _alive(tracer.pid), "tracer survived the stop"

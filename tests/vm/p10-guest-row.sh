@@ -29,7 +29,6 @@ set -u
 SHARE=/tmp/export
 WORK=/tmp/work
 OUT=$WORK/out
-ROW=${1:?usage: p10-guest-row.sh '<row>'}
 STRACE_CLASSES="bpf,perf_event_open,mkdir,mkdirat,openat"
 
 fail() {
@@ -49,6 +48,75 @@ check_digest() {
     case "$1" in
         *[!0-9a-f]*) fail "$2 digest malformed: not hex" ;;
     esac
+}
+
+tracer_children() {
+    # Print the PIDs whose parent is $1, via /proc (no
+    # tool dependency: the stop path must not assume
+    # procps in the guest).
+    tracer=$1
+    for stat in /proc/[0-9]*/stat; do
+        [ -r "$stat" ] || continue
+        line=$(cat "$stat" 2>/dev/null) || continue
+        pid=${stat#/proc/}
+        pid=${pid%/stat}
+        # comm can hold spaces and parens: strip through
+        # the last ')' before reading state and ppid.
+        rest=${line##*)}
+        rest=${rest# }
+        rest=${rest#* }
+        ppid=${rest%% *}
+        if [ "${ppid:-}" = "$tracer" ]; then
+            echo "$pid"
+        fi
+    done
+}
+
+proc_dead() {
+    # $1=pid: true when the pid is gone or a zombie. A
+    # zombie is already dead — only its parent's wait
+    # reaps the entry — but kill -0 still sees it, so a
+    # zombie must never read as a surviving recorder.
+    pid=$1
+    kill -0 "$pid" 2>/dev/null || return 0
+    line=$(cat "/proc/$pid/stat" 2>/dev/null) || return 0
+    rest=${line##*)}
+    rest=${rest# }
+    state=${rest%% *}
+    [ "$state" = "Z" ]
+}
+
+stop_tracer_tree() {
+    # $1=tracer pid: stop the tracer and its tracee
+    # children together. A bare kill of the strace PID
+    # orphans the recorder into failure copy-out; the
+    # children die first so no orphan survives. Bounded
+    # reap; survivors fail the row. Zombies read as
+    # dead: the parent reaps them with wait.
+    tracer=$1
+    children=$(tracer_children "$tracer" 2>/dev/null) || children=""
+    for child in $children; do
+        kill -9 "$child" 2>/dev/null || true
+    done
+    kill -9 "$tracer" 2>/dev/null || true
+    for _ in $(seq 10); do
+        alive=0
+        proc_dead "$tracer" || alive=1
+        for child in $children; do
+            proc_dead "$child" || alive=1
+        done
+        [ "$alive" = 0 ] && break
+        sleep 1
+    done
+    wait "$tracer" 2>/dev/null || true
+    for child in $children; do
+        if ! proc_dead "$child"; then
+            fail "tracee $child survived tracer stop"
+        fi
+    done
+    if ! proc_dead "$tracer"; then
+        fail "tracer $tracer survived stop"
+    fi
 }
 
 export_strace_watches() {
@@ -71,6 +139,14 @@ export_strace_watches() {
     echo "cap_refs=$CAP_REFS" > "$OUT/output-watch" \
         || fail "output-watch failed"
 }
+
+# Sourcing hook for the offline failure-path tests: with
+# the guard set, sourcing defines the functions above and
+# returns before ROW/main (sourcing requires the guard).
+# Executing ignores it: return fails outside a sourced
+# context and the row runs on.
+[ "${P10_GUEST_ROW_SOURCE_ONLY:-}" = 1 ] && return 0 2>/dev/null || true
+ROW=${1:?usage: p10-guest-row.sh '<row>'}
 
 [ -d "$SHARE" ] || fail "share not mounted at $SHARE"
 mkdir -p "$WORK" "$OUT" || fail "cannot create $WORK"
@@ -188,7 +264,7 @@ if [ "$NEED_ORACLE" = 1 ]; then
             sleep 1
         done
         if kill -0 "$REC" 2> /dev/null; then
-            kill -9 "$REC" 2> /dev/null
+            stop_tracer_tree "$REC"
             fail "record hung past its window"
         fi
         wait "$REC"
@@ -210,6 +286,14 @@ if [ "$NEED_ORACLE" = 1 ]; then
         dmesg | grep "mv-oracle:" > "$OUT/oracle-exit.log" \
             || fail "dmesg exit snapshot failed"
     else
+        # Never reached readiness in 60s: a live tracer
+        # tree is stopped (bounded) and fails the row; an
+        # already-exited tracer is reaped and judged. The
+        # wait below never blocks on a live recorder.
+        if kill -0 "$REC" 2> /dev/null; then
+            stop_tracer_tree "$REC"
+            fail "record never reached readiness"
+        fi
         wait "$REC"
         CODE=$?
         echo "$CODE" > "$OUT/record.exit"
