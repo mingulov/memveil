@@ -7174,6 +7174,55 @@ mod tests {
         reader
     }
 
+    fn min_suffix_of(tail: &[u8]) -> usize {
+        let mut reader = super::CaptureReader::default();
+        reader.pending = tail.to_vec();
+        reader.tail_min_suffix()
+    }
+
+    #[test]
+    fn minima_count_pending_comma() {
+        // A trailing comma needs a member (`"a":0 minimum), the
+        // closer, and the newline: 5 + 2.
+        assert_eq!(min_suffix_of(b"{\"seq\":\"1\","), 7);
+    }
+
+    #[test]
+    fn minima_count_cut_key() {
+        // A cut key needs its closing quote, colon, and at
+        // least one value byte, plus closer and newline.
+        assert_eq!(min_suffix_of(b"{\"seq\":\"1\",\"ke"), 5);
+    }
+
+    #[test]
+    fn minima_count_escape_deficit() {
+        // A cut `\u` escape needs its missing hex digits plus
+        // the closing quote, closer, and newline.
+        assert_eq!(min_suffix_of(b"{\"seq\":\"1\\u12"), 5);
+    }
+
+    #[test]
+    fn minima_count_cut_literal() {
+        // A cut literal needs its missing letters: `tru` plus
+        // closer and newline.
+        assert_eq!(min_suffix_of(b"{\"success\":tru"), 3);
+    }
+
+    #[test]
+    fn minima_count_missing_value() {
+        // A colon with no value yet needs at least one value
+        // byte plus closer and newline.
+        assert_eq!(min_suffix_of(b"{\"a\":"), 3);
+    }
+
+    #[test]
+    fn minima_keep_clean_cut_costs() {
+        // Regression pins: clean cuts keep their exact minima.
+        assert_eq!(min_suffix_of(b"{"), 2);
+        assert_eq!(min_suffix_of(b"{\"seq\":\"1"), 3);
+        assert_eq!(min_suffix_of(b"{\"seq\":\"1\",\"ts_ns\":\"2"), 3);
+    }
+
     #[test]
     fn single_byte_admitter_refuses_duplicate_operation() {
         // The only completing byte yields a record failing full
