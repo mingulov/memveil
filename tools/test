@@ -1316,7 +1316,8 @@ suite_exposure_mappings() {
 
 suite_exposure_context() {
     python3 -m pytest "$ROOT/tests/exposure/test_context.py" -q || return 1
-    fast_cargo test --locked --test exposure_context
+    fast_cargo test --locked --test exposure_context || return 1
+    fast_cargo test --locked --test context_scan
 }
 
 suite_exposure_cli() {
