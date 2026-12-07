@@ -839,6 +839,15 @@ def guest_refusal_absence_argv(remote):
                         "-a", "!", "-L", target])]
 
 
+# Attach-observer line rule: a pid column, padding, then a
+# bpf( or perf_event_open( call. Resumed lines start
+# `<...` after the pid, so an unfinished/resumed pair
+# counts once, via the unfinished line — the P10 guest
+# row's `export_strace_watches` rule verbatim.
+_STRACE_ATTACH_RE = re.compile(
+    r"^[0-9]+ +(?:bpf|perf_event_open)\(", re.MULTILINE)
+
+
 def count_strace_watches(log_text, cap_path):
     """Count attach/output activity in a traced refusal run.
 
@@ -849,10 +858,38 @@ def count_strace_watches(log_text, cap_path):
     (an unfinished/resumed pair counts once, via the
     unfinished line); `cap_refs` counts mkdir/mkdirat/openat
     lines referencing the capture path, absolute or
-    dirfd-relative by basename. Returns the
-    `(bpf_lines, cap_refs)` pair.
+    dirfd-relative by basename (both sides escaped
+    literally, so dots in the path cannot over-match).
+    Returns the `(bpf_lines, cap_refs)` pair.
     """
-    return (0, 0)
+    bpf_lines = len(_STRACE_ATTACH_RE.findall(log_text))
+    base = cap_path.rsplit("/", 1)[-1]
+    cap_re = re.compile(
+        r"(?:mkdir|mkdirat|openat)\([^)]*\"" + re.escape(base) +
+        r"\"|" + re.escape(cap_path))
+    cap_refs = sum(1 for line in log_text.splitlines()
+                   if cap_re.search(line))
+    return (bpf_lines, cap_refs)
+
+
+# Canned during-run traces for the mocked subfloor
+# scripts below (remote `/tmp/memveil-journal-gate`): the
+# trigger proofs trip their observer, the refusal trace
+# stays quiet but tracer-live.
+_MOCK_PROBE_LOG = (
+    "101  mkdirat(AT_FDCWD, "
+    "\"/tmp/memveil-journal-gate/observer-probe\", 0777) = 0\n"
+)
+_MOCK_BPFTOOL_LOG = (
+    "102  bpf(BPF_PROG_GET_NEXT_ID, {id=0}, 12) = 0\n"
+)
+_MOCK_REFUSAL_TRACE = (
+    "103  openat(AT_FDCWD, \"/proc/sys/kernel/osrelease\", "
+    "O_RDONLY|O_CLOEXEC) = 3\n"
+    "103  openat(AT_FDCWD, \"/tmp/memveil-journal-gate/profiles/"
+    "journal-candidates/linux-7.0.14-x86-journal-provisional.json\", "
+    "O_RDONLY|O_CLOEXEC) = 4\n"
+)
 
 
 # Claimed-dir infix: the verified removal renames `<remote>`
@@ -6530,9 +6567,27 @@ def test_offline_adoption_marks_cleanup_after_verify(monkeypatch):
         if remote_argv[:2] == ["ls", "/sys/module"]:
             return types.SimpleNamespace(
                 returncode=0, stdout="module_a module_b", stderr="")
-        if len(remote_argv) > 1 and remote_argv[1] == "record":
+        if remote_argv[:2] == ["command", "-v"]:
+            return types.SimpleNamespace(
+                returncode=0, stdout="/usr/bin/tool", stderr="")
+        if "record" in remote_argv:
             return types.SimpleNamespace(returncode=0, stdout="",
                                          stderr="")
+        if remote_argv[0] == "strace":
+            return types.SimpleNamespace(returncode=0, stdout="",
+                                         stderr="")
+        if remote_argv[0] == "cat" and \
+                remote_argv[1].endswith("/probe.log"):
+            return types.SimpleNamespace(
+                returncode=0, stdout=_MOCK_PROBE_LOG, stderr="")
+        if remote_argv[0] == "cat" and \
+                remote_argv[1].endswith("/bpftool.log"):
+            return types.SimpleNamespace(
+                returncode=0, stdout=_MOCK_BPFTOOL_LOG, stderr="")
+        if remote_argv[0] == "cat" and \
+                remote_argv[1].endswith("/strace.log"):
+            return types.SimpleNamespace(
+                returncode=0, stdout=_MOCK_REFUSAL_TRACE, stderr="")
         return types.SimpleNamespace(returncode=0, stdout="",
                                      stderr="")
 
@@ -8234,8 +8289,11 @@ def test_live_floor_refusal_on_subfloor_harness():
     points `record` at them with `--profiles-dir`, so discovery
     reads the shipped file; the floor gate then refuses below
     the 6.11 floor before the status gate runs (branch 2), with
-    exit 3 + the frozen code + the floor fix line. No attach, no
-    output, no shared-state claim.
+    exit 3 + the frozen code + the floor fix line. The refusal
+    runs under strace: no attach calls and no capture-path
+    creation may appear during the run, and both observers
+    prove they can trigger first (traced mkdir, traced
+    bpftool query). No shared-state claim.
     """
     try:
         lease = require_lease(SUBFLOOR_VAR)
@@ -8256,6 +8314,51 @@ def test_live_floor_refusal_on_subfloor_harness():
                     lease, remote, sudo=False,
                     leg="live floor-refusal legs",
                     token=claim[0] if claim else None)
+
+
+def _prove_strace_observers_trigger(lease, remote):
+    """Live trigger proof for both during-run observers.
+
+    Runs inside the claimed remote dir, before the refusal
+    run: a traced `mkdir` of a probe dir must trip the
+    output observer for that path (then the probe is
+    removed), and a traced `bpftool prog show` must trip
+    the attach observer. The bpftool exit code is ignored:
+    even an unprivileged query issues the syscall, and the
+    trace — not the query result — is the observable. Only
+    the counts survive; no trace excerpt interpolates.
+    """
+    probe = "%s/observer-probe" % remote
+    proc = run_ssh(lease, ["strace", "-f", "-qq", "-e",
+                           "trace=mkdir,mkdirat,openat",
+                           "-o", "%s/probe.log" % remote,
+                           "mkdir", probe],
+                   timeout=60)
+    assert proc.returncode == 0, \
+        "observer probe mkdir failed"
+    proc = run_ssh(lease, guest_read_argv(
+        "%s/probe.log" % remote, sudo=False), timeout=60)
+    assert proc.returncode == 0 and len(proc.stdout) <= 1048576
+    _, probe_refs = count_strace_watches(proc.stdout, probe)
+    proc = scrub_guest_proc(proc)
+    assert probe_refs >= 1, \
+        "output observer cannot trigger"
+    proc = run_ssh(lease, ["rmdir", probe], timeout=60)
+    proc = scrub_guest_proc(proc)
+    assert proc.returncode == 0, \
+        "observer probe removal failed"
+    proc = run_ssh(lease, ["strace", "-f", "-qq", "-e",
+                           "trace=bpf,perf_event_open",
+                           "-o", "%s/bpftool.log" % remote,
+                           "bpftool", "prog", "show"],
+                   timeout=60)
+    proc = run_ssh(lease, guest_read_argv(
+        "%s/bpftool.log" % remote, sudo=False), timeout=60)
+    assert proc.returncode == 0 and len(proc.stdout) <= 1048576
+    bpf_lines, _ = count_strace_watches(proc.stdout, probe)
+    proc = scrub_guest_proc(proc)
+    assert bpf_lines >= 1, \
+        "attach observer cannot trigger"
 
 
 def _subfloor_refusal(lease, remote, adopted=None, claim=None):
@@ -8298,10 +8401,27 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
         claim.append(token)
     ship_tree(lease, _guest_files(binary), remote)
     confirm_remote_dir_adopted(lease, remote, adopted)
+    # During-run observers need their tools on the guest: no
+    # strace means attach/output is unobservable, and no
+    # bpftool means the attach observer's live trigger is
+    # unprovable — both fail loudly, never pass blind.
+    proc = run_ssh(lease, ["command", "-v", "strace"], timeout=60)
+    proc = scrub_guest_proc(proc)
+    assert proc.returncode == 0, \
+        "strace missing: attach/output unobservable"
+    proc = run_ssh(lease, ["command", "-v", "bpftool"], timeout=60)
+    proc = scrub_guest_proc(proc)
+    assert proc.returncode == 0, \
+        "bpftool missing: attach observer unprovable"
+    _prove_strace_observers_trigger(lease, remote)
     before = run_ssh(lease, ["ls", "/sys/module"], timeout=60)
     before = scrub_guest_proc(before)
     assert before.returncode == 0
-    proc = run_ssh(lease, ["%s/memveil" % remote, "record",
+    proc = run_ssh(lease, ["strace", "-f", "-qq", "-e",
+                           "trace=bpf,perf_event_open,mkdir,mkdirat,openat",
+                           "-s", "256", "-o",
+                           "%s/strace.log" % remote,
+                           "%s/memveil" % remote, "record",
                            "--output", "%s/refused" % remote,
                            "--capability", "conversion-journal",
                            "--profiles-dir", "%s/profiles" % remote],
@@ -8355,6 +8475,32 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     assert not claimed_attach, "subfloor refusal claims attach"
     assert not claimed_shared, \
         "subfloor refusal claims shared state"
+    # During-run observation: the fetched trace must show no
+    # attach calls and no capture-path creation while the
+    # refusal ran — a post-exit absence check alone cannot
+    # prove either (output could be removed before it, and a
+    # BPF attach need not change the module list). The count
+    # runs over the RAW fetch (paths censor); only the two
+    # integers survive into the messages below. Tracer-live:
+    # the log must carry observed syscalls, so a zero count
+    # means a quiet tracee, never an empty trace. The openat
+    # marker is guaranteed by the refusal path itself, which
+    # reads the shipped profile (discovery) and the release
+    # file (evidence) before refusing.
+    proc = run_ssh(lease, guest_read_argv(
+        "%s/strace.log" % remote, sudo=False), timeout=60)
+    assert proc.returncode == 0 and len(proc.stdout) <= 1048576
+    raw_trace = proc.stdout
+    proc = scrub_guest_proc(proc)
+    assert raw_trace, "subfloor trace captured no syscalls"
+    assert "openat(" in raw_trace, \
+        "subfloor trace captured no tracee syscalls"
+    bpf_lines, cap_refs = count_strace_watches(
+        raw_trace, "%s/refused" % remote)
+    assert bpf_lines == 0, \
+        "subfloor refusal attached during the run"
+    assert cap_refs == 0, \
+        "subfloor refusal created output during the run"
     proc = run_ssh(lease, guest_refusal_absence_argv(remote),
                    timeout=60)
     proc = scrub_guest_proc(proc)
@@ -8372,7 +8518,9 @@ def _subfloor_refusal(lease, remote, adopted=None, claim=None):
     if adopted is not None:
         del adopted[:]
     print("vm-journal: live floor-refusal legs: PASS: typed exit-3 "
-          "refusal; no attach; no shared-state claim")
+          "refusal; no attach during the run; no output during "
+          "the run; both observers trigger-proved; no "
+          "shared-state claim")
 
 
 def test_matrix_rows_carry_lease_or_blocked_verdicts():
@@ -9055,6 +9203,26 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
                                   stderr=""),
             types.SimpleNamespace(returncode=0, stdout="",
                                   stderr=""),
+            # Observer tools present, then the trigger
+            # proofs (traced mkdir trips the output
+            # observer; traced bpftool trips the attach
+            # observer).
+            types.SimpleNamespace(returncode=0, stdout="",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0, stdout="",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0, stdout="",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0,
+                                  stdout=_MOCK_PROBE_LOG,
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0, stdout="",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0, stdout="",
+                                  stderr=""),
+            types.SimpleNamespace(returncode=0,
+                                  stdout=_MOCK_BPFTOOL_LOG,
+                                  stderr=""),
             types.SimpleNamespace(returncode=0,
                                   stdout="module_a module_b",
                                   stderr=""),
@@ -9062,6 +9230,10 @@ def test_offline_subfloor_residue_covers_stdout(monkeypatch):
                                   stderr=FROZEN_CODE + "\n" +
                                   FLOOR_FIX + " (this kernel: "
                                   "6.8.0-147-generic)"),
+            # The refusal trace: quiet but tracer-live.
+            types.SimpleNamespace(returncode=0,
+                                  stdout=_MOCK_REFUSAL_TRACE,
+                                  stderr=""),
             types.SimpleNamespace(returncode=0, stdout="",
                                   stderr=""),
             types.SimpleNamespace(returncode=0,
@@ -9165,8 +9337,19 @@ def test_offline_subfloor_refusal_scans_raw_stderr(
         stderr = "%s\n%s" % (FROZEN_CODE, fix)
     replies = iter([
         CompletedProcess([], 0, "6.8.0-147-generic", ""),
+        # Observer tools present, then the trigger proofs
+        # trip their observer (canned traces below).
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, _MOCK_PROBE_LOG, ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, _MOCK_BPFTOOL_LOG, ""),
         CompletedProcess([], 0, "module_a module_b", ""),
         CompletedProcess([], 3, "", stderr),
+        # The refusal trace: quiet but tracer-live.
+        CompletedProcess([], 0, _MOCK_REFUSAL_TRACE, ""),
         CompletedProcess([], 0, "", ""),
         CompletedProcess([], 0, "module_a module_b", ""),
     ])
@@ -9228,10 +9411,21 @@ def test_offline_subfloor_refusal_binds_probed_kernel(
     module = sys.modules[__name__]
     replies = iter([
         CompletedProcess([], 0, "6.8.0-147-generic\n", ""),
+        # Observer tools present, then the trigger proofs
+        # trip their observer (canned traces below).
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, _MOCK_PROBE_LOG, ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, _MOCK_BPFTOOL_LOG, ""),
         CompletedProcess([], 0, "module_a module_b", ""),
         CompletedProcess([], 3, "",
                          "%s\n%s%s" % (FROZEN_CODE, FLOOR_FIX,
                                        suffix)),
+        # The refusal trace: quiet but tracer-live.
+        CompletedProcess([], 0, _MOCK_REFUSAL_TRACE, ""),
         CompletedProcess([], 0, "", ""),
         CompletedProcess([], 0, "module_a module_b", ""),
     ])
@@ -9296,10 +9490,21 @@ def test_offline_subfloor_refusal_compares_raw_kernels(
     module = sys.modules[__name__]
     replies = iter([
         CompletedProcess([], 0, probe + "\n", ""),
+        # Observer tools present, then the trigger proofs
+        # trip their observer (canned traces below).
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, _MOCK_PROBE_LOG, ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, "", ""),
+        CompletedProcess([], 0, _MOCK_BPFTOOL_LOG, ""),
         CompletedProcess([], 0, "module_a module_b", ""),
         CompletedProcess([], 3, "",
                          "%s\n%s (this kernel: %s)"
                          % (FROZEN_CODE, FLOOR_FIX, named)),
+        # The refusal trace: quiet but tracer-live.
+        CompletedProcess([], 0, _MOCK_REFUSAL_TRACE, ""),
         CompletedProcess([], 0, "", ""),
         CompletedProcess([], 0, "module_a module_b", ""),
     ])
