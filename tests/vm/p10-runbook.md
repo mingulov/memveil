@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # P10 host-kernel runbook (route `p10-host`)
 
 Route id `p10-host`: host-kernel rows on the virtme-ng recipe.
