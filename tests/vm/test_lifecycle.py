@@ -89,7 +89,8 @@ def check_step(got, delay_ms):
 
 
 def test_low_rate_matrix():
-    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER)
+    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER,
+                          retired_to="the battery matrix case")
     ensure_oracle_module()
     tmp = None
     try:

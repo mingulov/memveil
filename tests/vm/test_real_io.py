@@ -92,7 +92,11 @@ def check_consistency(lc_events, cp_events, workload):
 
 
 def test_real_io_slice():
-    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER)
+    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER,
+                          retired_to="the battery matrix and copy "
+                          "cases and the host-kernel rows; the "
+                          "real-NIC/disk premise is dropped as "
+                          "unproven on current kernels")
     ensure_oracle_module()
     tmp = None
     try:

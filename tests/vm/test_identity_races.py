@@ -125,7 +125,9 @@ def check_phase2(got):
 
 
 def test_identity_races():
-    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER)
+    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER,
+                          retired_to="the offline race pins and the "
+                          "loaded battery legs (saturation, stop)")
     ensure_oracle_module()
     tmp = None
     try:

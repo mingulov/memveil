@@ -785,6 +785,8 @@ def test_faults_multi_channel():
         pytest.skip(
             "faults gate needs %s=1 with a dev build "
             "present" % ARM_ENV)
+    pytest.skip("retired: this armed leg is re-homed to "
+                "the battery faults case")
     try:
         binding = verify_faults_inputs(REPO)
     except (ValueError, OSError) as exc:

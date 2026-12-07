@@ -1521,14 +1521,12 @@ suite_vm_scenarios() {
 }
 
 vm_lifecycle_preflight() {
+    # Arming check only: the standalone armed legs retired onto
+    # the battery runner and skip individually with their
+    # re-home, so no legacy probe path is demanded here.
     if [ "${MEMVEIL_VM_LIFECYCLE:-0}" != "1" ]; then
-        echo "$1: SKIP: needs MEMVEIL_VM_LIFECYCLE=1" \
-            "with qualified probes" >&2
+        echo "$1: SKIP: needs MEMVEIL_VM_LIFECYCLE=1" >&2
         return 77
-    fi
-    if [ ! -f "$ROOT/build/bpf/swiotlb_lifecycle.bpf.o" ]; then
-        echo "$1: FAIL: armed but lifecycle probes not qualified" >&2
-        return 1
     fi
     return 0
 }

@@ -98,7 +98,9 @@ def require_bundle_env():
     if os.environ.get("MEMVEIL_VM_LIFECYCLE") != "1":
         pytest.skip(UNARMED_SKIP)
     require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE,
-                          ATTEMPT_PROBE, BRIDGE)
+                          ATTEMPT_PROBE, BRIDGE,
+                          retired_to="the battery record3 case and "
+                          "the package install smokes")
 
 
 def _slice(events, window):

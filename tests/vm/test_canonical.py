@@ -193,7 +193,9 @@ def check_reuse_gens(lc, tag):
 
 
 def test_canonical_windows():
-    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER)
+    require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE, CONSUMER,
+                          retired_to="the battery canonical-c and "
+                          "canonical-e cases")
     ensure_oracle_module()
     with open(SPEC) as handle:
         frozen = json.load(handle)

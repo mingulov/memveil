@@ -269,7 +269,8 @@ def check_record3_capture(events, session, record, tag,
 
 def test_record3_three_channel_capture():
     require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE,
-                          ATTEMPT_PROBE, BRIDGE)
+                          ATTEMPT_PROBE, BRIDGE,
+                          retired_to="the battery record3 case")
     ensure_oracle_module()
     _mint_profile()
     with open(SPEC) as handle:
