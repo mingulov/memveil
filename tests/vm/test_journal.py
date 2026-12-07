@@ -8498,6 +8498,28 @@ def test_offline_numeric_hosts_resolve_without_dns():
             call.lineno
 
 
+def test_offline_unattempted_live_legs_skip_without_lease(
+        monkeypatch, capsys):
+    """Unattempted live legs skip, never pass.
+
+    Leaseless, each live leg still prints its typed BLOCKED
+    receipt (the per-leg receipt trail), then skips instead
+    of returning green: an unattempted leg is SKIP, never
+    PASS. Malformed leases keep failing loudly through
+    require_lease (pinned elsewhere); this leg pins only
+    the unset path.
+    """
+    monkeypatch.delenv(LEASE_VAR, raising=False)
+    monkeypatch.delenv(SUBFLOOR_VAR, raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        test_live_positive_owned_cycles_on_eligible_harness()
+    with pytest.raises(pytest.skip.Exception):
+        test_live_floor_refusal_on_subfloor_harness()
+    captured = capsys.readouterr().out
+    assert "live positive legs: BLOCKED" in captured
+    assert "live floor-refusal legs: BLOCKED" in captured
+
+
 def test_offline_dispatcher_shape_shows_blocked_receipts(
         monkeypatch, tmp_path):
     """The registered gate surfaces BLOCKED receipts, not just a count.
