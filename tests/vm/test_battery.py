@@ -4769,6 +4769,60 @@ def armed_boot_case(case, args, manifest_path, manifest,
     return 0
 
 
+def prepare_armed_inputs(repo, work, cases, argv,
+                         expect_release, runner_commit=None):
+    """Build, stage, and manifest one armed battery run.
+
+    The exact preparation armed_run boots from, factored
+    so the offline chain test drives it with only the
+    boot stubbed: release build plus materialize, consumer
+    build plus verified staging under the guest-visible
+    work dir (never the host build path), per-case inputs
+    docs, the run manifest, and the pre-boot verification.
+    Takes no lock and boots nothing. Returns
+    {"manifest_path", "manifest", "staged", "inputs",
+    "consumer", "release", "commit"}. Raises ValueError or
+    OSError like the steps it runs.
+    """
+    release = core.build_release(repo)
+    inputs = core.materialize(
+        repo, os.path.join(work, "inputs"), built=release)
+    inputs["build"]["release_build"] = release
+    built = score.build_consumer()
+    consumer = core.stage_consumer(work, built)
+    commit = runner_commit or core.git_head(repo)
+    manifest_path = os.path.join(work, "inputs.json")
+    if "saturation" in cases:
+        test_pair = core.materialize_test_objects(
+            repo, os.path.join(work, "test-objects"))
+        guest_pair = {"bound": True, "lc": test_pair["lc"],
+                      "cp": test_pair["cp"]}
+        manifest_pair = {
+            "lc": {"path": test_pair["lc"]["path"]},
+            "cp": {"path": test_pair["cp"]["path"]}}
+    else:
+        guest_pair = None
+        manifest_pair = None
+    staged = write_guest_inputs_docs(
+        work, cases, manifest_path, consumer, inputs,
+        guest_pair, expect_release)
+    manifest = core.write_input_manifest(
+        manifest_path, inputs,
+        {"sha256": consumer["sha256"],
+         "build": consumer["build"]},
+        cases, argv, commit, test_objects=manifest_pair,
+        guest_inputs=staged)
+    reasons = core.verify_input_manifest(
+        manifest, consumer["path"])
+    if reasons:
+        raise ValueError("armed inputs refused: %s"
+                         % "; ".join(reasons))
+    return {"manifest_path": manifest_path,
+            "manifest": manifest, "staged": staged,
+            "inputs": inputs, "consumer": consumer,
+            "release": release, "commit": commit}
+
+
 def armed_run(args):
     """Armed battery: one pinned boot per selected case."""
     if os.environ.get(ARM_ENV) != "1":
@@ -4807,55 +4861,16 @@ def armed_run(args):
     work = Path(tempfile.mkdtemp(prefix="battery-",
                                  dir=str(lock_dir)))
     try:
-        release = core.build_release(str(REPO))
-        inputs = core.materialize(
-            str(REPO), str(work / "inputs"), built=release)
-        inputs["build"]["release_build"] = release
-        built = score.build_consumer()
-        commit = core.git_head(str(REPO))
+        prep = prepare_armed_inputs(
+            str(REPO), str(work), cases, sys.argv,
+            args.expect_release)
     except (ValueError, OSError) as exc:
         print("FAIL vm-battery: %s" % exc)
         shutil.rmtree(work, ignore_errors=True)
         return 1
-    manifest_path = work / "inputs.json"
-    # The saturation case runs on the staged 4 KiB test
-    # pair; every other case leaves it unbound, and the
-    # writers refuse a saturation run without it.
-    if "saturation" in cases:
-        try:
-            test_pair = core.materialize_test_objects(
-                str(REPO), str(work / "test-objects"))
-        except (ValueError, OSError) as exc:
-            print("FAIL vm-battery: %s" % exc)
-            shutil.rmtree(work, ignore_errors=True)
-            return 1
-        guest_pair = {"bound": True, "lc": test_pair["lc"],
-                      "cp": test_pair["cp"]}
-        manifest_pair = {
-            "lc": {"path": test_pair["lc"]["path"]},
-            "cp": {"path": test_pair["cp"]["path"]}}
-    else:
-        guest_pair = None
-        manifest_pair = None
-    try:
-        staged = write_guest_inputs_docs(
-            str(work), cases, manifest_path, built, inputs,
-            guest_pair, args.expect_release)
-    except (ValueError, OSError) as exc:
-        print("FAIL vm-battery: %s" % exc)
-        shutil.rmtree(work, ignore_errors=True)
-        return 1
-    manifest = core.write_input_manifest(
-        str(manifest_path), inputs,
-        {"sha256": built["sha256"], "build": built["build"]},
-        cases, sys.argv, commit, test_objects=manifest_pair,
-        guest_inputs=staged)
-    reasons = core.verify_input_manifest(manifest,
-                                         built["path"])
-    if reasons:
-        print("FAIL vm-battery: %s" % "; ".join(reasons))
-        shutil.rmtree(work, ignore_errors=True)
-        return 1
+    manifest_path = Path(prep["manifest_path"])
+    manifest = prep["manifest"]
+    staged = prep["staged"]
     lease = (lock_dir / "suite.lock").open("a+")
     try:
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)

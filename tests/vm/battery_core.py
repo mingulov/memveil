@@ -496,6 +496,46 @@ def materialize(repo, work, built=None):
     }
 
 
+def stage_consumer(work, built):
+    """Copy the built consumer under the guest-visible run dir, verified.
+
+    The guest resolves run-dir paths identically but hides
+    host-private paths (an alternate target under host
+    /tmp is invisible in-guest), so an armed run never
+    hands the guest the host build path: the bytes the
+    builder hashed are copied under the run work dir and
+    re-hashed, and the staged digest must equal the built
+    digest or the stage refuses. Returns {path, sha256,
+    build} for the inputs docs and the manifest writer.
+    Mirrors lateattach_core.stage_consumer for this
+    runner's layout.
+    """
+    src = built["path"]
+    if not src or not os.path.isfile(src):
+        raise ValueError("consumer build has no binary: %r"
+                         % (src,))
+    dst = os.path.join(work, "consumer", "stress-consume")
+    parent = os.path.dirname(dst)
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except OSError as exc:
+        raise ValueError("consumer stage dir failed: %s"
+                         % exc)
+    try:
+        shutil.copyfile(src, dst)
+        os.chmod(dst, 0o755)
+    except OSError as exc:
+        raise ValueError("consumer stage copy failed: %s"
+                         % exc)
+    got = sha_file(dst)
+    if got != built["sha256"]:
+        raise ValueError(
+            "staged consumer drift: want %s... got %s..."
+            % (built["sha256"][:16], got[:16]))
+    return {"path": dst, "sha256": got,
+            "build": built["build"]}
+
+
 def materialize_test_objects(repo, work):
     """Stage the bound saturation pair under work, verified.
 
