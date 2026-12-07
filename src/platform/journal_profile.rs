@@ -128,26 +128,40 @@ pub enum JournalDiscoveryFailure {
 /// No explicit selection resolves the provisional default; an
 /// explicit known id resolves its own candidate file. Any
 /// other explicit value resolves verbatim as a path, and
-/// anything unreadable reads as unavailable. The returned
-/// bindings are declarations only, never admission.
+/// anything unreadable reads as unavailable. Default and
+/// symbolic (by-id) selections check the document's id
+/// against the resolved name, so a misplaced valid document
+/// fails closed instead of changing the default or resolving
+/// a named selection to the other profile; explicit paths
+/// keep content-based identification. The returned bindings
+/// are declarations only, never admission.
 pub fn discover_journal_binding(
     profiles_dir: &str,
     explicit: &str,
     has_explicit: bool,
 ) -> Result<JournalProfileBinding, JournalDiscoveryFailure> {
     let mut path = format!("{profiles_dir}/journal-candidates/{JOURNAL_CANDIDATE_ID}.json");
+    let mut expected: Option<&str> = Some(JOURNAL_CANDIDATE_ID);
     if has_explicit {
         if explicit == JOURNAL_CANDIDATE_ID || explicit == JOURNAL_SNP_ID {
             path = format!("{profiles_dir}/journal-candidates/{explicit}.json");
+            expected = Some(explicit);
         } else {
             path = explicit.to_string();
+            expected = None;
         }
     }
     let data = match read_host_file(&path, "journal candidate profile", 1048576) {
         Ok(data) => data,
         Err(_) => return Err(JournalDiscoveryFailure::Unavailable),
     };
-    parse_journal_binding(&data)
+    let binding = parse_journal_binding(&data)?;
+    if let Some(want) = expected
+        && binding.profile_id != want
+    {
+        return Err(JournalDiscoveryFailure::Invalid);
+    }
+    Ok(binding)
 }
 
 /// Parse one profile document into bindings.

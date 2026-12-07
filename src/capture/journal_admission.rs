@@ -7,12 +7,14 @@
 //! rebound evidence set decide attachment readiness or a typed
 //! refusal. It performs no I/O, consults no registry, and honors
 //! no override: readiness needs an eligible kernel (the 6.11
-//! floor from the shared capability table) AND an `admitted`
-//! status word AND an exact per-leg evidence match AND, for
-//! profiles declaring a runtime technology, matching guest
-//! evidence, so a profile edit alone never admits. A zero-style
-//! result means attachment readiness only, never actual
-//! attachment or platform qualification.
+//! floor from the shared capability table) AND a production
+//! profile id AND an `admitted` status word AND an exact
+//! per-leg evidence match AND, for production profiles (which
+//! always declare a runtime technology), matching guest
+//! evidence, so a profile edit alone never admits. The
+//! provisional id never admits, whatever its status word
+//! declares. A zero-style result means attachment readiness
+//! only, never actual attachment or platform qualification.
 //!
 //! The refusal keeps one documented form: the bare frozen
 //! diagnostic (the binding code, the runtime-technology code,
@@ -39,7 +41,9 @@ use crate::platform::artifact_files::join_root;
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
 use crate::platform::evidence::detect_environment;
 use crate::platform::hash::sha256_hex;
-use crate::platform::journal_profile::{JournalDiscoveryFailure, JournalProfileBinding};
+use crate::platform::journal_profile::{
+    JOURNAL_CANDIDATE_ID, JournalDiscoveryFailure, JournalProfileBinding,
+};
 use crate::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_bytes, read_live_config};
 use crate::platform::reader::open_evidence_reader;
 
@@ -127,13 +131,16 @@ pub fn fix_for_discovery(failure: JournalDiscoveryFailure) -> String {
 /// Gate order is fixed: kernel eligibility first (the 6.11
 /// floor from the shared capability table, with its
 /// unknown-rule for unparseable releases), then the journal
-/// channel decides fully (status, then source, config, BTF,
-/// object bindings, then the declared runtime technology
-/// against the rebound guest verdict) before the frozen model
-/// check decides the declared attempts/callers gates. Every
-/// binding must be present on both sides and equal; null
-/// bindings and unobservable evidence refuse. Profiles
-/// declaring no runtime technology skip that leg.
+/// channel decides fully (provisional id and status, then
+/// source, config, BTF, object bindings, then the declared
+/// runtime technology against the rebound guest verdict)
+/// before the frozen model check decides the declared
+/// attempts/callers gates. Every binding must be present on
+/// both sides and equal; null bindings and unobservable
+/// evidence refuse. The provisional id always refuses here,
+/// whatever its status word declares; production bindings
+/// must declare a runtime technology, and an undeclared one
+/// refuses at the runtime leg instead of skipping it.
 pub fn admit_journal(
     selection: JournalSelection,
     attempts_admitted: bool,
@@ -150,7 +157,13 @@ pub fn admit_journal(
         let fix = cap_floor_refusal(CAP_CONVERSION_JOURNAL, &evidence.release);
         return refused(JOURNAL_PROFILE_NOT_ADMITTED, &fix);
     }
-    if binding.status != JOURNAL_STATUS_ADMITTED {
+    // The provisional id never admits in shipping
+    // dispatch, even when the document declares an admitted
+    // status word: a profile edit alone (or a misplaced
+    // document) cannot reach native startup. The code and
+    // fix stay the status gate's own: the provisional
+    // profile is not admitted for this host.
+    if binding.profile_id == JOURNAL_CANDIDATE_ID || binding.status != JOURNAL_STATUS_ADMITTED {
         return refused(
             JOURNAL_PROFILE_NOT_ADMITTED,
             "profile is not admitted for this host",
@@ -199,10 +212,17 @@ pub fn admit_journal(
             "object binding mismatch: the profile does not bind this object",
         );
     }
-    if !binding.required_technology.is_empty()
-        && (evidence.guest_tech != binding.required_technology
-            || !evidence.guest_conflict.is_empty())
-    {
+    // Production bindings must declare a runtime
+    // technology: an undeclared one refuses here instead of
+    // skipping the leg, since runtime evidence cannot bind
+    // without a declared technology.
+    if binding.required_technology.is_empty() {
+        return refused(
+            JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND,
+            "no runtime technology is declared by the profile",
+        );
+    }
+    if evidence.guest_tech != binding.required_technology || !evidence.guest_conflict.is_empty() {
         // The declared technology names the fix: the same
         // image booted without its runtime evidence refuses
         // here even when every binding leg matches.
