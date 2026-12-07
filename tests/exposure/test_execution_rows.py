@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Execution-row catalog checks (frozen row skeleton plus reservations).
+
+The exposure catalog carries a frozen execution section naming
+every qualification row by a stable public id, its expected
+verdict, and its runner route, plus the reservations later
+batches implement (direct-map census ids, strict-policy route
+keys, the over-budget control, the aggregate memory rule, and
+the per-cell maximal source sets). These checks pin that
+section's shape: row id format, revision and supersession
+rules, closed vocabularies, route-key spelling, and the
+no-batch-code public-text rule for shipped rows.
+"""
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+CATALOG = ROOT / "profiles" / "exposure" / "catalog.json"
+LOCK = ROOT / "tests" / "vm" / "kernels.lock.json"
+
+sys.path.insert(0, str(ROOT / "tests" / "vm"))
+sys.path.insert(0, str(ROOT / "tests" / "vm" / "stress-consumer"))
+import battery_core  # noqa: E402
+
+CASE_SUFFIXES = ("pos", "refuse-atomic", "refuse-binding",
+                 "inapplicable", "primary", "fallback",
+                 "over-budget")
+
+# Strict-policy route keys, spelled out verbatim. Keys are stable
+# logical names and never executable rows; revisions of these keys
+# (key + "-r<N>") are the executable rows.
+ROUTE_KEYS = (
+    "policy-ordinary-mixed-ordinary-linux-7.2-strict-conforms-primary",
+    "policy-ordinary-mixed-ordinary-linux-7.2-strict-inconclusive-primary",
+    "policy-dma-paths-ordinary-linux-7.2-strict-conforms-fallback",
+    "policy-dma-paths-ordinary-linux-7.2-strict-inconclusive-fallback",
+)
+
+BATCH_CODE_RE = re.compile(r"(?i)\bb[0-9]\b|batch[-_ ]?own|batch[-_ ]?code")
+ROW_ID_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]*-r[1-9][0-9]*$")
+REVISION_RE = re.compile(r"^(.*)-r([1-9][0-9]*)$")
+
+
+def load_catalog():
+    with open(CATALOG, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def execution():
+    catalog = load_catalog()
+    assert "execution_rows" in catalog, \
+        "catalog carries the frozen execution section"
+    return catalog["execution_rows"]
+
+
+def active_revisions(rows):
+    """Map each logical key to its single active revision row."""
+    by_id = {row["id"]: row for row in rows}
+    retired = set()
+    for row in rows:
+        target = row.get("supersedes")
+        if target is not None:
+            retired.add(target)
+    active = {}
+    for row in rows:
+        if row["id"] in retired:
+            continue
+        assert row["key"] not in active, \
+            "at most one active revision per key: %s" % row["key"]
+        active[row["key"]] = row
+    for row in rows:
+        assert row["key"] in active or row["id"] in retired, \
+            "every frozen key keeps exactly one active revision"
+    assert set(by_id) >= retired, "covered by the dangling test"
+    return active
+
+
+def test_execution_section_shape():
+    section = execution()
+    assert section["schema_version"] == "0.1.0", section
+    assert section["rows"], "at least one frozen row"
+    for name in ("kernel_anchors", "reservations", "combined_cells"):
+        assert isinstance(section[name], dict), name
+    assert isinstance(section["case_suffixes"], list), section
+    assert tuple(section["case_suffixes"]) == CASE_SUFFIXES, section
+
+
+def test_row_ids_and_keys():
+    section = execution()
+    catalog = load_catalog()
+    capabilities = {cap["id"] for cap in catalog["capabilities"]}
+    capabilities.add("policy")
+    sources = {source["source_id"] for source in catalog["sources"]}
+    sources |= capabilities
+    sources.add("ordinary-mixed")
+    sources.add("direct-map-census")
+    platforms = {plat["cell"] for plat in catalog["platforms"]}
+    kernels = set(section["kernel_anchors"])
+    seen_ids = set()
+    for row in section["rows"]:
+        assert row["id"] not in seen_ids, "duplicate row id: %s" % row["id"]
+        seen_ids.add(row["id"])
+        assert ROW_ID_RE.match(row["id"]), row
+        match = REVISION_RE.match(row["id"])
+        assert match, row
+        assert match.group(1) == row["key"], row
+        assert int(match.group(2)) == row["revision"], row
+        assert row["revision"] >= 1, row
+        composed = "-".join((row["capability"], row["source"],
+                             row["platform"], row["kernel"],
+                             row["case"]))
+        assert composed == row["key"], row
+        assert row["capability"] in capabilities, row
+        assert row["source"] in sources, row
+        assert row["platform"] in platforms, row
+        assert row["kernel"] in kernels, row
+        assert any(row["case"] == suffix
+                   or row["case"].endswith("-" + suffix)
+                   for suffix in CASE_SUFFIXES), row
+        assert "batch" not in row, \
+            "batch ownership lives in receipts, never in shipped rows"
+        expected = row["expected"]
+        assert expected["verdict"] in ("positive", "refusal",
+                                       "justified-inapplicable"), row
+        if expected["verdict"] == "refusal":
+            assert expected.get("code") \
+                or expected.get("code_any_of") \
+                or expected.get("reason_class"), row
+        assert isinstance(row["runner"], list) and row["runner"], row
+
+
+def test_supersession_rules():
+    section = execution()
+    by_id = {row["id"]: row for row in section["rows"]}
+    for row in section["rows"]:
+        target = row.get("supersedes")
+        if target is None:
+            continue
+        assert target in by_id, "dangling supersedes: %s" % target
+        other = by_id[target]
+        assert other["key"] == row["key"], \
+            "successors supersede their own key only: %s" % row["id"]
+        assert other["revision"] < row["revision"], \
+            "successors supersede older revisions only: %s" % row["id"]
+    active_revisions(section["rows"])
+
+
+def test_runner_routes():
+    section = execution()
+    lock = json.loads(LOCK.read_text(encoding="utf-8"))
+    lock_ids = {row["id"] for row in lock["kernels"]}
+    catalog = load_catalog()
+    platforms = {plat["cell"] for plat in catalog["platforms"]}
+    for row in section["rows"]:
+        for route in row["runner"]:
+            if route.startswith("battery:"):
+                case = route.split(":", 1)[1]
+                assert case in battery_core.CASES, row
+            elif route.startswith("kernel-matrix:"):
+                matrix_id = route.split(":", 1)[1]
+                assert matrix_id in lock_ids, row
+            elif route.startswith("cvm:"):
+                assert route.split(":", 1)[1] in platforms, row
+            else:
+                assert route in ("p10-host", "offline"), row
+
+
+def test_route_keys_verbatim():
+    section = execution()
+    by_key = {}
+    for row in section["rows"]:
+        by_key.setdefault(row["key"], []).append(row)
+    for key in ROUTE_KEYS:
+        assert key in by_key, "route key frozen verbatim: %s" % key
+        revisions = sorted(row["revision"] for row in by_key[key])
+        assert revisions[0] == 1, key
+        assert revisions == sorted(set(revisions)), key
+        for row in by_key[key]:
+            assert row["id"] == "%s-r%d" % (key, row["revision"]), row
+    executable = {row["id"] for row in section["rows"]}
+    for key in ROUTE_KEYS:
+        assert key not in executable, \
+            "route keys are never executable rows: %s" % key
+
+
+def test_direct_map_reservation():
+    section = execution()
+    reserved = section["reservations"]["census_direct_map"]
+    assert reserved["source_id"] == "direct-map-census", reserved
+    assert reserved["phase"] == "observed", reserved
+    catalog = load_catalog()
+    phases = catalog["vocabularies"]["frozen"]["phase"]
+    assert reserved["phase"] in phases, reserved
+
+
+def test_aggregate_memory_rule():
+    section = execution()
+    rule = section["reservations"]["aggregate_memory"]
+    assert rule["ceiling_bytes"] == 1073741824, rule
+    assert "possible" in rule["formula"].lower(), rule
+    assert rule["current"]["ordinary_maps_rings"] == 76439872, rule
+    assert rule["current"]["journal_maps_rings_nonpercpu"] == 8815008, rule
+    assert rule["current"]["journal_percpu_bytes_per_cpu"] == 8, rule
+
+
+def test_combined_cells_maximal():
+    section = execution()
+    catalog = load_catalog()
+    cells = section["combined_cells"]
+    assert set(cells) == {plat["cell"] for plat in catalog["platforms"]}, cells
+    universe = set()
+    for members in cells.values():
+        assert members, "every cell names its maximal applicable set"
+        universe |= set(members)
+    for cell, members in cells.items():
+        assert set(members) < universe, \
+            "no single cell admits literally every source: %s" % cell
+    ordinary = set(cells["ordinary-linux"])
+    assert "tdx-conversions" not in ordinary, cells
+    assert "tdx-ve-metadata" not in ordinary, cells
+    assert "vmbus-channels" not in ordinary, cells
+    assert "conversion-requests" not in ordinary, cells
+    assert "object-lineage" not in ordinary, cells
+    snp = set(cells["sev-snp"])
+    assert "ghcb-exceptions" in snp, cells
+    assert "tdx-conversions" not in snp, cells
+    assert "vmbus-channels" not in snp, cells
+
+
+def test_no_batch_codes_in_shipped_rows():
+    section = execution()
+    text = json.dumps(section, sort_keys=True)
+    match = BATCH_CODE_RE.search(text)
+    assert match is None, "batch code in shipped rows: %s" % match.group(0)
