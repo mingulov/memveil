@@ -2091,7 +2091,10 @@ def self_test_record3(tmp):
                           start + 200, 12)
     session = synth_session(session_id=session_id,
                             start_ns=1000000,
-                            span_ns=30000000000)
+                            span_ns=30000000000,
+                            detail_status="partial",
+                            detail_reason="detail loss 0; lifecycle "
+                            "loss counts are a lower bound")
     record = {"exit": 0, "ready": "ready session=r3"}
     oracle = ("[0.0] mv-oracle: op=0 attempt requested=4096 "
               "forced=0\n"
@@ -2146,6 +2149,22 @@ def self_test_record3(tmp):
     bad, _ = judge_case(files, "record3", synth_manifest())
     ok = check("judge-record3-decision",
                any("profile decision" in reason
+                   for reason in bad),
+               "; ".join(bad[:2])) and ok
+    # A partial without the lower-bound label still fails:
+    # only the honest lifecycle shape passes strict loss.
+    bare = dict(session)
+    bare["quality"] = dict(session["quality"])
+    bare["quality"]["detail"] = {
+        "status": "partial", "loss_count": "0",
+        "reason": "Detail loss 0"}
+    bare_path = os.path.join(tmp, "r3-bare-session.json")
+    with open(bare_path, "w") as handle:
+        handle.write(json.dumps(bare, sort_keys=True))
+    files["cap-session.json"] = Path(bare_path)
+    bad, _ = judge_case(files, "record3", synth_manifest())
+    ok = check("judge-record3-unlabeled-partial",
+               any("detail quality" in reason
                    for reason in bad),
                "; ".join(bad[:2])) and ok
     return ok

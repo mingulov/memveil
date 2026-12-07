@@ -89,7 +89,10 @@ def check_capture_session(events, session, record, tag,
     expect_decision overrides the admitted profile
     decision string for rebound legs (the battery runner
     admits under the bound reference profile instead of
-    the retired record3-ephemeral mint).
+    the retired record3-ephemeral mint). strict_loss
+    demands exact loss accounting, and detail accepts the
+    honest lifecycle partial (partial status, zero loss,
+    lower-bound label) beside complete_for_scope.
     """
     bad = []
     if record["exit"] != 0:
@@ -116,7 +119,14 @@ def check_capture_session(events, session, record, tag,
     for channel in ("detail", "aggregate"):
         quality = session["quality"][channel]
         if strict_loss:
-            if quality["status"] != "complete_for_scope":
+            honest_partial = (
+                channel == "detail"
+                and quality["status"] == "partial"
+                and quality["loss_count"] == "0"
+                and "lifecycle loss counts are a lower bound"
+                in quality["reason"])
+            if quality["status"] != "complete_for_scope" \
+                    and not honest_partial:
                 bad.append("%s: %s quality %r"
                            % (tag, channel, quality))
             if quality["loss_count"] != "0":
