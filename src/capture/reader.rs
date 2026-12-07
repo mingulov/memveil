@@ -4826,11 +4826,7 @@ fn escape_deficit(content: &[u8]) -> usize {
             break;
         }
     }
-    if ubs % 2 == 1 {
-        4 - hex
-    } else {
-        0
-    }
+    if ubs % 2 == 1 { 4 - hex } else { 0 }
 }
 
 /// Missing bytes to finish a cut literal or sign, if completable.
@@ -4855,6 +4851,87 @@ fn literal_deficit(cut: &[u8]) -> usize {
     0
 }
 
+/// Minimum suffix bytes any completion of these tail bytes needs.
+///
+/// Free function so the exact-budget enumerator can price child
+/// prefixes for pruning; the method below delegates to it.
+fn min_suffix_bytes(pending: &[u8]) -> usize {
+    let mut min = 2;
+    let mut members = Vec::new();
+    let mut p = 0;
+    while p < pending.len() && tail_is_ws(pending[p]) {
+        p += 1;
+    }
+    let brace = p;
+    if tail_scan_members(pending, &mut p, 0, MAX_TAIL_DEPTH, &mut members) == TAIL_INVALID {
+        return min;
+    }
+    let mut current = members;
+    let mut depth = 0usize;
+    // Brace position per level for cut-key detection: the top
+    // brace sits where the member scan started.
+    let mut obj_start = brace;
+    loop {
+        // A trailing comma needs a member (`"a":0 minimum),
+        // a cut key its quote, colon, value byte, and escape
+        // completion: every valid completion pays these.
+        if comma_pending(pending, &current) {
+            min += 5;
+            break;
+        }
+        if let Some(key_content) = cut_key_content(pending, &current, obj_start) {
+            min += 3 + escape_deficit(key_content);
+            break;
+        }
+        let Some(last) = current.last() else {
+            break;
+        };
+        if last.val_start >= pending.len() {
+            // No value bytes yet: colon when the colon is
+            // still missing, plus at least one value byte.
+            min += 1;
+            let gap = &pending[last.key_end.min(pending.len())..];
+            if !gap.contains(&0x3A) {
+                min += 1;
+            }
+            break;
+        }
+        let v = pending[last.val_start];
+        if v != 0x7B && v != 0x5B {
+            if last.val_verdict == TAIL_COMPLETE {
+                break;
+            }
+            if v == 0x22 {
+                min += 1;
+                let cut = &pending[last.val_start..last.val_end.min(pending.len())];
+                if cut.len() > 1 {
+                    min += escape_deficit(&cut[1..]);
+                }
+            } else {
+                let cut = &pending[last.val_start..last.val_end.min(pending.len())];
+                min += literal_deficit(cut);
+            }
+            break;
+        }
+        if last.val_verdict == TAIL_COMPLETE {
+            break;
+        }
+        min += 1;
+        if depth >= MAX_TAIL_DEPTH {
+            break;
+        }
+        let mut sub = Vec::new();
+        let mut sp = last.val_start;
+        if tail_scan_members(pending, &mut sp, depth + 1, MAX_TAIL_DEPTH, &mut sub) == TAIL_INVALID
+        {
+            break;
+        }
+        depth += 1;
+        obj_start = last.val_start;
+        current = sub;
+    }
+    min
+}
 
 impl CaptureReader {
     /// An empty reader shell (streams start via read_capture).
@@ -4992,14 +5069,17 @@ impl CaptureReader {
         if self.has_prev && self.prev_seq == u64::MAX {
             return true;
         }
-        // At exactly two bytes under either budget with nothing
-        // more provably open, only single-byte completions fit: fire
-        // when none of them parses and admits.
-        if min_suffix == 2
-            && (self.pending.len().saturating_add(2) == self.limits.max_line_bytes
-                || self.total.saturating_add(2) == self.limits.max_events_bytes)
-            && !self.single_byte_completion_admits()
-        {
+        // Within three bytes under either budget, only short
+        // completions fit: fire when none of them parses and
+        // admits. Larger slacks stay with minima plus the
+        // classifier.
+        let line_slack = self
+            .limits
+            .max_line_bytes
+            .saturating_sub(self.pending.len());
+        let total_slack = self.limits.max_events_bytes.saturating_sub(self.total);
+        let slack = line_slack.min(total_slack);
+        if slack <= 3 && !self.exact_budget_admits(slack) {
             return true;
         }
         let mut members = Vec::new();
@@ -5117,136 +5197,83 @@ impl CaptureReader {
     /// cut literals need more but stay uncounted: this is a lower
     /// bound, so it can only miss fires, never over-fire.
     fn tail_min_suffix(&self) -> usize {
-        let mut min = 2;
-        let mut members = Vec::new();
-        let mut p = 0;
-        while p < self.pending.len() && tail_is_ws(self.pending[p]) {
-            p += 1;
-        }
-        let brace = p;
-        if tail_scan_members(&self.pending, &mut p, 0, MAX_TAIL_DEPTH, &mut members) == TAIL_INVALID
-        {
-            return min;
-        }
-        let mut current = members;
-        let mut depth = 0usize;
-        // Brace position per level for cut-key detection: the top
-        // brace sits where the member scan started.
-        let mut obj_start = brace;
-        loop {
-            // A trailing comma needs a member (`"a":0 minimum),
-            // a cut key its quote, colon, value byte, and escape
-            // completion: every valid completion pays these.
-            if comma_pending(&self.pending, &current) {
-                min += 5;
-                break;
-            }
-            if let Some(key_content) =
-                cut_key_content(&self.pending, &current, obj_start)
-            {
-                min += 3 + escape_deficit(key_content);
-                break;
-            }
-            let Some(last) = current.last() else {
-                break;
-            };
-            if last.val_start >= self.pending.len() {
-                // No value bytes yet: colon when the colon is
-                // still missing, plus at least one value byte.
-                min += 1;
-                let gap = &self.pending[last.key_end.min(self.pending.len())..];
-                if !gap.contains(&0x3A) {
-                    min += 1;
-                }
-                break;
-            }
-            let v = self.pending[last.val_start];
-            if v != 0x7B && v != 0x5B {
-                if last.val_verdict == TAIL_COMPLETE {
-                    break;
-                }
-                if v == 0x22 {
-                    min += 1;
-                    let cut = &self.pending[last.val_start..last.val_end.min(self.pending.len())];
-                    if cut.len() > 1 {
-                        min += escape_deficit(&cut[1..]);
-                    }
-                } else {
-                    let cut = &self.pending[last.val_start..last.val_end.min(self.pending.len())];
-                    min += literal_deficit(cut);
-                }
-                break;
-            }
-            if last.val_verdict == TAIL_COMPLETE {
-                break;
-            }
-            min += 1;
-            if depth >= MAX_TAIL_DEPTH {
-                break;
-            }
-            let mut sub = Vec::new();
-            let mut sp = last.val_start;
-            if tail_scan_members(&self.pending, &mut sp, depth + 1, MAX_TAIL_DEPTH, &mut sub)
-                == TAIL_INVALID
-            {
-                break;
-            }
-            depth += 1;
-            obj_start = last.val_start;
-            current = sub;
-        }
-        min
+        min_suffix_bytes(&self.pending)
     }
 
-    /// True when some single-byte completion parses and passes full
-    /// admission: the pure prefix (session, order, window, schema
-    /// mode, exposure envelope) plus journal binding, identities,
-    /// and the identity budget, exactly as a complete record.
+    /// True when some completion within `slack` bytes parses and
+    /// passes full admission: the pure prefix (session, order,
+    /// window, schema mode, exposure envelope) plus journal
+    /// binding, identities, and the identity budget, exactly as
+    /// a complete record. Callers pass slack 2 or 3 only; larger
+    /// slacks stay with minima plus the classifier.
     ///
     /// Identity admission mutates, so each candidate runs against
     /// a snapshot that is always restored: speculation never
-    /// leaks into the reader state.
-    fn single_byte_completion_admits(&mut self) -> bool {
-        let mut candidate = Vec::with_capacity(self.pending.len() + 1);
+    /// leaks into the reader state. Two-byte completions prune
+    /// by minima: a first byte whose minimum already exceeds the
+    /// rest cannot fit any completion.
+    fn exact_budget_admits(&mut self, slack: usize) -> bool {
+        let mut candidate = Vec::with_capacity(self.pending.len() + 2);
         candidate.extend_from_slice(&self.pending);
         candidate.push(0);
         for byte in 0..=255u8 {
             candidate[self.pending.len()] = byte;
-            let Ok(ev) = parse_event(&candidate) else {
-                continue;
-            };
-            if ev.session_id != self.session.session_id {
-                continue;
+            if self.candidate_admits(&candidate) {
+                return true;
             }
-            if self.has_prev && ev.seq <= self.prev_seq {
-                continue;
-            }
-            let mut floor = self.session.window_start_ns;
-            if ev.kind == "counter_snapshot" && self.session.has_baseline_start_ns {
-                floor = self.session.baseline_start_ns;
-            }
-            if ev.ts_ns < floor || ev.ts_ns >= self.session.window_end_ns {
+        }
+        if slack < 3 {
+            return false;
+        }
+        for b1 in 0..=255u8 {
+            candidate[self.pending.len()] = b1;
+            if min_suffix_bytes(&candidate) > slack - 1 {
                 continue;
             }
-            if ev.journal_version != self.session.has_journal {
-                continue;
+            candidate.push(0);
+            for b2 in 0..=255u8 {
+                candidate[self.pending.len() + 1] = b2;
+                if self.candidate_admits(&candidate) {
+                    return true;
+                }
             }
-            if ev.exposure_version && !self.session.has_exposure {
-                continue;
-            }
-            if ev.has_journal && !Self::journal_line_admits(&self.session, &ev) {
-                continue;
-            }
-            let snap = self.identity_snapshot();
-            let admitted = self.check_identities(&ev, self.lineno).is_ok()
-                && self.tracked_identity_count() <= MAX_TRACKED_IDS;
-            self.identity_restore(snap);
-            if !admitted {
-                continue;
-            }
-            return true;
+            candidate.pop();
         }
         false
+    }
+
+    /// True when one candidate completion parses and fully admits.
+    fn candidate_admits(&mut self, candidate: &[u8]) -> bool {
+        let Ok(ev) = parse_event(candidate) else {
+            return false;
+        };
+        if ev.session_id != self.session.session_id {
+            return false;
+        }
+        if self.has_prev && ev.seq <= self.prev_seq {
+            return false;
+        }
+        let mut floor = self.session.window_start_ns;
+        if ev.kind == "counter_snapshot" && self.session.has_baseline_start_ns {
+            floor = self.session.baseline_start_ns;
+        }
+        if ev.ts_ns < floor || ev.ts_ns >= self.session.window_end_ns {
+            return false;
+        }
+        if ev.journal_version != self.session.has_journal {
+            return false;
+        }
+        if ev.exposure_version && !self.session.has_exposure {
+            return false;
+        }
+        if ev.has_journal && !Self::journal_line_admits(&self.session, &ev) {
+            return false;
+        }
+        let snap = self.identity_snapshot();
+        let admitted = self.check_identities(&ev, self.lineno).is_ok()
+            && self.tracked_identity_count() <= MAX_TRACKED_IDS;
+        self.identity_restore(snap);
+        admitted
     }
 
     /// True when a journal line binds its window and profile.
@@ -7269,13 +7296,12 @@ mod tests {
         // completing byte parses, with operation op-2 already
         // claimed and a fresh mapping id.
         let full = "{\"schema_version\": \"0.1.1\", \"session_id\": \"adv-bad-seq-int\", \"source\": {\"hook\": \"h\", \"backend\": \"b\", \"profile_id\": \"p\", \"measurement\": \"observed\", \"correlation\": \"direct\"}, \"seq\": \"2\", \"ts_ns\": \"1300000000\", \"kind\": \"map_result\", \"data\": {\"operation_id\": \"op-2\", \"success\": true, \"mapping_id\": \"m-2\", \"return_code\": 0, \"mapped_bytes\": \"4096\", \"wire_generation\": null, \"wire_identity\": null}}";
-        full[..full.len() - 1].as_bytes().to_vec()
+        full.as_bytes()[..full.len() - 1].to_vec()
     }
 
     fn admitter_reader() -> super::CaptureReader {
-        let session =
-            parse_session(&fixture_bytes("reader/adv-bad-seq-int/session.json"))
-                .expect("session parses");
+        let session = parse_session(&fixture_bytes("reader/adv-bad-seq-int/session.json"))
+            .expect("session parses");
         let mut reader = super::CaptureReader::default();
         reader.session = session;
         reader.has_prev = true;
@@ -7335,9 +7361,8 @@ mod tests {
     }
 
     fn exact_budget_reader(tail: &[u8], slack: usize) -> super::CaptureReader {
-        let session =
-            parse_session(&fixture_bytes("reader/adv-bad-seq-int/session.json"))
-                .expect("session parses");
+        let session = parse_session(&fixture_bytes("reader/adv-bad-seq-int/session.json"))
+            .expect("session parses");
         let mut reader = super::CaptureReader::default();
         reader.session = session;
         reader.pending = tail.to_vec();
@@ -7375,20 +7400,20 @@ mod tests {
     }
 
     #[test]
-    fn single_byte_admitter_refuses_duplicate_operation() {
+    fn exact_budget_admitter_refuses_duplicate_operation() {
         // The only completing byte yields a record failing full
         // identity admission: the admitter must refuse it, not
         // optimistically assume the stateful checks.
         let mut reader = admitter_reader();
         reader.pending = dup_op_tail();
         assert!(
-            !reader.single_byte_completion_admits(),
+            !reader.exact_budget_admits(2),
             "duplicate operation must not admit"
         );
     }
 
     #[test]
-    fn single_byte_admitter_admits_clean_completion() {
+    fn exact_budget_admitter_admits_clean_completion() {
         // Same shape with a fresh operation still admits: the
         // identity check must not over-refuse clean tails.
         let mut reader = admitter_reader();
@@ -7396,12 +7421,10 @@ mod tests {
         let tail = String::from_utf8(reader.pending.clone()).expect("utf8");
         let fresh = tail.replace("\"op-2\"", "\"op-9\"");
         reader.pending = fresh.into_bytes();
-        assert!(
-            reader.single_byte_completion_admits(),
-            "clean completion must admit"
-        );
+        assert!(reader.exact_budget_admits(2), "clean completion must admit");
     }
 
+    #[test]
     fn partial_record_definitive_cases() {
         let sid = "attempts-3-session";
         let line = first_line("attempts/events.ndjson");
