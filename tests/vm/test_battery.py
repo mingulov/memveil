@@ -57,7 +57,8 @@ from test_canonical import (check_clamp_extras,
 from test_copy_semantics import check_window as check_copy_window
 from test_faults import judge_faults_capture
 from test_lifecycle import check_step, expected_effective
-from test_record3 import (_events, check_record3_capture)
+from test_record3 import (_events, check_record3_capture,
+                          check_record3_witness)
 from test_saturation import judge_saturation_flood
 from test_stop_races import judge_stop_cycles
 
@@ -631,6 +632,7 @@ def judge_record3_capture(files):
     if eff != witnessed:
         bad.append("r3: copy bytes %d != witnessed %d"
                    % (eff, witnessed))
+    bad += check_record3_witness(ops_log, events, "r3")
     return sorted(bad)
 
 

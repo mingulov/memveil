@@ -277,6 +277,38 @@ def check_record3_capture(events, session, record, tag,
     return sorted(bad)
 
 
+def check_record3_witness(ops_log, events, tag):
+    """Executed-copy witness ties for one scenario-1 run.
+
+    Every oracle op must carry at least one witness entry
+    with fully verified bytes, and the witnessed-executed
+    total must equal the captured copy bytes: requested
+    sizes alone never prove executed copies.
+    """
+    bad = []
+    witnessed = 0
+    for op in sorted(ops_log):
+        entries = ops_log[op].get("witness", [])
+        if not entries:
+            bad.append("%s: op %d lacks executed-copy witness"
+                       % (tag, op))
+            continue
+        for entry in entries:
+            if entry["verified"] != entry["copied"]:
+                bad.append(
+                    "%s: op %d witness copy=%s verified %d "
+                    "!= copied %d" % (
+                        tag, op, entry["copy"],
+                        entry["verified"], entry["copied"]))
+            witnessed += entry["verified"]
+    eff = sum(int(event["data"]["bytes"]) for event in events
+              if event["kind"] == "copy")
+    if eff != witnessed:
+        bad.append("%s: captured copy bytes %d != "
+                   "witnessed-executed %d" % (tag, eff, witnessed))
+    return sorted(bad)
+
+
 def test_record3_three_channel_capture():
     require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE,
                           ATTEMPT_PROBE, BRIDGE,
