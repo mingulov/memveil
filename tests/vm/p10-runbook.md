@@ -58,7 +58,13 @@ flags as a side effect, silently swapping these bytes. The guest also records BT
 (byte length plus sha256, or explicit `absent`) and the
 kernel-config identity (`/proc/config.gz` sha256, or explicit
 `absent`); the host carries those identities into the run
-record instead of assuming them.
+record instead of assuming them. The runbook independently
+verifies only the proc source: the capture's own
+`session.json` config digest is product-recorded (the
+product falls back to `/boot/config-<release>` with
+`src: file` when the proc source is unavailable) and is
+recorded beside the proc identity, never as its
+replacement.
 
 The bound profile is `profiles/linux-x86_64-7.0-reference.json`
 (reference-unvalidated); record takes it explicitly with
@@ -86,8 +92,8 @@ short pointer so the kernel command line never truncates.
 ## Guest workload commands (in the row script)
 
 - Identity: `uname -r`, cmdline, BTF size plus sha256 (or
-  explicit `absent`), config sha256 (or explicit `absent`),
-  input digests.
+  explicit `absent`), `/proc/config.gz` sha256 (or explicit
+  `absent` when the proc source is missing), input digests.
 - DMA rows (`attempt`, `lifecycle`, `copy`): start `memveil
   record` guest-local in the background (attempt: `--duration
   20` default channel; lifecycle/copy: `--duration 25` with
