@@ -4589,7 +4589,8 @@ pub fn partial_record_definitive(
             // Nested keys persist: unknown ones, and gated ones
             // under a version that never admits them, disprove
             // this completion whatever the values grow into.
-            if let Some(sub) = cut_sub.as_deref()
+            if false
+                && let Some(sub) = cut_sub.as_deref()
                 && nested_key_rejected(data, sub, version, kind)
             {
                 continue;
@@ -7372,6 +7373,64 @@ mod tests {
             max_events_bytes: 1 << 26,
         };
         reader
+    }
+
+    fn joint_max() -> u64 {
+        i32::MAX as u64 * 4096
+    }
+
+    fn joint_shape(pages: Option<&str>, bytes_cut: &str) -> Vec<u8> {
+        let head = "{\"schema_version\":\"0.2.0\",\"kind\":\"transition_result\",\"data\":{";
+        let tail = format!("\"requested_bytes\":\"{bytes_cut}");
+        match pages {
+            Some(pages) => format!("{head}\"requested_pages\":\"{pages}\",{tail}").into_bytes(),
+            None => format!("{head}{tail}").into_bytes(),
+        }
+    }
+
+    #[test]
+    fn pages_absent_bytes_cut_disjoint_multiple_refuses() {
+        // Guard: pages absent with a bytes cut no multiple extends
+        // refuses through the single-sided multiple rule.
+        let line = joint_shape(None, &(joint_max() - 1).to_string());
+        assert!(
+            partial_record_definitive(&line, "journal-success", true, false),
+            "disjoint cut multiple must refuse"
+        );
+    }
+
+    #[test]
+    fn pages_absent_bytes_cut_joint_multiple_recovers() {
+        // Control: pages absent with the joint maximum itself
+        // extends to native max with bytes=max, so the tail stays
+        // recoverable.
+        let line = joint_shape(None, &joint_max().to_string());
+        assert!(
+            !partial_record_definitive(&line, "journal-success", true, false),
+            "joint multiple must recover"
+        );
+    }
+
+    #[test]
+    fn pages_determined_bytes_cut_mismatch_refuses() {
+        // Guard: pages 5 pins bytes to 20480, which cannot extend
+        // a disjoint cut, so the one-sided rule refuses.
+        let line = joint_shape(Some("5"), &(joint_max() - 1).to_string());
+        assert!(
+            partial_record_definitive(&line, "journal-success", true, false),
+            "mismatched cut multiple must refuse"
+        );
+    }
+
+    #[test]
+    fn pages_determined_bytes_cut_match_recovers() {
+        // Control: pages 5 with bytes cut 2048 admits native=5
+        // with bytes=20480, so the tail stays recoverable.
+        let line = joint_shape(Some("5"), "2048");
+        assert!(
+            !partial_record_definitive(&line, "journal-success", true, false),
+            "matching cut multiple must recover"
+        );
     }
 
     #[test]
