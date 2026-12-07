@@ -567,5 +567,1026 @@
       "namespace": "not_applicable",
       "source_assumptions": "Examples ship with accurate provenance; provisional data is labeled as such."
     }
-  ]
+  ],
+  "execution_rows": {
+    "schema_version": "0.1.0",
+    "key_format": "<capability>-<source>-<platform>-<kernel>-<case>",
+    "revision_rule": "Executable revision ids append -r<N> to the logical key: initial revision -r1, successors N >= 2. A correction appends a new revision whose supersedes names the retired revision id. Retired revisions stay for history and never run; every frozen key keeps exactly one active revision. Existing rows are immutable; each implementer appends its own rows in its design step, before any measured run.",
+    "case_suffixes": [
+      "pos",
+      "refuse-atomic",
+      "refuse-binding",
+      "inapplicable",
+      "primary",
+      "fallback",
+      "over-budget"
+    ],
+    "case_rule": "refuse-atomic: no record channel exists (unwired ids). refuse-binding: admission or binding fails (profile, floor, BTF, lockdown, technology). A case value is a suffix or ends with -<suffix>.",
+    "kernel_anchors": {
+      "5.15": "Below-floor control (matrix row 5.15): sub-6.0 refusals.",
+      "6.0": "Attempt, census, and mapping floor boundary (matrix row 6.0).",
+      "6.11": "Lifecycle and copy tracing floor boundary (matrix row 6.11).",
+      "7.0": "Pinned battery guest 7.0.14 (battery route only).",
+      "7.2": "Host-kernel class, measured 7.2.13-200.fc44 (host-kernel route).",
+      "7.3": "Docs qualification ceiling row (matrix row 7.3); never a code refusal.",
+      "nobtf": "BTF-absent control (matrix row 6.12.114-nobtf).",
+      "lockdown": "Confidentiality-lockdown control (matrix row 7.0.14-lockdown)."
+    },
+    "source_rule": "The source segment names the catalog source id the row judges, or the capability id itself when the verdict is capability-wide (legacy channels, capability-wide refusals, route keys).",
+    "runner_routes": [
+      "battery:<pinned case name>",
+      "kernel-matrix:<lock id>",
+      "p10-host",
+      "cvm:<cell>",
+      "offline"
+    ],
+    "route_rule": "Combined positives run per cell over that cell's spelled maximal applicable id set as one joint recording; mixed refusal is part of every refusal row's acceptance, not a separate row. Row ids carry verbatim into the scope manifest and external receipt.",
+    "rows": [
+      {
+        "key": "attempt-trace-attempt-trace-ordinary-linux-7.2-pos",
+        "revision": 1,
+        "id": "attempt-trace-attempt-trace-ordinary-linux-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "attempt-trace",
+        "source": "attempt-trace",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Attempt counts and bytes match the oracle exactly; attempts only, never outer success.",
+        "evidence": {
+          "workload": "300 scripted oracle DMA ops under record --duration 20",
+          "oracle": "swiotlb_bounced tracepoint count plus oracle dmesg log during the window"
+        }
+      },
+      {
+        "key": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-7.2-pos",
+        "revision": 1,
+        "id": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "mapping-lifecycle",
+        "source": "mapping-lifecycle",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Map results plus unmaps match oracle outcomes plus releases; unmap is not erasure.",
+        "evidence": {
+          "workload": "300 scripted oracle DMA ops under record --duration 25",
+          "oracle": "oracle dmesg log: successful outcomes and releases"
+        }
+      },
+      {
+        "key": "copy-actual-copy-actual-ordinary-linux-7.2-pos",
+        "revision": 1,
+        "id": "copy-actual-copy-actual-ordinary-linux-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "copy-actual",
+        "source": "copy-actual",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "First measured kernel for the copy channel; executed-length semantics.",
+        "evidence": {
+          "workload": "300 scripted oracle DMA ops under record --duration 25",
+          "oracle": "oracle dmesg log: executed-copy bytes"
+        }
+      },
+      {
+        "key": "census-sharing-census-ordinary-linux-7.2-pos",
+        "revision": 1,
+        "id": "census-sharing-census-ordinary-linux-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "census",
+        "source": "sharing-census",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Sweep facts match pool truth; unknown classes stay omitted, never zeroed.",
+        "evidence": {
+          "workload": "record --capability census over an idle pool, then under pool pressure",
+          "oracle": "pool truth: collector-owned debugfs used/nslabs reads plus committed live precedent fixtures"
+        }
+      },
+      {
+        "key": "mapping-inventory-mapping-inventory-scan-ordinary-linux-7.2-pos",
+        "revision": 1,
+        "id": "mapping-inventory-mapping-inventory-scan-ordinary-linux-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "mapping-inventory",
+        "source": "mapping-inventory-scan",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Persisted facts match independent live reads; inventory only.",
+        "evidence": {
+          "workload": "record --capability mapping-inventory over the live guest",
+          "oracle": "independent live reads of /proc/iomem text plus PCI and DAX sysfs"
+        }
+      },
+      {
+        "key": "copy-actual-copy-actual-ordinary-linux-7.0-pos",
+        "revision": 1,
+        "id": "copy-actual-copy-actual-ordinary-linux-7.0-pos-r1",
+        "supersedes": null,
+        "capability": "copy-actual",
+        "source": "copy-actual",
+        "platform": "ordinary-linux",
+        "kernel": "7.0",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "battery:record3"
+        ],
+        "note": "Shipping-CLI lane: record with the bound profile and embedded objects; executed-copy bytes versus the oracle. The direct ring-consumer battery case stays separate development evidence, never the admission claim.",
+        "evidence": {
+          "workload": "record3 lane scripted DMA ops on the pinned guest",
+          "oracle": "oracle dmesg log: executed-copy bytes"
+        }
+      },
+      {
+        "key": "exposure-context-exposure-context-ordinary-linux-7.2-refuse-atomic",
+        "revision": 1,
+        "id": "exposure-context-exposure-context-ordinary-linux-7.2-refuse-atomic-r1",
+        "supersedes": null,
+        "capability": "exposure-context",
+        "source": "exposure-context",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-atomic",
+        "expected": {
+          "verdict": "refusal",
+          "code": "no-record-channel"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "dma-paths-dma-paths-ordinary-linux-7.2-refuse-atomic",
+        "revision": 1,
+        "id": "dma-paths-dma-paths-ordinary-linux-7.2-refuse-atomic-r1",
+        "supersedes": null,
+        "capability": "dma-paths",
+        "source": "dma-paths",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-atomic",
+        "expected": {
+          "verdict": "refusal",
+          "code": "no-record-channel"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "shared-buffers-shared-buffers-ordinary-linux-7.2-refuse-atomic",
+        "revision": 1,
+        "id": "shared-buffers-shared-buffers-ordinary-linux-7.2-refuse-atomic-r1",
+        "supersedes": null,
+        "capability": "shared-buffers",
+        "source": "shared-buffers",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-atomic",
+        "expected": {
+          "verdict": "refusal",
+          "code": "no-record-channel"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "object-lifetimes-object-lifetimes-ordinary-linux-7.2-refuse-atomic",
+        "revision": 1,
+        "id": "object-lifetimes-object-lifetimes-ordinary-linux-7.2-refuse-atomic-r1",
+        "supersedes": null,
+        "capability": "object-lifetimes",
+        "source": "object-lifetimes",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-atomic",
+        "expected": {
+          "verdict": "refusal",
+          "code": "no-record-channel"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-atomic",
+        "revision": 1,
+        "id": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-atomic-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "host-interfaces",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-atomic",
+        "expected": {
+          "verdict": "refusal",
+          "code": "no-record-channel"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-binding",
+        "revision": 1,
+        "id": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "conversion-journal",
+        "source": "conversion-requests",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "journal_profile_not_admitted"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "No shipped admitted profile exists, so binding refuses; Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "conversion-observe-conversion-observe-ordinary-linux-7.2-refuse-binding",
+        "revision": 1,
+        "id": "conversion-observe-conversion-observe-ordinary-linux-7.2-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "conversion-observe",
+        "source": "conversion-observe",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "profile"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Scan-stage refusal; Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "attempt-trace-attempt-trace-ordinary-linux-5.15-refuse-binding",
+        "revision": 1,
+        "id": "attempt-trace-attempt-trace-ordinary-linux-5.15-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "attempt-trace",
+        "source": "attempt-trace",
+        "platform": "ordinary-linux",
+        "kernel": "5.15",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "reason_class": "floor-6.0",
+          "note": "Product reason names the 6.0 floor."
+        },
+        "runner": [
+          "kernel-matrix:5.15"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-5.15-refuse-binding",
+        "revision": 1,
+        "id": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-5.15-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "mapping-lifecycle",
+        "source": "mapping-lifecycle",
+        "platform": "ordinary-linux",
+        "kernel": "5.15",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "reason_class": "no-cover"
+        },
+        "runner": [
+          "kernel-matrix:5.15"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "copy-actual-copy-actual-ordinary-linux-5.15-refuse-binding",
+        "revision": 1,
+        "id": "copy-actual-copy-actual-ordinary-linux-5.15-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "copy-actual",
+        "source": "copy-actual",
+        "platform": "ordinary-linux",
+        "kernel": "5.15",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "reason_class": "no-cover"
+        },
+        "runner": [
+          "kernel-matrix:5.15"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "census-sharing-census-ordinary-linux-5.15-refuse-binding",
+        "revision": 1,
+        "id": "census-sharing-census-ordinary-linux-5.15-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "census",
+        "source": "sharing-census",
+        "platform": "ordinary-linux",
+        "kernel": "5.15",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "reason_class": "floor-6.0",
+          "note": "Product reason names the 6.0 floor."
+        },
+        "runner": [
+          "kernel-matrix:5.15"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "mapping-inventory-mapping-inventory-scan-ordinary-linux-5.15-refuse-binding",
+        "revision": 1,
+        "id": "mapping-inventory-mapping-inventory-scan-ordinary-linux-5.15-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "mapping-inventory",
+        "source": "mapping-inventory-scan",
+        "platform": "ordinary-linux",
+        "kernel": "5.15",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "reason_class": "floor-6.0",
+          "note": "Product reason names the 6.0 floor."
+        },
+        "runner": [
+          "kernel-matrix:5.15"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "attempt-trace-attempt-trace-ordinary-linux-6.0-pos",
+        "revision": 1,
+        "id": "attempt-trace-attempt-trace-ordinary-linux-6.0-pos-r1",
+        "supersedes": null,
+        "capability": "attempt-trace",
+        "source": "attempt-trace",
+        "platform": "ordinary-linux",
+        "kernel": "6.0",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive",
+          "note": "Attempt loss counts below 6.7 are a lower bound; detail stays partial."
+        },
+        "runner": [
+          "kernel-matrix:6.0"
+        ],
+        "note": "Floor-boundary positive with the lower-bound label.",
+        "evidence": {
+          "workload": "matrix-runner scripted DMA workload",
+          "oracle": "matrix runner oracle (tracepoint and dmesg foreign truth)"
+        }
+      },
+      {
+        "key": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-6.0-refuse-binding",
+        "revision": 1,
+        "id": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-6.0-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "mapping-lifecycle",
+        "source": "mapping-lifecycle",
+        "platform": "ordinary-linux",
+        "kernel": "6.0",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "reason_class": "floor-6.11",
+          "note": "Product reason names the 6.11 floor."
+        },
+        "runner": [
+          "kernel-matrix:6.0"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "copy-actual-copy-actual-ordinary-linux-6.0-refuse-binding",
+        "revision": 1,
+        "id": "copy-actual-copy-actual-ordinary-linux-6.0-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "copy-actual",
+        "source": "copy-actual",
+        "platform": "ordinary-linux",
+        "kernel": "6.0",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "reason_class": "floor-6.11",
+          "note": "Product reason names the 6.11 floor."
+        },
+        "runner": [
+          "kernel-matrix:6.0"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "census-sharing-census-ordinary-linux-6.0-pos",
+        "revision": 1,
+        "id": "census-sharing-census-ordinary-linux-6.0-pos-r1",
+        "supersedes": null,
+        "capability": "census",
+        "source": "sharing-census",
+        "platform": "ordinary-linux",
+        "kernel": "6.0",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:6.0"
+        ],
+        "note": "Hookless sweep needs no tracing interfaces.",
+        "evidence": {
+          "workload": "matrix-runner census workload",
+          "oracle": "pool truth: collector-owned debugfs used/nslabs reads plus committed live precedent fixtures"
+        }
+      },
+      {
+        "key": "mapping-inventory-mapping-inventory-scan-ordinary-linux-6.0-pos",
+        "revision": 1,
+        "id": "mapping-inventory-mapping-inventory-scan-ordinary-linux-6.0-pos-r1",
+        "supersedes": null,
+        "capability": "mapping-inventory",
+        "source": "mapping-inventory-scan",
+        "platform": "ordinary-linux",
+        "kernel": "6.0",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:6.0"
+        ],
+        "note": "Hookless scan needs no tracing interfaces.",
+        "evidence": {
+          "workload": "matrix-runner mapping workload",
+          "oracle": "independent live reads of /proc/iomem text plus PCI and DAX sysfs"
+        }
+      },
+      {
+        "key": "attempt-trace-attempt-trace-ordinary-linux-6.11-pos",
+        "revision": 1,
+        "id": "attempt-trace-attempt-trace-ordinary-linux-6.11-pos-r1",
+        "supersedes": null,
+        "capability": "attempt-trace",
+        "source": "attempt-trace",
+        "platform": "ordinary-linux",
+        "kernel": "6.11",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:6.11"
+        ],
+        "note": "Floor-boundary positive.",
+        "evidence": {
+          "workload": "matrix-runner scripted DMA workload",
+          "oracle": "matrix runner oracle (tracepoint and dmesg foreign truth)"
+        }
+      },
+      {
+        "key": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-6.11-pos",
+        "revision": 1,
+        "id": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-6.11-pos-r1",
+        "supersedes": null,
+        "capability": "mapping-lifecycle",
+        "source": "mapping-lifecycle",
+        "platform": "ordinary-linux",
+        "kernel": "6.11",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:6.11"
+        ],
+        "note": "Floor-boundary positive.",
+        "evidence": {
+          "workload": "matrix-runner scripted DMA workload",
+          "oracle": "oracle dmesg log: successful outcomes and releases"
+        }
+      },
+      {
+        "key": "copy-actual-copy-actual-ordinary-linux-6.11-pos",
+        "revision": 1,
+        "id": "copy-actual-copy-actual-ordinary-linux-6.11-pos-r1",
+        "supersedes": null,
+        "capability": "copy-actual",
+        "source": "copy-actual",
+        "platform": "ordinary-linux",
+        "kernel": "6.11",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:6.11"
+        ],
+        "note": "Floor-boundary positive with executed-length semantics.",
+        "evidence": {
+          "workload": "matrix-runner scripted DMA workload",
+          "oracle": "oracle dmesg log: executed-copy bytes"
+        }
+      },
+      {
+        "key": "attempt-trace-attempt-trace-ordinary-linux-nobtf-pos",
+        "revision": 1,
+        "id": "attempt-trace-attempt-trace-ordinary-linux-nobtf-pos-r1",
+        "supersedes": null,
+        "capability": "attempt-trace",
+        "source": "attempt-trace",
+        "platform": "ordinary-linux",
+        "kernel": "nobtf",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive",
+          "outcome": "counts proven; bytes unproven (guest lacks hist triggers)"
+        },
+        "runner": [
+          "kernel-matrix:6.12.114-nobtf"
+        ],
+        "note": "The attempt object loads without BTF; the row asserts oracle-proven counts only.",
+        "evidence": {
+          "workload": "matrix-runner scripted DMA workload",
+          "oracle": "matrix runner oracle (tracepoint and dmesg foreign truth)"
+        }
+      },
+      {
+        "key": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-nobtf-refuse-binding",
+        "revision": 1,
+        "id": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-nobtf-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "mapping-lifecycle",
+        "source": "mapping-lifecycle",
+        "platform": "ordinary-linux",
+        "kernel": "nobtf",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code_any_of": [
+            "btf-absent-config",
+            "btf-absent-unknown"
+          ]
+        },
+        "runner": [
+          "kernel-matrix:6.12.114-nobtf"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "copy-actual-copy-actual-ordinary-linux-nobtf-refuse-binding",
+        "revision": 1,
+        "id": "copy-actual-copy-actual-ordinary-linux-nobtf-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "copy-actual",
+        "source": "copy-actual",
+        "platform": "ordinary-linux",
+        "kernel": "nobtf",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code_any_of": [
+            "btf-absent-config",
+            "btf-absent-unknown"
+          ]
+        },
+        "runner": [
+          "kernel-matrix:6.12.114-nobtf"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "attempt-trace-attempt-trace-ordinary-linux-lockdown-refuse-binding",
+        "revision": 1,
+        "id": "attempt-trace-attempt-trace-ordinary-linux-lockdown-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "attempt-trace",
+        "source": "attempt-trace",
+        "platform": "ordinary-linux",
+        "kernel": "lockdown",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "lockdown-confidentiality"
+        },
+        "runner": [
+          "kernel-matrix:7.0.14-lockdown"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-lockdown-refuse-binding",
+        "revision": 1,
+        "id": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-lockdown-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "mapping-lifecycle",
+        "source": "mapping-lifecycle",
+        "platform": "ordinary-linux",
+        "kernel": "lockdown",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "lockdown-confidentiality"
+        },
+        "runner": [
+          "kernel-matrix:7.0.14-lockdown"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "copy-actual-copy-actual-ordinary-linux-lockdown-refuse-binding",
+        "revision": 1,
+        "id": "copy-actual-copy-actual-ordinary-linux-lockdown-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "copy-actual",
+        "source": "copy-actual",
+        "platform": "ordinary-linux",
+        "kernel": "lockdown",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "lockdown-confidentiality"
+        },
+        "runner": [
+          "kernel-matrix:7.0.14-lockdown"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "attempt-trace-attempt-trace-ordinary-linux-7.3-pos",
+        "revision": 1,
+        "id": "attempt-trace-attempt-trace-ordinary-linux-7.3-pos-r1",
+        "supersedes": null,
+        "capability": "attempt-trace",
+        "source": "attempt-trace",
+        "platform": "ordinary-linux",
+        "kernel": "7.3",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:7.3"
+        ],
+        "note": "Ceiling-row positive.",
+        "evidence": {
+          "workload": "matrix-runner scripted DMA workload",
+          "oracle": "matrix runner oracle (tracepoint and dmesg foreign truth)"
+        }
+      },
+      {
+        "key": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-7.3-pos",
+        "revision": 1,
+        "id": "mapping-lifecycle-mapping-lifecycle-ordinary-linux-7.3-pos-r1",
+        "supersedes": null,
+        "capability": "mapping-lifecycle",
+        "source": "mapping-lifecycle",
+        "platform": "ordinary-linux",
+        "kernel": "7.3",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:7.3"
+        ],
+        "note": "Ceiling-row positive.",
+        "evidence": {
+          "workload": "matrix-runner scripted DMA workload",
+          "oracle": "oracle dmesg log: successful outcomes and releases"
+        }
+      },
+      {
+        "key": "copy-actual-copy-actual-ordinary-linux-7.3-pos",
+        "revision": 1,
+        "id": "copy-actual-copy-actual-ordinary-linux-7.3-pos-r1",
+        "supersedes": null,
+        "capability": "copy-actual",
+        "source": "copy-actual",
+        "platform": "ordinary-linux",
+        "kernel": "7.3",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:7.3"
+        ],
+        "note": "Ceiling-row positive with executed-length semantics.",
+        "evidence": {
+          "workload": "matrix-runner scripted DMA workload",
+          "oracle": "oracle dmesg log: executed-copy bytes"
+        }
+      },
+      {
+        "key": "census-sharing-census-ordinary-linux-7.3-pos",
+        "revision": 1,
+        "id": "census-sharing-census-ordinary-linux-7.3-pos-r1",
+        "supersedes": null,
+        "capability": "census",
+        "source": "sharing-census",
+        "platform": "ordinary-linux",
+        "kernel": "7.3",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:7.3"
+        ],
+        "note": "Ceiling-row positive.",
+        "evidence": {
+          "workload": "matrix-runner census workload",
+          "oracle": "pool truth: collector-owned debugfs used/nslabs reads plus committed live precedent fixtures"
+        }
+      },
+      {
+        "key": "mapping-inventory-mapping-inventory-scan-ordinary-linux-7.3-pos",
+        "revision": 1,
+        "id": "mapping-inventory-mapping-inventory-scan-ordinary-linux-7.3-pos-r1",
+        "supersedes": null,
+        "capability": "mapping-inventory",
+        "source": "mapping-inventory-scan",
+        "platform": "ordinary-linux",
+        "kernel": "7.3",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:7.3"
+        ],
+        "note": "Ceiling-row positive.",
+        "evidence": {
+          "workload": "matrix-runner mapping workload",
+          "oracle": "independent live reads of /proc/iomem text plus PCI and DAX sysfs"
+        }
+      },
+      {
+        "key": "policy-ordinary-mixed-ordinary-linux-7.2-strict-conforms-primary",
+        "revision": 1,
+        "id": "policy-ordinary-mixed-ordinary-linux-7.2-strict-conforms-primary-r1",
+        "supersedes": null,
+        "capability": "policy",
+        "source": "ordinary-mixed",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "strict-conforms-primary",
+        "expected": {
+          "verdict": "positive",
+          "outcome": "strict report --policy exits 0 with conforms over full-window evidence"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Active iff the route record shows verified integrity plus complete spans plus finalized known-zero settlement on snapshot recaptures; else this row reads justified-inapplicable and the fallback route decides the case.",
+        "evidence": {
+          "workload": "healthy ordinary mixed workload, recollected with full-window evidence",
+          "oracle": "per-source coverage and settlement verification"
+        }
+      },
+      {
+        "key": "policy-ordinary-mixed-ordinary-linux-7.2-strict-inconclusive-primary",
+        "revision": 1,
+        "id": "policy-ordinary-mixed-ordinary-linux-7.2-strict-inconclusive-primary-r1",
+        "supersedes": null,
+        "capability": "policy",
+        "source": "ordinary-mixed",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "strict-inconclusive-primary",
+        "expected": {
+          "verdict": "positive",
+          "outcome": "strict report --policy exits 4 with inconclusive on finalized missing-coverage input"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Missing-coverage control for the primary route; never conforms.",
+        "evidence": {
+          "workload": "finalized missing-coverage control over ordinary mixed inputs",
+          "oracle": "per-source coverage and settlement verification"
+        }
+      },
+      {
+        "key": "policy-dma-paths-ordinary-linux-7.2-strict-conforms-fallback",
+        "revision": 1,
+        "id": "policy-dma-paths-ordinary-linux-7.2-strict-conforms-fallback-r1",
+        "supersedes": null,
+        "capability": "policy",
+        "source": "dma-paths",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "strict-conforms-fallback",
+        "expected": {
+          "verdict": "positive",
+          "outcome": "strict report --policy exits 0 with conforms over full-window evidence"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Binds different inputs than the primary attempt: the persistent-queue workload plus the continuous dma-paths ledger plus the outer-operation ledger. Active iff the route record selects fallback.",
+        "evidence": {
+          "workload": "ordinary persistent-queue workload",
+          "oracle": "outer-operation and segment ledger over the identical window"
+        }
+      },
+      {
+        "key": "policy-dma-paths-ordinary-linux-7.2-strict-inconclusive-fallback",
+        "revision": 1,
+        "id": "policy-dma-paths-ordinary-linux-7.2-strict-inconclusive-fallback-r1",
+        "supersedes": null,
+        "capability": "policy",
+        "source": "dma-paths",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "strict-inconclusive-fallback",
+        "expected": {
+          "verdict": "positive",
+          "outcome": "strict report --policy exits 4 with inconclusive on finalized missing-coverage input"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Missing-coverage control for the fallback route; never conforms.",
+        "evidence": {
+          "workload": "finalized missing-coverage control over fallback inputs",
+          "oracle": "outer-operation and segment ledger over the identical window"
+        }
+      },
+      {
+        "key": "conversion-journal-conversion-requests-ordinary-linux-7.2-over-budget",
+        "revision": 1,
+        "id": "conversion-journal-conversion-requests-ordinary-linux-7.2-over-budget-r1",
+        "supersedes": null,
+        "capability": "conversion-journal",
+        "source": "conversion-requests",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "over-budget",
+        "expected": {
+          "verdict": "refusal",
+          "code": "aggregate-over-budget"
+        },
+        "runner": [
+          "p10-host",
+          "offline"
+        ],
+        "note": "The harness enters shared collector startup below admission with both loader paths selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
+        "evidence": {
+          "workload": "both-loader selection with declared over-budget charges",
+          "oracle": "guard accounting record plus loader-marker timeline"
+        }
+      }
+    ],
+    "reservations": {
+      "census_direct_map": {
+        "source_id": "direct-map-census",
+        "phase": "observed",
+        "note": "Reserved wire ids for the direct-map traversal producer: distinct from the pool sweep source sharing-census. The census implementer uses exactly these ids and does not re-choose them; no frozen row embeds an undecided wire name."
+      },
+      "route_keys": [
+        {
+          "key": "policy-ordinary-mixed-ordinary-linux-7.2-strict-conforms-primary",
+          "route": "primary",
+          "activation": "Active iff ordinary sources can supply full-window evidence per the route record; the inactive route's row reads justified-inapplicable citing that decision."
+        },
+        {
+          "key": "policy-ordinary-mixed-ordinary-linux-7.2-strict-inconclusive-primary",
+          "route": "primary",
+          "activation": "Same route decision as its conforms sibling."
+        },
+        {
+          "key": "policy-dma-paths-ordinary-linux-7.2-strict-conforms-fallback",
+          "route": "fallback",
+          "activation": "Active iff the route record selects fallback; binds different inputs than the primary attempt."
+        },
+        {
+          "key": "policy-dma-paths-ordinary-linux-7.2-strict-inconclusive-fallback",
+          "route": "fallback",
+          "activation": "Same route decision as its conforms sibling."
+        }
+      ],
+      "route_rule": "Before any acceptance run the route record names exactly one active route per case. A failed active route stays FAIL; switching routes after a failure is forbidden. A successor revision needs fresh evidence for its changed content but never reopens the route choice after a failure.",
+      "aggregate_memory": {
+        "ceiling_bytes": 1073741824,
+        "ceiling_note": "1 GiB independent ceiling: about twelve times the current ordinary-plus-journal charge near 81 MiB, bounding total BPF footprint on small guests while admitting foreseeable channels.",
+        "formula": "Every distinct loaded map and ring allocation is charged once at conservative size: ringbuf maps at byte_size; array, hash, and LRU maps at max_entries times key_size plus value_size; per-CPU values multiplied by the possible-CPU count (the allocator basis), never the online count.",
+        "rule": "A shared pre-allocation guard evaluates the sum from declared geometry before the first loader allocation on either path. Over-budget selection refuses with code aggregate-over-budget or degrades with explicit exhaustion quality, never partial allocation or attach. Each channel-owning implementer declares its maximum charge; this global rule alone does not satisfy that.",
+        "current": {
+          "ordinary_maps_rings": 76439872,
+          "journal_maps_rings_nonpercpu": 8815008,
+          "journal_percpu_bytes_per_cpu": 8,
+          "note": "Near 81.3 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one."
+        }
+      }
+    },
+    "combined_cells": {
+      "ordinary-linux": [
+        "attempt-trace",
+        "mapping-lifecycle",
+        "copy-actual",
+        "sharing-census",
+        "direct-map-census",
+        "mapping-inventory-scan",
+        "egress-controls",
+        "dma-virtio-paths",
+        "heap-dmabuf-objects"
+      ],
+      "sev-snp": [
+        "attempt-trace",
+        "mapping-lifecycle",
+        "copy-actual",
+        "conversion-requests",
+        "sharing-census",
+        "direct-map-census",
+        "mapping-inventory-scan",
+        "egress-controls",
+        "object-lineage",
+        "dma-virtio-paths",
+        "heap-dmabuf-objects",
+        "ghcb-exceptions"
+      ],
+      "tdx-standalone": [
+        "attempt-trace",
+        "mapping-lifecycle",
+        "copy-actual",
+        "conversion-requests",
+        "sharing-census",
+        "direct-map-census",
+        "mapping-inventory-scan",
+        "egress-controls",
+        "object-lineage",
+        "dma-virtio-paths",
+        "heap-dmabuf-objects",
+        "tdx-conversions",
+        "tdx-ve-metadata"
+      ],
+      "hyper-v": [
+        "attempt-trace",
+        "mapping-lifecycle",
+        "copy-actual",
+        "conversion-requests",
+        "sharing-census",
+        "direct-map-census",
+        "mapping-inventory-scan",
+        "egress-controls",
+        "object-lineage",
+        "dma-virtio-paths",
+        "heap-dmabuf-objects",
+        "vmbus-channels"
+      ]
+    },
+    "combined_cells_note": "Maximal applicable id sets: a listed source may still read inapplicable or blocked on its rows, but no cell may admit a source outside its set. Exclusions rest on frozen admission rules (journal and lifetimes need confidential runtime evidence; TDX and VMBus sources cannot admit on SNP or ordinary cells), never on guesses; any future universal claim needs its own ruling."
+  }
 }
