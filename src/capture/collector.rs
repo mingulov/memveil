@@ -9261,6 +9261,54 @@ mod tests {
     }
 
     #[test]
+    fn context_gap_boundaries_stop_bounded_within_replay() {
+        // Alternating covered and missed resamples grow one
+        // gap per live control every two ticks, far below
+        // the sample and tick caps. Sampling must stop
+        // bounded with room for the close tick's own gaps,
+        // so the persisted boundaries (two counters per
+        // span plus 7 fixed) always fit the 4096-counter
+        // replay bound and the finalized capture replays.
+        use crate::capture::collector::script::ScriptClock;
+        use crate::capture::exposure_context_scan::derive_gaps;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfgcontext_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        let mut clock = ScriptClock::new();
+        clock.add(1000);
+        collector.sample_context_open(&mut clock);
+        assert_eq!(collector.context_records.len(), 1);
+        let open = 1000u64;
+        for tick in 1..1400u64 {
+            if tick % 2 == 1 {
+                collector.cfg.context_root = "/nonexistent-context-root".to_string();
+            } else {
+                collector.cfg.context_root = context_fixture("full");
+            }
+            collector.maybe_sample_context(open + tick * 1_000_000_000);
+            if collector.context_outer_bounded {
+                break;
+            }
+        }
+        assert!(
+            collector.context_outer_bounded,
+            "alternating resamples must trip the gap bound"
+        );
+        let gaps = derive_gaps(&collector.context_records);
+        assert!(
+            gaps.len() + 4 <= 2044,
+            "the close tick keeps its gap reserve: {} spans",
+            gaps.len()
+        );
+        assert!(
+            gaps.len() > 2044 - 12,
+            "sampling stops at the bound, not early: {} spans",
+            gaps.len()
+        );
+    }
+
+    #[test]
     fn context_close_refusal_quarantines_row() {
         // A refused snapshot (hostile session id through
         // the direct close path) stores no scan:

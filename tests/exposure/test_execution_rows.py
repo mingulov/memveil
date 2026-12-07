@@ -307,3 +307,16 @@ def test_context_refusal_row_names_its_paired_control():
         in note, row
     for token in ("binary", "module", "profile", "manifest"):
         assert token in note, (token, row)
+    # The named companion must resolve to an executable
+    # positive row through the active-row map: prose alone
+    # would still pass if the companion disappeared.
+    match = re.search(
+        r"exposure-context-egress-controls-ordinary-linux-6\.0-pos",
+        note)
+    assert match is not None, row
+    companion = active.get(match.group(0))
+    assert companion is not None, (match.group(0), sorted(active))
+    assert companion["expected"].get("verdict") == "positive", companion
+    assert companion.get("kernel") == "6.0", companion
+    assert companion.get("case") == "pos", companion
+    assert companion.get("runner") == ["kernel-matrix:6.0"], companion

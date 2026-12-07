@@ -277,3 +277,154 @@ def test_gap_change_row_drives_swapoff_inside_mask():
         branch.index('"swapoff-pre uptime=') < \
         branch.index('"restore-pre uptime='), \
         "swapoff lands inside the masked span: %s" % branch[-500:]
+
+
+def test_scratch_token_rejects_prefix_collision(tmp_path):
+    # A longer stamped token with the wanted token as a
+    # prefix never matches: the row's own disk is the
+    # only candidate, never a sibling row's disk whose
+    # tag extends this row's tag.
+    long_tok = "b1r2-context-transient"
+    short_tok = "b1r2-context"
+    long_disk = tmp_path / "disk-long"
+    short_disk = tmp_path / "disk-short"
+    for path in (long_disk, short_disk):
+        with open(path, "wb") as handle:
+            handle.write(b"\0" * (1048576 + 128))
+    with open(long_disk, "r+b") as handle:
+        handle.seek(1048576)
+        handle.write(long_tok.encode())
+    with open(short_disk, "r+b") as handle:
+        handle.seek(1048576)
+        handle.write(short_tok.encode())
+    driver = (
+        "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
+        "ROW=probe\n"
+        "source '%s'\n"
+        "SHARE='%s'\n"
+        "OUT='%s'\n"
+        "scratch_token_ok '%s' '%s'\n"
+        % (SCRIPT, tmp_path, tmp_path, long_disk, short_tok)
+    )
+    proc = _drive(driver)
+    assert proc.returncode != 0, \
+        "a longer stamped token matched its prefix: %s" % proc.stderr[-800:]
+    driver = (
+        "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
+        "ROW=probe\n"
+        "source '%s'\n"
+        "SHARE='%s'\n"
+        "OUT='%s'\n"
+        "scratch_token_ok '%s' '%s'\n"
+        % (SCRIPT, tmp_path, tmp_path, short_disk, long_tok)
+    )
+    proc = _drive(driver)
+    assert proc.returncode != 0, \
+        "a short stamp satisfied a longer want: %s" % proc.stderr[-800:]
+
+
+def _fake_cleanup_bin(tmp_path, umount_code):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "umount").write_text(
+        "#!/bin/sh\nexit %d\n" % umount_code)
+    (bindir / "swapoff").write_text(
+        "#!/bin/sh\necho \"$@\" >> \"$P10_TEST_SWAPOFF_LOG\"\nexit 0\n")
+    os.chmod(bindir / "umount", 0o755)
+    os.chmod(bindir / "swapoff", 0o755)
+    return bindir
+
+
+def _drive_cleanup(tmp_path, out, bind_active, swapfile, mounts_text,
+                   swaps_text, umount_code):
+    mounts = tmp_path / "mounts"
+    mounts.write_text(mounts_text)
+    swaps = tmp_path / "swaps"
+    swaps.write_text(swaps_text)
+    log = tmp_path / "swapoff.log"
+    if log.exists():
+        log.unlink()
+    bindir = _fake_cleanup_bin(tmp_path, umount_code)
+    driver = (
+        "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
+        "ROW=probe\n"
+        "source '%s'\n"
+        "SHARE='%s'\n"
+        "OUT='%s'\n"
+        "BIND_ACTIVE=%s\n"
+        "SWAPFILE='%s'\n"
+        "P10_TEST_MOUNTS='%s'\n"
+        "P10_TEST_SWAPS='%s'\n"
+        "P10_TEST_SWAPOFF_LOG='%s'\n"
+        "PATH='%s:'\"$PATH\"\n"
+        "context_cleanup\n"
+        "echo \"bind_after=$BIND_ACTIVE\"\n"
+        % (SCRIPT, tmp_path, out, bind_active, swapfile, mounts,
+           swaps, log, bindir)
+    )
+    proc = _drive(driver)
+    assert proc.returncode == 0, (proc.returncode, proc.stderr[-800:])
+    return proc, log
+
+
+def test_context_cleanup_failed_unmount_keeps_unresolved_state(tmp_path):
+    # If the swaps-bind unmount fails, cleanup keeps the
+    # unresolved state, never consults the masked table,
+    # and still releases the owned swap: the masked table
+    # hides the file here, so a consult would skip the
+    # release and leak both the bind and the swap.
+    out = tmp_path / "out"
+    out.mkdir()
+    swapfile = tmp_path / "swapfile"
+    swapfile.write_text("x")
+    proc, log = _drive_cleanup(
+        tmp_path, out, "1", swapfile,
+        "none /proc/swaps tmpfs rw 0 0\n",
+        "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n",
+        1)
+    text = (out / "cleanup.log").read_text()
+    assert "swaps bind still active" in text, text
+    assert "unresolved" in text, text
+    assert "bind_after=1" in proc.stdout, proc.stdout
+    assert log.exists() and str(swapfile) in log.read_text(), \
+        "the release skipped under the masked table: %s" % text
+
+
+def test_context_cleanup_restored_bind_consults_the_table(tmp_path):
+    # A confirmed restore clears the bind state and the
+    # table decides the release: a listed file swaps off.
+    out = tmp_path / "out"
+    out.mkdir()
+    swapfile = tmp_path / "swapfile"
+    swapfile.write_text("x")
+    proc, log = _drive_cleanup(
+        tmp_path, out, "1", swapfile,
+        "none /dev/shm tmpfs rw 0 0\n",
+        "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+        "%s file 65536 0 -2\n" % swapfile,
+        0)
+    text = (out / "cleanup.log").read_text()
+    assert "swaps bind restored" in text, text
+    assert "bind_after=0" in proc.stdout, proc.stdout
+    assert log.exists() and str(swapfile) in log.read_text(), \
+        "a listed file never released: %s" % text
+
+
+def test_context_cleanup_restored_bind_skips_absent_swap(tmp_path):
+    # A confirmed restore with the file absent from the
+    # table releases nothing: the table is trustworthy
+    # once the bind is confirmed gone.
+    out = tmp_path / "out"
+    out.mkdir()
+    swapfile = tmp_path / "swapfile"
+    swapfile.write_text("x")
+    proc, log = _drive_cleanup(
+        tmp_path, out, "1", swapfile,
+        "none /dev/shm tmpfs rw 0 0\n",
+        "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n",
+        0)
+    text = (out / "cleanup.log").read_text()
+    assert "swaps bind restored" in text, text
+    assert "bind_after=0" in proc.stdout, proc.stdout
+    assert not log.exists(), \
+        "an absent file still released: %s" % text

@@ -17,6 +17,7 @@ use memveil::capture::exposure_context_scan::{
     read_inputs, scan_ticks,
 };
 use memveil::capture::mapping_scan::{CoverageCtx, SourceRead};
+use memveil::cli::qualify::smoke_context_observed_usable_bytes;
 use memveil::model::encode::encode_session;
 use memveil::model::session::{Session, SessionExposure, parse_session};
 use memveil::platform::reader::open_evidence_reader;
@@ -1335,5 +1336,151 @@ fn scan_skipped_swap_tick_persists_boundaries_for_that_control() {
             .iter()
             .any(|(name, value)| name == "gap-swap-0-to" && *value == 2),
         "replay locates the upper boundary: {back_counts:?}"
+    );
+}
+
+#[test]
+fn unknown_mode_singletons_are_not_usable() {
+    // An observed fact with an unknown control value
+    // observes nothing usable: an armed dump image with
+    // no lock read, a hibernation method outside the
+    // known set, and a half-observed module control all
+    // classify observed-unknown, and none of them may
+    // feed the mint tally.
+    let inputs = ContextInputs {
+        swaps: SourceRead::Present(Vec::new()),
+        crash_loaded: word("1\n"),
+        crash_size: word("4096\n"),
+        kexec_disabled: SourceRead::Absent,
+        power_state: word("freeze mem disk\n"),
+        power_disk: word("[future]\n"),
+        modules_disabled: word("0\n"),
+        sig_enforce: SourceRead::Absent,
+    };
+    let records = vec![tick_record(&inputs, 0, 100)];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.returned, 3);
+    assert_eq!(scan.refused, 0);
+    assert_eq!(
+        scan.usable, 0,
+        "unknown-mode facts observe nothing usable: {:?}",
+        scan.context.facts
+    );
+}
+
+#[test]
+fn all_unknown_resample_mints_nothing_usable() {
+    // The all-unknown shape end to end through the
+    // producer and the mint gate: idle swap plus three
+    // observed-unknown singletons return facts but
+    // persist zero usable facts, and the encoded session
+    // refuses to mint.
+    let inputs = ContextInputs {
+        swaps: SourceRead::Present(Vec::new()),
+        crash_loaded: word("1\n"),
+        crash_size: word("4096\n"),
+        kexec_disabled: SourceRead::Absent,
+        power_state: word("freeze mem disk\n"),
+        power_disk: word("[future]\n"),
+        modules_disabled: word("0\n"),
+        sig_enforce: SourceRead::Absent,
+    };
+    let records = vec![tick_record(&inputs, 0, 100)];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.returned, 3);
+    let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
+    let mut session = base_session();
+    session.has_integrity = true;
+    session.has_exposure = true;
+    session.exposure = SessionExposure {
+        sources: vec![coverage],
+        objects: vec![],
+        samples: vec![sample],
+    };
+    let text = encode_session(&session).expect("encodes");
+    let back = parse_session(text.as_bytes()).expect("parses");
+    assert_eq!(back.exposure.samples.len(), 1);
+    let persisted = &back.exposure.samples[0];
+    assert_eq!(persisted.returned, 3);
+    assert!(
+        persisted
+            .counts
+            .iter()
+            .any(|(name, value)| name == "usable-facts" && *value == 0),
+        "the producer persists zero usable facts: {:?}",
+        persisted.counts
+    );
+    assert!(
+        !smoke_context_observed_usable_bytes(text.as_bytes()),
+        "all-unknown facts mint nothing usable"
+    );
+}
+
+#[test]
+fn gap_boundaries_round_trip_at_the_replay_limit() {
+    // 512 covered ticks separated by 511 missed ticks per
+    // control (1024 scheduled ticks) persist 2044 gap
+    // spans as 4088 boundary counters plus the 7 fixed
+    // counters: 4095 counters replay exactly at the
+    // 4096-counter session bound, every boundary intact.
+    let clean = clean_inputs();
+    let failed = failed_inputs();
+    let mut records = Vec::new();
+    for tick in 0..1024u64 {
+        let inputs = if tick % 2 == 0 { &clean } else { &failed };
+        records.push(tick_record(inputs, tick, 100 + tick * 1_000_000_000));
+    }
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans at the limit");
+    assert_eq!(scan.gaps.len(), 2044);
+    let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
+    assert_eq!(sample.counts.len(), 4095);
+    let mut session = base_session();
+    session.has_integrity = true;
+    session.has_exposure = true;
+    session.exposure = SessionExposure {
+        sources: vec![coverage],
+        objects: vec![],
+        samples: vec![sample],
+    };
+    let text = encode_session(&session).expect("encodes");
+    let back = parse_session(text.as_bytes()).expect("replays at the limit");
+    let back_counts = &back.exposure.samples[0].counts;
+    assert_eq!(back_counts.len(), 4095);
+    for control in ["swap", "dump", "hibernation", "module"] {
+        let from = format!("gap-{control}-0-from");
+        let to = format!("gap-{control}-510-to");
+        assert!(
+            back_counts
+                .iter()
+                .any(|(name, value)| name == &from && *value == 0),
+            "replay keeps the first {control} boundary: {back_counts:?}"
+        );
+        assert!(
+            back_counts
+                .iter()
+                .any(|(name, value)| name == &to && *value == 1022),
+            "replay keeps the last {control} boundary: {back_counts:?}"
+        );
+    }
+}
+
+#[test]
+fn gap_boundaries_beyond_the_replay_limit_refuse_closed() {
+    // The review shape: 513 covered ticks separated by
+    // 512 missed ticks across four controls would persist
+    // 2048 spans (4103 counters) no replay can read. The
+    // scan refuses it closed instead of finalizing
+    // unreadable bytes.
+    let clean = clean_inputs();
+    let failed = failed_inputs();
+    let mut records = Vec::new();
+    for tick in 0..1026u64 {
+        let inputs = if tick % 2 == 0 { &clean } else { &failed };
+        records.push(tick_record(inputs, tick, 100 + tick * 1_000_000_000));
+    }
+    let err = scan_ticks(&records, "cap-1", false).expect_err("over-limit scan must refuse");
+    assert!(
+        err.contains("replay bound"),
+        "the refusal names the replay bound: {err}"
     );
 }
