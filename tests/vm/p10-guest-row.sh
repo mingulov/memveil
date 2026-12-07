@@ -478,25 +478,37 @@ context_cleanup() {
     # Best-effort release of owned workload state after a
     # failure past scratch setup: the owned swaps bind
     # restores first, and only a confirmed restore clears
-    # the bind state. While the bind is unconfirmed the
-    # masked table cannot prove the swap state, so the
-    # owned swap releases without consulting it and the
-    # cleanup stays explicitly unresolved. Then the owned
-    # swap file is removed and the owned mount goes down.
-    # Logs, never fails the row itself. P10_TEST_SWAPS
-    # overrides the swaps table for offline probes (like
-    # P10_TEST_MOUNTS for the mounts table).
+    # the bind state; a mount-table lookup failure is not
+    # a confirmed restore and keeps it set. While the bind
+    # is unconfirmed the masked table cannot prove the swap
+    # state, so the owned swap releases without consulting
+    # it and the cleanup stays explicitly unresolved. Then
+    # the owned swap file is removed and the owned mount
+    # goes down. Logs, never fails the row itself.
+    # P10_TEST_SWAPS overrides the swaps table for offline
+    # probes (like P10_TEST_MOUNTS for the mounts table).
     SWAPS_TBL=${P10_TEST_SWAPS:-/proc/swaps}
     MOUNTS_TBL=${P10_TEST_MOUNTS:-/proc/mounts}
     {
         if [ "${BIND_ACTIVE:-0}" = 1 ]; then
             umount /proc/swaps 2> /dev/null || true
-            if grep -q " /proc/swaps " "$MOUNTS_TBL" 2> /dev/null; then
-                echo "cleanup: swaps bind still active"
-            else
-                BIND_ACTIVE=0
-                echo "cleanup: swaps bind restored"
-            fi
+            # grep 0 = the bind entry is present, 1 = a
+            # confirmed absence, anything else = the lookup
+            # itself failed: only a confirmed absence
+            # clears the bind, never a lookup error.
+            grep -q " /proc/swaps " "$MOUNTS_TBL" 2> /dev/null
+            case "$?" in
+                0)
+                    echo "cleanup: swaps bind still active"
+                    ;;
+                1)
+                    BIND_ACTIVE=0
+                    echo "cleanup: swaps bind restored"
+                    ;;
+                *)
+                    echo "cleanup: mount-table lookup failed"
+                    ;;
+            esac
         fi
         if [ -n "${SWAPFILE:-}" ]; then
             if [ "${BIND_ACTIVE:-0}" = 1 ]; then

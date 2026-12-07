@@ -180,7 +180,11 @@ short pointer so the kernel command line never truncates.
   skip their swap control behind an explicit interval
   gap with refused loss; no fact is fabricated for the
   masked span. Cleanup restores the owned bind before
-  checking or releasing swap
+  checking or releasing swap; while the bind stays
+  unconfirmed (failed unmount, mount-table lookup
+  failure) the owned swap releases directly without
+  consulting the masked table and the cleanup stays
+  explicitly unresolved
   (`P10_FAIL_WORKLOAD_MASKED=1` injects a failure
   inside the masked span for the bind-cleanup proof).
   Scratch binding, oracles, timeline, and copy-out
