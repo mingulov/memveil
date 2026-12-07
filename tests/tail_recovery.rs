@@ -330,6 +330,53 @@ fn repeated_sequence_is_definitive_on_the_read_path() {
 }
 
 #[test]
+fn duplicate_map_operation_is_definitive_on_the_read_path() {
+    // The prefix map claims op-2: a tail completing to the same
+    // operation with a fresh mapping id must refuse, even though
+    // the byte fits the exact budget and the pure admission
+    // prefix (session, order, window, schema mode) passes. The
+    // single-byte admitter must run full identity admission,
+    // not optimistically assume it.
+    let map_prefix = "{\"schema_version\": \"0.1.1\", \"session_id\": \"adv-bad-seq-int\", \"source\": {\"hook\": \"swiotlb:swiotlb_bounced\", \"backend\": \"synthetic\", \"profile_id\": \"synthetic-attempts-1\", \"measurement\": \"observed\", \"correlation\": \"direct\"}, \"seq\": \"1\", \"ts_ns\": \"1200000000\", \"kind\": \"map_result\", \"data\": {\"operation_id\": \"op-2\", \"success\": true, \"mapping_id\": \"m-1\", \"return_code\": 0, \"mapped_bytes\": \"4096\", \"wire_generation\": null, \"wire_identity\": null}}\n";
+    let tail_full = "{\"schema_version\": \"0.1.1\", \"session_id\": \"adv-bad-seq-int\", \"source\": {\"hook\": \"swiotlb:swiotlb_bounced\", \"backend\": \"synthetic\", \"profile_id\": \"synthetic-attempts-1\", \"measurement\": \"observed\", \"correlation\": \"direct\"}, \"seq\": \"2\", \"ts_ns\": \"1300000000\", \"kind\": \"map_result\", \"data\": {\"operation_id\": \"op-2\", \"success\": true, \"mapping_id\": \"m-2\", \"return_code\": 0, \"mapped_bytes\": \"4096\", \"wire_generation\": null, \"wire_identity\": null}}";
+    let tail = &tail_full[..tail_full.len() - 1];
+    let mut events = legacy_prefix();
+    events.extend_from_slice(map_prefix.as_bytes());
+    events.extend_from_slice(tail.as_bytes());
+    let dir = stage(
+        "map-dup-op",
+        "tests/fixtures/reader/adv-bad-seq-int/session.json",
+        &events,
+    );
+    let limits = ReaderLimits {
+        max_session_bytes: 1 << 20,
+        max_line_bytes: tail.len() + 2,
+        max_events_bytes: 1 << 26,
+    };
+    let mut reader = read_capture(
+        dir.to_str().expect("utf8 dir"),
+        true,
+        limits,
+    )
+    .expect("open");
+    let mut count = 0;
+    let outcome = loop {
+        match reader.has_more() {
+            Ok(true) => {
+                reader.next_event().expect("prefix reads");
+                count += 1;
+            }
+            Ok(false) => break None,
+            Err(e) => break Some(e),
+        }
+    };
+    assert_eq!(count, 2, "both prefix lines read");
+    let err = outcome.expect("duplicate map operation refuses");
+    assert_definitive(&err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn line_past_budget_is_definitive_on_the_read_path() {
     // 65534 spaces plus `{` stage at 65535 bytes: no completion fits
     // its missing bytes plus newline in the 65536-byte budget.

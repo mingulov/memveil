@@ -4763,6 +4763,26 @@ enum ScopeDevice<'a> {
     Cut(&'a [u8]),
 }
 
+/// Speculative identity state for the single-byte admitter.
+///
+/// Every field `check_identities` mutates: the admitter
+/// snapshots before judging a candidate completion and
+/// restores after, so speculation never leaks.
+struct IdentitySnapshot {
+    ops: HashSet<String>,
+    req_total: u64,
+    req_dev: HashMap<String, u64>,
+    maps: HashSet<String>,
+    dead: HashSet<String>,
+    excused: HashSet<String>,
+    ref_copy_ids: Vec<String>,
+    ref_copy_lines: Vec<usize>,
+    seen_copy_refs: HashSet<String>,
+    ref_sync_ids: Vec<String>,
+    ref_sync_lines: Vec<usize>,
+    seen_sync_refs: HashSet<String>,
+}
+
 impl CaptureReader {
     /// An empty reader shell (streams start via read_capture).
     pub fn new() -> Self {
@@ -4885,7 +4905,7 @@ impl CaptureReader {
     /// and accounting checks already refuse. Cut or absent members
     /// stay silent, except a clean `0` cut, which can only close zero:
     /// they decide nothing else here.
-    fn tail_admission_failed(&self) -> bool {
+    fn tail_admission_failed(&mut self) -> bool {
         // Any completion appends the missing closers plus the
         // terminating newline; provably more than fits refuses.
         let min_suffix = self.tail_min_suffix();
@@ -5067,13 +5087,15 @@ impl CaptureReader {
         min
     }
 
-    /// True when some single-byte completion parses and passes the
-    /// pure admission prefix (session, order, window, schema mode).
+    /// True when some single-byte completion parses and passes full
+    /// admission: the pure prefix (session, order, window, schema
+    /// mode, exposure envelope) plus journal binding, identities,
+    /// and the identity budget, exactly as a complete record.
     ///
-    /// Stateful remainder checks (profiles, identities, accounting)
-    /// are optimistically assumed: this only ever clears the way to
-    /// recovery, never refuses.
-    fn single_byte_completion_admits(&self) -> bool {
+    /// Identity admission mutates, so each candidate runs against
+    /// a snapshot that is always restored: speculation never
+    /// leaks into the reader state.
+    fn single_byte_completion_admits(&mut self) -> bool {
         let mut candidate = Vec::with_capacity(self.pending.len() + 1);
         candidate.extend_from_slice(&self.pending);
         candidate.push(0);
@@ -5098,9 +5120,83 @@ impl CaptureReader {
             if ev.journal_version != self.session.has_journal {
                 continue;
             }
+            if ev.exposure_version && !self.session.has_exposure {
+                continue;
+            }
+            if ev.has_journal && !Self::journal_line_admits(&self.session, &ev) {
+                continue;
+            }
+            let snap = self.identity_snapshot();
+            let admitted = self.check_identities(&ev, self.lineno).is_ok()
+                && self.tracked_identity_count() <= MAX_TRACKED_IDS;
+            self.identity_restore(snap);
+            if !admitted {
+                continue;
+            }
             return true;
         }
         false
+    }
+
+    /// True when a journal line binds its window and profile.
+    ///
+    /// Pure: the read path and the single-byte admitter share it.
+    fn journal_line_admits(session: &Session, ev: &Event) -> bool {
+        let checked = (|| -> Result<(), ValidationError> {
+            let window = session
+                .journal
+                .window(session.window_start_ns, session.finalized)?;
+            let result = ev.journal.to_result(ev.ts_ns, 0)?;
+            window.validate_result(&result)?;
+            if ev.source_profile_id != session.journal.profile_id {
+                return Err(ValidationError::new("journal", "profile mismatch"));
+            }
+            Ok(())
+        })();
+        checked.is_ok()
+    }
+
+    /// Counted identities drawing from the identity budget.
+    fn tracked_identity_count(&self) -> usize {
+        self.ops.len()
+            + self.maps.len()
+            + self.excused.len()
+            + self.ref_copy_ids.len()
+            + self.ref_sync_ids.len()
+    }
+
+    /// Snapshot of every identity state `check_identities` mutates.
+    fn identity_snapshot(&self) -> IdentitySnapshot {
+        IdentitySnapshot {
+            ops: self.ops.clone(),
+            req_total: self.req_total,
+            req_dev: self.req_dev.clone(),
+            maps: self.maps.clone(),
+            dead: self.dead.clone(),
+            excused: self.excused.clone(),
+            ref_copy_ids: self.ref_copy_ids.clone(),
+            ref_copy_lines: self.ref_copy_lines.clone(),
+            seen_copy_refs: self.seen_copy_refs.clone(),
+            ref_sync_ids: self.ref_sync_ids.clone(),
+            ref_sync_lines: self.ref_sync_lines.clone(),
+            seen_sync_refs: self.seen_sync_refs.clone(),
+        }
+    }
+
+    /// Restore identity state after speculative admission.
+    fn identity_restore(&mut self, snap: IdentitySnapshot) {
+        self.ops = snap.ops;
+        self.req_total = snap.req_total;
+        self.req_dev = snap.req_dev;
+        self.maps = snap.maps;
+        self.dead = snap.dead;
+        self.excused = snap.excused;
+        self.ref_copy_ids = snap.ref_copy_ids;
+        self.ref_copy_lines = snap.ref_copy_lines;
+        self.seen_copy_refs = snap.seen_copy_refs;
+        self.ref_sync_ids = snap.ref_sync_ids;
+        self.ref_sync_lines = snap.ref_sync_lines;
+        self.seen_sync_refs = snap.seen_sync_refs;
     }
 
     /// True when determined data members already fail identity,
@@ -5477,34 +5573,15 @@ impl CaptureReader {
                 message: format!("line {lineno}: exposure line without exposure session"),
             });
         }
-        if ev.has_journal {
-            let checked = (|| -> Result<(), ValidationError> {
-                let window = self
-                    .session
-                    .journal
-                    .window(self.session.window_start_ns, self.session.finalized)?;
-                let result = ev.journal.to_result(ev.ts_ns, 0)?;
-                window.validate_result(&result)?;
-                if ev.source_profile_id != self.session.journal.profile_id {
-                    return Err(ValidationError::new("journal", "profile mismatch"));
-                }
-                Ok(())
-            })();
-            if checked.is_err() {
-                return Err(ReadError {
-                    code: READ_INVALID,
-                    line_no: lineno,
-                    message: format!("line {lineno}: journal profile/window mismatch"),
-                });
-            }
+        if ev.has_journal && !Self::journal_line_admits(&self.session, ev) {
+            return Err(ReadError {
+                code: READ_INVALID,
+                line_no: lineno,
+                message: format!("line {lineno}: journal profile/window mismatch"),
+            });
         }
         self.check_identities(ev, lineno)?;
-        let tracked = self.ops.len()
-            + self.maps.len()
-            + self.excused.len()
-            + self.ref_copy_ids.len()
-            + self.ref_sync_ids.len();
-        if tracked > MAX_TRACKED_IDS {
+        if self.tracked_identity_count() > MAX_TRACKED_IDS {
             return Err(ReadError {
                 code: READ_TOO_BIG,
                 line_no: lineno,
