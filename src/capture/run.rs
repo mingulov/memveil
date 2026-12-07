@@ -3317,10 +3317,7 @@ mod tests {
         // path with a journal: the entry point refuses
         // the mix before admission (the envelope carries
         // one block or the other, never both).
-        assert!(!journal_takes_ordinary_path(
-            false,
-            &caps(&["census"])
-        ));
+        assert!(!journal_takes_ordinary_path(false, &caps(&["census"])));
         assert!(!journal_takes_ordinary_path(
             false,
             &caps(&["mapping-inventory"])

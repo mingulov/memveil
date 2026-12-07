@@ -9229,8 +9229,8 @@ mod tests {
         // ticks as well, preserving the close slot,
         // instead of growing the vector for the full
         // requested duration.
-        use crate::capture::exposure_context_scan::MAX_CONTEXT_SAMPLES;
         use crate::capture::collector::script::ScriptClock;
+        use crate::capture::exposure_context_scan::MAX_CONTEXT_SAMPLES;
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.context_cell = "ordinary-linux".to_string();
         cfg.context_root = "/nonexistent-context-root".to_string();
