@@ -1549,29 +1549,23 @@ suite_vm_lifecycle() {
 
 suite_vm_copy() {
     vm_lifecycle_preflight "vm-copy" || return $?
-    if ! python3 -m pytest --version >/dev/null 2>&1; then
-        echo "vm-copy: pytest not importable" >&2
-        return 1
-    fi
-    python3 -m pytest "$ROOT/tests/vm/test_copy_semantics.py" -q
+    echo "vm-copy: SKIP: retired; re-homed to the battery copy case" >&2
+    echo "vm-copy: SKIP: run MEMVEIL_VM_BATTERY=1 python3 tests/vm/test_battery.py --case copy --out <dir>" >&2
+    return 77
 }
 
 suite_vm_real_io() {
     vm_lifecycle_preflight "vm-real-io" || return $?
-    if ! python3 -m pytest --version >/dev/null 2>&1; then
-        echo "vm-real-io: pytest not importable" >&2
-        return 1
-    fi
-    python3 -m pytest "$ROOT/tests/vm/test_real_io.py" -q
+    echo "vm-real-io: SKIP: retired; re-homed to the battery matrix and copy cases and the host-kernel rows" >&2
+    echo "vm-real-io: SKIP: the real-NIC/disk premise is dropped as unproven on current kernels" >&2
+    return 77
 }
 
 suite_vm_topwalk() {
     vm_lifecycle_preflight "vm-topwalk" || return $?
-    if ! python3 -m pytest --version >/dev/null 2>&1; then
-        echo "vm-topwalk: pytest not importable" >&2
-        return 1
-    fi
-    python3 -m pytest "$ROOT/tests/vm/test_topwalk.py" -q
+    echo "vm-topwalk: SKIP: retired; re-homed to the top suite and the battery record3 case" >&2
+    echo "vm-topwalk: SKIP: live-top-in-guest is dropped (no admitted row claims it)" >&2
+    return 77
 }
 
 suite_vm_journal() {
