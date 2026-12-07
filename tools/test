@@ -17,7 +17,7 @@
 # top, oracle-ledger, vm-oracle,
 # profile-semantics, vm-lifecycle, vm-copy, vm-real-io,
 # vm-topwalk, vm-journal, vm-kernels, vm-scenarios, vm-stop,
-# vm-saturation, vm-cleanup, vm-attempts, quality,
+# vm-saturation, vm-cleanup, vm-attempts, quality, battery,
 # reader-adversarial, fuzz-smoke, fuzz-campaign,
 # record-failures, output-paths, privacy, render-escaping,
 # offline-environment, perf-replay, perf-region,
@@ -1593,6 +1593,18 @@ suite_quality() {
     python3 "$ROOT/tests/cli/test_uncertainty.py"
 }
 
+suite_battery() {
+    # Offline battery checks only (judges, staging, witness
+    # ties, self-test): the armed run stays a direct
+    # MEMVEIL_VM_BATTERY=1 test_battery.py invocation and
+    # skips here unarmed.
+    if ! python3 -m pytest --version >/dev/null 2>&1; then
+        echo "battery: pytest not importable" >&2
+        return 1
+    fi
+    python3 -m pytest "$ROOT/tests/vm/test_battery.py" -q
+}
+
 suite_vm_saturation() {
     python3 "$ROOT/tests/vm/test_saturation.py"
 }
@@ -2559,6 +2571,9 @@ case "$1" in
         ;;
     quality)
         suite_quality
+        ;;
+    battery)
+        suite_battery
         ;;
     vm-saturation)
         suite_vm_saturation

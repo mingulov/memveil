@@ -4983,6 +4983,100 @@ def test_build_release_reports_build_failure(tmp_path, monkeypatch):
         raise AssertionError("failed build passed")
 
 
+def _witness_ops_log(tmp_path, witness_lines):
+    """Parsed scenario-1 oracle traffic with chosen witness lines."""
+    lines = []
+    for op, size in ((0, 4096), (1, 1024)):
+        lines.append("op=%d attempt requested=%d forced=0"
+                     % (op, size))
+        lines.append("op=%d outcome=success mapping=%d mapped=%d"
+                     % (op, op, size))
+    lines.extend(witness_lines)
+    lines.append("mapping=0 release lifetime_ns=112398446")
+    lines.append("mapping=1 release lifetime_ns=2732290")
+    lines.append("script complete ops=2")
+    path = tmp_path / "r3-oracle.log"
+    path.write_text("".join("[0.0] mv-oracle: %s\n" % line
+                            for line in lines))
+    ops, _, _ = parse_oracle_log(str(path))
+    return ops
+
+
+def _witness_copy_events(*sizes):
+    return [{"kind": "copy", "data": {"bytes": str(size)}}
+            for size in sizes]
+
+
+def _frozen_record3_per_op():
+    return json.loads(SPEC.read_text())["n"]["per_op"]
+
+
+def test_record3_witness_accepts_verified_run(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=0 witness copy=map copied=4096 verified=4096",
+        "op=1 mapping=1 witness copy=map copied=1024 verified=1024",
+    ])
+    assert check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_record3_per_op()) == []
+
+
+def test_record3_witness_flags_missing_entries(tmp_path):
+    ops = _witness_ops_log(tmp_path, [])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_record3_per_op())
+    assert any("lacks executed-copy witness" in reason
+               for reason in bad), bad
+
+
+def test_record3_witness_flags_unverified_bytes(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=0 witness copy=map copied=4096 verified=4096",
+        "op=1 mapping=1 witness copy=map copied=1024 verified=512",
+    ])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_record3_per_op())
+    assert any("verified" in reason for reason in bad), bad
+
+
+def test_record3_witness_flags_sum_mismatch(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=0 witness copy=map copied=4096 verified=4096",
+        "op=1 mapping=1 witness copy=map copied=1024 verified=1024",
+    ])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 512), "r3",
+        per_op=_frozen_record3_per_op())
+    assert any("witnessed-executed" in reason
+               for reason in bad), bad
+
+
+def test_record3_witness_flags_swapped_sizes(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=0 witness copy=map copied=1024 verified=1024",
+        "op=1 mapping=1 witness copy=map copied=4096 verified=4096",
+    ])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_record3_per_op())
+    assert any("op 0" in reason and "witness" in reason
+               for reason in bad), bad
+
+
+def test_record3_witness_flags_wrong_mapping(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=1 witness copy=map copied=4096 verified=4096",
+        "op=1 mapping=0 witness copy=map copied=1024 verified=1024",
+    ])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_record3_per_op())
+    assert any("op 0" in reason and "witness" in reason
+               for reason in bad), bad
+
+
 def test_armed_battery():
     import pytest
     if os.environ.get(ARM_ENV) != "1":
