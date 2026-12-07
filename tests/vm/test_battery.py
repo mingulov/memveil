@@ -5056,6 +5056,52 @@ def test_build_consumer_binds_reported_target_dir(
         b"reported-consumer-elf").hexdigest(), built
 
 
+def test_armed_preparation_binds_alternate_target_dir(
+        tmp_path, monkeypatch):
+    bindir, _log = _stub_toolchain(tmp_path)
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    fake = tmp_path / "fake-alt-prep"
+    alt = fake / "alt-target"
+    _fake_release_repo(str(fake), _FAKE_BODIES,
+                       target="alt-target")
+    consumer_home = fake / "consumer"
+    consumer_binary = alt / "release" / "stress-consume"
+    consumer_binary.write_text("alt-consumer-elf")
+    stale = consumer_home / "target" / "release" \
+        / "stress-consume"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale-elf")
+    monkeypatch.setenv("CARGO_BUILD_TARGET_DIR", str(alt))
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "CONSUMER_DIR",
+                        str(consumer_home))
+    monkeypatch.setattr(score, "CONSUMER_RELEASE", str(stale))
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    monkeypatch.setattr(score, "launch_build",
+                        lambda repo: {"source_commit": "e" * 40,
+                                      "tree_clean": True})
+    release = core.build_release(str(fake))
+    assert release["binary"] == str(
+        alt / "release" / "memveil"), release
+    inputs = core.materialize(
+        str(fake), str(tmp_path / "alt-inputs"), built=release)
+    assert inputs["binary"]["sha256"] \
+        == release["binary_sha256"]
+    built = score.build_consumer()
+    assert built["path"] == str(consumer_binary), built
+    guest_doc = tmp_path / "guest-inputs.json"
+    guest_doc.write_text('{"case": "matrix"}\n')
+    manifest = core.write_input_manifest(
+        str(tmp_path / "inputs.json"), inputs,
+        {"sha256": built["sha256"], "build": built["build"]},
+        ["matrix"], ["test"], "e" * 40,
+        guest_inputs={"matrix": str(guest_doc)})
+    assert core.verify_input_manifest(
+        manifest, built["path"]) == []
+
+
 def test_materialize_stages_built_binary(tmp_path):
     fake = str(tmp_path / "fake-target-dir")
     _fake_release_repo(fake, _FAKE_BODIES, target="elsewhere")
