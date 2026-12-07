@@ -1987,6 +1987,21 @@ fn push_journal_evidence(
 
 /// Run one admitted journal-only capture.
 ///
+/// Owned-module stability asserted by shipping record.
+///
+/// Always false: no owned module is asserted on the
+/// recording host, so owned-module caller labels stay
+/// unresolved (zeroed) on both the journal-only and the
+/// mixed path. The conversion oracle witness relies on this
+/// shape: driven tuples carry unresolved callers and are
+/// attributed by exact tuple-set agreement plus the tracer
+/// counters, never by an owned label. Any future verified
+/// stability flips this one decision (with its proof) and
+/// re-pins the witness.
+pub(crate) fn journal_owned_module_stable() -> bool {
+    false
+}
+
 /// Budget and time-namespace gates mirror the ordinary path;
 /// ordinary profiles and receipts do not apply (the kernel
 /// floor already applied at admission; capability failures
@@ -2051,9 +2066,7 @@ fn run_journal_only<W: WriterSource>(
     let mut kernel =
         AyaKernel::with_channels(Vec::new(), "", "", Vec::new(), false, Vec::new(), false);
     let mut journal = NativeJournalKernel::new();
-    // No owned module is asserted on the recording host, so
-    // owned-module caller labels stay unresolved (zeroed).
-    journal.setup(elf, false);
+    journal.setup(elf, journal_owned_module_stable());
     let mut clock = MonoClock::new();
     let mut signal = LiveSignalSource::new();
     let mut collector = Collector::new(cfg);
@@ -2564,9 +2577,7 @@ pub fn run_collector_with<W: WriterSource>(
     let mut collector = Collector::new(cfg);
     let mut journal = NativeJournalKernel::new();
     if let Some(armed) = &journal_armed {
-        // No owned module is asserted on the recording host, so
-        // owned-module caller labels stay unresolved (zeroed).
-        journal.setup(armed.elf.clone(), false);
+        journal.setup(armed.elf.clone(), journal_owned_module_stable());
     }
     let mut out = if journal_armed.is_some() {
         collector.run_with_journal(&mut kernel, &mut journal, &mut clock, &mut signal, writer)
@@ -2684,9 +2695,9 @@ pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
 mod tests {
     use super::{
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
-        is_load_errno_failure, journal_takes_ordinary_path, load_fail_channel,
-        loadcheck_bridge_sha, ownership_warning, parse_requested_caps, refusal_fix,
-        render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
+        is_load_errno_failure, journal_owned_module_stable, journal_takes_ordinary_path,
+        load_fail_channel, loadcheck_bridge_sha, ownership_warning, parse_requested_caps,
+        refusal_fix, render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
         resolve_object, run_collector_with, split_site, stamp_load_refusal_code,
     };
     use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
@@ -2719,6 +2730,17 @@ mod tests {
             value: value.to_string(),
             detail: detail.to_string(),
         }
+    }
+
+    #[test]
+    fn shipping_record_asserts_no_owned_module() {
+        // Both shipping journal paths (journal-only and
+        // mixed) resolve owned-module stability through the
+        // one decision: no owned module is asserted, so the
+        // owned caller labels stay zeroed and the oracle
+        // witness attributes driven tuples by exact
+        // tuple-set agreement plus the tracer counters.
+        assert!(!journal_owned_module_stable());
     }
 
     #[test]

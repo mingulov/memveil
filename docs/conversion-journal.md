@@ -38,8 +38,8 @@ Null is an unmet assumption, never a wildcard match. The production profile
 binds its image's exact config, BTF and object hashes and declares the `snp`
 runtime technology. Admission requires exact source/config/BTF/object bindings,
 BTF signature agreement, all four real hooks, matching runtime evidence for the
-declared technology (the same image booted without it refuses), independent
-owned native tuples, window/loss checks and caller measurements when requested.
+declared technology (the same image booted without it refuses), the conversion
+witness below, window/loss checks and caller measurements when requested.
 Kernel eligibility starts at 6.11; version alone admits nothing. The upstream
 snapshot does not admit a distribution image. Binding status and evidence class
 are separate axes: status admits the mechanism, the class grades the capture
@@ -48,6 +48,21 @@ production captures), and neither implies the other. Any kprobe alternative
 needs its own profile and equivalent evidence; no fallback is implicit. The
 existing statically linked loader interface remains sufficient for the selected
 fentry/fexit route; no dependency revision is implied here.
+
+## Conversion witness
+
+Shipping `record` asserts no owned module, so driven tuples carry unresolved
+callers (the owned labels stay zeroed on both the journal-only and the mixed
+path); no capture from the shipping path can bear an owned caller label. The
+conversion witness attributes the driven tuples without one: the capture's
+matched `(direction, pages, result)` tuple set must equal the region-oracle
+ledger set exactly (no missing and no extra tuples), the four tracer counters
+(`shared_entry`, `private_entry`, `shared_exit`, `private_exit`) must each read
+exactly 1, and terminal quality must be clean (no loss, no censored operations,
+no missed callbacks). A stray conversion breaks the set equality or surfaces
+in quality/counters; exact agreement is the attribution. Any future verified
+owned-module stability re-pins this witness with its proof; until then the
+witness above is the only attribution the shipping path offers.
 
 ## Selection
 
