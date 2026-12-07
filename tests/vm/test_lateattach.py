@@ -1874,6 +1874,57 @@ def armed_run(args):
 
 # -- pytest entry points ------------------------------------------
 
+def test_consumer_run_uses_explicit_binary(tmp_path):
+    exe = tmp_path / "fake-consume"
+    exe.write_text("#!/bin/sh\necho explicit-consumer-ok\n")
+    os.chmod(exe, 0o755)
+    proc = consumer_run(["--self-check"], binary=str(exe))
+    assert proc.returncode == 0 \
+        and "explicit-consumer-ok" in proc.stdout, \
+        (proc.returncode, proc.stdout[-200:])
+
+
+def test_offline_layout_checks_use_explicit_binary(tmp_path):
+    pairs = {}
+    for name in ("c9",):
+        pairs[name] = {}
+        for channel in ("lc", "cp"):
+            pairs[name][channel] = {"path": "/w/never.o",
+                                    "sha256": "0" * 64}
+    assert self_test_layouts(
+        str(tmp_path), pairs, binary="/bin/false") is False
+
+
+def test_self_test_consumer_build_validates_built_binary(
+        tmp_path, monkeypatch):
+    fixture = REPO / "tests/vm/fixtures/aya/" \
+        "swiotlb_lifecycle.bpf.o"
+    want = sha_file(str(fixture))
+    exe = tmp_path / "built-consume"
+    exe.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"--self-check\" ]; then\n"
+        "  echo ok\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [ \"$1\" = \"--bridge\" ]; then\n"
+        "  echo \"usage: retired\"\n"
+        "  exit 2\n"
+        "fi\n"
+        "echo \"sha256: %s\"\n"
+        "exit 0\n" % want)
+    os.chmod(exe, 0o755)
+    monkeypatch.setattr(
+        score, "build_consumer", lambda: {
+            "path": str(exe), "sha256": sha_file(str(exe)),
+            "build": {"locked": {"aya": "0.14.0",
+                                 "aya-obj": "0.3.0"}}})
+    monkeypatch.setattr(score, "CONSUMER_RELEASE",
+                        str(tmp_path / "missing-consume"))
+    ok, path = self_test_consumer_build()
+    assert ok is True and path == str(exe), (ok, path)
+
+
 def test_self_test_unarmed(tmp_path):
     assert run_self_test(work=str(tmp_path / "self"))
 

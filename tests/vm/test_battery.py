@@ -5230,6 +5230,56 @@ def test_build_consumer_binds_reported_target_dir(
         b"reported-consumer-elf").hexdigest(), built
 
 
+def test_reported_executable_rejects_dotdot_escape(
+        tmp_path, monkeypatch):
+    import pytest
+    target = tmp_path / "target"
+    (target / "release").mkdir(parents=True)
+    monkeypatch.setattr(
+        score, "cargo_target_dir",
+        lambda manifest_dir, env=None: str(target))
+    evil = os.path.join(
+        str(target), "release", "..", "..",
+        "evil", "stress-consume")
+    with pytest.raises(ValueError):
+        score.reported_executable_under_target_dir(
+            evil, str(tmp_path), {})
+
+
+def test_reported_executable_rejects_symlink_escape(
+        tmp_path, monkeypatch):
+    import pytest
+    target = tmp_path / "target"
+    (target / "release").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (target / "release" / "link").symlink_to(
+        outside, target_is_directory=True)
+    monkeypatch.setattr(
+        score, "cargo_target_dir",
+        lambda manifest_dir, env=None: str(target))
+    evil = str(target / "release" / "link"
+               / "stress-consume")
+    with pytest.raises(ValueError):
+        score.reported_executable_under_target_dir(
+            evil, str(tmp_path), {})
+
+
+def test_reported_executable_accepts_nested_target_path(
+        tmp_path, monkeypatch):
+    target = tmp_path / "target"
+    (target / "release").mkdir(parents=True)
+    monkeypatch.setattr(
+        score, "cargo_target_dir",
+        lambda manifest_dir, env=None: str(target))
+    for binary in (
+            str(target / "release" / "stress-consume"),
+            str(target / "x86_64-unknown-linux-gnu"
+                 / "release" / "stress-consume")):
+        assert score.reported_executable_under_target_dir(
+            binary, str(tmp_path), {}) == binary, binary
+
+
 def test_armed_preparation_stages_consumer_under_work(
         tmp_path, monkeypatch):
     bindir, _log = _stub_toolchain(tmp_path)
