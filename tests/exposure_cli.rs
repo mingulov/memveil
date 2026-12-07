@@ -252,6 +252,29 @@ fn mixed_ordinary_mapping_selects_with_hook() {
     );
 }
 
+// case: context-selected
+#[test]
+fn shipped_context_selects_cleanly() {
+    let outcome = resolve_cli_selection(&request(Some("exposure-context"), None, false));
+    expect_selected(&outcome, &["exposure-context"], false, None);
+}
+
+// case: mixed-ordinary-context
+#[test]
+fn mixed_ordinary_context_selects_with_hook() {
+    let outcome = resolve_cli_selection(&request(
+        Some("attempt-trace,exposure-context"),
+        None,
+        false,
+    ));
+    expect_selected(
+        &outcome,
+        &["attempt-trace", "exposure-context"],
+        true,
+        None,
+    );
+}
+
 #[test]
 fn every_unwired_channel_refuses_channel_less() {
     for id in [
@@ -259,7 +282,6 @@ fn every_unwired_channel_refuses_channel_less() {
         "dma-paths",
         "shared-buffers",
         "host-interfaces",
-        "exposure-context",
     ] {
         let outcome = resolve_cli_selection(&request(Some(id), None, false));
         assert_eq!(outcome.exit, memveil::cli::compare::EXIT_REFUSAL, "id {id}");

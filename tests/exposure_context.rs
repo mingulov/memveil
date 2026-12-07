@@ -6,7 +6,7 @@
 //! below is hand-written from the fixture inputs, never copied
 //! from reader output.
 
-use memveil::analysis::exposure_context::{ContextFact, Gap, read_context};
+use memveil::analysis::exposure_context::{ContextFact, Gap, project_fact, read_context};
 
 const ENCRYPTED: &str = include_str!("exposure/fixtures/context/swap-encrypted.json");
 const MIXED: &str = include_str!("exposure/fixtures/context/swap-mixed-unresolved.json");
@@ -405,6 +405,100 @@ fn two_control_gap_matches_hand_written_expectation() {
             ticks: 40,
         }],
         "module ticks between swap ticks never fill the swap gap"
+    );
+}
+
+#[test]
+fn project_swap_fact_carries_backing_state() {
+    let context = read_context(ENCRYPTED).expect("encrypted fixture reads");
+    let fact = project_fact(&context.facts[0], 100);
+    fact.validate().expect("projected fact validates");
+    assert_eq!(fact.evidence_id, "swap-enc-1");
+    assert_eq!(fact.source_id, "egress-controls");
+    assert_eq!(fact.kind, "swap-partition-encrypted-resolved-unknown");
+    assert_eq!(fact.direction, "none");
+    assert_eq!(fact.semantics, "state");
+    assert_eq!(fact.peer_class, "none-observed");
+    assert_eq!(fact.caller_class, "egress-scanner");
+    assert_eq!(fact.native_result, Some(0));
+    assert_eq!(fact.operation_id, "egress-sample-0");
+    assert_eq!((fact.observed_start, fact.observed_end), (100, 100));
+    assert_eq!(fact.epoch, 0);
+    assert_eq!(fact.generation, 0);
+    assert_eq!(fact.offset, 0);
+    assert_eq!(fact.length_bytes, 0);
+}
+
+#[test]
+fn project_dump_nic_module_facts_carry_exact_state() {
+    // Configured inputs for the controls the live row sets
+    // independently: each projects to its exact kind.
+    let mut dump = fact("cap-1:dump-1", 3, "dump", "observed");
+    dump.encryption = Some("unknown".to_string());
+    dump.mode = Some("strict".to_string());
+    let projected = project_fact(&dump, 300);
+    projected.validate().expect("dump fact validates");
+    assert_eq!(projected.kind, "dump-strict");
+    assert_eq!(projected.native_result, Some(0));
+    assert_eq!(projected.operation_id, "egress-sample-3");
+
+    let mut nic = fact("cap-1:nic-1", 3, "nic", "observed");
+    nic.encryption = Some("unknown".to_string());
+    nic.mode = Some("unknown".to_string());
+    nic.name = Some("eth0".to_string());
+    let projected = project_fact(&nic, 300);
+    projected.validate().expect("nic fact validates");
+    assert_eq!(projected.kind, "nic-unknown-eth0");
+    assert_eq!(projected.native_result, Some(0));
+
+    let mut module = fact("cap-1:mod-1", 3, "module", "observed");
+    module.encryption = Some("unknown".to_string());
+    module.mode = Some("permissive".to_string());
+    let projected = project_fact(&module, 300);
+    projected.validate().expect("module fact validates");
+    assert_eq!(projected.kind, "module-permissive");
+    assert_eq!(projected.native_result, Some(0));
+}
+
+#[test]
+fn project_denied_fact_stays_unknown() {
+    // Denied samples drop every detail at the reader, so
+    // the kind carries unknown slots only, never an
+    // interpolated state, beside the denied native result.
+    let context = read_context(DENIED).expect("denied fixture reads");
+    let denied = context
+        .facts
+        .iter()
+        .find(|fact| fact.status == "denied")
+        .expect("denied fact");
+    let projected = project_fact(denied, 100);
+    projected.validate().expect("denied fact validates");
+    assert_eq!(projected.kind, "dump-unknown");
+    assert_eq!(projected.native_result, Some(-13));
+    assert_eq!(projected.semantics, "state");
+}
+
+#[test]
+fn project_encryption_stays_explicit_field_only() {
+    // A suggestive name never implies an encryption
+    // state: the mixed fixture's cryptswap0 sample
+    // carries no encryption field, so its kind reads
+    // unknown; an explicit field carries verbatim.
+    let context = read_context(MIXED).expect("mixed fixture reads");
+    let named = context
+        .facts
+        .iter()
+        .find(|fact| fact.name.as_deref() == Some("cryptswap0"))
+        .expect("named fact");
+    assert_eq!(named.encryption.as_deref(), Some("unknown"));
+    let projected = project_fact(named, 100);
+    projected.validate().expect("named fact validates");
+    assert_eq!(projected.kind, "swap-partition-unknown-unresolved-cryptswap0");
+    let encrypted = read_context(ENCRYPTED).expect("encrypted fixture reads");
+    let carried = project_fact(&encrypted.facts[0], 100);
+    assert_eq!(
+        carried.kind, "swap-partition-encrypted-resolved-unknown",
+        "the explicit field carries into the kind"
     );
 }
 

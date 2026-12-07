@@ -1,0 +1,937 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Egress-context producer: read outcomes to control facts.
+//!
+//! Pure classification over read outcomes plus the resample
+//! schedule: configured swap/dump/hibernation/module inputs
+//! become exact samples, denied inputs become
+//! unknown-carrying samples, failed reads skip their tick
+//! behind explicit interval gaps, and sourceless controls
+//! (channel, nic, device) emit nothing. Snapshots
+//! round-trip through the reviewed reader; facts project
+//! with per-tick monotonic stamps.
+
+use memveil::analysis::exposure_context::{ContextFact, MAX_SAMPLES};
+use memveil::capture::exposure_context_scan::{
+    ContextInputs, SwapRow, TickRecord, build_coverage, build_unavailable_coverage,
+    classify_tick, project_facts, read_inputs, scan_ticks, INTERVAL_TICKS, MAX_CONTEXT_SAMPLES,
+    MAX_SWAP_ENTRIES, MAX_TICK_SAMPLES,
+};
+use memveil::capture::mapping_scan::{CoverageCtx, SourceRead};
+use memveil::platform::reader::open_evidence_reader;
+
+fn context_fixture(name: &str) -> String {
+    format!(
+        "{}/tests/fixtures/context/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+fn row(source: &str, exists: bool) -> SwapRow {
+    SwapRow {
+        source: source.to_string(),
+        exists,
+    }
+}
+
+fn word(text: &str) -> SourceRead<String> {
+    SourceRead::Present(text.to_string())
+}
+
+/// Clean configured inputs: one scratch swapfile, dump idle,
+/// hibernation disabled, module loading open and unsigned.
+fn clean_inputs() -> ContextInputs {
+    ContextInputs {
+        swaps: SourceRead::Present(vec![row("/scratch/swapfile", true)]),
+        crash_loaded: word("0\n"),
+        crash_size: word("0\n"),
+        kexec_disabled: word("0\n"),
+        power_state: word("freeze mem\n"),
+        power_disk: word("[disabled]\n"),
+        modules_disabled: word("0\n"),
+        sig_enforce: word("N\n"),
+    }
+}
+
+fn denied_inputs() -> ContextInputs {
+    ContextInputs {
+        swaps: SourceRead::Denied,
+        crash_loaded: SourceRead::Denied,
+        crash_size: SourceRead::Denied,
+        kexec_disabled: SourceRead::Denied,
+        power_state: SourceRead::Denied,
+        power_disk: SourceRead::Denied,
+        modules_disabled: SourceRead::Denied,
+        sig_enforce: SourceRead::Denied,
+    }
+}
+
+fn absent_inputs() -> ContextInputs {
+    ContextInputs {
+        swaps: SourceRead::Absent,
+        crash_loaded: SourceRead::Absent,
+        crash_size: SourceRead::Absent,
+        kexec_disabled: SourceRead::Absent,
+        power_state: SourceRead::Absent,
+        power_disk: SourceRead::Absent,
+        modules_disabled: SourceRead::Absent,
+        sig_enforce: SourceRead::Absent,
+    }
+}
+
+fn failed_inputs() -> ContextInputs {
+    ContextInputs {
+        swaps: SourceRead::Failed,
+        crash_loaded: SourceRead::Failed,
+        crash_size: SourceRead::Failed,
+        kexec_disabled: SourceRead::Failed,
+        power_state: SourceRead::Failed,
+        power_disk: SourceRead::Failed,
+        modules_disabled: SourceRead::Failed,
+        sig_enforce: SourceRead::Failed,
+    }
+}
+
+fn tick_record(inputs: &ContextInputs, tick: u64, ts_ns: u64) -> TickRecord {
+    let out = classify_tick(inputs, tick);
+    TickRecord {
+        tick,
+        ts_ns,
+        samples: out.samples,
+        skipped: out.skipped,
+        dropped: out.dropped,
+        bounded: out.bounded,
+    }
+}
+
+fn detail_of(sample: &memveil::capture::exposure_context_scan::BuiltSample) -> Vec<(&str, &str)> {
+    sample
+        .detail
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect()
+}
+
+#[test]
+fn classify_clean_inputs_yields_exact_samples() {
+    let out = classify_tick(&clean_inputs(), 7);
+    assert_eq!(out.skipped, 0);
+    assert_eq!(out.dropped, 0);
+    assert!(!out.bounded);
+    assert_eq!(out.samples.len(), 4);
+    let swap = &out.samples[0];
+    assert_eq!(swap.sample_id, "swap-7-0");
+    assert_eq!(swap.tick, 7);
+    assert_eq!(swap.control, "swap");
+    assert_eq!(swap.native, 0);
+    assert_eq!(
+        detail_of(swap),
+        vec![
+            ("backing", "file"),
+            ("path_state", "resolved"),
+            ("name", "swapfile"),
+        ]
+    );
+    let dump = &out.samples[1];
+    assert_eq!(dump.sample_id, "dump-7-1");
+    assert_eq!(dump.control, "dump");
+    assert_eq!(dump.native, 0);
+    assert_eq!(detail_of(dump), vec![("mode", "strict")]);
+    let hibernation = &out.samples[2];
+    assert_eq!(hibernation.sample_id, "hibernation-7-2");
+    assert_eq!(hibernation.control, "hibernation");
+    assert_eq!(hibernation.native, 0);
+    assert_eq!(detail_of(hibernation), vec![("mode", "strict")]);
+    let module = &out.samples[3];
+    assert_eq!(module.sample_id, "module-7-3");
+    assert_eq!(module.control, "module");
+    assert_eq!(module.native, 0);
+    assert_eq!(detail_of(module), vec![("mode", "permissive")]);
+}
+
+#[test]
+fn classify_swap_backing_shapes() {
+    // Backing follows the source shape, path state follows
+    // existence, and only grammatical basenames become
+    // names: hostile labels drop the name, never the sample.
+    let inputs = ContextInputs {
+        swaps: SourceRead::Present(vec![
+            row("/dev/sda2", true),
+            row("/srv/swapfile", false),
+            row("/dev/zram0", true),
+            row("/dev/dm-0", true),
+            row("/mnt/SWAPFILE", true),
+            row("/dev/disk (deleted)", false),
+        ]),
+        ..clean_inputs()
+    };
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.skipped, 0);
+    assert_eq!(out.dropped, 0);
+    let swaps: Vec<&memveil::capture::exposure_context_scan::BuiltSample> = out
+        .samples
+        .iter()
+        .filter(|sample| sample.control == "swap")
+        .collect();
+    assert_eq!(swaps.len(), 6);
+    assert_eq!(
+        detail_of(swaps[0]),
+        vec![
+            ("backing", "partition"),
+            ("path_state", "resolved"),
+            ("name", "sda2"),
+        ]
+    );
+    assert_eq!(
+        detail_of(swaps[1]),
+        vec![
+            ("backing", "file"),
+            ("path_state", "unresolved"),
+            ("name", "swapfile"),
+        ]
+    );
+    assert_eq!(
+        detail_of(swaps[2]),
+        vec![
+            ("backing", "zram"),
+            ("path_state", "resolved"),
+            ("name", "zram0"),
+        ]
+    );
+    assert_eq!(
+        detail_of(swaps[3]),
+        vec![
+            ("backing", "partition"),
+            ("path_state", "resolved"),
+            ("name", "dm-0"),
+        ]
+    );
+    assert_eq!(
+        detail_of(swaps[4]),
+        vec![("backing", "file"), ("path_state", "resolved"),],
+        "uppercase basename drops the name only"
+    );
+    assert_eq!(
+        detail_of(swaps[5]),
+        vec![("backing", "partition"), ("path_state", "unresolved"),],
+        "deleted-device label drops the name only"
+    );
+}
+
+#[test]
+fn classify_zero_swap_rows_stays_idle() {
+    // Zero entries is an idle control, not a skipped one:
+    // no swap sample, no loss, no gap.
+    let inputs = ContextInputs {
+        swaps: SourceRead::Present(Vec::new()),
+        ..clean_inputs()
+    };
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.skipped, 0);
+    assert_eq!(out.dropped, 0);
+    assert_eq!(out.samples.len(), 3);
+    assert!(out.samples.iter().all(|sample| sample.control != "swap"));
+}
+
+#[test]
+fn classify_denied_inputs_yield_denied_samples() {
+    // Every control reads denied: each emits one denied
+    // sample with no detail, staying unknown without loss.
+    let out = classify_tick(&denied_inputs(), 0);
+    assert_eq!(out.skipped, 0);
+    assert_eq!(out.dropped, 0);
+    assert_eq!(out.samples.len(), 4);
+    let ids: Vec<&str> = out
+        .samples
+        .iter()
+        .map(|sample| sample.sample_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["swap-0-0", "dump-0-1", "hibernation-0-2", "module-0-3"]);
+    for sample in &out.samples {
+        assert_eq!(sample.native, -13, "{}", sample.control);
+        assert!(sample.detail.is_empty(), "{}", sample.control);
+    }
+}
+
+#[test]
+fn classify_absent_inputs_yield_unsupported_samples() {
+    // Absent facility files mean the kernel exposes no
+    // such control: unsupported samples, never idle zeros.
+    let out = classify_tick(&absent_inputs(), 0);
+    assert_eq!(out.skipped, 0);
+    assert_eq!(out.dropped, 0);
+    assert_eq!(out.samples.len(), 4);
+    for sample in &out.samples {
+        assert_eq!(sample.native, -22, "{}", sample.control);
+        assert!(sample.detail.is_empty(), "{}", sample.control);
+    }
+}
+
+#[test]
+fn classify_failed_inputs_skip_their_tick() {
+    // Failed reads skip their control for the tick: the
+    // tick series breaks there and the reader records an
+    // explicit interval gap, never a fabricated sample.
+    let out = classify_tick(&failed_inputs(), 1);
+    assert_eq!(out.skipped, 4);
+    assert!(out.samples.is_empty());
+    let partial = ContextInputs {
+        swaps: SourceRead::Failed,
+        crash_size: SourceRead::Failed,
+        ..clean_inputs()
+    };
+    let out = classify_tick(&partial, 1);
+    assert_eq!(out.skipped, 2);
+    let controls: Vec<&str> = out
+        .samples
+        .iter()
+        .map(|sample| sample.control)
+        .collect();
+    assert_eq!(controls, vec!["hibernation", "module"]);
+}
+
+fn dump_inputs(
+    loaded: SourceRead<String>,
+    disabled: SourceRead<String>,
+    size: SourceRead<String>,
+) -> ContextInputs {
+    ContextInputs {
+        crash_loaded: loaded,
+        kexec_disabled: disabled,
+        crash_size: size,
+        ..clean_inputs()
+    }
+}
+
+fn dump_mode(inputs: &ContextInputs) -> Option<String> {
+    let out = classify_tick(inputs, 0);
+    out.samples
+        .iter()
+        .find(|sample| sample.control == "dump")
+        .and_then(|sample| {
+            sample
+                .detail
+                .iter()
+                .find(|(key, _)| key == "mode")
+                .map(|(_, value)| value.clone())
+        })
+}
+
+#[test]
+fn classify_dump_mode_table() {
+    // Idle or locked-down dump reads strict; an armed and
+    // unlocked image reads permissive; contradictions and
+    // malformed words skip the tick.
+    assert_eq!(
+        dump_mode(&dump_inputs(word("0\n"), word("0\n"), word("0\n"))).as_deref(),
+        Some("strict")
+    );
+    assert_eq!(
+        dump_mode(&dump_inputs(word("1\n"), word("0\n"), word("4096\n"))).as_deref(),
+        Some("permissive")
+    );
+    assert_eq!(
+        dump_mode(&dump_inputs(word("1\n"), word("1\n"), word("4096\n"))).as_deref(),
+        Some("strict")
+    );
+    assert_eq!(
+        dump_mode(&dump_inputs(word("2\n"), word("0\n"), word("100\n"))).as_deref(),
+        Some("permissive"),
+        "any nonzero loaded word arms the image"
+    );
+    assert_eq!(
+        dump_mode(&dump_inputs(
+            word("1\n"),
+            SourceRead::Absent,
+            word("4096\n")
+        ))
+        .as_deref(),
+        Some("unknown"),
+        "armed image with unobserved lock stays unknown"
+    );
+    assert_eq!(
+        dump_mode(&dump_inputs(word("0\n"), SourceRead::Absent, word("0\n"))).as_deref(),
+        Some("strict"),
+        "idle image needs no lock state"
+    );
+    assert_eq!(
+        dump_mode(&dump_inputs(word("1\n"), word("0\n"), SourceRead::Absent)).as_deref(),
+        Some("permissive"),
+        "absent size skips corroboration only"
+    );
+    let contradict = dump_inputs(word("1\n"), word("0\n"), word("0\n"));
+    assert_eq!(classify_tick(&contradict, 0).skipped, 1);
+    assert!(dump_mode(&contradict).is_none());
+    let malformed = dump_inputs(word("yes\n"), word("0\n"), word("0\n"));
+    assert_eq!(classify_tick(&malformed, 0).skipped, 1);
+    assert!(dump_mode(&malformed).is_none());
+    let denied = dump_inputs(SourceRead::Denied, word("0\n"), word("0\n"));
+    let out = classify_tick(&denied, 0);
+    let dump = out
+        .samples
+        .iter()
+        .find(|sample| sample.control == "dump")
+        .expect("denied dump sample");
+    assert_eq!(dump.native, -13);
+    assert!(dump.detail.is_empty());
+}
+
+fn hibernation_inputs(state: SourceRead<String>, disk: SourceRead<String>) -> ContextInputs {
+    ContextInputs {
+        power_state: state,
+        power_disk: disk,
+        ..clean_inputs()
+    }
+}
+
+fn hibernation_mode(inputs: &ContextInputs) -> Option<String> {
+    let out = classify_tick(inputs, 0);
+    out.samples
+        .iter()
+        .find(|sample| sample.control == "hibernation")
+        .and_then(|sample| {
+            sample
+                .detail
+                .iter()
+                .find(|(key, _)| key == "mode")
+                .map(|(_, value)| value.clone())
+        })
+}
+
+#[test]
+fn classify_hibernation_mode_table() {
+    // Hibernation reads permissive only when the state
+    // names disk and the selected method can sleep;
+    // unknown future methods stay unknown, malformed
+    // files skip the tick.
+    assert_eq!(
+        hibernation_mode(&hibernation_inputs(
+            word("freeze mem disk\n"),
+            word("[platform]\n")
+        ))
+        .as_deref(),
+        Some("permissive")
+    );
+    assert_eq!(
+        hibernation_mode(&hibernation_inputs(
+            word("freeze mem disk\n"),
+            word("[suspend]\n")
+        ))
+        .as_deref(),
+        Some("permissive")
+    );
+    assert_eq!(
+        hibernation_mode(&hibernation_inputs(
+            word("freeze mem\n"),
+            word("[platform]\n")
+        ))
+        .as_deref(),
+        Some("strict"),
+        "state without the disk word cannot hibernate"
+    );
+    assert_eq!(
+        hibernation_mode(&hibernation_inputs(
+            word("freeze mem disk\n"),
+            word("[disabled]\n")
+        ))
+        .as_deref(),
+        Some("strict")
+    );
+    assert_eq!(
+        hibernation_mode(&hibernation_inputs(
+            word("diskette standby\n"),
+            word("[platform]\n")
+        ))
+        .as_deref(),
+        Some("strict"),
+        "the disk word matches exactly, never by substring"
+    );
+    assert_eq!(
+        hibernation_mode(&hibernation_inputs(
+            word("freeze mem disk\n"),
+            word("[cryo-sleep]\n")
+        ))
+        .as_deref(),
+        Some("unknown"),
+        "future methods stay unknown, never refused"
+    );
+    let brackets = hibernation_inputs(word("freeze mem disk\n"), word("platform\n"));
+    assert_eq!(classify_tick(&brackets, 0).skipped, 1);
+    assert!(hibernation_mode(&brackets).is_none());
+    let empty = hibernation_inputs(word(""), word("[platform]\n"));
+    assert_eq!(classify_tick(&empty, 0).skipped, 1);
+    let denied = hibernation_inputs(SourceRead::Denied, word("[platform]\n"));
+    let out = classify_tick(&denied, 0);
+    let sample = out
+        .samples
+        .iter()
+        .find(|sample| sample.control == "hibernation")
+        .expect("denied hibernation sample");
+    assert_eq!(sample.native, -13);
+    assert!(sample.detail.is_empty());
+}
+
+fn module_inputs(disabled: SourceRead<String>, sig: SourceRead<String>) -> ContextInputs {
+    ContextInputs {
+        modules_disabled: disabled,
+        sig_enforce: sig,
+        ..clean_inputs()
+    }
+}
+
+fn module_mode(inputs: &ContextInputs) -> Option<String> {
+    let out = classify_tick(inputs, 0);
+    out.samples
+        .iter()
+        .find(|sample| sample.control == "module")
+        .and_then(|sample| {
+            sample
+                .detail
+                .iter()
+                .find(|(key, _)| key == "mode")
+                .map(|(_, value)| value.clone())
+        })
+}
+
+#[test]
+fn classify_module_mode_table() {
+    // Loading locked or signatures enforced reads
+    // strict; open loading without enforcement reads
+    // permissive; half-observed controls stay unknown.
+    assert_eq!(
+        module_mode(&module_inputs(word("0\n"), word("N\n"))).as_deref(),
+        Some("permissive")
+    );
+    assert_eq!(
+        module_mode(&module_inputs(word("1\n"), word("N\n"))).as_deref(),
+        Some("strict")
+    );
+    assert_eq!(
+        module_mode(&module_inputs(word("2\n"), word("N\n"))).as_deref(),
+        Some("strict")
+    );
+    assert_eq!(
+        module_mode(&module_inputs(word("0\n"), word("Y\n"))).as_deref(),
+        Some("strict")
+    );
+    assert_eq!(
+        module_mode(&module_inputs(word("0\n"), word("y\n"))).as_deref(),
+        Some("strict")
+    );
+    assert_eq!(
+        module_mode(&module_inputs(word("0\n"), word("n\n"))).as_deref(),
+        Some("permissive")
+    );
+    assert_eq!(
+        module_mode(&module_inputs(SourceRead::Absent, word("Y\n"))).as_deref(),
+        Some("strict")
+    );
+    assert_eq!(
+        module_mode(&module_inputs(SourceRead::Absent, word("N\n"))).as_deref(),
+        Some("unknown"),
+        "loading unobserved, enforcement off"
+    );
+    assert_eq!(
+        module_mode(&module_inputs(word("1\n"), SourceRead::Absent)).as_deref(),
+        Some("strict")
+    );
+    assert_eq!(
+        module_mode(&module_inputs(word("0\n"), SourceRead::Absent)).as_deref(),
+        Some("unknown"),
+        "loading open, enforcement unobserved"
+    );
+    let malformed = module_inputs(word("yes\n"), word("N\n"));
+    assert_eq!(classify_tick(&malformed, 0).skipped, 1);
+    assert!(module_mode(&malformed).is_none());
+    let sig_malformed = module_inputs(word("0\n"), word("maybe\n"));
+    assert_eq!(classify_tick(&sig_malformed, 0).skipped, 1);
+}
+
+#[test]
+fn classify_producer_never_sets_encryption() {
+    // Encryption arrives only from an explicit sample
+    // field, and the producer mints none: topology below
+    // a swap source stays unobserved, never guessed.
+    let inputs = ContextInputs {
+        swaps: SourceRead::Present(vec![
+            row("/dev/mapper/cryptswap0", true),
+            row("/dev/zram0", true),
+        ]),
+        ..clean_inputs()
+    };
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.samples.len(), 5);
+    for sample in &out.samples {
+        assert!(
+            sample.detail.iter().all(|(key, _)| key != "encryption"),
+            "{}",
+            sample.sample_id
+        );
+    }
+    let named = out
+        .samples
+        .iter()
+        .find(|sample| {
+            sample
+                .detail
+                .iter()
+                .any(|(key, value)| key == "name" && value == "cryptswap0")
+        })
+        .expect("suggestive name survives as a name only");
+    assert_eq!(named.control, "swap");
+}
+
+#[test]
+fn scan_clean_ticks_build_exact_facts() {
+    // Two consecutive ticks: every control reports both,
+    // no span exceeds the unit interval, nothing is lost.
+    assert_eq!(INTERVAL_TICKS, 1);
+    let clean = clean_inputs();
+    let records = vec![tick_record(&clean, 0, 5000), tick_record(&clean, 1, 1_000_005_000)];
+    let scan = scan_ticks(&records, "cap-1", false).expect("clean ticks scan");
+    assert_eq!(scan.status, "partial");
+    assert_eq!(scan.residual, "no-safe-source");
+    assert_eq!(scan.visited, 8);
+    assert_eq!(scan.returned, 8);
+    assert_eq!(scan.refused, 0);
+    assert!(!scan.bounded);
+    assert_eq!(scan.counts, (2, 2, 2, 2));
+    assert_eq!(scan.context.refused_samples, 0);
+    assert!(scan.context.gaps.is_empty());
+    assert_eq!(
+        scan.tick_ts,
+        vec![(0, 5000), (1, 1_000_005_000)],
+        "tick order follows record order"
+    );
+    let facts = project_facts(&scan).expect("projects");
+    assert_eq!(facts.len(), 8);
+    for fact in &facts {
+        fact.validate().expect("fact validates");
+    }
+    assert_eq!(facts[0].evidence_id, "swap-0-0");
+    assert_eq!(facts[0].kind, "swap-file-unknown-resolved-swapfile");
+    assert_eq!((facts[0].observed_start, facts[0].observed_end), (5000, 5000));
+    assert_eq!(facts[0].operation_id, "egress-sample-0");
+    assert_eq!(facts[4].evidence_id, "swap-1-0");
+    assert_eq!(
+        (facts[4].observed_start, facts[4].observed_end),
+        (1_000_005_000, 1_000_005_000)
+    );
+    assert_eq!(facts[4].operation_id, "egress-sample-1");
+}
+
+#[test]
+fn scan_between_samples_change_proves_gap_handling() {
+    // Swap is active at tick 0 and idle at tick 2: the
+    // resample at tick 1 never fired, so the span reads
+    // as one explicit interval gap with no fact covering
+    // the missed tick, while the swap removal itself
+    // shows as a fact at tick 0 and silence at tick 2.
+    let active = clean_inputs();
+    let idle = ContextInputs {
+        swaps: SourceRead::Present(Vec::new()),
+        ..clean_inputs()
+    };
+    assert_eq!(classify_tick(&failed_inputs(), 1).skipped, 4);
+    let records = vec![tick_record(&active, 0, 1000), tick_record(&idle, 2, 2_000_001_000)];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.visited, 7);
+    assert_eq!(scan.returned, 7);
+    assert_eq!(scan.refused, 0);
+    assert_eq!(scan.counts, (1, 2, 2, 2));
+    let swaps: Vec<&ContextFact> = scan
+        .context
+        .facts
+        .iter()
+        .filter(|fact| fact.control == "swap")
+        .collect();
+    assert_eq!(swaps.len(), 1);
+    assert_eq!(swaps[0].tick, 0);
+    assert!(
+        scan.context.facts.iter().all(|fact| fact.tick != 1),
+        "no fact is fabricated for the missed tick"
+    );
+    assert_eq!(scan.context.gaps.len(), 1);
+    assert_eq!(scan.context.gaps[0].from_tick, 0);
+    assert_eq!(scan.context.gaps[0].to_tick, 2);
+    assert_eq!(scan.context.gaps[0].ticks, 2);
+}
+
+#[test]
+fn scan_denied_tick_stays_unknown_without_loss() {
+    // Denied reads observe unknowns: denied facts carry
+    // unknown slots beside the denied result, and the
+    // row keeps its design-gap residual instead of
+    // claiming a failure it never suffered.
+    let records = vec![tick_record(&denied_inputs(), 0, 9000)];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.status, "partial");
+    assert_eq!(scan.residual, "no-safe-source");
+    assert_eq!(scan.counts, (1, 1, 1, 1));
+    let facts = project_facts(&scan).expect("projects");
+    assert_eq!(facts.len(), 4);
+    let kinds: Vec<&str> = facts.iter().map(|fact| fact.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "swap-unknown-unknown-unknown-unknown",
+            "dump-unknown",
+            "hibernation-unknown",
+            "module-unknown",
+        ]
+    );
+    for fact in &facts {
+        fact.validate().expect("denied fact validates");
+        assert_eq!(fact.native_result, Some(-13));
+        assert_eq!((fact.observed_start, fact.observed_end), (9000, 9000));
+    }
+}
+
+#[test]
+fn scan_skipped_tick_leaves_explicit_gap() {
+    // A fully skipped tick breaks every control series:
+    // the reader spans the break as an explicit gap and
+    // the scan quarantines on the skipped records.
+    let clean = clean_inputs();
+    let first = tick_record(&clean, 0, 1000);
+    let second = tick_record(&clean, 2, 2_000_001_000);
+    let skipped = tick_record(&failed_inputs(), 1, 1_000_001_000);
+    assert_eq!(skipped.skipped, 4);
+    assert!(skipped.samples.is_empty());
+    let scan = scan_ticks(&[first, second], "cap-1", false).expect("scans");
+    assert_eq!(scan.context.gaps.len(), 1);
+    assert_eq!(
+        (scan.context.gaps[0].from_tick, scan.context.gaps[0].to_tick),
+        (0, 2)
+    );
+    let scan = scan_ticks(&[tick_record(&clean, 0, 1000), skipped], "cap-1", false)
+        .expect("scans with a skipped tail");
+    assert_eq!(scan.refused, 4);
+    assert_eq!(scan.residual, "quarantined");
+}
+
+#[test]
+fn scan_hostile_capture_id_refuses() {
+    let clean = clean_inputs();
+    let records = vec![tick_record(&clean, 0, 1000)];
+    assert!(scan_ticks(&records, "CAPS OR SPACES", false).is_err());
+}
+
+#[test]
+fn scan_sample_cap_pins_reader_bound() {
+    // The collection cap equals the reader's whole-read
+    // bound, so a capped collection can never build a
+    // snapshot the reader refuses; a tick holds three
+    // singleton samples plus the swap row cap.
+    assert_eq!(MAX_CONTEXT_SAMPLES, MAX_SAMPLES);
+    assert_eq!(MAX_TICK_SAMPLES, 3 + MAX_SWAP_ENTRIES);
+    assert_eq!(MAX_SWAP_ENTRIES, 64);
+    let clean = clean_inputs();
+    let records = vec![tick_record(&clean, 0, 1000)];
+    let scan = scan_ticks(&records, "cap-1", true).expect("scans");
+    assert!(scan.bounded);
+    assert_eq!(scan.residual, "no-safe-source");
+}
+
+#[test]
+fn scan_swap_extras_hold_out_bounded() {
+    // Swap rows past the per-tick cap hold out, never
+    // silently dropped: bounded marks it and the scan
+    // quarantines on the dropped rows.
+    let mut rows = Vec::new();
+    for ordinal in 0..70 {
+        rows.push(row(&format!("/srv/swap-{ordinal}"), true));
+    }
+    let inputs = ContextInputs {
+        swaps: SourceRead::Present(rows),
+        ..clean_inputs()
+    };
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.dropped, 6);
+    assert!(out.bounded);
+    assert_eq!(out.samples.len(), MAX_TICK_SAMPLES);
+    let records = vec![tick_record(&inputs, 0, 1000)];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert!(scan.bounded);
+    assert_eq!(scan.refused, 6);
+    assert_eq!(scan.residual, "quarantined");
+    assert_eq!(scan.counts.0, 64);
+}
+
+#[test]
+fn project_facts_rejects_unknown_tick() {
+    // A fact whose tick has no recorded stamp fails the
+    // whole projection closed rather than shipping with
+    // a guessed interval.
+    let clean = clean_inputs();
+    let records = vec![tick_record(&clean, 5, 555)];
+    let mut scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let facts = project_facts(&scan).expect("known ticks project");
+    assert_eq!(facts.len(), 4);
+    for fact in &facts {
+        assert_eq!((fact.observed_start, fact.observed_end), (555, 555));
+        assert_eq!(fact.operation_id, "egress-sample-5");
+    }
+    let stray = ContextFact {
+        evidence_id: "cap-1:swap-9-0".to_string(),
+        tick: 9,
+        control: "swap".to_string(),
+        status: "observed".to_string(),
+        backing: Some("file".to_string()),
+        encryption: Some("unknown".to_string()),
+        path_state: Some("resolved".to_string()),
+        mode: None,
+        channel: None,
+        name: None,
+        writeback: None,
+    };
+    scan.context.facts.push(stray);
+    assert!(project_facts(&scan).is_err());
+}
+
+fn coverage_ctx() -> CoverageCtx {
+    CoverageCtx {
+        profile_id: "prof-1".to_string(),
+        cell: "ordinary-linux".to_string(),
+        start_ns: 100,
+        end_ns: 200,
+        terminal_status: "partial".to_string(),
+        terminal_loss: None,
+    }
+}
+
+#[test]
+fn build_coverage_pins_row_and_sample() {
+    // The row names the egress source with its catalog
+    // subject and namespace; three controls have no
+    // live source, so even a clean scan grades partial
+    // with the design-gap residual, never available.
+    let clean = clean_inputs();
+    let records = vec![tick_record(&clean, 0, 100)];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
+    coverage.validate().expect("coverage validates");
+    sample.validate().expect("sample validates");
+    assert_eq!(coverage.source_id, "egress-controls");
+    assert_eq!(coverage.capability, "exposure-context");
+    assert_eq!(coverage.profile_id, "prof-1");
+    assert_eq!(coverage.subject_id, "guest-configuration");
+    assert_eq!(coverage.platform_cell, "ordinary-linux");
+    assert_eq!(coverage.address_namespace, "not_applicable");
+    assert_eq!(coverage.phase, "observed");
+    assert_eq!(coverage.status, "partial");
+    assert_eq!(coverage.reason, "no-safe-source");
+    assert_eq!((coverage.window_start_ns, coverage.window_end_ns), (100, 200));
+    assert_eq!(coverage.quality[0].status, "partial");
+    assert_eq!(coverage.quality[0].loss, Some(0));
+    assert_eq!(coverage.quality[1].status, "partial");
+    assert_eq!(coverage.quality[1].loss, Some(0));
+    assert_eq!(coverage.quality[2].status, "complete_for_scope");
+    assert_eq!(coverage.quality[3].status, "complete_for_scope");
+    assert_eq!(coverage.quality[4].status, "partial");
+    assert_eq!(sample.sample_id, "context-resample-count");
+    assert_eq!(sample.source_id, "egress-controls");
+    assert_eq!(sample.scope, "guest-view");
+    assert_eq!(sample.units, "count");
+    assert_eq!(sample.atomicity, "interval");
+    let counts: Vec<(&str, u64)> = sample
+        .counts
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect();
+    assert_eq!(
+        counts,
+        vec![
+            ("swap-facts", 1),
+            ("dump-facts", 1),
+            ("hibernation-facts", 1),
+            ("module-facts", 1),
+        ]
+    );
+    assert_eq!(sample.visited, 4);
+    assert_eq!(sample.returned, 4);
+    assert!(!sample.bounded);
+}
+
+#[test]
+fn build_coverage_quarantined_on_refused() {
+    let clean = clean_inputs();
+    let records = vec![
+        tick_record(&failed_inputs(), 0, 100),
+        tick_record(&clean, 1, 1_000_000_100),
+    ];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.refused, 4);
+    let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
+    coverage.validate().expect("coverage validates");
+    sample.validate().expect("sample validates");
+    assert_eq!(coverage.status, "partial");
+    assert_eq!(coverage.reason, "quarantined");
+    assert_eq!(coverage.quality[0].loss, Some(4));
+    assert_eq!(sample.visited, 8);
+    assert_eq!(sample.returned, 4);
+}
+
+#[test]
+fn build_unavailable_coverage_omits_unknown_counts() {
+    // A failed resample claims no classes: counts stay
+    // empty (never zeroed), detail grades partial with
+    // unmeasured loss, and the terminal still copies
+    // the session terminal.
+    let mut ctx = coverage_ctx();
+    ctx.terminal_loss = Some(2);
+    let (coverage, sample) = build_unavailable_coverage("quarantined", &ctx);
+    coverage.validate().expect("coverage validates");
+    sample.validate().expect("sample validates");
+    assert_eq!(coverage.source_id, "egress-controls");
+    assert_eq!(coverage.capability, "exposure-context");
+    assert_eq!(coverage.status, "unavailable");
+    assert_eq!(coverage.reason, "quarantined");
+    assert!(sample.counts.is_empty());
+    assert_eq!(sample.visited, 4);
+    assert_eq!(sample.returned, 0);
+    assert_eq!(coverage.quality[0].status, "partial");
+    assert_eq!(coverage.quality[0].loss, None);
+    assert_eq!(coverage.quality[4].status, "partial");
+    assert_eq!(coverage.quality[4].loss, Some(2));
+}
+
+#[test]
+fn read_inputs_full_fixture() {
+    let reader = open_evidence_reader(&context_fixture("full")).expect("open");
+    let inputs = read_inputs(&reader);
+    match &inputs.swaps {
+        SourceRead::Present(rows) => {
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].source, "/dev/sda2");
+            assert!(rows[0].exists);
+            assert_eq!(rows[1].source, "/srv/swapfile");
+            assert!(!rows[1].exists);
+        }
+        other => panic!("swaps: {other:?}"),
+    }
+    match &inputs.crash_loaded {
+        SourceRead::Present(text) => assert_eq!(text, "0\n"),
+        other => panic!("crash_loaded: {other:?}"),
+    }
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.skipped, 0);
+    assert_eq!(out.samples.len(), 5);
+    let records = vec![tick_record(&inputs, 0, 1000)];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.status, "partial");
+    assert_eq!(scan.residual, "no-safe-source");
+    assert_eq!(scan.counts, (2, 1, 1, 1));
+}
+
+#[test]
+fn read_inputs_absent_and_denied() {
+    let reader = open_evidence_reader(&context_fixture("no-kexec")).expect("open");
+    let inputs = read_inputs(&reader);
+    assert_eq!(inputs.crash_loaded, SourceRead::Absent);
+    assert_eq!(inputs.crash_size, SourceRead::Absent);
+    assert_eq!(inputs.power_state, SourceRead::Absent);
+    assert!(matches!(inputs.swaps, SourceRead::Present(_)));
+    let reader = open_evidence_reader(&context_fixture("denied-swaps")).expect("open");
+    let inputs = read_inputs(&reader);
+    assert_eq!(inputs.swaps, SourceRead::Denied);
+}
