@@ -877,6 +877,10 @@ if [ "$ROW" = "context-denied" ]; then
         || fail_denied "timeline failed"
     snap_mapping_inputs before
     snap_context_inputs before
+    # The bound control copies out mode-000 (like its
+    # source): make the snapshots host-readable.
+    chmod 644 "$OUT/oracle-power-state-before" \
+        || fail_denied "snapshot chmod failed"
     echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-before" \
         || fail_denied "uptime note failed"
     mkdir -p "$WORK/nobody-cap-parent" || fail_denied "denied parent failed"
@@ -896,12 +900,18 @@ if [ "$ROW" = "context-denied" ]; then
     fi
     snap_mapping_inputs after
     snap_context_inputs after
+    chmod 644 "$OUT/oracle-power-state-after" \
+        || fail_denied "snapshot chmod failed"
     umount "$DENIED_CTL" 2> "$OUT/restore.log" \
         || fail_denied "control restore failed"
-    cmp -s "$OUT/oracle-power-state-premount" "$DENIED_CTL" \
-        || fail_denied "control unrestored after unbind"
+    # Compare snapshots, never a snapshot against the
+    # live sysfs path: cmp of a regular file against a
+    # live sysfs read flips nondeterministically.
     cp "$DENIED_CTL" "$OUT/oracle-power-state-restored" \
         || fail_denied "restored snapshot failed"
+    cmp -s "$OUT/oracle-power-state-premount" \
+        "$OUT/oracle-power-state-restored" \
+        || fail_denied "control unrestored after unbind"
     echo "$DENIED_CODE" > "$OUT/record.exit"
     echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-after" \
         || fail_denied "uptime note failed"
