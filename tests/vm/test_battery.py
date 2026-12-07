@@ -5283,9 +5283,7 @@ def test_offline_wrapper_excludes_armed_under_inherited_env(
         [sys.executable, "-m", "pytest",
          str(REPO / "tests" / "vm" / "test_battery.py"),
          "--collect-only", "-q",
-         "--deselect",
-         "%s::test_armed_battery"
-         % (REPO / "tests" / "vm" / "test_battery.py")],
+         "-k", "not test_armed_battery"],
         capture_output=True, text=True, timeout=120,
         cwd=str(REPO))
     assert proc.returncode == 0, proc.stderr[-500:]

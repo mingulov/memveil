@@ -1595,14 +1595,20 @@ suite_quality() {
 
 suite_battery() {
     # Offline battery checks only (judges, staging, witness
-    # ties, self-test): the armed run stays a direct
-    # MEMVEIL_VM_BATTERY=1 test_battery.py invocation and
-    # skips here unarmed.
+    # ties, self-test): the armed test is excluded by
+    # name, so this suite can never boot a guest even
+    # when it inherits MEMVEIL_VM_BATTERY=1 (an absolute
+    # --deselect does not match pytest's relative node
+    # ids, so -k carries the exclusion). The armed run
+    # stays a direct MEMVEIL_VM_BATTERY=1 test_battery.py
+    # invocation (--case/--out) or an explicit
+    # test_armed_battery selection.
     if ! python3 -m pytest --version >/dev/null 2>&1; then
         echo "battery: pytest not importable" >&2
         return 1
     fi
-    python3 -m pytest "$ROOT/tests/vm/test_battery.py" -q
+    python3 -m pytest "$ROOT/tests/vm/test_battery.py" -q \
+        -k "not test_armed_battery"
 }
 
 suite_vm_saturation() {
