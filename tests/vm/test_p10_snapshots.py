@@ -353,7 +353,13 @@ def _cleanup_func_file(tmp_path):
 def _drive_cleanup(tmp_path, out, bind_active, swapfile, mounts_text,
                    swaps_text, umount_code):
     mounts = tmp_path / "mounts"
-    mounts.write_text(mounts_text)
+    if mounts_text is None:
+        # A missing table: the lookup itself fails (grep
+        # error), distinct from a confirmed absence.
+        if mounts.exists():
+            mounts.unlink()
+    else:
+        mounts.write_text(mounts_text)
     swaps = tmp_path / "swaps"
     swaps.write_text(swaps_text)
     log = tmp_path / "swapoff.log"
@@ -445,3 +451,29 @@ def test_context_cleanup_restored_bind_skips_absent_swap(tmp_path):
     assert "bind_after=0" in proc.stdout, proc.stdout
     assert not log.exists(), \
         "an absent file still released: %s" % text
+
+
+def test_context_cleanup_mount_lookup_failure_keeps_unresolved_state(
+        tmp_path):
+    # If the mount-table lookup itself fails, cleanup keeps
+    # the bind unresolved and releases the owned swap
+    # directly, never clearing the bind on an unconfirmed
+    # read: a lookup error is not a confirmed absence. The
+    # swaps table hides the file here, so consulting it
+    # would skip the release and leak the swap.
+    out = tmp_path / "out"
+    out.mkdir()
+    swapfile = tmp_path / "swapfile"
+    swapfile.write_text("x")
+    proc, log = _drive_cleanup(
+        tmp_path, out, "1", swapfile,
+        None,
+        "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n",
+        0)
+    text = (out / "cleanup.log").read_text()
+    assert "lookup failed" in text, text
+    assert "swaps bind restored" not in text, text
+    assert "unresolved" in text, text
+    assert "bind_after=1" in proc.stdout, proc.stdout
+    assert log.exists() and str(swapfile) in log.read_text(), \
+        "the release skipped on a failed lookup: %s" % text
