@@ -4741,8 +4741,7 @@ pub fn partial_record_definitive(
             // Nested keys persist: unknown ones, and gated ones
             // under a version that never admits them, disprove
             // this completion whatever the values grow into.
-            if false
-                && let Some(sub) = cut_sub.as_deref()
+            if let Some(sub) = cut_sub.as_deref()
                 && nested_key_rejected(data, sub, version, kind)
             {
                 continue;
