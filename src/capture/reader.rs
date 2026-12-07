@@ -7618,6 +7618,83 @@ mod tests {
     }
 
     #[test]
+    fn positive_epoch_cut_zero_refuses() {
+        // Transition epoch cut "0 cannot complete: zero violates
+        // the positive minimum under every version.
+        let line = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"0\"";
+        assert!(
+            partial_record_definitive(line, "journal-success", true, false),
+            "epoch zero cut must refuse"
+        );
+    }
+
+    #[test]
+    fn positive_epoch_complete_zero_refuses() {
+        // Stability pin: complete epoch "0" refuses through the
+        // exact-value and model checks, independent of cut rules.
+        let line = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"0\"},";
+        assert!(
+            partial_record_definitive(line, "journal-success", true, false),
+            "epoch zero complete must refuse"
+        );
+    }
+
+    #[test]
+    fn positive_unit_bytes_cut_zero_refuses() {
+        // Pool unit_bytes cut "0 cannot complete: zero violates
+        // the positive minimum.
+        let line = b"{\"kind\":\"pool_sample\",\"data\":{\"unit_bytes\":\"0\"";
+        assert!(
+            partial_record_definitive(line, "attempts-3-session", false, false),
+            "unit zero cut must refuse"
+        );
+    }
+
+    #[test]
+    fn positive_unit_bytes_complete_zero_refuses() {
+        // Stability pin: complete unit_bytes "0" refuses through
+        // the model shape check, independent of cut rules.
+        let line = b"{\"kind\":\"pool_sample\",\"data\":{\"unit_bytes\":\"0\"},";
+        assert!(
+            partial_record_definitive(line, "attempts-3-session", false, false),
+            "unit zero complete must refuse"
+        );
+    }
+
+    #[test]
+    fn positive_epoch_zero_multikind_refuses() {
+        // Open kind set pinned to transition_result by a complete
+        // operation token: the per-kind bound still refuses the
+        // zero epoch cut.
+        let line = b"{\"data\":{\"operation_token\":\"5\",\"epoch\":\"0\"";
+        assert!(
+            partial_record_definitive(line, "journal-success", true, false),
+            "multikind zero epoch must refuse"
+        );
+    }
+
+    #[test]
+    fn nonpositive_epoch_zero_recovers() {
+        // Control: counter_snapshot epoch admits zero, so the same
+        // cut stays recoverable there.
+        let line = b"{\"kind\":\"counter_snapshot\",\"data\":{\"epoch\":\"0\"";
+        assert!(
+            !partial_record_definitive(line, "attempts-3-session", false, false),
+            "non-positive zero must recover"
+        );
+    }
+
+    #[test]
+    fn positive_epoch_nonzero_cut_recovers() {
+        // Control: a nonzero epoch cut is a valid prefix.
+        let line = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"5\"";
+        assert!(
+            !partial_record_definitive(line, "journal-success", true, false),
+            "nonzero epoch cut must recover"
+        );
+    }
+
+    #[test]
     fn pages_determined_bytes_cut_match_recovers() {
         // Control: pages 5 with bytes cut 2048 admits native=5
         // with bytes=20480, so the tail stays recoverable.
