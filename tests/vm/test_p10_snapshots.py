@@ -255,8 +255,11 @@ def test_transient_cleanup_restores_bind_before_swap_release():
     assert "BIND_ACTIVE" in body, \
         "cleanup tracks the owned swaps bind: %s" % body
     assert body.index("BIND_ACTIVE") < \
-        body.index('grep -qF "$SWAPFILE" /proc/swaps'), \
+        body.index('grep -qF "$SWAPFILE" "$SWAPS_TBL"'), \
         "cleanup restores the bind before checking swap: %s" % body
+    assert body.index("swaps bind still active") < \
+        body.index("BIND_ACTIVE=0"), \
+        "only a confirmed restore clears the bind: %s" % body
 
 
 def test_masked_failure_witness_exists():
@@ -369,7 +372,7 @@ def _drive_cleanup(tmp_path, out, bind_active, swapfile, mounts_text,
         "SWAPFILE='%s'\n"
         "P10_TEST_MOUNTS='%s'\n"
         "P10_TEST_SWAPS='%s'\n"
-        "P10_TEST_SWAPOFF_LOG='%s'\n"
+        "export P10_TEST_SWAPOFF_LOG='%s'\n"
         "PATH='%s:'\"$PATH\"\n"
         "context_cleanup\n"
         "echo \"bind_after=$BIND_ACTIVE\"\n"

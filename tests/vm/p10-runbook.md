@@ -55,9 +55,14 @@ io-disk.img                   fresh 2G raw scratch disk, sparse
                               bs=1 seek=1048576 conv=notrunc`); raw
                               keeps guest block offsets identical to
                               file offsets, so the stamp lands where
-                              the guest reads it. The guest formats
-                              only the disk whose stamped token
-                              matches
+                              the guest reads it. The image stays
+                              zeroed past the stamp, and the guest
+                              requires the NUL delimiter after the
+                              token, so a longer stamped token with
+                              this row's token as a prefix never
+                              matches. The guest formats only the
+                              disk whose stamped token matches
+                              exactly
 ```
 
 Record `sha256sum` of every staged input before booting; the

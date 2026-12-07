@@ -364,19 +364,21 @@ mounted_or_root() {
 
 scratch_token_ok() {
     # $1=node $2=want: true when the node's
-    # launcher-stamped device token matches. The
+    # launcher-stamped device token matches exactly. The
     # launcher writes the token at byte offset 1MiB of
-    # the staged scratch image; size alone cannot bind
-    # the format, since a same-size stranger disk with
-    # existing data would pass. Tokens are short
+    # the zeroed staged image; the byte after the token
+    # must be NUL, so a longer stamped token with this
+    # token as a prefix never matches. Size alone cannot
+    # bind the format, since a same-size stranger disk
+    # with existing data would pass. Tokens are short
     # hyphenated labels; anything else never matches.
     node=$1 want=$2
     case "$want" in
         ''|*[!A-Za-z0-9-]*) return 1 ;;
     esac
     [ "${#want}" -le 64 ] || return 1
-    cmp -s <(printf '%s' "$want") \
-        <(dd if="$node" bs=1 skip=1048576 count="${#want}" 2>/dev/null)
+    cmp -s <(printf '%s\0' "$want") \
+        <(dd if="$node" bs=1 skip=1048576 count=$((${#want} + 1)) 2>/dev/null)
 }
 
 export_strace_watches() {
@@ -475,27 +477,38 @@ RECORD_ARGV="$SHARE/memveil record --profile $SHARE/profiles/battery-profile.jso
 context_cleanup() {
     # Best-effort release of owned workload state after a
     # failure past scratch setup: the owned swaps bind
-    # restores first (a mask over /proc/swaps would hide
-    # owned swap from the check below and leak both the
-    # bind and the swap), then owned swap off and its
-    # file removed, owned mount down. Logs, never fails
-    # the row itself.
+    # restores first, and only a confirmed restore clears
+    # the bind state. While the bind is unconfirmed the
+    # masked table cannot prove the swap state, so the
+    # owned swap releases without consulting it and the
+    # cleanup stays explicitly unresolved. Then the owned
+    # swap file is removed and the owned mount goes down.
+    # Logs, never fails the row itself. P10_TEST_SWAPS
+    # overrides the swaps table for offline probes (like
+    # P10_TEST_MOUNTS for the mounts table).
+    SWAPS_TBL=${P10_TEST_SWAPS:-/proc/swaps}
+    MOUNTS_TBL=${P10_TEST_MOUNTS:-/proc/mounts}
     {
         if [ "${BIND_ACTIVE:-0}" = 1 ]; then
             umount /proc/swaps 2> /dev/null || true
-            BIND_ACTIVE=0
-            if grep -q " /proc/swaps " /proc/mounts 2> /dev/null; then
+            if grep -q " /proc/swaps " "$MOUNTS_TBL" 2> /dev/null; then
                 echo "cleanup: swaps bind still active"
             else
+                BIND_ACTIVE=0
                 echo "cleanup: swaps bind restored"
             fi
         fi
         if [ -n "${SWAPFILE:-}" ]; then
-            if grep -qF "$SWAPFILE" /proc/swaps 2> /dev/null; then
+            if [ "${BIND_ACTIVE:-0}" = 1 ]; then
+                swapoff "$SWAPFILE" 2> /dev/null || true
+                echo "cleanup: swap state unresolved under active bind"
+            elif grep -qF "$SWAPFILE" "$SWAPS_TBL" 2> /dev/null; then
                 swapoff "$SWAPFILE" 2> /dev/null || true
             fi
             rm -f "$SWAPFILE"
-            if grep -qF "$SWAPFILE" /proc/swaps 2> /dev/null; then
+            if [ "${BIND_ACTIVE:-0}" = 1 ]; then
+                echo "cleanup: swap still unresolved"
+            elif grep -qF "$SWAPFILE" "$SWAPS_TBL" 2> /dev/null; then
                 echo "cleanup: swap still active"
             fi
             if [ -e "$SWAPFILE" ]; then
