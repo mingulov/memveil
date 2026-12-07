@@ -1208,45 +1208,12 @@ def self_test_staging_inputs(tmp):
         ok = check("stage-parse-bad", "manifest" in str(exc),
                    str(exc)[:160]) and ok
 
-    def fake_repo(root, artifacts):
-        os.makedirs(os.path.join(
-            root, "target", "release", "build", "memveil",
-            "unit0", "out"), exist_ok=True)
-        blobs = {}
-        for channel, body in artifacts.items():
-            path = os.path.join(
-                root, "target", "release", "build", "memveil",
-                "unit0", "out", "memveil-ebpf-" + channel)
-            with open(path, "wb") as handle:
-                handle.write(body)
-            blobs[channel] = hashlib.sha256(body).hexdigest()
-        script = os.path.join(root, "target", "release", "memveil")
-        with open(script, "w") as handle:
-            handle.write("#!/bin/sh\n"
-                         "if [ \"$1\" = \"--embedded-manifest\" ]; then\n"
-                         "printf '%s'\n"
-                         "exit 0\nfi\nexit 2\n"
-                         % "".join("%s %s\\n" % (channel, blobs[channel])
-                                   for channel in ("attempt", "lifecycle",
-                                                 "copy", "journal")))
-        os.chmod(script, 0o755)
-        prof_dir = os.path.join(root, "profiles")
-        os.makedirs(prof_dir, exist_ok=True)
-        shutil.copyfile(str(REPO / core.PROFILE_REL),
-                        os.path.join(prof_dir,
-                                     "linux-x86_64-7.0-reference.json"))
-        lock_dir = os.path.join(root, "tests", "vm")
-        os.makedirs(lock_dir, exist_ok=True)
-        shutil.copyfile(str(REPO / "tests" / "vm" / "kernels.lock.json"),
-                        os.path.join(lock_dir, "kernels.lock.json"))
-        return blobs
-
     bodies = {"attempt": b"fake-attempt-elf",
               "lifecycle": b"fake-lifecycle-elf",
               "copy": b"fake-copy-elf",
               "journal": b"fake-journal-elf"}
     fake = os.path.join(tmp, "fake-release")
-    blobs = fake_repo(fake, bodies)
+    blobs = _fake_release_repo(fake, bodies)
     try:
         staged_binary = core.resolve_release_binary(fake)
     except ValueError as exc:
@@ -1281,7 +1248,7 @@ def self_test_staging_inputs(tmp):
                and inputs["profile"]["sha256"]
                == core.PROFILE_SHA256) and ok
     drifted = os.path.join(tmp, "fake-drift")
-    fake_repo(drifted, bodies)
+    _fake_release_repo(drifted, bodies)
     with open(os.path.join(
             drifted, "target", "release", "build", "memveil",
             "unit0", "out", "memveil-ebpf-copy"), "wb") as handle:
@@ -4932,6 +4899,107 @@ def _stub_repo(tmp_path):
     (repo / "target" / "release").mkdir(parents=True)
     (repo / "target" / "release" / "memveil").write_text("elf")
     return repo
+
+
+def _fake_release_repo(root, artifacts, target="target"):
+    """Stub release layout: manifest-pinned binary plus OUT_DIR objects."""
+    out_dir = os.path.join(
+        root, target, "release", "build", "memveil",
+        "unit0", "out")
+    os.makedirs(out_dir, exist_ok=True)
+    blobs = {}
+    for channel, body in artifacts.items():
+        path = os.path.join(out_dir, "memveil-ebpf-" + channel)
+        with open(path, "wb") as handle:
+            handle.write(body)
+        blobs[channel] = hashlib.sha256(body).hexdigest()
+    script = os.path.join(root, target, "release", "memveil")
+    with open(script, "w") as handle:
+        handle.write("#!/bin/sh\n"
+                     "if [ \"$1\" = \"--embedded-manifest\" ]; then\n"
+                     "printf '%s'\n"
+                     "exit 0\nfi\nexit 2\n"
+                     % "".join("%s %s\\n" % (channel, blobs[channel])
+                               for channel in ("attempt", "lifecycle",
+                                             "copy", "journal")))
+    os.chmod(script, 0o755)
+    prof_dir = os.path.join(root, "profiles")
+    os.makedirs(prof_dir, exist_ok=True)
+    shutil.copyfile(str(REPO / core.PROFILE_REL),
+                    os.path.join(prof_dir,
+                                 "linux-x86_64-7.0-reference.json"))
+    lock_dir = os.path.join(root, "tests", "vm")
+    os.makedirs(lock_dir, exist_ok=True)
+    shutil.copyfile(str(REPO / "tests" / "vm" / "kernels.lock.json"),
+                    os.path.join(lock_dir, "kernels.lock.json"))
+    return blobs
+
+
+_FAKE_BODIES = {"attempt": b"fake-attempt-elf",
+                "lifecycle": b"fake-lifecycle-elf",
+                "copy": b"fake-copy-elf",
+                "journal": b"fake-journal-elf"}
+
+
+def test_build_release_honors_cargo_target_dir(tmp_path, monkeypatch):
+    bindir, log = _stub_toolchain(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = tmp_path / "elsewhere"
+    (target / "release").mkdir(parents=True)
+    binary = target / "release" / "memveil"
+    binary.write_text("elsewhere-elf")
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    stamp = core.build_release(str(repo))
+    assert stamp["binary"] == str(binary), stamp
+    assert stamp["binary_sha256"] == hashlib.sha256(
+        b"elsewhere-elf").hexdigest(), stamp
+
+
+def test_materialize_stages_built_binary(tmp_path):
+    fake = str(tmp_path / "fake-target-dir")
+    _fake_release_repo(fake, _FAKE_BODIES, target="elsewhere")
+    binary = os.path.join(fake, "elsewhere", "release", "memveil")
+    built = {"binary": binary,
+             "binary_sha256": sha_file(binary)}
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
+    try:
+        inputs = core.materialize(
+            fake, str(tmp_path / "built-inputs"), built=built)
+    finally:
+        score.launch_build = saved
+    assert inputs["binary"]["sha256"] == built["binary_sha256"]
+    with open(inputs["binary"]["path"], "rb") as handle:
+        staged = handle.read()
+    with open(binary, "rb") as handle:
+        assert staged == handle.read()
+
+
+def test_materialize_refuses_swapped_staged_binary(tmp_path):
+    fake = str(tmp_path / "fake-swapped")
+    _fake_release_repo(fake, _FAKE_BODIES)
+    binary = os.path.join(fake, "target", "release", "memveil")
+    built = {"binary": binary,
+             "binary_sha256": "0" * 64}
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
+    try:
+        try:
+            core.materialize(
+                fake, str(tmp_path / "swapped-inputs"), built=built)
+        except ValueError as exc:
+            assert "successful build" in str(exc), exc
+        else:
+            raise AssertionError("swapped staged bytes passed")
+    finally:
+        score.launch_build = saved
 
 
 def test_build_release_uses_pinned_locked_recipe(tmp_path, monkeypatch):
