@@ -3146,6 +3146,151 @@ fn bytes_cut_admits_multiple(cut: &[u8]) -> bool {
     false
 }
 
+/// Decoded digit text of a cut plus whether input must extend it.
+///
+/// Mirrors the u64 cut validation (canonical digits, no leading
+/// zeros, digit-valued escapes only): `None` punts to unknown.
+/// Malformed cuts belong to the classifier, which refuses them.
+fn cut_digit_text(content: &[u8]) -> Option<(String, bool)> {
+    let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
+        CutText::Decoded {
+            text,
+            pending,
+            pending_utf8,
+            pending_hex,
+        } => (text, pending, pending_utf8, pending_hex),
+        CutText::Malformed => return None,
+    };
+    if pending_utf8 {
+        return None;
+    }
+    if let Some(range) = pending_hex
+        && !digit_range_admits(range)
+    {
+        return None;
+    }
+    let digits = text.as_bytes();
+    if !digits.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if digits.len() > 1 && digits[0] == b'0' {
+        return None;
+    }
+    Some((text, pending || pending_hex.is_some()))
+}
+
+/// Canonical-value intervals extending a digit prefix.
+///
+/// Lengths run from the minimum completable length (pending input
+/// forces extension) through `max_len`, intersected with `cap`;
+/// `"0"` completes exactly (leading zeros forbid extension) and an
+/// empty prefix ranges all lengths. Empty means uncompletable.
+fn prefix_intervals(text: &str, min_len: usize, max_len: usize, cap: u64) -> Vec<(u64, u64)> {
+    const POW10: [u64; 15] = [
+        1,
+        10,
+        100,
+        1000,
+        10000,
+        100000,
+        1000000,
+        10000000,
+        100000000,
+        1000000000,
+        10000000000,
+        100000000000,
+        1000000000000,
+        10000000000000,
+        100000000000000,
+    ];
+    if text == "0" {
+        return if min_len <= 1 {
+            vec![(0, 0)]
+        } else {
+            Vec::new()
+        };
+    }
+    let digits = text.len();
+    if digits > max_len {
+        return Vec::new();
+    }
+    let prefix: u64 = if text.is_empty() {
+        0
+    } else {
+        match text.parse() {
+            Ok(value) => value,
+            Err(_) => return Vec::new(),
+        }
+    };
+    let mut out = Vec::new();
+    for len in digits.max(min_len).max(1)..=max_len {
+        let (lo, hi) = if text.is_empty() {
+            if len == 1 {
+                (0, 9)
+            } else {
+                (POW10[len - 1], POW10[len] - 1)
+            }
+        } else {
+            let scale = POW10[len - digits];
+            (prefix * scale, prefix * scale + scale - 1)
+        };
+        if lo > cap {
+            continue;
+        }
+        out.push((lo, hi.min(cap)));
+    }
+    out
+}
+
+/// True when a native cut and a bytes cut admit a common multiple.
+///
+/// The native side ranges its prefix (absent natives range the whole
+/// domain — negatives add nothing, since bytes 0 already meets
+/// native 0), the bytes side ranges its prefix, and some multiple of
+/// the page size must land in both within bounds. At most ten native
+/// lengths times fourteen byte lengths, each decided by one division:
+/// the joint search is bounded. Unshaped cuts punt to agreement.
+fn u64_cuts_admit_multiple(native_cut: Option<&[u8]>, bytes_cut: &[u8]) -> bool {
+    const NATIVE_MAX: u64 = i32::MAX as u64;
+    const BYTES_MAX: u64 = NATIVE_MAX * 4096;
+    const NATIVE_LEN: usize = 10;
+    const BYTES_LEN: usize = 14;
+    let (btext, bpending) = match cut_digit_text(bytes_cut) {
+        Some(pair) => pair,
+        None => return true,
+    };
+    let natives = match native_cut {
+        None => prefix_intervals("", 1, NATIVE_LEN, NATIVE_MAX),
+        Some(cut) => match cut_digit_text(cut) {
+            None => return true,
+            Some((text, pending)) => {
+                let min_len = text.len().max(1) + usize::from(pending);
+                prefix_intervals(&text, min_len, NATIVE_LEN, NATIVE_MAX)
+            }
+        },
+    };
+    let bytes = prefix_intervals(
+        &btext,
+        btext.len().max(1) + usize::from(bpending),
+        BYTES_LEN,
+        BYTES_MAX,
+    );
+    for (nlo, nhi) in natives {
+        let (mlo, mhi) = (nlo * 4096, nhi * 4096);
+        for (blo, bhi) in &bytes {
+            let lo = mlo.max(*blo);
+            let hi = mhi.min(*bhi);
+            if lo > hi {
+                continue;
+            }
+            if lo.div_ceil(4096) * 4096 <= hi {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Determined non-zeroness of a nested u64-string member.
 ///
 /// Complete values parse; cuts decide on their decoded digits (a leading
@@ -3657,8 +3802,9 @@ fn journal_pages_disagree(data: &[u8], sub: &[TailMember], native: Option<i64>) 
 /// True when determined byte counts already disagree with the native.
 ///
 /// Complete values compare against native times page size, with the
-/// same cut completion rules as pages. Cut native with cut bytes stays
-/// recoverable: that joint search is unbounded.
+/// same cut completion rules as pages. Cut native with cut bytes runs
+/// the bounded joint multiple search; absent natives defer to the
+/// pages-absent single-sided rule, which decides that shape first.
 fn journal_bytes_disagree(data: &[u8], sub: &[TailMember], native: Option<i64>) -> bool {
     if let Some(bytes) = nested_u64(data, sub, "requested_bytes") {
         if let Some(native) = native {
@@ -3682,7 +3828,13 @@ fn journal_bytes_disagree(data: &[u8], sub: &[TailMember], native: Option<i64>) 
         return false;
     };
     let Some(native) = native else {
-        return false;
+        return match nested_cut_digits(data, sub, "requested_native_pages") {
+            // Unreachable for wellformed tails (at most one member
+            // grows per level): defense in depth mirroring the pages
+            // agreement, pinned by direct unit tests.
+            Some(native_cut) => !u64_cuts_admit_multiple(Some(native_cut), bytes_cut),
+            None => false,
+        };
     };
     native >= 0 && !u64_cut_matches_value(bytes_cut, native as u64 * 4096)
 }
@@ -7447,7 +7599,10 @@ mod tests {
         // Absent native ranges the whole native domain: the joint
         // maximum agrees (native max), one below it does not.
         let max = i32::MAX as u64 * 4096;
-        assert!(super::u64_cuts_admit_multiple(None, max.to_string().as_bytes()));
+        assert!(super::u64_cuts_admit_multiple(
+            None,
+            max.to_string().as_bytes()
+        ));
         assert!(!super::u64_cuts_admit_multiple(
             None,
             (max - 1).to_string().as_bytes()
