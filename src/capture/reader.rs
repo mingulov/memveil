@@ -1615,7 +1615,7 @@ fn digit_range_admits(range: (u32, u32)) -> bool {
 /// character, so a full-width or overflow-on-extend prefix, or a lone
 /// `0`, already fails there, and split tails and digitless hex ranges
 /// fail outright. `positive` additionally forbids zero itself.
-fn u64_cut_ok(content: &[u8], _positive: bool) -> bool {
+fn u64_cut_ok(content: &[u8]) -> bool {
     let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
         CutText::Decoded {
             text,
@@ -1748,9 +1748,7 @@ fn nested_cut_ok(ctx: &str, kind: &str, key: &str, cut: &[u8]) -> bool {
         {
             return false;
         }
-        if let Some(positive) = u64_row(ctx, kind, key)
-            && !u64_cut_ok(content, positive)
-        {
+        if u64_row(ctx, kind, key).is_some() && !u64_cut_ok(content) {
             return false;
         }
         if let Some(max) = bounded_row(ctx, kind, key)
@@ -3349,7 +3347,30 @@ fn nested_contradiction(data: &[u8], sub: &[TailMember], version: &str, kind: &s
         || nested_cut_rejected(data, sub, kind)
         || nested_closed_rejected(data, sub, kind)
         || nested_cut_object_rejected(data, sub, kind)
+        || positive_min_violated(data, sub, kind)
         || data_comma_exhausted(data, sub, version, kind)
+}
+
+/// True when a positive-minimum u64 sits at zero bound.
+///
+/// Positive rows require values of at least one; a zero minimum —
+/// exact "0" complete or cleanly cut — disproves the kind whatever
+/// screening says. Malformed or absent members stay silent (grammar
+/// and presence own those).
+fn positive_min_violated(data: &[u8], sub: &[TailMember], kind: &str) -> bool {
+    for m in sub {
+        let key = match nested_key(data, m) {
+            Some(key) => key,
+            None => continue,
+        };
+        if u64_row("data", kind, &key) != Some(true) {
+            continue;
+        }
+        if nested_u64_min(data, sub, &key) == Some(0) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Copy pool flags: both must be true where admitted.
@@ -7684,6 +7705,24 @@ mod tests {
         assert!(
             !partial_record_definitive(line, "attempts-3-session", false, false),
             "non-positive zero must recover"
+        );
+    }
+
+    #[test]
+    fn positive_u64_rows_are_exactly_epoch_and_unit_bytes() {
+        // The bound rule covers data-sub members only: any new
+        // positive row outside these two must extend it.
+        let positives: Vec<(&str, &str, &str)> = super::U64_ROWS
+            .iter()
+            .filter(|(_, _, _, positive)| *positive)
+            .map(|(ctx, kind, key, _)| (*ctx, *kind, *key))
+            .collect();
+        assert_eq!(
+            positives,
+            vec![
+                ("data", "transition_result", "epoch"),
+                ("data", "pool_sample", "unit_bytes")
+            ]
         );
     }
 
