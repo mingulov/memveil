@@ -421,3 +421,32 @@ def test_record3_witness_flags_sum_mismatch(tmp_path):
         ops, _witness_copy_events(4096, 512), "r3")
     assert any("witnessed-executed" in reason
                for reason in bad), bad
+
+
+def _frozen_per_op():
+    with open(SPEC) as handle:
+        return json.load(handle)["n"]["per_op"]
+
+
+def test_record3_witness_flags_swapped_sizes(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=0 witness copy=map copied=1024 verified=1024",
+        "op=1 mapping=1 witness copy=map copied=4096 verified=4096",
+    ])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_per_op())
+    assert any("op 0" in reason and "witness" in reason
+               for reason in bad), bad
+
+
+def test_record3_witness_flags_wrong_mapping(tmp_path):
+    ops = _witness_ops_log(tmp_path, [
+        "op=0 mapping=1 witness copy=map copied=4096 verified=4096",
+        "op=1 mapping=0 witness copy=map copied=1024 verified=1024",
+    ])
+    bad = check_record3_witness(
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_per_op())
+    assert any("op 0" in reason and "witness" in reason
+               for reason in bad), bad
