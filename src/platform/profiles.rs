@@ -2,7 +2,7 @@
 //! Semantic profiles: exact-identity collection manifests.
 //!
 //! `parse_profile_bytes` validates one profile JSON document against
-//! the profile-v0.1.1 rules (0.1.2 documents accepted). Parsing is
+//! the profile-v0.1.1 rules (0.1.2-family documents accepted). Parsing is
 //! strict: unknown keys, duplicates, overlong text, bad enums, and
 //! capability hook names that resolve to nothing are all rejected.
 //!
@@ -217,7 +217,7 @@ pub struct Profile {
     pub profile_id: String,
     /// `validated` or `reference-unvalidated`.
     pub status: String,
-    /// `0.1.1` or `0.1.2`.
+    /// `0.1.1`, `0.1.2`, or `0.1.3`.
     pub schema_version: String,
     /// Covered kernel identity.
     pub identity: ProfileIdentity,
@@ -939,6 +939,18 @@ fn parse_capability(
     Ok(out)
 }
 
+/// True for the 0.1.2 layout family: 0.1.2 plus 0.1.3.
+///
+/// Both versions carry capability-owned layout items
+/// (field, type, and enumerator targets) checked by the
+/// enum-aware core layouts; legacy 0.1.1 documents keep
+/// the struct-only search. The single spelling of this
+/// membership: the parser, the version acceptance, and
+/// live verification all call this predicate.
+fn is_v012_family(version: &str) -> bool {
+    version == "0.1.2" || version == "0.1.3"
+}
+
 /// Best-effort top-level schema_version, else "".
 ///
 /// Layouts may precede schema_version in key order, so
@@ -973,7 +985,7 @@ fn prescan_schema_version(data: &[u8]) -> String {
 /// Parse and validate one profile JSON document.
 pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
     let prescanned = prescan_schema_version(data);
-    let is_v012 = prescanned == "0.1.2" || prescanned == "0.1.3";
+    let is_v012 = is_v012_family(&prescanned);
     let is_v013 = prescanned == "0.1.3";
     let mut scan = Scanner::new(data);
     scan.skip_ws();
@@ -997,7 +1009,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                     return Err(ValidationError::new("schema_version", "duplicate"));
                 }
                 let v = scan.parse_string("schema_version")?;
-                if v != PROFILE_SCHEMA_VERSION && v != "0.1.2" && v != "0.1.3" {
+                if v != PROFILE_SCHEMA_VERSION && !is_v012_family(&v) {
                     return Err(ValidationError::new("schema_version", "bad const"));
                 }
                 out.schema_version = v;
@@ -2327,7 +2339,7 @@ pub fn verify_core_layouts(
 /// frozen signature (or any recorded alternate) must
 /// spell exactly the live BTF prototype, copy-actual
 /// also checks every recorded member layout against the
-/// same BTF bytes (a 0.1.2 doc instead checks kind and
+/// same BTF bytes (a 0.1.2-family doc instead checks kind and
 /// size for the items naming this capability, except a
 /// struct or union type size, which CO-RE relocates), a present
 /// kernel.ftrace_enabled
@@ -2522,7 +2534,7 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
         want_fns.push(&hook.function);
     }
     let mut layout_lines: Vec<String> = Vec::new();
-    if profile.schema_version == "0.1.2" {
+    if is_v012_family(&profile.schema_version) {
         let mut core = verify_core_layouts(&btf, &profile.layouts, cap_id, &mut layout_lines);
         if !core.ok {
             core.evidence = layout_lines;
@@ -6031,6 +6043,39 @@ mod tests {
         let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["copy-actual"]));
         assert!(v.ok);
         assert_eq!(v.reason, "");
+    }
+
+    #[test]
+    fn v012_family_membership() {
+        // The single version predicate behind parser,
+        // acceptance, and live verification.
+        assert!(is_v012_family("0.1.2"));
+        assert!(is_v012_family("0.1.3"));
+        assert!(!is_v012_family("0.1.1"));
+        assert!(!is_v012_family("0.1.4"));
+        assert!(!is_v012_family(""));
+    }
+
+    #[test]
+    fn core_layout_missing_enum_refuses() {
+        // Synthetic BTF without the enum: a genuine
+        // missing-enum negative, retained after the family
+        // routing fix.
+        let raw = members_btf();
+        let doc = parse_profile_bytes(
+            v012_doc(
+                "{\"capability\":\"copy-actual\",\"target\":\"enumerator\",\
+                 \"struct\":\"mvt_none\",\"field\":\"MVT_MISSING\",\
+                 \"type_kind\":\"enum\",\"bit_size\":32,\"optional\":false}",
+            )
+            .as_bytes(),
+        )
+        .expect("parses");
+        let mut lines = Vec::new();
+        let v = verify_core_layouts(&raw, &doc.layouts, "copy-actual", &mut lines);
+        assert!(!v.ok);
+        assert_eq!(v.code, "layout-missing");
+        assert!(v.reason.contains("mvt_none.MVT_MISSING"), "{}", v.reason);
     }
 
     #[test]
