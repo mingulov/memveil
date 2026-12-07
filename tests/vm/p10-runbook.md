@@ -48,7 +48,10 @@ io-disk.img                   fresh 2G qcow2 scratch disk
 Record `sha256sum` of every staged input before booting; the
 guest re-records the binary, module, profile, manifest, and
 row-script digests into `out/<row>/input-digests`, and the
-host compares both sets. The guest also records BTF identity
+host compares both sets. Re-run the plain release build
+immediately before staging and re-verify the binary digest:
+workspace Rust tests rebuild the release binary with remap
+flags as a side effect, silently swapping these bytes. The guest also records BTF identity
 (byte length plus sha256, or explicit `absent`) and the
 kernel-config identity (`/proc/config.gz` sha256, or explicit
 `absent`); the host carries those identities into the run
