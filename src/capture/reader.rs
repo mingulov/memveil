@@ -7423,6 +7423,47 @@ mod tests {
     }
 
     #[test]
+    fn joint_multiple_disjoint_prefixes_disagree() {
+        // Native cut 1 with bytes cut 1: that native family's
+        // multiples start 4-8, so no common completion exists.
+        assert!(!super::u64_cuts_admit_multiple(Some(b"1"), b"1"));
+        // Native cut 6 with bytes cut 2048: 6-family multiples
+        // start 24, never 204.
+        assert!(!super::u64_cuts_admit_multiple(Some(b"6"), b"2048"));
+    }
+
+    #[test]
+    fn joint_multiple_joint_prefixes_agree() {
+        // Native 1 with bytes 4 meet at native=1, bytes=4096.
+        assert!(super::u64_cuts_admit_multiple(Some(b"1"), b"4"));
+        // Native 2 with bytes 8 meet at native=2, bytes=8192.
+        assert!(super::u64_cuts_admit_multiple(Some(b"2"), b"8"));
+        // Native 5 with bytes 2048 meet at native=5, bytes=20480.
+        assert!(super::u64_cuts_admit_multiple(Some(b"5"), b"2048"));
+    }
+
+    #[test]
+    fn joint_multiple_absent_native_ranges_full() {
+        // Absent native ranges the whole native domain: the joint
+        // maximum agrees (native max), one below it does not.
+        let max = i32::MAX as u64 * 4096;
+        assert!(super::u64_cuts_admit_multiple(None, max.to_string().as_bytes()));
+        assert!(!super::u64_cuts_admit_multiple(
+            None,
+            (max - 1).to_string().as_bytes()
+        ));
+    }
+
+    #[test]
+    fn joint_multiple_malformed_punts_to_unknown() {
+        // Malformed cuts punt to agreement (the classifier owns
+        // malformed shapes): never a false disagreement.
+        assert!(super::u64_cuts_admit_multiple(Some(b"1x"), b"4"));
+        assert!(super::u64_cuts_admit_multiple(Some(b"1"), b"4x"));
+        assert!(super::u64_cuts_admit_multiple(Some(b"-3"), b"0"));
+    }
+
+    #[test]
     fn pages_determined_bytes_cut_match_recovers() {
         // Control: pages 5 with bytes cut 2048 admits native=5
         // with bytes=20480, so the tail stays recoverable.
