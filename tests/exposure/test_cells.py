@@ -19,6 +19,23 @@ CELLS = ROOT / "profiles" / "exposure" / "exposure-cells.json"
 CATALOG = ROOT / "profiles" / "exposure" / "catalog.json"
 STATUSES = ("PASS", "BLOCKED", "NOT RUN")
 
+# The frozen 0.3.0 product version. History checks pin this
+# literal and never follow the live Cargo version: the freeze
+# describes 0.3.0 no matter what the checkout builds next.
+HISTORICAL_PRODUCT = "0.3.0"
+
+# The capability set 0.3.0 shipped (catalog `implemented` at
+# the freeze). History checks pin this literal and never read
+# the live catalog: a newly shipped capability needs an
+# active catalog row, not a historical cell.
+HISTORICAL_SHIPPED = frozenset((
+    "attempt-trace",
+    "mapping-lifecycle",
+    "copy-actual",
+    "census",
+    "mapping-inventory",
+))
+
 # The frozen 0.3.0 claim set as (capability, platform cell,
 # status) triples. Historical scope: later releases reconcile
 # their own receipts against the active catalog instead of
@@ -60,18 +77,11 @@ def active_rows():
     return live
 
 
-def cargo_version():
-    text = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'^version = "([^"]+)"$', text, re.MULTILINE)
-    assert match, "root manifest carries a version"
-    return match.group(1)
-
-
 def test_cells_shape():
     cells = load_cells()
     assert cells["status"] == "frozen-measured"
-    assert cells["product"] == cargo_version(), \
-        "cells freeze names the shipped product version"
+    assert cells["product"] == HISTORICAL_PRODUCT, \
+        "cells freeze names the frozen product version"
     assert cells["cells"], "at least one cell claimed"
     for cell in cells["cells"]:
         assert cell["status"] in STATUSES, cell
@@ -85,7 +95,7 @@ def test_cells_shape():
             assert evidence.get("reason"), cell
 
 
-def test_cells_cover_shipped_capabilities():
+def test_cells_cover_historical_shipped():
     cells = load_cells()
     claimed = set()
     for cell in cells["cells"]:
@@ -93,25 +103,22 @@ def test_cells_cover_shipped_capabilities():
             continue
         for cap in cell["capability"].split(","):
             claimed.add(cap)
-    catalog = json.loads(
-        (ROOT / "profiles" / "exposure" / "catalog.json").read_text(encoding="utf-8"))
-    shipped = {cap["id"] for cap in catalog["capabilities"]
-               if cap.get("status") == "implemented"}
-    assert shipped <= claimed, \
-        "every shipped capability has a PASS or BLOCKED cell: %s" % (shipped - claimed,)
+    assert HISTORICAL_SHIPPED <= claimed, \
+        "every 0.3.0-shipped capability has a PASS or BLOCKED " \
+        "cell: %s" % (HISTORICAL_SHIPPED - claimed,)
 
 
 def test_cells_name_measured_product():
     cells = load_cells()
     tree = cells["measured_tree"]
-    assert tree["engine"] == "memveil-%s" % cargo_version()
+    assert tree["engine"] == "memveil-%s" % HISTORICAL_PRODUCT
     assert re.fullmatch(r"[0-9a-f]{64}", tree["tarball_sha256"]), tree
 
 
 def test_cells_match_historical_scope():
     cells = load_cells()
     assert cells["status"] == "frozen-measured", cells
-    assert cells["product"] == "0.3.0", cells
+    assert cells["product"] == HISTORICAL_PRODUCT, cells
     assert cells["measured_tree"]["commit"] == "256ffa03", cells
     triples = frozenset((cell["capability"], cell["platform_cell"],
                          cell["status"]) for cell in cells["cells"])
@@ -193,4 +200,4 @@ def test_cover_check_uses_pinned_history(tmp_path, monkeypatch):
                 cap["status"] = "implemented"
     fake = _fake_root_with_tree(tmp_path, "0.3.0", ship_unclaimed)
     _point_module_at_fake(monkeypatch, fake)
-    test_cells_cover_shipped_capabilities()
+    test_cells_cover_historical_shipped()
