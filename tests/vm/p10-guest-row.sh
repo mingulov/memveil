@@ -21,6 +21,10 @@ ROW=${1:?usage: p10-guest-row.sh '<row>'}
 
 fail() {
     echo "p10-guest-row: FAIL: $*" >&2
+    if [ -d "$OUT" ] && [ -d "$SHARE" ]; then
+        mkdir -p "$SHARE/out" 2> /dev/null
+        cp -r "$OUT" "$SHARE/out/$ROW-failed" 2> /dev/null
+    fi
     exit 1
 }
 
@@ -32,6 +36,7 @@ mkdir -p "$WORK" "$OUT" || fail "cannot create $WORK"
 
 # 1. Identity and input digests (recorded, judged host-side).
 uname -r > "$OUT/identity-release" || fail "uname failed"
+cat /proc/cmdline > "$OUT/identity-cmdline" || fail "cmdline failed"
 if [ -f /sys/kernel/btf/vmlinux ]; then
     stat -c %s /sys/kernel/btf/vmlinux > "$OUT/identity-btf-bytes" \
         || fail "btf stat failed"
@@ -129,6 +134,10 @@ if [ "$NEED_ORACLE" = 1 ]; then
         || fail "tracepoint disable failed"
     dmesg | grep "mv-oracle:" > "$OUT/oracle.log" \
         || fail "dmesg oracle snapshot failed"
+    wc -l < "$TR/trace" > "$OUT/trace-lines" \
+        || fail "trace line count failed"
+    head -c 2000 "$TR/trace" > "$OUT/trace-head" \
+        || fail "trace head failed"
     grep -c "swiotlb_bounced:" "$TR/trace" \
         > "$OUT/tracepoint-count" \
         || fail "tracepoint count failed"
