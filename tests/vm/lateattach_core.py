@@ -104,6 +104,11 @@ def git_head(repo):
     return bcore.git_head(repo)
 
 
+def build_release(repo):
+    """Fresh release build of the checked HEAD for staging."""
+    return bcore.build_release(repo)
+
+
 def profile_pins(repo):
     """Digest pins for the bound test profile doc."""
     return bcore.profile_pins(repo)

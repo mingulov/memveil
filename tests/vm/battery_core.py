@@ -249,6 +249,42 @@ def guest_binding(repo):
 RELEASE_CHANNELS = ("attempt", "lifecycle", "copy", "journal")
 
 
+def build_release(repo):
+    """Fresh release build of the checked HEAD for staging.
+
+    Armed runners stage the release binary plus the
+    embedded-manifest inspection objects: rebuilding first
+    binds the staged bytes to the checked HEAD by
+    construction, so a stale prebuilt binary can never
+    ride under a newer commit label. Cargo decides
+    rebuild versus fresh incrementally, so unchanged
+    trees restage fast. Dirty trees refuse before any
+    build; the checkout toolchain pin wins over any
+    session-wide override. Returns the build stamp.
+    """
+    head = core.assert_clean_tree(repo)
+    proc = core.run(["cargo", "build", "--release", "--locked"],
+                    cwd=repo, timeout=1800, env=core.cargo_env())
+    if proc.returncode != 0:
+        raise ValueError("release build failed: %s"
+                         % (proc.stderr.strip()[-2000:]))
+    binary = os.path.join(repo, "target", "release", "memveil")
+    if not os.path.isfile(binary):
+        raise ValueError("release binary missing after build")
+    rustc = core.run(["rustc", "--version"], timeout=30,
+                     env=core.cargo_env())
+    cargo = core.run(["cargo", "--version"], timeout=30,
+                     env=core.cargo_env())
+    return {
+        "source_commit": head,
+        "tree_clean": True,
+        "rustc": rustc.stdout.strip(),
+        "cargo": cargo.stdout.strip(),
+        "profile": "release",
+        "locked": True,
+    }
+
+
 def resolve_release_binary(repo):
     """The release record binary under test, or a refusal."""
     binary = os.path.join(repo, "target", "release", "memveil")

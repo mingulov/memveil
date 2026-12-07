@@ -4807,8 +4807,10 @@ def armed_run(args):
     work = Path(tempfile.mkdtemp(prefix="battery-",
                                  dir=str(lock_dir)))
     try:
+        release = core.build_release(str(REPO))
         inputs = core.materialize(
             str(REPO), str(work / "inputs"))
+        inputs["build"]["release_build"] = release
         built = score.build_consumer()
         commit = core.git_head(str(REPO))
     except (ValueError, OSError) as exc:
