@@ -1998,6 +1998,10 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
                 transport["bpftrace_sha256"]))
         assert bpftrace_ok, \
             "guest bpftrace digest missing or malformed"
+        tracer_digest_ok = transport.get("bpftrace_sha256") == \
+            expected_digests["bpftrace_sha256"]
+        assert tracer_digest_ok, \
+            "transport tracer digest does not match the controller measurement"
         epochs = set()
         cycles = transport["cycles"]
         # The cycles field is a list FIRST (before any
@@ -3532,6 +3536,26 @@ def test_offline_strace_watch_counter_quiet_is_zero():
     assert count_strace_watches(
         "101  mkdir(\"/tmp/g/other\", 0777) = 0\n",
         "/tmp/g/refused") == (0, 0)
+
+
+def test_offline_tracer_resolution_binds_canonical_bytes(tmp_path):
+    # The guest-side resolver takes an explicit absolute
+    # path to its canonical regular file (a symlink
+    # resolves to its target); missing, relative, empty,
+    # and non-regular tracers refuse before any collection.
+    import owned_region
+    target = tmp_path / "bpftrace"
+    target.write_bytes(b"fake-tracer")
+    assert owned_region.resolve_tracer(str(target)) == \
+        target.resolve()
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    assert owned_region.resolve_tracer(str(link)) == \
+        target.resolve()
+    for bad in (None, "", "relative/bpftrace",
+                str(tmp_path / "missing"), str(tmp_path)):
+        with pytest.raises(ValueError):
+            owned_region.resolve_tracer(bad)
 
 
 def test_offline_export_verdict_binds_transport_kernel():
@@ -6443,7 +6467,20 @@ def test_offline_stale_refusal_skips_cleanup(monkeypatch):
                 stdout=os.environ.get("VM_JOURNAL_SELFTEST_RELEASE",
                                       "6.8.0-147-generic"),
                 stderr="")
-        if remote_argv[:2] == ["bpftrace", "--version"]:
+        if remote_argv[:2] == ["command", "-v"]:
+            return types.SimpleNamespace(returncode=0,
+                                         stdout="/usr/bin/bpftrace",
+                                         stderr="")
+        if remote_argv[:2] == ["readlink", "-f"]:
+            return types.SimpleNamespace(returncode=0,
+                                         stdout="/usr/bin/bpftrace",
+                                         stderr="")
+        if remote_argv[0] == "sha256sum":
+            return types.SimpleNamespace(
+                returncode=0,
+                stdout="%s  /usr/bin/bpftrace" % ("77" * 32),
+                stderr="")
+        if remote_argv[1:] == ["--version"]:
             return types.SimpleNamespace(returncode=0,
                                          stdout=_tracer_lock_version(),
                                          stderr="")
@@ -7743,8 +7780,10 @@ def test_offline_ssh_argv_rule_admits_real_call_site_shapes(
     The positive matrix over the real call-site shapes:
     fixed probes, claim/sentinel/verify words, both
     `guest_read_argv` shapes, the collect invocation
-    (fixed paths, flags, hex-free words, `VAR=value`),
-    and the harness `record` refusal — each over the
+    (fixed paths, flags, hex-free words, `VAR=value`,
+    resolved `--tracer`), the tracer resolution probes,
+    the strace observer shapes, and the harnessed
+    strace-wrapped `record` refusal — each over the
     fixed live remote dir AND a tmp dir, through BOTH
     helpers, with the recorder proving each reaches SSH
     (a refusal here would be a false refusal of a leg's
@@ -7775,15 +7814,35 @@ def test_offline_ssh_argv_rule_admits_real_call_site_shapes(
                             sudo=True),
             ["uname", "-r"],
             ["cat", "/proc/cpuinfo"],
-            ["bpftrace", "--version"],
+            ["command", "-v", "bpftrace"],
+            ["readlink", "-f", "/usr/bin/bpftrace"],
+            ["sha256sum", "/usr/bin/bpftrace"],
+            ["/usr/bin/bpftrace", "--version"],
+            ["command", "-v", "strace"],
+            ["command", "-v", "bpftool"],
             ["ls", "/sys/module"],
             ["sudo", "-n", "env", "%s=1" % GUEST_ENV, "python3",
              "%s/journal_guest.py" % remote, "--collect",
              "--module", "%s/oracle.ko" % remote,
              "--output", "%s/out" % remote,
              "--pages", "4", "--cycles", "3",
-             "--retain-seconds", "1"],
-            ["%s/memveil" % remote, "record",
+             "--retain-seconds", "1",
+             "--tracer", "/usr/bin/bpftrace"],
+            ["strace", "-f", "-qq", "-e",
+             "trace=mkdir,mkdirat,openat",
+             "-o", "%s/probe.log" % remote,
+             "mkdir", "%s/observer-probe" % remote],
+            ["rmdir", "%s/observer-probe" % remote],
+            ["strace", "-f", "-qq", "-e",
+             "trace=bpf,perf_event_open",
+             "-o", "%s/bpftool.log" % remote,
+             "bpftool", "prog", "show"],
+            guest_read_argv("%s/strace.log" % remote,
+                            sudo=False),
+            ["strace", "-f", "-qq", "-e",
+             "trace=bpf,perf_event_open,mkdir,mkdirat,openat",
+             "-s", "256", "-o", "%s/strace.log" % remote,
+             "%s/memveil" % remote, "record",
              "--output", "%s/refused" % remote,
              "--capability", "conversion-journal",
              "--profiles-dir", "%s/profiles" % remote],
@@ -8002,7 +8061,37 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
     assert proc.returncode == 0
     assert not {"sev", "sev_snp", "tdx_guest"} & set(proc.stdout.split()), \
         "eligible-harness lease names a confidential guest"
-    proc = run_ssh(lease, ["bpftrace", "--version"], timeout=60)
+    # The tracer resolves and measures BEFORE collection:
+    # absolute path, canonical form, and the sha256 of those
+    # bytes, all controller-measured. The version probe runs
+    # the resolved executable (never a bare command name),
+    # and the same path feeds --collect, so both tracer
+    # paths execute the measured bytes. The exported
+    # identity must equal this measurement exactly (see
+    # verify_exports). Paths, digests, and the lock version
+    # pass the censor byte-identical, so text consumers read
+    # the scrubbed streams.
+    proc = run_ssh(lease, ["command", "-v", "bpftrace"], timeout=60)
+    proc = scrub_guest_proc(proc)
+    assert proc.returncode == 0, "guest tracer missing"
+    tracer_path = proc.stdout.strip()
+    assert tracer_path.startswith("/"), \
+        "guest tracer path is not absolute"
+    proc = run_ssh(lease, ["readlink", "-f", tracer_path], timeout=60)
+    proc = scrub_guest_proc(proc)
+    assert proc.returncode == 0, "guest tracer unresolvable"
+    tracer_resolved = proc.stdout.strip()
+    assert tracer_resolved.startswith("/"), \
+        "guest tracer canonical path is not absolute"
+    proc = run_ssh(lease, ["sha256sum", tracer_resolved], timeout=60)
+    proc = scrub_guest_proc(proc)
+    assert proc.returncode == 0, "guest tracer unmeasurable"
+    tracer_words = proc.stdout.strip().split()
+    assert len(tracer_words) == 2 and \
+        HEX64.match(tracer_words[0]), \
+        "guest tracer digest malformed"
+    tracer_digest = tracer_words[0]
+    proc = run_ssh(lease, [tracer_resolved, "--version"], timeout=60)
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 0
     assert proc.stdout.strip() == _tracer_lock_version(), \
@@ -8028,7 +8117,8 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
                     "--module", "%s/oracle.ko" % remote,
                     "--output", "%s/out" % remote,
                     "--pages", str(pages), "--cycles", "3",
-                    "--retain-seconds", "1"],
+                    "--retain-seconds", "1",
+                    "--tracer", tracer_resolved],
                    timeout=600)
     proc = scrub_guest_proc(proc)
     assert proc.returncode == 0, \
@@ -8064,6 +8154,7 @@ def _positive_owned_cycles(lease, remote, adopted=None, claim=None):
         "oracle_source_sha256": _file_sha256(_resolve_ship_path(
             os.path.join(REPO, "tests", "kernel",
                          "memveil_region_oracle.c"))),
+        "bpftrace_sha256": tracer_digest,
     }
     # Caller-frame sanitize discipline (one frame up from the
     # verdict wraps): every fallible call below reads
@@ -8848,23 +8939,26 @@ def _mocked_positive_replies(stdout="", probe_code=0, refusal_err=None,
     """Reply script for a mocked eligible-leg run.
 
     Mirrors the live leg's remote-command order: release,
-    cpuinfo, tracer, stale-dir probe (absent), exclusive
-    mkdir claim, shipment (mocked out: no remote command),
-    adoption verification, module listing, collection, export
-    read, refusal, refusal-absence probe, final module
-    listing. The sentinel write (after the claim), the
-    orphan claimed-dir listing (clean parent), the
-    sentinel re-read (after adoption verification), and the
-    single verified removal are routed by argv, not scripted
-    here: the re-read must return the token the claim
-    recorded. The transport-bytes fetch and the
+    cpuinfo, tracer resolution (path, canonical form,
+    measurement, version), stale-dir probe (absent),
+    exclusive mkdir claim, shipment (mocked out: no remote
+    command), adoption verification, module listing,
+    collection, export read, refusal, refusal-absence probe,
+    final module listing. The sentinel write (after the
+    claim), the orphan claimed-dir listing (clean parent),
+    the sentinel re-read (after adoption verification), and
+    the single verified removal are routed by argv, not
+    scripted here: the re-read must return the token the
+    claim recorded. The transport-bytes fetch and the
     per-cycle/per-CPU receipt fetches stay mocked out by the
     caller (fetch-level behavior has its own legs). The
     refusal stderr defaults to the clean typed shape;
     callers probing the marker scan pass `refusal_err`.
     The probe/export releases default to the matching
     plain pair; callers probing the raw release binding
-    pass hex-suffixed pairs.
+    pass hex-suffixed pairs. The mocked measurement names
+    the sample export's tracer digest, so the controller
+    comparison agrees.
     """
     from subprocess import CompletedProcess
 
@@ -8878,6 +8972,9 @@ def _mocked_positive_replies(stdout="", probe_code=0, refusal_err=None,
     return iter([
         reply(probe_release),
         reply("ordinary"),
+        reply("/usr/bin/bpftrace"),
+        reply("/usr/bin/bpftrace"),
+        reply("%s  /usr/bin/bpftrace" % ("77" * 32)),
         reply(_tracer_lock_version()),
         reply("", "", 1),
         reply(),
@@ -9591,6 +9688,8 @@ def test_offline_collection_failure_scrubs_held_guest_output(monkeypatch):
         return CompletedProcess(argv, 0, next(replies), "")
 
     replies = iter(["7.0.0-43-generic", "ordinary",
+                    "/usr/bin/bpftrace", "/usr/bin/bpftrace",
+                    "%s  /usr/bin/bpftrace" % ("77" * 32),
                     _tracer_lock_version(), ""])
     monkeypatch.setattr(module, "run_ssh", reply)
     with pytest.raises(AssertionError) as excinfo:
@@ -9605,6 +9704,8 @@ def test_offline_collection_failure_scrubs_held_guest_output(monkeypatch):
         return CompletedProcess(argv, 0, next(replies), "")
 
     replies = iter(["7.0.0-43-generic", "ordinary",
+                    "/usr/bin/bpftrace", "/usr/bin/bpftrace",
+                    "%s  /usr/bin/bpftrace" % ("77" * 32),
                     _tracer_lock_version(), ""])
     monkeypatch.setattr(module, "run_ssh", stdout_reply)
     with pytest.raises(AssertionError) as excinfo:
@@ -9650,6 +9751,9 @@ def test_offline_failed_collection_prints_no_raw_guest_bytes(tmp_path):
         '    monkeypatch.setattr(j, "claim_remote_dir",\n'
         '                        lambda *args: "a" * 32)\n'
         '    replies = iter(["7.0.0-43-generic", "ordinary",\n'
+        '                    "/usr/bin/bpftrace",\n'
+        '                    "/usr/bin/bpftrace",\n'
+        '                    "77" * 32 + "  /usr/bin/bpftrace",\n'
         '                    j._tracer_lock_version(), ""])\n'
         "    def reply(lease, argv, timeout):\n"
         '        if argv[:2] == ["sudo", "-n"]:\n'
@@ -9721,6 +9825,9 @@ def test_offline_failed_collection_stdout_prints_no_raw_guest_bytes(
         '    monkeypatch.setattr(j, "claim_remote_dir",\n'
         '                        lambda *args: "a" * 32)\n'
         '    replies = iter(["7.0.0-43-generic", "ordinary",\n'
+        '                    "/usr/bin/bpftrace",\n'
+        '                    "/usr/bin/bpftrace",\n'
+        '                    "77" * 32 + "  /usr/bin/bpftrace",\n'
         '                    j._tracer_lock_version(), ""])\n'
         "    def reply(lease, argv, timeout):\n"
         '        if argv[:2] == ["sudo", "-n"]:\n'
@@ -9811,6 +9918,8 @@ def test_offline_failed_release_parse_retains_no_raw_guest_bytes(
         "    export = '{\"kernel_release\":\"7.0.0-43-generic\","
         '\"x\":\"%s\",\"x\":0}\' % value\n'
         '    script = ["7.0.0-43-generic", "ordinary",\n'
+        '              "/usr/bin/bpftrace", "/usr/bin/bpftrace",\n'
+        '              "77" * 32 + "  /usr/bin/bpftrace",\n'
         '              j._tracer_lock_version(), "", "", export]\n'
         "    replies = iter(CompletedProcess([], 0, out, \"\")\n"
         "                     for out in script)\n"

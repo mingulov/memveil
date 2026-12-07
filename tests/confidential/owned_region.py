@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import shlex
 import subprocess
 import sys
@@ -207,6 +206,29 @@ kretprobe:set_memory_encrypted /pid == cpid && retval == 0/ {{ @private_exit = c
 '''
 
 
+def resolve_tracer(raw):
+    """Resolve the controller-supplied tracer to canonical bytes.
+
+    The tracer arrives as an explicit absolute path (never a
+    bare command name): it must exist as a regular file, and
+    the canonical path is what every invocation below
+    executes and what the digest binds. A missing, relative,
+    or non-regular tracer refuses before any collection.
+    """
+    if not raw:
+        raise ValueError('tracer executable required (--tracer PATH)')
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        raise ValueError('tracer path must be absolute')
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        raise ValueError('tracer executable missing') from None
+    if not resolved.is_file() or resolved.is_symlink():
+        raise ValueError('tracer is not a regular file')
+    return resolved
+
+
 def transport(args):
     guest_guard()
     if not args.module.is_file() or PARAMS.parent.exists():
@@ -217,13 +239,12 @@ def transport(args):
     flags = Path('/proc/cpuinfo').read_text()
     if any(flag in flags.split() for flag in ('sev', 'sev_snp', 'tdx_guest')):
         raise ValueError('ordinary transport runner refuses confidential CPU capabilities')
-    tracer = shutil.which('bpftrace')
-    if not tracer:
-        raise ValueError('bpftrace missing')
-    version = subprocess.run([tracer, '--version'], capture_output=True, text=True, check=True).stdout.strip()
+    tracer = resolve_tracer(getattr(args, 'tracer', None))
+    version = subprocess.run([str(tracer), '--version'], capture_output=True, text=True, check=True).stdout.strip()
     lock = json.loads(shipped_file('vm', 'kernels.lock.json').read_text())
     if version != lock['tools']['bpftrace']:
         raise ValueError('tracer version differs from the repository lock')
+    tracer_digest = digest(tracer)
     args.output.mkdir(mode=0o700, parents=False, exist_ok=False)
     results = []
     for cycle in range(args.cycles):
@@ -233,7 +254,7 @@ def transport(args):
             child = [sys.executable, str(Path(__file__).resolve()), '--worker', '--module', str(args.module.resolve()),
                      '--output', str(target.resolve()), '--epoch', str(epoch), '--pages', str(args.pages),
                      '--retain-seconds', str(retained)]
-            proc = subprocess.run(['bpftrace', '-f', 'json', '-e', bpf_program(args.pages), '-c', shlex.join(child)],
+            proc = subprocess.run([str(tracer), '-f', 'json', '-e', bpf_program(args.pages), '-c', shlex.join(child)],
                                   capture_output=True, text=True, timeout=120)
             if proc.returncode or proc.stderr.strip():
                 raise ValueError('tracer or worker failed; inspect sanitized worker receipt, reboot if cleanup unproved')
@@ -243,13 +264,15 @@ def transport(args):
                 raise ValueError('worker or cleanup did not pass')
             results.append({'epoch': str(epoch), 'retained_seconds': str(retained), 'counts': counts,
                             'receipt_sha256': digest(target), 'receipt': target.name})
+    if digest(tracer) != tracer_digest:
+        raise ValueError('tracer bytes changed during collection')
     save_new(args.output / 'transport.json', {
         'schema': 'memveil-owned-transport/1', 'status': 'PASS',
         'semantics': 'ordinary_noop_transport_only', 'kernel_release': os.uname().release,
         'btf_sha256': digest('/sys/kernel/btf/vmlinux'), 'module_sha256': digest(args.module),
         'runner_sha256': digest(__file__),
         'oracle_source_sha256': digest(shipped_file('kernel', 'memveil_region_oracle.c')), 'pages': str(args.pages), 'cycles': results,
-        'bpftrace_version': version, 'bpftrace_sha256': digest(tracer),
+        'bpftrace_version': version, 'bpftrace_sha256': tracer_digest,
         'shared_hook_blind_spot': True, 'state_claim': 'unavailable'})
     return 0
 
@@ -261,6 +284,8 @@ def main():
     parser.add_argument('--pages', type=int, default=3)
     parser.add_argument('--cycles', type=int, default=3)
     parser.add_argument('--retain-seconds', type=int, default=1)
+    parser.add_argument('--tracer', default=None,
+                        help='controller-resolved tracer executable (transport only)')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--epoch', type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()

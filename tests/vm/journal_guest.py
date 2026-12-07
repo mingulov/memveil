@@ -25,7 +25,6 @@ import hashlib
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -288,22 +287,26 @@ def collect(args):
     if any(flag in flags for flag in ("sev", "sev_snp", "tdx_guest")):
         raise ValueError("ordinary guest runner refuses confidential "
                          "CPU capabilities")
-    tracer = shutil.which("bpftrace")
-    if not tracer:
-        raise ValueError("bpftrace missing")
+    owned_region = load_owned_region()
+    # The tracer arrives as a controller-resolved absolute
+    # path (never a bare command name): the same canonical
+    # executable feeds the version probe, the transport
+    # cycles, and the per-CPU pass, and the runner binds
+    # its digest before and after collection.
+    tracer = str(owned_region.resolve_tracer(args.tracer))
     version = subprocess.run([tracer, "--version"], capture_output=True,
                              text=True, encoding="utf-8", check=True,
                              timeout=60).stdout.strip()
     lock = json.loads(shipped_lock_path().read_text(encoding="utf-8"))
     if version != lock["tools"]["bpftrace"]:
         raise ValueError("tracer version differs from the shipped lock")
-    owned_region = load_owned_region()
     output = Path(args.output)
     if output.exists():
         raise ValueError("output directory already exists")
     transport_args = argparse.Namespace(
         module=module, output=output, pages=args.pages,
-        cycles=args.cycles, retain_seconds=args.retain_seconds)
+        cycles=args.cycles, retain_seconds=args.retain_seconds,
+        tracer=tracer)
     enter_owned_guest()
     if owned_region.transport(transport_args) != 0:
         raise ValueError("owned transport cycles did not pass")
@@ -438,6 +441,8 @@ def main(argv=None):
     parser.add_argument("--pages", type=int, default=4)
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--retain-seconds", type=int, default=1)
+    parser.add_argument("--tracer", default=None,
+                        help="controller-resolved tracer executable")
     args = parser.parse_args(argv)
     try:
         if args.self_check and not args.collect:
