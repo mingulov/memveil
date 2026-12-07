@@ -30,10 +30,33 @@ SHARE=/tmp/export
 WORK=/tmp/work
 OUT=$WORK/out
 STRACE_CLASSES="bpf,perf_event_open,mkdir,mkdirat,openat"
+# Tracee pids bound at launch (survive tracer death),
+# oracle setup state, and the copy-out gate: a survivor
+# branch sets FAIL_COPY_OUT=0 so failure exports never
+# run beside a live recorder.
+OWNED_TRACEES=""
+ORACLE_LOADED=0
+FAIL_COPY_OUT=1
+
+recorder_live() {
+    # True when any launch-bound recorder pid is alive
+    # (zombies read as dead). Guards failure copy-out.
+    for pid in ${REC:-} ${OWNED_TRACEES:-}; do
+        [ -n "$pid" ] || continue
+        proc_dead "$pid" || return 0
+    done
+    return 1
+}
 
 fail() {
     echo "p10-guest-row: FAIL: $*" >&2
-    if [ -d "$OUT" ] && [ -d "$SHARE" ]; then
+    if [ "${FAIL_COPY_OUT:-1}" != 1 ]; then
+        echo "p10-guest-row: recorder unconfirmed stopped:" \
+            "skipping failure copy-out" >&2
+    elif recorder_live; then
+        echo "p10-guest-row: recorder live: skipping failure" \
+            "copy-out" >&2
+    elif [ -d "$OUT" ] && [ -d "$SHARE" ]; then
         mkdir -p "$SHARE/out" 2> /dev/null
         cp -r "$OUT" "$SHARE/out/$ROW-failed" 2> /dev/null
     fi
@@ -104,18 +127,93 @@ proc_dead() {
     [ "$state" = "Z" ]
 }
 
+direct_children() {
+    # Print the direct child pids of $1 via /proc (same
+    # comm-safe parse as the descendant walk).
+    parent=$1
+    for stat in /proc/[0-9]*/stat; do
+        [ -r "$stat" ] || continue
+        line=$(cat "$stat" 2>/dev/null) || continue
+        pid=${stat#/proc/}
+        pid=${pid%%/*}
+        rest=${line##*)}
+        rest=${rest# }
+        rest=${rest#* }
+        ppid=${rest%% *}
+        [ -n "${ppid:-}" ] || continue
+        if [ "$ppid" = "$parent" ]; then
+            echo "$pid"
+        fi
+    done
+}
+
+bind_tracee_ownership() {
+    # $1=tracer pid: snapshot the tracer's direct
+    # children as owned tracees. The binding happens at
+    # launch so the stop path still names the recorder
+    # after the tracer dies and the kernel reparents it
+    # (the /proc walk alone would miss the orphan). A
+    # fast-exiting tracer binds the empty set.
+    tracer=$1
+    OWNED_TRACEES=""
+    for _ in $(seq 20); do
+        OWNED_TRACEES=$(direct_children "$tracer" \
+            2>/dev/null | tr '\n' ' ') || OWNED_TRACEES=""
+        [ -n "$OWNED_TRACEES" ] && return 0
+        kill -0 "$tracer" 2>/dev/null || break
+        sleep 0.1
+    done
+    OWNED_TRACEES=$(direct_children "$tracer" \
+        2>/dev/null | tr '\n' ' ') || OWNED_TRACEES=""
+}
+
+stop_owned_tree() {
+    # Stop the launch-bound tracees and their current
+    # descendants (bounded). Survivors fail the row
+    # without failure copy-out: the recorder is live.
+    victims=""
+    for owned in ${OWNED_TRACEES:-}; do
+        victims="$victims $owned $(tracer_descendants \
+            "$owned" 2>/dev/null || true)"
+    done
+    for victim in $victims; do
+        kill -9 "$victim" 2>/dev/null || true
+    done
+    for _ in $(seq 10); do
+        alive=0
+        for victim in $victims; do
+            proc_dead "$victim" || alive=1
+        done
+        [ "$alive" = 0 ] && break
+        sleep 1
+    done
+    for victim in $victims; do
+        if ! proc_dead "$victim"; then
+            FAIL_COPY_OUT=0
+            fail "tracee $victim survived after tracer exit"
+        fi
+    done
+}
+
 stop_tracer_tree() {
     # $1=tracer pid: stop the tracer and its whole
     # tracee tree together. A bare kill of the strace
     # PID orphans the recorder into failure copy-out;
     # the descendants die first so no orphan survives.
-    # Bounded poll; survivors fail the row. Zombies
+    # The launch-bound tracees join the walked
+    # descendants, so a tracee reparented by an early
+    # tracer death still stops. Bounded poll; survivors
+    # fail the row without failure copy-out. Zombies
     # read as dead. The reap runs only after the
     # survivor checks pass: reaping a live child would
     # block without bound.
     tracer=$1
     descendants=$(tracer_descendants "$tracer" 2>/dev/null) \
         || descendants=""
+    for owned in ${OWNED_TRACEES:-}; do
+        descendants="$descendants $owned $(tracer_descendants \
+            "$owned" 2>/dev/null || true)"
+    done
     for child in $descendants; do
         kill -9 "$child" 2>/dev/null || true
     done
@@ -131,10 +229,12 @@ stop_tracer_tree() {
     done
     for child in $descendants; do
         if ! proc_dead "$child"; then
+            FAIL_COPY_OUT=0
             fail "tracee $child survived tracer stop"
         fi
     done
     if ! proc_dead "$tracer"; then
+        FAIL_COPY_OUT=0
         fail "tracer $tracer survived stop"
     fi
     wait "$tracer" 2>/dev/null || true
@@ -144,9 +244,23 @@ fail_after_launch() {
     # $1=cause: fail after the recorder launched. The
     # owned tracer tree stops first (bounded), so
     # failure copy-out never runs beside a live
-    # recorder. Every failure between launch and the
-    # normal reap routes through here.
-    stop_tracer_tree "$REC"
+    # recorder; then the owned tracing and oracle setup
+    # tears down best-effort (the single-use guest
+    # carries no state to the next row, and the row
+    # still fails with its cause). Every failure
+    # between launch and the normal reap routes through
+    # here.
+    if [ -n "${REC:-}" ]; then
+        stop_tracer_tree "$REC"
+    fi
+    if [ "${NEED_ORACLE:-0}" = 1 ] && [ -n "${TR:-}" ]; then
+        echo 0 > "$TR/tracing_on" 2>/dev/null || true
+        echo 0 > "$TR/events/swiotlb/swiotlb_bounced/enable" \
+            2>/dev/null || true
+        if [ "${ORACLE_LOADED:-0}" = 1 ]; then
+            rmmod memveil_dma_oracle 2>/dev/null || true
+        fi
+    fi
     fail "$1"
 }
 
@@ -260,6 +374,7 @@ if [ "$NEED_ORACLE" = 1 ]; then
         --output "$CAP" $CAPS \
         > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
     REC=$!
+    bind_tracee_ownership "$REC"
     READY=0
     for _ in $(seq 60); do
         if grep -q "ready session=" "$OUT/record.stdout" \
@@ -291,6 +406,7 @@ if [ "$NEED_ORACLE" = 1 ]; then
                 mv_oracle_ops=300 mv_oracle_delay_ms=20 \
                 || fail_after_launch "insmod oracle failed"
         fi
+        ORACLE_LOADED=1
         for _ in $(seq 150); do
             if ! kill -0 "$REC" 2> /dev/null; then
                 break
@@ -322,10 +438,16 @@ if [ "$NEED_ORACLE" = 1 ]; then
         # Never reached readiness in 60s: a live tracer
         # tree is stopped (bounded) and fails the row; an
         # already-exited tracer is reaped and judged. The
-        # reap below never blocks on a live recorder.
+        # bound tracees stop first: a tracee reparented
+        # by the early tracer death is invisible to the
+        # /proc walk, so judging the exit code without
+        # stopping it could copy out beside a live
+        # recorder. The reap below never blocks on a live
+        # recorder.
         if kill -0 "$REC" 2> /dev/null; then
             fail_after_launch "record never reached readiness"
         fi
+        stop_owned_tree
         wait "$REC"
         CODE=$?
         echo "$CODE" > "$OUT/record.exit"

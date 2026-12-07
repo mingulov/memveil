@@ -337,13 +337,13 @@ def test_failure_copy_out_gated_on_confirmed_stop(tmp_path):
         driver = (
             "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
             "ROW=gate-test\n"
+            "source '%s'\n"
             "SHARE='%s'\n"
             "OUT='%s'\n"
-            "source '%s'\n"
             "REC=%d\n"
             "OWNED_TRACEES=\"%d\"\n"
             "fail \"boom\"\n"
-            % (live, out, SCRIPT, sleeper.pid, sleeper.pid)
+            % (SCRIPT, live, out, sleeper.pid, sleeper.pid)
         )
         proc = subprocess.run(
             ["bash", "-c", driver],
@@ -364,13 +364,13 @@ def test_failure_copy_out_gated_on_confirmed_stop(tmp_path):
     driver = (
         "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
         "ROW=gate-test\n"
+        "source '%s'\n"
         "SHARE='%s'\n"
         "OUT='%s'\n"
-        "source '%s'\n"
         "REC=%d\n"
         "OWNED_TRACEES=\"\"\n"
         "fail \"boom\"\n"
-        % (stopped, out, SCRIPT, 2 ** 30)
+        % (SCRIPT, stopped, out, 2 ** 30)
     )
     proc = subprocess.run(
         ["bash", "-c", driver],
@@ -405,16 +405,16 @@ def test_fail_after_launch_tears_down_tracing_and_oracle(
         "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
         "export PATH='%s':\"$PATH\"\n"
         "ROW=teardown-test\n"
+        "source '%s'\n"
         "SHARE='%s'\n"
         "OUT='%s'\n"
         "TR='%s'\n"
         "NEED_ORACLE=1\n"
         "ORACLE_LOADED=1\n"
-        "source '%s'\n"
         "sleep 60 &\n"
         "REC=$!\n"
         "fail_after_launch \"boom\"\n"
-        % (bindir, share, out, tracing, SCRIPT)
+        % (bindir, SCRIPT, share, out, tracing)
     )
     proc = subprocess.run(
         ["bash", "-c", driver],
