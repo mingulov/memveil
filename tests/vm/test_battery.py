@@ -5031,6 +5031,105 @@ def test_build_release_binds_reported_target_dir(
         b"reported-elf").hexdigest(), stamp
 
 
+def test_build_release_binds_reported_executable_under_target_triple(
+        tmp_path, monkeypatch):
+    bindir, _log = _stub_toolchain(tmp_path)
+    repo = tmp_path / "repo"
+    triple = "x86_64-unknown-linux-test"
+    qualified = repo / "target" / triple / "release"
+    qualified.mkdir(parents=True)
+    (qualified / "memveil").write_text("qualified-elf")
+    stale = repo / "target" / "release" / "memveil"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale-elf")
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("CARGO_BUILD_TARGET", triple)
+    monkeypatch.delenv("CARGO_BUILD_TARGET_DIR", raising=False)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    stamp = core.build_release(str(repo))
+    assert stamp["binary"] == str(qualified / "memveil"), stamp
+    assert stamp["binary_sha256"] == hashlib.sha256(
+        b"qualified-elf").hexdigest(), stamp
+
+
+def test_build_consumer_binds_reported_executable_under_target_triple(
+        tmp_path, monkeypatch):
+    bindir, _log = _stub_toolchain(tmp_path)
+    consumer_home = tmp_path / "consumer"
+    triple = "x86_64-unknown-linux-test"
+    qualified = consumer_home / "target" / triple / "release"
+    qualified.mkdir(parents=True)
+    (qualified / "stress-consume").write_text(
+        "qualified-consumer-elf")
+    stale = consumer_home / "target" / "release" \
+        / "stress-consume"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("stale-elf")
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("CARGO_BUILD_TARGET", triple)
+    monkeypatch.delenv("CARGO_BUILD_TARGET_DIR", raising=False)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "CONSUMER_DIR",
+                        str(consumer_home))
+    monkeypatch.setattr(score, "CONSUMER_RELEASE", str(stale))
+    built = score.build_consumer()
+    assert built["path"] == str(
+        qualified / "stress-consume"), built
+    assert built["sha256"] == hashlib.sha256(
+        b"qualified-consumer-elf").hexdigest(), built
+
+
+def test_consumer_run_uses_explicit_binary(tmp_path):
+    exe = tmp_path / "fake-consume"
+    exe.write_text("#!/bin/sh\necho explicit-consumer-ok\n")
+    os.chmod(exe, 0o755)
+    proc = consumer_run(["--self-check"], binary=str(exe))
+    assert proc.returncode == 0 \
+        and "explicit-consumer-ok" in proc.stdout, \
+        (proc.returncode, proc.stdout[-200:])
+
+
+def test_offline_layout_checks_use_explicit_binary(tmp_path):
+    pairs = {}
+    for name in ("c9", "test"):
+        pairs[name] = {}
+        for channel in ("lc", "cp"):
+            pairs[name][channel] = {"path": "/w/never.o",
+                                    "sha256": "0" * 64}
+    assert self_test_layouts(
+        str(tmp_path), pairs, binary="/bin/false") is False
+
+
+def test_self_test_consumer_build_validates_built_binary(
+        tmp_path, monkeypatch):
+    fixture = REPO / "tests/vm/fixtures/aya/" \
+        "swiotlb_lifecycle.bpf.o"
+    want = sha_file(str(fixture))
+    exe = tmp_path / "built-consume"
+    exe.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"--self-check\" ]; then\n"
+        "  echo ok\n"
+        "  exit 0\n"
+        "fi\n"
+        "echo \"sha256: %s\"\n"
+        "exit 0\n" % want)
+    os.chmod(exe, 0o755)
+    monkeypatch.setattr(
+        score, "build_consumer", lambda: {
+            "path": str(exe), "sha256": sha_file(str(exe)),
+            "build": {"locked": {"aya": "0.14.0",
+                                 "aya-obj": "0.3.0"}}})
+    monkeypatch.setattr(score, "CONSUMER_RELEASE",
+                        str(tmp_path / "missing-consume"))
+    ok, path = self_test_consumer_build()
+    assert ok is True and path == str(exe), (ok, path)
+
+
 def test_build_consumer_binds_reported_target_dir(
         tmp_path, monkeypatch):
     bindir, _log = _stub_toolchain(tmp_path)
@@ -5056,18 +5155,21 @@ def test_build_consumer_binds_reported_target_dir(
         b"reported-consumer-elf").hexdigest(), built
 
 
-def test_armed_preparation_binds_alternate_target_dir(
+def test_armed_preparation_stages_consumer_under_work(
         tmp_path, monkeypatch):
     bindir, _log = _stub_toolchain(tmp_path)
     monkeypatch.setenv("PATH", "%s%s%s" % (
         bindir, os.pathsep, os.environ.get("PATH", "")))
     fake = tmp_path / "fake-alt-prep"
-    alt = fake / "alt-target"
+    # An alternate target outside the shared tree (the
+    # guest's /tmp is a private overlay): handing the
+    # guest the host build path would hide the bytes.
+    alt = tmp_path / "host-tmp" / "alt-target"
     _fake_release_repo(str(fake), _FAKE_BODIES,
-                       target="alt-target")
+                       target=str(alt))
     consumer_home = fake / "consumer"
-    consumer_binary = alt / "release" / "stress-consume"
-    consumer_binary.write_text("alt-consumer-elf")
+    (alt / "release" / "stress-consume").write_text(
+        "alt-consumer-elf")
     stale = consumer_home / "target" / "release" \
         / "stress-consume"
     stale.parent.mkdir(parents=True)
@@ -5082,24 +5184,33 @@ def test_armed_preparation_binds_alternate_target_dir(
     monkeypatch.setattr(score, "launch_build",
                         lambda repo: {"source_commit": "e" * 40,
                                       "tree_clean": True})
-    release = core.build_release(str(fake))
-    assert release["binary"] == str(
-        alt / "release" / "memveil"), release
-    inputs = core.materialize(
-        str(fake), str(tmp_path / "alt-inputs"), built=release)
-    assert inputs["binary"]["sha256"] \
-        == release["binary_sha256"]
-    built = score.build_consumer()
-    assert built["path"] == str(consumer_binary), built
-    guest_doc = tmp_path / "guest-inputs.json"
-    guest_doc.write_text('{"case": "matrix"}\n')
-    manifest = core.write_input_manifest(
-        str(tmp_path / "inputs.json"), inputs,
-        {"sha256": built["sha256"], "build": built["build"]},
-        ["matrix"], ["test"], "e" * 40,
-        guest_inputs={"matrix": str(guest_doc)})
+    work = tmp_path / "work"
+    work.mkdir()
+    prep = prepare_armed_inputs(
+        str(fake), str(work), ["matrix"], ["test"], "",
+        runner_commit="e" * 40)
+    assert prep["release"]["binary"] == str(
+        alt / "release" / "memveil"), prep["release"]
+    assert prep["inputs"]["binary"]["sha256"] \
+        == prep["release"]["binary_sha256"]
+    consumer = prep["consumer"]
+    assert consumer["path"].startswith(
+        str(work) + os.sep), consumer
+    assert consumer["sha256"] == hashlib.sha256(
+        b"alt-consumer-elf").hexdigest(), consumer
+    with open(consumer["path"], "rb") as handle:
+        assert handle.read() == b"alt-consumer-elf"
+    doc = json.loads(open(
+        prep["staged"]["matrix"], "rb").read().decode("utf-8"))
+    for key in ("consumer", "binary", "lc", "cp",
+                "attempt", "profile"):
+        assert doc[key]["path"].startswith(
+            str(work) + os.sep), (key, doc[key])
+    assert doc["consumer"]["path"] == consumer["path"], doc
+    assert doc["consumer"]["sha256"] \
+        == consumer["sha256"], doc
     assert core.verify_input_manifest(
-        manifest, built["path"]) == []
+        prep["manifest"], consumer["path"]) == []
 
 
 def test_materialize_stages_built_binary(tmp_path):
@@ -5335,6 +5446,27 @@ def test_offline_wrapper_excludes_armed_under_inherited_env(
     assert proc.returncode == 0, proc.stderr[-500:]
     assert "test_armed_battery" not in proc.stdout, \
         proc.stdout[-500:]
+
+
+def test_offline_wrapper_clears_arming_var(monkeypatch):
+    body = _wrapper_battery_body()
+    assert "env -u %s" % ARM_ENV in body, body
+    # Functionally: with the arming variable cleared the
+    # way the wrapper clears it, the armed entry point
+    # skips even under an explicit selection — so offline
+    # safety never depends on the test's name.
+    monkeypatch.setenv(ARM_ENV, "1")
+    env = dict(os.environ)
+    env.pop(ARM_ENV, None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest",
+         "%s::test_armed_battery"
+         % (REPO / "tests" / "vm" / "test_battery.py"),
+         "-q"],
+        capture_output=True, text=True, timeout=120,
+        cwd=str(REPO), env=env)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    assert "1 skipped" in proc.stdout, proc.stdout[-500:]
 
 
 def main(argv):
