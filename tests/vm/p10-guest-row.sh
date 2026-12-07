@@ -63,85 +63,103 @@ case "$ROW" in
         ;;
 esac
 
-# 2. Oracle module plus tracepoint arm (DMA rows only).
+# 2. DMA rows: start record, drive the workload inside its
+# window, then snapshot. The oracle script runs at insmod, so
+# insmod must land after record readiness, never before it.
+CAP=$WORK/cap
+RECORD_ARGV="$SHARE/memveil record --profile $SHARE/profiles/battery-profile.json --profiles-dir $SHARE/profiles"
 if [ "$NEED_ORACLE" = 1 ]; then
     [ -f "$SHARE/memveil_dma_oracle.ko" ] || \
         fail "oracle module missing"
-    insmod "$SHARE/memveil_dma_oracle.ko" mv_oracle_arm=1 \
-        mv_oracle_ops=300 mv_oracle_delay_ms=20 \
-        || fail "insmod oracle failed"
     TR=/sys/kernel/tracing
     [ -d "$TR/events/swiotlb" ] || \
         fail "swiotlb trace events absent"
-    echo 0 > "$TR/tracing_on" || fail "tracing off failed"
-    echo > "$TR/trace" || fail "trace clear failed"
-    echo 1 > "$TR/events/swiotlb/swiotlb_bounced/enable" \
-        || fail "tracepoint enable failed"
-    echo 1 > "$TR/tracing_on" || fail "tracing on failed"
-fi
-
-# 3. Record guest-local.
-CAP=$WORK/cap
-case "$ROW" in
-    attempt)
-        "$SHARE/memveil" record --duration 20 --output "$CAP" \
-            --profile "$SHARE/profiles/battery-profile.json" \
-            --profiles-dir "$SHARE/profiles" \
-            > "$OUT/record.stdout" 2> "$OUT/record.stderr"
-        ;;
-    lifecycle)
-        "$SHARE/memveil" record --duration 25 --output "$CAP" \
-            --capability mapping-lifecycle \
-            --profile "$SHARE/profiles/battery-profile.json" \
-            --profiles-dir "$SHARE/profiles" \
-            > "$OUT/record.stdout" 2> "$OUT/record.stderr"
-        ;;
-    copy)
-        "$SHARE/memveil" record --duration 25 --output "$CAP" \
-            --capability copy-actual \
-            --profile "$SHARE/profiles/battery-profile.json" \
-            --profiles-dir "$SHARE/profiles" \
-            > "$OUT/record.stdout" 2> "$OUT/record.stderr"
-        ;;
-    census)
-        "$SHARE/memveil" record --duration 12 --output "$CAP" \
-            --capability census \
-            --profile "$SHARE/profiles/battery-profile.json" \
-            --profiles-dir "$SHARE/profiles" \
-            > "$OUT/record.stdout" 2> "$OUT/record.stderr"
-        ;;
-    mapping)
-        "$SHARE/memveil" record --duration 12 --output "$CAP" \
-            --capability mapping-inventory \
-            --profile "$SHARE/profiles/battery-profile.json" \
-            --profiles-dir "$SHARE/profiles" \
-            > "$OUT/record.stdout" 2> "$OUT/record.stderr"
-        ;;
-    refuse-*)
-        "$SHARE/memveil" record --duration 5 --output "$CAP" \
-            --capability "${ROW#refuse-}" \
-            --profile "$SHARE/profiles/battery-profile.json" \
-            --profiles-dir "$SHARE/profiles" \
-            > "$OUT/record.stdout" 2> "$OUT/record.stderr"
-        ;;
-esac
-echo "$?" > "$OUT/record.exit"
-
-# 4. Oracle snapshot, then unload.
-if [ "$NEED_ORACLE" = 1 ]; then
-    echo 0 > "$TR/tracing_on" || fail "tracing off failed"
-    echo 0 > "$TR/events/swiotlb/swiotlb_bounced/enable" \
-        || fail "tracepoint disable failed"
-    dmesg | grep "mv-oracle:" > "$OUT/oracle.log" \
-        || fail "dmesg oracle snapshot failed"
-    wc -l < "$TR/trace" > "$OUT/trace-lines" \
-        || fail "trace line count failed"
-    head -c 2000 "$TR/trace" > "$OUT/trace-head" \
-        || fail "trace head failed"
-    grep -c "swiotlb_bounced:" "$TR/trace" \
-        > "$OUT/tracepoint-count" \
-        || fail "tracepoint count failed"
-    rmmod memveil_dma_oracle || fail "rmmod oracle failed"
+    case "$ROW" in
+        attempt) DURATION=20; CAPS="" ;;
+        lifecycle) DURATION=25; CAPS="--capability mapping-lifecycle" ;;
+        copy) DURATION=25; CAPS="--capability copy-actual" ;;
+    esac
+    # shellcheck disable=SC2086
+    $RECORD_ARGV --duration "$DURATION" --output "$CAP" $CAPS \
+        > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
+    REC=$!
+    READY=0
+    for _ in $(seq 60); do
+        if grep -q "ready session=" "$OUT/record.stdout" \
+                2> /dev/null; then
+            READY=1
+            break
+        fi
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if [ "$READY" = 1 ]; then
+        echo 0 > "$TR/tracing_on" || fail "tracing off failed"
+        echo > "$TR/trace" || fail "trace clear failed"
+        echo 1 > "$TR/events/swiotlb/swiotlb_bounced/enable" \
+            || fail "tracepoint enable failed"
+        echo 1 > "$TR/tracing_on" || fail "tracing on failed"
+        insmod "$SHARE/memveil_dma_oracle.ko" mv_oracle_arm=1 \
+            mv_oracle_ops=300 mv_oracle_delay_ms=20 \
+            || fail "insmod oracle failed"
+        for _ in $(seq 150); do
+            if ! kill -0 "$REC" 2> /dev/null; then
+                break
+            fi
+            sleep 1
+        done
+        if kill -0 "$REC" 2> /dev/null; then
+            kill -9 "$REC" 2> /dev/null
+            fail "record hung past its window"
+        fi
+        wait "$REC"
+        echo "$?" > "$OUT/record.exit"
+        echo 0 > "$TR/tracing_on" || fail "tracing off failed"
+        echo 0 > "$TR/events/swiotlb/swiotlb_bounced/enable" \
+            || fail "tracepoint disable failed"
+        dmesg | grep "mv-oracle:" > "$OUT/oracle.log" \
+            || fail "dmesg oracle snapshot failed"
+        wc -l < "$TR/trace" > "$OUT/trace-lines" \
+            || fail "trace line count failed"
+        head -c 2000 "$TR/trace" > "$OUT/trace-head" \
+            || fail "trace head failed"
+        grep -c "swiotlb_bounced:" "$TR/trace" \
+            > "$OUT/tracepoint-count" \
+            || fail "tracepoint count failed"
+        rmmod memveil_dma_oracle || fail "rmmod oracle failed"
+    else
+        wait "$REC"
+        CODE=$?
+        echo "$CODE" > "$OUT/record.exit"
+        if [ "$CODE" != 3 ]; then
+            fail "record exited $CODE before readiness: $(tail -c 300 "$OUT/record.stderr")"
+        fi
+    fi
+else
+    # 3. Snapshot and refusal rows: foreground record, no workload.
+    case "$ROW" in
+        census)
+            # shellcheck disable=SC2086
+            $RECORD_ARGV --duration 12 --output "$CAP" \
+                --capability census \
+                > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            ;;
+        mapping)
+            # shellcheck disable=SC2086
+            $RECORD_ARGV --duration 12 --output "$CAP" \
+                --capability mapping-inventory \
+                > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            ;;
+        refuse-*)
+            # shellcheck disable=SC2086
+            $RECORD_ARGV --duration 5 --output "$CAP" \
+                --capability "${ROW#refuse-}" \
+                > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            ;;
+    esac
+    echo "$?" > "$OUT/record.exit"
 fi
 
 # 5. Copy out. The session/events pair copies only when the

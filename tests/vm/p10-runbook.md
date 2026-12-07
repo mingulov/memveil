@@ -67,13 +67,18 @@ never truncates.
 ## Guest workload commands (in the row script)
 
 - Identity: `uname -r`, BTF size, input digests.
-- DMA rows (`attempt`, `lifecycle`, `copy`): `insmod` the
-  oracle with `mv_oracle_arm=1 mv_oracle_ops=300
-  mv_oracle_delay_ms=20`, arm the `swiotlb_bounced`
-  tracepoint, run `memveil record` guest-local (attempt:
-  `--duration 20` default channel; lifecycle/copy:
-  `--duration 25` with `--capability`), snapshot `dmesg`
-  oracle lines plus the tracepoint count, `rmmod`.
+- DMA rows (`attempt`, `lifecycle`, `copy`): start `memveil
+  record` guest-local in the background (attempt: `--duration
+  20` default channel; lifecycle/copy: `--duration 25` with
+  `--capability`), await the `ready session=` line, then arm
+  the `swiotlb_bounced` tracepoint and `insmod` the oracle
+  with `mv_oracle_arm=1 mv_oracle_ops=300
+  mv_oracle_delay_ms=20` — the oracle script runs at insmod,
+  so insmod must land inside the window, never before
+  readiness. Snapshot `dmesg` oracle lines plus the
+  tracepoint count after record exits, then `rmmod`. A
+  pre-readiness exit 3 exports as a refusal (no workload);
+  any other early exit fails the row.
 - Snapshot rows (`census`, `mapping`): `record --duration 12`
   with `--capability`, no module, no tracepoint.
 - Refusal rows (`refuse-<id>`): `record --duration 5
