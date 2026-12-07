@@ -6543,7 +6543,7 @@ mod tests {
         read_remedy, vocab_row,
     };
     use crate::model::encode::encode_session;
-    use crate::model::event::{Event, parse_event};
+    use crate::model::event::{Event, parse_data_span, parse_event};
     use crate::model::session::parse_session;
     use crate::platform::hash::sha256_hex;
     use crate::platform::test_support::{TestDir, repo_root};
@@ -8335,6 +8335,58 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn snapshot_kind_with_text_payload_refuses_under_every_session_mode() {
+        // A snapshot-pinned kind with a text payload can never
+        // complete (every payload shape is an object), so the
+        // tail is definitive whatever the session carries.
+        let sid = "attempts-3-session";
+        let cut = b"{\"ts_ns\":\"50\",\"kind\":\"counter_snapshot\",\"data\":\"text";
+        let kind_cut = b"{\"ts_ns\":\"50\",\"data\":\"text\",\"kind\":\"counter_snaps";
+        let complete = b"{\"ts_ns\":\"50\",\"kind\":\"counter_snapshot\",\"data\":\"text\",";
+        for (journal, exposure) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(
+                partial_record_definitive(cut, sid, journal, exposure),
+                "cut text j={journal} x={exposure}"
+            );
+            assert!(
+                partial_record_definitive(kind_cut, sid, journal, exposure),
+                "kind-cut text j={journal} x={exposure}"
+            );
+            assert!(
+                partial_record_definitive(complete, sid, journal, exposure),
+                "complete text j={journal} x={exposure}"
+            );
+        }
+        // Controls: neighboring shapes that can still complete
+        // stay recoverable, so the pins above are not vacuous.
+        let empty = b"{\"ts_ns\":\"50\",\"kind\":\"counter_snapshot\",\"data\":";
+        let obj = b"{\"ts_ns\":\"50\",\"kind\":\"counter_snapshot\",\"data\":{";
+        assert!(!partial_record_definitive(empty, sid, false, false));
+        assert!(!partial_record_definitive(obj, sid, false, false));
+    }
+
+    #[test]
+    fn every_kind_rejects_scalar_data_spans() {
+        // The object-only data lead the classifier screens on is
+        // sound only while no kind parses a scalar span: pin it
+        // across every kind and version the joint search pairs.
+        for kind in super::TAIL_KINDS {
+            for version in super::TAIL_VERSIONS {
+                let mut dummy = Event::default();
+                assert!(
+                    parse_data_span(kind, b"\"text\"", version, &mut dummy).is_err(),
+                    "{kind}@{version} accepts text data"
+                );
+                let mut dummy = Event::default();
+                assert!(
+                    parse_data_span(kind, b"42", version, &mut dummy).is_err(),
+                    "{kind}@{version} accepts numeric data"
+                );
+            }
+        }
     }
 
     #[test]
