@@ -124,8 +124,9 @@ def check(name, cond, detail=""):
     return bool(cond)
 
 
-def consumer_run(args, timeout=120):
-    return subprocess.run([score.CONSUMER_RELEASE] + args,
+def consumer_run(args, timeout=120, binary=None):
+    exe = binary or score.CONSUMER_RELEASE
+    return subprocess.run([exe] + args,
                           capture_output=True, text=True,
                           timeout=timeout)
 
@@ -135,15 +136,23 @@ def consumer_run(args, timeout=120):
 SIZES = (512, 1024, 2048, 4096)
 
 
-def replay_consumer(tmp, tag, ring, wire, counts):
-    """Decode synthetic wire through the real consumer."""
+def replay_consumer(tmp, tag, ring, wire, counts,
+                    binary=None):
+    """Decode synthetic wire through the real consumer.
+
+    binary names the built executable under check; without
+    it the call falls back to the in-tree path (kept only
+    for out-of-band callers — the self-test always passes
+    the build it just stamped).
+    """
     wire_path = os.path.join(tmp, "%s.wire" % tag)
     with open(wire_path, "wb") as handle:
         handle.write(wire)
     out = os.path.join(tmp, "%s.txt" % tag)
     proc = consumer_run(["--replay", wire_path, ring, out,
                          "--counts", ",".join(
-                             str(v) for v in counts)])
+                             str(v) for v in counts)],
+                        binary=binary)
     if proc.returncode != 0:
         raise ValueError("replay %s failed: %s"
                          % (tag, proc.stdout.strip()[-200:]))
@@ -911,11 +920,21 @@ def self_test_gate_constants():
 # -- Unarmed self-test: consumer build + layouts ----------------
 
 def self_test_consumer_build():
-    """Release consumer builds pinned; its self-check is green."""
+    """Release consumer builds pinned; its self-check is green.
+
+    Returns (ok, binary): every later offline check runs
+    the built executable, never the assumed in-tree path,
+    so an alternate target dir cannot silently validate
+    stale bytes. On a failed build the path falls back to
+    the in-tree default so the later checks still execute
+    (and fail loudly when it is absent).
+    """
     try:
         built = score.build_consumer()
     except ValueError as exc:
-        return check("build-consumer", False, str(exc)[:300])
+        return (check("build-consumer", False,
+                      str(exc)[:300]),
+                score.CONSUMER_RELEASE)
     ok = True
     ok = check("build-consumer",
                os.path.isfile(built["path"])) and ok
@@ -924,7 +943,8 @@ def self_test_consumer_build():
                and built["build"]["locked"].get("aya-obj")
                == "0.3.0",
                "%r" % (built["build"]["locked"],)) and ok
-    proc = consumer_run(["--self-check"])
+    proc = consumer_run(["--self-check"],
+                        binary=built["path"])
     ok = check("build-self-check",
                proc.returncode == 0 and "ok" in proc.stdout,
                (proc.stdout + proc.stderr).strip()[-200:]) \
@@ -933,14 +953,15 @@ def self_test_consumer_build():
         "--verify-layout",
         str(REPO / "tests/vm/fixtures/aya/"
                    "swiotlb_lifecycle.bpf.o"),
-        "mv_lifecycle"])
+        "mv_lifecycle"],
+        binary=built["path"])
     parsed = score.parse_verify_layout(digest_proc.stdout)
     ok = check("build-sha-agrees",
                parsed["sha256"] == sha_file(
                    str(REPO / "tests/vm/fixtures/aya/"
                              "swiotlb_lifecycle.bpf.o"))
                == core.FIXTURE_LC_SHA256) and ok
-    return ok
+    return ok, built["path"]
 
 
 LAYOUT_WANT = {
@@ -1029,14 +1050,15 @@ LAYOUT_WANT = {
 }
 
 
-def self_test_layouts(tmp, pairs):
+def self_test_layouts(tmp, pairs, binary=None):
     """Fixture and test layouts verified against pinned bytes, offline."""
     rings = {"lc": "mv_lifecycle", "cp": "mv_copies"}
     ok = True
     for (name, channel), want in sorted(LAYOUT_WANT.items()):
         proc = consumer_run(["--verify-layout",
                              pairs[name][channel]["path"],
-                             rings[channel]])
+                             rings[channel]],
+                            binary=binary)
         parsed = score.parse_verify_layout(proc.stdout)
         tag = "layout-%s-%s" % (name, channel)
         good = proc.returncode == 0 \
@@ -1064,14 +1086,16 @@ def self_test_layouts(tmp, pairs):
                    == pairs[name][channel]["sha256"]) and ok
     proc = consumer_run(["--verify-layout",
                          pairs["c9"]["cp"]["path"],
-                         "mv_lifecycle"])
+                         "mv_lifecycle"],
+                        binary=binary)
     ok = check("layout-cross-channel",
                proc.returncode == 1
                and "neither family" in proc.stdout,
                "exit=%d" % proc.returncode) and ok
     proc = consumer_run(["--verify-layout",
                          pairs["test"]["lc"]["path"],
-                         "mv_copies"])
+                         "mv_copies"],
+                        binary=binary)
     ok = check("layout-cross-channel-test",
                proc.returncode == 1
                and "neither family" in proc.stdout,
@@ -1079,7 +1103,7 @@ def self_test_layouts(tmp, pairs):
     return ok
 
 
-def self_test_wrong_pair(pairs):
+def self_test_wrong_pair(pairs, binary=None):
     """Wrong-pair refusals through the real consume entrypoint.
 
     The digest and family gates fire before any privilege or
@@ -1113,7 +1137,7 @@ def self_test_wrong_pair(pairs):
          "exactly the mv_lifecycle program set"),
     ]
     for name, argv, want in cases:
-        proc = consumer_run(argv)
+        proc = consumer_run(argv, binary=binary)
         ok = check("refuse-%s" % name,
                    proc.returncode == 1
                    and want in proc.stdout,
@@ -1405,14 +1429,15 @@ def synth_identity(record=False):
 
 
 def synth_window_files(tmp, tag, lc_wire, lc_counts, cp_wire,
-                       cp_counts, oracle_text):
+                       cp_counts, oracle_text, binary=None):
     """Replay one synthetic window; return {name: Path}."""
     out = {}
     lc_path = replay_consumer(tmp, "%s-lc" % tag,
                               "mv_lifecycle", lc_wire,
-                              lc_counts)
+                              lc_counts, binary=binary)
     cp_path = replay_consumer(tmp, "%s-cp" % tag, "mv_copies",
-                              cp_wire, cp_counts)
+                              cp_wire, cp_counts,
+                              binary=binary)
     oracle_path = os.path.join(tmp, "%s-oracle.log" % tag)
     with open(oracle_path, "w") as handle:
         handle.write(oracle_text)
@@ -1422,7 +1447,7 @@ def synth_window_files(tmp, tag, lc_wire, lc_counts, cp_wire,
     return out
 
 
-def synth_case_files(tmp, windows):
+def synth_case_files(tmp, windows, binary=None):
     """Full synthetic export set for one consumer case."""
     files = {}
     ident_path = os.path.join(tmp, "identity.json")
@@ -1434,11 +1459,11 @@ def synth_case_files(tmp, windows):
             oracle_text in windows:
         files.update(synth_window_files(
             tmp, tag, lc_wire, lc_counts, cp_wire,
-            cp_counts, oracle_text))
+            cp_counts, oracle_text, binary=binary))
     return files
 
 
-def self_test_matrix(tmp):
+def self_test_matrix(tmp, binary=None):
     """Matrix leg preserved: rates, multisets, bytes, pacing."""
     ok = True
     windows = []
@@ -1449,7 +1474,7 @@ def self_test_matrix(tmp):
         windows.append(("s%d" % delay_ms, lc_wire, lc_counts,
                         cp_wire, cp_counts,
                         oracle_script_log()))
-    files = synth_case_files(tmp, windows)
+    files = synth_case_files(tmp, windows, binary=binary)
     bad, _ = judge_case(files, "matrix", synth_manifest())
     ok = check("judge-matrix", bad == [],
                "; ".join(bad[:3])) and ok
@@ -1467,7 +1492,7 @@ def self_test_matrix(tmp):
     return ok
 
 
-def self_test_copy(tmp):
+def self_test_copy(tmp, binary=None):
     """Copy leg preserved: nested order, failed-outer survival."""
     ok = True
     lc_a, lc_ac, cp_a, cp_ac = scripted_wire()
@@ -1477,7 +1502,7 @@ def self_test_copy(tmp):
          oracle_script_log()),
         ("b", lc_b, lc_bc, cp_b, cp_bc,
          oracle_script_log(fail_op=2)),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "copy", synth_manifest())
     ok = check("judge-copy", bad == [],
                "; ".join(bad[:3])) and ok
@@ -1502,7 +1527,7 @@ def self_test_copy(tmp):
         "lifetime_ns=999\n"
     files = synth_case_files(tmp, [
         ("b", lc_b, lc_bc, cp_b, cp_bc, text),
-    ])
+    ], binary=binary)
     try:
         check_copy_window(files, "b", 2)
         ok = check("judge-copy-failouter-rel", False,
@@ -1512,7 +1537,7 @@ def self_test_copy(tmp):
     return ok
 
 
-def self_test_canonical(tmp):
+def self_test_canonical(tmp, binary=None):
     """Canonical legs preserved: clamp + early, selectable."""
     ok = True
     frozen = json.loads(SPEC.read_text())
@@ -1521,7 +1546,7 @@ def self_test_canonical(tmp):
     files = synth_case_files(tmp, [
         ("c", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_canonical_log(frozen["c"])),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "canonical-c",
                         synth_manifest())
     ok = check("judge-canonical-c", bad == [],
@@ -1531,7 +1556,7 @@ def self_test_canonical(tmp):
     files = synth_case_files(tmp, [
         ("e", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_canonical_log(frozen["e"])),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "canonical-e",
                         synth_manifest())
     ok = check("judge-canonical-e", bad == [],
@@ -1539,7 +1564,7 @@ def self_test_canonical(tmp):
     return ok
 
 
-def self_test_stop(tmp):
+def self_test_stop(tmp, binary=None):
     """Stop leg preserved: 5 cycles, victim, quiet, short."""
     ok = True
     lc_full, lc_full_c, cp_full, cp_full_c = scripted_wire()
@@ -1561,11 +1586,12 @@ def self_test_stop(tmp):
         ("c4", short_lc, short_lc_c, short_cp, short_cp_c,
          oracle),
     ]
-    files = synth_case_files(tmp, windows)
+    files = synth_case_files(tmp, windows, binary=binary)
     # Victim cycle: survivor lc plus oracle only; the cp
     # file never landed.
     solo = synth_window_files(tmp, "c1x", lc_full, lc_full_c,
-                              cp_full, cp_full_c, oracle)
+                              cp_full, cp_full_c, oracle,
+                              binary=binary)
     files["c1-lc.txt"] = solo["c1x-lc.txt"]
     files["c1-oracle.log"] = solo["c1x-oracle.log"]
     ledger = [
@@ -1605,7 +1631,7 @@ def self_test_stop(tmp):
     return ok
 
 
-def self_test_saturation(tmp):
+def self_test_saturation(tmp, binary=None):
     """Saturation judge preserved on a synthetic loss flood."""
     ok = True
     lc_wire, lc_counts, cp_wire, cp_counts = scripted_wire(
@@ -1613,7 +1639,7 @@ def self_test_saturation(tmp):
     files = synth_case_files(tmp, [
         ("flood", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_script_log()),
-    ])
+    ], binary=binary)
     reasons = judge_saturation_flood(files, ops=4)
     ok = check("judge-saturation", reasons == [],
                "; ".join(reasons[:3])) and ok
@@ -1622,7 +1648,7 @@ def self_test_saturation(tmp):
     files = synth_case_files(tmp, [
         ("flood", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_script_log()),
-    ])
+    ], binary=binary)
     reasons = judge_saturation_flood(files, ops=4)
     ok = check("judge-saturation-noloss",
                any("no loss induced" in reason
@@ -1631,14 +1657,14 @@ def self_test_saturation(tmp):
     return ok
 
 
-def self_test_skipsync(tmp):
+def self_test_skipsync(tmp, binary=None):
     """Skip-sync judge: pass plus the three refusal shapes."""
     ok = True
     lc_wire, lc_counts, cp_wire, cp_counts = scripted_wire()
     files = synth_case_files(tmp, [
         ("w", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_script_log(witness=True)),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "skipsync", synth_manifest())
     ok = check("judge-skipsync", bad == [],
                "; ".join(bad[:3])) and ok
@@ -1646,7 +1672,7 @@ def self_test_skipsync(tmp):
     files = synth_case_files(tmp, [
         ("w", b"", [0, 0, 0, 0, 0, 0],
          b"", [0, 0, 0, 0, 0, 0], ""),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "skipsync", synth_manifest())
     ok = check("judge-skipsync-empty",
                any("empty window" in reason
@@ -1658,7 +1684,7 @@ def self_test_skipsync(tmp):
     files = synth_case_files(tmp, [
         ("w", lc_wire, lc_counts, cp_wire, cp_counts,
          oracle_script_log(witness=True)),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "skipsync", synth_manifest())
     ok = check("judge-skipsync-flip",
                any("skip" in reason for reason in bad),
@@ -1671,7 +1697,7 @@ def self_test_skipsync(tmp):
     files = synth_case_files(tmp, [
         ("w", lc_wire, lc_counts, cp_wire, cp_counts,
          "\n".join(kept)),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "skipsync", synth_manifest())
     ok = check("judge-skipsync-norel",
                any("release" in reason for reason in bad),
@@ -1683,7 +1709,7 @@ def self_test_skipsync(tmp):
     lc_wire, lc_counts, cp_wire, cp_counts = scripted_wire()
     files = synth_case_files(tmp, [
         ("w", lc_wire, lc_counts, cp_wire, cp_counts, text),
-    ])
+    ], binary=binary)
     bad, _ = judge_case(files, "skipsync", synth_manifest())
     ok = check("judge-skipsync-torel",
                any("skip path" in reason for reason in bad),
@@ -3601,7 +3627,7 @@ def self_test_inputs_binding(tmp):
     return ok
 
 
-def self_test_receipt_drift(tmp):
+def self_test_receipt_drift(tmp, binary=None):
     """Receipt-time manifest must still equal the judged snapshot."""
     from types import SimpleNamespace
     import contextlib
@@ -3812,7 +3838,7 @@ def self_test_receipt_drift(tmp):
             tag = "w"
         files = synth_window_files(
             wire, tag, lc_wire, lc_counts, cp_wire,
-            cp_counts, oracle_text)
+            cp_counts, oracle_text, binary=binary)
         blob = {name: path.read_bytes()
                 for name, path in files.items()}
         digests = {"ko": guest_oracle.KO_SHA256}
@@ -4331,7 +4357,8 @@ def run_self_test(work=None):
     try:
         ok = self_test_pins() and ok
         ok = self_test_gate_constants() and ok
-        ok = self_test_consumer_build() and ok
+        build_ok, consumer = self_test_consumer_build()
+        ok = build_ok and ok
         pairs = {"c9": {
             "lc": {"path": str(
                 REPO / "tests/vm/fixtures/aya/"
@@ -4350,17 +4377,18 @@ def run_self_test(work=None):
                     REPO / "tests/vm/fixtures/aya-test/"
                            "swiotlb_copy-test.bpf.o"),
                     "sha256": core.TEST_CP_SHA256}}}
-        ok = self_test_layouts(tmp, pairs) and ok
-        ok = self_test_wrong_pair(pairs) and ok
+        ok = self_test_layouts(tmp, pairs,
+                                  binary=consumer) and ok
+        ok = self_test_wrong_pair(pairs, binary=consumer) and ok
         ok = self_test_test_objects(tmp) and ok
         ok = self_test_staging_inputs(tmp) and ok
         ok = self_test_prefix_rule() and ok
-        ok = self_test_matrix(tmp) and ok
-        ok = self_test_copy(tmp) and ok
-        ok = self_test_canonical(tmp) and ok
-        ok = self_test_stop(tmp) and ok
-        ok = self_test_saturation(tmp) and ok
-        ok = self_test_skipsync(tmp) and ok
+        ok = self_test_matrix(tmp, binary=consumer) and ok
+        ok = self_test_copy(tmp, binary=consumer) and ok
+        ok = self_test_canonical(tmp, binary=consumer) and ok
+        ok = self_test_stop(tmp, binary=consumer) and ok
+        ok = self_test_saturation(tmp, binary=consumer) and ok
+        ok = self_test_skipsync(tmp, binary=consumer) and ok
         ok = self_test_loss_grammar() and ok
         ok = self_test_record3(tmp) and ok
         ok = self_test_faults(tmp) and ok
@@ -4372,7 +4400,7 @@ def run_self_test(work=None):
         ok = self_test_cmdline_budget(tmp) and ok
         ok = self_test_guest_inputs(tmp) and ok
         ok = self_test_inputs_binding(tmp) and ok
-        ok = self_test_receipt_drift(tmp) and ok
+        ok = self_test_receipt_drift(tmp, binary=consumer) and ok
         ok = self_test_inputs_manifest(tmp) and ok
         ok = self_test_export_spelling_guard() and ok
         ok = self_test_console_capture(tmp) and ok
