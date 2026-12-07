@@ -891,6 +891,7 @@ fn build_coverage_pins_row_and_sample() {
             ("dump-facts", 1),
             ("hibernation-facts", 1),
             ("module-facts", 1),
+            ("usable-facts", 4),
             ("gap-intervals", 0),
             ("gap-ticks", 0),
         ]
@@ -1044,10 +1045,13 @@ fn base_session() -> Session {
 
 #[test]
 fn coverage_sample_persists_gap_accounting() {
-    // A missed tick persists as explicit gap counters on
-    // the count sample (never just the intermediate
-    // vector): the interval count plus the missed-tick
-    // total survive the session round-trip.
+    // A missed tick persists as explicit per-control gap
+    // counters on the count sample (never just the
+    // intermediate vector): the interval count, the
+    // missed-tick total, and every gap's control plus
+    // its from/to boundary ticks survive the session
+    // round-trip. Tick 1 never fired here, so all four
+    // live controls span it.
     let active = clean_inputs();
     let idle = ContextInputs {
         swaps: SourceRead::Present(Vec::new()),
@@ -1067,10 +1071,22 @@ fn coverage_sample_persists_gap_accounting() {
         .map(|(name, value)| (name.as_str(), *value))
         .collect();
     assert!(
-        counts.contains(&("gap-intervals", 1)),
+        counts.contains(&("gap-intervals", 4)),
         "gap intervals: {counts:?}"
     );
-    assert!(counts.contains(&("gap-ticks", 1)), "gap ticks: {counts:?}");
+    assert!(counts.contains(&("gap-ticks", 4)), "gap ticks: {counts:?}");
+    for control in ["swap", "dump", "hibernation", "module"] {
+        let from = format!("gap-{control}-0-from");
+        let to = format!("gap-{control}-0-to");
+        assert!(
+            counts.contains(&(from.as_str(), 0)),
+            "gap from boundary: {counts:?}"
+        );
+        assert!(
+            counts.contains(&(to.as_str(), 2)),
+            "gap to boundary: {counts:?}"
+        );
+    }
     let mut session = base_session();
     session.has_integrity = true;
     session.has_exposure = true;
@@ -1081,20 +1097,33 @@ fn coverage_sample_persists_gap_accounting() {
     };
     let text = encode_session(&session).expect("encodes");
     assert!(text.contains("\"gap-intervals\""), "{text}");
+    assert!(text.contains("\"gap-swap-0-from\""), "{text}");
     let back = parse_session(text.as_bytes()).expect("parses");
     assert_eq!(back.exposure.samples.len(), 1);
     let back_counts = &back.exposure.samples[0].counts;
     assert!(
         back_counts
             .iter()
-            .any(|(name, value)| name == "gap-intervals" && *value == 1),
+            .any(|(name, value)| name == "gap-intervals" && *value == 4),
         "persisted intervals: {back_counts:?}"
     );
     assert!(
         back_counts
             .iter()
-            .any(|(name, value)| name == "gap-ticks" && *value == 1),
+            .any(|(name, value)| name == "gap-ticks" && *value == 4),
         "persisted ticks: {back_counts:?}"
+    );
+    assert!(
+        back_counts
+            .iter()
+            .any(|(name, value)| name == "gap-swap-0-from" && *value == 0),
+        "persisted from boundary: {back_counts:?}"
+    );
+    assert!(
+        back_counts
+            .iter()
+            .any(|(name, value)| name == "gap-swap-0-to" && *value == 2),
+        "persisted to boundary: {back_counts:?}"
     );
 }
 
@@ -1151,5 +1180,158 @@ fn read_inputs_malformed_swap_row_fails_closed() {
     assert!(
         out.samples.iter().all(|sample| sample.control != "swap"),
         "no swap sample from a garbled table"
+    );
+}
+
+#[test]
+fn read_inputs_short_header_fails_closed() {
+    // The header must name the full column set, not just
+    // lead with `Filename`: a short header fails the
+    // whole read even when the rows below parse, so a
+    // foreign table can never mint swap facts.
+    let reader = open_evidence_reader(&context_fixture("bad-header-swaps")).expect("open");
+    let inputs = read_inputs(&reader);
+    assert_eq!(inputs.swaps, SourceRead::Failed);
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.skipped, 1);
+    assert!(
+        out.samples.iter().all(|sample| sample.control != "swap"),
+        "no swap sample from a short header"
+    );
+}
+
+#[test]
+fn read_inputs_used_above_size_fails_closed() {
+    // A row whose used count exceeds its size is
+    // contradictory: the whole read fails closed instead
+    // of minting an observed fact from impossible
+    // accounting.
+    let reader = open_evidence_reader(&context_fixture("used-gt-size-swaps")).expect("open");
+    let inputs = read_inputs(&reader);
+    assert_eq!(inputs.swaps, SourceRead::Failed);
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.skipped, 1);
+    assert!(
+        out.samples.iter().all(|sample| sample.control != "swap"),
+        "no swap sample from contradictory accounting"
+    );
+}
+
+#[test]
+fn scan_idle_swap_between_active_ticks_leaves_no_gap() {
+    // Swap active at ticks 0 and 2 with a successfully
+    // read idle tick 1 between them is fully observed:
+    // the idle read covers its tick, so no control spans
+    // a gap. Gaps derive from scheduled ticks plus
+    // per-control read outcomes, never from spans
+    // between facts alone.
+    let active = clean_inputs();
+    let idle = ContextInputs {
+        swaps: SourceRead::Present(Vec::new()),
+        ..clean_inputs()
+    };
+    let records = vec![
+        tick_record(&active, 0, 1000),
+        tick_record(&idle, 1, 1_000_001_000),
+        tick_record(&active, 2, 2_000_001_000),
+    ];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.refused, 0);
+    let (_, sample) = build_coverage(&scan, &coverage_ctx());
+    sample.validate().expect("sample validates");
+    let counts: Vec<(&str, u64)> = sample
+        .counts
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect();
+    assert!(
+        counts.contains(&("gap-intervals", 0)),
+        "observed idle is not a gap: {counts:?}"
+    );
+    assert!(
+        counts.contains(&("gap-ticks", 0)),
+        "observed idle is not a gap: {counts:?}"
+    );
+    assert!(
+        counts
+            .iter()
+            .all(|(name, _)| !name.starts_with("gap-swap-")),
+        "no swap gap boundaries for observed ticks: {counts:?}"
+    );
+}
+
+#[test]
+fn scan_skipped_swap_tick_persists_boundaries_for_that_control() {
+    // A failed swap read at tick 1 between clean ticks
+    // gaps only the swap series: the count sample names
+    // the affected control plus its from/to boundary
+    // ticks, and no other control carries gap
+    // boundaries. The boundaries survive the session
+    // round-trip, so replay locates the exact interval.
+    let clean = clean_inputs();
+    let swap_failed = ContextInputs {
+        swaps: SourceRead::Failed,
+        ..clean_inputs()
+    };
+    let records = vec![
+        tick_record(&clean, 0, 1000),
+        tick_record(&swap_failed, 1, 1_000_001_000),
+        tick_record(&clean, 2, 2_000_001_000),
+    ];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.refused, 1);
+    let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
+    sample.validate().expect("sample validates");
+    let counts: Vec<(&str, u64)> = sample
+        .counts
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect();
+    assert!(
+        counts.contains(&("gap-intervals", 1)),
+        "one control spans one gap: {counts:?}"
+    );
+    assert!(
+        counts.contains(&("gap-ticks", 1)),
+        "one missed tick: {counts:?}"
+    );
+    assert!(
+        counts.contains(&("gap-swap-0-from", 0)),
+        "swap gap lower boundary: {counts:?}"
+    );
+    assert!(
+        counts.contains(&("gap-swap-0-to", 2)),
+        "swap gap upper boundary: {counts:?}"
+    );
+    for control in ["dump", "hibernation", "module"] {
+        let prefix = format!("gap-{control}-");
+        assert!(
+            counts
+                .iter()
+                .all(|(name, _)| !name.starts_with(prefix.as_str())),
+            "observed {control} carries no gap boundaries: {counts:?}"
+        );
+    }
+    let mut session = base_session();
+    session.has_integrity = true;
+    session.has_exposure = true;
+    session.exposure = SessionExposure {
+        sources: vec![coverage],
+        objects: vec![sample],
+    };
+    let text = encode_session(&session).expect("encodes");
+    let back = parse_session(text.as_bytes()).expect("parses");
+    let back_counts = &back.exposure.samples[0].counts;
+    assert!(
+        back_counts
+            .iter()
+            .any(|(name, value)| name == "gap-swap-0-from" && *value == 0),
+        "replay locates the lower boundary: {back_counts:?}"
+    );
+    assert!(
+        back_counts
+            .iter()
+            .any(|(name, value)| name == "gap-swap-0-to" && *value == 2),
+        "replay locates the upper boundary: {back_counts:?}"
     );
 }

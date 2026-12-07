@@ -534,15 +534,22 @@ fn live_context_session_bytes() -> Vec<u8> {
 fn zero_fact_context_smoke_observes_nothing_usable() {
     // An all-skipped resample carries partial coverage
     // with zero facts and an emitted-but-empty group:
-    // usable observation requires a returned fact, so
-    // the mint gate sees nothing usable in the zeroed
-    // session while the live positive still passes.
+    // usable observation requires a persisted usable
+    // fact, so the mint gate sees nothing usable in the
+    // zeroed session while the live positive (with its
+    // usable count carried) still passes.
     let raw = live_context_session_bytes();
+    let text = String::from_utf8(raw).expect("utf-8");
+    let usable = text.replacen(
+        "\"swap-facts\":\"13\"",
+        "\"swap-facts\":\"13\",\"usable-facts\":\"106\"",
+        1,
+    );
+    assert_ne!(usable, text, "the usable patch must land");
     assert!(
-        smoke_context_observed_usable_bytes(&raw),
+        smoke_context_observed_usable_bytes(usable.as_bytes()),
         "the live positive observes usable facts"
     );
-    let text = String::from_utf8(raw).expect("utf-8");
     let mut patched = text.clone();
     for (name, value) in [
         ("swap-facts", "13"),
@@ -558,5 +565,61 @@ fn zero_fact_context_smoke_observes_nothing_usable() {
     assert!(
         !smoke_context_observed_usable_bytes(patched.as_bytes()),
         "zero facts observe nothing usable"
+    );
+}
+
+#[test]
+fn usable_fact_context_smoke_observes_usable() {
+    // The mint gate requires a persisted usable
+    // observation: the live resample with its usable
+    // count carried observes usable facts.
+    let raw = live_context_session_bytes();
+    let text = String::from_utf8(raw).expect("utf-8");
+    let patched = text.replacen(
+        "\"swap-facts\":\"13\"",
+        "\"swap-facts\":\"13\",\"usable-facts\":\"106\"",
+        1,
+    );
+    assert_ne!(patched, text, "the usable patch must land");
+    assert!(
+        smoke_context_observed_usable_bytes(patched.as_bytes()),
+        "a carried usable count observes usable facts"
+    );
+}
+
+#[test]
+fn all_unknown_context_smoke_observes_nothing_usable() {
+    // A capture of only denied or unsupported facts
+    // returns facts but observes no usable control
+    // value: the mint gate refuses even with a nonzero
+    // returned tally.
+    let raw = live_context_session_bytes();
+    let text = String::from_utf8(raw).expect("utf-8");
+    let patched = text.replacen(
+        "\"swap-facts\":\"13\"",
+        "\"swap-facts\":\"13\",\"usable-facts\":\"0\"",
+        1,
+    );
+    assert_ne!(patched, text, "the usable patch must land");
+    assert!(
+        patched.contains("\"returned\":\"106\""),
+        "the returned tally stays nonzero"
+    );
+    assert!(
+        !smoke_context_observed_usable_bytes(patched.as_bytes()),
+        "all-unknown facts observe nothing usable"
+    );
+}
+
+#[test]
+fn missing_usable_count_refuses_closed() {
+    // Sessions recorded before the usable count existed
+    // carry no usable observation: the mint gate refuses
+    // them closed instead of minting on the returned
+    // tally alone.
+    let raw = live_context_session_bytes();
+    assert!(
+        !smoke_context_observed_usable_bytes(&raw),
+        "a missing usable count observes nothing usable"
     );
 }

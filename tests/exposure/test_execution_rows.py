@@ -280,11 +280,23 @@ def test_no_batch_codes_in_shipped_rows():
 
 def test_context_refusal_row_names_its_paired_control():
     section = execution()
-    rows = [row for row in section["rows"]
-            if row["key"] == "exposure-context-egress-controls-"
-            "ordinary-linux-5.15-refuse-binding"]
-    assert len(rows) == 1, rows
-    row = rows[0]
+    key = ("exposure-context-egress-controls-"
+           "ordinary-linux-5.15-refuse-binding")
+    # Existing rows are immutable: the paired-control
+    # correction appends a revision, so the test resolves
+    # the active revision and checks the companion there
+    # while the retired revision keeps its original note.
+    active = active_revisions(section["rows"])
+    assert key in active, active
+    row = active[key]
+    assert row["revision"] == 2, row
+    assert row["id"] == key + "-r2", row
+    assert row["supersedes"] == key + "-r1", row
+    retired = [entry for entry in section["rows"]
+               if entry["id"] == row["supersedes"]]
+    assert len(retired) == 1, retired
+    assert "paired eligible-kernel control" not in retired[0].get(
+        "note", ""), retired[0]
     # The refusal routes only to an ineligible kernel, so
     # the row names the eligible-kernel control it pairs
     # with plus the input identities both runs share;

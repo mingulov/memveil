@@ -171,3 +171,104 @@ def test_scratch_selection_rejects_root_descendants(tmp_path):
 def test_context_failures_release_owned_workload_state():
     assert "fail_context" in _script_text(), \
         "workload failures past scratch setup release owned state"
+
+
+def test_scratch_expect_carries_device_token():
+    assert "token=" in _script_text(), \
+        "scratch selection binds to the launcher-stamped device token"
+
+
+def test_scratch_token_match_guards_format(tmp_path):
+    token = "b1r2-probe-token"
+    good = tmp_path / "disk-good"
+    bad = tmp_path / "disk-bad"
+    for path in (good, bad):
+        with open(path, "wb") as handle:
+            handle.write(b"\0" * (1048576 + 64))
+    with open(good, "r+b") as handle:
+        handle.seek(1048576)
+        handle.write(token.encode())
+    driver = (
+        "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
+        "ROW=probe\n"
+        "source '%s'\n"
+        "SHARE='%s'\n"
+        "OUT='%s'\n"
+        "scratch_token_ok '%s' '%s'\n"
+        % (SCRIPT, tmp_path, tmp_path, good, token)
+    )
+    proc = _drive(driver)
+    assert proc.returncode == 0, (proc.returncode, proc.stderr[-800:])
+    driver = (
+        "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
+        "ROW=probe\n"
+        "source '%s'\n"
+        "SHARE='%s'\n"
+        "OUT='%s'\n"
+        "scratch_token_ok '%s' '%s'\n"
+        % (SCRIPT, tmp_path, tmp_path, bad, token)
+    )
+    proc = _drive(driver)
+    assert proc.returncode != 0, \
+        "an unstamped disk never formats: %s" % proc.stderr[-800:]
+    driver = (
+        "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
+        "ROW=probe\n"
+        "source '%s'\n"
+        "SHARE='%s'\n"
+        "OUT='%s'\n"
+        "scratch_token_ok '%s' '%s'\n"
+        % (SCRIPT, tmp_path, tmp_path, good, "b1r2-wrong-token")
+    )
+    proc = _drive(driver)
+    assert proc.returncode != 0, \
+        "a foreign token never formats: %s" % proc.stderr[-800:]
+
+
+def test_snapshot_failures_route_through_owned_cleanup():
+    text = _script_text()
+    for name in ("snap_file() {", "snap_bus_dir() {"):
+        start = text.index(name)
+        end = text.index("\n}\n", start)
+        body = text[start:end]
+        assert "row_fail" in body, \
+            "%s routes through owned-resource cleanup: %s" % (name, body)
+
+
+def test_context_branches_fail_through_owned_cleanup():
+    text = _script_text()
+    assert "row_fail() { fail_context" in text, \
+        "scratch workload branches fail through owned cleanup"
+    assert "row_fail() { fail_denied" in text, \
+        "the denied branch fails through bind cleanup"
+
+
+def test_transient_cleanup_restores_bind_before_swap_release():
+    text = _script_text()
+    start = text.index("context_cleanup() {")
+    body = text[start:text.index("\nfail_context()", start)]
+    assert "BIND_ACTIVE" in body, \
+        "cleanup tracks the owned swaps bind: %s" % body
+    assert body.index("BIND_ACTIVE") < \
+        body.index('grep -qF "$SWAPFILE" /proc/swaps'), \
+        "cleanup restores the bind before checking swap: %s" % body
+
+
+def test_masked_failure_witness_exists():
+    assert "P10_FAIL_WORKLOAD_MASKED" in _script_text(), \
+        "a failure witness inside the masked interval proves bind cleanup"
+
+
+def test_gap_change_row_drives_swapoff_inside_mask():
+    text = _script_text()
+    guard = '[ "$ROW" = "context-gap-change" ]'
+    assert guard in text, \
+        "a between-samples change row proves gap handling on change"
+    start = text.index(guard)
+    branch = text[start:text.index("exit 0", start)]
+    for key in ("bind-pre", "swapoff-pre", "restore-pre"):
+        assert key in branch, "%s brackets the change: %s" % (key, branch[-500:])
+    assert branch.index('"bind uptime=') < \
+        branch.index('"swapoff-pre uptime=') < \
+        branch.index('"restore-pre uptime='), \
+        "swapoff lands inside the masked span: %s" % branch[-500:]
