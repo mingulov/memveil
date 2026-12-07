@@ -50,26 +50,44 @@ check_digest() {
     esac
 }
 
-tracer_children() {
-    # Print the PIDs whose parent is $1, via /proc (no
+tracer_descendants() {
+    # Print every descendant PID of $1 (children,
+    # grandchildren, ...) via /proc, breadth-first (no
     # tool dependency: the stop path must not assume
-    # procps in the guest).
+    # procps in the guest). Stopping direct children
+    # alone orphans grandchildren into failure copy-out.
     tracer=$1
-    for stat in /proc/[0-9]*/stat; do
-        [ -r "$stat" ] || continue
-        line=$(cat "$stat" 2>/dev/null) || continue
-        pid=${stat#/proc/}
-        pid=${pid%/stat}
-        # comm can hold spaces and parens: strip through
-        # the last ')' before reading state and ppid.
-        rest=${line##*)}
-        rest=${rest# }
-        rest=${rest#* }
-        ppid=${rest%% *}
-        if [ "${ppid:-}" = "$tracer" ]; then
-            echo "$pid"
-        fi
+    members=" $tracer "
+    seen=" $tracer "
+    descendants=""
+    while [ -n "$members" ]; do
+        frontier=$members
+        members=""
+        for stat in /proc/[0-9]*/stat; do
+            [ -r "$stat" ] || continue
+            line=$(cat "$stat" 2>/dev/null) || continue
+            pid=${stat#/proc/}
+            pid=${pid%%/*}
+            # comm can hold spaces and parens: strip
+            # through the last ')' before reading ppid.
+            rest=${line##*)}
+            rest=${rest# }
+            rest=${rest#* }
+            ppid=${rest%% *}
+            [ -n "${ppid:-}" ] || continue
+            case "$seen" in
+                *" $pid "*) continue ;;
+            esac
+            case "$frontier" in
+                *" $ppid "*) ;;
+                *) continue ;;
+            esac
+            seen="$seen$pid "
+            descendants="$descendants$pid "
+            members="$members $pid "
+        done
     done
+    echo "$descendants"
 }
 
 proc_dead() {
@@ -87,29 +105,31 @@ proc_dead() {
 }
 
 stop_tracer_tree() {
-    # $1=tracer pid: stop the tracer and its tracee
-    # children together. A bare kill of the strace PID
-    # orphans the recorder into failure copy-out; the
-    # children die first so no orphan survives. Bounded
-    # reap; survivors fail the row. Zombies read as
-    # dead: the parent reaps them with wait.
+    # $1=tracer pid: stop the tracer and its whole
+    # tracee tree together. A bare kill of the strace
+    # PID orphans the recorder into failure copy-out;
+    # the descendants die first so no orphan survives.
+    # Bounded poll; survivors fail the row. Zombies
+    # read as dead. The reap runs only after the
+    # survivor checks pass: reaping a live child would
+    # block without bound.
     tracer=$1
-    children=$(tracer_children "$tracer" 2>/dev/null) || children=""
-    for child in $children; do
+    descendants=$(tracer_descendants "$tracer" 2>/dev/null) \
+        || descendants=""
+    for child in $descendants; do
         kill -9 "$child" 2>/dev/null || true
     done
     kill -9 "$tracer" 2>/dev/null || true
     for _ in $(seq 10); do
         alive=0
         proc_dead "$tracer" || alive=1
-        for child in $children; do
+        for child in $descendants; do
             proc_dead "$child" || alive=1
         done
         [ "$alive" = 0 ] && break
         sleep 1
     done
-    wait "$tracer" 2>/dev/null || true
-    for child in $children; do
+    for child in $descendants; do
         if ! proc_dead "$child"; then
             fail "tracee $child survived tracer stop"
         fi
@@ -117,6 +137,17 @@ stop_tracer_tree() {
     if ! proc_dead "$tracer"; then
         fail "tracer $tracer survived stop"
     fi
+    wait "$tracer" 2>/dev/null || true
+}
+
+fail_after_launch() {
+    # $1=cause: fail after the recorder launched. The
+    # owned tracer tree stops first (bounded), so
+    # failure copy-out never runs beside a live
+    # recorder. Every failure between launch and the
+    # normal reap routes through here.
+    stop_tracer_tree "$REC"
+    fail "$1"
 }
 
 export_strace_watches() {
@@ -242,20 +273,23 @@ if [ "$NEED_ORACLE" = 1 ]; then
         sleep 1
     done
     if [ "$READY" = 1 ]; then
-        echo 0 > "$TR/tracing_on" || fail "tracing off failed"
-        echo > "$TR/trace" || fail "trace clear failed"
+        echo 0 > "$TR/tracing_on" \
+            || fail_after_launch "tracing off failed"
+        echo > "$TR/trace" \
+            || fail_after_launch "trace clear failed"
         echo 1 > "$TR/events/swiotlb/swiotlb_bounced/enable" \
-            || fail "tracepoint enable failed"
-        echo 1 > "$TR/tracing_on" || fail "tracing on failed"
+            || fail_after_launch "tracepoint enable failed"
+        echo 1 > "$TR/tracing_on" \
+            || fail_after_launch "tracing on failed"
         if [ "$ROW" = "copy" ]; then
             insmod "$SHARE/memveil_dma_oracle.ko" mv_oracle_arm=1 \
                 mv_oracle_ops=300 mv_oracle_delay_ms=20 \
                 mv_oracle_witness=1 \
-                || fail "insmod oracle failed"
+                || fail_after_launch "insmod oracle failed"
         else
             insmod "$SHARE/memveil_dma_oracle.ko" mv_oracle_arm=1 \
                 mv_oracle_ops=300 mv_oracle_delay_ms=20 \
-                || fail "insmod oracle failed"
+                || fail_after_launch "insmod oracle failed"
         fi
         for _ in $(seq 150); do
             if ! kill -0 "$REC" 2> /dev/null; then
@@ -264,8 +298,7 @@ if [ "$NEED_ORACLE" = 1 ]; then
             sleep 1
         done
         if kill -0 "$REC" 2> /dev/null; then
-            stop_tracer_tree "$REC"
-            fail "record hung past its window"
+            fail_after_launch "record hung past its window"
         fi
         wait "$REC"
         echo "$?" > "$OUT/record.exit"
@@ -289,10 +322,9 @@ if [ "$NEED_ORACLE" = 1 ]; then
         # Never reached readiness in 60s: a live tracer
         # tree is stopped (bounded) and fails the row; an
         # already-exited tracer is reaped and judged. The
-        # wait below never blocks on a live recorder.
+        # reap below never blocks on a live recorder.
         if kill -0 "$REC" 2> /dev/null; then
-            stop_tracer_tree "$REC"
-            fail "record never reached readiness"
+            fail_after_launch "record never reached readiness"
         fi
         wait "$REC"
         CODE=$?
