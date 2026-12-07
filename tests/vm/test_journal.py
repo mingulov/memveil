@@ -3568,10 +3568,11 @@ def test_owned_region_readme_documents_absolute_tracer():
 
 def test_owned_region_help_requires_absolute_tracer():
     # The transport CLI help states the absolute-path
-    # requirement, not just a bare executable name.
+    # requirement, not just a bare executable name. The
+    # probe routes through the module's one child-Python
+    # helper, like every other child spawn here.
     script = sys.modules["owned_region"].__file__
-    proc = subprocess.run([sys.executable, script, "--help"],
-                          capture_output=True, text=True, timeout=60)
+    proc = run_child_python([script, "--help"], timeout=60)
     assert proc.returncode == 0
     assert "--tracer" in proc.stdout
     assert "absolute" in proc.stdout, proc.stdout
