@@ -75,6 +75,98 @@ def compare_observations(native, observations, caller):
             raise ValueError('foreign, ambiguous or mismatched observation')
 
 
+# Capture-to-ledger direction map for the shipping conversion
+# witness: the oracle ledger names the conversion outcome
+# (shared/private) while matched journal events name the
+# request (decrypt/encrypt). set_memory_decrypted shares,
+# set_memory_encrypted restores to private.
+WITNESS_LEDGER_DIRECTION = {"decrypt": "shared", "encrypt": "private"}
+
+
+def check_conversion_witness(capture, ledger, counts, quality):
+    """Caller-free ordered witness over the driven window.
+
+    capture: ordered [(direction, pages, result)] from the
+    capture's matched journal events (capture vocabulary:
+    decrypt/encrypt, integer pages, integer result).
+    ledger: ordered [(direction, pages, result)] from
+    parse_ledger (ledger vocabulary: shared/private, pages
+    text, integer result). counts: the four independent
+    tracer counters (parse_counts shape). quality: measured
+    capture quality (invalid_records int, counters_readable
+    bool, terminal_loss_known/quiescence_observed/
+    missed_callbacks_observable bools).
+
+    The mapped capture sequence must equal the ledger
+    sequence element for element (order and cardinality
+    significant); every tracer counter must read exactly
+    1; invalid records must be absent with readable
+    counters; and the producer's unknowns (terminal loss,
+    quiescence, missed callbacks) must stay unknown —
+    unknown is not zero, so a claimed value never
+    verifies. Returns None; every mismatch raises a named
+    ValueError.
+    """
+    if not isinstance(capture, list):
+        raise ValueError('witness capture tuples missing or malformed')
+    mapped = []
+    for row in capture:
+        if not isinstance(row, tuple) or len(row) != 3:
+            raise ValueError('witness capture tuple malformed')
+        direction, pages, result = row
+        if (type(direction) is not str
+                or direction not in WITNESS_LEDGER_DIRECTION
+                or type(pages) is not int or type(result) is not int
+                or not -(2 ** 31) <= pages < 2 ** 31
+                or not -(2 ** 31) <= result < 2 ** 31):
+            raise ValueError('witness capture tuple malformed')
+        mapped.append(
+            (WITNESS_LEDGER_DIRECTION[direction], str(pages), result))
+    if not isinstance(ledger, list) or not ledger:
+        raise ValueError('witness ledger missing or malformed')
+    for row in ledger:
+        if (not isinstance(row, tuple) or len(row) != 3
+                or row[0] not in ('shared', 'private')
+                or type(row[1]) is not str or type(row[2]) is not int):
+            raise ValueError('witness ledger missing or malformed')
+    if len(mapped) != len(ledger):
+        raise ValueError(
+            'witness capture tuple count differs from ledger')
+    if mapped != ledger:
+        raise ValueError(
+            'witness capture tuple sequence differs from ledger')
+    if (not isinstance(counts, dict) or set(counts) != COUNTERS
+            or any(value != '1' for value in counts.values())):
+        raise ValueError(
+            'witness tracer counters are not exactly one per hook')
+    if (not isinstance(quality, dict)
+            or set(quality) != {'invalid_records', 'counters_readable',
+                                'terminal_loss_known',
+                                'quiescence_observed',
+                                'missed_callbacks_observable'}
+            or type(quality['invalid_records']) is not int
+            or type(quality['counters_readable']) is not bool
+            or type(quality['terminal_loss_known']) is not bool
+            or type(quality['quiescence_observed']) is not bool
+            or type(quality['missed_callbacks_observable']) is not bool):
+        raise ValueError('witness quality missing or malformed')
+    if quality['invalid_records'] != 0:
+        raise ValueError('witness invalid wire records present')
+    if quality['counters_readable'] is not True:
+        raise ValueError('witness counters unreadable')
+    if quality['terminal_loss_known'] is not False:
+        raise ValueError(
+            'witness terminal loss claimed without evidence')
+    if quality['quiescence_observed'] is not False:
+        raise ValueError(
+            'witness quiescence claimed without observation')
+    if quality['missed_callbacks_observable'] is not False:
+        raise ValueError(
+            'witness missed callbacks claimed observable')
+    return None
+
+
+
 def digest(path):
     value = hashlib.sha256()
     with open(path, 'rb') as stream:

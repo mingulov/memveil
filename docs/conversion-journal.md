@@ -54,15 +54,32 @@ fentry/fexit route; no dependency revision is implied here.
 Shipping `record` asserts no owned module, so driven tuples carry unresolved
 callers (the owned labels stay zeroed on both the journal-only and the mixed
 path); no capture from the shipping path can bear an owned caller label. The
-conversion witness attributes the driven tuples without one: the capture's
-matched `(direction, pages, result)` tuple set must equal the region-oracle
-ledger set exactly (no missing and no extra tuples), the four tracer counters
-(`shared_entry`, `private_entry`, `shared_exit`, `private_exit`) must each read
-exactly 1, and terminal quality must be clean (no loss, no censored operations,
-no missed callbacks). A stray conversion breaks the set equality or surfaces
-in quality/counters; exact agreement is the attribution. Any future verified
-owned-module stability re-pins this witness with its proof; until then the
-witness above is the only attribution the shipping path offers.
+conversion witness attributes the driven tuples without one, as an exact
+ordered comparison over the driven window (executable form:
+`check_conversion_witness` in the owned-region oracle):
+
+- Ordered tuple sequences with cardinality: the capture's matched
+  `(direction, pages, result)` sequence, in matched-event order, must equal
+  the region-oracle ledger sequence, in ledger order, element for element.
+  Order and duplicates are significant: a swap, a missing or stray tuple,
+  or a collapsed duplicate breaks the witness. Directions map across
+  vocabularies (ledger `shared`/`private` versus capture
+  `decrypt`/`encrypt`); pages and result compare exactly.
+- Independent attribution: the four tracer counters (`shared_entry`,
+  `private_entry`, `shared_exit`, `private_exit`), measured by the
+  independent tracer rather than the journal transport, must each read
+  exactly 1. Exact sequence agreement plus the independent counts is the
+  attribution; a stray conversion breaks the sequence or the counts.
+- Measured quality that must pass: no invalid wire records, and readable
+  session counters.
+- Retained unknowns: terminal loss stays uncounted (no loss total is
+  claimed, not even zero), quiescence stays unobserved, and missed
+  callbacks stay unobservable. Unknown is not zero: a capture claiming
+  any of these values never verifies.
+
+Any future verified owned-module stability re-pins this witness with its
+proof; until then the witness above is the only attribution the shipping
+path offers.
 
 ## Selection
 

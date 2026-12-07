@@ -1994,10 +1994,10 @@ fn push_journal_evidence(
 /// unresolved (zeroed) on both the journal-only and the
 /// mixed path. The conversion oracle witness relies on this
 /// shape: driven tuples carry unresolved callers and are
-/// attributed by exact tuple-set agreement plus the tracer
-/// counters, never by an owned label. Any future verified
-/// stability flips this one decision (with its proof) and
-/// re-pins the witness.
+/// attributed by exact ordered tuple-sequence agreement
+/// plus the independent tracer counters, never by an owned
+/// label. Any future verified stability flips this one
+/// decision (with its proof) and re-pins the witness.
 pub(crate) fn journal_owned_module_stable() -> bool {
     false
 }
@@ -2739,7 +2739,8 @@ mod tests {
         // one decision: no owned module is asserted, so the
         // owned caller labels stay zeroed and the oracle
         // witness attributes driven tuples by exact
-        // tuple-set agreement plus the tracer counters.
+        // ordered tuple-sequence agreement plus the
+        // independent tracer counters.
         assert!(!journal_owned_module_stable());
     }
 

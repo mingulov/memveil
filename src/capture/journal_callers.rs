@@ -175,8 +175,9 @@ mod tests {
         // uniquely present, while the other eight resolve.
         // The Leg C witness relies on this shape: driven
         // tuples carry unresolved callers, attributed by
-        // exact tuple-set agreement plus the tracer
-        // counters, never by an owned label.
+        // exact ordered tuple-sequence agreement plus the
+        // independent tracer counters, never by an owned
+        // label.
         let ranges = resolve_caller_ranges(&listing(), false).expect("listing resolves");
         assert_eq!(ranges.len(), 10);
         for (index, range) in ranges.iter().enumerate() {
