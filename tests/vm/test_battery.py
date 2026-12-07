@@ -1180,6 +1180,183 @@ def self_test_test_objects(tmp):
     return ok
 
 
+def self_test_staging_inputs(tmp):
+    """Release staging: binary plus OUT_DIR objects bound to the manifest."""
+    ok = True
+    try:
+        core.parse_embedded_manifest(
+            "attempt %s\nlifecycle %s\ncopy %s\njournal %s\n"
+            % ("a" * 64, "b" * 64, "c" * 64, "d" * 64))
+    except AttributeError:
+        return check("stage-helpers", False,
+                     "battery_core lacks the staging resolvers")
+    manifest = core.parse_embedded_manifest(
+        "attempt %s\nlifecycle %s\ncopy %s\njournal %s\n"
+        % ("a" * 64, "b" * 64, "c" * 64, "d" * 64))
+    ok = check("stage-parse-ok",
+               manifest == {"attempt": "a" * 64,
+                            "lifecycle": "b" * 64,
+                            "copy": "c" * 64,
+                            "journal": "d" * 64}) and ok
+    try:
+        core.parse_embedded_manifest("bogus line\n")
+        ok = check("stage-parse-bad", False, "accepted") and ok
+    except ValueError as exc:
+        ok = check("stage-parse-bad", "manifest" in str(exc),
+                   str(exc)[:160]) and ok
+
+    def fake_repo(root, artifacts):
+        os.makedirs(os.path.join(
+            root, "target", "release", "build", "memveil",
+            "unit0", "out"), exist_ok=True)
+        blobs = {}
+        for channel, body in artifacts.items():
+            path = os.path.join(
+                root, "target", "release", "build", "memveil",
+                "unit0", "out", "memveil-ebpf-" + channel)
+            with open(path, "wb") as handle:
+                handle.write(body)
+            blobs[channel] = hashlib.sha256(body).hexdigest()
+        script = os.path.join(root, "target", "release", "memveil")
+        with open(script, "w") as handle:
+            handle.write("#!/bin/sh\n"
+                         "if [ \"$1\" = \"--embedded-manifest\" ]; then\n"
+                         "printf '%s'\n"
+                         "exit 0\nfi\nexit 2\n"
+                         % "".join("%s %s\\n" % (channel, blobs[channel])
+                                   for channel in ("attempt", "lifecycle",
+                                                 "copy", "journal")))
+        os.chmod(script, 0o755)
+        prof_dir = os.path.join(root, "profiles")
+        os.makedirs(prof_dir, exist_ok=True)
+        shutil.copyfile(str(REPO / core.PROFILE_REL),
+                        os.path.join(prof_dir,
+                                     "linux-x86_64-7.0-reference.json"))
+        lock_dir = os.path.join(root, "tests", "vm")
+        os.makedirs(lock_dir, exist_ok=True)
+        shutil.copyfile(str(REPO / "tests" / "vm" / "kernels.lock.json"),
+                        os.path.join(lock_dir, "kernels.lock.json"))
+        return blobs
+
+    bodies = {"attempt": b"fake-attempt-elf",
+              "lifecycle": b"fake-lifecycle-elf",
+              "copy": b"fake-copy-elf",
+              "journal": b"fake-journal-elf"}
+    fake = os.path.join(tmp, "fake-release")
+    blobs = fake_repo(fake, bodies)
+    try:
+        staged_binary = core.resolve_release_binary(fake)
+    except ValueError as exc:
+        return check("stage-resolve", False, str(exc)[:160]) and ok
+    ok = check("stage-resolve",
+               staged_binary == os.path.join(
+                   fake, "target", "release", "memveil")) and ok
+    try:
+        out_dir = core.resolve_bpf_out_dir(
+            os.path.join(fake, "target", "release"))
+    except ValueError as exc:
+        return check("stage-out-dir", False, str(exc)[:160]) and ok
+    ok = check("stage-out-dir", out_dir.endswith(
+        os.path.join("memveil", "unit0", "out"))) and ok
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
+    try:
+        inputs = core.materialize(
+            fake, os.path.join(tmp, "fake-inputs"))
+    except (ValueError, OSError) as exc:
+        return check("stage-materialize", False,
+                     str(exc)[:200]) and ok
+    finally:
+        score.launch_build = saved
+    ok = check("stage-materialize",
+               inputs["binary"]["sha256"]
+               == sha_file(inputs["binary"]["path"])
+               and inputs["lc"]["sha256"] == blobs["lifecycle"]
+               and inputs["cp"]["sha256"] == blobs["copy"]
+               and inputs["attempt"]["sha256"] == blobs["attempt"]
+               and inputs["profile"]["sha256"]
+               == core.PROFILE_SHA256) and ok
+    drifted = os.path.join(tmp, "fake-drift")
+    fake_repo(drifted, bodies)
+    with open(os.path.join(
+            drifted, "target", "release", "build", "memveil",
+            "unit0", "out", "memveil-ebpf-copy"), "wb") as handle:
+        handle.write(b"tampered-copy-elf")
+    saved, score.launch_build = score.launch_build, \
+        lambda repo: {"source_commit": "a" * 40,
+                      "tree_clean": True}
+    try:
+        core.materialize(drifted,
+                         os.path.join(tmp, "fake-drift-out"))
+        ok = check("stage-manifest-drift", False, "accepted") and ok
+    except ValueError as exc:
+        ok = check("stage-manifest-drift",
+                   "manifest" in str(exc),
+                   str(exc)[:200]) and ok
+    finally:
+        score.launch_build = saved
+    empty = os.path.join(tmp, "fake-empty")
+    os.makedirs(empty, exist_ok=True)
+    try:
+        core.resolve_release_binary(empty)
+        ok = check("stage-missing-binary", False, "accepted") and ok
+    except ValueError as exc:
+        ok = check("stage-missing-binary",
+                   "cargo build --release" in str(exc),
+                   str(exc)[:200]) and ok
+    no_bpf = os.path.join(tmp, "fake-no-bpf")
+    os.makedirs(os.path.join(no_bpf, "target", "release"),
+                exist_ok=True)
+    with open(os.path.join(no_bpf, "target", "release",
+                            "memveil"), "wb") as handle:
+        handle.write(b"fake")
+    try:
+        core.resolve_bpf_out_dir(
+            os.path.join(no_bpf, "target", "release"))
+        ok = check("stage-no-bpf", False, "accepted") and ok
+    except ValueError as exc:
+        ok = check("stage-no-bpf",
+                   "cargo build --release" in str(exc),
+                   str(exc)[:200]) and ok
+    twin = os.path.join(tmp, "fake-twin")
+    first = os.path.join(twin, "target", "release", "build",
+                         "memveil", "aaa", "out")
+    second = os.path.join(twin, "target", "release", "build",
+                          "memveil", "bbb", "out")
+    for path in (first, second):
+        os.makedirs(path, exist_ok=True)
+        for channel in ("attempt", "lifecycle", "copy", "journal"):
+            with open(os.path.join(
+                    path, "memveil-ebpf-" + channel), "wb") as handle:
+                handle.write(b"bodies agree")
+    old, new = 1700000000.0, 1700000100.0
+    for channel in ("attempt", "lifecycle", "copy", "journal"):
+        os.utime(os.path.join(first, "memveil-ebpf-" + channel),
+                 (old, old))
+        os.utime(os.path.join(second, "memveil-ebpf-" + channel),
+                 (new, new))
+    try:
+        picked = core.resolve_bpf_out_dir(
+            os.path.join(twin, "target", "release"))
+    except ValueError as exc:
+        return check("stage-newest-wins", False,
+                     str(exc)[:160]) and ok
+    ok = check("stage-newest-wins", picked == second, picked) and ok
+    with open(os.path.join(second, "memveil-ebpf-copy"),
+              "wb") as handle:
+        handle.write(b"bodies diverge")
+    os.utime(os.path.join(second, "memveil-ebpf-copy"), (new, new))
+    try:
+        core.resolve_bpf_out_dir(
+            os.path.join(twin, "target", "release"))
+        ok = check("stage-divergent", False, "accepted") and ok
+    except ValueError as exc:
+        ok = check("stage-divergent", "divergent" in str(exc),
+                   str(exc)[:200]) and ok
+    return ok
+
+
 def self_test_prefix_rule():
     """Prefix expectations match the scripted rule exactly."""
     ok = True
@@ -4159,6 +4336,7 @@ def run_self_test(work=None):
         ok = self_test_layouts(tmp, pairs) and ok
         ok = self_test_wrong_pair(pairs) and ok
         ok = self_test_test_objects(tmp) and ok
+        ok = self_test_staging_inputs(tmp) and ok
         ok = self_test_prefix_rule() and ok
         ok = self_test_matrix(tmp) and ok
         ok = self_test_copy(tmp) and ok
