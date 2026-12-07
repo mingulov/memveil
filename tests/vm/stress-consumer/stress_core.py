@@ -526,11 +526,16 @@ def reported_executable_under_target_dir(binary, manifest_dir,
 
     The artifact must live under the target directory the
     same build env reports: a confused or mismatched report
-    refuses instead of stamping an unrelated path.
+    refuses instead of stamping an unrelated path. The
+    comparison resolves both sides and is component-aware:
+    a raw prefix check would admit a `..` segment or a
+    symlink that starts inside the target dir and resolves
+    outside it.
     """
     target = cargo_target_dir(manifest_dir, env=env)
-    root = target.rstrip(os.sep) + os.sep
-    if binary != target and not binary.startswith(root):
+    root = os.path.realpath(target)
+    exe = os.path.realpath(binary)
+    if exe != root and not exe.startswith(root + os.sep):
         raise ValueError(
             "reported executable escapes the build target "
             "dir: %s" % binary)
