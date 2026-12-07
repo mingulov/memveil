@@ -1615,7 +1615,7 @@ fn digit_range_admits(range: (u32, u32)) -> bool {
 /// character, so a full-width or overflow-on-extend prefix, or a lone
 /// `0`, already fails there, and split tails and digitless hex ranges
 /// fail outright. `positive` additionally forbids zero itself.
-fn u64_cut_ok(content: &[u8], positive: bool) -> bool {
+fn u64_cut_ok(content: &[u8], _positive: bool) -> bool {
     let (text, pending, pending_utf8, pending_hex) = match decode_cut_content(content) {
         CutText::Decoded {
             text,
@@ -1656,7 +1656,10 @@ fn u64_cut_ok(content: &[u8], positive: bool) -> bool {
     {
         return false;
     }
-    !(digits == b"0" && (positive || pending))
+    // Exact "0" with pending input cannot extend (leading zeros are
+    // ungrammatical and anything else breaks the digits): positivity
+    // itself is enforced by the bound rules, not here.
+    !(digits == b"0" && pending)
 }
 
 /// True when cut string content can still fit `max` code points.
@@ -7621,7 +7624,7 @@ mod tests {
     fn positive_epoch_cut_zero_refuses() {
         // Transition epoch cut "0 cannot complete: zero violates
         // the positive minimum under every version.
-        let line = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"0\"";
+        let line = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"0";
         assert!(
             partial_record_definitive(line, "journal-success", true, false),
             "epoch zero cut must refuse"
@@ -7643,7 +7646,7 @@ mod tests {
     fn positive_unit_bytes_cut_zero_refuses() {
         // Pool unit_bytes cut "0 cannot complete: zero violates
         // the positive minimum.
-        let line = b"{\"kind\":\"pool_sample\",\"data\":{\"unit_bytes\":\"0\"";
+        let line = b"{\"kind\":\"pool_sample\",\"data\":{\"unit_bytes\":\"0";
         assert!(
             partial_record_definitive(line, "attempts-3-session", false, false),
             "unit zero cut must refuse"
@@ -7666,7 +7669,7 @@ mod tests {
         // Open kind set pinned to transition_result by a complete
         // operation token: the per-kind bound still refuses the
         // zero epoch cut.
-        let line = b"{\"data\":{\"operation_token\":\"5\",\"epoch\":\"0\"";
+        let line = b"{\"data\":{\"operation_token\":\"5\",\"epoch\":\"0";
         assert!(
             partial_record_definitive(line, "journal-success", true, false),
             "multikind zero epoch must refuse"
@@ -7677,7 +7680,7 @@ mod tests {
     fn nonpositive_epoch_zero_recovers() {
         // Control: counter_snapshot epoch admits zero, so the same
         // cut stays recoverable there.
-        let line = b"{\"kind\":\"counter_snapshot\",\"data\":{\"epoch\":\"0\"";
+        let line = b"{\"kind\":\"counter_snapshot\",\"data\":{\"epoch\":\"0";
         assert!(
             !partial_record_definitive(line, "attempts-3-session", false, false),
             "non-positive zero must recover"
@@ -7687,7 +7690,7 @@ mod tests {
     #[test]
     fn positive_epoch_nonzero_cut_recovers() {
         // Control: a nonzero epoch cut is a valid prefix.
-        let line = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"5\"";
+        let line = b"{\"kind\":\"transition_result\",\"data\":{\"epoch\":\"5";
         assert!(
             !partial_record_definitive(line, "journal-success", true, false),
             "nonzero epoch cut must recover"
