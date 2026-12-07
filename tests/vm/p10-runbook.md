@@ -36,7 +36,8 @@ share/
   profiles/manifest.txt       names exactly battery-profile.json
   p10-guest-row.sh            guest row script copy
 out/                          guest copy-out target (created by guest)
-io-disk.img                   fresh 2G raw scratch disk
+io-disk.img                   fresh 2G qcow2 scratch disk
+                              (`qemu-img create -f qcow2 io-disk.img 2G`)
 ```
 
 Record `sha256sum` of every staged input before booting; the
