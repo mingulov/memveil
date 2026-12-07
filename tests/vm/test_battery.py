@@ -4898,6 +4898,84 @@ def test_self_test_unarmed(tmp_path):
     assert run_self_test(work=str(tmp_path / "self"))
 
 
+def _stub_toolchain(tmp_path):
+    """Fake cargo/rustc recording argv, cwd, and toolchain env."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    log = tmp_path / "calls.log"
+    (bindir / "cargo").write_text(
+        "#!/bin/sh\n"
+        "echo \"cargo pwd=$(pwd) argv=$* "
+        "rustup=${RUSTUP_TOOLCHAIN-unset}\" >> \"%s\"\n"
+        "echo \"cargo-stub 0.0.0\"\n"
+        "exit ${STUB_CARGO_EXIT:-0}\n" % log)
+    (bindir / "rustc").write_text(
+        "#!/bin/sh\n"
+        "echo \"rustc argv=$* "
+        "rustup=${RUSTUP_TOOLCHAIN-unset}\" >> \"%s\"\n"
+        "echo \"rustc-stub 0.0.0\"\n"
+        "exit 0\n" % log)
+    os.chmod(bindir / "cargo", 0o755)
+    os.chmod(bindir / "rustc", 0o755)
+    return bindir, log
+
+
+def _stub_repo(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "target" / "release").mkdir(parents=True)
+    (repo / "target" / "release" / "memveil").write_text("elf")
+    return repo
+
+
+def test_build_release_uses_pinned_locked_recipe(tmp_path, monkeypatch):
+    bindir, log = _stub_toolchain(tmp_path)
+    repo = _stub_repo(tmp_path)
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("RUSTUP_TOOLCHAIN", "session-override")
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    stamp = core.build_release(str(repo))
+    calls = log.read_text().splitlines()
+    assert calls[0] == "cargo pwd=%s argv=build --release --locked " \
+        "rustup=unset" % repo, calls
+    assert stamp["source_commit"] == "e" * 40, stamp
+    assert stamp["tree_clean"] is True, stamp
+
+
+def test_build_release_refuses_before_building(tmp_path, monkeypatch):
+    bindir, log = _stub_toolchain(tmp_path)
+    repo = _stub_repo(tmp_path)
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    def dirty(repo_arg):
+        raise ValueError("refusing dirty tree at " + "d" * 40)
+    monkeypatch.setattr(score, "assert_clean_tree", dirty)
+    try:
+        core.build_release(str(repo))
+    except ValueError as exc:
+        assert "dirty" in str(exc), exc
+    else:
+        raise AssertionError("dirty tree reached the build")
+    assert not log.exists(), "no cargo call on a dirty tree"
+
+
+def test_build_release_reports_build_failure(tmp_path, monkeypatch):
+    bindir, log = _stub_toolchain(tmp_path)
+    repo = _stub_repo(tmp_path)
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("STUB_CARGO_EXIT", "101")
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    try:
+        core.build_release(str(repo))
+    except ValueError as exc:
+        assert "release build failed" in str(exc), exc
+    else:
+        raise AssertionError("failed build passed")
+
+
 def test_armed_battery():
     import pytest
     if os.environ.get(ARM_ENV) != "1":
