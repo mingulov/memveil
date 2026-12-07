@@ -1354,6 +1354,31 @@ def self_test_staging_inputs(tmp):
     except ValueError as exc:
         ok = check("stage-divergent", "divergent" in str(exc),
                    str(exc)[:200]) and ok
+    gate = argparse.Namespace(
+        binary="/w/memveil", profile="/w/prof.json",
+        profiles_dir="/w/profiles", attempt_obj="/w/at.o",
+        lc_obj="/w/lc.o", cp_obj="/w/cp.o")
+    embedded = battery_guest.record_argv(
+        gate, 30, ("copy-actual",), "/w/cap")
+    ok = check("stage-embedded-argv",
+               "--object" not in embedded
+               and "--lc-object" not in embedded
+               and "--cp-object" not in embedded
+               and "--bridge" not in embedded
+               and embedded[1] == "record",
+               " ".join(embedded)) and ok
+    explicit = battery_guest.record_argv(
+        gate, 10, ("copy-actual",), "/w/cap",
+        objects={"attempt": "/w/bad-at.o", "lc": "/w/bad-lc.o",
+                 "cp": "/w/bad-cp.o"})
+    ok = check("stage-explicit-argv",
+               explicit[explicit.index("--object") + 1]
+               == "/w/bad-at.o"
+               and explicit[explicit.index("--lc-object") + 1]
+               == "/w/bad-lc.o"
+               and explicit[explicit.index("--cp-object") + 1]
+               == "/w/bad-cp.o",
+               " ".join(explicit)) and ok
     return ok
 
 
@@ -2967,12 +2992,11 @@ def self_test_f4_judge(tmp):
 
 def self_test_manifest(tmp):
     """Input manifest round-trip plus tamper refusals."""
-    dev = [REPO / "build" / "memveil",
-           REPO / "build" / "bpf" / "swiotlb_attempt.bpf.o",
-           REPO / "build" / "bpf" / "swiotlb_lifecycle.bpf.o",
-           REPO / "build" / "bpf" / "swiotlb_copy.bpf.o"]
-    if not all(p.is_file() for p in dev):
-        print("ok manifest SKIP (no dev build in tree)")
+    try:
+        binary = core.resolve_release_binary(str(REPO))
+        core.resolve_bpf_out_dir(os.path.dirname(binary))
+    except ValueError:
+        print("ok manifest SKIP (no release build in tree)")
         return True
     ok = True
     # Synthetic build record: the clean-tree gate owns its

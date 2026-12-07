@@ -881,23 +881,27 @@ def run_skipsync(gate):
     print("battery-guest: skipsync exported")
 
 
-def record_argv(gate, duration, caps, cap):
-    """Record argv for the sealed candidate binary.
+def record_argv(gate, duration, caps, cap, objects=None):
+    """Record argv for the staged release binary.
 
-    The statically linked loader runs without --bridge;
-    explicit object paths win verbatim over the embedded
-    bytes, and the bound reference profile admits the
-    channels through live-interface verification.
+    The statically linked loader runs without --bridge and
+    loads its embedded objects; the bound reference profile
+    admits the channels through live-interface verification.
+    Only fault-injection negatives pass objects: explicit
+    object paths win verbatim over the embedded bytes, so a
+    truncated explicit object must refuse while the embedded
+    path stays clean.
     """
-    return [gate.binary, "record",
-            "--duration", str(duration),
-            "--output", cap,
-            "--object", gate.attempt_obj,
-            "--lc-object", gate.lc_obj,
-            "--cp-object", gate.cp_obj,
-            "--profile", gate.profile,
-            "--profiles-dir", gate.profiles_dir,
-            "--capability", ",".join(caps)]
+    argv = [gate.binary, "record",
+           "--duration", str(duration),
+           "--output", cap]
+    if objects is not None:
+        argv += ["--object", objects["attempt"],
+                "--lc-object", objects["lc"],
+                "--cp-object", objects["cp"]]
+    return argv + ["--profile", gate.profile,
+                  "--profiles-dir", gate.profiles_dir,
+                  "--capability", ",".join(caps)]
 
 
 def await_record_ready(rec, work, errname="record.stderr",
@@ -1091,9 +1095,10 @@ def run_faults(gate):
             gate, 10,
             ("attempt-trace", "mapping-lifecycle",
              "copy-actual"),
-            cap)
-        argv[argv.index("--lc-object") + 1] = lc_obj
-        argv[argv.index("--cp-object") + 1] = cp_obj
+            cap,
+            objects={"attempt": gate.attempt_obj,
+                     "lc": lc_obj,
+                     "cp": cp_obj})
         try:
             r = sh(argv, timeout=60)
         except SystemExit:
