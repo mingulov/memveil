@@ -7076,7 +7076,55 @@ mod tests {
         assert_eq!(mine, frozen);
     }
 
+    fn dup_op_tail() -> Vec<u8> {
+        // Complete map record minus its final byte: the one
+        // completing byte parses, with operation op-2 already
+        // claimed and a fresh mapping id.
+        let full = "{\"schema_version\": \"0.1.1\", \"session_id\": \"adv-bad-seq-int\", \"source\": {\"hook\": \"h\", \"backend\": \"b\", \"profile_id\": \"p\", \"measurement\": \"observed\", \"correlation\": \"direct\"}, \"seq\": \"2\", \"ts_ns\": \"1300000000\", \"kind\": \"map_result\", \"data\": {\"operation_id\": \"op-2\", \"success\": true, \"mapping_id\": \"m-2\", \"return_code\": 0, \"mapped_bytes\": \"4096\", \"wire_generation\": null, \"wire_identity\": null}}";
+        full[..full.len() - 1].as_bytes().to_vec()
+    }
+
+    fn admitter_reader() -> super::CaptureReader {
+        let session =
+            parse_session(&fixture_bytes("reader/adv-bad-seq-int/session.json"))
+                .expect("session parses");
+        let mut reader = super::CaptureReader::default();
+        reader.session = session;
+        reader.has_prev = true;
+        reader.prev_seq = 1;
+        reader.devices.insert("dev-1".to_string());
+        reader.ops.insert("map_result#4#op-2".to_string());
+        reader
+    }
+
     #[test]
+    fn single_byte_admitter_refuses_duplicate_operation() {
+        // The only completing byte yields a record failing full
+        // identity admission: the admitter must refuse it, not
+        // optimistically assume the stateful checks.
+        let mut reader = admitter_reader();
+        reader.pending = dup_op_tail();
+        assert!(
+            !reader.single_byte_completion_admits(),
+            "duplicate operation must not admit"
+        );
+    }
+
+    #[test]
+    fn single_byte_admitter_admits_clean_completion() {
+        // Same shape with a fresh operation still admits: the
+        // identity check must not over-refuse clean tails.
+        let mut reader = admitter_reader();
+        reader.pending = dup_op_tail();
+        let tail = String::from_utf8(reader.pending.clone()).expect("utf8");
+        let fresh = tail.replace("\"op-2\"", "\"op-9\"");
+        reader.pending = fresh.into_bytes();
+        assert!(
+            reader.single_byte_completion_admits(),
+            "clean completion must admit"
+        );
+    }
+
     fn partial_record_definitive_cases() {
         let sid = "attempts-3-session";
         let line = first_line("attempts/events.ndjson");
