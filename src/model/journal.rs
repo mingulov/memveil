@@ -147,6 +147,11 @@ pub const JOURNAL_PROFILE_NOT_ADMITTED: &str = "journal_profile_not_admitted";
 pub const JOURNAL_ATTEMPTS_NOT_ADMITTED: &str = "attempts_not_admitted";
 /// Frozen refusal code: journal caller labels are not admitted.
 pub const JOURNAL_CALLERS_NOT_ADMITTED: &str = "journal_callers_not_admitted";
+/// Frozen refusal code: the host shows no runtime evidence for
+/// the technology the journal profile declares. Decided by the
+/// capture layer (which rebinds guest evidence live), never by
+/// the declared check below.
+pub const JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND: &str = "journal_runtime_technology_not_bound";
 
 /// Check declared admission only; attachment remains a separate gate.
 ///

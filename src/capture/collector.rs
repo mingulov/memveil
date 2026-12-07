@@ -388,6 +388,8 @@ pub struct CollectorConfig {
     pub journal_callers: bool,
     /// Journal source profile identity.
     pub journal_profile: String,
+    /// Evidence class the journal profile declares.
+    pub journal_evidence_class: String,
     /// True when a device filter selects.
     pub has_device_filter: bool,
     /// Device selector.
@@ -474,6 +476,7 @@ impl Default for CollectorConfig {
             journal_only: false,
             journal_callers: false,
             journal_profile: String::new(),
+            journal_evidence_class: String::new(),
             has_device_filter: false,
             device_filter: String::new(),
             attempt_loss_lower_bound: false,
@@ -1800,6 +1803,7 @@ impl Collector {
                 self.start_ns.max(1),
                 self.start_ns,
                 self.cfg.journal_profile.clone(),
+                self.cfg.journal_evidence_class.as_str(),
                 self.cfg.journal_callers,
             );
             let prepared = journal.prepare(&encode_journal_control(

@@ -42,6 +42,10 @@ share/
   memveil_dma_oracle.ko       oracle module copy
   profiles/battery-profile.json   bound profile copy
   profiles/manifest.txt       names exactly battery-profile.json
+  profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json
+                              staged journal candidate copy
+  profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json
+                              staged journal production copy
   p10-guest-row.sh            guest row script copy
   scratch-expect              staged scratch identity: `size=<bytes>`
                               plus `token=<label>` (short hyphenated
@@ -101,8 +105,11 @@ vng --run --user root --memory 4G --cpus 2 \
 `<row>` is `attempt`, `lifecycle`, `copy`, `census`,
 `mapping`, `context`, `context-transient`,
 `context-denied`, `context-gap-change`,
-`refuse-<capability-id>`, or
-`refuse-mixed-<id>+<id>[+<id>...]` (mixed selections join
+`refuse-<capability-id>`,
+`refuse-mixed-<id>+<id>[+<id>...]`,
+`refuse-journal-default`,
+`refuse-mixed-journal-default`, `refuse-journal-snp`,
+or `refuse-mixed-journal-snp` (mixed selections join
 ids with `+`, translated to the comma list `record`
 parses). The guest sees the share at `/tmp/export`;
 captures record guest-local under `/tmp/work` and copy
@@ -220,6 +227,19 @@ short pointer so the kernel command line never truncates.
   script exports the raw `strace.log` plus
   `attach-watch` (`bpf_lines=`, zero expected) and
   `output-watch` (`cap_refs=`, zero expected).
+- Journal refusal rows (`refuse-journal-default`,
+  `refuse-mixed-journal-default`, `refuse-journal-snp`,
+  `refuse-mixed-journal-snp`): the same refusal
+  exports, pinning the two ordinary-host journal
+  refusals separately. Default rows omit `--profile`
+  so discovery reads the staged provisional
+  candidate; production rows pass the staged
+  production profile id so discovery binds this
+  image's config, BTF, and embedded object bytes
+  before the runtime leg refuses. Mixed rows pair
+  the journal with `attempt-trace` (no separate
+  ordinary profile is needed: the journal refuses
+  before ordinary admission runs).
 
 ## Oracle commands
 
@@ -319,6 +339,13 @@ short pointer so the kernel command line never truncates.
   (scan-stage code `profile`, no `code:` line);
   `conversion-journal` refuses with the
   `journal_profile_not_admitted` diagnostic (no `code:` line).
+  The journal rows pin the two ordinary-host cases
+  separately (never one blanket code): default rows
+  (`refuse-journal-default`,
+  `refuse-mixed-journal-default`) refuse
+  `journal_profile_not_admitted`, production rows
+  (`refuse-journal-snp`, `refuse-mixed-journal-snp`)
+  refuse `journal_runtime_technology_not_bound`.
 
 ## Cleanup
 

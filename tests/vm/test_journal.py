@@ -15,15 +15,15 @@ per-CPU second-count parser shared with the guest collector.
 Live legs run ONLY on the two leased ordinary harnesses named by
 MEMVEIL_JOURNAL_LEASE (eligible, 6.11+) and
 MEMVEIL_JOURNAL_LEASE_SUBFLOOR (below-floor refusal). Without its
-lease a live leg prints a BLOCKED receipt and passes without
+lease a live leg prints a BLOCKED receipt and skips without
 attempting anything: guest legs never fail for a missing lease,
 never hang (every remote command carries timeouts), never
 provision, and never touch any other machine. Rows above the
 held leases are BLOCKED with per-row receipts, never silently
 skipped.
 
-This module never pytest-skips: missing required inputs fail,
-and BLOCKED states pass with printed receipts.
+Unattempted live legs pytest-skip after printing their BLOCKED
+receipt: a skip is never a pass. Missing required inputs fail.
 """
 
 import contextlib
@@ -7811,7 +7811,7 @@ def test_live_positive_owned_cycles_on_eligible_harness():
     except BlockedReceipt:
         print("vm-journal: live positive legs: BLOCKED: no eligible "
               "harness lease; unattempted")
-        return
+        pytest.skip("no eligible harness lease; unattempted")
     refuse_duplicate_lease(lease, SUBFLOOR_VAR)
     remote = "/tmp/memveil-journal-gate"
     with gate_serial_lock():
@@ -8166,7 +8166,7 @@ def test_live_floor_refusal_on_subfloor_harness():
     except BlockedReceipt:
         print("vm-journal: live floor-refusal legs: BLOCKED: no "
               "below-floor harness lease; unattempted")
-        return
+        pytest.skip("no below-floor harness lease; unattempted")
     refuse_duplicate_lease(lease, LEASE_VAR)
     remote = "/tmp/memveil-journal-gate"
     with gate_serial_lock():

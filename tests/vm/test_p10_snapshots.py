@@ -477,3 +477,45 @@ def test_context_cleanup_mount_lookup_failure_keeps_unresolved_state(
     assert "bind_after=1" in proc.stdout, proc.stdout
     assert log.exists() and str(swapfile) in log.read_text(), \
         "the release skipped on a failed lookup: %s" % text
+
+
+def test_journal_rows_pin_profile_selection_before_generic_arms():
+    # The four journal rows match explicit arms ahead of the
+    # generic id rows: production rows name the staged
+    # profile id, default rows omit --profile, and mixed
+    # rows pair the journal with the attempt channel.
+    text = _script_text()
+    explicit = "refuse-mixed-journal-default|refuse-mixed-journal-snp|" \
+        "refuse-journal-default|refuse-journal-snp"
+    assert explicit in text, "journal rows need explicit arms"
+    generic = '        refuse-mixed-*)\n            SEL='
+    assert text.index(explicit) < text.index(generic), \
+        "explicit journal arms sort ahead of the generic mixed arm"
+    branch = text[text.index(explicit):text.index(generic, text.index(explicit))]
+    assert '"--profile $SNP_PROFILE_ID"' in branch, branch
+    assert 'J_PROFILE=""' in branch, branch
+    assert 'J_CAPS="attempt-trace,conversion-journal"' in branch, branch
+    assert 'J_CAPS="conversion-journal"' in branch, branch
+
+
+def test_journal_snp_id_matches_shipped_profile():
+    # The script's production id names the shipped file: a
+    # renamed profile without a script update fails here
+    # instead of staging a file the rows never select.
+    import re
+
+    text = _script_text()
+    match = re.search(r'^SNP_PROFILE_ID="([^"]+)"$', text, re.M)
+    assert match, "script must pin SNP_PROFILE_ID"
+    staged = REPO / "profiles" / "journal-candidates" / (match.group(1) + ".json")
+    assert staged.is_file(), "no shipped profile for %s" % match.group(1)
+
+
+def test_input_digests_cover_journal_candidates():
+    # The guest re-records both staged journal profiles
+    # beside the ordinary inputs, so the host comparison
+    # binds the exact bytes the journal rows selected.
+    text = _script_text()
+    for name in ("linux-7.0.14-x86-journal-provisional.json",
+                 "linux-7.0.14-x86-journal-snp.json"):
+        assert "profiles/journal-candidates/%s" % name in text, name

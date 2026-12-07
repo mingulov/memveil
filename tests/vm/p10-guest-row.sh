@@ -9,10 +9,16 @@
 #
 # <row> is attempt, lifecycle, copy, census, mapping,
 # context, context-transient, context-denied,
-# context-gap-change, refuse-<capability-id>, or
-# refuse-mixed-<id>+<id>[+<id>...]. Captures record
+# context-gap-change, refuse-<capability-id>,
+# refuse-mixed-<id>+<id>[+<id>...], refuse-journal-default,
+# refuse-mixed-journal-default, refuse-journal-snp, or
+# refuse-mixed-journal-snp. Captures record
 # guest-local under /tmp/work and copy out to
 # /tmp/export/out with oracle logs and input digests.
+# The four journal rows pin the two ordinary-host journal
+# refusals separately: the default provisional candidate
+# refuses binding, while the explicit production profile
+# (bound to this image) refuses at runtime technology.
 # Refusal and DMA rows run record under strace and
 # export the raw strace.log plus attach-watch (bpf and
 # perf_event_open call count) and output-watch (calls
@@ -415,6 +421,11 @@ mkdir -p "$WORK" "$OUT" || fail "cannot create $WORK"
 [ -f "$SHARE/memveil" ] || fail "staged binary missing"
 [ -f "$SHARE/profiles/battery-profile.json" ] || \
     fail "staged profile missing"
+[ -f "$SHARE/profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json" ] || \
+    fail "staged journal candidate missing"
+[ -f "$SHARE/profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json" ] || \
+    fail "staged journal production profile missing"
+SNP_PROFILE_ID="linux-7.0.14-x86-journal-snp"
 
 # 1. Identity and input digests (recorded, judged host-side).
 uname -r > "$OUT/identity-release" || fail "uname failed"
@@ -445,6 +456,8 @@ fi
 (
     cd "$SHARE" && sha256sum memveil memveil_dma_oracle.ko \
         profiles/battery-profile.json profiles/manifest.txt \
+        profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json \
+        profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json \
         p10-guest-row.sh scratch-expect
 ) > "$OUT/input-digests" || fail "input digest failed"
 
@@ -1277,6 +1290,31 @@ else
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
             CODE=$?
             snap_mapping_inputs after
+            ;;
+        refuse-mixed-journal-default|refuse-mixed-journal-snp|refuse-journal-default|refuse-journal-snp)
+            # Pinned journal refusals (explicit arms ahead of
+            # the generic id rows): default rows omit
+            # --profile so the staged provisional candidate
+            # refuses binding, while production rows name
+            # the profile id so the image-bound profile
+            # refuses at runtime technology on this
+            # ordinary host.
+            case "$ROW" in
+                *-snp) J_PROFILE="--profile $SNP_PROFILE_ID" ;;
+                *) J_PROFILE="" ;;
+            esac
+            case "$ROW" in
+                refuse-mixed-*) J_CAPS="attempt-trace,conversion-journal" ;;
+                *) J_CAPS="conversion-journal" ;;
+            esac
+            # shellcheck disable=SC2086
+            strace -f -qq -e trace="$STRACE_CLASSES" -s 256 \
+                -o "$OUT/strace.log" "$SHARE/memveil" record \
+                --profiles-dir "$SHARE/profiles" $J_PROFILE \
+                --duration 5 --output "$CAP" \
+                --capability "$J_CAPS" \
+                > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            CODE=$?
             ;;
         refuse-mixed-*)
             SEL="${ROW#refuse-mixed-}"

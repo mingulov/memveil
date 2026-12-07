@@ -535,6 +535,7 @@ fn journal_only_config() -> CollectorConfig {
         journal_only: true,
         journal_callers: false,
         journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+        journal_evidence_class: "source_reviewed_provisional".to_string(),
         duration_s: 1,
         ..Default::default()
     }
@@ -546,6 +547,7 @@ fn mixed_config() -> CollectorConfig {
         journal_only: false,
         journal_callers: false,
         journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+        journal_evidence_class: "source_reviewed_provisional".to_string(),
         profile_id: "matrix-mixed-profile".to_string(),
         duration_s: 1,
         ..Default::default()

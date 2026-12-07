@@ -292,8 +292,9 @@ through 6.6. 7.3 is a qualification ceiling, not a code refusal ceiling.
 Kernels above
 it still need live semantic admission and a machine-local `local-auto`
 receipt, and never become support claims without exact-artifact booted
-evidence. The planned conversion journal starts at 6.11 with BTF required;
-it is not implemented or admitted by an ordinary-channel receipt.
+evidence. The conversion journal starts at 6.11 with BTF required;
+its production profile admits only with matching runtime
+evidence, and no ordinary-channel receipt admits it.
 
 Booted 2026-11-23 with the sealed 0.2.0 build
 (seal `08bdeaed2e8646c28b1a6dda760ae9071f603816ab8e219600cb465749b890c9`,

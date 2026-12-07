@@ -772,7 +772,13 @@ fn dump_wire_corpus() {
 /// Fresh capture admitting the corpus window: epoch 1000,
 /// capture start 900, admission opened at 1000.
 fn corpus_capture(callers: bool) -> JournalCapture {
-    let mut capture = JournalCapture::new(1000, 900, JOURNAL_CANDIDATE_ID.to_string(), callers);
+    let mut capture = JournalCapture::new(
+        1000,
+        900,
+        JOURNAL_CANDIDATE_ID.to_string(),
+        "source_reviewed_provisional",
+        callers,
+    );
     capture.opened(1000).expect("admission opens");
     capture
 }
@@ -1255,6 +1261,7 @@ fn journal_only_config() -> CollectorConfig {
         journal_only: true,
         journal_callers: false,
         journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+        journal_evidence_class: "source_reviewed_provisional".to_string(),
         duration_s: 1,
         ..Default::default()
     }
@@ -1452,6 +1459,7 @@ fn mixed_close_drain_fault_still_detaches_ordinary_session() {
         journal_only: false,
         journal_callers: false,
         journal_profile: JOURNAL_CANDIDATE_ID.to_string(),
+        journal_evidence_class: "source_reviewed_provisional".to_string(),
         duration_s: 1,
         ..Default::default()
     });

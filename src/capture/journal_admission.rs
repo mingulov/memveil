@@ -8,35 +8,40 @@
 //! refusal. It performs no I/O, consults no registry, and honors
 //! no override: readiness needs an eligible kernel (the 6.11
 //! floor from the shared capability table) AND an `admitted`
-//! status word AND an exact per-leg evidence match, so a
-//! profile edit alone never admits. A zero-style result means
-//! attachment readiness only, never actual attachment or
-//! platform qualification.
+//! status word AND an exact per-leg evidence match AND, for
+//! profiles declaring a runtime technology, matching guest
+//! evidence, so a profile edit alone never admits. A zero-style
+//! result means attachment readiness only, never actual
+//! attachment or platform qualification.
 //!
 //! The refusal keeps one documented form: the bare frozen
-//! `journal_profile_not_admitted` diagnostic (or the frozen
-//! attempts/callers code for those gates) plus a fix line naming
-//! the failed gate. No hashes, paths, or lengths leak into
-//! either line.
+//! diagnostic (the binding code, the runtime-technology code,
+//! or the frozen attempts/callers code for those gates) plus a
+//! fix line naming the failed gate. No hashes, paths, or
+//! lengths leak into either line.
 //!
 //! [`gather_journal_evidence`] rebinds the evidence half at
 //! dispatch time from the live host: kernel release, machine,
-//! page size, config hash, BTF hash, and the staged object
-//! hash. Unobservable legs read empty and refuse; nothing
-//! defaults, and source metadata alone admits nothing.
+//! page size, config hash, BTF hash, the staged object hash,
+//! and the guest-technology verdict. Unobservable legs read
+//! empty and refuse; nothing defaults, and source metadata
+//! alone admits nothing.
 
 use super::collector::EXIT_REFUSAL;
 use super::run::ZLIB as GUNZIP_LIB;
 use crate::model::exposure::CAP_CONVERSION_JOURNAL;
 use crate::model::journal::{
     JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_PROFILE_NOT_ADMITTED,
-    JOURNAL_STATUS_ADMITTED, JournalSelection, journal_admission,
+    JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND, JOURNAL_STATUS_ADMITTED, JournalSelection,
+    journal_admission,
 };
 use crate::platform::artifact_files::join_root;
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
+use crate::platform::evidence::detect_environment;
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::{JournalDiscoveryFailure, JournalProfileBinding};
 use crate::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_bytes, read_live_config};
+use crate::platform::reader::open_evidence_reader;
 
 /// Runtime evidence rebound at dispatch time.
 ///
@@ -44,7 +49,10 @@ use crate::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_bytes, read_live_c
 /// zero page size mean unobservable, and any unobservable leg
 /// refuses. The release gates kernel eligibility (the 6.11
 /// floor) and is recorded for the oracle; the profile binds
-/// no release string, so it never profile-matches.
+/// no release string, so it never profile-matches. The guest
+/// verdict binds the declared runtime technology; a conflict
+/// or an empty verdict refuses whenever the profile declares
+/// one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JournalRuntimeEvidence {
     /// Live kernel release (floor-gated, never profile-matched).
@@ -59,6 +67,10 @@ pub struct JournalRuntimeEvidence {
     pub btf_sha256: String,
     /// Staged object hash, or "" when no bytes staged.
     pub object_sha256: String,
+    /// Observed guest technology, or "" when undetectable.
+    pub guest_tech: String,
+    /// Guest verdict contradiction, or "" when none.
+    pub guest_conflict: String,
 }
 
 /// Attachment readiness: which profile admitted, on what evidence.
@@ -66,6 +78,8 @@ pub struct JournalRuntimeEvidence {
 pub struct JournalReadiness {
     /// Admitted profile id.
     pub profile_id: String,
+    /// Evidence class the admitted profile declares.
+    pub evidence_class: String,
     /// The rebound evidence the decision matched.
     pub evidence: JournalRuntimeEvidence,
 }
@@ -114,10 +128,12 @@ pub fn fix_for_discovery(failure: JournalDiscoveryFailure) -> String {
 /// floor from the shared capability table, with its
 /// unknown-rule for unparseable releases), then the journal
 /// channel decides fully (status, then source, config, BTF,
-/// object bindings) before the frozen model check decides
-/// the declared attempts/callers gates. Every binding must
-/// be present on both sides and equal; null bindings and
-/// unobservable evidence refuse.
+/// object bindings, then the declared runtime technology
+/// against the rebound guest verdict) before the frozen model
+/// check decides the declared attempts/callers gates. Every
+/// binding must be present on both sides and equal; null
+/// bindings and unobservable evidence refuse. Profiles
+/// declaring no runtime technology skip that leg.
 pub fn admit_journal(
     selection: JournalSelection,
     attempts_admitted: bool,
@@ -183,6 +199,19 @@ pub fn admit_journal(
             "object binding mismatch: the profile does not bind this object",
         );
     }
+    if !binding.required_technology.is_empty()
+        && (evidence.guest_tech != binding.required_technology
+            || !evidence.guest_conflict.is_empty())
+    {
+        // The declared technology names the fix: the same
+        // image booted without its runtime evidence refuses
+        // here even when every binding leg matches.
+        let fix = format!(
+            "{} runtime evidence is not bound by the profile",
+            binding.required_technology
+        );
+        return refused(JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND, &fix);
+    }
     // Declared gates come from the frozen model check, not a
     // second copy: the runtime legs above already proved the
     // journal side, so the model decides attempts/callers with
@@ -208,16 +237,18 @@ pub fn admit_journal(
     }
     JournalDispatch::Ready(JournalReadiness {
         profile_id: binding.profile_id.clone(),
+        evidence_class: binding.evidence_class.clone(),
         evidence: evidence.clone(),
     })
 }
 
 /// Rebind the evidence half at dispatch time.
 ///
-/// Release, config, and BTF read under `root` ("" for the live
-/// host); machine and page size are host properties. The staged
-/// object bytes hash here; `None` leaves the object leg empty.
-/// Every read failure degrades to empty, which refuses.
+/// Release, config, BTF, and the guest verdict read under
+/// `root` ("" for the live host); machine and page size are
+/// host properties. The staged object bytes hash here;
+/// `None` leaves the object leg empty. Every read failure
+/// degrades to empty, which refuses.
 pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> JournalRuntimeEvidence {
     let release = std::fs::read_to_string(join_root(root, "/proc/sys/kernel/osrelease"))
         .map(|text| text.trim().to_string())
@@ -243,6 +274,13 @@ pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> Journ
         String::new()
     };
     let object_sha256 = object_bytes.map(sha256_hex).unwrap_or_default();
+    let (guest_tech, guest_conflict) = match open_evidence_reader(root) {
+        Ok(reader) => {
+            let guest = detect_environment(&reader).guest;
+            (guest.tech, guest.conflict)
+        }
+        Err(_) => (String::new(), String::new()),
+    };
     JournalRuntimeEvidence {
         release,
         architecture,
@@ -250,6 +288,8 @@ pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> Journ
         config_sha256,
         btf_sha256,
         object_sha256,
+        guest_tech,
+        guest_conflict,
     }
 }
 
@@ -262,6 +302,8 @@ mod tests {
         let binding = JournalProfileBinding {
             profile_id: "linux-7.0.14-x86-journal-provisional".to_string(),
             status: "admitted".to_string(),
+            evidence_class: "source_reviewed_provisional".to_string(),
+            required_technology: String::new(),
             architecture: "x86_64".to_string(),
             page_size: 4096,
             callers_admitted: true,
@@ -276,7 +318,18 @@ mod tests {
             config_sha256: "aa".to_string(),
             btf_sha256: "bb".to_string(),
             object_sha256: "cc".to_string(),
+            guest_tech: "ordinary".to_string(),
+            guest_conflict: String::new(),
         };
+        (binding, evidence)
+    }
+
+    fn snp_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
+        let (mut binding, mut evidence) = bound_pair();
+        binding.profile_id = "linux-7.0.14-x86-journal-snp".to_string();
+        binding.evidence_class = "admitted".to_string();
+        binding.required_technology = "snp".to_string();
+        evidence.guest_tech = "snp".to_string();
         (binding, evidence)
     }
 
@@ -295,9 +348,93 @@ mod tests {
         match dispatch {
             JournalDispatch::Ready(ready) => {
                 assert_eq!(ready.profile_id, binding.profile_id);
+                assert_eq!(ready.evidence_class, binding.evidence_class);
                 assert_eq!(ready.evidence, evidence);
             }
             JournalDispatch::Refused(refusal) => panic!("refused: {:?}", refusal),
+        }
+    }
+
+    #[test]
+    fn runtime_leg_binds_declared_technology() {
+        // SNP pair with SNP evidence admits and carries the
+        // admitted class into readiness.
+        let (binding, evidence) = snp_pair();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Ready(ready) => {
+                assert_eq!(ready.evidence_class, "admitted");
+            }
+            JournalDispatch::Refused(refusal) => panic!("refused: {:?}", refusal),
+        }
+        // The same bindings without SNP evidence refuse with
+        // the frozen runtime code: ordinary, unknown, empty,
+        // and conflicted verdicts alike.
+        for (tech, conflict) in [
+            ("ordinary", ""),
+            ("tdx", ""),
+            ("unknown", ""),
+            ("", ""),
+            ("snp", "sev-node:present vs tdx-node:present"),
+        ] {
+            let (binding, mut evidence) = snp_pair();
+            evidence.guest_tech = tech.to_string();
+            evidence.guest_conflict = conflict.to_string();
+            match admit_journal(journal_only(), false, &binding, &evidence) {
+                JournalDispatch::Refused(refusal) => {
+                    assert_eq!(refusal.exit_code, EXIT_REFUSAL, "{tech}/{conflict}");
+                    assert_eq!(
+                        refusal.reason, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND,
+                        "{tech}/{conflict}"
+                    );
+                    assert!(
+                        refusal.fix.contains("runtime"),
+                        "{tech}/{conflict}: {}",
+                        refusal.fix
+                    );
+                }
+                JournalDispatch::Ready(_) => {
+                    panic!("{tech}/{conflict} admitted without SNP evidence")
+                }
+            }
+        }
+        // No declared technology skips the leg: the
+        // provisional pair admits on ordinary evidence.
+        let (binding, evidence) = bound_pair();
+        assert!(
+            matches!(
+                admit_journal(journal_only(), false, &binding, &evidence),
+                JournalDispatch::Ready(_)
+            ),
+            "undeclared runtime leg must skip"
+        );
+    }
+
+    #[test]
+    fn runtime_leg_runs_after_binding_legs() {
+        // A binding mismatch still reports the binding code
+        // (not the runtime code) even when the runtime leg
+        // would also refuse: floor/status/bindings precede
+        // runtime in gate order.
+        let (mut binding, evidence) = snp_pair();
+        binding.object_sha256 = "zz".to_string();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PROFILE_NOT_ADMITTED);
+                assert!(refusal.fix.contains("object"), "{}", refusal.fix);
+            }
+            JournalDispatch::Ready(_) => panic!("object mismatch admitted"),
+        }
+        // Status precedes runtime the same way.
+        let (mut binding, _) = snp_pair();
+        binding.status = "unadmitted".to_string();
+        let (_, mut evidence) = snp_pair();
+        evidence.guest_tech = "ordinary".to_string();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PROFILE_NOT_ADMITTED);
+                assert!(refusal.fix.contains("not admitted"), "{}", refusal.fix);
+            }
+            JournalDispatch::Ready(_) => panic!("unadmitted status admitted"),
         }
     }
 
@@ -312,6 +449,8 @@ mod tests {
                 config_sha256: "aa".to_string(),
                 btf_sha256: "bb".to_string(),
                 object_sha256: "cc".to_string(),
+                guest_tech: "ordinary".to_string(),
+                guest_conflict: String::new(),
             };
             match admit_journal(journal_only(), false, &binding, &evidence) {
                 JournalDispatch::Refused(refusal) => {
@@ -338,6 +477,8 @@ mod tests {
                 config_sha256: "aa".to_string(),
                 btf_sha256: "bb".to_string(),
                 object_sha256: "cc".to_string(),
+                guest_tech: "ordinary".to_string(),
+                guest_conflict: String::new(),
             };
             assert!(
                 matches!(

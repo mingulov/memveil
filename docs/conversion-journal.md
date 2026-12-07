@@ -1,13 +1,17 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Conversion journal contract
 
-This is a source-reviewed **provisional** development contract. No journal
-profile is admitted for normal collection. Contract fixtures prove parsing,
-normalization and accounting boundaries, never confidential-memory behavior.
-The runtime producer, replay integration and CLI integration must use this
-contract; their existence and admission are separate checks. Normal requests
-for an unadmitted journal return collection-unavailable exit 3. There is no
-public unsafe override. Existing ordinary capture behavior remains available.
+This is a source-reviewed development contract with two profiles.
+The **provisional** candidate is the default and is never admitted
+for normal collection. The SNP **production** profile admits only
+with exact bindings plus SNP runtime evidence. Contract fixtures
+prove parsing, normalization and accounting boundaries, never
+confidential-memory behavior. The runtime producer, replay
+integration and CLI integration must use this contract; their
+existence and admission are separate checks. Requests the
+profiles cannot bind return collection-unavailable exit 3. There
+is no public unsafe override. Existing ordinary capture behavior
+remains available.
 
 ## Source meaning and admission
 
@@ -30,14 +34,20 @@ Early/boot conversion, pre-attach requests, MMIO, kexec/accept paths and other
 unobserved interfaces remain excluded.
 
 The provisional profile deliberately has null config, BTF and object hashes.
-Null is an unmet assumption, never a wildcard match. Admission requires exact
-source/config/BTF/object bindings, BTF signature agreement, all four real hooks,
-enabled SNP evidence, independent owned native tuples, window/loss checks and
-caller measurements when requested. Kernel eligibility starts at 6.11; version
-alone admits nothing. The upstream snapshot does not admit a distribution image.
-Any kprobe alternative needs its own profile and equivalent evidence; no fallback
-is implicit. The existing statically linked loader interface remains sufficient
-for the selected fentry/fexit route; no dependency revision is implied here.
+Null is an unmet assumption, never a wildcard match. The production profile
+binds its image's exact config, BTF and object hashes and declares the `snp`
+runtime technology. Admission requires exact source/config/BTF/object bindings,
+BTF signature agreement, all four real hooks, matching runtime evidence for the
+declared technology (the same image booted without it refuses), independent
+owned native tuples, window/loss checks and caller measurements when requested.
+Kernel eligibility starts at 6.11; version alone admits nothing. The upstream
+snapshot does not admit a distribution image. Binding status and evidence class
+are separate axes: status admits the mechanism, the class grades the capture
+(`source_reviewed_provisional` for candidate captures, `admitted` for
+production captures), and neither implies the other. Any kprobe alternative
+needs its own profile and equivalent evidence; no fallback is implicit. The
+existing statically linked loader interface remains sufficient for the selected
+fentry/fexit route; no dependency revision is implied here.
 
 ## Selection
 
@@ -60,7 +70,9 @@ reason after checking the requested channels against declared profile
 admission. A zero result means
 `ready_for_attachment`, never actual attachment or platform qualification.
 Provisional, unadmitted and unknown requested journal profiles return 3; an
-unrequested channel cannot cause refusal. Other ordinary capabilities retain
+explicit production selection without its runtime evidence returns 3 with the
+runtime-technology refusal instead of the binding refusal. An unrequested
+channel cannot cause refusal. Other ordinary capabilities retain
 their existing independent admission checks.
 
 ## Fixed wire

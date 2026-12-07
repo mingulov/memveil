@@ -1883,6 +1883,8 @@ pub fn render_provenance(source: &str, v: &LiveValue) -> EvidenceItem {
 struct JournalArmed {
     /// Admitted profile id.
     profile_id: String,
+    /// Evidence class the admitted profile declares.
+    evidence_class: String,
     /// Staged object bytes the native source loads.
     elf: Vec<u8>,
     /// Rebound evidence the decision matched.
@@ -1967,6 +1969,20 @@ fn push_journal_evidence(
         "journal.object.sha256".to_string(),
         rebound.object_sha256.clone(),
     ));
+    // The rebound guest verdict behind the runtime leg; unknown
+    // when undetectable (profiles declaring no technology
+    // record whatever the host showed, unjudged).
+    let technology = if rebound.guest_tech.is_empty() {
+        "unknown".to_string()
+    } else if rebound.guest_conflict.is_empty() {
+        rebound.guest_tech.clone()
+    } else {
+        format!("{}+conflict", rebound.guest_tech)
+    };
+    evidence.push(value_item(
+        "journal.runtime.technology".to_string(),
+        technology,
+    ));
 }
 
 /// Run one admitted journal-only capture.
@@ -2022,6 +2038,7 @@ fn run_journal_only<W: WriterSource>(
         journal_only: true,
         journal_callers: opts.journal_callers,
         journal_profile: ready.profile_id.clone(),
+        journal_evidence_class: ready.evidence_class.clone(),
         strict: opts.strict,
         has_attempt: false,
         ..Default::default()
@@ -2211,6 +2228,7 @@ pub fn run_collector_with<W: WriterSource>(
                 ordinary_caps = strip_journal_caps(&opts.capabilities);
                 journal_armed = Some(JournalArmed {
                     profile_id: ready.profile_id.clone(),
+                    evidence_class: ready.evidence_class.clone(),
                     elf: elf.unwrap_or_default(),
                     evidence: ready.evidence.clone(),
                 });
@@ -2456,6 +2474,7 @@ pub fn run_collector_with<W: WriterSource>(
         cfg.journal_only = false;
         cfg.journal_callers = opts.journal_callers;
         cfg.journal_profile = armed.profile_id.clone();
+        cfg.journal_evidence_class = armed.evidence_class.clone();
     }
     if let Some(boot_id) = read_boot_id(root) {
         cfg.has_boot_id = true;

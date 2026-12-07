@@ -30,6 +30,8 @@ SPEC = ROOT / "packaging" / "rpm" / "memveil.spec"
 OVERRIDES = ROOT / "packaging" / "deb" / "lintian-overrides"
 PROFILE = ROOT / "profiles" / "journal-candidates" / \
     "linux-7.0.14-x86-journal-provisional.json"
+SNP_PROFILE = ROOT / "profiles" / "journal-candidates" / \
+    "linux-7.0.14-x86-journal-snp.json"
 JOURNAL_OBJECT = "conversion_journal.bpf.o"
 
 
@@ -89,6 +91,26 @@ def main():
     for key in ("config_sha256", "btf_sha256", "object_sha256"):
         if profile.get(key) is not None:
             fail("candidate profile must leave %s null" % key)
+    # Production profile: admitted status with the admitted
+    # class, exact bindings, and the declared runtime.
+    if not SNP_PROFILE.is_file():
+        fail("production profile missing: %s" % SNP_PROFILE)
+    try:
+        snp = json.loads(SNP_PROFILE.read_text())
+    except ValueError as exc:
+        fail("production profile is not JSON: %s" % exc)
+    if snp.get("profile_id") != SNP_PROFILE.stem:
+        fail("production profile id must match its filename")
+    if snp.get("status") != "admitted":
+        fail("production profile must be admitted")
+    if snp.get("evidence_class") != "admitted":
+        fail("production profile must carry the admitted class")
+    if snp.get("runtime_technology") != "snp":
+        fail("production profile must declare the snp runtime")
+    for key in ("config_sha256", "btf_sha256", "object_sha256"):
+        value = snp.get(key)
+        if not isinstance(value, str) or len(value) != 64:
+            fail("production profile must bind %s" % key)
     for path, needle in (
             (TARBALL, 'for base, dirs, files in os.walk(os.path.join(root, "profiles"))'),
             (DEB, "os.path.join(bundle, \"profiles\")")):
@@ -108,7 +130,7 @@ def main():
         fail("fixture reports must be 12 with `duplicate` reportless")
     print("journal packaging: 15-entry payload declared (bpf object + "
           "candidate profile); 13-scenario / 12-report fixture shape "
-          "reconciled; candidate unadmitted")
+          "reconciled; candidate unadmitted, production admitted")
 
 
 if __name__ == "__main__":

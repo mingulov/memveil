@@ -250,6 +250,7 @@ fn normalization_sequence_and_unknown_counters() {
         23,
         10,
         "linux-7.0.14-x86-journal-provisional".to_string(),
+        "source_reviewed_provisional",
         false,
     );
     let mut counters = vec![0u64; JOURNAL_NATIVE_COUNTERS];

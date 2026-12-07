@@ -22,7 +22,9 @@
 use memveil::capture::live::{AppendOut, CreateOut, FinalOut, GroupOut, WriterSource};
 use memveil::capture::run::{RecordOptions, run_collector_with};
 use memveil::platform::hash::sha256_hex;
-use memveil::platform::journal_profile::{JOURNAL_CANDIDATE_ID, discover_journal_binding};
+use memveil::platform::journal_profile::{
+    JOURNAL_CANDIDATE_ID, JOURNAL_SNP_ID, discover_journal_binding, parse_journal_binding,
+};
 use memveil::platform::narrow::{MAX_NARROW_BTF_BYTES, read_live_bytes, read_live_config};
 
 /// SNP production profile id (frozen by the green commit as
@@ -240,6 +242,74 @@ fn snp_body(config: &str, btf: &str, object: &str, arch: &str, pages: u64) -> St
     assert!(trimmed.ends_with('}'), "candidate shape keeps one document");
     let inner = &trimmed[..trimmed.len() - 1];
     format!("{inner},\n  \"runtime_technology\": \"snp\"\n}}\n")
+}
+
+#[test]
+fn shipped_snp_profile_parses_admitted_and_bound() {
+    // The carried SNP production file parses under the frozen
+    // id, carries admitted status with the admitted class, and
+    // binds every leg (no null stays null-bound).
+    assert_eq!(JOURNAL_SNP_ID, SNP_ID);
+    let body = std::fs::read_to_string(format!("profiles/journal-candidates/{SNP_ID}.json"))
+        .expect("carried SNP profile reads");
+    let binding = parse_journal_binding(body.as_bytes()).expect("carried SNP profile parses");
+    assert_eq!(binding.profile_id, SNP_ID);
+    assert_eq!(binding.status, "admitted");
+    assert_eq!(binding.evidence_class, "admitted");
+    assert_eq!(binding.required_technology, "snp");
+    assert!(!binding.config_sha256.is_empty());
+    assert!(!binding.btf_sha256.is_empty());
+    assert!(!binding.object_sha256.is_empty());
+}
+
+#[test]
+fn cross_shaped_documents_match_neither_arm() {
+    // A provisional id carrying the technology field, and an
+    // SNP id without it, are both invalid: the field is
+    // present in exactly one shape, never silently dropped.
+    let root = scratch("cross");
+    let Some((_release, arch, pages, config, btf)) = live_bindings() else {
+        eprintln!("skip: live config/BTF unmeasurable on this host");
+        return;
+    };
+    let (_obj_path, obj_sha) = garbage_object(&root);
+    let lane = root.join("journal-candidates");
+    std::fs::create_dir_all(&lane).expect("candidates dir");
+    let provisional_plus = candidate_body()
+        .replacen("\"status\": \"unadmitted\"", "\"status\": \"admitted\"", 1)
+        .trim_end()
+        .strip_suffix('}')
+        .expect("candidate shape keeps one document")
+        .to_string()
+        + ",\n  \"runtime_technology\": \"snp\"\n}\n";
+    let file = lane.join("cross-provisional.json");
+    std::fs::write(&file, &provisional_plus).expect("cross body");
+    assert!(
+        discover_journal_binding(
+            root.to_str().expect("utf-8"),
+            file.to_str().expect("utf-8"),
+            true
+        )
+        .is_err(),
+        "provisional id with a technology field must fail closed"
+    );
+    let snp_minus = snp_body(&config, &btf, &obj_sha, &arch, pages).replacen(
+        ",\n  \"runtime_technology\": \"snp\"\n}",
+        "\n}",
+        1,
+    );
+    let file = lane.join("cross-snp.json");
+    std::fs::write(&file, &snp_minus).expect("cross body");
+    assert!(
+        discover_journal_binding(
+            root.to_str().expect("utf-8"),
+            file.to_str().expect("utf-8"),
+            true
+        )
+        .is_err(),
+        "SNP id without the technology field must fail closed"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
