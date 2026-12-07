@@ -688,11 +688,11 @@ def _exec_ssh(lease, remote_argv, timeout, text_mode, stdin, shape):
     `stdin` unchanged.
 
     Timeout: a FRESH scrubbed `TimeoutExpired`
-    raises `from None` (the R30 rule — the original
-    traceback's `subprocess.py` frames hold raw
-    partial guest output as locals). Type, cmd, and
-    timeout are unchanged; only the traceback is
-    clean.
+    raises `from None` (the traceback-scrub rule —
+    the original traceback's `subprocess.py` frames
+    hold raw partial guest output as locals). Type,
+    cmd, and timeout are unchanged; only the
+    traceback is clean.
 
     Decode: guest bytes the gate consumes as text
     MUST be valid UTF-8 — undecodable bytes are
