@@ -1924,7 +1924,7 @@ fn check_record_budget(max_events_bytes: u64) -> Option<RunResult> {
 /// verbatim and is never root-joined, else the embedded
 /// channel artifact. Unreadable or absent resolves to None,
 /// which refuses at the object binding.
-fn resolve_journal_object(explicit: &str) -> Option<Vec<u8>> {
+pub(crate) fn resolve_journal_object(explicit: &str) -> Option<Vec<u8>> {
     if !explicit.is_empty() {
         return std::fs::read(explicit).ok();
     }

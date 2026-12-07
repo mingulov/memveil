@@ -600,7 +600,9 @@ fingerprints. See docs/support.md.
     const DOCTOR_HELP: &str = r#"usage: memveil doctor [--json] [--profiles-dir DIR]
        [--capability LIST] [--object PATH]
        [--lc-object PATH] [--cp-object PATH]
-       [--bridge PATH] [--load-check]
+       [--bridge PATH] [--profile ID|PATH]
+       [--journal-object PATH] [--journal-callers]
+       [--load-check]
 
 Ask whether this machine can be measured: the common case is
 memveil doctor (passive, no root needed), which judges every
@@ -613,6 +615,9 @@ Profiles resolve from the executable location, never from
 the caller's working directory.
 Passive by default: no BPF load, no bridge access;
 --load-check loads every requested object without attaching.
+conversion-journal selects only global wrapper requests/results.
+--profile, --journal-object and --journal-callers judge the
+journal row only, with record's selection/admission semantics.
 
   --json            print the doctor-v0.1.1 JSON report.
   --profiles-dir DIR
@@ -633,6 +638,13 @@ artifact overrides (rarely needed):
                     embedded).
   --bridge PATH     bridge file hashed into load-check
                     receipt binding (default: linked loader).
+  --profile ID|PATH journal profile selection (default:
+                    provisional candidate).
+  --journal-object PATH
+                    journal channel object (default:
+                    embedded).
+  --journal-callers judge the journal row with bounded
+                    caller processing (default: off).
 
 Example:
   memveil doctor
@@ -647,6 +659,10 @@ Example:
 conversion-journal selects only global wrapper requests/results.
 Mixed lists also select attempts. Journal callers are off by default.
 Provisional journal profiles refuse with exit 3; no unsafe override.
+Qualify mints local receipts for ordinary channels only:
+journal requests refuse with exit 3 (judge journal admission
+with record or doctor instead). Receipts stay machine-local;
+they never claim broader qualification.
 
 Prove this host can be measured (needs root): the common
 case is sudo memveil qualify --output DIR --object PATH

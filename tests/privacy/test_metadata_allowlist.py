@@ -145,12 +145,13 @@ OBSERVER_FROZEN = {
 # --strict: parse_report_args/parse_top_args/parse_record_args select partial-evidence exit policy.
 # --profile-id: cli/bind.rs parse_bind_args names the profile being generated.
 # These existing selectors add no collection, environment or payload source.
-# --journal-object: cli/record.rs + cli/qualify.rs (+ top live
-# forwarding) select the journal object override for an explicit
-# path. --journal-callers: the same parsers enable bounded caller
-# classification. Both require conversion-journal (parse-time
-# refusal otherwise), add no data source beyond the journal
-# channel, and never export addresses, frames, or task names.
+# --journal-object: cli/record.rs + cli/qualify.rs + cli/doctor.rs
+# (+ top live forwarding) select the journal object override
+# for an explicit path. --journal-callers: the same parsers
+# enable bounded caller classification. Both require
+# conversion-journal (parse-time refusal otherwise), add no
+# data source beyond the journal channel, and never export
+# addresses, frames, or task names.
 ALLOWED_FLAGS = {
     "--allow-partial", "--bridge", "--capability", "--cp-object",
     "--device", "--duration", "--format", "--full", "--help",

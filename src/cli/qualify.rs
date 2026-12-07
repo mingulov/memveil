@@ -248,6 +248,10 @@ pub fn qualify_usage() -> String {
         "conversion-journal selects only global wrapper requests/results.\n",
         "Mixed lists also select attempts. Journal callers are off by default.\n",
         "Provisional journal profiles refuse with exit 3; no unsafe override.\n",
+        "Qualify mints local receipts for ordinary channels only:\n",
+        "journal requests refuse with exit 3 (judge journal admission\n",
+        "with record or doctor instead). Receipts stay machine-local;\n",
+        "they never claim broader qualification.\n",
         "\n",
         "Prove this host can be measured (needs root): the common\n",
         "case is sudo memveil qualify --output DIR --object PATH\n",
@@ -460,6 +464,8 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
         if cap == CAP_CONVERSION_OBSERVE {
             return refuse_plan("capability conversion-observe has no record channel".to_string());
         }
+        // Qualify covers ordinary channels only (see the
+        // usage): journal plans refuse with the frozen reason.
         if cap == CAP_CONVERSION_JOURNAL {
             return refuse_plan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
         }
@@ -980,7 +986,9 @@ fn missing_channel_object(
 /// before any receipt exists.
 pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -> i64 {
     // Admission precedes every pin and the smoke: journal requests
-    // stop here with the frozen reason, creating nothing.
+    // stop here with the frozen reason, creating nothing. Qualify
+    // covers ordinary channels only (documented in the usage);
+    // journal admission is judged by record and doctor.
     let selection = match collection_selection(
         &opts.capabilities,
         opts.journal_callers,

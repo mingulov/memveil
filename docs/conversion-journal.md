@@ -63,7 +63,11 @@ means normal object discovery. It requires the journal. `--journal-callers`
 requires the journal and enables bounded caller processing; it is off by default.
 `--device` is invalid with journal-only (exit 2). In mixed captures it filters
 ordinary DMA metrics only; journal observations remain global. Help, doctor,
-qualify, record and live top must expose the same selection/admission semantics.
+record and live top must expose the same selection/admission semantics.
+Qualify is the documented exception: it mints local receipts for ordinary
+channels only and refuses journal requests with exit 3 (judge journal
+admission with record or doctor instead); its receipts stay machine-local
+and never claim broader qualification.
 The pure `select_journal` model (`src/model/journal.rs`) freezes these rules
 for CLI integration. `journal_admission` returns an exit code and fixed
 reason after checking the requested channels against declared profile
