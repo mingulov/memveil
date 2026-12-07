@@ -548,12 +548,12 @@ mod tests {
 
     #[test]
     fn fixed_object_charge_matches_frozen_formula() {
-        // The B0 accounting formula applied to the fixed
-        // eight-map geometry: ringbuf at byte size; array and
-        // hash at max entries times key plus value (keys
-        // count); per-CPU values times the possible-CPU
-        // count. Any geometry drift breaks this pin, and the
-        // catalog declaration must match it exactly.
+        // The map-set aggregate accounting rule applied to the
+        // fixed eight-map geometry: ringbuf at byte size; array
+        // and hash at max entries times key plus value (keys
+        // count); per-CPU values times the possible-CPU count.
+        // Any geometry drift breaks this pin, and the catalog
+        // declaration must match it exactly.
         let mut nonpercpu: u64 = 0;
         let mut percpu_per_cpu: u64 = 0;
         for (name, map_type, key, value, max) in EXPECTED_MAPS {

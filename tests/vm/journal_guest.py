@@ -457,7 +457,7 @@ def main(argv=None):
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--retain-seconds", type=int, default=1)
     parser.add_argument("--tracer", default=None,
-                        help="controller-resolved tracer executable")
+                        help="absolute path to the tracer executable")
     args = parser.parse_args(argv)
     try:
         if args.self_check and not args.collect:

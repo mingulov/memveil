@@ -103,8 +103,15 @@ matching module bytes, readable BTF and the bpftrace version pinned in
 ```sh
 MEMVEIL_OWNED_REGION_GUEST=1 python3 tests/confidential/owned_region.py \
   --module tests/kernel/memveil_region_oracle.ko \
-  --output /owned-export/region-transport --pages 3 --cycles 3 --retain-seconds 1
+  --output /owned-export/region-transport --pages 3 --cycles 3 --retain-seconds 1 \
+  --tracer /usr/bin/bpftrace
 ```
+
+Measure the tracer path on the guest first (`command -v bpftrace`,
+then `readlink -f` to canonicalize) and substitute it for
+`/usr/bin/bpftrace` above. The runner requires an absolute path to a
+regular file and refuses a missing, relative, or bare-name tracer
+before any collection.
 
 The output directory must not exist. The runner does not boot guests,
 change policy, install packages, read kernel logs or force module removal.

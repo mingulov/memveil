@@ -173,8 +173,9 @@ mod tests {
         // Shipping record asserts no owned module, so the
         // owned labels stay zeroed (unresolved) even when
         // uniquely present, while the other eight resolve.
-        // The Leg C witness relies on this shape: driven
-        // tuples carry unresolved callers, attributed by
+        // The shipping conversion witness relies on this
+        // shape: driven tuples carry unresolved callers,
+        // attributed by
         // exact ordered tuple-sequence agreement plus the
         // independent tracer counters, never by an owned
         // label.

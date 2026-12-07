@@ -394,7 +394,8 @@ def main():
     parser.add_argument('--cycles', type=int, default=3)
     parser.add_argument('--retain-seconds', type=int, default=1)
     parser.add_argument('--tracer', default=None,
-                        help='controller-resolved tracer executable (transport only)')
+                        help='absolute path to the tracer executable '
+                             '(transport only; required)')
     parser.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--epoch', type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
