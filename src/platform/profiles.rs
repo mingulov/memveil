@@ -6011,11 +6011,7 @@ mod tests {
             .as_bytes(),
         )
         .expect("parses");
-        let v = verify_live_interfaces(
-            &fx("kernel-38"),
-            &doc,
-            &caps_of(&["mapping-lifecycle"]),
-        );
+        let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["mapping-lifecycle"]));
         assert!(!v.ok);
         assert_eq!(v.code, "layout-missing");
     }
@@ -6093,11 +6089,7 @@ mod tests {
             .as_bytes(),
         )
         .expect("parses");
-        let v = verify_live_interfaces(
-            &fx("kernel-38"),
-            &doc,
-            &caps_of(&["mapping-lifecycle"]),
-        );
+        let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["mapping-lifecycle"]));
         assert!(v.ok);
         assert_eq!(v.reason, "");
     }

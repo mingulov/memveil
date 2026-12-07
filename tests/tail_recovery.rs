@@ -353,12 +353,7 @@ fn duplicate_map_operation_is_definitive_on_the_read_path() {
         max_line_bytes: tail.len() + 2,
         max_events_bytes: 1 << 26,
     };
-    let mut reader = read_capture(
-        dir.to_str().expect("utf8 dir"),
-        true,
-        limits,
-    )
-    .expect("open");
+    let mut reader = read_capture(dir.to_str().expect("utf8 dir"), true, limits).expect("open");
     let mut count = 0;
     let outcome = loop {
         match reader.has_more() {

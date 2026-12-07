@@ -68,8 +68,7 @@ pub fn journey_opted_out() -> bool {
 }
 
 /// Shared opt-out skip reason, worded identically everywhere.
-pub const OPT_OUT_REASON: &str =
-    "MV_RUSTPKG_JOURNEY=0 opts out of the privileged journey";
+pub const OPT_OUT_REASON: &str = "MV_RUSTPKG_JOURNEY=0 opts out of the privileged journey";
 
 /// Install-journey entry verdict.
 #[derive(Debug, PartialEq, Eq)]
