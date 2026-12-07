@@ -28,7 +28,8 @@ of this runbook.
   (override `KDIR` when the guest kernel differs). Per run,
   check its vermagic names the booted kernel before staging:
   `modinfo -F vermagic tests/kernel/memveil_dma_oracle.ko`
-  must equal `uname -r`. Rebuild when the host kernel moves.
+  must start with `uname -r` (trailing flags vary).
+  Rebuild when the host kernel moves.
 
 ## Staging (per run, under `build/vm/p10-<row>/`)
 
