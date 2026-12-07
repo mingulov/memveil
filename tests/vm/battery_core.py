@@ -260,25 +260,27 @@ def build_release(repo):
     rebuild versus fresh incrementally, so unchanged
     trees restage fast. Dirty trees refuse before any
     build; the checkout toolchain pin wins over any
-    session-wide override. The stamp carries the built
-    executable's path and digest from Cargo's reported
-    target directory (same env as the build, so config
-    `build.target-dir`, `CARGO_BUILD_TARGET_DIR`, and
-    `CARGO_TARGET_DIR` all resolve as the build did),
-    so staging copies the executable the successful
-    build produced and refuses a swap. Returns the
-    build stamp.
+    session-wide override. The stamp carries the path
+    and digest of the executable the successful build
+    reported (same env throughout, so target-dir
+    overrides and target triples resolve as the build
+    did), so staging copies the executable the
+    successful build produced and refuses a swap.
+    Returns the build stamp.
     """
     head = core.assert_clean_tree(repo)
     env = core.cargo_env()
-    proc = core.run(["cargo", "build", "--release", "--locked"],
+    proc = core.run(["cargo", "build", "--release", "--locked",
+                     "--message-format=json"],
                     cwd=repo, timeout=1800, env=env)
     if proc.returncode != 0:
         raise ValueError("release build failed: %s"
                          % (proc.stderr.strip()[-2000:]))
-    binary = os.path.join(
-        core.cargo_target_dir(repo, env=env),
-        "release", "memveil")
+    binary = core.reported_executable_under_target_dir(
+        core.built_executable(
+            proc.stdout,
+            os.path.join(repo, "Cargo.toml"), "memveil"),
+        repo, env)
     if not os.path.isfile(binary):
         raise ValueError("release binary missing after build: %s"
                          % binary)

@@ -4904,6 +4904,38 @@ def _stub_toolchain(tmp_path):
         "  printf '{\"target_directory\":\"%%s\"}\\n' \"$target\"\n"
         "  exit 0\n"
         "fi\n"
+        "if [ \"$1\" = \"build\" ]; then\n"
+        # Faithful miniature of cargo's executable report:
+        # the build env overrides win in cargo's precedence
+        # order, and a target triple qualifies the bindir
+        # below the reported base. Both owned binaries are
+        # reported; the caller selects its own.
+        "  if [ -n \"${CARGO_BUILD_TARGET_DIR:-}\" ]; then\n"
+        "    base=\"$CARGO_BUILD_TARGET_DIR\"\n"
+        "  elif [ -n \"${CARGO_TARGET_DIR:-}\" ]; then\n"
+        "    base=\"$CARGO_TARGET_DIR\"\n"
+        "  else\n"
+        "    base=\"$(pwd)/target\"\n"
+        "  fi\n"
+        "  if [ -n \"${CARGO_BUILD_TARGET:-}\" ]; then\n"
+        "    bindir=\"$base/$CARGO_BUILD_TARGET/release\"\n"
+        "  else\n"
+        "    bindir=\"$base/release\"\n"
+        "  fi\n"
+        "  printf '{\"reason\":\"compiler-artifact\","
+        "\"package_id\":\"path+file:///stub/memveil#memveil@0.3.0\","
+        "\"manifest_path\":\"%%s/Cargo.toml\","
+        "\"target\":{\"kind\":[\"bin\"],\"name\":\"memveil\"},"
+        "\"executable\":\"%%s/memveil\",\"fresh\":true}\\n' "
+        "\"$(pwd)\" \"$bindir\"\n"
+        "  printf '{\"reason\":\"compiler-artifact\","
+        "\"package_id\":\"path+file:///stub/consumer"
+        "#memveil-stress-consumer@0.0.0\","
+        "\"manifest_path\":\"%%s/Cargo.toml\","
+        "\"target\":{\"kind\":[\"bin\"],\"name\":\"stress-consume\"},"
+        "\"executable\":\"%%s/stress-consume\",\"fresh\":true}\\n' "
+        "\"$(pwd)\" \"$bindir\"\n"
+        "fi\n"
         "echo \"cargo-stub 0.0.0\"\n"
         "exit ${STUB_CARGO_EXIT:-0}\n" % log)
     (bindir / "rustc").write_text(
@@ -5266,7 +5298,7 @@ def test_build_release_uses_pinned_locked_recipe(tmp_path, monkeypatch):
     stamp = core.build_release(str(repo))
     calls = log.read_text().splitlines()
     assert calls[0] == "cargo pwd=%s argv=build --release --locked " \
-        "rustup=unset" % repo, calls
+        "--message-format=json rustup=unset" % repo, calls
     assert stamp["source_commit"] == "e" * 40, stamp
     assert stamp["tree_clean"] is True, stamp
 
