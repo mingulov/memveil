@@ -1,22 +1,25 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Exposure coverage beyond SWIOTLB
 
-This document freezes what the 0.3.0 exposure
-capabilities (census, mapping-inventory) cover, what each
-claim requires, and what stays unknown. Wider security
-families moved to the 0.4.0 backlog when 0.3.0's scope
-froze. The machine-readable companion is the
+This document describes what the exposure
+capabilities cover, what each claim requires, and what
+stays unknown: census and mapping-inventory shipped in
+0.3.0, and exposure-context lands during 0.4.0
+development. Wider security families moved to the
+0.4.0 backlog when 0.3.0's scope froze. The
+machine-readable companion is the
 [exposure catalog](../profiles/exposure/catalog.json):
 capability, source, platform, record, reason, reservation,
 exit and scenario entries. The two stay in lockstep; when
 they disagree, the catalog wins and this document is fixed.
 
-The `census` and `mapping-inventory` capabilities
-ship: `record --capability census` runs a hookless
+The `census`, `mapping-inventory`, and
+`exposure-context` capabilities ship:
+`record --capability census` runs a hookless
 sweep on profiles that declare it (candidate status:
 pool files and event counts are read passively,
 semantics unproven) and writes a 0.3.0 session with a
-coverage row plus byte and count baseline samples, and
+coverage row plus byte and count baseline samples,
 `record --capability mapping-inventory` runs a hookless
 mapping scan on profiles that declare it (candidate
 status: `/proc/iomem` and bus listings are read
@@ -26,12 +29,23 @@ and one fact event per label-matched MMIO/DAX entry:
 classes match kernel label keywords (labels are
 hints, classes are closed), regions with unmatched
 labels stay out of scope and uncounted, and the flat
-scan counts nested entries separately. The other five
-capabilities below parse and refuse as having no record
-channel (exit 3) until their adapters land with test
-evidence on an admitted cell; the reserved journal
-names refuse the same way. Ordinary-Linux evidence
-never qualifies a confidential-guest claim.
+scan counts nested entries separately, and
+`record --capability exposure-context` runs a hookless
+egress resample on profiles that declare it (candidate
+status: swap, dump, hibernation, and module control
+files are read passively at open, one-second
+resamples, and close, semantics unproven) and writes a
+0.3.0 session with a coverage row, a count baseline
+sample, and one fact event per control sample: denied
+reads stay unknown, missed ticks read as explicit
+interval gaps, and the channel, nic, and device
+controls have no live source and stay explicit gaps.
+The other four capabilities below parse and refuse as
+having no record channel (exit 3) until their adapters
+land with test evidence on an admitted cell; the
+reserved journal names refuse the same way.
+Ordinary-Linux evidence never qualifies a
+confidential-guest claim.
 
 ## Capability families
 
@@ -239,8 +253,8 @@ differently:
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
 | Journal (opt-in) | `conversion-observe`, `conversion-journal` | Never required, and never implied by the default or `all` | Parses, then refuses: no record channel exists yet |
-| Shipped exposure | `census`, `mapping-inventory` | None: a hookless sweep or scan attaches nothing and needs no attempt base | Selects on profiles declaring it (candidate); exposure-only runs record no attempts |
-| Planned exposure | `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces`, `exposure-context` | None yet | Parses, then refuses: no record channel exists yet |
+| Shipped exposure | `census`, `mapping-inventory`, `exposure-context` | None: a hookless sweep, scan, or resample attaches nothing and needs no attempt base | Selects on profiles declaring it (candidate); exposure-only runs record no attempts |
+| Planned exposure | `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces` | None yet | Parses, then refuses: no record channel exists yet |
 
 Any selection containing an ordinary channel keeps the
 existing attempt dependency, as does legacy input on an

@@ -609,14 +609,16 @@ pub fn kernel_gate(
     }
     // Hookless requests skip the tracing stack: census
     // reads pool files and persisted counters, mapping
-    // reads /proc and sysfs snapshots, never tracefs,
-    // ftrace, or BPF hooks. Any other capability keeps
-    // the full gate; future hookless caps extend the
-    // skip set.
+    // reads /proc and sysfs snapshots, and
+    // exposure-context resamples control files, never
+    // tracefs, ftrace, or BPF hooks. Any other
+    // capability keeps the full gate; future hookless
+    // caps extend the skip set.
     let mut want_tracing = false;
     for cap in caps {
         if cap != crate::model::exposure::CAP_CENSUS
             && cap != crate::model::exposure::CAP_MAPPING_INVENTORY
+            && cap != crate::model::exposure::CAP_EXPOSURE_CONTEXT
         {
             want_tracing = true;
             break;
@@ -896,8 +898,8 @@ mod tests {
         assert!(!ed.ok);
         assert!(ed.unknown);
         assert_eq!(ed.code, "tracefs-denied");
-        // Hookless census skips the tracing stack: no
-        // lockdown, ftrace, tracefs, or BTF demand.
+        // Every hookless id skips the tracing stack:
+        // no lockdown, ftrace, tracefs, or BTF demand.
         for name in [
             "lockdown-conf",
             "notracing-config",
@@ -908,11 +910,19 @@ mod tests {
             "tracefs-hidden",
             "events-denied",
         ] {
-            let v = gate_of(name, &census_only());
-            assert!(v.ok, "{name}: {}", v.reason);
+            for cap in ["census", "mapping-inventory", "exposure-context"] {
+                let v = gate_of(name, &one_cap(cap));
+                assert!(v.ok, "{name}/{cap}: {}", v.reason);
+            }
         }
         let btf = gate_of("btf-absent-config", &census_only());
         assert!(btf.ok, "census needs no BTF: {}", btf.reason);
+        let context_btf = gate_of("btf-absent-config", &one_cap("exposure-context"));
+        assert!(
+            context_btf.ok,
+            "context needs no BTF: {}",
+            context_btf.reason
+        );
         let b = gate_of("base", &all_caps());
         assert!(b.ok);
     }

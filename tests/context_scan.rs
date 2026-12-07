@@ -12,9 +12,9 @@
 
 use memveil::analysis::exposure_context::{ContextFact, MAX_SAMPLES};
 use memveil::capture::exposure_context_scan::{
-    ContextInputs, SwapRow, TickRecord, build_coverage, build_unavailable_coverage,
-    classify_tick, project_facts, read_inputs, scan_ticks, INTERVAL_TICKS, MAX_CONTEXT_SAMPLES,
-    MAX_SWAP_ENTRIES, MAX_TICK_SAMPLES,
+    ContextInputs, INTERVAL_TICKS, MAX_CONTEXT_SAMPLES, MAX_SWAP_ENTRIES, MAX_TICK_SAMPLES,
+    SwapRow, TickRecord, build_coverage, build_unavailable_coverage, classify_tick, project_facts,
+    read_inputs, scan_ticks,
 };
 use memveil::capture::mapping_scan::{CoverageCtx, SourceRead};
 use memveil::platform::reader::open_evidence_reader;
@@ -245,7 +245,10 @@ fn classify_denied_inputs_yield_denied_samples() {
         .iter()
         .map(|sample| sample.sample_id.as_str())
         .collect();
-    assert_eq!(ids, vec!["swap-0-0", "dump-0-1", "hibernation-0-2", "module-0-3"]);
+    assert_eq!(
+        ids,
+        vec!["swap-0-0", "dump-0-1", "hibernation-0-2", "module-0-3"]
+    );
     for sample in &out.samples {
         assert_eq!(sample.native, -13, "{}", sample.control);
         assert!(sample.detail.is_empty(), "{}", sample.control);
@@ -281,11 +284,7 @@ fn classify_failed_inputs_skip_their_tick() {
     };
     let out = classify_tick(&partial, 1);
     assert_eq!(out.skipped, 2);
-    let controls: Vec<&str> = out
-        .samples
-        .iter()
-        .map(|sample| sample.control)
-        .collect();
+    let controls: Vec<&str> = out.samples.iter().map(|sample| sample.control).collect();
     assert_eq!(controls, vec!["hibernation", "module"]);
 }
 
@@ -586,7 +585,10 @@ fn scan_clean_ticks_build_exact_facts() {
     // no span exceeds the unit interval, nothing is lost.
     assert_eq!(INTERVAL_TICKS, 1);
     let clean = clean_inputs();
-    let records = vec![tick_record(&clean, 0, 5000), tick_record(&clean, 1, 1_000_005_000)];
+    let records = vec![
+        tick_record(&clean, 0, 5000),
+        tick_record(&clean, 1, 1_000_005_000),
+    ];
     let scan = scan_ticks(&records, "cap-1", false).expect("clean ticks scan");
     assert_eq!(scan.status, "partial");
     assert_eq!(scan.residual, "no-safe-source");
@@ -609,7 +611,10 @@ fn scan_clean_ticks_build_exact_facts() {
     }
     assert_eq!(facts[0].evidence_id, "swap-0-0");
     assert_eq!(facts[0].kind, "swap-file-unknown-resolved-swapfile");
-    assert_eq!((facts[0].observed_start, facts[0].observed_end), (5000, 5000));
+    assert_eq!(
+        (facts[0].observed_start, facts[0].observed_end),
+        (5000, 5000)
+    );
     assert_eq!(facts[0].operation_id, "egress-sample-0");
     assert_eq!(facts[4].evidence_id, "swap-1-0");
     assert_eq!(
@@ -632,7 +637,10 @@ fn scan_between_samples_change_proves_gap_handling() {
         ..clean_inputs()
     };
     assert_eq!(classify_tick(&failed_inputs(), 1).skipped, 4);
-    let records = vec![tick_record(&active, 0, 1000), tick_record(&idle, 2, 2_000_001_000)];
+    let records = vec![
+        tick_record(&active, 0, 1000),
+        tick_record(&idle, 2, 2_000_001_000),
+    ];
     let scan = scan_ticks(&records, "cap-1", false).expect("scans");
     assert_eq!(scan.visited, 7);
     assert_eq!(scan.returned, 7);
@@ -820,7 +828,10 @@ fn build_coverage_pins_row_and_sample() {
     assert_eq!(coverage.phase, "observed");
     assert_eq!(coverage.status, "partial");
     assert_eq!(coverage.reason, "no-safe-source");
-    assert_eq!((coverage.window_start_ns, coverage.window_end_ns), (100, 200));
+    assert_eq!(
+        (coverage.window_start_ns, coverage.window_end_ns),
+        (100, 200)
+    );
     assert_eq!(coverage.quality[0].status, "partial");
     assert_eq!(coverage.quality[0].loss, Some(0));
     assert_eq!(coverage.quality[1].status, "partial");

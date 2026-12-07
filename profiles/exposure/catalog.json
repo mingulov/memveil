@@ -114,7 +114,7 @@
   "request_refusals": {
     "conversion-journal": {"exit": 3, "reason": "Parses; refuses as having no record channel."},
     "conversion-observe": {"exit": 3, "reason": "Parses; refuses as having no record channel."},
-    "planned-exposure": {"exit": 3, "reason": "Parses; refuses as having no record channel until the adapter ships.", "applies_to": ["object-lifetimes", "dma-paths", "shared-buffers", "host-interfaces", "exposure-context"]}
+    "planned-exposure": {"exit": 3, "reason": "Parses; refuses as having no record channel until the adapter ships.", "applies_to": ["object-lifetimes", "dma-paths", "shared-buffers", "host-interfaces"]}
   },
   "platforms": [
     {
@@ -1487,6 +1487,110 @@
           "workload": "both-loader selection with declared over-budget charges",
           "oracle": "guard accounting record plus loader-marker timeline"
         }
+      },
+      {
+        "key": "exposure-context-egress-controls-ordinary-linux-7.2-pos",
+        "revision": 1,
+        "id": "exposure-context-egress-controls-ordinary-linux-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "exposure-context",
+        "source": "egress-controls",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Resampled facts match the independent timeline tick for tick; state only, never an exfiltration verdict.",
+        "evidence": {
+          "workload": "record --capability mapping-inventory,exposure-context over the live guest with an independently configured swapfile (created plus swapon mid-window, sampled active, swapoff with verified cleanup)",
+          "oracle": "independent live reads of /proc/swaps plus the kexec, power, and module control files with an independent swapon and swapoff timeline"
+        }
+      },
+      {
+        "key": "exposure-context-egress-controls-ordinary-linux-5.15-refuse-binding",
+        "revision": 1,
+        "id": "exposure-context-egress-controls-ordinary-linux-5.15-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "exposure-context",
+        "source": "egress-controls",
+        "platform": "ordinary-linux",
+        "kernel": "5.15",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "reason_class": "floor-6.0",
+          "note": "Product reason names the 6.0 floor."
+        },
+        "runner": [
+          "kernel-matrix:5.15"
+        ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "exposure-context-egress-controls-ordinary-linux-6.0-pos",
+        "revision": 1,
+        "id": "exposure-context-egress-controls-ordinary-linux-6.0-pos-r1",
+        "supersedes": null,
+        "capability": "exposure-context",
+        "source": "egress-controls",
+        "platform": "ordinary-linux",
+        "kernel": "6.0",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:6.0"
+        ],
+        "note": "Hookless resample needs no tracing interfaces.",
+        "evidence": {
+          "workload": "matrix-runner context workload",
+          "oracle": "independent live reads of the control files"
+        }
+      },
+      {
+        "key": "exposure-context-egress-controls-ordinary-linux-7.3-pos",
+        "revision": 1,
+        "id": "exposure-context-egress-controls-ordinary-linux-7.3-pos-r1",
+        "supersedes": null,
+        "capability": "exposure-context",
+        "source": "egress-controls",
+        "platform": "ordinary-linux",
+        "kernel": "7.3",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "kernel-matrix:7.3"
+        ],
+        "note": "Ceiling-row positive.",
+        "evidence": {
+          "workload": "matrix-runner context workload",
+          "oracle": "independent live reads of the control files"
+        }
+      },
+      {
+        "key": "exposure-context-exposure-context-ordinary-linux-7.2-refuse-atomic",
+        "revision": 2,
+        "id": "exposure-context-exposure-context-ordinary-linux-7.2-refuse-atomic-r2",
+        "supersedes": "exposure-context-exposure-context-ordinary-linux-7.2-refuse-atomic-r1",
+        "capability": "exposure-context",
+        "source": "exposure-context",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-atomic",
+        "expected": {
+          "verdict": "justified-inapplicable"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Superseded by the shipped exposure-context adapter: the capability now records with test evidence, so the no-record-channel premise no longer holds; the refusal gate pins the remaining unwired ids."
       }
     ],
     "reservations": {

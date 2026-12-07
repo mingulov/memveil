@@ -81,7 +81,8 @@ vng --run --user root --memory 4G --cpus 2 \
 ```
 
 `<row>` is `attempt`, `lifecycle`, `copy`, `census`,
-`mapping`, `refuse-<capability-id>`, or
+`mapping`, `context`,
+`refuse-<capability-id>`, or
 `refuse-mixed-<id>+<id>[+<id>...]` (mixed selections join
 ids with `+`, translated to the comma list `record`
 parses). The guest sees the share at `/tmp/export`;
@@ -113,11 +114,33 @@ short pointer so the kernel command line never truncates.
   references in its `strace.log`, proving the observers
   trigger.
 - Snapshot rows (`census`, `mapping`): `record --duration 12`
-  with `--capability`, no module, no tracepoint. These are
-  smoke evidence only: full census acceptance needs the
-  pool-pressure oracle, and full mapping acceptance needs
-  independent live reads — both oracles stay open until
-  their rows run.
+  with `--capability`, no module, no tracepoint. The
+  `census` row is smoke evidence only: full census
+  acceptance needs the pool-pressure oracle, which stays
+  open until its row runs. The `mapping` row brackets
+  the record with independent oracle snapshots of every
+  scan input (`/proc/iomem` text plus PCI and DAX sysfs
+  listings, before and after); the host judges the
+  persisted facts against them.
+- Context row (`context`): background mixed
+  `record --duration 30 --capability
+  mapping-inventory,exposure-context` (the mapping
+  re-measurement shares this same window) with the
+  swapfile workload inside the window, no module, no
+  tracepoint. The script formats the staged scratch
+  disk (uniquely identified: the only unmounted whole
+  disk at exactly the staged 2 GiB size, never the
+  root device; anything else fails the row), mounts it
+  guest-local, snapshots the mapping and context
+  oracle inputs, awaits `ready session=`, then creates
+  a 256M swapfile plus `swapon` mid-window, samples
+  while the swap stays active, then `swapoff` with
+  cleanup verified (no residual test swap, file
+  removed). Every workload step logs its uptime beside
+  the wall clock into `timeline`, and `/proc/swaps`
+  snapshots bracket the active span. The guest never
+  touches the read-only overlay or the shared export
+  for the workload.
 - Refusal rows (`refuse-<id>`, `refuse-mixed-<a>+<b>`):
   `record --duration 5` with the selection, expecting
   exit 3 with no output created and no attachment. The
@@ -156,6 +179,31 @@ short pointer so the kernel command line never truncates.
   the held mapping's exit-release witness (past the
   window) in the exit ledger, never in the measured
   total.
+- Mapping oracle: the before/after `/proc/iomem` text
+  plus PCI and DAX sysfs listings. The host
+  re-classifies them with its own rules (never the
+  collector's): before and after must agree (the
+  inputs are static across the window), and the
+  persisted facts must match the oracle exactly —
+  one fact per label-matched MMIO/DAX entry with the
+  right class, native result, and extent, plus exact
+  PCI/DAX counts. Oracle before/after disagreement
+  fails the row (the window moved under the scan).
+- Context oracle: the before/after control-file
+  snapshots plus the `/proc/swaps` active-span
+  brackets and the uptime-stamped `timeline`. The
+  host re-classifies every control with its own
+  rules: swap facts exist exactly across the
+  swapon-to-swapoff span (one scheduling tick of
+  tolerance each side: the resample fires when its
+  quantum lands, not on the script's sleep edge),
+  with the independently configured backing, and no
+  swap fact outside the span; dump, hibernation, and
+  module facts match the static snapshots exactly;
+  no nic, channel, or device fact exists (explicit
+  design gaps, and the coverage residual names
+  them); no fact interpolates across a recorded
+  interval gap.
 - The guest script never judges; every row is judged
   host-side from the exports against these oracles.
 
@@ -167,14 +215,20 @@ short pointer so the kernel command line never truncates.
   `tracepoint-count` (DMA rows), `output-state` +
   `attach-state` (snapshot and refusal rows), `strace.log`
   + `attach-watch` + `output-watch` (DMA and refusal
-  rows), `session.json` + `events.ndjson` when produced.
+  rows), `oracle-iomem-*` + `oracle-pci-*` +
+  `oracle-dax-*` (mapping and context rows),
+  `oracle-swaps-*` + `oracle-*-before/after` +
+  `timeline` (context row), `session.json` +
+  `events.ndjson` when produced.
 - Host verifies: staged-vs-guest input digests equal;
   oracle op count is 300 with zero failures; memveil
   counts equal the oracle counts exactly (attempt:
   tracepoint 300 and bytes 576000; lifecycle: 300 outcomes
   plus 299 in-window releases plus 1 held-open plus 1
   exit-release; copy: per-direction executed bytes equal
-  the witness verified sums); integrity verifies on report.
+  the witness verified sums); mapping and context facts
+  equal their independent oracles exactly per the rules
+  above; integrity verifies on report.
 - Host verifies each refusal row: exit 3, the
   selection-specific stderr lines below, `output-state`
   `absent` (a present dir, with or without `session.json`,
@@ -188,9 +242,11 @@ short pointer so the kernel command line never truncates.
 - Refusal stderr contracts (the `code:` line prints only
   for classified refusals, so `profile`-coded and journal
   refusals show their diagnostic text with no `code:` line):
-  unwired ids (`exposure-context`, `dma-paths`,
-  `shared-buffers`, `object-lifetimes`, `host-interfaces`)
-  standalone and mixed refuse `code: no-record-channel`;
+  unwired ids (`dma-paths`, `shared-buffers`,
+  `object-lifetimes`, `host-interfaces`) standalone and
+  mixed refuse `code: no-record-channel`;
+  `exposure-context` selects and records (the admitted
+  `context` row doubles as its positive control);
   `conversion-observe` refuses with the
   `conversion-observe has no record channel` diagnostic
   (scan-stage code `profile`, no `code:` line);

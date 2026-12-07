@@ -22,8 +22,9 @@ Events 0.1.2 adds true-only copy markers `pool_private` and
 `offset_past_allocation`. Events 0.3.0 adds the `exposure_fact` kind;
 legacy-kind shapes are byte-identical to 0.1.2, and fact lines require
 an exposure session (refused otherwise). Profile 0.1.2 adds CO-RE-derived layouts checked by
-kind and size instead of exact offsets. Profile 0.1.3 adds the `census`
-and `mapping-inventory` capability ids for hookless exposure admission.
+kind and size instead of exact offsets. Profile 0.1.3 adds the `census`,
+`mapping-inventory`, and `exposure-context` capability ids for hookless
+exposure admission.
 Session 0.1.1 requires terminal
 `stop` evidence; 0.1.2 adds optional correlation relations; 0.1.3 adds the
 optional record verdict and `drain_completed`/`submit_after_drain` stop keys.

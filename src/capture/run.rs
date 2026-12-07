@@ -32,8 +32,8 @@ use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal}
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES, is_adapter_shipped,
-    is_ordinary_capability, is_planned_capability, split_capability_items,
+    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES,
+    is_adapter_shipped, is_ordinary_capability, is_planned_capability, split_capability_items,
 };
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::EvidenceItem;
@@ -1026,10 +1026,10 @@ struct AdmittedHook {
 
 /// Copy an admitted attempt hook into the decision.
 ///
-/// Hookless requests (census-only, mapping-only, or
-/// both) admit no hook: the decision keeps its default
-/// empty hook, offsets, and tracepoint site instead of
-/// probing tracefs.
+/// Hookless requests (census-only, mapping-only,
+/// context-only, or combined) admit no hook: the
+/// decision keeps its default empty hook, offsets, and
+/// tracepoint site instead of probing tracefs.
 fn apply_hook(out: &mut ScanDecision, admitted: &Option<AdmittedHook>) {
     if let Some(a) = admitted {
         out.hook = a.hook.clone();
@@ -1228,10 +1228,10 @@ pub fn decide_record(
     }
     let mut want_lc = false;
     let mut want_cp = false;
-    // Hookless requests (census-only, mapping-only, or
-    // both) admit no attempt hook: nothing attaches, so
-    // tracefs format reads and offset probes must not
-    // gate them.
+    // Hookless requests (census-only, mapping-only,
+    // context-only, or combined) admit no attempt hook:
+    // nothing attaches, so tracefs format reads and
+    // offset probes must not gate them.
     let mut want_attempt_hook = false;
     for cap in &ask.caps {
         if cap == CAP_MAPPING_LIFECYCLE {
@@ -2066,12 +2066,12 @@ fn exposure_cell(caps: &[String], cap: &str, guest: &GuestInfo) -> Result<String
 /// True when a journal-ready request takes the ordinary
 /// path (journal armed): attempts always do, and so does
 /// hookless exposure the journal-only path cannot
-/// record (no census or mapping rows there).
+/// record (no census, mapping, or context rows there).
 fn journal_takes_ordinary_path(selection_attempts: bool, caps: &[String]) -> bool {
     selection_attempts
-        || caps
-            .iter()
-            .any(|cap| cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY)
+        || caps.iter().any(|cap| {
+            cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT
+        })
 }
 
 /// Run admission plus collection; return the raw outcome.
@@ -2291,6 +2291,21 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
+    let context_cell = match exposure_cell(&precheck.caps, CAP_EXPOSURE_CONTEXT, &env.guest) {
+        Ok(cell) => cell,
+        Err(diagnostic) => {
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: String::new(),
+                outcome: String::new(),
+                diagnostic,
+                fix: String::new(),
+                code: "profile".to_string(),
+                unknown: false,
+                trusted: true,
+            };
+        }
+    };
     let profiles = match load_profiles(profiles_dir) {
         Ok(profiles) => profiles,
         Err(e) => {
@@ -2407,6 +2422,10 @@ pub fn run_collector_with<W: WriterSource>(
         // came from: a fixture root must never receive
         // live-host facts under its guest cell.
         mapping_root: root.to_string(),
+        context_cell,
+        // The resample follows the same root for the
+        // same reason.
+        context_root: root.to_string(),
         has_attempt: precheck.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
         ..Default::default()
     };
@@ -2737,6 +2756,10 @@ mod tests {
         assert!(mapping.ok, "{}", mapping.err);
         assert_eq!(mapping.caps, vec!["mapping-inventory".to_string()]);
         assert!(mapping.unwired.is_empty());
+        let context = parse_requested_caps("exposure-context");
+        assert!(context.ok, "{}", context.err);
+        assert_eq!(context.caps, vec!["exposure-context".to_string()]);
+        assert!(context.unwired.is_empty());
         let both = parse_requested_caps("census,mapping-inventory");
         assert!(both.ok, "{}", both.err);
         assert!(both.unwired.is_empty());
@@ -3235,8 +3258,8 @@ mod tests {
             &caps(&["conversion-journal"])
         ));
         // Hookless exposure takes the ordinary path: the
-        // journal-only path records no census or mapping
-        // rows.
+        // journal-only path records no census, mapping,
+        // or context rows.
         assert!(journal_takes_ordinary_path(false, &caps(&["census"])));
         assert!(journal_takes_ordinary_path(
             false,
@@ -3244,7 +3267,16 @@ mod tests {
         ));
         assert!(journal_takes_ordinary_path(
             false,
-            &caps(&["conversion-journal", "census", "mapping-inventory"])
+            &caps(&["exposure-context"])
+        ));
+        assert!(journal_takes_ordinary_path(
+            false,
+            &caps(&[
+                "conversion-journal",
+                "census",
+                "mapping-inventory",
+                "exposure-context",
+            ])
         ));
         // Journal alone stays journal-only.
         assert!(!journal_takes_ordinary_path(
@@ -3282,10 +3314,37 @@ mod tests {
     }
 
     #[test]
+    fn service_context_only_skips_tracing_admission() {
+        // Hookless exposure-context admits on a host
+        // with no tracefs, no BTF, and no config: the
+        // resample reads control files, so the tracing
+        // stack must not gate it.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            &fixture("tests/fixtures/scan/profiles/context-ref.json"),
+            true,
+            "",
+            "",
+            "",
+            "exposure-context",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(decision.ok, "{}", decision.refusal);
+        assert_eq!(decision.kind, "candidate");
+        assert_eq!(decision.off_loc, -1);
+        assert!(decision.tp_system.is_empty());
+        assert_eq!(decision.measured_format.state, "unmeasured");
+    }
+
+    #[test]
     fn service_attempt_still_needs_tracepoint_format() {
-        // The hookless skip is census-only: attempt-trace
-        // on the same bare root refuses naming the
-        // unreadable tracepoint format.
+        // The hookless skip is hookless-only:
+        // attempt-trace on the same bare root refuses
+        // naming the unreadable tracepoint format.
         let profiles = scan_profiles();
         let decision = decide_record(
             &fixture("tests/fixtures/scan/notracing"),
@@ -3428,6 +3487,65 @@ mod tests {
     }
 
     #[test]
+    fn service_fallback_refuses_undeclared_context() {
+        // Scan mode without an explicit profile: the only
+        // manifest profile never declared
+        // exposure-context, so the partial fallback must
+        // refuse instead of recording under it.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &profiles,
+            "",
+            false,
+            "",
+            "",
+            "",
+            "exposure-context",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("unsupported by"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn service_fallback_refuses_hooked_context_doc() {
+        // A doc declaring exposure-context with hooks
+        // binds nothing frozen: the in-loop tracing
+        // check skips it, and the fallback must not
+        // admit it leniently.
+        let raw = std::fs::read(fixture("tests/fixtures/scan/profiles/context-hooked.json"))
+            .expect("read doc");
+        let doc = crate::platform::profiles::parse_profile_bytes(&raw).expect("parse doc");
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/notracing"),
+            &scan_kernel(),
+            &[doc],
+            "",
+            false,
+            "",
+            "",
+            "",
+            "exposure-context",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok);
+        assert!(
+            decision.refusal.contains("binds no frozen")
+                || decision.refusal.contains("not a tracing hook"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
     fn service_run_census_cell_unknown_refuses() {
         // Census on a contradicted guest verdict refuses
         // naming the gap before profiles, attach, or output:
@@ -3470,6 +3588,31 @@ mod tests {
         assert!(
             out.diagnostic
                 .contains("platform cell unknown for mapping-inventory"),
+            "{}",
+            out.diagnostic
+        );
+        assert!(out.trusted);
+    }
+
+    #[test]
+    fn service_run_context_cell_unknown_refuses() {
+        // Context on a contradicted guest verdict refuses
+        // naming the gap before profiles, attach, or
+        // output: coverage names an exact cell or nothing.
+        let mut opts = run_opts();
+        opts.capabilities = "exposure-context".to_string();
+        let mut writer = NullWriter;
+        let out = run_collector_with(
+            &fixture("tests/fixtures/capabilities/conflicting-evidence"),
+            "/nonexistent-profiles-dir-xyz",
+            opts,
+            &mut writer,
+        );
+        assert_eq!(out.exit_code, EXIT_REFUSAL);
+        assert_eq!(out.code, "profile");
+        assert!(
+            out.diagnostic
+                .contains("platform cell unknown for exposure-context"),
             "{}",
             out.diagnostic
         );

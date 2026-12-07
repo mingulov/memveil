@@ -1410,7 +1410,8 @@ def compare_report_obj(obj, session, summary):
 PROFILE_CAPABILITIES = ("attempt-trace", "mapping-lifecycle", "copy-actual",
                             "conversion-observe")
 PROFILE_CAPABILITIES_V013 = PROFILE_CAPABILITIES + ("census",
-                                                  "mapping-inventory")
+                                                  "mapping-inventory",
+                                                  "exposure-context")
 DOCTOR_STATUSES = ("available", "unavailable", "unknown", "unsupported")
 DOCTOR_STATUSES_V011 = ("available", "available-load-unchecked",
                         "unavailable", "unknown", "unsupported")
@@ -2117,7 +2118,8 @@ def run_selftest():
         obj["schema_version"] = PROFILE_VERSION_NEXT
         obj["capabilities"] = [
             cap for cap in obj["capabilities"]
-            if cap["id"] not in ("census", "mapping-inventory")]
+            if cap["id"] not in ("census", "mapping-inventory",
+                                 "exposure-context")]
         obj["layouts"] = [
             {"capability": "copy-actual", "target": "field",
              "struct": "io_tlb_pool", "field": "start",
@@ -2166,6 +2168,17 @@ def run_selftest():
 
     results.append(expect_reject("profile-mapping-v012",
                                  profile_reject_mapping_v012,
+                                 "bad-enum"))
+
+    def profile_reject_context_v012():
+        obj = _v012_profile()
+        obj["capabilities"].append(
+            {"id": "exposure-context", "status": "candidate",
+             "hooks": [], "reason": "r"})
+        check_profile(obj)
+
+    results.append(expect_reject("profile-context-v012",
+                                 profile_reject_context_v012,
                                  "bad-enum"))
 
     def profile_reject_v012_offset():

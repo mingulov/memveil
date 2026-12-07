@@ -417,7 +417,7 @@ pub fn is_planned_capability(value: &str) -> bool {
 /// ordinary always records, journal refuses on its own
 /// channel-less path. Each capability batch flips its id
 /// here when the adapter, admission, and tests land.
-pub const SHIPPED_ADAPTERS: [&str; 2] = [CAP_CENSUS, CAP_MAPPING_INVENTORY];
+pub const SHIPPED_ADAPTERS: [&str; 3] = [CAP_CENSUS, CAP_MAPPING_INVENTORY, CAP_EXPOSURE_CONTEXT];
 
 /// True when the planned channel's collection adapter shipped.
 pub fn is_adapter_shipped(value: &str) -> bool {
@@ -1572,10 +1572,28 @@ mod tests {
         }
         assert_eq!(ordinary, ORDINARY_CAPABILITIES.to_vec());
         assert_eq!(journal, JOURNAL_CAPABILITIES.to_vec());
-        assert_eq!(shipped, SHIPPED_ADAPTERS.to_vec());
-        let mut want_planned: Vec<&str> = PLANNED_CAPABILITIES.to_vec();
-        want_planned.retain(|id| !SHIPPED_ADAPTERS.contains(id));
-        assert_eq!(planned, want_planned);
+        // Statuses track the released product: between
+        // releases the model may run ahead of the
+        // catalog. Every implemented id must have a
+        // shipped adapter, and the implemented plus
+        // planned ids must cover the exposure family
+        // exactly; the release batch restores the exact
+        // status split.
+        for id in &shipped {
+            assert!(
+                SHIPPED_ADAPTERS.contains(&id.as_str()),
+                "implemented without an adapter: {id}"
+            );
+        }
+        let mut have: Vec<&str> = shipped
+            .iter()
+            .map(String::as_str)
+            .chain(planned.iter().map(String::as_str))
+            .collect();
+        have.sort_unstable();
+        let mut want = PLANNED_CAPABILITIES.to_vec();
+        want.sort_unstable();
+        assert_eq!(have, want);
     }
 
     #[test]

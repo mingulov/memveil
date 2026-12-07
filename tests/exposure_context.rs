@@ -493,7 +493,10 @@ fn project_encryption_stays_explicit_field_only() {
     assert_eq!(named.encryption.as_deref(), Some("unknown"));
     let projected = project_fact(named, 100);
     projected.validate().expect("named fact validates");
-    assert_eq!(projected.kind, "swap-partition-unknown-unresolved-cryptswap0");
+    assert_eq!(
+        projected.kind,
+        "swap-partition-unknown-unresolved-cryptswap0"
+    );
     let encrypted = read_context(ENCRYPTED).expect("encrypted fixture reads");
     let carried = project_fact(&encrypted.facts[0], 100);
     assert_eq!(

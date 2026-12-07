@@ -267,12 +267,7 @@ fn mixed_ordinary_context_selects_with_hook() {
         None,
         false,
     ));
-    expect_selected(
-        &outcome,
-        &["attempt-trace", "exposure-context"],
-        true,
-        None,
-    );
+    expect_selected(&outcome, &["attempt-trace", "exposure-context"], true, None);
 }
 
 #[test]

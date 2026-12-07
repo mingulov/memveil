@@ -18,8 +18,8 @@
 //! release covers nothing.
 
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_MAPPING_INVENTORY,
-    CAP_MAPPING_LIFECYCLE,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_EXPOSURE_CONTEXT,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
 };
 use crate::model::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -877,6 +877,7 @@ fn parse_capability(
                     && v != CAP_CONVERSION_OBSERVE
                     && !(allow_exposure && v == CAP_CENSUS)
                     && !(allow_exposure && v == CAP_MAPPING_INVENTORY)
+                    && !(allow_exposure && v == CAP_EXPOSURE_CONTEXT)
                 {
                     return Err(ValidationError::new("capability.id", "bad enum"));
                 }
@@ -1510,7 +1511,7 @@ pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
         // frozen.
         let wants = if cap == CAP_MAPPING_LIFECYCLE {
             lc_trace()
-        } else if cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY {
+        } else if cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT {
             Vec::new()
         } else {
             cp_trace()
@@ -4035,13 +4036,16 @@ mod tests {
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
         assert_eq!(ps[0].hooks.len(), 9);
-        assert_eq!(ps[0].caps.len(), 5);
+        assert_eq!(ps[0].caps.len(), 6);
         assert_eq!(ps[0].caps[3].id, "census");
         assert_eq!(ps[0].caps[3].status, "candidate");
         assert!(ps[0].caps[3].hooks.is_empty());
         assert_eq!(ps[0].caps[4].id, "mapping-inventory");
         assert_eq!(ps[0].caps[4].status, "candidate");
         assert!(ps[0].caps[4].hooks.is_empty());
+        assert_eq!(ps[0].caps[5].id, "exposure-context");
+        assert_eq!(ps[0].caps[5].status, "candidate");
+        assert!(ps[0].caps[5].hooks.is_empty());
         assert_eq!(ps[0].notes.len(), 3);
         assert_eq!(ps[0].layouts.len(), 17);
         assert_eq!(ps[0].hooks[0].kind, "tracepoint");
@@ -6912,6 +6916,23 @@ mod tests {
     }
 
     #[test]
+    fn context_capability_needs_schema_013() {
+        let with_context = minimal_doc().replace(
+            "\"capabilities\":[{\"id\":\"attempt-trace\",",
+            "\"capabilities\":[{\"id\":\"exposure-context\",\"status\":\"candidate\",\"hooks\":[],\"reason\":\"r\"},{\"id\":\"attempt-trace\",",
+        );
+        let err = parse_profile_bytes(with_context.as_bytes()).expect_err("0.1.1 refuses context");
+        assert!(err.to_string().contains("capability.id"), "{err}");
+        let v013 = with_context.replacen(
+            "\"schema_version\":\"0.1.1\"",
+            "\"schema_version\":\"0.1.3\"",
+            1,
+        );
+        let doc = parse_profile_bytes(v013.as_bytes()).expect("0.1.3 accepts context");
+        assert!(doc.caps.iter().any(|cap| cap.id == "exposure-context"));
+    }
+
+    #[test]
     fn tracing_gap_pins() {
         // attempt-trace never binds: it is skipped outright.
         let doc = parse_profile_bytes(live_ref_doc().as_bytes()).expect("parses");
@@ -6949,6 +6970,27 @@ mod tests {
         assert!(
             gap_census.contains("binds no frozen census hook"),
             "names the bind failure: {gap_census}"
+        );
+        // Hookless exposure-context wants no bindings
+        // either: empty hooks pass, any named hook
+        // refuses as binding nothing.
+        let mut context_doc = parse_profile_bytes(live_ref_doc().as_bytes()).expect("parses");
+        context_doc.caps.push(ProfileCapability {
+            id: "exposure-context".to_string(),
+            status: "candidate".to_string(),
+            hooks: Vec::new(),
+            reason: "hookless egress resample".to_string(),
+        });
+        assert_eq!(
+            tracing_gap(&context_doc, &caps_of(&["exposure-context"])),
+            ""
+        );
+        context_doc.caps.last_mut().expect("context cap").hooks =
+            vec!["fexit:swiotlb_tbl_map_single".to_string()];
+        let gap_context = tracing_gap(&context_doc, &caps_of(&["exposure-context"]));
+        assert!(
+            gap_context.contains("binds no frozen exposure-context hook"),
+            "names the bind failure: {gap_context}"
         );
     }
 

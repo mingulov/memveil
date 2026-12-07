@@ -8,7 +8,7 @@
 #   bash /tmp/export/p10-guest-row.sh <row>
 #
 # <row> is attempt, lifecycle, copy, census, mapping,
-# refuse-<capability-id>, or
+# context, refuse-<capability-id>, or
 # refuse-mixed-<id>+<id>[+<id>...]. Captures record
 # guest-local under /tmp/work and copy out to
 # /tmp/export/out with oracle logs and input digests.
@@ -264,6 +264,61 @@ fail_after_launch() {
     fail "$1"
 }
 
+snap_file() {
+    # $1=path $2=out: snapshot a readable oracle file,
+    # else record its DENIED/ABSENT marker. The host
+    # judges captures against these snapshots with its
+    # own classification, never the collector's.
+    if [ -r "$1" ]; then
+        cp "$1" "$2" || fail "oracle snapshot failed: $1"
+    elif [ -e "$1" ]; then
+        echo "DENIED" > "$2" || fail "oracle marker failed: $1"
+    else
+        echo "ABSENT" > "$2" || fail "oracle marker failed: $1"
+    fi
+}
+
+snap_bus_dir() {
+    # $1=path $2=out: snapshot a bus device listing
+    # (sorted names), else record its marker.
+    if [ -d "$1" ]; then
+        ls "$1" 2> /dev/null | sort > "$2" \
+            || fail "oracle listing failed: $1"
+    else
+        echo "ABSENT" > "$2" || fail "oracle marker failed: $1"
+    fi
+}
+
+snap_mapping_inputs() {
+    # $1=tag: snapshot every mapping-scan input for the
+    # host-side oracle (iomem text plus PCI/DAX sysfs).
+    snap_file /proc/iomem "$OUT/oracle-iomem-$1"
+    snap_bus_dir /sys/bus/pci/devices "$OUT/oracle-pci-$1"
+    snap_bus_dir /sys/bus/dax/devices "$OUT/oracle-dax-$1"
+}
+
+snap_context_inputs() {
+    # $1=tag: snapshot every context control file for
+    # the host-side oracle.
+    snap_file /proc/swaps "$OUT/oracle-swaps-$1"
+    snap_file /sys/kernel/kexec_crash_loaded "$OUT/oracle-crash-loaded-$1"
+    snap_file /sys/kernel/kexec_crash_size "$OUT/oracle-crash-size-$1"
+    snap_file /proc/sys/kernel/kexec_load_disabled "$OUT/oracle-kexec-disabled-$1"
+    snap_file /sys/power/state "$OUT/oracle-power-state-$1"
+    snap_file /sys/power/disk "$OUT/oracle-power-disk-$1"
+    snap_file /proc/sys/kernel/modules_disabled "$OUT/oracle-modules-disabled-$1"
+    snap_file /sys/module/module/parameters/sig_enforce "$OUT/oracle-sig-enforce-$1"
+}
+
+guest_uptime() {
+    # First /proc/uptime field: seconds since boot, the
+    # timeline anchor beside the wall clock. A fresh
+    # single-use guest never suspends, so uptime
+    # differences equal monotonic differences within
+    # jiffy granularity (ticks are whole seconds).
+    cut -d' ' -f1 /proc/uptime
+}
+
 export_strace_watches() {
     # Derived counts over the raw strace.log the host
     # judges beside. strace pads the pid-to-call gap,
@@ -335,7 +390,7 @@ case "$ROW" in
     attempt|lifecycle|copy)
         NEED_ORACLE=1
         ;;
-    census|mapping)
+    census|mapping|context)
         NEED_ORACLE=0
         ;;
     refuse-*)
@@ -347,7 +402,7 @@ case "$ROW" in
 esac
 
 case "$ROW" in
-    census|mapping) ;;
+    census|mapping|context) ;;
     *) command -v strace >/dev/null 2>&1 \
         || fail "strace missing: attach/output unobservable" ;;
 esac
@@ -357,6 +412,169 @@ esac
 # insmod must land after record readiness, never before it.
 CAP=$WORK/cap
 RECORD_ARGV="$SHARE/memveil record --profile $SHARE/profiles/battery-profile.json --profiles-dir $SHARE/profiles"
+if [ "$ROW" = "context" ]; then
+    # 2c. Context row: background mixed
+    # mapping+exposure record with the swapfile workload
+    # inside its window. The mapping re-measurement
+    # shares this same window; the host judges both
+    # channels against the oracle snapshots plus the
+    # uptime-stamped timeline below. This branch owns
+    # its copy-out and exits; the sections after it
+    # never run for this row.
+    SCRATCH_MNT=/tmp/scratch
+    SWAPFILE=$SCRATCH_MNT/swapfile
+    # The io disk is the only unmounted whole disk at
+    # exactly the staged 2 GiB size; anything else
+    # (zero, several, mounted, the root device) fails
+    # the row instead of formatting a stranger.
+    ROOT_SRC=$(findmnt -n -o SOURCE / 2>/dev/null || true)
+    CANDIDATES=""
+    for node in /dev/vd[a-z] /dev/sd[a-z]; do
+        [ -b "$node" ] || continue
+        case "$node" in
+            *[0-9]) continue ;;
+        esac
+        SIZE=$(blockdev --getsize64 "$node" 2>/dev/null || echo 0)
+        [ "$SIZE" = "2147483648" ] || continue
+        if grep -q "^$node[[:space:]]" /proc/mounts 2>/dev/null; then
+            continue
+        fi
+        if [ -n "$ROOT_SRC" ] && [ "$node" = "$ROOT_SRC" ]; then
+            continue
+        fi
+        CANDIDATES="$CANDIDATES $node"
+    done
+    # shellcheck disable=SC2086
+    set -- $CANDIDATES
+    [ "$#" = 1 ] || fail "io disk not uniquely identified:$CANDIDATES (root $ROOT_SRC)"
+    IO_DISK=$1
+    echo "$IO_DISK" > "$OUT/io-disk" || fail "io-disk note failed"
+    mkfs.ext4 -F -q "$IO_DISK" > "$OUT/mkfs.log" 2>&1 \
+        || fail "mkfs $IO_DISK failed"
+    mkdir -p "$SCRATCH_MNT" || fail "scratch mkdir failed"
+    mount -t ext4 "$IO_DISK" "$SCRATCH_MNT" \
+        || fail "scratch mount failed"
+    # Oracle inputs before record.
+    snap_mapping_inputs before
+    snap_context_inputs before
+    echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-before" \
+        || fail "uptime note failed"
+    # shellcheck disable=SC2086
+    $RECORD_ARGV --duration 30 --output "$CAP" \
+        --capability mapping-inventory,exposure-context \
+        > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
+    REC=$!
+    READY=0
+    for _ in $(seq 60); do
+        if grep -q "ready session=" "$OUT/record.stdout" \
+                2> /dev/null; then
+            READY=1
+            break
+        fi
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if [ "$READY" != 1 ]; then
+        if kill -0 "$REC" 2> /dev/null; then
+            kill -9 "$REC" 2>/dev/null || true
+            wait "$REC" 2>/dev/null || true
+            fail "record never reached readiness"
+        fi
+        wait "$REC"
+        fail "record exited $? before readiness: $(tail -c 300 "$OUT/record.stderr")"
+    fi
+    READY_UPTIME=$(guest_uptime)
+    echo "ready uptime=$READY_UPTIME" > "$OUT/timeline" \
+        || fail "timeline failed"
+    # Settle, then create the swapfile and arm it
+    # mid-window; every step logs its uptime beside the
+    # wall clock so the host can place the resamples.
+    sleep 8
+    echo "create uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail "timeline failed"
+    fallocate -l 256M "$SWAPFILE" 2> "$OUT/swap-create.log" \
+        || fail "swapfile fallocate failed"
+    chmod 600 "$SWAPFILE" || fail "swapfile chmod failed"
+    mkswap "$SWAPFILE" > "$OUT/mkswap.log" 2>&1 \
+        || fail "mkswap failed"
+    swapon "$SWAPFILE" 2> "$OUT/swapon.log" \
+        || fail "swapon failed"
+    echo "swapon uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-active-early" \
+        || fail "active swaps snapshot failed"
+    # Sample while the swap stays active.
+    sleep 11
+    echo "active uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-active-late" \
+        || fail "active swaps snapshot failed"
+    sleep 1
+    swapoff "$SWAPFILE" 2> "$OUT/swapoff.log" \
+        || fail "swapoff failed"
+    echo "swapoff uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-after-off" \
+        || fail "post-swapoff snapshot failed"
+    # Cleanup verified: no residual test swap, file
+    # removed. Either check failing fails the row.
+    if grep -q "swapfile" "$OUT/oracle-swaps-after-off"; then
+        kill -9 "$REC" 2>/dev/null || true
+        wait "$REC" 2>/dev/null || true
+        fail "residual test swap after swapoff"
+    fi
+    rm -f "$SWAPFILE" || fail "swapfile removal failed"
+    [ ! -e "$SWAPFILE" ] || fail "swapfile still present"
+    echo "cleanup uptime=$(guest_uptime)" >> "$OUT/timeline" \
+        || fail "timeline failed"
+    for _ in $(seq 150); do
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if kill -0 "$REC" 2> /dev/null; then
+        kill -9 "$REC" 2>/dev/null || true
+        wait "$REC" 2>/dev/null || true
+        fail "record hung past its window"
+    fi
+    wait "$REC"
+    echo "$?" > "$OUT/record.exit"
+    # Oracle inputs after record.
+    snap_mapping_inputs after
+    snap_context_inputs after
+    echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-after" \
+        || fail "uptime note failed"
+    if [ -e "$CAP" ]; then
+        {
+            echo "PRESENT"
+            find "$CAP" -mindepth 1 | sort
+            if [ -f "$CAP/session.json" ]; then
+                echo "session.json: present"
+            else
+                echo "session.json: absent"
+            fi
+        } > "$OUT/output-state" || fail "output-state failed"
+    else
+        echo "absent" > "$OUT/output-state" \
+            || fail "output-state failed"
+    fi
+    READY_COUNT=$(grep -c "ready session=" "$OUT/record.stdout" \
+        2> /dev/null || true)
+    echo "ready_lines=$READY_COUNT" > "$OUT/attach-state" \
+        || fail "attach-state failed"
+    mkdir -p "$SHARE/out" || fail "cannot create share out dir"
+    cp -r "$OUT" "$SHARE/out/$ROW" || fail "copy-out failed"
+    if [ -f "$CAP/session.json" ]; then
+        cp "$CAP/session.json" "$CAP/events.ndjson" \
+            "$SHARE/out/$ROW/" 2> /dev/null \
+            || fail "capture copy-out failed"
+    fi
+    echo "p10-guest-row: $ROW done, record exit $(cat "$OUT/record.exit")"
+    exit 0
+fi
 if [ "$NEED_ORACLE" = 1 ]; then
     [ -f "$SHARE/memveil_dma_oracle.ko" ] || \
         fail "oracle module missing"
@@ -466,10 +684,15 @@ else
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
             ;;
         mapping)
+            # Oracle inputs bracket the record: the host
+            # judges the persisted facts against these
+            # independent snapshots.
+            snap_mapping_inputs before
             # shellcheck disable=SC2086
             $RECORD_ARGV --duration 12 --output "$CAP" \
                 --capability mapping-inventory \
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            snap_mapping_inputs after
             ;;
         refuse-mixed-*)
             SEL="${ROW#refuse-mixed-}"

@@ -145,7 +145,7 @@ PLANNED = ("object-lifetimes", "dma-paths",
 # Planned ids whose adapter shipped: they select cleanly
 # instead of refusing channel-less. Mirrors the model's
 # SHIPPED_ADAPTERS; each capability batch extends both.
-SHIPPED = ("census", "mapping-inventory")
+SHIPPED = ("census", "mapping-inventory", "exposure-context")
 DEFAULT_IDS = ("attempt-trace",)
 
 # Device names are 1..256 characters, mirroring the

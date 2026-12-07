@@ -24,7 +24,7 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
 };
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::model::session::parse_session;
@@ -835,7 +835,7 @@ fn smoke_shutdown_ok_bytes(raw: &[u8]) -> bool {
 fn smoke_note_for(caps: &[String]) -> &'static str {
     if caps
         .iter()
-        .all(|cap| cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY)
+        .all(|cap| cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT)
     {
         SMOKE_NOTE_HOOKLESS
     } else {
@@ -859,6 +859,15 @@ pub fn smoke_census_status(output: &str) -> Option<String> {
 /// or carries no mapping coverage row.
 pub fn smoke_mapping_status(output: &str) -> Option<String> {
     smoke_source_status(output, "mapping-inventory-scan")
+}
+
+/// Context coverage status from the smoke's own session.
+///
+/// Same nothing-usable rule as the census readback:
+/// `None` when the session is unreadable, unparseable,
+/// or carries no egress coverage row.
+pub fn smoke_context_status(output: &str) -> Option<String> {
+    smoke_source_status(output, "egress-controls")
 }
 
 /// Coverage status for one exposure source id from the
@@ -1109,6 +1118,23 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
                     );
                 }
             }
+        } else if cap == CAP_EXPOSURE_CONTEXT {
+            // Hookless context mints on observed
+            // resamples only, like census: unavailable
+            // or missing coverage refuses the receipt.
+            match smoke_source_status_bytes(&session_raw, "egress-controls") {
+                Some(status) if status == "available" || status == "partial" => {
+                    caps.push(CapQualification::new(
+                        cap.clone(),
+                        format!("resample observed, coverage {status}; {smoke}"),
+                    ));
+                }
+                _ => {
+                    return qualify_failed(
+                        "smoke observed no usable context evidence: coverage unavailable or missing",
+                    );
+                }
+            }
         } else {
             caps.push(CapQualification::new(
                 cap.clone(),
@@ -1205,8 +1231,8 @@ mod tests {
     use super::{
         EXIT_REFUSAL, QualifyOptions, missing_channel_object, parse_qualify_args,
         plan_qualification, publish_receipt, qualify_usage, run_qualify_with, smoke_bridge_hash,
-        smoke_census_status, smoke_mapping_status, smoke_note_for, smoke_object_hash,
-        smoke_shutdown_ok,
+        smoke_census_status, smoke_context_status, smoke_mapping_status, smoke_note_for,
+        smoke_object_hash, smoke_shutdown_ok,
     };
     use crate::capture::run::decide_record;
     use crate::platform::artifact_files::{open_bridge_snapshot, open_object_snapshot};
@@ -1776,7 +1802,13 @@ mod tests {
         assert!(smoke_note_for(&census).contains("nothing attached"));
         let mapping = vec!["mapping-inventory".to_string()];
         assert!(smoke_note_for(&mapping).contains("nothing attached"));
-        let hookless = vec!["census".to_string(), "mapping-inventory".to_string()];
+        let context = vec!["exposure-context".to_string()];
+        assert!(smoke_note_for(&context).contains("nothing attached"));
+        let hookless = vec![
+            "census".to_string(),
+            "mapping-inventory".to_string(),
+            "exposure-context".to_string(),
+        ];
         assert!(smoke_note_for(&hookless).contains("nothing attached"));
         let mixed = vec!["attempt-trace".to_string(), "census".to_string()];
         assert!(smoke_note_for(&mixed).contains("attach/poll/detach"));
@@ -1836,6 +1868,19 @@ mod tests {
             Some("available".to_string())
         );
         assert_eq!(smoke_mapping_status(&repo("tests/fixtures/attempts")), None);
+    }
+
+    #[test]
+    fn smoke_context_status_reads_coverage() {
+        // The live context capture observed partial
+        // coverage (the design gap keeps every resample
+        // partial); a capture without exposure yields no
+        // status at all.
+        assert_eq!(
+            smoke_context_status(&repo("tests/fixtures/reader/context-030-live-a")),
+            Some("partial".to_string())
+        );
+        assert_eq!(smoke_context_status(&repo("tests/fixtures/attempts")), None);
     }
 
     #[test]

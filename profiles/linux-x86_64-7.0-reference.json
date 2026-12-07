@@ -131,6 +131,12 @@
       "status": "candidate",
       "hooks": [],
       "reason": "Candidate hookless mapping scan; /proc/iomem and bus listings are read passively, semantics are unproven under this profile."
+    },
+    {
+      "id": "exposure-context",
+      "status": "candidate",
+      "hooks": [],
+      "reason": "Candidate hookless egress resample; control files are read passively, semantics are unproven under this profile."
     }
   ],
   "notes": [

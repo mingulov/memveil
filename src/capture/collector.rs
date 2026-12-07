@@ -23,6 +23,7 @@
 
 use super::correlation::CorrelationRegistry;
 use super::exposure_census::{SweepInput, sweep_census};
+use super::exposure_context_scan as context_scan;
 use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::lifecycle::{
@@ -415,14 +416,26 @@ pub struct CollectorConfig {
     /// Empty reads the live host; tests point it at
     /// fixture roots. Mirrors the pool root.
     pub mapping_root: String,
+    /// Admitted context cell; empty disables the resample.
+    ///
+    /// Same admission-token contract as the census
+    /// cell: the open sample, resamples, and close
+    /// sample run if and only if it is set.
+    pub context_cell: String,
+    /// Evidence root override for context reads.
+    ///
+    /// Empty reads the live host; tests point it at
+    /// fixture roots. Mirrors the mapping root.
+    pub context_root: String,
     /// True when the attempt channel runs.
     ///
     /// Exposure-only runs set this false: startup skips the
     /// kernel open, load, map checks, and attach, the poll
     /// loop sleeps instead of polling rings, and close
     /// skips detach, drain, and snapshots. Pool sampling,
-    /// checkpoints, journal, and the census and mapping
-    /// scans still run. Defaults true: every existing construction
+    /// checkpoints, journal, the census and mapping
+    /// scans, and the context resample still run.
+    /// Defaults true: every existing construction
     /// attaches.
     pub has_attempt: bool,
 }
@@ -468,6 +481,8 @@ impl Default for CollectorConfig {
             census_cell: String::new(),
             mapping_cell: String::new(),
             mapping_root: String::new(),
+            context_cell: String::new(),
+            context_root: String::new(),
             has_attempt: true,
         }
     }
@@ -878,6 +893,11 @@ pub struct Collector {
     pool_final_ts: u64,
     pool_has_final: bool,
     mapping: Option<MappingStored>,
+    context: Option<context_scan::ContextStored>,
+    context_records: Vec<context_scan::TickRecord>,
+    context_samples: u64,
+    context_next_ts: u64,
+    context_outer_bounded: bool,
     pool_ok: bool,
     pool_reason: String,
     pool_next_ts: u64,
@@ -1016,6 +1036,11 @@ impl Collector {
             pool_final_ts: 0,
             pool_has_final: false,
             mapping: None,
+            context: None,
+            context_records: Vec::new(),
+            context_samples: 0,
+            context_next_ts: 0,
+            context_outer_bounded: false,
             pool_ok: false,
             pool_reason: String::new(),
             pool_next_ts: 0,
@@ -2062,6 +2087,11 @@ impl Collector {
             }
         }
         self.pool_next_ts = checked_add(self.attach_ns, POOL_SAMPLE_INTERVAL_NS);
+        // The open context sample anchors the resample
+        // ticks at readiness (tick zero); resamples and
+        // the close sample follow in the loop and close
+        // paths.
+        self.sample_context_open(clock);
         println!(
             "ready session={} start_ns={}",
             self.session_id,
@@ -2268,6 +2298,10 @@ impl Collector {
             if !ptick.is_empty() {
                 return ptick;
             }
+            // The context resample rides the same loop:
+            // records hold in memory for the close path,
+            // so resampling never fails the run.
+            self.maybe_sample_context(now);
             let remaining_ms = (deadline - now) / 1000000;
             let mut wait = POLL_QUANTUM_MS;
             if remaining_ms < wait as u64 {
@@ -2740,6 +2774,9 @@ impl Collector {
         // fact emission and assembly (same before-t_close
         // guarantee as the pool sample).
         self.run_mapping_scan(clock);
+        // Close context sample, closing the resample
+        // span under the same guarantee.
+        self.run_context_close(clock);
     }
 
     /// Bounded consume-and-count; every record omitted.
@@ -3174,6 +3211,8 @@ impl Collector {
         // coverage describe the closing span even when the
         // session outcome is already erroring.
         self.run_mapping_scan(clock);
+        // Same close resample as the success path.
+        self.run_context_close(clock);
         let valid = self.stop_counters_valid();
         self.stop_ctl.sample_counters(valid);
         let t1 = clock.now();
@@ -3247,7 +3286,12 @@ impl Collector {
         (sample, ts)
     }
 
-    fn fact_event(&mut self, fact: &ExposureFact, ts_ns: u64) -> Result<Vec<u8>, EncodeError> {
+    fn fact_event(
+        &mut self,
+        fact: &ExposureFact,
+        ts_ns: u64,
+        hook: &str,
+    ) -> Result<Vec<u8>, EncodeError> {
         let seq = self.next_seq;
         self.next_seq += 1;
         let ev = Event {
@@ -3255,7 +3299,7 @@ impl Collector {
             seq,
             journal_version: self.cfg.has_journal,
             exposure_version: true,
-            source_hook: "mapping:snapshot".to_string(),
+            source_hook: hook.to_string(),
             source_backend: "snapshot".to_string(),
             source_profile_id: self.cfg.profile_id.clone(),
             source_measurement: "observed".to_string(),
@@ -3626,6 +3670,269 @@ impl Collector {
         });
     }
 
+    /// Classify one context tick over the configured root.
+    ///
+    /// An unopenable root skips every control for the
+    /// tick (the mapping scan degrades its inputs the
+    /// same way); the tick still occupies the series so
+    /// neighbors span it as an explicit gap.
+    fn context_tick_record(&self, tick: u64, now: u64) -> context_scan::TickRecord {
+        let outcome = match open_evidence_reader(&self.cfg.context_root) {
+            Ok(reader) => context_scan::classify_tick(&context_scan::read_inputs(&reader), tick),
+            Err(_) => context_scan::TickOutcome {
+                samples: Vec::new(),
+                skipped: 4,
+                dropped: 0,
+                bounded: false,
+            },
+        };
+        context_scan::TickRecord {
+            tick,
+            ts_ns: now,
+            samples: outcome.samples,
+            skipped: outcome.skipped,
+            dropped: outcome.dropped,
+            bounded: outcome.bounded,
+        }
+    }
+
+    /// Take the open context sample at tick zero.
+    ///
+    /// Runs once at readiness when the context cell is
+    /// admitted (journal-only captures skip: facts never
+    /// persist there, so assembly claims nothing). The
+    /// open stamp anchors every later tick: ticks count
+    /// whole elapsed seconds since this read.
+    fn sample_context_open<C: ClockSource>(&mut self, clock: &mut C) {
+        if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
+            return;
+        }
+        let now = clock.now();
+        let record = self.context_tick_record(0, now);
+        self.context_samples += record.samples.len() as u64;
+        self.context_records.push(record);
+        self.context_next_ts = checked_add(now, context_scan::RESAMPLE_INTERVAL_NS);
+    }
+
+    /// Persist one context resample when due.
+    ///
+    /// Fires at most once per loop iteration on the
+    /// one-second cadence; the resync skips missed ticks
+    /// without backfill bursts, and the reader spans
+    /// them as explicit interval gaps. Resampling stops
+    /// once the held samples plus a worst-case resample
+    /// and close tick would exceed the reader bound, so
+    /// the close sample below always fits; the stop
+    /// marks bounded and the terminal gap stays
+    /// explicit. Records hold in memory and persist at
+    /// close, never mid-capture.
+    fn maybe_sample_context(&mut self, now: u64) {
+        if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
+            return;
+        }
+        let Some(open) = self.context_records.first().map(|record| record.ts_ns) else {
+            return;
+        };
+        if now < self.context_next_ts {
+            return;
+        }
+        self.context_next_ts = checked_add(now, context_scan::RESAMPLE_INTERVAL_NS);
+        if self.context_outer_bounded {
+            return;
+        }
+        if self.context_samples + 2 * context_scan::MAX_TICK_SAMPLES as u64
+            > context_scan::MAX_CONTEXT_SAMPLES as u64
+        {
+            self.context_outer_bounded = true;
+            return;
+        }
+        let tick = now.saturating_sub(open) / 1_000_000_000;
+        let record = self.context_tick_record(tick, now);
+        self.context_samples += record.samples.len() as u64;
+        self.context_records.push(record);
+    }
+
+    /// Run the close context sample and store the resample.
+    ///
+    /// The close tick always fires (the resample cap
+    /// reserves its worst case); a defensive over-cap
+    /// check stops instead of building a snapshot the
+    /// reader must refuse. Checkpoints never reach here
+    /// (assemble without close), so stored results
+    /// always describe the resample span, strictly
+    /// before the window end the finish path stamps
+    /// next. An empty tick series stores no scan:
+    /// unwritten facts quarantine instead of claiming
+    /// or skipping.
+    fn run_context_close<C: ClockSource>(&mut self, clock: &mut C) {
+        if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
+            return;
+        }
+        let now = clock.now();
+        let computed = match self.context_records.first() {
+            Some(first) => now.saturating_sub(first.ts_ns) / 1_000_000_000,
+            None => 0,
+        };
+        // The close tick advances past its predecessor
+        // when both land in one second, so sample
+        // handles stay unique; the observed interval
+        // keeps the exact read time either way.
+        let tick = match self.context_records.last() {
+            Some(prev) if computed <= prev.tick => prev.tick.saturating_add(1),
+            _ => computed,
+        };
+        if self.context_samples + context_scan::MAX_TICK_SAMPLES as u64
+            > context_scan::MAX_CONTEXT_SAMPLES as u64
+        {
+            self.context_outer_bounded = true;
+        } else {
+            let record = self.context_tick_record(tick, now);
+            self.context_samples += record.samples.len() as u64;
+            self.context_records.push(record);
+        }
+        let (scan, facts, residual) = if self.context_records.is_empty() {
+            (None, Vec::new(), "quarantined".to_string())
+        } else {
+            match context_scan::scan_ticks(
+                &self.context_records,
+                &self.session_id,
+                self.context_outer_bounded,
+            ) {
+                Ok(shot) => {
+                    let residual = shot.residual.to_string();
+                    match context_scan::project_facts(&shot) {
+                        Ok(facts) => (Some(shot), facts, residual),
+                        Err(_) => (None, Vec::new(), "quarantined".to_string()),
+                    }
+                }
+                Err(_) => (None, Vec::new(), "quarantined".to_string()),
+            }
+        };
+        let start_ns = self
+            .context_records
+            .first()
+            .map(|record| record.ts_ns)
+            .unwrap_or(0);
+        let mut end_ns = self
+            .context_records
+            .last()
+            .map(|record| record.ts_ns)
+            .unwrap_or(0);
+        if end_ns < start_ns {
+            end_ns = start_ns;
+        }
+        self.context = Some(context_scan::ContextStored {
+            scan,
+            start_ns,
+            end_ns,
+            facts,
+            emitted: false,
+            residual,
+        });
+    }
+
+    /// Persist stored context facts as one atomic group.
+    ///
+    /// All-or-none like the mapping group: a failed
+    /// group rolls back and marks the capture errored
+    /// (the close continues, and assembly downgrades
+    /// the coverage to unavailable instead of claiming
+    /// unwritten facts). Only an unopenable or
+    /// unabortable group is unfinalizable.
+    fn context_records<W: WriterSource>(&mut self, writer: &mut W) -> String {
+        let Some(stored) = self.context.as_ref() else {
+            return String::new();
+        };
+        if stored.facts.is_empty() {
+            if let Some(stored) = self.context.as_mut() {
+                stored.emitted = true;
+            }
+            return String::new();
+        }
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return "unfinalizable".to_string();
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let ts = self
+            .context
+            .as_ref()
+            .map(|stored| stored.end_ns)
+            .unwrap_or(0);
+        let mut failed = false;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let facts = self
+            .context
+            .as_ref()
+            .map(|stored| stored.facts.clone())
+            .unwrap_or_default();
+        for fact in &facts {
+            // Every fact line stamps the close tick: the
+            // per-tick read stamps live in the fact
+            // interval, while the event line orders the
+            // atomic group at close.
+            match self.fact_event(fact, ts, "context:snapshot") {
+                Ok(line) => lines.push(line),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if !failed {
+            for line in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    // A broken writer voids the capture
+                    // (snapshots precedent); plain I/O
+                    // failures degrade below.
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return "unfinalizable".to_string();
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, "exposure_fact");
+                if ts > self.max_persisted_ts {
+                    self.max_persisted_ts = ts;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return "unfinalizable".to_string();
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            // Unwritten facts quarantine the row: the
+            // resample may have been clean, but nothing
+            // it found persisted.
+            if let Some(stored) = self.context.as_mut() {
+                stored.residual = "quarantined".to_string();
+            }
+            return String::new();
+        }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
+            return "unfinalizable".to_string();
+        }
+        if let Some(stored) = self.context.as_mut() {
+            stored.emitted = true;
+        }
+        String::new()
+    }
+
     /// Persist stored mapping facts as one atomic group.
     ///
     /// All-or-none like the closing snapshots: a failed
@@ -3666,7 +3973,7 @@ impl Collector {
             .map(|stored| stored.facts.clone())
             .unwrap_or_default();
         for fact in &facts {
-            match self.fact_event(fact, ts) {
+            match self.fact_event(fact, ts, "mapping:snapshot") {
                 Ok(line) => lines.push(line),
                 Err(_) => {
                     failed = true;
@@ -3823,6 +4130,12 @@ impl Collector {
         let mapping_status = self.mapping_records(writer);
         if !mapping_status.is_empty() {
             return mapping_status;
+        }
+        // Context facts follow the mapping group under
+        // the same ordering guarantee (close-tick end).
+        let context_status = self.context_records(writer);
+        if !context_status.is_empty() {
+            return context_status;
         }
         if !self.unknown_cause.is_empty() {
             match self.gap_event() {
@@ -5399,6 +5712,39 @@ impl Collector {
             let (coverage, sample) = match (stored.emitted, stored.scan.as_ref()) {
                 (true, Some(shot)) => build_coverage(shot, &ctx),
                 _ => build_unavailable_coverage(&stored.residual, &ctx),
+            };
+            out.has_exposure = true;
+            out.exposure.sources.push(coverage);
+            out.exposure.samples.push(sample);
+        }
+        // The context resample runs open, periodic, and
+        // close samples and stores facts plus its read
+        // span; checkpoints assemble with no stored
+        // resample and skip like the mapping scan. A
+        // stored resample whose facts never persisted
+        // (the closing group failed) downgrades to an
+        // unavailable row, never a silent skip: unwritten
+        // facts stay visible as quarantined.
+        if !self.cfg.context_cell.is_empty()
+            && self.end_ns >= self.attach_ns
+            && let Some(stored) = self.context.as_ref()
+        {
+            let terminal_loss = if out.q_terminal.has_loss_count {
+                Some(out.q_terminal.loss_count)
+            } else {
+                None
+            };
+            let ctx = CoverageCtx {
+                profile_id: self.cfg.profile_id.clone(),
+                cell: self.cfg.context_cell.clone(),
+                start_ns: stored.start_ns,
+                end_ns: stored.end_ns,
+                terminal_status: out.q_terminal.status.clone(),
+                terminal_loss,
+            };
+            let (coverage, sample) = match (stored.emitted, stored.scan.as_ref()) {
+                (true, Some(shot)) => context_scan::build_coverage(shot, &ctx),
+                _ => context_scan::build_unavailable_coverage(&stored.residual, &ctx),
             };
             out.has_exposure = true;
             out.exposure.sources.push(coverage);
@@ -8169,6 +8515,15 @@ mod tests {
             .to_string()
     }
 
+    fn context_fixture(name: &str) -> String {
+        crate::platform::test_support::repo_root()
+            .join("tests/fixtures/context")
+            .join(name)
+            .to_str()
+            .expect("fixture path must be UTF-8")
+            .to_string()
+    }
+
     fn line_kind(line: &str) -> String {
         let tag = "\"kind\":\"";
         if let Some(at) = line.find(tag) {
@@ -8634,6 +8989,321 @@ mod tests {
         let session = collector.assemble().expect("assemble");
         assert!(!session.has_exposure);
         assert!(session.exposure.sources.is_empty());
+    }
+
+    #[test]
+    fn assemble_context_failed_resample_stays_visible() {
+        // A stored resample failure assembles an
+        // unavailable row (never a silent skip): the
+        // residual names the failure and the sample
+        // omits all classes.
+        use crate::capture::exposure_context_scan::ContextStored;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.context = Some(ContextStored {
+            scan: None,
+            start_ns: 100,
+            end_ns: 200,
+            facts: Vec::new(),
+            emitted: true,
+            residual: "quarantined".to_string(),
+        });
+        let session = collector.assemble().expect("assemble");
+        assert!(session.has_exposure);
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.source_id, "egress-controls");
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+        assert_eq!(coverage.quality[DETAIL].loss, None);
+        assert_eq!(coverage.quality[TERMINAL].status, session.q_terminal.status);
+        assert!(session.exposure.samples[0].counts.is_empty());
+    }
+
+    #[test]
+    fn assemble_context_unemitted_downgrades() {
+        // Stored facts that never persisted (the closing
+        // group failed after the resample) downgrade to
+        // an unavailable row, never a silent skip:
+        // coverage claims persisted evidence only, and
+        // unwritten facts stay visible as quarantined.
+        use crate::capture::exposure_context_scan::{
+            ContextStored, classify_tick, project_facts, read_inputs, scan_ticks,
+        };
+        use crate::platform::reader::open_evidence_reader;
+        let reader = open_evidence_reader(&context_fixture("full")).expect("open");
+        let outcome = classify_tick(&read_inputs(&reader), 0);
+        let record = crate::capture::exposure_context_scan::TickRecord {
+            tick: 0,
+            ts_ns: 100,
+            samples: outcome.samples,
+            skipped: outcome.skipped,
+            dropped: outcome.dropped,
+            bounded: outcome.bounded,
+        };
+        let shot = scan_ticks(&[record], "cap-1", false).expect("scans");
+        let facts = project_facts(&shot).expect("projects");
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.context = Some(ContextStored {
+            scan: Some(shot),
+            start_ns: 100,
+            end_ns: 200,
+            facts,
+            emitted: false,
+            residual: "quarantined".to_string(),
+        });
+        let session = collector.assemble().expect("assemble");
+        assert!(session.has_exposure);
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.source_id, "egress-controls");
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+        assert!(session.exposure.samples[0].counts.is_empty());
+    }
+
+    #[test]
+    fn assemble_context_checkpoint_skips() {
+        // Checkpoints assemble with no stored resample:
+        // no row, like the mapping scan.
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert!(!session.has_exposure);
+        assert!(session.exposure.sources.is_empty());
+    }
+
+    #[test]
+    fn context_schedule_samples_open_resample_close() {
+        // The admitted cell samples at open, resamples
+        // on the one-second cadence, and closes the
+        // span: ticks count whole elapsed seconds and
+        // the stored facts carry per-tick intervals.
+        use crate::capture::collector::script::ScriptClock;
+        use crate::capture::exposure_context_scan::RESAMPLE_INTERVAL_NS;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        let mut clock = ScriptClock::new();
+        clock.add(1_000_000_000);
+        collector.sample_context_open(&mut clock);
+        assert_eq!(collector.context_records.len(), 1);
+        assert_eq!(collector.context_records[0].tick, 0);
+        assert_eq!(collector.context_records[0].samples.len(), 5);
+        assert_eq!(
+            collector.context_next_ts,
+            1_000_000_000 + RESAMPLE_INTERVAL_NS
+        );
+        // Before the cadence: no resample.
+        collector.maybe_sample_context(1_500_000_000);
+        assert_eq!(collector.context_records.len(), 1);
+        // On the cadence: tick 2 (tick 1 never fired, so
+        // the reader will span it as an explicit gap).
+        collector.maybe_sample_context(3_000_000_000);
+        assert_eq!(collector.context_records.len(), 2);
+        assert_eq!(collector.context_records[1].tick, 2);
+        let mut clock = ScriptClock::new();
+        clock.add(4_000_000_000);
+        collector.session_id = "cap-1".to_string();
+        collector.run_context_close(&mut clock);
+        let stored = collector.context.as_ref().expect("stored");
+        assert_eq!(stored.start_ns, 1_000_000_000);
+        assert_eq!(stored.end_ns, 4_000_000_000);
+        let shot = stored.scan.as_ref().expect("scan");
+        assert_eq!(shot.residual, "no-safe-source");
+        assert_eq!(shot.context.gaps.len(), 1);
+        assert_eq!(
+            (shot.context.gaps[0].from_tick, shot.context.gaps[0].to_tick),
+            (0, 2)
+        );
+        assert_eq!(stored.facts.len(), 15);
+        assert_eq!(stored.facts[0].observed_start, 1_000_000_000);
+        assert_eq!(stored.facts[10].observed_start, 4_000_000_000);
+    }
+
+    #[test]
+    fn context_close_advances_past_same_second_tick() {
+        // The close sample may land in its predecessor's
+        // second: the close tick advances past it so
+        // sample handles stay unique, while the observed
+        // interval keeps the exact read time.
+        use crate::capture::collector::script::ScriptClock;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        let mut clock = ScriptClock::new();
+        clock.add(1_000_000_000);
+        collector.sample_context_open(&mut clock);
+        let mut clock = ScriptClock::new();
+        clock.add(1_500_000_000);
+        collector.session_id = "cap-1".to_string();
+        collector.run_context_close(&mut clock);
+        let stored = collector.context.as_ref().expect("stored");
+        let shot = stored.scan.as_ref().expect("scan");
+        assert_eq!(shot.residual, "no-safe-source");
+        assert_eq!(shot.tick_ts, vec![(0, 1_000_000_000), (1, 1_500_000_000)]);
+        assert_eq!(stored.facts.len(), 10);
+        assert_eq!(stored.facts[5].operation_id, "egress-sample-1");
+        assert_eq!(stored.facts[5].observed_start, 1_500_000_000);
+    }
+
+    #[test]
+    fn context_journal_only_skips() {
+        // Journal-only captures record no context rows:
+        // open, resample, and close all skip.
+        use crate::capture::collector::script::ScriptClock;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        cfg.journal_only = true;
+        let mut collector = Collector::new(cfg);
+        let mut clock = ScriptClock::new();
+        clock.add(1000);
+        collector.sample_context_open(&mut clock);
+        collector.maybe_sample_context(2_000_001_000);
+        collector.run_context_close(&mut clock);
+        assert!(collector.context_records.is_empty());
+        assert!(collector.context.is_none());
+    }
+
+    #[test]
+    fn context_resample_cap_stops_bounded() {
+        // Resampling stops once the held samples plus a
+        // worst-case resample and close tick would
+        // exceed the reader bound: the stop marks
+        // bounded and the close sample still fits.
+        use crate::capture::exposure_context_scan::{MAX_CONTEXT_SAMPLES, MAX_TICK_SAMPLES};
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        collector
+            .context_records
+            .push(crate::capture::exposure_context_scan::TickRecord {
+                tick: 0,
+                ts_ns: 1000,
+                samples: Vec::new(),
+                skipped: 0,
+                dropped: 0,
+                bounded: false,
+            });
+        collector.context_next_ts = 1000;
+        collector.context_samples = (MAX_CONTEXT_SAMPLES - 2 * MAX_TICK_SAMPLES + 1) as u64;
+        collector.maybe_sample_context(2_000_001_000);
+        assert!(collector.context_outer_bounded);
+        assert_eq!(collector.context_records.len(), 1);
+        assert_eq!(
+            collector.context_samples as usize,
+            MAX_CONTEXT_SAMPLES - 2 * MAX_TICK_SAMPLES + 1
+        );
+    }
+
+    #[test]
+    fn context_close_refusal_quarantines_row() {
+        // A refused snapshot (hostile session id through
+        // the direct close path) stores no scan:
+        // emission is vacuous and assembly downgrades to
+        // an unavailable/quarantined row instead of
+        // claiming or skipping.
+        use crate::capture::collector::script::ScriptClock;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = context_fixture("full");
+        let mut collector = Collector::new(cfg);
+        collector.session_id = "CAPS OR SPACES".to_string();
+        let mut clock = ScriptClock::new();
+        clock.add(100);
+        clock.add(200);
+        collector.run_context_close(&mut clock);
+        let stored = collector.context.as_ref().expect("stored");
+        assert!(stored.scan.is_none());
+        assert!(stored.facts.is_empty());
+        assert!(!stored.emitted);
+        assert_eq!(stored.residual, "quarantined");
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
+    }
+
+    #[test]
+    fn context_records_failure_degrades_like_snapshots() {
+        // A fact-append failure rolls the group back and
+        // marks the capture errored without voiding it
+        // (snapshots precedent): assembly downgrades the
+        // row to unavailable/quarantined instead of
+        // claiming unwritten facts.
+        use crate::capture::exposure_context_scan::{
+            ContextStored, classify_tick, project_facts, read_inputs, scan_ticks,
+        };
+        use crate::platform::reader::open_evidence_reader;
+        let tmp = TestDir::create("memveil-context-fail").expect("mkdtemp");
+        let reader = open_evidence_reader(&context_fixture("full")).expect("open");
+        let outcome = classify_tick(&read_inputs(&reader), 0);
+        let record = crate::capture::exposure_context_scan::TickRecord {
+            tick: 0,
+            ts_ns: 100,
+            samples: outcome.samples,
+            skipped: outcome.skipped,
+            dropped: outcome.dropped,
+            bounded: outcome.bounded,
+        };
+        let shot = scan_ticks(&[record], "cap-1", false).expect("scans");
+        let facts = project_facts(&shot).expect("projects");
+        assert!(!facts.is_empty());
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.context = Some(ContextStored {
+            scan: Some(shot),
+            start_ns: 100,
+            end_ns: 200,
+            facts,
+            emitted: false,
+            residual: "no-safe-source".to_string(),
+        });
+        let mut writer = ScriptWriter::new();
+        let created = writer.create(&format!("{}/cap", tmp.as_str()), 1 << 20);
+        assert!(created.ok, "{}", created.message);
+        // The second append fails: the first fact raised
+        // the persisted max, and the rollback must
+        // restore every accounting mark.
+        writer.append_faults.push(AppendFault {
+            at: 2,
+            kind: "io".to_string(),
+        });
+        collector.max_persisted_ts = 50;
+        let status = collector.context_records(&mut writer);
+        assert!(status.is_empty(), "{status}");
+        assert_eq!(collector.result_state, "error");
+        assert!(collector.closing_error);
+        assert_eq!(collector.next_seq, 0);
+        assert_eq!(collector.max_persisted_ts, 50);
+        let stored = collector.context.as_ref().expect("stored");
+        assert!(!stored.emitted);
+        assert_eq!(stored.residual, "quarantined");
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert_eq!(session.exposure.sources.len(), 1);
+        let coverage = &session.exposure.sources[0];
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.reason, "quarantined");
     }
 
     #[test]
