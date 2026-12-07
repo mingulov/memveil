@@ -571,6 +571,182 @@ def test_selftest_foreign_tuples_rejected():
         compare_observations(native, rows, CALLER)
 
 
+def _witness():
+    from owned_region import check_conversion_witness  # noqa: E402
+
+    return check_conversion_witness
+
+
+def _witness_capture(pages=4):
+    # Capture vocabulary (decrypt/encrypt), ledger order, exact
+    # cardinality: the driven share/restore pair as matched
+    # journal events carry it (callers unresolved, no labels).
+    return [("decrypt", pages, 0), ("encrypt", pages, 0)]
+
+
+def _witness_counts():
+    return {"shared_entry": "1", "private_entry": "1",
+            "shared_exit": "1", "private_exit": "1"}
+
+
+def _witness_quality():
+    # Measured quality the shipping producer supplies:
+    # readable counters, no invalid wire records, and the
+    # unknowns it cannot supply (terminal loss, quiescence,
+    # missed callbacks) retained as unknown.
+    return {"invalid_records": 0, "counters_readable": True,
+            "terminal_loss_known": False,
+            "quiescence_observed": False,
+            "missed_callbacks_observable": False}
+
+
+def test_witness_accepts_ordered_pair_with_exact_counts():
+    check = _witness()
+    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    assert check(_witness_capture(), ledger, _witness_counts(),
+                 _witness_quality()) is None
+
+
+def test_witness_rejects_order_swap():
+    check = _witness()
+    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    swapped = [("encrypt", 4, 0), ("decrypt", 4, 0)]
+    with pytest.raises(ValueError, match="tuple sequence differs"):
+        check(swapped, ledger, _witness_counts(), _witness_quality())
+
+
+def test_witness_rejects_missing_tuple():
+    check = _witness()
+    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    with pytest.raises(ValueError, match="tuple count differs"):
+        check([("decrypt", 4, 0)], ledger, _witness_counts(),
+              _witness_quality())
+
+
+def test_witness_rejects_stray_tuple():
+    check = _witness()
+    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    stray = [("decrypt", 4, 0), ("encrypt", 4, 0),
+             ("decrypt", 4, 0)]
+    with pytest.raises(ValueError, match="tuple count differs"):
+        check(stray, ledger, _witness_counts(), _witness_quality())
+
+
+def test_witness_rejects_duplicate_collapse():
+    check = _witness()
+    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    # Same length, collapsed direction: cardinality is
+    # significant, so a duplicated row never verifies.
+    collapsed = [("decrypt", 4, 0), ("decrypt", 4, 0)]
+    with pytest.raises(ValueError, match="tuple sequence differs"):
+        check(collapsed, ledger, _witness_counts(),
+              _witness_quality())
+
+
+def test_witness_rejects_pages_or_result_mismatch():
+    check = _witness()
+    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    with pytest.raises(ValueError, match="tuple sequence differs"):
+        check([("decrypt", 5, 0), ("encrypt", 4, 0)], ledger,
+              _witness_counts(), _witness_quality())
+    with pytest.raises(ValueError, match="tuple sequence differs"):
+        check([("decrypt", 4, 0), ("encrypt", 4, -5)], ledger,
+              _witness_counts(), _witness_quality())
+
+
+def test_witness_rejects_malformed_capture():
+    check = _witness()
+    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    for bad in (None, "decrypt", [("shared", 4, 0),
+                                  ("private", 4, 0)],
+                [("decrypt", "4", 0), ("encrypt", 4, 0)],
+                [("decrypt", 4, 0.0), ("encrypt", 4, 0)],
+                [("decrypt", 4, 0, 0), ("encrypt", 4, 0)],
+                ["decrypt"]):
+        with pytest.raises(ValueError, match="capture tuple"):
+            check(bad, ledger, _witness_counts(),
+                  _witness_quality())
+
+
+def test_witness_rejects_counter_not_one():
+    check = _witness()
+    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    capture = _witness_capture()
+    quality = _witness_quality()
+    wrong = _witness_counts()
+    wrong["shared_entry"] = "2"
+    with pytest.raises(ValueError, match="tracer counters"):
+        check(capture, ledger, wrong, quality)
+    missing = _witness_counts()
+    del missing["private_exit"]
+    with pytest.raises(ValueError, match="tracer counters"):
+        check(capture, ledger, missing, quality)
+    foreign = _witness_counts()
+    foreign["shared_probe"] = "1"
+    with pytest.raises(ValueError, match="tracer counters"):
+        check(capture, ledger, foreign, quality)
+
+
+def test_witness_rejects_invalid_records_or_unreadable_counters():
+    check = _witness()
+    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    capture = _witness_capture()
+    counts = _witness_counts()
+    dirty = _witness_quality()
+    dirty["invalid_records"] = 1
+    with pytest.raises(ValueError, match="invalid wire records"):
+        check(capture, ledger, counts, dirty)
+    dirty = _witness_quality()
+    dirty["counters_readable"] = False
+    with pytest.raises(ValueError, match="counters unreadable"):
+        check(capture, ledger, counts, dirty)
+
+
+def test_witness_rejects_claimed_unknowns():
+    check = _witness()
+    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    capture = _witness_capture()
+    counts = _witness_counts()
+    # Unknown is not zero: a terminal-loss claim the producer
+    # cannot supply never verifies, even a zero one.
+    for field, reason in (
+            ("terminal_loss_known", "terminal loss claimed"),
+            ("quiescence_observed", "quiescence claimed"),
+            ("missed_callbacks_observable",
+             "missed callbacks claimed")):
+        dirty = _witness_quality()
+        dirty[field] = True
+        with pytest.raises(ValueError, match=reason):
+            check(capture, ledger, counts, dirty)
+
+
+def _tracer_stable():
+    from owned_region import verify_tracer_stable  # noqa: E402
+
+    return verify_tracer_stable
+
+
+def test_tracer_stable_accepts_unchanged_bytes(tmp_path):
+    verify = _tracer_stable()
+    tracer = tmp_path / "bpftrace"
+    tracer.write_bytes(b"tracer-bytes")
+    from owned_region import digest  # noqa: E402
+
+    assert verify(str(tracer), digest(tracer)) == digest(tracer)
+
+
+def test_tracer_stable_rejects_changed_bytes(tmp_path):
+    verify = _tracer_stable()
+    tracer = tmp_path / "bpftrace"
+    tracer.write_bytes(b"tracer-bytes")
+    from owned_region import digest  # noqa: E402
+
+    before = digest(tracer)
+    tracer.write_bytes(b"tracer-bytes-changed")
+    with pytest.raises(ValueError, match="tracer bytes changed"):
+        verify(str(tracer), before)
+
+
 def test_selftest_wrong_package_rejected(tmp_path, monkeypatch):
     _binary()
     manifest = _manifest(

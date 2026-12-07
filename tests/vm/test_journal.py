@@ -3498,6 +3498,67 @@ def test_offline_export_verdict_rejects_tracer_digest_mismatch():
         verify_exports(dirty, 4, _tracer_lock_version(), expected)
 
 
+def test_offline_export_verdict_rejects_per_cpu_tracer_drift():
+    # The per-CPU pass runs after the transport's own
+    # digest check, so the export carries the tracer
+    # identity re-measured after that pass: a digest
+    # naming other bytes than the controller measurement
+    # refuses, as do a missing or malformed one.
+    clean = _sample_exports()
+    expected = _sample_digests()
+    assert len(verify_exports(clean, 4, _tracer_lock_version(),
+                              expected)) == 7
+    dirty = _sample_exports()
+    dirty["per_cpu"]["tracer_sha256"] = "ff" * 32
+    with pytest.raises(AssertionError,
+                       match="per-CPU tracer digest does not match"):
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
+    dirty = _sample_exports()
+    dirty["per_cpu"].pop("tracer_sha256", None)
+    with pytest.raises(AssertionError,
+                       match="per-CPU section is missing required key"):
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
+    dirty = _sample_exports()
+    dirty["per_cpu"]["tracer_sha256"] = "zz" + "00" * 31
+    with pytest.raises(AssertionError,
+                       match="per-CPU tracer digest missing or malformed"):
+        verify_exports(dirty, 4, _tracer_lock_version(), expected)
+
+
+def _owned_region_standalone_command():
+    # The documented standalone transport command: the one
+    # ```sh block in the kernel README invoking
+    # owned_region.py outside the worker path.
+    text = os.path.join(REPO, "tests", "kernel", "README.md")
+    with open(text, encoding="utf-8") as stream:
+        readme = stream.read()
+    for block in readme.split("```sh")[1:]:
+        command = block.split("```")[0]
+        if "owned_region.py" in command and "--worker" not in command:
+            return command
+    raise AssertionError("standalone transport command missing")
+
+
+def test_owned_region_readme_documents_absolute_tracer():
+    # The standalone transport command must carry the
+    # measured absolute tracer input: the runner refuses a
+    # missing, relative, or bare-name tracer before any
+    # collection.
+    command = _owned_region_standalone_command()
+    assert "--tracer /" in command, command
+
+
+def test_owned_region_help_requires_absolute_tracer():
+    # The transport CLI help states the absolute-path
+    # requirement, not just a bare executable name.
+    script = sys.modules["owned_region"].__file__
+    proc = subprocess.run([sys.executable, script, "--help"],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0
+    assert "--tracer" in proc.stdout
+    assert "absolute" in proc.stdout, proc.stdout
+
+
 # Canned `strace -f -qq -e
 # trace=bpf,perf_event_open,mkdir,mkdirat,openat` bytes in
 # real strace format: one bpf call, one perf_event_open

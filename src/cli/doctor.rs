@@ -3246,6 +3246,242 @@ mod tests {
     }
 
     #[test]
+    fn doctor2_journal_mixed_forwards_profile_to_ordinary() {
+        // Record parity: in an admitted journal/attempt mix,
+        // --profile feeds the ordinary decision exactly like
+        // record (which refuses an unknown explicit id before
+        // hooks or objects); the whole-set verdict must carry
+        // record's refusal, never drop the selector.
+        let tmp = TestDir::create("memveil-doctor-jmixprof").expect("scratch");
+        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
+        let mut opts = doctor2_opts(
+            root.clone(),
+            profiles.clone(),
+            "attempt-trace,conversion-journal",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        opts.profile = JOURNAL_SNP_ID.to_string();
+        opts.has_profile = true;
+        opts.journal_object = object;
+        // Record's own ordinary decision over the stripped
+        // caps with the forwarded selector: the parity oracle.
+        let reader = open_evidence_reader(&root).expect("root opens");
+        let env = detect_environment(&reader);
+        let ps = load_profiles(&profiles).expect("profiles load");
+        let record = decide_record(
+            &root,
+            &env.kernel,
+            &ps,
+            &opts.profile,
+            opts.has_profile,
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+            "attempt-trace",
+            &profiles,
+            "",
+        );
+        assert!(!record.ok, "record refuses the unknown explicit id");
+        assert!(
+            record.refusal.starts_with("unknown --profile"),
+            "record names the selector: {}",
+            record.refusal
+        );
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains(&record.refusal),
+            "doctor matches record: {} vs {}",
+            rep.summary,
+            record.refusal
+        );
+        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
+    }
+
+    #[test]
+    fn doctor2_ordinary_whole_forwards_profile() {
+        // Same parity without the journal: record's ordinary
+        // decision always honors --profile, so the doctor
+        // whole-set verdict must refuse with it too.
+        let tmp = TestDir::create("memveil-doctor-oprof").expect("scratch");
+        let (root, profiles, _) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
+        let mut opts = doctor2_opts(
+            root.clone(),
+            profiles.clone(),
+            "attempt-trace",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        opts.profile = JOURNAL_SNP_ID.to_string();
+        opts.has_profile = true;
+        let reader = open_evidence_reader(&root).expect("root opens");
+        let env = detect_environment(&reader);
+        let ps = load_profiles(&profiles).expect("profiles load");
+        let record = decide_record(
+            &root,
+            &env.kernel,
+            &ps,
+            &opts.profile,
+            opts.has_profile,
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+            "attempt-trace",
+            &profiles,
+            "",
+        );
+        assert!(!record.ok, "record refuses the unknown explicit id");
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains(&record.refusal),
+            "doctor matches record: {} vs {}",
+            rep.summary,
+            record.refusal
+        );
+        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
+    }
+
+    #[test]
+    fn doctor2_journal_only_bypasses_ordinary_manifest() {
+        // Record parity: journal-only record never loads the
+        // ordinary manifest, so journal-only doctor judges
+        // its row with the manifest missing — never answers
+        // "cannot load profiles".
+        let tmp = TestDir::create("memveil-doctor-jnoman").expect("scratch");
+        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
+        std::fs::remove_file(format!("{profiles}/manifest.txt")).expect("drop manifest");
+        std::fs::remove_file(format!("{profiles}/valid.json")).expect("drop ordinary profile");
+        let mut opts = doctor2_opts(
+            root,
+            profiles,
+            "conversion-journal",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        opts.profile = JOURNAL_SNP_ID.to_string();
+        opts.has_profile = true;
+        opts.journal_object = object;
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "conversion-journal");
+        assert_eq!(rep.caps[0].status, "available-load-unchecked");
+        assert_eq!(rep.verdict, "ready-load-unchecked");
+        assert_eq!(run_doctor_opts(&opts), 0);
+    }
+
+    #[test]
+    fn doctor2_mixed_still_requires_ordinary_manifest() {
+        // The bypass is journal-only: a mixed request still
+        // needs the ordinary manifest, like record.
+        let tmp = TestDir::create("memveil-doctor-jmixman").expect("scratch");
+        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
+        std::fs::remove_file(format!("{profiles}/manifest.txt")).expect("drop manifest");
+        std::fs::remove_file(format!("{profiles}/valid.json")).expect("drop ordinary profile");
+        let mut opts = doctor2_opts(
+            root,
+            profiles,
+            "attempt-trace,conversion-journal",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        opts.profile = JOURNAL_SNP_ID.to_string();
+        opts.has_profile = true;
+        opts.journal_object = object;
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains("cannot load profiles"),
+            "mixed still needs the manifest: {}",
+            rep.summary
+        );
+        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
+    }
+
+    #[test]
+    fn doctor2_journal_row_and_whole_agree_matrix() {
+        // The journal row and the whole-set verdict share one
+        // passive dispatch: across admitted, refused, and
+        // subfloor fixtures they never disagree (the row is
+        // available exactly when the verdict admits; refusals
+        // carry the same frozen code).
+        let tmp = TestDir::create("memveil-doctor-jagree").expect("scratch");
+        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
+        let mut opts = doctor2_opts(
+            root,
+            profiles,
+            "conversion-journal",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        opts.profile = JOURNAL_SNP_ID.to_string();
+        opts.has_profile = true;
+        opts.journal_object = object;
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.caps[0].status, "available-load-unchecked");
+        assert_eq!(rep.verdict, "ready-load-unchecked");
+        let tmp = TestDir::create("memveil-doctor-jagree2").expect("scratch");
+        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "", true);
+        let mut opts = doctor2_opts(
+            root,
+            profiles,
+            "conversion-journal",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        opts.profile = JOURNAL_SNP_ID.to_string();
+        opts.has_profile = true;
+        opts.journal_object = object;
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.caps[0].status, "unavailable");
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains(&rep.caps[0].reason),
+            "verdict carries the row code: {} vs {}",
+            rep.summary,
+            rep.caps[0].reason
+        );
+        let tmp = TestDir::create("memveil-doctor-jagree3").expect("scratch");
+        let (root, profiles, _) = journal_scratch(&tmp, "6.8-test", "", true);
+        let opts = doctor2_opts(
+            root,
+            profiles,
+            "conversion-journal",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.caps[0].status, "unavailable");
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains(&rep.caps[0].reason),
+            "verdict carries the row code: {} vs {}",
+            rep.summary,
+            rep.caps[0].reason
+        );
+    }
+
+    #[test]
+    fn doctor_help_marks_journal_load_unchecked() {
+        // --load-check promises per-object loads but never
+        // loads the journal object: help must say journal
+        // selections stay load-unchecked.
+        let help = doctor_usage();
+        assert!(
+            help.contains("Journal selections stay load-unchecked."),
+            "{help}"
+        );
+    }
+
+    #[test]
     fn exit_journal_selection_flags_parse() {
         // The journal selection flags parse (missing values
         // refuse with exit 2); --journal-callers is a switch.

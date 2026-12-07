@@ -845,9 +845,11 @@ fn built_journal_object() -> Option<Vec<u8>> {
 #[test]
 fn dispatch_unadmitted_profile_refuses_before_resources() {
     // The carried candidate (unadmitted, null bindings) refuses
-    // with the bare frozen code before native or output
-    // creation, on the unwired and the wired tree alike.
+    // at the status gate with the bare frozen code before
+    // native or output creation, over a controlled fixture
+    // root (fixed release/config/BTF) — never the live host.
     let root = scratch("ref");
+    let (guest, _, _) = fixture_guest(&root, "7.2.13-test", "");
     write_profile(
         &root,
         "linux-7.0.14-x86-journal-provisional.json",
@@ -860,9 +862,19 @@ fn dispatch_unadmitted_profile_refuses_before_resources() {
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        root.to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert_eq!(result.diagnostic, "journal_profile_not_admitted");
+    assert!(
+        result.fix.contains("not admitted"),
+        "status gate names admission: {}",
+        result.fix
+    );
     assert!(!out.exists());
     assert!(!writer.created);
     assert!(writer.lines.is_empty());
@@ -875,8 +887,11 @@ fn dispatch_refusal_form_is_bare_code_with_fix() {
     // One documented refusal form: the diagnostic carries the
     // bare frozen code alone, and the fix line names the failed
     // discovery gate. Absent, invalid, and unadmitted profiles
-    // share the code and differ only in guidance.
+    // share the code and differ only in guidance. Every leg
+    // runs over a controlled fixture root, never the live host.
     let root = scratch("form");
+    let (guest, _, _) = fixture_guest(&root, "7.2.13-test", "");
+    let guest = guest.to_str().expect("utf-8").to_string();
     let out = root.join("cap");
     let run = |profiles: &str| {
         let opts = RecordOptions {
@@ -885,7 +900,7 @@ fn dispatch_refusal_form_is_bare_code_with_fix() {
             ..Default::default()
         };
         let mut writer = MemWriter::new();
-        run_collector_with("", profiles, opts, &mut writer)
+        run_collector_with(&guest, profiles, opts, &mut writer)
     };
     let absent = run(root.to_str().expect("utf-8"));
     assert_eq!(absent.exit_code, 3);
@@ -905,7 +920,7 @@ fn dispatch_refusal_form_is_bare_code_with_fix() {
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let invalid = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let invalid = run_collector_with(&guest, root.to_str().expect("utf-8"), opts, &mut writer);
     assert_eq!(invalid.exit_code, 3);
     assert_eq!(invalid.diagnostic, "journal_profile_not_admitted");
     assert!(
@@ -1144,9 +1159,11 @@ fn dispatch_mixed_observe_refuses_channel_less() {
 
 #[test]
 fn dispatch_mixed_unadmitted_journal_refuses_first() {
-    // Mixed request, unadmitted journal: the journal refusal
-    // wins before the ordinary stage runs.
+    // Mixed request, undiscoverable journal: the journal
+    // discovery refusal wins before the ordinary stage runs.
+    // Controlled fixture root, never the live host.
     let root = scratch("mixref");
+    let (guest, _, _) = fixture_guest(&root, "7.2.13-test", "");
     let out = root.join("cap");
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
@@ -1154,7 +1171,12 @@ fn dispatch_mixed_unadmitted_journal_refuses_first() {
         ..Default::default()
     };
     let mut writer = MemWriter::new();
-    let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        root.to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert!(
         result
@@ -1163,16 +1185,75 @@ fn dispatch_mixed_unadmitted_journal_refuses_first() {
         "{}",
         result.diagnostic
     );
+    assert!(
+        result.fix.contains("unavailable"),
+        "discovery gate names unavailability: {}",
+        result.fix
+    );
     assert!(!writer.created);
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
+fn dispatch_floor_precedes_status_on_subfloor_fixture() {
+    // Gate precedence is pinned, not host-dependent: over a
+    // controlled below-floor fixture root, the carried
+    // unadmitted profile refuses at the floor gate (never
+    // the status gate), even with an admitted status word
+    // and exactly rebound legs.
+    for name in ["carried", "rebound"] {
+        let root = scratch(name);
+        let (guest, config, btf) = fixture_guest(&root, "6.8-test", "");
+        let (arch, pages) = host_props();
+        let (_, obj_sha) = garbage_object(&root);
+        let body = if name == "rebound" {
+            rebound_provisional_body(&config, &btf, &obj_sha, &arch, pages)
+        } else {
+            candidate_body()
+        };
+        write_profile(
+            &root,
+            "linux-7.0.14-x86-journal-provisional.json",
+            &body,
+        );
+        let out = root.join("cap");
+        let opts = RecordOptions {
+            output: out.to_str().expect("utf-8").to_string(),
+            capabilities: "conversion-journal".to_string(),
+            ..Default::default()
+        };
+        let mut writer = MemWriter::new();
+        let result = run_collector_with(
+            guest.to_str().expect("utf-8"),
+            root.to_str().expect("utf-8"),
+            opts,
+            &mut writer,
+        );
+        assert_eq!(result.exit_code, 3, "{name}: {}", result.diagnostic);
+        assert_eq!(
+            result.diagnostic, "journal_profile_not_admitted",
+            "{name}"
+        );
+        assert!(
+            result.fix.contains("needs kernel") && result.fix.contains("(this kernel: "),
+            "{name}: floor gate wins: {}",
+            result.fix
+        );
+        assert!(!writer.created);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
 fn dispatch_profile_edit_alone_never_admits() {
     // Flipping the status word without bindings (or with forged
-    // bindings that match nothing live) still refuses: a profile
-    // edit alone is not admission.
+    // bindings that match nothing) still refuses at its own
+    // gate: a profile edit alone is not admission. Controlled
+    // fixture root (fixed release/config/BTF), never the live
+    // host — the intended gate, not the host's floor, decides.
     let root = scratch("edit");
+    let (guest, _, _) = fixture_guest(&root, "7.2.13-test", "");
+    let guest = guest.to_str().expect("utf-8").to_string();
     let flipped =
         candidate_body().replacen("\"status\": \"unadmitted\"", "\"status\": \"admitted\"", 1);
     write_profile(&root, "linux-7.0.14-x86-journal-provisional.json", &flipped);
@@ -1184,14 +1265,25 @@ fn dispatch_profile_edit_alone_never_admits() {
             ..Default::default()
         };
         let mut writer = MemWriter::new();
-        let result = run_collector_with("", root.to_str().expect("utf-8"), opts, &mut writer);
+        let result = run_collector_with(
+            &guest,
+            root.to_str().expect("utf-8"),
+            opts,
+            &mut writer,
+        );
         assert!(!writer.created);
         result
     };
+    // The provisional id refuses at the status gate whatever
+    // its status word declares.
     let edited = run();
     assert_eq!(edited.exit_code, 3);
     assert_eq!(edited.diagnostic, "journal_profile_not_admitted");
-    assert!(!edited.fix.is_empty());
+    assert!(
+        edited.fix.contains("not admitted"),
+        "status gate names admission: {}",
+        edited.fix
+    );
     let forged = rebound_provisional_body(
         &"00".repeat(32),
         &"11".repeat(32),
@@ -1203,7 +1295,11 @@ fn dispatch_profile_edit_alone_never_admits() {
     let forged_out = run();
     assert_eq!(forged_out.exit_code, 3);
     assert_eq!(forged_out.diagnostic, "journal_profile_not_admitted");
-    assert!(!forged_out.fix.is_empty());
+    assert!(
+        forged_out.fix.contains("not admitted"),
+        "status gate still names admission: {}",
+        forged_out.fix
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
