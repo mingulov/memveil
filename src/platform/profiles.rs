@@ -5948,6 +5948,115 @@ mod tests {
         assert_eq!(v.reason, "");
     }
 
+    fn v013_doc(layouts_json: &str) -> String {
+        v012_doc(layouts_json).replace(
+            "\"schema_version\":\"0.1.2\"",
+            "\"schema_version\":\"0.1.3\"",
+        )
+    }
+
+    #[test]
+    fn verify_live_routing_v013_copy_reaches_enum_check() {
+        // The 0.1.2 family (0.1.2 + 0.1.3) routes through the
+        // enum-aware core layouts. The fixture BTF declares
+        // the dma_data_direction enum with no enumerators, so
+        // this profile must refuse at the enum check with a
+        // layout code, never at the struct-only search.
+        let doc = parse_profile_bytes(
+            v013_doc(
+                "{\"capability\":\"copy-actual\",\"target\":\"enumerator\",\
+                 \"struct\":\"dma_data_direction\",\"field\":\
+                 \"DMA_BIDIRECTIONAL\",\"type_kind\":\"enum\",\
+                 \"bit_size\":32,\"optional\":false}",
+            )
+            .as_bytes(),
+        )
+        .expect("parses");
+        let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["copy-actual"]));
+        assert!(!v.ok);
+        assert_eq!(v.code, "layout-missing");
+        assert!(
+            v.reason.contains("dma_data_direction.DMA_BIDIRECTIONAL"),
+            "{}",
+            v.reason
+        );
+        assert!(!v.reason.contains("not found"), "{}", v.reason);
+    }
+
+    #[test]
+    fn verify_live_routing_v013_lifecycle_layouts_checked() {
+        // 0.1.3 lifecycle layouts check like 0.1.2 ones: an
+        // absent member refuses instead of passing silently.
+        let doc = parse_profile_bytes(
+            v013_doc(&v012_field(
+                "mapping-lifecycle",
+                "io_tlb_pool",
+                "cc_shared",
+                "int",
+                8,
+                false,
+            ))
+            .as_bytes(),
+        )
+        .expect("parses");
+        let v = verify_live_interfaces(
+            &fx("kernel-38"),
+            &doc,
+            &caps_of(&["mapping-lifecycle"]),
+        );
+        assert!(!v.ok);
+        assert_eq!(v.code, "layout-missing");
+    }
+
+    #[test]
+    fn verify_live_routing_v012_copy_core_via_routing() {
+        // 0.1.2 keeps routing through core layouts end to end,
+        // not just when the checker is called directly.
+        let doc = parse_profile_bytes(
+            v012_doc(&format!(
+                "{},{}",
+                v012_field("copy-actual", "io_tlb_pool", "start", "int", 64, false),
+                v012_field(
+                    "copy-actual",
+                    "device_dma_parameters",
+                    "min_align_mask",
+                    "int",
+                    32,
+                    false
+                ),
+            ))
+            .as_bytes(),
+        )
+        .expect("parses");
+        let v = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["copy-actual"]));
+        assert!(v.ok);
+        assert_eq!(v.reason, "");
+    }
+
+    #[test]
+    fn verify_live_routing_v012_lifecycle_core_via_routing() {
+        // Same end-to-end routing for the lifecycle cap.
+        let doc = parse_profile_bytes(
+            v012_doc(&v012_field(
+                "mapping-lifecycle",
+                "io_tlb_pool",
+                "start",
+                "int",
+                64,
+                false,
+            ))
+            .as_bytes(),
+        )
+        .expect("parses");
+        let v = verify_live_interfaces(
+            &fx("kernel-38"),
+            &doc,
+            &caps_of(&["mapping-lifecycle"]),
+        );
+        assert!(v.ok);
+        assert_eq!(v.reason, "");
+    }
+
     fn v012_field(
         cap: &str,
         sname: &str,
