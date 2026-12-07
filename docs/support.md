@@ -177,6 +177,11 @@ preflight notes.
 - This repository's booted matrix (below) qualifies
   the 6.0 and 6.6 attempt-only rows for the exact
   sealed bytes named there.
+- Whitespace-only tails refuse via framing though
+  completions exist; the brief-vs-framing tension
+  behind that over-refusal stays open pending its
+  ruling, so a cut that held only whitespace never
+  recovers into a record.
 
 ## Configuration and artifact admission
 

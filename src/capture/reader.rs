@@ -8338,6 +8338,20 @@ mod tests {
     }
 
     #[test]
+    fn whitespace_only_tails_refuse_via_framing() {
+        // A tail holding only whitespace refuses though a
+        // completion exists (a brace could still arrive):
+        // the framing gate owns that over-refusal pending
+        // the brief-vs-framing ruling.
+        let sid = "attempts-3-session";
+        for tail in [b"".as_slice(), b" ", b"  \n\t ", b"\n"] {
+            assert!(partial_record_definitive(tail, sid, false, false));
+        }
+        // Control: the brace that could arrive stays recoverable.
+        assert!(!partial_record_definitive(b"{", sid, false, false));
+    }
+
+    #[test]
     fn snapshot_kind_with_text_payload_refuses_under_every_session_mode() {
         // A snapshot-pinned kind with a text payload can never
         // complete (every payload shape is an object), so the
