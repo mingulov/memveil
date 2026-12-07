@@ -1317,7 +1317,8 @@ fn scan_skipped_swap_tick_persists_boundaries_for_that_control() {
     session.has_exposure = true;
     session.exposure = SessionExposure {
         sources: vec![coverage],
-        objects: vec![sample],
+        objects: vec![],
+        samples: vec![sample],
     };
     let text = encode_session(&session).expect("encodes");
     let back = parse_session(text.as_bytes()).expect("parses");
