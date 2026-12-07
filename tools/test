@@ -1262,6 +1262,7 @@ suite_exposure_oracle() {
 
 suite_exposure_contracts() {
     python3 -m pytest "$ROOT/tests/exposure/test_contracts.py" -q || return 1
+    python3 -m pytest "$ROOT/tests/exposure/test_execution_rows.py" -q || return 1
     fast_cargo test --locked --test exposure_contracts
 }
 

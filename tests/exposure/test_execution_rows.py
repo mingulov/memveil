@@ -150,6 +150,20 @@ def test_supersession_rules():
     active_revisions(section["rows"])
 
 
+def check_revision_roots(rows):
+    """Every frozen key starts at exactly one -r1 revision."""
+    by_key = {}
+    for row in rows:
+        by_key.setdefault(row["key"], []).append(row["revision"])
+    for key in sorted(by_key):
+        revisions = sorted(by_key[key])
+        assert revisions[0] == 1, \
+            "key without an -r1 root: %s starts at -r%d" % (
+                key, revisions[0])
+        assert revisions.count(1) == 1, \
+            "key without a single -r1 root: %s" % key
+
+
 def test_revision_roots_start_at_r1():
     section = execution()
     check_revision_roots(section["rows"])
