@@ -8554,12 +8554,17 @@ def test_offline_dispatcher_shape_shows_blocked_receipts(
     # output), so the child's environment drops the
     # variable AND its own args clear config-file
     # addopts — `-o addopts=` alone does NOT clear
-    # the env var, hence both halves.
+    # the env var, hence both halves. The child also
+    # drops every MEMVEIL_VM_* arming variable: it is a
+    # receipt-shape probe, not a qualification run, and
+    # the vm conftest fails armed sessions that skip.
+    armed = sorted(
+        var for var in os.environ if var.startswith("MEMVEIL_VM_"))
     proc = run_child_python(
         ["-m", "pytest", "-o", "addopts="] +
         nodes + ["-q", "-s"],
         timeout=300, cwd=str(tmp_path),
-        remove=("PYTEST_ADDOPTS",))
+        remove=tuple(armed) + ("PYTEST_ADDOPTS",))
     assert proc.returncode == 0, proc.stderr[-1000:]
     for marker in ("live positive legs: BLOCKED",
                    "live floor-refusal legs: BLOCKED",
