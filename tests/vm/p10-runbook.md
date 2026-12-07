@@ -127,6 +127,10 @@ short pointer so the kernel command line never truncates.
   past the record window): the lifecycle release ledger
   is in-window releases plus the held-open plus the
   exit-release, never bare in-window releases alone.
+- Judge DMA rows from the union of both oracle snapshots:
+  the oracle logger omits trailing newlines, so each
+  snapshot can miss its phase's final line (which the
+  next snapshot then carries); the union is complete.
 - The guest script never judges; every row is judged
   host-side from the exports against these oracles.
 
