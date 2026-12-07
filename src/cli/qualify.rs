@@ -888,6 +888,30 @@ fn smoke_source_status_bytes(raw: &[u8], source_id: &str) -> Option<String> {
         .map(|source| source.status.clone())
 }
 
+/// True when already-bound session bytes show a usable
+/// context observation: an available or partial
+/// egress-controls row plus a returned fact. An
+/// all-skipped resample carries partial coverage with
+/// zero facts and an emitted-but-empty group, which
+/// observes nothing usable and mints nothing.
+pub fn smoke_context_observed_usable_bytes(raw: &[u8]) -> bool {
+    let Ok(session) = parse_session(raw) else {
+        return false;
+    };
+    let covered = session.exposure.sources.iter().any(|source| {
+        source.source_id == "egress-controls"
+            && (source.status == "available" || source.status == "partial")
+    });
+    if !covered {
+        return false;
+    }
+    session
+        .exposure
+        .samples
+        .iter()
+        .any(|sample| sample.source_id == "egress-controls" && sample.returned > 0)
+}
+
 /// sha256: hash of the smoke's exercised bridge bytes.
 ///
 /// The receipt binds the snapshot taken before the smoke, never a
@@ -1121,9 +1145,17 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         } else if cap == CAP_EXPOSURE_CONTEXT {
             // Hookless context mints on observed
             // resamples only, like census: unavailable
-            // or missing coverage refuses the receipt.
+            // or missing coverage refuses the receipt,
+            // and so does a resample with zero returned
+            // facts (an all-skipped scan covers partial
+            // with nothing observed).
             match smoke_source_status_bytes(&session_raw, "egress-controls") {
                 Some(status) if status == "available" || status == "partial" => {
+                    if !smoke_context_observed_usable_bytes(&session_raw) {
+                        return qualify_failed(
+                            "smoke observed no usable context evidence: zero resample facts",
+                        );
+                    }
                     caps.push(CapQualification::new(
                         cap.clone(),
                         format!("resample observed, coverage {status}; {smoke}"),

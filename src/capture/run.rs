@@ -2064,14 +2064,13 @@ fn exposure_cell(caps: &[String], cap: &str, guest: &GuestInfo) -> Result<String
 }
 
 /// True when a journal-ready request takes the ordinary
-/// path (journal armed): attempts always do, and so does
-/// hookless exposure the journal-only path cannot
-/// record (no census, mapping, or context rows there).
-fn journal_takes_ordinary_path(selection_attempts: bool, caps: &[String]) -> bool {
+/// path (journal armed): attempts always do. Exposure
+/// mixes never reach here: the entry point refuses
+/// journal-plus-exposure before admission, since the
+/// session envelope carries one block or the other,
+/// never both.
+fn journal_takes_ordinary_path(selection_attempts: bool, _caps: &[String]) -> bool {
     selection_attempts
-        || caps.iter().any(|cap| {
-            cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT
-        })
 }
 
 /// Run admission plus collection; return the raw outcome.
@@ -2127,6 +2126,29 @@ pub fn run_collector_with<W: WriterSource>(
             ),
             fix: String::new(),
             code: "no-record-channel".to_string(),
+            unknown: false,
+            trusted: true,
+        };
+    }
+    // The session envelope carries exposure or a
+    // journal block, never both (the encoder refuses the
+    // mix), so a mixed request refuses here, before
+    // journal admission, attach, or output, until the
+    // mixed envelope is supported.
+    if selection.journal
+        && precheck.caps.iter().any(|cap| {
+            cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT
+        })
+    {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic:
+                "journal and exposure selections cannot record together: mixed envelope unsupported"
+                    .to_string(),
+            fix: String::new(),
+            code: "mixed-envelope-unsupported".to_string(),
             unknown: false,
             trusted: true,
         };
@@ -3291,19 +3313,23 @@ mod tests {
             true,
             &caps(&["conversion-journal"])
         ));
-        // Hookless exposure takes the ordinary path: the
-        // journal-only path records no census, mapping,
-        // or context rows.
-        assert!(journal_takes_ordinary_path(false, &caps(&["census"])));
-        assert!(journal_takes_ordinary_path(
+        // Hookless exposure never takes the ordinary
+        // path with a journal: the entry point refuses
+        // the mix before admission (the envelope carries
+        // one block or the other, never both).
+        assert!(!journal_takes_ordinary_path(
+            false,
+            &caps(&["census"])
+        ));
+        assert!(!journal_takes_ordinary_path(
             false,
             &caps(&["mapping-inventory"])
         ));
-        assert!(journal_takes_ordinary_path(
+        assert!(!journal_takes_ordinary_path(
             false,
             &caps(&["exposure-context"])
         ));
-        assert!(journal_takes_ordinary_path(
+        assert!(!journal_takes_ordinary_path(
             false,
             &caps(&[
                 "conversion-journal",

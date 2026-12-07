@@ -550,10 +550,10 @@ fn zero_fact_context_smoke_observes_nothing_usable() {
         ("hibernation-facts", "31"),
         ("module-facts", "31"),
     ] {
-        let from = format!("\"{name}\": \"{value}\"");
-        patched = patched.replacen(&from, &format!("\"{name}\": \"0\""), 1);
+        let from = format!("\"{name}\":\"{value}\"");
+        patched = patched.replacen(&from, &format!("\"{name}\":\"0\""), 1);
     }
-    patched = patched.replacen("\"returned\": \"106\"", "\"returned\": \"0\"", 1);
+    patched = patched.replacen("\"returned\":\"106\"", "\"returned\":\"0\"", 1);
     assert_ne!(patched, text, "the zeroing patch must land");
     assert!(
         !smoke_context_observed_usable_bytes(patched.as_bytes()),
