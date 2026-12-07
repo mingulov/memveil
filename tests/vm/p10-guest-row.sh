@@ -890,6 +890,8 @@ if [ "$ROW" = "context-denied" ]; then
         || fail_denied "control restore failed"
     cmp -s "$OUT/oracle-power-state-premount" "$DENIED_CTL" \
         || fail_denied "control unrestored after unbind"
+    cp "$DENIED_CTL" "$OUT/oracle-power-state-restored" \
+        || fail_denied "restored snapshot failed"
     echo "$DENIED_CODE" > "$OUT/record.exit"
     echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-after" \
         || fail_denied "uptime note failed"
