@@ -615,9 +615,12 @@ Profiles resolve from the executable location, never from
 the caller's working directory.
 Passive by default: no BPF load, no bridge access;
 --load-check loads every requested object without attaching.
+Journal selections stay load-unchecked.
 conversion-journal selects only global wrapper requests/results.
---profile, --journal-object and --journal-callers judge the
-journal row only, with record's selection/admission semantics.
+--profile selects the journal document and, like record,
+the ordinary explicit profile in the whole-set verdict.
+--journal-object and --journal-callers judge the journal
+row only, with record's selection/admission semantics.
 
   --json            print the doctor-v0.1.1 JSON report.
   --profiles-dir DIR
@@ -627,7 +630,8 @@ journal row only, with record's selection/admission semantics.
                     comma-separated capability ids, or all
                     (default all).
   --load-check      load every requested object without
-                    attaching.
+                    attaching. Journal selections stay
+                    load-unchecked.
 
 artifact overrides (rarely needed):
   --object PATH     attempt channel object (default:

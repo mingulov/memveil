@@ -1211,11 +1211,7 @@ fn dispatch_floor_precedes_status_on_subfloor_fixture() {
         } else {
             candidate_body()
         };
-        write_profile(
-            &root,
-            "linux-7.0.14-x86-journal-provisional.json",
-            &body,
-        );
+        write_profile(&root, "linux-7.0.14-x86-journal-provisional.json", &body);
         let out = root.join("cap");
         let opts = RecordOptions {
             output: out.to_str().expect("utf-8").to_string(),
@@ -1230,10 +1226,7 @@ fn dispatch_floor_precedes_status_on_subfloor_fixture() {
             &mut writer,
         );
         assert_eq!(result.exit_code, 3, "{name}: {}", result.diagnostic);
-        assert_eq!(
-            result.diagnostic, "journal_profile_not_admitted",
-            "{name}"
-        );
+        assert_eq!(result.diagnostic, "journal_profile_not_admitted", "{name}");
         assert!(
             result.fix.contains("needs kernel") && result.fix.contains("(this kernel: "),
             "{name}: floor gate wins: {}",
@@ -1265,12 +1258,7 @@ fn dispatch_profile_edit_alone_never_admits() {
             ..Default::default()
         };
         let mut writer = MemWriter::new();
-        let result = run_collector_with(
-            &guest,
-            root.to_str().expect("utf-8"),
-            opts,
-            &mut writer,
-        );
+        let result = run_collector_with(&guest, root.to_str().expect("utf-8"), opts, &mut writer);
         assert!(!writer.created);
         result
     };

@@ -109,9 +109,12 @@ pub fn doctor_usage() -> String {
         "the caller's working directory.\n",
         "Passive by default: no BPF load, no bridge access;\n",
         "--load-check loads every requested object without attaching.\n",
+        "Journal selections stay load-unchecked.\n",
         "conversion-journal selects only global wrapper requests/results.\n",
-        "--profile, --journal-object and --journal-callers judge the\n",
-        "journal row only, with record's selection/admission semantics.\n",
+        "--profile selects the journal document and, like record,\n",
+        "the ordinary explicit profile in the whole-set verdict.\n",
+        "--journal-object and --journal-callers judge the journal\n",
+        "row only, with record's selection/admission semantics.\n",
         "\n",
         "  --json            print the doctor-v0.1.1 JSON report.\n",
         "  --profiles-dir DIR\n",
@@ -121,7 +124,8 @@ pub fn doctor_usage() -> String {
         "                    comma-separated capability ids, or all\n",
         "                    (default all).\n",
         "  --load-check      load every requested object without\n",
-        "                    attaching.\n",
+        "                    attaching. Journal selections stay\n",
+        "                    load-unchecked.\n",
         "\n",
         "artifact overrides (rarely needed):\n",
         "  --object PATH     attempt channel object (default:\n",
@@ -729,18 +733,42 @@ fn journal_reason_code(dispatch: &JournalDispatch) -> String {
     }
 }
 
+/// Whole-report verdict name from the judged outcomes.
+///
+/// A refused whole set, or any row below its bar, reads
+/// unavailable. An admitted set reads ready only when every
+/// requested object proved its load; journal selections stay
+/// explicitly load-unchecked (the journal row loads nothing
+/// and no journal load check exists), as do passive runs.
+fn doctor_verdict_name(
+    whole_ok: bool,
+    all_ok: bool,
+    loading: bool,
+    journal_selected: bool,
+) -> &'static str {
+    if !whole_ok || !all_ok {
+        "unavailable"
+    } else if loading && !journal_selected {
+        "ready"
+    } else {
+        "ready-load-unchecked"
+    }
+}
+
 /// Whole-set decision with journal admission parity.
 ///
 /// Mirrors record's pre-native structure: sets without the
 /// journal, and sets where an unwired channel refuses first,
-/// judge through `decide_record` untouched.
-/// Journal-plus-exposure mixes refuse as
+/// judge through `decide_record` with record's explicit
+/// profile selector. Journal-plus-exposure mixes refuse as
 /// mixed-envelope-unsupported before admission; otherwise the
 /// journal judges through [`assess_journal_dispatch`] (a
 /// refused journal fails the whole set with the journal
 /// code), and an admitted journal strips its cap so the
-/// remaining ordinary caps judge through `decide_record`.
-/// Journal-only admitted sets read ok.
+/// remaining ordinary caps judge through `decide_record`
+/// with the same forwarded selector. Journal-only admitted
+/// sets read ok. Per-capability rows stay display-only and
+/// keep judging without the selector.
 #[allow(clippy::too_many_arguments)]
 fn decide_doctor_whole(
     root: &str,
@@ -766,8 +794,8 @@ fn decide_doctor_whole(
             root,
             kernel,
             profiles,
-            "",
-            false,
+            profile,
+            has_profile,
             object_path,
             lc_path,
             cp_path,
@@ -823,8 +851,8 @@ fn decide_doctor_whole(
                 root,
                 kernel,
                 profiles,
-                "",
-                false,
+                profile,
+                has_profile,
                 object_path,
                 lc_path,
                 cp_path,
@@ -849,10 +877,12 @@ fn decide_doctor_whole(
 /// check's code. Bad roots, profiles, or capability lists yield an
 /// unavailable report naming the failure; the exit-code mapping lives in
 /// `run_doctor_opts`. Under `--load-check` on the live host, every
-/// admitted object loads without attaching: loaded objects read
-/// `available` and the verdict is `ready` only when every requested
-/// object loaded (the journal row loads nothing, so it satisfies
-/// the check at load-unchecked like the hookless rows).
+/// admitted loadable object loads without attaching: loaded objects
+/// read `available` and the verdict is `ready` only when every
+/// requested object loaded. Hookless rows satisfy the check at
+/// load-unchecked (nothing exists to load); the journal row loads
+/// nothing either, but journal selections keep the verdict
+/// explicitly load-unchecked until a journal load check exists.
 /// Preflight facts collect alongside the gate facts
 /// from the same reader; error reports keep them empty. Observed
 /// facts append `preflight ...` notes after the existing ones, so
@@ -878,11 +908,25 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     out.guest = env.guest.clone();
     out.euid = reader.euid;
     out.denied.clone_from(&env.denied);
-    let profiles: Vec<Profile> = match load_profiles(&opts.profiles_dir) {
-        Ok(profiles) => profiles,
-        Err(e) => {
-            out.summary = format!("unavailable: cannot load profiles: {e}");
-            return out;
+    let ask = parse_requested_caps(&opts.capabilities);
+    if !ask.ok {
+        out.summary = format!("unavailable: {}", invalid_capability_message(&ask.err));
+        return out;
+    }
+    // Record parity: journal-only record never loads the
+    // ordinary manifest, so journal-only doctor skips it
+    // too (no matched ordinary profile is reported); any
+    // other request still requires it, like record.
+    let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
+    let profiles: Vec<Profile> = if journal_only {
+        Vec::new()
+    } else {
+        match load_profiles(&opts.profiles_dir) {
+            Ok(profiles) => profiles,
+            Err(e) => {
+                out.summary = format!("unavailable: cannot load profiles: {e}");
+                return out;
+            }
         }
     };
     let decision = select_profile_bound(
@@ -900,11 +944,6 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         out.profile_status = decision.profile.status.clone();
     }
     out.profile_reason = decision.reason.clone();
-    let ask = parse_requested_caps(&opts.capabilities);
-    if !ask.ok {
-        out.summary = format!("unavailable: {}", invalid_capability_message(&ask.err));
-        return out;
-    }
     out.requested.clone_from(&ask.caps);
     let gated = kernel_gate(&reader, &env.kernel.release, ZLIB, &ask.caps);
     out.btf = gated.btf.clone();
@@ -1287,23 +1326,26 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         }
     }
     let names = out.requested.join(", ");
+    let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
+    out.verdict = doctor_verdict_name(whole.ok, all_ok, loading, journal_selected).to_string();
     if !whole.ok {
-        out.verdict = "unavailable".to_string();
         out.summary = clip_n(&format!("unavailable: {}", whole.refusal), 1024);
-    } else if all_ok && loading {
-        out.verdict = "ready".to_string();
+    } else if out.verdict == "ready" {
         out.summary = format!("ready: {names} available");
         if out.has_profile {
             out.summary += &format!(" under {}", out.profile_id);
         }
+    } else if all_ok && loading && journal_selected {
+        out.summary = format!("ready (journal load not checked): {names} available");
+        if out.has_profile {
+            out.summary += &format!(" under {}", out.profile_id);
+        }
     } else if all_ok {
-        out.verdict = "ready-load-unchecked".to_string();
         out.summary = format!("ready (load not checked): {names} available");
         if out.has_profile {
             out.summary += &format!(" under {}", out.profile_id);
         }
     } else {
-        out.verdict = "unavailable".to_string();
         out.summary = clip_n(&format!("unavailable: {first_refusal}"), 1024);
     }
     let mut cmdline = String::new();
@@ -1865,7 +1907,11 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     if let Err(e) = open_evidence_reader(&opts.root) {
         return doctor_failed(&format!("cannot open evidence: {e}"));
     }
-    if let Err(e) = load_profiles(&opts.profiles_dir) {
+    // Record parity: journal-only requests bypass the ordinary
+    // manifest (record never loads it there); anything else
+    // still requires it.
+    let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
+    if !journal_only && let Err(e) = load_profiles(&opts.profiles_dir) {
         if profiles_manifest_missing(&opts.profiles_dir) {
             return doctor_unavailable_profiles(&opts.profiles_dir);
         }
@@ -3479,6 +3525,33 @@ mod tests {
             help.contains("Journal selections stay load-unchecked."),
             "{help}"
         );
+    }
+
+    #[test]
+    fn doctor_verdict_matrix() {
+        // The whole-report verdict name across the judged
+        // outcomes (unit-pinned: the load-check branch needs
+        // the live host, unreachable from fixtures). Any
+        // refusal reads unavailable; an admitted set reads
+        // ready only after every requested load proved;
+        // journal selections stay explicitly load-unchecked
+        // under --load-check, as do passive runs.
+        use super::doctor_verdict_name;
+        for (whole, all, loading, journal, want) in [
+            (false, true, true, false, "unavailable"),
+            (true, false, true, false, "unavailable"),
+            (true, true, true, false, "ready"),
+            (true, true, true, true, "ready-load-unchecked"),
+            (true, true, false, false, "ready-load-unchecked"),
+            (true, true, false, true, "ready-load-unchecked"),
+            (false, false, false, false, "unavailable"),
+        ] {
+            assert_eq!(
+                doctor_verdict_name(whole, all, loading, journal),
+                want,
+                "whole={whole} all={all} loading={loading} journal={journal}"
+            );
+        }
     }
 
     #[test]
