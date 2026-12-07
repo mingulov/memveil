@@ -161,6 +161,10 @@ pub struct ContextScan {
     pub residual: &'static str,
     /// (swap, dump, hibernation, module) fact counts.
     pub counts: (u64, u64, u64, u64),
+    /// Explicit gap spans across the resample series.
+    pub gap_intervals: u64,
+    /// Resample ticks with no observation across those spans.
+    pub gap_ticks: u64,
     /// Parsed context: facts plus explicit gaps.
     pub context: Context,
     /// Tick to monotonic stamp, in record order.
@@ -785,6 +789,17 @@ pub fn scan_ticks(
     } else {
         "no-safe-source"
     };
+    // Gap accounting persists on the count sample (the
+    // intermediate vector never leaves this module):
+    // spans plus the missed ticks inside them. Missed,
+    // skipped-interior, and cap-stopped ticks all span
+    // this way; a skipped tail with no following fact
+    // counts in refused loss instead of a span.
+    let gap_intervals = context.gaps.len() as u64;
+    let mut gap_ticks: u64 = 0;
+    for gap in &context.gaps {
+        gap_ticks = gap_ticks.saturating_add(gap.ticks.saturating_sub(INTERVAL_TICKS));
+    }
     Ok(ContextScan {
         visited,
         returned: context.facts.len() as u64,
@@ -793,6 +808,8 @@ pub fn scan_ticks(
         status: "partial",
         residual,
         counts,
+        gap_intervals,
+        gap_ticks,
         context,
         tick_ts,
     })
@@ -833,9 +850,12 @@ fn context_channel(status: &str, loss: Option<u64>) -> ChannelQuality {
 /// detail and aggregate grade partial with the exact
 /// refused-record loss. Live-control classes always
 /// list (measured zeros stay, idle and observed alike);
-/// sourceless controls omit, never zeroed. The terminal
-/// still copies the session terminal, never better than
-/// proved.
+/// sourceless controls omit, never zeroed. Gap spans
+/// and missed ticks always list beside the fact
+/// classes, so a missed tick persists as explicit
+/// interval accounting even with zero counted loss.
+/// The terminal still copies the session terminal,
+/// never better than proved.
 pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource, BaselineSample) {
     let graded = if scan.status == "available" {
         "complete_for_scope"
@@ -875,6 +895,8 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
             ("dump-facts".to_string(), dump),
             ("hibernation-facts".to_string(), hibernation),
             ("module-facts".to_string(), module),
+            ("gap-intervals".to_string(), scan.gap_intervals),
+            ("gap-ticks".to_string(), scan.gap_ticks),
         ],
         units: "count".to_string(),
         visited: scan.visited,
@@ -893,7 +915,7 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
 /// are omitted from counts (never zeroed), detail and
 /// aggregate grade partial with unmeasured loss, and
 /// the terminal still copies the session terminal.
-/// `visited` names the four count classes the resample
+/// `visited` names the six count classes the resample
 /// would have filled; `returned` is zero.
 pub fn build_unavailable_coverage(
     residual: &str,
@@ -929,8 +951,9 @@ pub fn build_unavailable_coverage(
         counts: Vec::new(),
         units: "count".to_string(),
         // swap-facts, dump-facts, hibernation-facts,
-        // module-facts: the taxonomy the resample fills.
-        visited: 4,
+        // module-facts, gap-intervals, gap-ticks: the
+        // taxonomy the resample fills.
+        visited: 6,
         returned: 0,
         bounded: false,
         atomicity: "interval".to_string(),

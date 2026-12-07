@@ -858,6 +858,8 @@ fn build_coverage_pins_row_and_sample() {
             ("dump-facts", 1),
             ("hibernation-facts", 1),
             ("module-facts", 1),
+            ("gap-intervals", 0),
+            ("gap-ticks", 0),
         ]
     );
     assert_eq!(sample.visited, 4);
@@ -900,7 +902,7 @@ fn build_unavailable_coverage_omits_unknown_counts() {
     assert_eq!(coverage.status, "unavailable");
     assert_eq!(coverage.reason, "quarantined");
     assert!(sample.counts.is_empty());
-    assert_eq!(sample.visited, 4);
+    assert_eq!(sample.visited, 6);
     assert_eq!(sample.returned, 0);
     assert_eq!(coverage.quality[0].status, "partial");
     assert_eq!(coverage.quality[0].loss, None);

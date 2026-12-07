@@ -3722,10 +3722,12 @@ impl Collector {
     /// them as explicit interval gaps. Resampling stops
     /// once the held samples plus a worst-case resample
     /// and close tick would exceed the reader bound, so
-    /// the close sample below always fits; the stop
-    /// marks bounded and the terminal gap stays
-    /// explicit. Records hold in memory and persist at
-    /// close, never mid-capture.
+    /// the close sample below always fits; retained
+    /// ticks stop one slot below the same bound, so a
+    /// run of skipped ticks cannot grow the vector
+    /// past it. Either stop marks bounded and the
+    /// terminal gap stays explicit. Records hold in
+    /// memory and persist at close, never mid-capture.
     fn maybe_sample_context(&mut self, now: u64) {
         if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
             return;
@@ -3743,6 +3745,15 @@ impl Collector {
         if self.context_samples + 2 * context_scan::MAX_TICK_SAMPLES as u64
             > context_scan::MAX_CONTEXT_SAMPLES as u64
         {
+            self.context_outer_bounded = true;
+            return;
+        }
+        // Skipped ticks add zero samples and still append
+        // a record, so the sample cap never trips on a
+        // failing control: retained ticks bound at one
+        // slot below the reader bound, preserving the
+        // close slot the same way.
+        if self.context_records.len() + 1 >= context_scan::MAX_CONTEXT_SAMPLES {
             self.context_outer_bounded = true;
             return;
         }

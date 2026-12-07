@@ -38,8 +38,11 @@ resamples, and close, semantics unproven) and writes a
 0.3.0 session with a coverage row, a count baseline
 sample, and one fact event per control sample: denied
 reads stay unknown, missed ticks read as explicit
-interval gaps, and the channel, nic, and device
-controls have no live source and stay explicit gaps.
+interval gaps (gap-intervals and gap-ticks counters
+on the count sample; a skipped tail with no
+following fact counts in refused-record loss), and
+the channel, nic, and device controls have no live
+source and stay explicit gaps.
 The other four capabilities below parse and refuse as
 having no record channel (exit 3) until their adapters
 land with test evidence on an admitted cell; the
