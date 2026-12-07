@@ -12,18 +12,25 @@
 # refuse-mixed-<id>+<id>[+<id>...]. Captures record
 # guest-local under /tmp/work and copy out to
 # /tmp/export/out with oracle logs and input digests.
-# Refusal rows additionally export output-state (absent
-# versus present output dir, with session.json presence)
-# and attach-state (ready-line count) so the host can
-# tell a clean refusal from a partial effect. This
-# script never judges: the host judges from the
-# exports. Any unexpected failure exits nonzero with
-# the cause on stderr.
+# Refusal and DMA rows run record under strace and
+# export the raw strace.log plus attach-watch (bpf and
+# perf_event_open call count) and output-watch (calls
+# referencing the capture path) so the host can tell a
+# clean refusal from a partial effect: at-exit output
+# absence and zero ready lines alone cannot prove
+# nothing attached or was created mid-run. Refusal rows
+# additionally export output-state (absent versus
+# present output dir, with session.json presence) and
+# attach-state (ready-line count). This script never
+# judges: the host judges from the exports. Any
+# unexpected failure exits nonzero with the cause on
+# stderr.
 set -u
 SHARE=/tmp/export
 WORK=/tmp/work
 OUT=$WORK/out
 ROW=${1:?usage: p10-guest-row.sh '<row>'}
+STRACE_CLASSES="bpf,perf_event_open,mkdir,mkdirat,openat"
 
 fail() {
     echo "p10-guest-row: FAIL: $*" >&2
@@ -32,6 +39,33 @@ fail() {
         cp -r "$OUT" "$SHARE/out/$ROW-failed" 2> /dev/null
     fi
     exit 1
+}
+
+check_digest() {
+    # $1=value $2=label: exactly 64 hex chars, else fail.
+    if [ "${#1}" -ne 64 ]; then
+        fail "$2 digest malformed: wrong length"
+    fi
+    case "$1" in
+        *[!0-9a-f]*) fail "$2 digest malformed: not hex" ;;
+    esac
+}
+
+export_strace_watches() {
+    # Derived counts over the raw strace.log the host
+    # judges beside. Every bpf-family call line starts
+    # with the tracer pid; resumed lines pair with an
+    # unfinished line that already matched, so each call
+    # counts once.
+    [ -f "$OUT/strace.log" ] || fail "strace produced no log"
+    BPF_LINES=$(grep -cE "^[0-9]+ (bpf|perf_event_open)\(" \
+        "$OUT/strace.log" 2> /dev/null || true)
+    echo "bpf_lines=$BPF_LINES" > "$OUT/attach-watch" \
+        || fail "attach-watch failed"
+    CAP_REFS=$(grep -c -F "$CAP" "$OUT/strace.log" \
+        2> /dev/null || true)
+    echo "cap_refs=$CAP_REFS" > "$OUT/output-watch" \
+        || fail "output-watch failed"
 }
 
 [ -d "$SHARE" ] || fail "share not mounted at $SHARE"
@@ -46,17 +80,23 @@ cat /proc/cmdline > "$OUT/identity-cmdline" || fail "cmdline failed"
 if [ -f /sys/kernel/btf/vmlinux ]; then
     stat -c %s /sys/kernel/btf/vmlinux > "$OUT/identity-btf-bytes" \
         || fail "btf stat failed"
-    sha256sum /sys/kernel/btf/vmlinux | awk '{print $1}' \
-        > "$OUT/identity-btf-sha256" \
+    BTF_SUM=$(sha256sum /sys/kernel/btf/vmlinux) \
         || fail "btf digest failed"
+    BTF_SUM=${BTF_SUM%% *}
+    check_digest "$BTF_SUM" "btf"
+    echo "$BTF_SUM" > "$OUT/identity-btf-sha256" \
+        || fail "btf digest write failed"
 else
     echo "absent" > "$OUT/identity-btf-bytes"
     echo "absent" > "$OUT/identity-btf-sha256"
 fi
 if [ -f /proc/config.gz ]; then
-    sha256sum /proc/config.gz | awk '{print $1}' \
-        > "$OUT/identity-config-sha256" \
+    CONFIG_SUM=$(sha256sum /proc/config.gz) \
         || fail "config digest failed"
+    CONFIG_SUM=${CONFIG_SUM%% *}
+    check_digest "$CONFIG_SUM" "config"
+    echo "$CONFIG_SUM" > "$OUT/identity-config-sha256" \
+        || fail "config digest write failed"
 else
     echo "absent" > "$OUT/identity-config-sha256"
 fi
@@ -81,6 +121,12 @@ case "$ROW" in
         ;;
 esac
 
+case "$ROW" in
+    census|mapping) ;;
+    *) command -v strace >/dev/null 2>&1 \
+        || fail "strace missing: attach/output unobservable" ;;
+esac
+
 # 2. DMA rows: start record, drive the workload inside its
 # window, then snapshot. The oracle script runs at insmod, so
 # insmod must land after record readiness, never before it.
@@ -98,7 +144,9 @@ if [ "$NEED_ORACLE" = 1 ]; then
         copy) DURATION=25; CAPS="--capability copy-actual" ;;
     esac
     # shellcheck disable=SC2086
-    $RECORD_ARGV --duration "$DURATION" --output "$CAP" $CAPS \
+    strace -f -qq -e trace="$STRACE_CLASSES" -s 256 \
+        -o "$OUT/strace.log" $RECORD_ARGV --duration "$DURATION" \
+        --output "$CAP" $CAPS \
         > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
     REC=$!
     READY=0
@@ -141,6 +189,7 @@ if [ "$NEED_ORACLE" = 1 ]; then
         fi
         wait "$REC"
         echo "$?" > "$OUT/record.exit"
+        export_strace_watches
         echo 0 > "$TR/tracing_on" || fail "tracing off failed"
         echo 0 > "$TR/events/swiotlb/swiotlb_bounced/enable" \
             || fail "tracepoint disable failed"
@@ -160,6 +209,7 @@ if [ "$NEED_ORACLE" = 1 ]; then
         wait "$REC"
         CODE=$?
         echo "$CODE" > "$OUT/record.exit"
+        export_strace_watches
         if [ "$CODE" != 3 ]; then
             fail "record exited $CODE before readiness: $(tail -c 300 "$OUT/record.stderr")"
         fi
@@ -186,7 +236,9 @@ else
                 *) fail "mixed row needs '+'-joined ids: $ROW" ;;
             esac
             # shellcheck disable=SC2086
-            $RECORD_ARGV --duration 5 --output "$CAP" \
+            strace -f -qq -e trace="$STRACE_CLASSES" -s 256 \
+                -o "$OUT/strace.log" $RECORD_ARGV --duration 5 \
+                --output "$CAP" \
                 --capability "$(printf '%s' "$SEL" | tr '+' ',')" \
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
             ;;
@@ -195,12 +247,17 @@ else
                 *+*) fail "use refuse-mixed- for '+'-joined ids: $ROW" ;;
             esac
             # shellcheck disable=SC2086
-            $RECORD_ARGV --duration 5 --output "$CAP" \
+            strace -f -qq -e trace="$STRACE_CLASSES" -s 256 \
+                -o "$OUT/strace.log" $RECORD_ARGV --duration 5 \
+                --output "$CAP" \
                 --capability "${ROW#refuse-}" \
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
             ;;
     esac
     echo "$?" > "$OUT/record.exit"
+    case "$ROW" in
+        refuse-*) export_strace_watches ;;
+    esac
     # Refusal evidence: output absence plus attachment
     # absence. A present dir without session.json is a
     # partial effect, never a clean refusal; a ready line
@@ -227,7 +284,8 @@ fi
 
 # 5. Copy out. The session/events pair copies only when the
 # record produced it; refusal rows export stdio plus exit,
-# output-state, and attach-state.
+# output-state, attach-state, and the strace watches, and
+# DMA rows add the same strace files beside their oracle logs.
 mkdir -p "$SHARE/out" || fail "cannot create share out dir"
 cp -r "$OUT" "$SHARE/out/$ROW" || fail "copy-out failed"
 if [ -f "$CAP/session.json" ]; then
