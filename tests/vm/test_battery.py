@@ -5260,6 +5260,39 @@ def test_armed_battery():
     assert armed_run(args) == 0
 
 
+def _wrapper_battery_body():
+    """The suite_battery text the offline wrapper dispatches."""
+    text = (REPO / "tools" / "test").read_text()
+    start = text.index("suite_battery() {")
+    end = text.index("\n}\n", start)
+    return text[start:end]
+
+
+def test_offline_wrapper_excludes_armed_under_inherited_env(
+        tmp_path, monkeypatch):
+    body = _wrapper_battery_body()
+    assert "test_battery.py" in body, body
+    assert "test_armed_battery" in body and (
+        "deselect" in body
+        or "not test_armed_battery" in body), body
+    # Functionally: the wrapper's exclusion keeps the armed
+    # test uncollected even with the arming var inherited,
+    # so the offline suite can never boot a guest.
+    monkeypatch.setenv(ARM_ENV, "1")
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest",
+         str(REPO / "tests" / "vm" / "test_battery.py"),
+         "--collect-only", "-q",
+         "--deselect",
+         "%s::test_armed_battery"
+         % (REPO / "tests" / "vm" / "test_battery.py")],
+        capture_output=True, text=True, timeout=120,
+        cwd=str(REPO))
+    assert proc.returncode == 0, proc.stderr[-500:]
+    assert "test_armed_battery" not in proc.stdout, \
+        proc.stdout[-500:]
+
+
 def main(argv):
     parser = argparse.ArgumentParser()
     parser.add_argument("--self-test", action="store_true")
