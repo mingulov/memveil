@@ -4960,6 +4960,78 @@ def test_build_release_honors_cargo_target_dir(tmp_path, monkeypatch):
         b"elsewhere-elf").hexdigest(), stamp
 
 
+def test_cargo_target_dir_honors_build_env_override(
+        tmp_path, monkeypatch):
+    alt = tmp_path / "build-env-target"
+    alt.mkdir()
+    monkeypatch.setenv("CARGO_BUILD_TARGET_DIR", str(alt))
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    assert score.cargo_target_dir(str(REPO)) == str(alt)
+
+
+def test_cargo_target_dir_honors_config_target_dir(
+        tmp_path, monkeypatch):
+    proj = tmp_path / "cfgproj"
+    (proj / "src").mkdir(parents=True)
+    (proj / ".cargo").mkdir(parents=True)
+    (proj / "Cargo.toml").write_text(
+        "[package]\nname = \"cfgproj\"\nversion = \"0.0.0\"\n"
+        "edition = \"2021\"\n")
+    (proj / "src" / "main.rs").write_text("fn main() {}\n")
+    alt = tmp_path / "cfg-target"
+    (proj / ".cargo" / "config.toml").write_text(
+        "[build]\ntarget-dir = \"%s\"\n" % alt)
+    monkeypatch.delenv("CARGO_BUILD_TARGET_DIR", raising=False)
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    assert score.cargo_target_dir(str(proj)) == str(alt)
+
+
+def test_build_release_binds_reported_target_dir(
+        tmp_path, monkeypatch):
+    bindir, _log = _stub_toolchain(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = tmp_path / "reported"
+    (target / "release").mkdir(parents=True)
+    binary = target / "release" / "memveil"
+    binary.write_text("reported-elf")
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("CARGO_BUILD_TARGET_DIR", str(target))
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "assert_clean_tree",
+                        lambda repo_arg: "e" * 40)
+    stamp = core.build_release(str(repo))
+    assert stamp["binary"] == str(binary), stamp
+    assert stamp["binary_sha256"] == hashlib.sha256(
+        b"reported-elf").hexdigest(), stamp
+
+
+def test_build_consumer_binds_reported_target_dir(
+        tmp_path, monkeypatch):
+    bindir, _log = _stub_toolchain(tmp_path)
+    consumer_home = tmp_path / "consumer"
+    stale_dir = consumer_home / "target" / "release"
+    stale_dir.mkdir(parents=True)
+    stale = stale_dir / "stress-consume"
+    stale.write_text("stale-elf")
+    target = tmp_path / "consumer-target"
+    (target / "release").mkdir(parents=True)
+    binary = target / "release" / "stress-consume"
+    binary.write_text("reported-consumer-elf")
+    monkeypatch.setenv("PATH", "%s%s%s" % (
+        bindir, os.pathsep, os.environ.get("PATH", "")))
+    monkeypatch.setenv("CARGO_BUILD_TARGET_DIR", str(target))
+    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
+    monkeypatch.setattr(score, "CONSUMER_DIR",
+                        str(consumer_home))
+    monkeypatch.setattr(score, "CONSUMER_RELEASE", str(stale))
+    built = score.build_consumer()
+    assert built["path"] == str(binary), built
+    assert built["sha256"] == hashlib.sha256(
+        b"reported-consumer-elf").hexdigest(), built
+
+
 def test_materialize_stages_built_binary(tmp_path):
     fake = str(tmp_path / "fake-target-dir")
     _fake_release_repo(fake, _FAKE_BODIES, target="elsewhere")
