@@ -47,14 +47,17 @@ share/
                               plus `token=<label>` (short hyphenated
                               label, at most 64 chars)
 out/                          guest copy-out target (created by guest)
-io-disk.img                   fresh 2G qcow2 scratch disk
-                              (`qemu-img create -f qcow2 io-disk.img 2G`),
+io-disk.img                   fresh 2G raw scratch disk, sparse
+                              (`qemu-img create -f raw io-disk.img 2G`),
                               stamped with the identity token at byte
                               offset 1MiB before boot
                               (`printf %s "$TOKEN" | dd of=io-disk.img
-                              bs=1 seek=1048576 conv=notrunc`); the
-                              guest formats only the disk whose
-                              stamped token matches
+                              bs=1 seek=1048576 conv=notrunc`); raw
+                              keeps guest block offsets identical to
+                              file offsets, so the stamp lands where
+                              the guest reads it. The guest formats
+                              only the disk whose stamped token
+                              matches
 ```
 
 Record `sha256sum` of every staged input before booting; the
