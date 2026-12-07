@@ -10,6 +10,8 @@ reads coordination records.
 """
 import json
 import re
+import shutil
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -145,3 +147,50 @@ def test_active_rows_cover_shipped_capabilities():
     covered = {row["capability"] for row in active_rows()}
     assert shipped <= covered, \
         "every shipped capability has an active row: %s" % (shipped - covered,)
+
+
+def _fake_root_with_tree(tmp_path, cargo_version, catalog_mutator=None):
+    """Scratch product root overlaying the frozen history files."""
+    fake = tmp_path / "root"
+    expo = fake / "profiles" / "exposure"
+    expo.mkdir(parents=True)
+    (fake / "Cargo.toml").write_text(
+        'version = "%s"\n' % cargo_version, encoding="utf-8")
+    shutil.copy(CELLS, expo / "exposure-cells.json")
+    doc = json.loads(CATALOG.read_text(encoding="utf-8"))
+    if catalog_mutator is not None:
+        catalog_mutator(doc)
+    (expo / "catalog.json").write_text(
+        json.dumps(doc), encoding="utf-8")
+    return fake
+
+
+def _point_module_at_fake(monkeypatch, fake):
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "ROOT", fake)
+    monkeypatch.setattr(
+        module, "CELLS", fake / "profiles" / "exposure"
+        / "exposure-cells.json")
+    monkeypatch.setattr(
+        module, "CATALOG", fake / "profiles" / "exposure"
+        / "catalog.json")
+
+
+def test_history_checks_ignore_live_cargo_version(tmp_path, monkeypatch):
+    """The frozen 0.3.0 history pins its version, not Cargo's."""
+    fake = _fake_root_with_tree(tmp_path, "9.9.9")
+    _point_module_at_fake(monkeypatch, fake)
+    test_cells_shape()
+    test_cells_name_measured_product()
+    test_cells_match_historical_scope()
+
+
+def test_cover_check_uses_pinned_history(tmp_path, monkeypatch):
+    """A newly shipped capability needs an active row, not history."""
+    def ship_unclaimed(doc):
+        for cap in doc["capabilities"]:
+            if cap["id"] == "conversion-observe":
+                cap["status"] = "implemented"
+    fake = _fake_root_with_tree(tmp_path, "0.3.0", ship_unclaimed)
+    _point_module_at_fake(monkeypatch, fake)
+    test_cells_cover_shipped_capabilities()
