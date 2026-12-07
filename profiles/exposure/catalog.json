@@ -1528,6 +1528,26 @@
         "runner": [
           "kernel-matrix:5.15"
         ],
+        "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "exposure-context-egress-controls-ordinary-linux-5.15-refuse-binding",
+        "revision": 2,
+        "id": "exposure-context-egress-controls-ordinary-linux-5.15-refuse-binding-r2",
+        "supersedes": "exposure-context-egress-controls-ordinary-linux-5.15-refuse-binding-r1",
+        "capability": "exposure-context",
+        "source": "egress-controls",
+        "platform": "ordinary-linux",
+        "kernel": "5.15",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "reason_class": "floor-6.0",
+          "note": "Product reason names the 6.0 floor."
+        },
+        "runner": [
+          "kernel-matrix:5.15"
+        ],
         "note": "Standalone and mixed requests refuse before attach or output creation, beside the paired eligible-kernel control exposure-context-egress-controls-ordinary-linux-6.0-pos in the same window; both runs stage identical binary, module, profile, and manifest bytes, with digests recorded per run."
       },
       {
