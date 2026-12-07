@@ -718,10 +718,9 @@ fn parse_swaps(reader: &EvidenceReader, text: &str) -> SourceRead<Vec<SwapRow>> 
         if shaped[0] != "partition" && shaped[0] != "file" {
             return SourceRead::Failed;
         }
-        let (Some(size), Some(used)) = (
-            shaped[1].parse::<u64>().ok(),
-            shaped[2].parse::<u64>().ok(),
-        ) else {
+        let (Some(size), Some(used)) =
+            (shaped[1].parse::<u64>().ok(), shaped[2].parse::<u64>().ok())
+        else {
             return SourceRead::Failed;
         };
         if used > size {
