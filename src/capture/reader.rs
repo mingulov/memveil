@@ -4783,6 +4783,79 @@ struct IdentitySnapshot {
     seen_sync_refs: HashSet<String>,
 }
 
+/// Missing bytes to finish a cut string's trailing escape, if any.
+///
+/// A lone trailing backslash needs its escaped character; `\u` with a
+/// short hex run needs the missing digits (low-surrogate continuations
+/// count the same way). Anything else needs nothing here: complete
+/// escapes cost zero, malformed ones belong to the classifier (minima
+/// stay vacuous for them), and astral-pair completions stay uncounted
+/// looseness, like before.
+fn escape_deficit(content: &[u8]) -> usize {
+    let mut bs = 0usize;
+    for b in content.iter().rev() {
+        if *b == b'\\' {
+            bs += 1;
+        } else {
+            break;
+        }
+    }
+    if bs % 2 == 1 {
+        return 1;
+    }
+    let mut hex = 0usize;
+    for b in content.iter().rev() {
+        if b.is_ascii_hexdigit() {
+            hex += 1;
+        } else {
+            break;
+        }
+    }
+    if hex >= 4 {
+        return 0;
+    }
+    let rest = &content[..content.len() - hex];
+    if rest.len() < 2 || rest[rest.len() - 1] != b'u' {
+        return 0;
+    }
+    let mut ubs = 0usize;
+    for b in rest[..rest.len() - 1].iter().rev() {
+        if *b == b'\\' {
+            ubs += 1;
+        } else {
+            break;
+        }
+    }
+    if ubs % 2 == 1 {
+        4 - hex
+    } else {
+        0
+    }
+}
+
+/// Missing bytes to finish a cut literal or sign, if completable.
+///
+/// Uniquely completable prefixes (`tru`, `nul`, `-`) count their
+/// deficit; bare digits close as-is and uncompletable bytes count
+/// nothing (the classifier refuses those shapes separately).
+fn literal_deficit(cut: &[u8]) -> usize {
+    if cut.is_empty() {
+        return 0;
+    }
+    for word in ["true", "false", "null"] {
+        if word.as_bytes().starts_with(cut) {
+            return word.len() - cut.len();
+        }
+    }
+    if cut[0] == b'-' {
+        // A lone sign needs its digit; longer digit runs close.
+        // Anything else is uncompletable (the classifier owns it).
+        return usize::from(cut.len() == 1);
+    }
+    0
+}
+
+
 impl CaptureReader {
     /// An empty reader shell (streams start via read_capture).
     pub fn new() -> Self {
@@ -5050,20 +5123,57 @@ impl CaptureReader {
         while p < self.pending.len() && tail_is_ws(self.pending[p]) {
             p += 1;
         }
+        let brace = p;
         if tail_scan_members(&self.pending, &mut p, 0, MAX_TAIL_DEPTH, &mut members) == TAIL_INVALID
         {
             return min;
         }
         let mut current = members;
         let mut depth = 0usize;
-        while let Some(last) = current.last() {
+        // Brace position per level for cut-key detection: the top
+        // brace sits where the member scan started.
+        let mut obj_start = brace;
+        loop {
+            // A trailing comma needs a member (`"a":0 minimum),
+            // a cut key its quote, colon, value byte, and escape
+            // completion: every valid completion pays these.
+            if comma_pending(&self.pending, &current) {
+                min += 5;
+                break;
+            }
+            if let Some(key_content) =
+                cut_key_content(&self.pending, &current, obj_start)
+            {
+                min += 3 + escape_deficit(key_content);
+                break;
+            }
+            let Some(last) = current.last() else {
+                break;
+            };
             if last.val_start >= self.pending.len() {
+                // No value bytes yet: colon when the colon is
+                // still missing, plus at least one value byte.
+                min += 1;
+                let gap = &self.pending[last.key_end.min(self.pending.len())..];
+                if !gap.contains(&0x3A) {
+                    min += 1;
+                }
                 break;
             }
             let v = self.pending[last.val_start];
             if v != 0x7B && v != 0x5B {
-                if v == 0x22 && last.val_verdict != TAIL_COMPLETE {
+                if last.val_verdict == TAIL_COMPLETE {
+                    break;
+                }
+                if v == 0x22 {
                     min += 1;
+                    let cut = &self.pending[last.val_start..last.val_end.min(self.pending.len())];
+                    if cut.len() > 1 {
+                        min += escape_deficit(&cut[1..]);
+                    }
+                } else {
+                    let cut = &self.pending[last.val_start..last.val_end.min(self.pending.len())];
+                    min += literal_deficit(cut);
                 }
                 break;
             }
@@ -5082,6 +5192,7 @@ impl CaptureReader {
                 break;
             }
             depth += 1;
+            obj_start = last.val_start;
             current = sub;
         }
         min
