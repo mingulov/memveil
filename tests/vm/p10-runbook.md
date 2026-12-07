@@ -22,10 +22,13 @@ of this runbook.
   readable, `qemu-img` for the scratch disk.
 - A release build from a clean tree:
   `cargo build --release --locked` with the pinned toolchain.
-- The committed oracle module matching the host kernel
-  (`tests/kernel/memveil_dma_oracle.ko`, vermagic checked
-  per run); rebuild from `tests/kernel/Makefile` when the
-  host kernel moves.
+- The oracle module built for the host kernel (it is
+  generated, never committed):
+  `make -C /lib/modules/$(uname -r)/build M=$PWD/tests/kernel modules`
+  (override `KDIR` when the guest kernel differs). Per run,
+  check its vermagic names the booted kernel before staging:
+  `modinfo -F vermagic tests/kernel/memveil_dma_oracle.ko`
+  must equal `uname -r`. Rebuild when the host kernel moves.
 
 ## Staging (per run, under `build/vm/p10-<row>/`)
 
@@ -42,8 +45,13 @@ io-disk.img                   fresh 2G qcow2 scratch disk
 ```
 
 Record `sha256sum` of every staged input before booting; the
-guest re-records the binary, module, and profile digests into
-`out/<row>/input-digests`, and the host compares both sets.
+guest re-records the binary, module, profile, manifest, and
+row-script digests into `out/<row>/input-digests`, and the
+host compares both sets. The guest also records BTF identity
+(byte length plus sha256, or explicit `absent`) and the
+kernel-config identity (`/proc/config.gz` sha256, or explicit
+`absent`); the host carries those identities into the run
+record instead of assuming them.
 
 The bound profile is `profiles/linux-x86_64-7.0-reference.json`
 (reference-unvalidated); record takes it explicitly with
@@ -60,39 +68,61 @@ vng --run --user root --memory 4G --cpus 2 \
 ```
 
 `<row>` is `attempt`, `lifecycle`, `copy`, `census`,
-`mapping`, or `refuse-<capability-id>`. The guest sees the
-share at `/tmp/export`; captures record guest-local under
-`/tmp/work` and copy out to `/tmp/export/out`. The `--exec`
-payload stays a short pointer so the kernel command line
-never truncates.
+`mapping`, `refuse-<capability-id>`, or
+`refuse-mixed-<id>+<id>[+<id>...]` (mixed selections join
+ids with `+`, translated to the comma list `record`
+parses). The guest sees the share at `/tmp/export`;
+captures record guest-local under `/tmp/work` and copy
+out to `/tmp/export/out`. The `--exec` payload stays a
+short pointer so the kernel command line never truncates.
 
 ## Guest workload commands (in the row script)
 
-- Identity: `uname -r`, BTF size, input digests.
+- Identity: `uname -r`, cmdline, BTF size plus sha256 (or
+  explicit `absent`), config sha256 (or explicit `absent`),
+  input digests.
 - DMA rows (`attempt`, `lifecycle`, `copy`): start `memveil
   record` guest-local in the background (attempt: `--duration
   20` default channel; lifecycle/copy: `--duration 25` with
   `--capability`), await the `ready session=` line, then arm
   the `swiotlb_bounced` tracepoint and `insmod` the oracle
   with `mv_oracle_arm=1 mv_oracle_ops=300
-  mv_oracle_delay_ms=20` — the oracle script runs at insmod,
-  so insmod must land inside the window, never before
-  readiness. Snapshot `dmesg` oracle lines plus the
-  tracepoint count after record exits, then `rmmod`. A
-  pre-readiness exit 3 exports as a refusal (no workload);
+  mv_oracle_delay_ms=20` (copy rows add `mv_oracle_witness=1`
+  for the executed-copy witness) — the oracle script runs at
+  insmod, so insmod must land inside the window, never
+  before readiness. Snapshot `dmesg` oracle lines plus the
+  tracepoint count after record exits, then `rmmod`, then
+  snapshot `dmesg` oracle lines again for the exit ledger.
+  A pre-readiness exit 3 exports as a refusal (no workload);
   any other early exit fails the row.
 - Snapshot rows (`census`, `mapping`): `record --duration 12`
-  with `--capability`, no module, no tracepoint.
-- Refusal rows (`refuse-<id>`): `record --duration 5
-  --capability <id>`, expecting exit 3 with no output dir.
+  with `--capability`, no module, no tracepoint. These are
+  smoke evidence only: full census acceptance needs the
+  pool-pressure oracle, and full mapping acceptance needs
+  independent live reads — both oracles stay open until
+  their rows run.
+- Refusal rows (`refuse-<id>`, `refuse-mixed-<a>+<b>`):
+  `record --duration 5` with the selection, expecting
+  exit 3 with no output created and no attachment. The
+  script exports `output-state` (`absent`, or `PRESENT`
+  with a listing plus `session.json` presence) and
+  `attach-state` (`ready_lines=`, zero expected) beside
+  the exit code and stdio.
 
 ## Oracle commands
 
 - Primary ground truth: `dmesg` lines tagged `mv-oracle:`
-  (scripted op attempts, outcomes, syncs, releases).
+  (scripted op attempts, outcomes, syncs, releases,
+  held-open/exit-release notes, copy witness entries on
+  witness runs).
 - Attempt cross-check: `swiotlb:swiotlb_bounced` tracepoint
   count over the window (trace cleared and enabled around
   the workload; count read from `/sys/kernel/tracing/trace`).
+- The oracle holds its last op open until exit by script
+  design (`held-open` in-window, `exit-release` at `rmmod`,
+  past the record window): the lifecycle release ledger
+  is in-window releases plus the held-open plus the
+  exit-release, never bare in-window releases alone.
 - The guest script never judges; every row is judged
   host-side from the exports against these oracles.
 
@@ -100,15 +130,35 @@ never truncates.
 
 - Guest exports land in `<share>/out/<row>/`: `record.exit`,
   `record.stdout`, `record.stderr`, `input-digests`,
-  `identity-*`, `oracle.log` + `tracepoint-count` (DMA rows),
+  `identity-*`, `oracle.log` + `oracle-exit.log` +
+  `tracepoint-count` (DMA rows), `output-state` +
+  `attach-state` (snapshot and refusal rows),
   `session.json` + `events.ndjson` when produced.
-- Host verifies: staged-vs-guest input digests equal; oracle
-  op count is 300 with zero failures; memveil counts equal
-  the oracle counts exactly (attempt: tracepoint 300 and
-  bytes 576000; lifecycle: 300 outcomes plus 300 releases;
-  copy: executed bytes); integrity verifies on report;
-  refusal rows show exit 3, the expected code, and no
-  output dir.
+- Host verifies: staged-vs-guest input digests equal;
+  oracle op count is 300 with zero failures; memveil
+  counts equal the oracle counts exactly (attempt:
+  tracepoint 300 and bytes 576000; lifecycle: 300 outcomes
+  plus 299 in-window releases plus 1 held-open plus 1
+  exit-release; copy: per-direction executed bytes equal
+  the witness verified sums); integrity verifies on report.
+- Host verifies each refusal row: exit 3, the
+  selection-specific stderr lines below, `output-state`
+  `absent` (a present dir, with or without `session.json`,
+  fails), and `attach-state` `ready_lines=0`. Bare exit 3
+  from any other cause does not pass. The admitted
+  positive control (the `attempt` row) runs beside the
+  refusals in the same window, on the same staged inputs.
+- Refusal stderr contracts (the `code:` line prints only
+  for classified refusals, so `profile`-coded and journal
+  refusals show their diagnostic text with no `code:` line):
+  unwired ids (`exposure-context`, `dma-paths`,
+  `shared-buffers`, `object-lifetimes`, `host-interfaces`)
+  standalone and mixed refuse `code: no-record-channel`;
+  `conversion-observe` refuses with the
+  `conversion-observe has no record channel` diagnostic
+  (scan-stage code `profile`, no `code:` line);
+  `conversion-journal` refuses with the
+  `journal_profile_not_admitted` diagnostic (no `code:` line).
 
 ## Cleanup
 
