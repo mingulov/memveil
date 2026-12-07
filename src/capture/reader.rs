@@ -7334,6 +7334,46 @@ mod tests {
         assert_eq!(min_suffix_of(b"{\"seq\":\"1\",\"ts_ns\":\"2"), 3);
     }
 
+    fn exact_budget_reader(tail: &[u8], slack: usize) -> super::CaptureReader {
+        let session =
+            parse_session(&fixture_bytes("reader/adv-bad-seq-int/session.json"))
+                .expect("session parses");
+        let mut reader = super::CaptureReader::default();
+        reader.session = session;
+        reader.pending = tail.to_vec();
+        reader.limits = super::ReaderLimits {
+            max_session_bytes: 1 << 20,
+            max_line_bytes: tail.len() + slack,
+            max_events_bytes: 1 << 26,
+        };
+        reader
+    }
+
+    #[test]
+    fn exact_three_under_budget_with_no_fit_refuses() {
+        // Three bytes of slack fit only `"}\n`, which parses to
+        // nothing admittable: no valid completion fits, so the
+        // tail is definitive. Longer exact fits must enumerate
+        // like the single-byte gate does.
+        let mut reader = exact_budget_reader(b"{\"seq\":\"1", 3);
+        assert!(
+            reader.tail_admission_failed(),
+            "exact-3-under with no fit must refuse"
+        );
+    }
+
+    #[test]
+    fn roomy_budget_cut_still_recovers() {
+        // Control: the same cut with room recovers (longer
+        // completions exist), so enumeration must not
+        // over-refuse.
+        let mut reader = exact_budget_reader(b"{\"seq\":\"1", 100);
+        assert!(
+            !reader.tail_admission_failed(),
+            "roomy-budget cut must recover"
+        );
+    }
+
     #[test]
     fn single_byte_admitter_refuses_duplicate_operation() {
         // The only completing byte yields a record failing full
