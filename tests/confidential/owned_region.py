@@ -166,6 +166,23 @@ def check_conversion_witness(capture, ledger, counts, quality):
     return None
 
 
+def verify_tracer_stable(tracer, before):
+    """Re-measure the bound tracer and refuse on drift.
+
+    tracer names the controller-resolved executable;
+    before is the pre-collection digest. The journal gate
+    binds the digest before collection and re-verifies
+    after the per-CPU pass (which runs after the
+    transport's own digest check): changed bytes refuse
+    here, so the export never carries a stale transport
+    digest over a swapped tracer. Returns the re-measured
+    digest.
+    """
+    after = digest(tracer)
+    if after != before:
+        raise ValueError('tracer bytes changed during per-CPU pass')
+    return after
+
 
 def digest(path):
     value = hashlib.sha256()

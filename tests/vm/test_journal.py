@@ -1666,6 +1666,7 @@ TRANSPORT_TOP_LEVEL_REQUIRED_KEYS = frozenset({
     "shared_hook_blind_spot", "state_claim"})
 PER_CPU_REQUIRED_KEYS = frozenset({"epoch", "pages", "counts",
                                    "sums", "tracer_stdout",
+                                   "tracer_sha256",
                                    "receipt_sha256", "receipt",
                                    "cleanup", "native_rows"})
 TRANSPORT_CYCLE_REQUIRED_KEYS = frozenset({"epoch",
@@ -2125,6 +2126,22 @@ def verify_exports(exports, pages, tracer_version, expected_digests):
                 second["receipt_sha256"]))
         assert second_digest_ok, \
             "per-CPU receipt digest missing or malformed"
+        # The per-CPU pass runs after the transport's own
+        # digest check, so its section carries the tracer
+        # identity re-measured after that pass: it must be
+        # well-formed and equal the controller's own
+        # pre-collection measurement, like the transport
+        # digest above.
+        second_tracer_ok = isinstance(
+            second.get("tracer_sha256"), str) and bool(HEX64.match(
+                second["tracer_sha256"]))
+        assert second_tracer_ok, \
+            "per-CPU tracer digest missing or malformed"
+        second_tracer_match_ok = second.get("tracer_sha256") == \
+            expected_digests["bpftrace_sha256"]
+        assert second_tracer_match_ok, \
+            "per-CPU tracer digest does not match the controller " \
+            "measurement"
         second_cleanup_ok = second["cleanup"] == "unloaded"
         assert second_cleanup_ok, "per-CPU cleanup is not unloaded"
         sums_ok = second["sums"] == {"@journal_req": "2",
@@ -3386,6 +3403,7 @@ def _sample_exports():
             "epoch": "999",
             "pages": "4",
             "cleanup": "unloaded",
+            "tracer_sha256": "77" * 32,
             # The exported per-CPU breakdown in the
             # collector's canonical form (`{map:
             # {cpu-string: int}}`): it MUST equal the
