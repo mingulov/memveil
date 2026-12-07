@@ -441,17 +441,58 @@ def cargo_env():
     return env
 
 
+def cargo_target_dir(manifest_dir, env=None):
+    """Cargo's reported target directory for a manifest.
+
+    Queries `cargo metadata` with the build env, so config
+    `build.target-dir`, `CARGO_BUILD_TARGET_DIR`, and
+    `CARGO_TARGET_DIR` all resolve exactly as the build
+    did. Guessing from one variable alone can hash stale
+    in-tree bytes while the build wrote elsewhere.
+    """
+    if env is None:
+        env = cargo_env()
+    proc = run(["cargo", "metadata", "--format-version=1",
+                "--no-deps", "--manifest-path",
+                os.path.join(manifest_dir, "Cargo.toml")],
+               cwd=manifest_dir, timeout=120, env=env)
+    if proc.returncode != 0:
+        raise ValueError("cargo metadata failed: %s"
+                         % (proc.stderr.strip()[-500:]))
+    try:
+        doc = json.loads(proc.stdout)
+    except ValueError:
+        raise ValueError("cargo metadata emitted no JSON")
+    target = doc.get("target_directory")
+    if not target or not isinstance(target, str):
+        raise ValueError(
+            "cargo metadata reports no target directory")
+    return target
+
+
 def build_consumer():
-    """Build the release consumer, returning path plus stamp dict."""
+    """Build the release consumer, returning path plus stamp dict.
+
+    The stamped path is the executable Cargo's reported
+    target directory names (same env as the build), never
+    the assumed in-tree path: an override that moves the
+    build output moves the stamp with it, so staging can
+    never hash a stale in-tree binary as the new build.
+    """
+    env = cargo_env()
     proc = run(["cargo", "build", "--locked", "--offline", "--release"],
-               cwd=CONSUMER_DIR, timeout=900, env=cargo_env())
+               cwd=CONSUMER_DIR, timeout=900, env=env)
     if proc.returncode != 0:
         raise ValueError("consumer build failed: %s"
                          % (proc.stderr.strip()[-2000:]))
-    if not os.path.isfile(CONSUMER_RELEASE):
-        raise ValueError("consumer binary missing after build")
-    rustc = run(["rustc", "--version"], timeout=30, env=cargo_env())
-    cargo = run(["cargo", "--version"], timeout=30, env=cargo_env())
+    binary = os.path.join(
+        cargo_target_dir(CONSUMER_DIR, env=env),
+        "release", "stress-consume")
+    if not os.path.isfile(binary):
+        raise ValueError("consumer binary missing after build: %s"
+                         % binary)
+    rustc = run(["rustc", "--version"], timeout=30, env=env)
+    cargo = run(["cargo", "--version"], timeout=30, env=env)
     lock = {}
     lock_path = os.path.join(CONSUMER_DIR, "Cargo.lock")
     if os.path.isfile(lock_path):
@@ -464,8 +505,8 @@ def build_consumer():
                 version = field.split('"', 1)[0]
                 lock[name] = version
     return {
-        "path": CONSUMER_RELEASE,
-        "sha256": sha_file(CONSUMER_RELEASE),
+        "path": binary,
+        "sha256": sha_file(binary),
         "build": {
             "rustc": rustc.stdout.strip(),
             "cargo": cargo.stdout.strip(),

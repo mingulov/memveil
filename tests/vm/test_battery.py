@@ -4881,6 +4881,29 @@ def _stub_toolchain(tmp_path):
         "#!/bin/sh\n"
         "echo \"cargo pwd=$(pwd) argv=$* "
         "rustup=${RUSTUP_TOOLCHAIN-unset}\" >> \"%s\"\n"
+        "if [ \"$1\" = \"metadata\" ]; then\n"
+        # Faithful miniature of cargo target-dir
+        # resolution: the build env overrides win in
+        # cargo's precedence order, else the manifest
+        # dir's in-tree target dir.
+        "  dir=\"\"\n"
+        "  prev=\"\"\n"
+        "  for arg in \"$@\"; do\n"
+        "    if [ \"$prev\" = \"--manifest-path\" ]; then\n"
+        "      dir=$(dirname \"$arg\")\n"
+        "    fi\n"
+        "    prev=\"$arg\"\n"
+        "  done\n"
+        "  if [ -n \"${CARGO_BUILD_TARGET_DIR:-}\" ]; then\n"
+        "    target=\"$CARGO_BUILD_TARGET_DIR\"\n"
+        "  elif [ -n \"${CARGO_TARGET_DIR:-}\" ]; then\n"
+        "    target=\"$CARGO_TARGET_DIR\"\n"
+        "  else\n"
+        "    target=\"$dir/target\"\n"
+        "  fi\n"
+        "  printf '{\"target_directory\":\"%%s\"}\\n' \"$target\"\n"
+        "  exit 0\n"
+        "fi\n"
         "echo \"cargo-stub 0.0.0\"\n"
         "exit ${STUB_CARGO_EXIT:-0}\n" % log)
     (bindir / "rustc").write_text(
@@ -4952,6 +4975,7 @@ def test_build_release_honors_cargo_target_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", "%s%s%s" % (
         bindir, os.pathsep, os.environ.get("PATH", "")))
     monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    monkeypatch.delenv("CARGO_BUILD_TARGET_DIR", raising=False)
     monkeypatch.setattr(score, "assert_clean_tree",
                         lambda repo_arg: "e" * 40)
     stamp = core.build_release(str(repo))

@@ -249,21 +249,6 @@ def guest_binding(repo):
 RELEASE_CHANNELS = ("attempt", "lifecycle", "copy", "journal")
 
 
-def built_release_binary(repo, target_dir):
-    """Release executable path the cargo invocation wrote.
-
-    Mirrors cargo's CARGO_TARGET_DIR resolution: an
-    absolute target dir wins verbatim, a relative one
-    resolves against the build cwd (the repo), and an
-    unset or empty value keeps the in-tree target dir.
-    """
-    if not target_dir:
-        target_dir = os.path.join(repo, "target")
-    elif not os.path.isabs(target_dir):
-        target_dir = os.path.join(repo, target_dir)
-    return os.path.join(target_dir, "release", "memveil")
-
-
 def build_release(repo):
     """Fresh release build of the checked HEAD for staging.
 
@@ -276,10 +261,13 @@ def build_release(repo):
     trees restage fast. Dirty trees refuse before any
     build; the checkout toolchain pin wins over any
     session-wide override. The stamp carries the built
-    executable's path and digest resolved the way cargo
-    resolves CARGO_TARGET_DIR, so staging copies the
-    executable the successful build produced and refuses
-    a swap. Returns the build stamp.
+    executable's path and digest from Cargo's reported
+    target directory (same env as the build, so config
+    `build.target-dir`, `CARGO_BUILD_TARGET_DIR`, and
+    `CARGO_TARGET_DIR` all resolve as the build did),
+    so staging copies the executable the successful
+    build produced and refuses a swap. Returns the
+    build stamp.
     """
     head = core.assert_clean_tree(repo)
     env = core.cargo_env()
@@ -288,7 +276,9 @@ def build_release(repo):
     if proc.returncode != 0:
         raise ValueError("release build failed: %s"
                          % (proc.stderr.strip()[-2000:]))
-    binary = built_release_binary(repo, env.get("CARGO_TARGET_DIR"))
+    binary = os.path.join(
+        core.cargo_target_dir(repo, env=env),
+        "release", "memveil")
     if not os.path.isfile(binary):
         raise ValueError("release binary missing after build: %s"
                          % binary)
