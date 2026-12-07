@@ -43,15 +43,18 @@ share/
   profiles/battery-profile.json   bound profile copy
   profiles/manifest.txt       names exactly battery-profile.json
   p10-guest-row.sh            guest row script copy
+  scratch-expect              `size=<bytes>` naming the staged
+                              scratch virtual size
 out/                          guest copy-out target (created by guest)
 io-disk.img                   fresh 2G qcow2 scratch disk
                               (`qemu-img create -f qcow2 io-disk.img 2G`)
 ```
 
 Record `sha256sum` of every staged input before booting; the
-guest re-records the binary, module, profile, manifest, and
-row-script digests into `out/<row>/input-digests`, and the
-host compares both sets. Re-run the plain release build
+guest re-records the binary, module, profile, manifest,
+row-script, and scratch-expect digests into
+`out/<row>/input-digests`, and the host compares both
+sets. Re-run the plain release build
 immediately before staging and re-verify the binary digest:
 workspace Rust tests rebuild the release binary with remap
 flags as a side effect, silently swapping these bytes. The guest also records BTF identity
@@ -81,7 +84,8 @@ vng --run --user root --memory 4G --cpus 2 \
 ```
 
 `<row>` is `attempt`, `lifecycle`, `copy`, `census`,
-`mapping`, `context`,
+`mapping`, `context`, `context-transient`,
+`context-denied`,
 `refuse-<capability-id>`, or
 `refuse-mixed-<id>+<id>[+<id>...]` (mixed selections join
 ids with `+`, translated to the comma list `record`
@@ -121,26 +125,52 @@ short pointer so the kernel command line never truncates.
   the record with independent oracle snapshots of every
   scan input (`/proc/iomem` text plus PCI and DAX sysfs
   listings, before and after); the host judges the
-  persisted facts against them.
+  persisted facts against them. The recorder exit banks
+  before the after-snapshot, and a failed bus read
+  marks `FAILED` (distinct from `ABSENT` and from a
+  successful empty listing).
 - Context row (`context`): background mixed
   `record --duration 30 --capability
   mapping-inventory,exposure-context` (the mapping
   re-measurement shares this same window) with the
   swapfile workload inside the window, no module, no
-  tracepoint. The script formats the staged scratch
-  disk (uniquely identified: the only unmounted whole
-  disk at exactly the staged 2 GiB size, never the
-  root device; anything else fails the row), mounts it
-  guest-local, snapshots the mapping and context
+  tracepoint. The script formats the scratch disk
+  bound to the launcher-staged identity (the share
+  names the staged size; the only candidate is an
+  unmounted, unpartitioned whole disk at exactly that
+  size carrying neither mounts nor root on itself or
+  any descendant; anything else fails the row), mounts
+  it guest-local, snapshots the mapping and context
   oracle inputs, awaits `ready session=`, then creates
   a 256M swapfile plus `swapon` mid-window, samples
   while the swap stays active, then `swapoff` with
   cleanup verified (no residual test swap, file
   removed). Every workload step logs its uptime beside
-  the wall clock into `timeline`, and `/proc/swaps`
-  snapshots bracket the active span. The guest never
-  touches the read-only overlay or the shared export
-  for the workload.
+  the wall clock into `timeline`; transitions bracket
+  with pre and post stamps on the same clock, and
+  `/proc/swaps` snapshots bracket the active span.
+  Workload failures past scratch setup release owned
+  swap and mount state before failing the row
+  (`P10_FAIL_WORKLOAD_AFTER_SWAPON=1` injects one for
+  the cleanup proof). The guest never touches the
+  read-only overlay or the shared export for the
+  workload.
+- Transient row (`context-transient`): background mixed
+  30 s record with a swapfile active the whole window
+  and a malformed table bound over `/proc/swaps`
+  mid-window for ~3 s (bracketed). The bound ticks
+  skip their swap control behind an explicit interval
+  gap with refused loss; no fact is fabricated for the
+  masked span. Scratch binding, oracles, timeline,
+  cleanup, and copy-out mirror the context row.
+- Denied row (`context-denied`): foreground
+  context-only 12 s record as the `nobody` user with an
+  unreadable file bound over `/sys/power/state` for
+  the whole window. Unprivileged `cat` probes before
+  and after the record prove the denial; the bind
+  restores with content verified after. The denied
+  control reads unknown with no loss; every other
+  control reads exact. The row uses no scratch disk.
 - Refusal rows (`refuse-<id>`, `refuse-mixed-<a>+<b>`):
   `record --duration 5` with the selection, expecting
   exit 3 with no output created and no attachment. The

@@ -280,10 +280,22 @@ snap_file() {
 
 snap_bus_dir() {
     # $1=path $2=out: snapshot a bus device listing
-    # (sorted names), else record its marker.
+    # (sorted names), else record its marker. A failed
+    # read marks FAILED: the pipe status alone would
+    # hide a dead ls behind sort's success and read as
+    # an empty bus. ABSENT names a missing bus dir, an
+    # empty file a successful empty listing; the host
+    # judges the three apart.
     if [ -d "$1" ]; then
-        ls "$1" 2> /dev/null | sort > "$2" \
-            || fail "oracle listing failed: $1"
+        tmp="$2.tmp"
+        if ls "$1" > "$tmp" 2> /dev/null; then
+            sort "$tmp" > "$2" \
+                || fail "oracle listing failed: $1"
+        else
+            echo "FAILED" > "$2" \
+                || fail "oracle marker failed: $1"
+        fi
+        rm -f "$tmp"
     else
         echo "ABSENT" > "$2" || fail "oracle marker failed: $1"
     fi
@@ -317,6 +329,24 @@ guest_uptime() {
     # differences equal monotonic differences within
     # jiffy granularity (ticks are whole seconds).
     cut -d' ' -f1 /proc/uptime
+}
+
+mounted_or_root() {
+    # $1=node $2=root source: true when the whole disk
+    # or any descendant (node plus partition digits) is
+    # mounted or carries root. Comparing whole-device
+    # names alone would pass a disk with a mounted or
+    # root partition. P10_TEST_MOUNTS overrides the
+    # mounts table for offline probes.
+    node=$1 src=$2
+    mounts=${P10_TEST_MOUNTS:-/proc/mounts}
+    if grep -qE "^${node}([0-9].*)?[[:space:]]" "$mounts" 2> /dev/null; then
+        return 0
+    fi
+    case "$src" in
+        "$node"|"${node}"[0-9]*) return 0 ;;
+    esac
+    return 1
 }
 
 export_strace_watches() {
@@ -383,14 +413,14 @@ fi
 (
     cd "$SHARE" && sha256sum memveil memveil_dma_oracle.ko \
         profiles/battery-profile.json profiles/manifest.txt \
-        p10-guest-row.sh
+        p10-guest-row.sh scratch-expect
 ) > "$OUT/input-digests" || fail "input digest failed"
 
 case "$ROW" in
     attempt|lifecycle|copy)
         NEED_ORACLE=1
         ;;
-    census|mapping|context)
+    census|mapping|context|context-transient|context-denied)
         NEED_ORACLE=0
         ;;
     refuse-*)
@@ -402,7 +432,7 @@ case "$ROW" in
 esac
 
 case "$ROW" in
-    census|mapping|context) ;;
+    census|mapping|context|context-transient|context-denied) ;;
     *) command -v strace >/dev/null 2>&1 \
         || fail "strace missing: attach/output unobservable" ;;
 esac
@@ -412,6 +442,30 @@ esac
 # insmod must land after record readiness, never before it.
 CAP=$WORK/cap
 RECORD_ARGV="$SHARE/memveil record --profile $SHARE/profiles/battery-profile.json --profiles-dir $SHARE/profiles"
+context_cleanup() {
+    # Best-effort release of owned workload state after a
+    # failure past scratch setup: owned swap off and its
+    # file removed, owned mount down. Logs, never fails
+    # the row itself.
+    {
+        if [ -n "${SWAPFILE:-}" ]; then
+            if grep -qF "$SWAPFILE" /proc/swaps 2> /dev/null; then
+                swapoff "$SWAPFILE" 2> /dev/null || true
+            fi
+            rm -f "$SWAPFILE"
+        fi
+        if [ -n "${SCRATCH_MNT:-}" ]; then
+            umount "$SCRATCH_MNT" 2> /dev/null || true
+        fi
+        echo "cleanup uptime=$(guest_uptime)"
+    } >>"$OUT/cleanup.log" 2>&1 || true
+}
+fail_context() {
+    # Workload failure past scratch setup: release owned
+    # state, then fail the row.
+    context_cleanup
+    fail "$1"
+}
 if [ "$ROW" = "context" ]; then
     # 2c. Context row: background mixed
     # mapping+exposure record with the swapfile workload
@@ -423,10 +477,21 @@ if [ "$ROW" = "context" ]; then
     # never run for this row.
     SCRATCH_MNT=/tmp/scratch
     SWAPFILE=$SCRATCH_MNT/swapfile
-    # The io disk is the only unmounted whole disk at
-    # exactly the staged 2 GiB size; anything else
-    # (zero, several, mounted, the root device) fails
-    # the row instead of formatting a stranger.
+    # The io disk binds to the launcher-staged scratch
+    # identity: the share names the staged virtual size,
+    # and the only candidate is an unmounted,
+    # unpartitioned whole disk at exactly that size that
+    # carries neither mounts nor root on itself or any
+    # descendant. Anything else (missing identity, zero
+    # or several candidates, mounted, partitioned, the
+    # root device) fails the row instead of formatting
+    # a stranger.
+    EXPECT_FILE=$SHARE/scratch-expect
+    [ -f "$EXPECT_FILE" ] || fail "scratch identity missing: $EXPECT_FILE"
+    EXPECT_SIZE=$(sed -n 's/^size=//p' "$EXPECT_FILE" | head -n 1)
+    case "$EXPECT_SIZE" in
+        ''|*[!0-9]*) fail "scratch identity malformed" ;;
+    esac
     ROOT_SRC=$(findmnt -n -o SOURCE / 2>/dev/null || true)
     CANDIDATES=""
     for node in /dev/vd[a-z] /dev/sd[a-z]; do
@@ -435,11 +500,17 @@ if [ "$ROW" = "context" ]; then
             *[0-9]) continue ;;
         esac
         SIZE=$(blockdev --getsize64 "$node" 2>/dev/null || echo 0)
-        [ "$SIZE" = "2147483648" ] || continue
-        if grep -q "^$node[[:space:]]" /proc/mounts 2>/dev/null; then
+        [ "$SIZE" = "$EXPECT_SIZE" ] || continue
+        if mounted_or_root "$node" "$ROOT_SRC"; then
             continue
         fi
-        if [ -n "$ROOT_SRC" ] && [ "$node" = "$ROOT_SRC" ]; then
+        partitioned=0
+        for part in "${node}"[0-9]*; do
+            if [ -e "$part" ]; then
+                partitioned=1
+            fi
+        done
+        if [ "$partitioned" = 1 ]; then
             continue
         fi
         CANDIDATES="$CANDIDATES $node"
@@ -448,7 +519,8 @@ if [ "$ROW" = "context" ]; then
     set -- $CANDIDATES
     [ "$#" = 1 ] || fail "io disk not uniquely identified:$CANDIDATES (root $ROOT_SRC)"
     IO_DISK=$1
-    echo "$IO_DISK" > "$OUT/io-disk" || fail "io-disk note failed"
+    echo "$IO_DISK size=$EXPECT_SIZE" > "$OUT/io-disk" \
+        || fail "io-disk note failed"
     mkfs.ext4 -F -q "$IO_DISK" > "$OUT/mkfs.log" 2>&1 \
         || fail "mkfs $IO_DISK failed"
     mkdir -p "$SCRATCH_MNT" || fail "scratch mkdir failed"
@@ -458,7 +530,7 @@ if [ "$ROW" = "context" ]; then
     snap_mapping_inputs before
     snap_context_inputs before
     echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-before" \
-        || fail "uptime note failed"
+        || fail_context "uptime note failed"
     # shellcheck disable=SC2086
     $RECORD_ARGV --duration 30 --output "$CAP" \
         --capability mapping-inventory,exposure-context \
@@ -478,57 +550,65 @@ if [ "$ROW" = "context" ]; then
     done
     if [ "$READY" != 1 ]; then
         if kill -0 "$REC" 2> /dev/null; then
-            kill -9 "$REC" 2>/dev/null || true
-            wait "$REC" 2>/dev/null || true
-            fail "record never reached readiness"
+            stop_tracer_tree "$REC"
+            fail_context "record never reached readiness"
         fi
         wait "$REC"
-        fail "record exited $? before readiness: $(tail -c 300 "$OUT/record.stderr")"
+        fail_context "record exited $? before readiness: $(tail -c 300 "$OUT/record.stderr")"
     fi
     READY_UPTIME=$(guest_uptime)
     echo "ready uptime=$READY_UPTIME" > "$OUT/timeline" \
-        || fail "timeline failed"
+        || fail_context "timeline failed"
     # Settle, then create the swapfile and arm it
     # mid-window; every step logs its uptime beside the
     # wall clock so the host can place the resamples.
+    # Transitions bracket with a pre and post stamp on
+    # the same clock, so edge resamples judge against
+    # the bracket instead of a single post-facto read.
     sleep 8
     echo "create uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
-        || fail "timeline failed"
+        || fail_context "timeline failed"
     fallocate -l 256M "$SWAPFILE" 2> "$OUT/swap-create.log" \
-        || fail "swapfile fallocate failed"
-    chmod 600 "$SWAPFILE" || fail "swapfile chmod failed"
+        || fail_context "swapfile fallocate failed"
+    chmod 600 "$SWAPFILE" || fail_context "swapfile chmod failed"
     mkswap "$SWAPFILE" > "$OUT/mkswap.log" 2>&1 \
-        || fail "mkswap failed"
+        || fail_context "mkswap failed"
+    echo "swapon-pre uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
     swapon "$SWAPFILE" 2> "$OUT/swapon.log" \
-        || fail "swapon failed"
+        || fail_context "swapon failed"
     echo "swapon uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
-        || fail "timeline failed"
+        || fail_context "timeline failed"
+    if [ "${P10_FAIL_WORKLOAD_AFTER_SWAPON:-}" = 1 ]; then
+        fail_context "injected workload failure after swapon"
+    fi
     cp /proc/swaps "$OUT/oracle-swaps-active-early" \
-        || fail "active swaps snapshot failed"
+        || fail_context "active swaps snapshot failed"
     # Sample while the swap stays active.
     sleep 11
     echo "active uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
-        || fail "timeline failed"
+        || fail_context "timeline failed"
     cp /proc/swaps "$OUT/oracle-swaps-active-late" \
-        || fail "active swaps snapshot failed"
+        || fail_context "active swaps snapshot failed"
     sleep 1
+    echo "swapoff-pre uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
     swapoff "$SWAPFILE" 2> "$OUT/swapoff.log" \
-        || fail "swapoff failed"
+        || fail_context "swapoff failed"
     echo "swapoff uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
-        || fail "timeline failed"
+        || fail_context "timeline failed"
     cp /proc/swaps "$OUT/oracle-swaps-after-off" \
-        || fail "post-swapoff snapshot failed"
+        || fail_context "post-swapoff snapshot failed"
     # Cleanup verified: no residual test swap, file
     # removed. Either check failing fails the row.
     if grep -q "swapfile" "$OUT/oracle-swaps-after-off"; then
-        kill -9 "$REC" 2>/dev/null || true
-        wait "$REC" 2>/dev/null || true
-        fail "residual test swap after swapoff"
+        stop_tracer_tree "$REC"
+        fail_context "residual test swap after swapoff"
     fi
-    rm -f "$SWAPFILE" || fail "swapfile removal failed"
-    [ ! -e "$SWAPFILE" ] || fail "swapfile still present"
+    rm -f "$SWAPFILE" || fail_context "swapfile removal failed"
+    [ ! -e "$SWAPFILE" ] || fail_context "swapfile still present"
     echo "cleanup uptime=$(guest_uptime)" >> "$OUT/timeline" \
-        || fail "timeline failed"
+        || fail_context "timeline failed"
     for _ in $(seq 150); do
         if ! kill -0 "$REC" 2> /dev/null; then
             break
@@ -536,9 +616,8 @@ if [ "$ROW" = "context" ]; then
         sleep 1
     done
     if kill -0 "$REC" 2> /dev/null; then
-        kill -9 "$REC" 2>/dev/null || true
-        wait "$REC" 2>/dev/null || true
-        fail "record hung past its window"
+        stop_tracer_tree "$REC"
+        fail_context "record hung past its window"
     fi
     wait "$REC"
     echo "$?" > "$OUT/record.exit"
@@ -546,7 +625,7 @@ if [ "$ROW" = "context" ]; then
     snap_mapping_inputs after
     snap_context_inputs after
     echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-after" \
-        || fail "uptime note failed"
+        || fail_context "uptime note failed"
     if [ -e "$CAP" ]; then
         {
             echo "PRESENT"
@@ -556,21 +635,288 @@ if [ "$ROW" = "context" ]; then
             else
                 echo "session.json: absent"
             fi
-        } > "$OUT/output-state" || fail "output-state failed"
+        } > "$OUT/output-state" || fail_context "output-state failed"
     else
         echo "absent" > "$OUT/output-state" \
-            || fail "output-state failed"
+            || fail_context "output-state failed"
     fi
     READY_COUNT=$(grep -c "ready session=" "$OUT/record.stdout" \
         2> /dev/null || true)
     echo "ready_lines=$READY_COUNT" > "$OUT/attach-state" \
-        || fail "attach-state failed"
-    mkdir -p "$SHARE/out" || fail "cannot create share out dir"
-    cp -r "$OUT" "$SHARE/out/$ROW" || fail "copy-out failed"
+        || fail_context "attach-state failed"
+    mkdir -p "$SHARE/out" || fail_context "cannot create share out dir"
+    cp -r "$OUT" "$SHARE/out/$ROW" || fail_context "copy-out failed"
     if [ -f "$CAP/session.json" ]; then
         cp "$CAP/session.json" "$CAP/events.ndjson" \
             "$SHARE/out/$ROW/" 2> /dev/null \
-            || fail "capture copy-out failed"
+            || fail_context "capture copy-out failed"
+    fi
+    echo "p10-guest-row: $ROW done, record exit $(cat "$OUT/record.exit")"
+    exit 0
+fi
+if [ "$ROW" = "context-transient" ]; then
+    # 2t. Transient row: background mixed
+    # mapping+exposure record with a swap active the
+    # whole window and a malformed table bound over
+    # /proc/swaps mid-window. The bound ticks skip
+    # their swap control behind an explicit interval
+    # gap with refused loss; no fact is fabricated for
+    # the masked span. This branch owns its copy-out
+    # and exits; the sections after it never run.
+    SCRATCH_MNT=/tmp/scratch
+    SWAPFILE=$SCRATCH_MNT/swapfile
+    EXPECT_FILE=$SHARE/scratch-expect
+    [ -f "$EXPECT_FILE" ] || fail "scratch identity missing: $EXPECT_FILE"
+    EXPECT_SIZE=$(sed -n 's/^size=//p' "$EXPECT_FILE" | head -n 1)
+    case "$EXPECT_SIZE" in
+        ''|*[!0-9]*) fail "scratch identity malformed" ;;
+    esac
+    ROOT_SRC=$(findmnt -n -o SOURCE / 2>/dev/null || true)
+    CANDIDATES=""
+    for node in /dev/vd[a-z] /dev/sd[a-z]; do
+        [ -b "$node" ] || continue
+        case "$node" in
+            *[0-9]) continue ;;
+        esac
+        SIZE=$(blockdev --getsize64 "$node" 2>/dev/null || echo 0)
+        [ "$SIZE" = "$EXPECT_SIZE" ] || continue
+        if mounted_or_root "$node" "$ROOT_SRC"; then
+            continue
+        fi
+        partitioned=0
+        for part in "${node}"[0-9]*; do
+            if [ -e "$part" ]; then
+                partitioned=1
+            fi
+        done
+        if [ "$partitioned" = 1 ]; then
+            continue
+        fi
+        CANDIDATES="$CANDIDATES $node"
+    done
+    # shellcheck disable=SC2086
+    set -- $CANDIDATES
+    [ "$#" = 1 ] || fail "io disk not uniquely identified:$CANDIDATES (root $ROOT_SRC)"
+    IO_DISK=$1
+    echo "$IO_DISK size=$EXPECT_SIZE" > "$OUT/io-disk" \
+        || fail "io-disk note failed"
+    mkfs.ext4 -F -q "$IO_DISK" > "$OUT/mkfs.log" 2>&1 \
+        || fail "mkfs $IO_DISK failed"
+    mkdir -p "$SCRATCH_MNT" || fail "scratch mkdir failed"
+    mount -t ext4 "$IO_DISK" "$SCRATCH_MNT" \
+        || fail "scratch mount failed"
+    printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\nthis is not a swaps row\n' \
+        > "$WORK/bad-swaps" || fail_context "bad swaps body failed"
+    snap_mapping_inputs before
+    snap_context_inputs before
+    echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-before" \
+        || fail_context "uptime note failed"
+    # shellcheck disable=SC2086
+    $RECORD_ARGV --duration 30 --output "$CAP" \
+        --capability mapping-inventory,exposure-context \
+        > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
+    REC=$!
+    READY=0
+    for _ in $(seq 60); do
+        if grep -q "ready session=" "$OUT/record.stdout" \
+                2> /dev/null; then
+            READY=1
+            break
+        fi
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if [ "$READY" != 1 ]; then
+        if kill -0 "$REC" 2> /dev/null; then
+            stop_tracer_tree "$REC"
+            fail_context "record never reached readiness"
+        fi
+        wait "$REC"
+        fail_context "record exited $? before readiness: $(tail -c 300 "$OUT/record.stderr")"
+    fi
+    echo "ready uptime=$(guest_uptime)" > "$OUT/timeline" \
+        || fail_context "timeline failed"
+    sleep 8
+    fallocate -l 256M "$SWAPFILE" 2> "$OUT/swap-create.log" \
+        || fail_context "swapfile fallocate failed"
+    chmod 600 "$SWAPFILE" || fail_context "swapfile chmod failed"
+    mkswap "$SWAPFILE" > "$OUT/mkswap.log" 2>&1 \
+        || fail_context "mkswap failed"
+    swapon "$SWAPFILE" 2> "$OUT/swapon.log" \
+        || fail_context "swapon failed"
+    echo "swapon uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-active" \
+        || fail_context "active swaps snapshot failed"
+    sleep 6
+    echo "bind-pre uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    mount --bind "$WORK/bad-swaps" /proc/swaps \
+        2> "$OUT/bind.log" || fail_context "bind over swaps failed"
+    echo "bind uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-bound" \
+        || fail_context "bound swaps snapshot failed"
+    sleep 3
+    echo "restore-pre uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    umount /proc/swaps 2> "$OUT/restore.log" \
+        || fail_context "swaps restore failed"
+    echo "restore uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-restored" \
+        || fail_context "restored swaps snapshot failed"
+    sleep 4
+    swapoff "$SWAPFILE" 2> "$OUT/swapoff.log" \
+        || fail_context "swapoff failed"
+    echo "swapoff uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    cp /proc/swaps "$OUT/oracle-swaps-after-off" \
+        || fail_context "post-swapoff snapshot failed"
+    if grep -q "swapfile" "$OUT/oracle-swaps-after-off"; then
+        stop_tracer_tree "$REC"
+        fail_context "residual test swap after swapoff"
+    fi
+    rm -f "$SWAPFILE" || fail_context "swapfile removal failed"
+    [ ! -e "$SWAPFILE" ] || fail_context "swapfile still present"
+    echo "cleanup uptime=$(guest_uptime)" >> "$OUT/timeline" \
+        || fail_context "timeline failed"
+    for _ in $(seq 150); do
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if kill -0 "$REC" 2> /dev/null; then
+        stop_tracer_tree "$REC"
+        fail_context "record hung past its window"
+    fi
+    wait "$REC"
+    echo "$?" > "$OUT/record.exit"
+    snap_mapping_inputs after
+    snap_context_inputs after
+    echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-after" \
+        || fail_context "uptime note failed"
+    if [ -e "$CAP" ]; then
+        {
+            echo "PRESENT"
+            find "$CAP" -mindepth 1 | sort
+            if [ -f "$CAP/session.json" ]; then
+                echo "session.json: present"
+            else
+                echo "session.json: absent"
+            fi
+        } > "$OUT/output-state" || fail_context "output-state failed"
+    else
+        echo "absent" > "$OUT/output-state" \
+            || fail_context "output-state failed"
+    fi
+    READY_COUNT=$(grep -c "ready session=" "$OUT/record.stdout" \
+        2> /dev/null || true)
+    echo "ready_lines=$READY_COUNT" > "$OUT/attach-state" \
+        || fail_context "attach-state failed"
+    mkdir -p "$SHARE/out" || fail_context "cannot create share out dir"
+    cp -r "$OUT" "$SHARE/out/$ROW" || fail_context "copy-out failed"
+    if [ -f "$CAP/session.json" ]; then
+        cp "$CAP/session.json" "$CAP/events.ndjson" \
+            "$SHARE/out/$ROW/" 2> /dev/null \
+            || fail_context "capture copy-out failed"
+    fi
+    echo "p10-guest-row: $ROW done, record exit $(cat "$OUT/record.exit")"
+    exit 0
+fi
+if [ "$ROW" = "context-denied" ]; then
+    # 2d. Denied row: foreground context-only record as
+    # an unprivileged user with an unreadable file bound
+    # over one control. The denied control reads
+    # unknown with no loss; every other control reads
+    # exact. This branch owns its copy-out and exits;
+    # the sections after it never run.
+    command -v setpriv > /dev/null 2>&1 \
+        || fail "setpriv missing: privilege drop untestable"
+    NOBODY_UID=$(id -u nobody 2>/dev/null || true)
+    case "$NOBODY_UID" in
+        ''|*[!0-9]*) fail "nobody user missing" ;;
+    esac
+    NOBODY_GID=$(id -g nobody 2>/dev/null || true)
+    case "$NOBODY_GID" in
+        ''|*[!0-9]*) fail "nobody group missing" ;;
+    esac
+    DENIED_CTL=/sys/power/state
+    cp "$DENIED_CTL" "$OUT/oracle-power-state-premount" \
+        || fail "premount snapshot failed"
+    touch "$WORK/noperm" || fail "noperm body failed"
+    chmod 000 "$WORK/noperm" || fail "noperm chmod failed"
+    mount --bind "$WORK/noperm" "$DENIED_CTL" \
+        2> "$OUT/bind.log" || fail "bind over control failed"
+    denied_cleanup() {
+        umount "$DENIED_CTL" 2> /dev/null || true
+    }
+    fail_denied() {
+        denied_cleanup
+        fail "$1"
+    }
+    if setpriv --reuid "$NOBODY_UID" --regid "$NOBODY_GID" \
+            --clear-groups cat "$DENIED_CTL" \
+            > "$OUT/denied-probe-early" 2>&1; then
+        fail_denied "control readable unprivileged: denial unproven"
+    fi
+    echo "probe-early uptime=$(guest_uptime)" > "$OUT/timeline" \
+        || fail_denied "timeline failed"
+    snap_mapping_inputs before
+    snap_context_inputs before
+    echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-before" \
+        || fail_denied "uptime note failed"
+    mkdir -p "$WORK/nobody-cap-parent" || fail_denied "denied parent failed"
+    chown "$NOBODY_UID:$NOBODY_GID" "$WORK/nobody-cap-parent" \
+        || fail_denied "denied chown failed"
+    DENIED_CAP=$WORK/nobody-cap-parent/cap
+    # shellcheck disable=SC2086
+    setpriv --reuid "$NOBODY_UID" --regid "$NOBODY_GID" \
+        --clear-groups $RECORD_ARGV --duration 12 \
+        --output "$DENIED_CAP" --capability exposure-context \
+        > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+    DENIED_CODE=$?
+    if setpriv --reuid "$NOBODY_UID" --regid "$NOBODY_GID" \
+            --clear-groups cat "$DENIED_CTL" \
+            > "$OUT/denied-probe-late" 2>&1; then
+        fail_denied "control readable unprivileged late: denial unproven"
+    fi
+    snap_mapping_inputs after
+    snap_context_inputs after
+    umount "$DENIED_CTL" 2> "$OUT/restore.log" \
+        || fail_denied "control restore failed"
+    cmp -s "$OUT/oracle-power-state-premount" "$DENIED_CTL" \
+        || fail_denied "control unrestored after unbind"
+    echo "$DENIED_CODE" > "$OUT/record.exit"
+    echo "uptime=$(guest_uptime)" > "$OUT/oracle-uptime-after" \
+        || fail_denied "uptime note failed"
+    if [ -e "$DENIED_CAP" ]; then
+        {
+            echo "PRESENT"
+            find "$DENIED_CAP" -mindepth 1 | sort
+            if [ -f "$DENIED_CAP/session.json" ]; then
+                echo "session.json: present"
+            else
+                echo "session.json: absent"
+            fi
+        } > "$OUT/output-state" || fail_denied "output-state failed"
+    else
+        echo "absent" > "$OUT/output-state" \
+            || fail_denied "output-state failed"
+    fi
+    READY_COUNT=$(grep -c "ready session=" "$OUT/record.stdout" \
+        2> /dev/null || true)
+    echo "ready_lines=$READY_COUNT" > "$OUT/attach-state" \
+        || fail_denied "attach-state failed"
+    mkdir -p "$SHARE/out" || fail_denied "cannot create share out dir"
+    cp -r "$OUT" "$SHARE/out/$ROW" || fail_denied "copy-out failed"
+    if [ -f "$DENIED_CAP/session.json" ]; then
+        cp "$DENIED_CAP/session.json" "$DENIED_CAP/events.ndjson" \
+            "$SHARE/out/$ROW/" 2> /dev/null \
+            || fail_denied "capture copy-out failed"
     fi
     echo "p10-guest-row: $ROW done, record exit $(cat "$OUT/record.exit")"
     exit 0
@@ -682,16 +1028,21 @@ else
             $RECORD_ARGV --duration 12 --output "$CAP" \
                 --capability census \
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            CODE=$?
             ;;
         mapping)
             # Oracle inputs bracket the record: the host
             # judges the persisted facts against these
-            # independent snapshots.
+            # independent snapshots. The recorder exit
+            # banks before the after-snapshot, never
+            # after it: snapshotting first would report
+            # the snapshot status as the record status.
             snap_mapping_inputs before
             # shellcheck disable=SC2086
             $RECORD_ARGV --duration 12 --output "$CAP" \
                 --capability mapping-inventory \
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            CODE=$?
             snap_mapping_inputs after
             ;;
         refuse-mixed-*)
@@ -706,6 +1057,7 @@ else
                 --output "$CAP" \
                 --capability "$(printf '%s' "$SEL" | tr '+' ',')" \
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            CODE=$?
             ;;
         refuse-*)
             case "${ROW#refuse-}" in
@@ -717,9 +1069,10 @@ else
                 --output "$CAP" \
                 --capability "${ROW#refuse-}" \
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            CODE=$?
             ;;
     esac
-    echo "$?" > "$OUT/record.exit"
+    echo "$CODE" > "$OUT/record.exit"
     case "$ROW" in
         refuse-*) export_strace_watches ;;
     esac
