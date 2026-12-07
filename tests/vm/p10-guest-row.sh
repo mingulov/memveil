@@ -453,9 +453,18 @@ context_cleanup() {
                 swapoff "$SWAPFILE" 2> /dev/null || true
             fi
             rm -f "$SWAPFILE"
+            if grep -qF "$SWAPFILE" /proc/swaps 2> /dev/null; then
+                echo "cleanup: swap still active"
+            fi
+            if [ -e "$SWAPFILE" ]; then
+                echo "cleanup: swapfile still present"
+            fi
         fi
         if [ -n "${SCRATCH_MNT:-}" ]; then
             umount "$SCRATCH_MNT" 2> /dev/null || true
+            if mountpoint -q "$SCRATCH_MNT" 2> /dev/null; then
+                echo "cleanup: mount still up"
+            fi
         fi
         echo "cleanup uptime=$(guest_uptime)"
     } >>"$OUT/cleanup.log" 2>&1 || true
@@ -580,6 +589,7 @@ if [ "$ROW" = "context" ]; then
     echo "swapon uptime=$(guest_uptime) wall=$(date +%s)" >> "$OUT/timeline" \
         || fail_context "timeline failed"
     if [ "${P10_FAIL_WORKLOAD_AFTER_SWAPON:-}" = 1 ]; then
+        stop_tracer_tree "$REC"
         fail_context "injected workload failure after swapon"
     fi
     cp /proc/swaps "$OUT/oracle-swaps-active-early" \
