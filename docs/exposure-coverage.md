@@ -45,7 +45,9 @@ scheduled ticks plus per-control read outcomes, so a
 successfully read idle swap tick covers its tick; a
 skipped tail with no following covered tick counts
 in refused-record loss), the usable-facts counter
-carries the observed facts for the mint gate, and
+carries the observed facts with a known control value
+for the mint gate (observed singletons whose mode
+stays unknown observe nothing usable), and
 the channel, nic, and device controls have no live
 source and stay explicit gaps.
 The other four capabilities below parse and refuse as

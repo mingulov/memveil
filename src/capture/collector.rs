@@ -3727,9 +3727,12 @@ impl Collector {
     /// the close sample below always fits; retained
     /// ticks stop one slot below the same bound, so a
     /// run of skipped ticks cannot grow the vector
-    /// past it. Either stop marks bounded and the
-    /// terminal gap stays explicit. Records hold in
-    /// memory and persist at close, never mid-capture.
+    /// past it; and resampling stops once the persisted
+    /// gap boundaries plus the close tick's reserve
+    /// would exceed the replay bound, so the finalized
+    /// capture always replays. Any stop marks bounded
+    /// and the terminal gap stays explicit. Records hold
+    /// in memory and persist at close, never mid-capture.
     fn maybe_sample_context(&mut self, now: u64) {
         if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
             return;
@@ -3763,6 +3766,23 @@ impl Collector {
         let record = self.context_tick_record(tick, now);
         self.context_samples += record.samples.len() as u64;
         self.context_records.push(record);
+        // Gap-boundary reserve: one record adds at most one
+        // span per live control, and the close tick below
+        // adds as many again. Stop bounded (dropping this
+        // resample) before the persisted from/to boundaries
+        // could exceed the replay bound, so the finalized
+        // capture always replays.
+        if context_scan::derive_gaps(&self.context_records).len()
+            + context_scan::MAX_NEW_GAPS_PER_TICK
+            > context_scan::MAX_CONTEXT_GAPS
+        {
+            if let Some(dropped) = self.context_records.pop() {
+                self.context_samples = self
+                    .context_samples
+                    .saturating_sub(dropped.samples.len() as u64);
+            }
+            self.context_outer_bounded = true;
+        }
     }
 
     /// Run the close context sample and store the resample.
@@ -3802,6 +3822,20 @@ impl Collector {
             let record = self.context_tick_record(tick, now);
             self.context_samples += record.samples.len() as u64;
             self.context_records.push(record);
+            // Defensive gap check beside the sample check
+            // above: the resample reserve keeps room for
+            // this close, but a past-reserve record still
+            // drops instead of finalizing unreadable bytes.
+            if context_scan::derive_gaps(&self.context_records).len()
+                > context_scan::MAX_CONTEXT_GAPS
+            {
+                if let Some(dropped) = self.context_records.pop() {
+                    self.context_samples = self
+                        .context_samples
+                        .saturating_sub(dropped.samples.len() as u64);
+                }
+                self.context_outer_bounded = true;
+            }
         }
         let (scan, facts, residual) = if self.context_records.is_empty() {
             (None, Vec::new(), "quarantined".to_string())

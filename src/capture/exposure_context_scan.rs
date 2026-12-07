@@ -29,12 +29,13 @@
 //! their absence is documented, never a zeroed claim.
 
 use crate::analysis::exposure_context::{
-    Context, FIXTURE_FORMAT, SOURCE_ID, project_fact, read_context,
+    Context, ContextFact, FIXTURE_FORMAT, SOURCE_ID, project_fact, read_context,
 };
 use crate::capture::mapping_scan::{CoverageCtx, SourceRead};
 use crate::model::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN,
 };
+use crate::model::session::MAX_SAMPLE_COUNTS;
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, read_evidence};
 
 /// Resample cadence in nanoseconds: one tick per second.
@@ -51,6 +52,19 @@ pub const MAX_TICK_SAMPLES: usize = 67;
 /// whole-read bound, so a capped collection can never
 /// build a snapshot the reader refuses.
 pub const MAX_CONTEXT_SAMPLES: usize = 4096;
+/// Fixed counters on the context resample count sample
+/// beside gap boundaries: four per-control fact counts,
+/// usable facts, gap intervals, gap ticks.
+pub const CONTEXT_FIXED_COUNTERS: usize = 7;
+/// Most gap spans the resample may persist: every span
+/// needs its from/to boundary counters within the
+/// session replay bound, so the collector stops bounded
+/// before crossing it and the scan refuses past it.
+pub const MAX_CONTEXT_GAPS: usize = (MAX_SAMPLE_COUNTS - CONTEXT_FIXED_COUNTERS) / 2;
+/// Most new gap spans one tick record can add: one per
+/// live control. The collector keeps this many spans of
+/// reserve for the close tick.
+pub const MAX_NEW_GAPS_PER_TICK: usize = LIVE_CONTROLS.len();
 
 /// `/proc/swaps` read cap (preflight precedent).
 const SWAPS_CAP: usize = 65_536;
@@ -200,7 +214,9 @@ pub struct ContextScan {
     /// (swap, dump, hibernation, module) fact counts.
     pub counts: (u64, u64, u64, u64),
     /// Facts with an observed (usable) control value;
-    /// denied and unsupported facts observe unknowns.
+    /// denied and unsupported facts observe unknowns,
+    /// and so do observed singletons whose mode stays
+    /// unknown.
     pub usable: u64,
     /// Explicit gap spans across the resample series.
     pub gap_intervals: u64,
@@ -884,6 +900,28 @@ pub fn derive_gaps(records: &[TickRecord]) -> Vec<ResampleGap> {
     gaps
 }
 
+/// True when a fact observes a usable control value
+/// for the mint tally: denied and unsupported facts
+/// observe unknowns, and so does an observed singleton
+/// whose mode stays unknown (an armed image with no
+/// lock read, a future hibernation method, a
+/// half-observed module control). Observed swap facts
+/// always carry a decided backing and path state, so
+/// they count; unknown controls never do.
+fn fact_is_usable(fact: &ContextFact) -> bool {
+    if fact.status != "observed" {
+        return false;
+    }
+    match fact.control.as_str() {
+        "swap" => true,
+        "dump" | "hibernation" | "module" | "nic" | "device" => {
+            !matches!(fact.mode.as_deref(), None | Some("unknown"))
+        }
+        "channel" => !matches!(fact.channel.as_deref(), None | Some("unknown")),
+        _ => false,
+    }
+}
+
 /// Run one resample collection over recorded ticks plus
 /// the capture id for the snapshot envelope.
 ///
@@ -945,6 +983,13 @@ pub fn scan_ticks(
     // tail with no following covered tick counts in
     // refused loss instead of a span.
     let gaps = derive_gaps(records);
+    if gaps.len() > MAX_CONTEXT_GAPS {
+        return Err(format!(
+            "gap spans {} exceed the replay bound {}",
+            gaps.len(),
+            MAX_CONTEXT_GAPS
+        ));
+    }
     let gap_intervals = gaps.len() as u64;
     let mut gap_ticks: u64 = 0;
     for gap in &gaps {
@@ -953,7 +998,7 @@ pub fn scan_ticks(
     let usable = context
         .facts
         .iter()
-        .filter(|fact| fact.status == "observed")
+        .filter(|fact| fact_is_usable(fact))
         .count() as u64;
     Ok(ContextScan {
         visited,
@@ -1017,9 +1062,9 @@ fn context_channel(status: &str, loss: Option<u64>) -> ChannelQuality {
 /// replay locates each interval and its affected
 /// control from the session alone. The usable count
 /// carries the observed (usable) facts for the mint
-/// gate; denied and unsupported facts observe
-/// unknowns. The terminal still copies the session
-/// terminal, never better than proved.
+/// gate; denied, unsupported, and unknown-mode facts
+/// observe unknowns. The terminal still copies the
+/// session terminal, never better than proved.
 pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource, BaselineSample) {
     let graded = if scan.status == "available" {
         "complete_for_scope"
