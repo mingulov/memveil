@@ -632,7 +632,8 @@ def judge_record3_capture(files):
     if eff != witnessed:
         bad.append("r3: copy bytes %d != witnessed %d"
                    % (eff, witnessed))
-    bad += check_record3_witness(ops_log, events, "r3")
+    bad += check_record3_witness(ops_log, events, "r3",
+                                 per_op=frozen["n"]["per_op"])
     return sorted(bad)
 
 

@@ -277,13 +277,17 @@ def check_record3_capture(events, session, record, tag,
     return sorted(bad)
 
 
-def check_record3_witness(ops_log, events, tag):
+def check_record3_witness(ops_log, events, tag, per_op):
     """Executed-copy witness ties for one scenario-1 run.
 
-    Every oracle op must carry at least one witness entry
-    with fully verified bytes, and the witnessed-executed
-    total must equal the captured copy bytes: requested
-    sizes alone never prove executed copies.
+    Every oracle op must carry exactly its frozen witness
+    entries — the expected map kind, its own outcome
+    mapping, and the verified lengths — and the
+    witnessed-executed total must equal the captured copy
+    bytes: requested sizes alone never prove executed
+    copies, and matching totals alone never prove the
+    right op witnessed them. per_op is the frozen
+    scenario-1 per-op table.
     """
     bad = []
     witnessed = 0
@@ -301,6 +305,20 @@ def check_record3_witness(ops_log, events, tag):
                         tag, op, entry["copy"],
                         entry["verified"], entry["copied"]))
             witnessed += entry["verified"]
+        want = per_op.get(str(op), {}).get("witness")
+        if want is None:
+            bad.append("%s: op %d lacks frozen witness "
+                       "expectation" % (tag, op))
+            continue
+        mapping = ops_log[op].get("mapping")
+        expected = sorted((kind, mapping, copied, verified)
+                          for kind, copied, verified in want)
+        got = sorted((entry["copy"], entry.get("mapping"),
+                      entry["copied"], entry["verified"])
+                     for entry in entries)
+        if got != expected:
+            bad.append("%s: op %d witness %r != frozen %r"
+                       % (tag, op, got, expected))
     eff = sum(int(event["data"]["bytes"]) for event in events
               if event["kind"] == "copy")
     if eff != witnessed:
@@ -391,13 +409,15 @@ def test_record3_witness_accepts_verified_run(tmp_path):
         "op=1 mapping=1 witness copy=map copied=1024 verified=1024",
     ])
     assert check_record3_witness(
-        ops, _witness_copy_events(4096, 1024), "r3") == []
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_per_op()) == []
 
 
 def test_record3_witness_flags_missing_entries(tmp_path):
     ops = _witness_ops_log(tmp_path, [])
     bad = check_record3_witness(
-        ops, _witness_copy_events(4096, 1024), "r3")
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_per_op())
     assert any("lacks executed-copy witness" in reason
                for reason in bad), bad
 
@@ -408,7 +428,8 @@ def test_record3_witness_flags_unverified_bytes(tmp_path):
         "op=1 mapping=1 witness copy=map copied=1024 verified=512",
     ])
     bad = check_record3_witness(
-        ops, _witness_copy_events(4096, 1024), "r3")
+        ops, _witness_copy_events(4096, 1024), "r3",
+        per_op=_frozen_per_op())
     assert any("verified" in reason for reason in bad), bad
 
 
@@ -418,7 +439,8 @@ def test_record3_witness_flags_sum_mismatch(tmp_path):
         "op=1 mapping=1 witness copy=map copied=1024 verified=1024",
     ])
     bad = check_record3_witness(
-        ops, _witness_copy_events(4096, 512), "r3")
+        ops, _witness_copy_events(4096, 512), "r3",
+        per_op=_frozen_per_op())
     assert any("witnessed-executed" in reason
                for reason in bad), bad
 
