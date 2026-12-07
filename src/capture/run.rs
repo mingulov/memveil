@@ -3219,6 +3219,40 @@ mod tests {
     }
 
     #[test]
+    fn service_run_journal_plus_exposure_refuses_pre_attach() {
+        // The session envelope carries exposure or a
+        // journal block, never both, so a mixed request
+        // refuses before journal admission, attach, or
+        // output: the nonexistent root and profiles dir
+        // below would refuse first if the check ran any
+        // later. Every exposure mix refuses alike until
+        // the mixed envelope is supported.
+        for want in [
+            "conversion-journal,exposure-context",
+            "conversion-journal,census",
+            "conversion-journal,mapping-inventory",
+            "attempt-trace,conversion-journal,exposure-context",
+        ] {
+            let mut opts = run_opts();
+            opts.capabilities = want.to_string();
+            let mut writer = NullWriter;
+            let out = run_collector_with(
+                "/nonexistent-evidence-root-xyz",
+                "/nonexistent-profiles-dir-xyz",
+                opts,
+                &mut writer,
+            );
+            assert_eq!(out.exit_code, EXIT_REFUSAL, "want {want}");
+            assert_eq!(out.code, "mixed-envelope-unsupported", "want {want}");
+            assert!(
+                out.end_reason.is_empty() && out.outcome.is_empty(),
+                "want {want}: no capture ran"
+            );
+            assert!(out.trusted, "want {want}");
+        }
+    }
+
+    #[test]
     fn service_census_only_skips_tracing_admission() {
         // Hookless census admits on a host with no
         // tracefs, no BTF, and no config: nothing

@@ -276,3 +276,22 @@ def test_no_batch_codes_in_shipped_rows():
     text = json.dumps(section, sort_keys=True)
     match = BATCH_CODE_RE.search(text)
     assert match is None, "batch code in shipped rows: %s" % match.group(0)
+
+
+def test_context_refusal_row_names_its_paired_control():
+    section = execution()
+    rows = [row for row in section["rows"]
+            if row["key"] == "exposure-context-egress-controls-"
+            "ordinary-linux-5.15-refuse-binding"]
+    assert len(rows) == 1, rows
+    row = rows[0]
+    # The refusal routes only to an ineligible kernel, so
+    # the row names the eligible-kernel control it pairs
+    # with plus the input identities both runs share;
+    # otherwise the "beside a positive control" clause is
+    # unroutable.
+    note = row.get("note", "")
+    assert "exposure-context-egress-controls-ordinary-linux-6.0-pos" \
+        in note, row
+    for token in ("binary", "module", "profile", "manifest"):
+        assert token in note, (token, row)

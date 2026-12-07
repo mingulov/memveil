@@ -9211,6 +9211,41 @@ mod tests {
     }
 
     #[test]
+    fn context_skipped_ticks_stay_bounded() {
+        // A fully skipped tick adds zero samples and
+        // still appends a record, so the sample cap never
+        // trips: repeated failures must bound retained
+        // ticks as well, preserving the close slot,
+        // instead of growing the vector for the full
+        // requested duration.
+        use crate::capture::exposure_context_scan::MAX_CONTEXT_SAMPLES;
+        use crate::capture::collector::script::ScriptClock;
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_root = "/nonexistent-context-root".to_string();
+        let mut collector = Collector::new(cfg);
+        let mut clock = ScriptClock::new();
+        clock.add(1000);
+        collector.sample_context_open(&mut clock);
+        assert_eq!(collector.context_records.len(), 1);
+        assert!(collector.context_records[0].samples.is_empty());
+        let mut now = 1000u64;
+        for _ in 0..(MAX_CONTEXT_SAMPLES + 10) {
+            now += 1_000_000_000;
+            collector.maybe_sample_context(now);
+        }
+        assert!(
+            collector.context_outer_bounded,
+            "repeated skipped ticks must trip the bound"
+        );
+        assert!(
+            collector.context_records.len() < MAX_CONTEXT_SAMPLES,
+            "records {} exceed the bound",
+            collector.context_records.len()
+        );
+    }
+
+    #[test]
     fn context_close_refusal_quarantines_row() {
         // A refused snapshot (hostile session id through
         // the direct close path) stores no scan:

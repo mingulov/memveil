@@ -17,6 +17,8 @@ use memveil::capture::exposure_context_scan::{
     read_inputs, scan_ticks,
 };
 use memveil::capture::mapping_scan::{CoverageCtx, SourceRead};
+use memveil::model::encode::encode_session;
+use memveil::model::session::{Session, SessionExposure, parse_session};
 use memveil::platform::reader::open_evidence_reader;
 
 fn context_fixture(name: &str) -> String {
@@ -945,4 +947,174 @@ fn read_inputs_absent_and_denied() {
     let reader = open_evidence_reader(&context_fixture("denied-swaps")).expect("open");
     let inputs = read_inputs(&reader);
     assert_eq!(inputs.swaps, SourceRead::Denied);
+}
+
+/// Minimal valid session for exposure round-trips: the
+/// same required claims the encoder's own base session
+/// carries (identity, window, capability rows, quality
+/// channels, stop evidence).
+fn base_session() -> Session {
+    let mut s = Session {
+        session_id: "s1".to_string(),
+        product_version: "0.0.0".to_string(),
+        env_mode: "unknown".to_string(),
+        env_detection: "unverified".to_string(),
+        env_attestation: "not_performed".to_string(),
+        capture_mode: "live".to_string(),
+        window_start_ns: 10,
+        window_end_ns: 20,
+        finalized: true,
+        ..Session::default()
+    };
+    s.cap_bounce_attempts.status = "partial".to_string();
+    s.cap_bounce_attempts.reason = "r".to_string();
+    for cap in [
+        &mut s.cap_mapping_lifecycle,
+        &mut s.cap_copy_bytes,
+        &mut s.cap_sync_requests,
+        &mut s.cap_conversion_results,
+        &mut s.cap_region_state,
+        &mut s.cap_pool_stats,
+        &mut s.cap_task_context,
+    ] {
+        cap.status = "unavailable".to_string();
+        cap.reason = "r".to_string();
+    }
+    s.q_detail.status = "complete_for_scope".to_string();
+    s.q_detail.has_loss_count = true;
+    s.q_detail.loss_count = 0;
+    s.q_detail.scope = "sc".to_string();
+    s.q_detail.reason = "rs".to_string();
+    s.q_aggregate.status = "unavailable".to_string();
+    s.q_aggregate.scope = "sc".to_string();
+    s.q_aggregate.reason = "rs".to_string();
+    s.q_correlation.status = "not_applicable".to_string();
+    s.q_correlation.scope = "sc".to_string();
+    s.q_correlation.reason = "rs".to_string();
+    s.q_baseline.status = "not_applicable".to_string();
+    s.q_baseline.scope = "sc".to_string();
+    s.q_baseline.reason = "rs".to_string();
+    s.q_terminal.status = "partial".to_string();
+    s.q_terminal.scope = "sc".to_string();
+    s.q_terminal.reason = "rs".to_string();
+    s.stop.outcome = "partial".to_string();
+    s.stop.reason = "quiescence unproven".to_string();
+    s.stop.budget_ms = 5000;
+    s.stop.elapsed_ms = 120;
+    s.stop.admission_closed = true;
+    s.stop.drained_records = 7;
+    s.stop.counters_valid = true;
+    s
+}
+
+#[test]
+fn coverage_sample_persists_gap_accounting() {
+    // A missed tick persists as explicit gap counters on
+    // the count sample (never just the intermediate
+    // vector): the interval count plus the missed-tick
+    // total survive the session round-trip.
+    let active = clean_inputs();
+    let idle = ContextInputs {
+        swaps: SourceRead::Present(Vec::new()),
+        ..clean_inputs()
+    };
+    let records = vec![
+        tick_record(&active, 0, 1000),
+        tick_record(&idle, 2, 2_000_001_000),
+    ];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.context.gaps.len(), 1);
+    let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
+    sample.validate().expect("sample validates");
+    let counts: Vec<(&str, u64)> = sample
+        .counts
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect();
+    assert!(
+        counts.contains(&("gap-intervals", 1)),
+        "gap intervals: {counts:?}"
+    );
+    assert!(counts.contains(&("gap-ticks", 1)), "gap ticks: {counts:?}");
+    let mut session = base_session();
+    session.has_integrity = true;
+    session.has_exposure = true;
+    session.exposure = SessionExposure {
+        sources: vec![coverage],
+        objects: vec![],
+        samples: vec![sample],
+    };
+    let text = encode_session(&session).expect("encodes");
+    assert!(text.contains("\"gap-intervals\""), "{text}");
+    let back = parse_session(text.as_bytes()).expect("parses");
+    assert_eq!(back.exposure.samples.len(), 1);
+    let back_counts = &back.exposure.samples[0].counts;
+    assert!(
+        back_counts
+            .iter()
+            .any(|(name, value)| name == "gap-intervals" && *value == 1),
+        "persisted intervals: {back_counts:?}"
+    );
+    assert!(
+        back_counts
+            .iter()
+            .any(|(name, value)| name == "gap-ticks" && *value == 1),
+        "persisted ticks: {back_counts:?}"
+    );
+}
+
+#[test]
+fn read_inputs_deleted_swap_row_stays_unresolved_without_name() {
+    // A `(deleted)` row names a stale listing: even with
+    // a same-path replacement node present, the row
+    // classifies unresolved with no carried name, never
+    // as a resolved live source.
+    let reader = open_evidence_reader(&context_fixture("deleted-swaps")).expect("open");
+    let inputs = read_inputs(&reader);
+    let rows = match &inputs.swaps {
+        SourceRead::Present(rows) => rows,
+        other => panic!("swaps: {other:?}"),
+    };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].source, "/dev/sda2");
+    assert!(rows[0].exists);
+    assert_eq!(rows[1].source, "/srv/swapfile");
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.skipped, 0);
+    let swaps: Vec<&memveil::capture::exposure_context_scan::BuiltSample> = out
+        .samples
+        .iter()
+        .filter(|sample| sample.control == "swap")
+        .collect();
+    assert_eq!(swaps.len(), 2);
+    assert_eq!(
+        detail_of(swaps[0]),
+        vec![
+            ("backing", "partition"),
+            ("path_state", "resolved"),
+            ("name", "sda2"),
+        ]
+    );
+    assert_eq!(
+        detail_of(swaps[1]),
+        vec![("backing", "file"), ("path_state", "unresolved"),],
+        "deleted source drops the name and never resolves"
+    );
+}
+
+#[test]
+fn read_inputs_malformed_swap_row_fails_closed() {
+    // A garbled swaps table is unknown, never partially
+    // judged: one malformed row fails the whole read, so
+    // the tick skips its swap control behind an explicit
+    // gap instead of minting a fact from garbage.
+    let reader = open_evidence_reader(&context_fixture("malformed-swaps")).expect("open");
+    let inputs = read_inputs(&reader);
+    assert_eq!(inputs.swaps, SourceRead::Failed);
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.skipped, 1);
+    assert!(
+        out.samples.iter().all(|sample| sample.control != "swap"),
+        "no swap sample from a garbled table"
+    );
 }

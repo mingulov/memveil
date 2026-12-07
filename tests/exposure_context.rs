@@ -7,6 +7,7 @@
 //! from reader output.
 
 use memveil::analysis::exposure_context::{ContextFact, Gap, project_fact, read_context};
+use memveil::cli::qualify::smoke_context_observed_usable_bytes;
 
 const ENCRYPTED: &str = include_str!("exposure/fixtures/context/swap-encrypted.json");
 const MIXED: &str = include_str!("exposure/fixtures/context/swap-mixed-unresolved.json");
@@ -519,4 +520,43 @@ fn unknown_top_level_and_resample_keys_refuse() {
     );
     let err = read_context(&resample).expect_err("unknown resample key must refuse");
     assert_eq!(err.what, "payload", "{err}");
+}
+
+fn live_context_session_bytes() -> Vec<u8> {
+    let path = format!(
+        "{}/tests/fixtures/reader/context-030-live-a/session.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read(&path).expect("live context fixture")
+}
+
+#[test]
+fn zero_fact_context_smoke_observes_nothing_usable() {
+    // An all-skipped resample carries partial coverage
+    // with zero facts and an emitted-but-empty group:
+    // usable observation requires a returned fact, so
+    // the mint gate sees nothing usable in the zeroed
+    // session while the live positive still passes.
+    let raw = live_context_session_bytes();
+    assert!(
+        smoke_context_observed_usable_bytes(&raw),
+        "the live positive observes usable facts"
+    );
+    let text = String::from_utf8(raw).expect("utf-8");
+    let mut patched = text.clone();
+    for (name, value) in [
+        ("swap-facts", "13"),
+        ("dump-facts", "31"),
+        ("hibernation-facts", "31"),
+        ("module-facts", "31"),
+    ] {
+        let from = format!("\"{name}\": \"{value}\"");
+        patched = patched.replacen(&from, &format!("\"{name}\": \"0\""), 1);
+    }
+    patched = patched.replacen("\"returned\": \"106\"", "\"returned\": \"0\"", 1);
+    assert_ne!(patched, text, "the zeroing patch must land");
+    assert!(
+        !smoke_context_observed_usable_bytes(patched.as_bytes()),
+        "zero facts observe nothing usable"
+    );
 }

@@ -1,0 +1,4 @@
+arch=x86_64
+release=7.0.0-test
+euid=0
+swaps=one live partition plus one deleted file with a same-path replacement node

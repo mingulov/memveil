@@ -399,6 +399,18 @@ def test_detail_values_stay_in_vocabulary():
                         (name, sample)
 
 
+def test_wrapper_dispatch_covers_producer_contracts():
+    with open(os.path.join(ROOT, "tools", "test"),
+              encoding="utf-8") as handle:
+        text = handle.read()
+    start = text.index("suite_exposure_context()")
+    block = text[start:text.index("\n}", start)]
+    # The owning suite drives the producer input,
+    # denial, gap, and bound cases in context_scan,
+    # not just the reader contract target.
+    assert "--test context_scan" in block, block
+
+
 def test_reader_source_refuses_and_stays_offline():
     with open(MODEL, encoding="utf-8") as handle:
         text = handle.read()
