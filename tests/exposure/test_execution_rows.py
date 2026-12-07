@@ -150,6 +150,26 @@ def test_supersession_rules():
     active_revisions(section["rows"])
 
 
+def test_revision_roots_start_at_r1():
+    section = execution()
+    check_revision_roots(section["rows"])
+
+
+def test_revision_roots_reject_r2_origin(tmp_path):
+    doc = load_catalog()
+    rows = [dict(row) for row in doc["execution_rows"]["rows"]]
+    victim = [row for row in rows
+              if row["key"] == "census-sharing-census-ordinary-linux-7.2-pos"]
+    assert len(victim) == 1, "exactly one r1 row carries the victim key"
+    victim[0]["revision"] = 2
+    victim[0]["id"] = victim[0]["key"] + "-r2"
+    try:
+        check_revision_roots(rows)
+    except AssertionError:
+        return
+    raise AssertionError("an -r2 first revision passed the root gate")
+
+
 def test_runner_routes():
     section = execution()
     lock = json.loads(LOCK.read_text(encoding="utf-8"))
