@@ -20,6 +20,9 @@ of this runbook.
 
 - `vng` 1.41, `qemu-system-x86_64` 10.2.2, `/dev/kvm`
   readable, `qemu-img` for the scratch disk.
+- `strace` on the host rootfs (the guest shares it):
+  refusal and DMA rows run record under it to observe
+  attachment and output creation during the run.
 - A release build from a clean tree:
   `cargo build --release --locked` with the pinned toolchain.
 - The oracle module built for the host kernel (it is
@@ -98,7 +101,11 @@ short pointer so the kernel command line never truncates.
   tracepoint count after record exits, then `rmmod`, then
   snapshot `dmesg` oracle lines again for the exit ledger.
   A pre-readiness exit 3 exports as a refusal (no workload);
-  any other early exit fails the row.
+  any other early exit fails the row. `record` runs under
+  the same strace classes on DMA rows; the admitted
+  control must show attach lines and capture-path
+  references in its `strace.log`, proving the observers
+  trigger.
 - Snapshot rows (`census`, `mapping`): `record --duration 12`
   with `--capability`, no module, no tracepoint. These are
   smoke evidence only: full census acceptance needs the
@@ -111,7 +118,12 @@ short pointer so the kernel command line never truncates.
   script exports `output-state` (`absent`, or `PRESENT`
   with a listing plus `session.json` presence) and
   `attach-state` (`ready_lines=`, zero expected) beside
-  the exit code and stdio.
+  the exit code and stdio. `record` runs under
+  `strace -f -qq -e
+  trace=bpf,perf_event_open,mkdir,mkdirat,openat`; the
+  script exports the raw `strace.log` plus
+  `attach-watch` (`bpf_lines=`, zero expected) and
+  `output-watch` (`cap_refs=`, zero expected).
 
 ## Oracle commands
 
@@ -131,6 +143,13 @@ short pointer so the kernel command line never truncates.
   the oracle logger omits trailing newlines, so each
   snapshot can miss its phase's final line (which the
   next snapshot then carries); the union is complete.
+- Copy judging deduplicates the union snapshots, sums
+  only in-window witness entries by direction
+  (original-to-bounce map plus sync witnesses,
+  bounce-to-original release witnesses), and records
+  the held mapping's exit-release witness (past the
+  window) in the exit ledger, never in the measured
+  total.
 - The guest script never judges; every row is judged
   host-side from the exports against these oracles.
 
@@ -140,8 +159,9 @@ short pointer so the kernel command line never truncates.
   `record.stdout`, `record.stderr`, `input-digests`,
   `identity-*`, `oracle.log` + `oracle-exit.log` +
   `tracepoint-count` (DMA rows), `output-state` +
-  `attach-state` (snapshot and refusal rows),
-  `session.json` + `events.ndjson` when produced.
+  `attach-state` (snapshot and refusal rows), `strace.log`
+  + `attach-watch` + `output-watch` (DMA and refusal
+  rows), `session.json` + `events.ndjson` when produced.
 - Host verifies: staged-vs-guest input digests equal;
   oracle op count is 300 with zero failures; memveil
   counts equal the oracle counts exactly (attempt:
@@ -152,10 +172,13 @@ short pointer so the kernel command line never truncates.
 - Host verifies each refusal row: exit 3, the
   selection-specific stderr lines below, `output-state`
   `absent` (a present dir, with or without `session.json`,
-  fails), and `attach-state` `ready_lines=0`. Bare exit 3
-  from any other cause does not pass. The admitted
+  fails), `attach-state` `ready_lines=0`, `attach-watch`
+  `bpf_lines=0`, and `output-watch` `cap_refs=0`. Bare
+  exit 3 from any other cause does not pass. The admitted
   positive control (the `attempt` row) runs beside the
-  refusals in the same window, on the same staged inputs.
+  refusals in the same window, on the same staged inputs,
+  and must show attach lines plus capture-path
+  references in its own `strace.log`.
 - Refusal stderr contracts (the `code:` line prints only
   for classified refusals, so `profile`-coded and journal
   refusals show their diagnostic text with no `code:` line):
