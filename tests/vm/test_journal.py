@@ -3543,6 +3543,64 @@ def test_offline_export_verdict_rejects_per_cpu_tracer_drift():
         verify_exports(dirty, 4, _tracer_lock_version(), expected)
 
 
+def test_offline_per_cpu_pass_refuses_tracer_drift(monkeypatch,
+                                                    tmp_path):
+    # The drift helper and the export verdict pins prove
+    # their own boundaries; this test drives the real
+    # `run_per_cpu_pass` with a stubbed tracer invocation
+    # that swaps the measured bytes mid-call (like a tracer
+    # replaced between the pre-collection binding and the
+    # post-pass re-verification) and requires the pass
+    # itself to refuse before producing any export.
+    # Substituting the bound digest at the call site fails
+    # here. The control (no swap) proves the stub satisfies
+    # the worker/tracer contract, so the refusal pins drift
+    # alone.
+    import owned_region
+    from subprocess import CompletedProcess
+
+    pages = 4
+    tracer = tmp_path / "bpftrace"
+    tracer.write_bytes(b"tracer-bytes-v1")
+    bound = owned_region.digest(tracer)
+    output = tmp_path / "out"
+    output.mkdir()
+    stdout = (
+        '{"type": "attached_probes", "data": {"probes": 4}}\n'
+        '{"type": "map", "data": {"@journal_req": {"0": 1, "3": 1}}}\n'
+        '{"type": "map", "data": {"@journal_res": {"0": 2}}}\n')
+
+    def stubbed_run(swap):
+        def run(argv, **kwargs):
+            if swap:
+                tracer.write_bytes(b"tracer-bytes-v2")
+            receipt = {"status": "PASS", "cleanup": "unloaded",
+                       "rows": [["shared", str(pages), 0],
+                                ["private", str(pages), 0]]}
+            (output / "percpu-cycle.json").write_text(
+                json.dumps(receipt), encoding="utf-8")
+            return CompletedProcess(argv, 0, stdout, "")
+        return run
+
+    monkeypatch.setattr(journal_guest.subprocess, "run",
+                        stubbed_run(True))
+    with pytest.raises(ValueError, match="tracer bytes changed"):
+        journal_guest.run_per_cpu_pass(
+            owned_region, tmp_path / "mod.ko", output, pages,
+            str(tracer), bound)
+    # Control: the same stub without the swap returns the
+    # export carrying the re-measured (unchanged) digest.
+    tracer.write_bytes(b"tracer-bytes-v1")
+    monkeypatch.setattr(journal_guest.subprocess, "run",
+                        stubbed_run(False))
+    passed = journal_guest.run_per_cpu_pass(
+        owned_region, tmp_path / "mod.ko", output, pages,
+        str(tracer), bound)
+    assert passed["tracer_sha256"] == bound
+    assert passed["sums"] == {"@journal_req": "2",
+                              "@journal_res": "2"}
+
+
 def _owned_region_standalone_command():
     # The documented standalone transport command: the one
     # ```sh block in the kernel README invoking
