@@ -1201,6 +1201,53 @@ fn doctor_json_shape_and_schema() {
 }
 
 #[test]
+fn doctor_json_selection_refusals_validate() {
+    // Both early selection refusals emit schema-valid JSON: the
+    // journal row reports the shared unsupported code (the
+    // schema has no channel-less or mixed-envelope code) and
+    // retains the specific refusal in its diagnostic text.
+    for (caps, code) in [
+        (
+            "conversion-journal,exposure-context",
+            "mixed-envelope-unsupported",
+        ),
+        ("conversion-journal,dma-paths", "no-record-channel"),
+    ] {
+        let out = run(
+            &bin(),
+            &[
+                "doctor",
+                "--json",
+                "--profiles-dir",
+                "profiles",
+                "--capability",
+                caps,
+            ],
+        );
+        assert_eq!(out.status.code(), Some(3), "{caps}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains(code), "{caps}");
+        let tmp =
+            std::env::temp_dir().join(format!("memveil-doctor-sel-{}.json", std::process::id()));
+        std::fs::write(&tmp, &out.stdout).expect("write doctor json");
+        let schema = repo_root().join("schemas/doctor-v0.1.1.schema.json");
+        let check = std::process::Command::new("python3")
+            .arg("-c")
+            .arg("import json,jsonschema,sys; jsonschema.validate(json.load(open(sys.argv[1])), json.load(open(sys.argv[2])))")
+            .arg(&tmp)
+            .arg(schema)
+            .output()
+            .expect("run jsonschema");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(
+            check.status.success(),
+            "{caps}: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+}
+
+#[test]
 fn doctor_usage_errors() {
     for args in [
         vec!["doctor", "--bogus"],

@@ -197,7 +197,7 @@ pub fn default_profiles_dir(prog: &str) -> String {
 pub fn resolve_profiles_dir() -> Result<String, EvidenceError> {
     let exe = readlink_self()?;
     let dir = default_profiles_dir(&exe);
-    if manifest_readable(&dir) {
+    if manifest_readable_counted(&dir) {
         return Ok(dir);
     }
     if let Some(found) = cargo_checkout_profiles(&exe) {
@@ -236,7 +236,7 @@ fn cargo_checkout_profiles(exe: &str) -> Option<String> {
         format!("{project}/../profiles"),
     ]
     .into_iter()
-    .find(|candidate| manifest_readable(candidate))
+    .find(|candidate| manifest_readable_counted(candidate))
 }
 
 /// Report one doctor failure on stderr; return EXIT_INVALID.
@@ -749,6 +749,50 @@ fn note_ordinary_manifest_load() {
 /// Note one ordinary manifest load (no-op off test builds).
 #[cfg(not(test))]
 fn note_ordinary_manifest_load() {}
+
+// Test-only count of default-profile manifest probes on this
+// thread. Thread-local, so parallel unit tests never share
+// it: the selection-refusal pins reset it, drive one refused
+// CLI parse, and require zero probes, proving default
+// discovery never touched the manifest.
+#[cfg(test)]
+thread_local! {
+    static MANIFEST_PROBE_READS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Test-only read of this thread's manifest probe count.
+#[cfg(test)]
+fn manifest_probe_reads() -> u64 {
+    MANIFEST_PROBE_READS.with(|reads| reads.get())
+}
+
+/// Test-only reset of this thread's manifest probe count.
+#[cfg(test)]
+fn reset_manifest_probe_reads() {
+    MANIFEST_PROBE_READS.with(|reads| reads.set(0))
+}
+
+/// Note one default-profile manifest probe (test builds only).
+#[cfg(test)]
+fn note_manifest_probe_read() {
+    MANIFEST_PROBE_READS.with(|reads| reads.set(reads.get() + 1))
+}
+
+/// Note one default-profile manifest probe (no-op off test builds).
+#[cfg(not(test))]
+fn note_manifest_probe_read() {}
+
+/// Probe one profiles dir for a readable manifest, counting the
+/// access for tests.
+///
+/// Production behavior is exactly `manifest_readable`; test
+/// builds additionally note one probe, so refusal pins can
+/// prove default discovery was skipped.
+fn manifest_readable_counted(dir: &str) -> bool {
+    note_manifest_probe_read();
+    manifest_readable(dir)
+}
 
 /// Load the ordinary profiles, counting the access for tests.
 ///
@@ -2538,11 +2582,13 @@ mod tests {
     use super::{
         DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, apply_copy_preflight,
         apply_lifecycle_dma_verify, assess_doctor, cargo_checkout_profiles, copy_preflight_for,
-        default_profiles_dir, doctor_usage, journal_dispatch_evals, ordinary_manifest_loads,
-        precheck_demotes, render_doctor_json2, render_doctor_text2, reset_journal_dispatch_evals,
+        default_profiles_dir, doctor_usage, journal_dispatch_evals, manifest_probe_reads,
+        ordinary_manifest_loads, parse_doctor_args_os, precheck_demotes, render_doctor_json2,
+        render_doctor_text2, reset_journal_dispatch_evals, reset_manifest_probe_reads,
         reset_ordinary_manifest_loads, resolve_profiles_dir, run_doctor, run_doctor_opts,
         run_doctor_with,
     };
+    use std::ffi::OsString;
     use crate::capture::run::decide_record;
     use crate::platform::evidence::detect_environment;
     use crate::platform::hash::sha256_hex;
@@ -6005,5 +6051,192 @@ mod tests {
         // Worst case still fits the channel: 2 existing notes
         // plus the longest preflight tail never exceed 16.
         assert!(2 + notes.len() <= 16);
+    }
+
+    #[test]
+    fn doctor2_standalone_unwired_refuses_before_manifest() {
+        // Record parity: a standalone unwired request refuses its
+        // channel before default-profile discovery or manifest
+        // loading — a manifest error must never mask the channel
+        // refusal. Both internal entry points pin zero journal
+        // evaluations and zero manifest reads; the channel-less
+        // row still renders exactly as before while wired rows
+        // stay unjudged (no manifest was read to judge them).
+        for caps in ["dma-paths", "attempt-trace,dma-paths"] {
+            let opts = doctor2_opts(
+                fx("ordinary-7.0"),
+                profiles_dir(),
+                caps,
+                &elf("ok.o"),
+                &elf("lc-ok.o"),
+                &elf("cp-ok.o"),
+            );
+            reset_journal_dispatch_evals();
+            reset_ordinary_manifest_loads();
+            let rep = assess_doctor(&opts);
+            assert_eq!(rep.verdict, "unavailable", "{caps}");
+            assert!(
+                rep.summary.contains("has no record channel"),
+                "verdict names the channel refusal: {}",
+                rep.summary
+            );
+            assert!(
+                !rep.summary.contains("cannot load profiles"),
+                "manifest must not mask the channel refusal: {}",
+                rep.summary
+            );
+            assert_eq!(
+                journal_dispatch_evals(),
+                0,
+                "standalone unwired refusal must not probe journal inputs: {caps}"
+            );
+            assert_eq!(
+                ordinary_manifest_loads(),
+                0,
+                "standalone unwired refusal must skip manifest access: {caps}"
+            );
+            assert_eq!(rep.caps.len(), 1, "{caps}");
+            assert_eq!(rep.caps[0].id, "dma-paths", "{caps}");
+            assert_eq!(rep.caps[0].status, "unsupported", "{caps}");
+            assert_eq!(
+                rep.caps[0].reason,
+                "capability dma-paths has no record channel",
+                "{caps}"
+            );
+            assert_eq!(rep.caps[0].reason_code, "unsupported", "{caps}");
+            reset_journal_dispatch_evals();
+            reset_ordinary_manifest_loads();
+            assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE, "{caps}");
+            assert_eq!(journal_dispatch_evals(), 0, "{caps}");
+            assert_eq!(ordinary_manifest_loads(), 0, "{caps}");
+        }
+        // The channel refusal wins over a missing manifest.
+        let opts = doctor2_opts(
+            fx("ordinary-7.0"),
+            "no-such-profiles-dir".to_string(),
+            "dma-paths",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        reset_journal_dispatch_evals();
+        reset_ordinary_manifest_loads();
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains("has no record channel"),
+            "channel refusal wins over missing manifest: {}",
+            rep.summary
+        );
+        assert!(
+            !rep.summary.contains("cannot load profiles"),
+            "manifest must not mask the channel refusal: {}",
+            rep.summary
+        );
+        assert_eq!(journal_dispatch_evals(), 0);
+        assert_eq!(ordinary_manifest_loads(), 0);
+    }
+
+    #[test]
+    fn doctor2_cli_selection_refusals_skip_discovery_and_manifest() {
+        // Both CLI argument paths apply the selection refusal
+        // before default-profile discovery or manifest loading:
+        // a refused selection performs zero manifest probes,
+        // zero manifest loads, and zero journal evaluations.
+        // The verdict is environment-independent (exit 3 with
+        // the selection diagnostic) on any host.
+        for caps in ["dma-paths", "conversion-journal,exposure-context"] {
+            reset_journal_dispatch_evals();
+            reset_ordinary_manifest_loads();
+            reset_manifest_probe_reads();
+            assert_eq!(
+                run_doctor(&args(&["--capability", caps])),
+                EXIT_UNAVAILABLE,
+                "{caps}"
+            );
+            assert_eq!(
+                journal_dispatch_evals(),
+                0,
+                "CLI refusal must not probe journal inputs: {caps}"
+            );
+            assert_eq!(
+                ordinary_manifest_loads(),
+                0,
+                "CLI refusal must skip manifest access: {caps}"
+            );
+            assert_eq!(
+                manifest_probe_reads(),
+                0,
+                "CLI refusal must skip default discovery: {caps}"
+            );
+        }
+        // Raw-argv path: refused selections skip discovery, so
+        // no profiles dir is resolved either.
+        for caps in ["dma-paths", "conversion-journal,exposure-context"] {
+            let argv = vec![OsString::from("--capability"), OsString::from(caps)];
+            reset_manifest_probe_reads();
+            let opts = parse_doctor_args_os(&argv).expect("refused selection parses");
+            assert_eq!(manifest_probe_reads(), 0, "{caps}");
+            assert!(
+                opts.profiles_dir.is_empty(),
+                "refused selection resolves no profiles dir: {caps}"
+            );
+        }
+        // Positive control: an admittable selection still runs
+        // default discovery (at least one manifest probe).
+        reset_manifest_probe_reads();
+        let argv = vec![
+            OsString::from("--capability"),
+            OsString::from("attempt-trace"),
+        ];
+        let opts = parse_doctor_args_os(&argv).expect("ordinary selection parses");
+        assert!(!opts.profiles_dir.is_empty());
+        assert!(
+            manifest_probe_reads() >= 1,
+            "ordinary selection must probe default discovery"
+        );
+    }
+
+    #[test]
+    fn doctor2_selection_refusal_rows_use_schema_codes() {
+        // The doctor schema has no channel-less or mixed-envelope
+        // code: selection-refused journal rows report the shared
+        // `unsupported` code and retain the specific refusal in
+        // the diagnostic text, so the JSON validates.
+        let tmp = TestDir::create("memveil-doctor-jschemaref").expect("scratch");
+        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
+        for (caps, code) in [
+            (
+                "conversion-journal,exposure-context",
+                "mixed-envelope-unsupported",
+            ),
+            ("conversion-journal,dma-paths", "no-record-channel"),
+        ] {
+            let mut opts = doctor2_opts(
+                root.clone(),
+                profiles.clone(),
+                caps,
+                &repo("tests/fixtures/elf/ok.o"),
+                &repo("tests/fixtures/elf/lc-ok.o"),
+                &repo("tests/fixtures/elf/cp-ok.o"),
+            );
+            opts.profile = JOURNAL_SNP_ID.to_string();
+            opts.has_profile = true;
+            opts.journal_object = object.clone();
+            let rep = assess_doctor(&opts);
+            assert_eq!(rep.verdict, "unavailable", "{caps}");
+            let row = rep
+                .caps
+                .iter()
+                .find(|cap| cap.id == "conversion-journal")
+                .expect("journal row reports the selection refusal");
+            assert_eq!(row.status, "unavailable", "{caps}");
+            assert_eq!(row.reason_code, "unsupported", "{caps}");
+            assert!(
+                row.reason.contains(code),
+                "row retains the specific refusal: {}",
+                row.reason
+            );
+        }
     }
 }

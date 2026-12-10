@@ -577,297 +577,126 @@ def _witness():
     return check_conversion_witness
 
 
-def _witness_capture_bytes_with(window="1", events=(),
-                                      invalid_records=0,
-                                      counters_readable=True,
-                                      terminal_loss_known=False,
-                                      quiescence_observed=False,
-                                      missed_callbacks_observable=False,
-                                      capture_start_ns=500,
-                                      capture_end_ns=2500):
-    # Generic retained-capture builder: events are
-    # (direction, pages, result, exit_ns) in
-    # matched-event order. The checker derives tuples and
-    # quality from these bytes.
-    return json.dumps(
-        {"window": window,
-         "events": [{"direction": direction, "pages": pages,
-                     "result": result, "exit_ns": exit_ns}
-                    for direction, pages, result, exit_ns in events],
-         "invalid_records": invalid_records,
-         "counters_readable": counters_readable,
-         "terminal_loss_known": terminal_loss_known,
-         "quiescence_observed": quiescence_observed,
-         "missed_callbacks_observable":
-             missed_callbacks_observable,
-         "capture_start_ns": capture_start_ns,
-         "capture_end_ns": capture_end_ns},
-        sort_keys=True).encode("utf-8")
-
-
-def _witness_tracer_text_with(counts):
-    # Tracer output with the given counter map (name to int
-    # value), measured while running the worker.
-    return ('{"type": "attached_probes", "data": {"probes": 4}}\n'
-            '{"type": "map", "data": %s}\n'
-            % json.dumps({("@" + name): value
-                          for name, value in sorted(counts.items())},
-                         sort_keys=True))
-
-
-def test_witness_rejects_order_swap():
-    check = _witness()
-    worker = _witness_worker_bytes()
-    ledger = _witness_ledger_text()
-    tracer = _witness_tracer_text()
-    swapped = _witness_capture_bytes_with(
-        events=(("encrypt", 4, 0, 1200), ("decrypt", 4, 0, 1800)))
-    with pytest.raises(ValueError, match="tuple sequence differs"):
-        check(worker, swapped, ledger, tracer)
-
-
-def test_witness_rejects_missing_tuple():
-    check = _witness()
-    worker = _witness_worker_bytes()
-    ledger = _witness_ledger_text()
-    tracer = _witness_tracer_text()
-    short = _witness_capture_bytes_with(
-        events=(("decrypt", 4, 0, 1200),))
-    with pytest.raises(ValueError, match="tuple count differs"):
-        check(worker, short, ledger, tracer)
-
-
-def test_witness_rejects_stray_tuple():
-    check = _witness()
-    worker = _witness_worker_bytes()
-    ledger = _witness_ledger_text()
-    tracer = _witness_tracer_text()
-    long = _witness_capture_bytes_with(
-        events=(("decrypt", 4, 0, 1100), ("encrypt", 4, 0, 1500),
-                ("decrypt", 4, 0, 1800)))
-    with pytest.raises(ValueError, match="tuple count differs"):
-        check(worker, long, ledger, tracer)
-
-
-def test_witness_rejects_duplicate_collapse():
-    check = _witness()
-    # Same length, collapsed direction: cardinality is
-    # significant, so a duplicated row never verifies.
-    worker = _witness_worker_bytes()
-    ledger = _witness_ledger_text()
-    tracer = _witness_tracer_text()
-    collapsed = _witness_capture_bytes_with(
-        events=(("decrypt", 4, 0, 1200), ("decrypt", 4, 0, 1800)))
-    with pytest.raises(ValueError, match="tuple sequence differs"):
-        check(worker, collapsed, ledger, tracer)
-
-
-def test_witness_rejects_pages_or_result_mismatch():
-    check = _witness()
-    worker = _witness_worker_bytes()
-    ledger = _witness_ledger_text()
-    tracer = _witness_tracer_text()
-    skewed = _witness_capture_bytes_with(
-        events=(("decrypt", 5, 0, 1200), ("encrypt", 4, 0, 1800)))
-    with pytest.raises(ValueError, match="tuple sequence differs"):
-        check(worker, skewed, ledger, tracer)
-    failed = _witness_capture_bytes_with(
-        events=(("decrypt", 4, 0, 1200), ("encrypt", 4, -5, 1800)))
-    with pytest.raises(ValueError, match="tuple sequence differs"):
-        check(worker, failed, ledger, tracer)
-
-
-def test_witness_rejects_malformed_capture():
-    check = _witness()
-    worker = _witness_worker_bytes()
-    ledger = _witness_ledger_text()
-    tracer = _witness_tracer_text()
-    good = json.loads(_witness_capture_bytes().decode("utf-8"))
-    bads = [b"not json", b"[]", b"{}"]
-    for key in ("window", "events", "invalid_records",
-                "counters_readable", "terminal_loss_known",
-                "quiescence_observed",
-                "missed_callbacks_observable",
-                "capture_start_ns", "capture_end_ns"):
-        dropped = dict(good)
-        del dropped[key]
-        bads.append(json.dumps(dropped,
-                               sort_keys=True).encode("utf-8"))
-    for events in (None, "decrypt", [{"direction": "decrypt"}],
-                   [{"direction": "decrypt", "pages": "4",
-                     "result": 0, "exit_ns": 1200}],
-                   [{"direction": "decrypt", "pages": 4,
-                     "result": 0.0, "exit_ns": 1200}],
-                   [{"direction": "shared", "pages": 4,
-                     "result": 0, "exit_ns": 1200}]):
-        mutated = dict(good)
-        mutated["events"] = events
-        bads.append(json.dumps(mutated,
-                               sort_keys=True).encode("utf-8"))
-    for bad in bads:
-        with pytest.raises(ValueError,
-                            match="capture bytes malformed"):
-            check(worker, bad, ledger, tracer)
-
-
-def test_witness_rejects_counter_not_one():
-    check = _witness()
-    worker = _witness_worker_bytes()
-    capture = _witness_capture_bytes()
-    ledger = _witness_ledger_text()
-    base = {"shared_entry": 1, "private_entry": 1,
-            "shared_exit": 1, "private_exit": 1}
-    wrong = dict(base)
-    wrong["shared_entry"] = 2
-    with pytest.raises(ValueError, match="tracer counters"):
-        check(worker, capture, ledger,
-              _witness_tracer_text_with(wrong))
-    missing = dict(base)
-    del missing["private_exit"]
-    with pytest.raises(ValueError, match="tracer counters"):
-        check(worker, capture, ledger,
-              _witness_tracer_text_with(missing))
-    foreign = dict(base)
-    foreign["shared_probe"] = 1
-    with pytest.raises(ValueError, match="tracer counters"):
-        check(worker, capture, ledger,
-              _witness_tracer_text_with(foreign))
-
-
-def test_witness_rejects_invalid_records_or_unreadable_counters():
-    check = _witness()
-    worker = _witness_worker_bytes()
-    ledger = _witness_ledger_text()
-    tracer = _witness_tracer_text()
-    # The quality derives from the retained capture: a dirty
-    # capture refuses, and there is no separate quality input
-    # to substitute a clean one.
-    dirty = _witness_capture_bytes_with(
-        events=(("decrypt", 4, 0, 1200), ("encrypt", 4, 0, 1800)),
-        invalid_records=1)
-    with pytest.raises(ValueError, match="invalid wire records"):
-        check(worker, dirty, ledger, tracer)
-    dirty = _witness_capture_bytes_with(
-        events=(("decrypt", 4, 0, 1200), ("encrypt", 4, 0, 1800)),
-        counters_readable=False)
-    with pytest.raises(ValueError, match="counters unreadable"):
-        check(worker, dirty, ledger, tracer)
-
-
-def test_witness_rejects_claimed_unknowns():
-    check = _witness()
-    worker = _witness_worker_bytes()
-    ledger = _witness_ledger_text()
-    tracer = _witness_tracer_text()
-    # Unknown is not zero: a terminal-loss claim the producer
-    # cannot supply never verifies, even a zero one.
-    for field, reason in (
-            ("terminal_loss_known", "terminal loss claimed"),
-            ("quiescence_observed", "quiescence claimed"),
-            ("missed_callbacks_observable",
-             "missed callbacks claimed")):
-        dirty = _witness_capture_bytes_with(
-            events=(("decrypt", 4, 0, 1200),
-                    ("encrypt", 4, 0, 1800)),
-            **{field: True})
-        with pytest.raises(ValueError, match=reason):
-            check(worker, dirty, ledger, tracer)
-
-
-def test_witness_rejects_ledger_from_another_window():
-    check = _witness()
-    # The foreign ledger carries its own epoch with matching
-    # values; the epoch still refuses against this worker.
-    worker = _witness_worker_bytes(window="1")
-    capture = _witness_capture_bytes(window="1")
-    with pytest.raises(ValueError, match="another window"):
-        check(worker, capture,
-              _witness_ledger_text(window="2"),
-              _witness_tracer_text())
-
-
-def test_witness_rejects_malformed_worker_interval():
-    check = _witness()
-    capture = _witness_capture_bytes()
-    ledger = _witness_ledger_text()
-    tracer = _witness_tracer_text()
-    good = json.loads(_witness_worker_bytes().decode("utf-8"))
-    bads = [None, b"", b"not json", b"[]", b"{}"]
-    for bad_window in ("", "0", "00", "01", "1 ", " 1",
-                       "18446744073709551616", "epoch-1", 1):
-        mutated = dict(good)
-        mutated["window"] = bad_window
-        bads.append(json.dumps(mutated,
-                               sort_keys=True).encode("utf-8"))
-    for bad_pages in (0, 257, "4", 4.0, None):
-        mutated = dict(good)
-        mutated["pages"] = bad_pages
-        bads.append(json.dumps(mutated,
-                               sort_keys=True).encode("utf-8"))
-    for start, end in ((2000, 1000), (-1, 2000), (1000, 2 ** 64)):
-        mutated = dict(good)
-        mutated["start_ns"] = start
-        mutated["end_ns"] = end
-        bads.append(json.dumps(mutated,
-                               sort_keys=True).encode("utf-8"))
-    for bad in bads:
-        with pytest.raises(ValueError,
-                            match="worker interval malformed"):
-            check(bad, capture, ledger, tracer)
-
-
-def test_witness_rejects_malformed_artifacts():
-    check = _witness()
-    worker = _witness_worker_bytes()
-    capture = _witness_capture_bytes()
-    ledger = _witness_ledger_text()
-    tracer = _witness_tracer_text()
-    with pytest.raises(ValueError, match="worker interval"):
-        check(["not", "bytes"], capture, ledger, tracer)
-    with pytest.raises(ValueError, match="capture bytes"):
-        check(worker, ["not", "bytes"], ledger, tracer)
-    with pytest.raises(ValueError, match="ledger text malformed"):
-        check(worker, capture, ["not", "text"], tracer)
-    with pytest.raises(ValueError, match="tracer counters"):
-        check(worker, capture, ledger, ["not", "text"])
-
-
-def _witness_worker_bytes(window="1", pages=4,
-                          start_ns=1000, end_ns=2000):
-    # Independently recorded worker interval: the epoch the
-    # worker drove, the driven pages, and the runner-measured
-    # start/end monotonic nanoseconds. Retained as bytes,
-    # never caller tuples.
-    return json.dumps({"window": window, "pages": pages,
-                       "start_ns": start_ns,
-                       "end_ns": end_ns},
+def _witness_worker_bytes(window="1", pages=4, start_ns="1000",
+                          end_ns="2000", retained="1",
+                          status="PASS", cleanup="unloaded"):
+    # Retained worker receipt bytes: the epoch the worker drove,
+    # the driven pages, the worker-measured start/end monotonic
+    # nanoseconds on the capture clock, and the successful
+    # rows/cleanup. Same shape the guest worker retains.
+    return json.dumps({"epoch": window, "pages": str(pages),
+                       "rows": [["shared", str(pages), 0],
+                                ["private", str(pages), 0]],
+                       "cleanup": cleanup,
+                       "retained_seconds": retained,
+                       "status": status,
+                       "start_ns": start_ns, "end_ns": end_ns},
                       sort_keys=True).encode("utf-8")
 
 
-def _witness_capture_bytes(window="1", pages=4,
-                           capture_start_ns=500,
-                           capture_end_ns=2500,
-                           exits=(1200, 1800)):
-    # Retained capture bytes: the admission window, the
-    # matched events in order with exit timestamps, the
-    # quality measured from that same capture, and the
-    # capture interval. The checker derives tuples and
-    # quality from these bytes, never from caller dicts.
-    first, second = exits
-    return json.dumps(
-        {"window": window,
-         "events": [{"direction": "decrypt", "pages": pages,
-                     "result": 0, "exit_ns": first},
-                    {"direction": "encrypt", "pages": pages,
-                     "result": 0, "exit_ns": second}],
-         "invalid_records": 0,
-         "counters_readable": True,
-         "terminal_loss_known": False,
-         "quiescence_observed": False,
-         "missed_callbacks_observable": False,
-         "capture_start_ns": capture_start_ns,
-         "capture_end_ns": capture_end_ns},
-        sort_keys=True).encode("utf-8")
+def _witness_session(window="1", session_id="journal-witness",
+                     start_ns="500", end_ns="2500",
+                     admission_start_ns="500",
+                     admission_end_ns="2500",
+                     observation_end_ns="2500",
+                     finalized=True):
+    # Retained shipping session (session.json 0.2.0 shape): the
+    # capture window, finalization, the journal epoch, the
+    # admission/observation interval, the terminal counters with
+    # their reasons, the closure fact, the stop quiescence fact,
+    # and the detail/terminal quality. The checker derives the
+    # window, interval, and quality from these bytes, never from
+    # caller dicts. Returned as a dict so mutation legs can
+    # adjust one field; serialize with _witness_session_bytes.
+    counters = {"entries": "2", "exits": "2",
+                "matched_results": "2",
+                "unmatched_exits": "0", "censored": "0",
+                "operation_exhaustion": "0",
+                "nesting_exhaustion": "0",
+                "token_exhaustion": "0", "ring_drops": "0",
+                "invalid_records": "0",
+                "missed_callbacks": None}
+    reasons = {name: None for name in counters}
+    reasons["missed_callbacks"] = "not_observable"
+    return {"schema_version": "0.2.0", "session_id": session_id,
+            "capture": {"window": {"start_ns": start_ns,
+                                  "end_ns": end_ns},
+                        "finalized": finalized},
+            "journal": {"epoch": window,
+                        "admission_start_ns": admission_start_ns,
+                        "admission_end_ns": admission_end_ns,
+                        "admission_start_reason": None,
+                        "admission_end_reason": None,
+                        "observation_end_ns": observation_end_ns,
+                        "counters": counters,
+                        "counter_reasons": reasons,
+                        "closure": "unproved",
+                        "closure_evidence": None},
+            "stop": {"quiescence_observed": False},
+            "quality": {"detail": {"status": "complete_for_scope",
+                                   "loss_count": "0"},
+                        "terminal": {"status": "unavailable",
+                                     "loss_count": None}}}
+
+
+def _witness_session_bytes(doc=None, **kwargs):
+    if doc is None:
+        doc = _witness_session(**kwargs)
+    return json.dumps(doc, sort_keys=True).encode("utf-8")
+
+
+def _witness_event(seq, direction, requested_state, pages,
+                   result, token, ts_ns, entry_ns, epoch,
+                   session_id, caller="disabled"):
+    # One shipping event (events.ndjson 0.2.0 shape): a matched
+    # transition result with exit/entry timestamps.
+    return {"schema_version": "0.2.0", "session_id": session_id,
+            "seq": seq, "ts_ns": ts_ns,
+            "kind": "transition_result",
+            "source": {"hook": "set_memory_decrypted"
+                       if direction == "decrypt"
+                       else "set_memory_encrypted",
+                       "backend": "tracing",
+                       "profile_id": "linux-snp-journal",
+                       "measurement": "observed",
+                       "correlation": "direct"},
+            "data": {"direction": direction,
+                     "requested_state": requested_state,
+                     "requested_native_pages": pages,
+                     "requested_pages": str(pages),
+                     "requested_bytes": str(pages * 4096),
+                     "size_reason": None, "page_size": "4096",
+                     "native_result": result,
+                     "operation_token": token,
+                     "entry_ns": entry_ns, "epoch": epoch,
+                     "membership": "admitted", "region": None,
+                     "region_reason": "request_only_source",
+                     "effect": "request_only",
+                     "caller": {"status": caller, "class": None,
+                                "label": None}}}
+
+
+def _witness_events_bytes_from(events):
+    return ("\n".join(json.dumps(event, sort_keys=True)
+                      for event in events) + "\n").encode("utf-8")
+
+
+def _witness_events_bytes(window="1",
+                          session_id="journal-witness", pages=4,
+                          stamps=(("1200", "1100"),
+                                  ("1800", "1700"))):
+    # Retained shipping event bytes (events.ndjson 0.2.0 shape):
+    # the matched transition results in seq order. stamps are
+    # (exit, entry) timestamp pairs. The checker derives the
+    # tuples from these bytes, never from caller dicts.
+    (first_exit, first_entry), (second_exit, second_entry) = stamps
+    return _witness_events_bytes_from(
+        [_witness_event("0", "decrypt", "shared", pages, 0, "1",
+                        first_exit, first_entry, window,
+                        session_id),
+         _witness_event("1", "encrypt", "private", pages, 0, "2",
+                        second_exit, second_entry, window,
+                        session_id)])
 
 
 def _witness_ledger_text(window="1", pages=4):
@@ -876,54 +705,114 @@ def _witness_ledger_text(window="1", pages=4):
     return _ledger(int(window), pages)
 
 
-def _witness_tracer_text():
+def _witness_tracer_output(counts=None):
     # Independent tracer output measured while running the
     # worker: four counters each exactly 1, parsed by the
     # checker itself.
+    if counts is None:
+        counts = {"shared_entry": 1, "private_entry": 1,
+                  "shared_exit": 1, "private_exit": 1}
     return ('{"type": "attached_probes", "data": {"probes": 4}}\n'
-            '{"type": "map", "data": {"@shared_entry": 1, '
-            '"@private_entry": 1, "@shared_exit": 1, '
-            '"@private_exit": 1}}\n')
+            '{"type": "map", "data": %s}\n'
+            % json.dumps({("@" + name): value
+                          for name, value in sorted(counts.items())},
+                         sort_keys=True))
 
 
-def test_witness_accepts_retained_capture_spanning_worker():
+def _witness_tracer_bytes(start_ns="500", end_ns="2500",
+                          output=None):
+    # Retained tracer artifact: the runner-measured tracer
+    # start/end monotonic nanoseconds on the capture clock plus
+    # the raw tracer output measured across them. The checker
+    # requires this interval to span the worker interval,
+    # binding the counters to this execution.
+    if output is None:
+        output = _witness_tracer_output()
+    return json.dumps({"start_ns": start_ns, "end_ns": end_ns,
+                       "output": output},
+                      sort_keys=True).encode("utf-8")
+
+
+def test_witness_accepts_shipping_capture_spanning_worker():
     check = _witness()
-    # The retained capture spans the independently recorded
-    # worker interval, its events fall inside that interval,
-    # and its tuples match the ledger with exact counts and
-    # retained unknowns: the checker derives everything from
-    # the retained bytes, never from caller labels.
+    # The retained shipping capture spans the independently
+    # recorded worker interval, its events fall inside that
+    # interval, and its tuples match the ledger with exact
+    # counts and retained unknowns: the checker derives
+    # everything from the retained bytes, never from caller
+    # labels. Unresolved callers verify too (driven tuples
+    # carry no owned label either way).
     assert check(_witness_worker_bytes(),
-                 _witness_capture_bytes(),
+                 _witness_session_bytes(),
+                 _witness_events_bytes(),
                  _witness_ledger_text(),
-                 _witness_tracer_text()) is None
+                 _witness_tracer_bytes()) is None
+    unresolved = _witness_events_bytes_from(
+        [_witness_event("0", "decrypt", "shared", 4, 0, "1",
+                        "1200", "1100", "1", "journal-witness",
+                        caller="unresolved"),
+         _witness_event("1", "encrypt", "private", 4, 0, "2",
+                        "1800", "1700", "1", "journal-witness",
+                        caller="unresolved")])
+    assert check(_witness_worker_bytes(),
+                 _witness_session_bytes(), unresolved,
+                 _witness_ledger_text(),
+                 _witness_tracer_bytes()) is None
 
 
-def test_witness_rejects_different_capture_with_identical_tuples():
+def test_witness_rejects_second_capture_with_identical_tuples():
     check = _witness()
-    # Identical tuples, foreign retained capture: the events
-    # match, but the capture window names another worker, so
-    # the checker refuses even though the tuples agree.
-    worker = _witness_worker_bytes(window="1")
-    foreign = _witness_capture_bytes(window="2")
+    # Two complete retained shipping captures with identical
+    # tuples, pages, and results but different windows,
+    # sessions, epochs, and intervals: substituting the second
+    # capture for the first refuses, in both directions, even
+    # though the tuples agree exactly.
+    worker1 = _witness_worker_bytes(window="1")
+    session1 = _witness_session_bytes(window="1",
+                                      session_id="journal-one")
+    events1 = _witness_events_bytes(window="1",
+                                    session_id="journal-one")
+    ledger1 = _witness_ledger_text(window="1")
+    tracer1 = _witness_tracer_bytes()
+    worker2 = _witness_worker_bytes(window="2", start_ns="5000",
+                                    end_ns="6000")
+    session2 = _witness_session_bytes(
+        window="2", session_id="journal-two", start_ns="4500",
+        end_ns="6500", admission_start_ns="4500",
+        admission_end_ns="6500", observation_end_ns="6500")
+    events2 = _witness_events_bytes(
+        window="2", session_id="journal-two",
+        stamps=(("5200", "5100"), ("5800", "5700")))
+    ledger2 = _witness_ledger_text(window="2")
+    tracer2 = _witness_tracer_bytes(start_ns="4500",
+                                    end_ns="6500")
+    assert check(worker1, session1, events1, ledger1,
+                 tracer1) is None
+    assert check(worker2, session2, events2, ledger2,
+                 tracer2) is None
     with pytest.raises(ValueError, match="another window"):
-        check(worker, foreign,
-              _witness_ledger_text(window="1"),
-              _witness_tracer_text())
+        check(worker1, session2, events2, ledger1, tracer1)
+    with pytest.raises(ValueError, match="another window"):
+        check(worker2, session1, events1, ledger2, tracer2)
 
 
 def test_witness_rejects_capture_not_spanning_worker():
     check = _witness()
-    # Identical tuples, but the retained capture ends before
-    # the worker does: the capture cannot have observed the
-    # whole execution, so the checker refuses.
-    worker = _witness_worker_bytes(start_ns=1000, end_ns=2000)
-    short = _witness_capture_bytes(capture_start_ns=500,
-                                   capture_end_ns=1500)
+    # Identical tuples, but the retained session window ends
+    # before the worker does: the capture cannot have observed
+    # the whole execution, so the checker refuses.
+    worker = _witness_worker_bytes(start_ns="1000",
+                                   end_ns="2000")
+    short = _witness_session_bytes(start_ns="500", end_ns="1500",
+                                   admission_start_ns="500",
+                                   admission_end_ns="1500",
+                                   observation_end_ns="1500")
+    events = _witness_events_bytes(
+        stamps=(("1200", "1100"), ("1400", "1300")))
     with pytest.raises(ValueError, match="does not span"):
-        check(worker, short,
+        check(worker, short, events,
               _witness_ledger_text(),
-              _witness_tracer_text())
+              _witness_tracer_bytes())
 
 
 def test_witness_rejects_event_outside_worker_interval():
@@ -931,12 +820,604 @@ def test_witness_rejects_event_outside_worker_interval():
     # The capture spans the worker, but one event exits after
     # the worker ended: the event cannot belong to this
     # execution, so the checker refuses.
-    worker = _witness_worker_bytes(start_ns=1000, end_ns=2000)
-    late = _witness_capture_bytes(exits=(1200, 2100))
+    worker = _witness_worker_bytes(start_ns="1000",
+                                   end_ns="2000")
+    late = _witness_events_bytes(
+        stamps=(("1200", "1100"), ("2100", "1700")))
     with pytest.raises(ValueError, match="outside worker"):
-        check(worker, late,
+        check(worker, _witness_session_bytes(), late,
               _witness_ledger_text(),
-              _witness_tracer_text())
+              _witness_tracer_bytes())
+
+
+def test_witness_rejects_tracer_not_spanning_worker():
+    check = _witness()
+    # The tracer interval must span the worker interval on the
+    # same clock: counters measured across a shorter span are
+    # not bound to this execution, so the checker refuses.
+    worker = _witness_worker_bytes(start_ns="1000",
+                                   end_ns="2000")
+    session = _witness_session_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    late = _witness_tracer_bytes(start_ns="1500",
+                                 end_ns="2500")
+    with pytest.raises(ValueError, match="tracer does not span"):
+        check(worker, session, events, ledger, late)
+    early = _witness_tracer_bytes(start_ns="500",
+                                  end_ns="1500")
+    with pytest.raises(ValueError, match="tracer does not span"):
+        check(worker, session, events, ledger, early)
+
+
+def test_witness_rejects_order_swap():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    swapped = _witness_events_bytes_from(
+        [_witness_event("0", "encrypt", "private", 4, 0, "1",
+                        "1200", "1100", "1", "journal-witness"),
+         _witness_event("1", "decrypt", "shared", 4, 0, "2",
+                        "1800", "1700", "1", "journal-witness")])
+    with pytest.raises(ValueError, match="tuple sequence differs"):
+        check(worker, session, swapped, ledger, tracer)
+
+
+def test_witness_rejects_missing_tuple():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    short = _witness_events_bytes_from(
+        [_witness_event("0", "decrypt", "shared", 4, 0, "1",
+                        "1200", "1100", "1", "journal-witness")])
+    with pytest.raises(ValueError, match="tuple count differs"):
+        check(worker, session, short, ledger, tracer)
+
+
+def test_witness_rejects_stray_tuple():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    long = _witness_events_bytes_from(
+        [_witness_event("0", "decrypt", "shared", 4, 0, "1",
+                        "1100", "1050", "1", "journal-witness"),
+         _witness_event("1", "encrypt", "private", 4, 0, "2",
+                        "1500", "1450", "1", "journal-witness"),
+         _witness_event("2", "decrypt", "shared", 4, 0, "3",
+                        "1800", "1750", "1", "journal-witness")])
+    with pytest.raises(ValueError, match="tuple count differs"):
+        check(worker, session, long, ledger, tracer)
+
+
+def test_witness_rejects_duplicate_collapse():
+    check = _witness()
+    # Same length, collapsed direction: cardinality is
+    # significant, so a duplicated row never verifies.
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    collapsed = _witness_events_bytes_from(
+        [_witness_event("0", "decrypt", "shared", 4, 0, "1",
+                        "1200", "1100", "1", "journal-witness"),
+         _witness_event("1", "decrypt", "shared", 4, 0, "2",
+                        "1800", "1700", "1", "journal-witness")])
+    with pytest.raises(ValueError, match="tuple sequence differs"):
+        check(worker, session, collapsed, ledger, tracer)
+
+
+def test_witness_rejects_pages_or_result_mismatch():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    skewed = _witness_events_bytes_from(
+        [_witness_event("0", "decrypt", "shared", 5, 0, "1",
+                        "1200", "1100", "1", "journal-witness"),
+         _witness_event("1", "encrypt", "private", 4, 0, "2",
+                        "1800", "1700", "1", "journal-witness")])
+    with pytest.raises(ValueError, match="tuple sequence differs"):
+        check(worker, session, skewed, ledger, tracer)
+    failed = _witness_events_bytes_from(
+        [_witness_event("0", "decrypt", "shared", 4, 0, "1",
+                        "1200", "1100", "1", "journal-witness"),
+         _witness_event("1", "encrypt", "private", 4, -5, "2",
+                        "1800", "1700", "1", "journal-witness")])
+    with pytest.raises(ValueError, match="tuple sequence differs"):
+        check(worker, session, failed, ledger, tracer)
+
+
+def test_witness_rejects_foreign_event_kind():
+    check = _witness()
+    # The witness stream must be exactly the matched
+    # transition results: any other event kind is foreign
+    # evidence, so the checker refuses.
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    foreign = _witness_events_bytes_from(
+        [_witness_event("0", "decrypt", "shared", 4, 0, "1",
+                        "1200", "1100", "1", "journal-witness"),
+         {"schema_version": "0.2.0",
+          "session_id": "journal-witness", "seq": "1",
+          "ts_ns": "1800", "kind": "gap",
+          "source": {"hook": "collector", "backend": "tracing",
+                     "profile_id": "linux-snp-journal",
+                     "measurement": "observed",
+                     "correlation": "direct"},
+          "data": {}}])
+    with pytest.raises(ValueError, match="foreign event kind"):
+        check(worker, session, foreign, ledger, tracer)
+
+
+def test_witness_rejects_owned_caller_label():
+    check = _witness()
+    # Driven tuples carry unresolved callers, never an owned
+    # label: a resolved owned caller refuses.
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    owned = _witness_event("1", "encrypt", "private", 4, 0, "2",
+                           "1800", "1700", "1", "journal-witness")
+    owned["data"]["caller"] = {
+        "status": "resolved", "class": "owned",
+        "label": "mv_restore [memveil_region_oracle]"}
+    events = _witness_events_bytes_from(
+        [_witness_event("0", "decrypt", "shared", 4, 0, "1",
+                        "1200", "1100", "1", "journal-witness"),
+         owned])
+    with pytest.raises(ValueError, match="owned caller"):
+        check(worker, session, events, ledger, tracer)
+
+
+def test_witness_rejects_dirty_capture():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    # The quality derives from the retained session: a dirty
+    # capture refuses, and there is no separate quality input
+    # to substitute a clean one.
+    dirty = _witness_session()
+    dirty["journal"]["counters"]["invalid_records"] = "1"
+    with pytest.raises(ValueError, match="invalid wire records"):
+        check(worker, _witness_session_bytes(dirty), events,
+              ledger, tracer)
+    dirty = _witness_session()
+    dirty["journal"]["counters"]["ring_drops"] = "1"
+    with pytest.raises(ValueError, match="counters disagree"):
+        check(worker, _witness_session_bytes(dirty), events,
+              ledger, tracer)
+    dirty = _witness_session()
+    dirty["journal"]["counters"]["matched_results"] = "3"
+    with pytest.raises(ValueError, match="counters disagree"):
+        check(worker, _witness_session_bytes(dirty), events,
+              ledger, tracer)
+    dirty = _witness_session()
+    dirty["quality"]["detail"]["loss_count"] = "1"
+    with pytest.raises(ValueError, match="detail loss present"):
+        check(worker, _witness_session_bytes(dirty), events,
+              ledger, tracer)
+
+
+def test_witness_rejects_unreadable_counters():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    # A counter the witness needs measured but the session
+    # left unreadable refuses: unknown is not zero.
+    dirty = _witness_session()
+    dirty["journal"]["counters"]["exits"] = None
+    dirty["journal"]["counter_reasons"]["exits"] = "read_failed"
+    with pytest.raises(ValueError, match="counters unreadable"):
+        check(worker, _witness_session_bytes(dirty), events,
+              ledger, tracer)
+
+
+def test_witness_rejects_claimed_unknowns():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    # Unknown is not zero: a terminal-loss claim the producer
+    # cannot supply never verifies, even a zero one. The same
+    # holds for quiescence, missed callbacks, and closure.
+    dirty = _witness_session()
+    dirty["quality"]["terminal"]["loss_count"] = "0"
+    with pytest.raises(ValueError, match="terminal loss claimed"):
+        check(worker, _witness_session_bytes(dirty), events,
+              ledger, tracer)
+    dirty = _witness_session()
+    dirty["stop"]["quiescence_observed"] = True
+    with pytest.raises(ValueError, match="quiescence claimed"):
+        check(worker, _witness_session_bytes(dirty), events,
+              ledger, tracer)
+    dirty = _witness_session()
+    dirty["journal"]["counters"]["missed_callbacks"] = "0"
+    dirty["journal"]["counter_reasons"]["missed_callbacks"] = None
+    with pytest.raises(ValueError, match="missed callbacks claimed"):
+        check(worker, _witness_session_bytes(dirty), events,
+              ledger, tracer)
+    dirty = _witness_session()
+    dirty["journal"]["closure"] = "proved"
+    dirty["journal"]["closure_evidence"] = "authored-text"
+    with pytest.raises(ValueError, match="closure claimed"):
+        check(worker, _witness_session_bytes(dirty), events,
+              ledger, tracer)
+
+
+def test_witness_rejects_ledger_from_another_window():
+    check = _witness()
+    # The foreign ledger carries its own epoch with matching
+    # values; the epoch still refuses against this worker.
+    worker = _witness_worker_bytes(window="1")
+    session = _witness_session_bytes(window="1")
+    events = _witness_events_bytes(window="1")
+    with pytest.raises(ValueError, match="another window"):
+        check(worker, session, events,
+              _witness_ledger_text(window="2"),
+              _witness_tracer_bytes())
+
+
+def test_witness_rejects_malformed_worker_receipt():
+    check = _witness()
+    session = _witness_session_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    good = json.loads(_witness_worker_bytes().decode("utf-8"))
+    bads = [b"not json", b"[]", b"{}"]
+    for key in ("epoch", "pages", "rows", "cleanup",
+                "retained_seconds", "status",
+                "start_ns", "end_ns"):
+        dropped = dict(good)
+        del dropped[key]
+        bads.append(json.dumps(dropped,
+                               sort_keys=True).encode("utf-8"))
+    extra = dict(good)
+    extra["window"] = "1"
+    bads.append(json.dumps(extra, sort_keys=True).encode("utf-8"))
+    for bad_epoch in ("", "0", "00", "01",
+                      "18446744073709551616", "epoch-1", 1):
+        mutated = dict(good)
+        mutated["epoch"] = bad_epoch
+        bads.append(json.dumps(mutated,
+                               sort_keys=True).encode("utf-8"))
+    for bad_pages in ("0", "257", "04", 4, 4.0, None):
+        mutated = dict(good)
+        mutated["pages"] = bad_pages
+        bads.append(json.dumps(mutated,
+                               sort_keys=True).encode("utf-8"))
+    for bad_rows in (None, [], [["shared", "4"]],
+                     [["shared", "4", 0]],
+                     [["shared", "4", 0],
+                      ["private", "4", 1]],
+                     [["private", "4", 0],
+                      ["shared", "4", 0]]):
+        mutated = dict(good)
+        mutated["rows"] = bad_rows
+        bads.append(json.dumps(mutated,
+                               sort_keys=True).encode("utf-8"))
+    for bad_retained in ("4", "-1", "01", 1, None):
+        mutated = dict(good)
+        mutated["retained_seconds"] = bad_retained
+        bads.append(json.dumps(mutated,
+                               sort_keys=True).encode("utf-8"))
+    for bad_ns in ("x", "01", "18446744073709551616",
+                   1000, None):
+        for key in ("start_ns", "end_ns"):
+            mutated = dict(good)
+            mutated[key] = bad_ns
+            bads.append(json.dumps(mutated,
+                                   sort_keys=True).encode("utf-8"))
+    swapped = dict(good)
+    swapped["start_ns"], swapped["end_ns"] = "2000", "1000"
+    bads.append(json.dumps(swapped,
+                           sort_keys=True).encode("utf-8"))
+    for bad in bads:
+        with pytest.raises(ValueError,
+                            match="worker receipt malformed"):
+            check(bad, session, events, ledger, tracer)
+
+
+def test_witness_rejects_worker_run_not_passed():
+    check = _witness()
+    session = _witness_session_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    # A well-formed receipt for a failed run never verifies:
+    # the witness joins a successful drive only.
+    failed = _witness_worker_bytes(status="FAIL")
+    with pytest.raises(ValueError, match="did not pass"):
+        check(failed, session, events, ledger, tracer)
+    quarantined = _witness_worker_bytes(
+        cleanup="quarantined_reboot_required")
+    with pytest.raises(ValueError, match="did not pass"):
+        check(quarantined, session, events, ledger, tracer)
+
+
+def test_witness_rejects_malformed_session():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    good = _witness_session()
+    bads = [b"not json", b"[]", b"{}"]
+    for key in ("schema_version", "session_id", "capture",
+                "journal", "stop", "quality"):
+        dropped = dict(good)
+        del dropped[key]
+        bads.append(json.dumps(dropped,
+                               sort_keys=True).encode("utf-8"))
+    for doc in ({"schema_version": "0.1.5"},
+                {"session_id": ""}, {"session_id": 7}):
+        mutated = json.loads(json.dumps(good))
+        mutated.update(doc)
+        bads.append(json.dumps(mutated,
+                               sort_keys=True).encode("utf-8"))
+    broken = json.loads(json.dumps(good))
+    broken["capture"]["window"]["start_ns"] = "2500"
+    broken["capture"]["window"]["end_ns"] = "500"
+    bads.append(json.dumps(broken, sort_keys=True).encode("utf-8"))
+    for bad_ns in ("x", "01", "-1",
+                   "18446744073709551616", 500, None):
+        broken = json.loads(json.dumps(good))
+        broken["capture"]["window"]["start_ns"] = bad_ns
+        bads.append(json.dumps(broken,
+                               sort_keys=True).encode("utf-8"))
+    for bad_epoch in ("0", "01", 1, None):
+        broken = json.loads(json.dumps(good))
+        broken["journal"]["epoch"] = bad_epoch
+        bads.append(json.dumps(broken,
+                               sort_keys=True).encode("utf-8"))
+    # A known admission timestamp carries a null reason and
+    # conversely: a violated pairing is malformed.
+    broken = json.loads(json.dumps(good))
+    broken["journal"]["admission_start_reason"] = "not_opened"
+    bads.append(json.dumps(broken, sort_keys=True).encode("utf-8"))
+    # A measured counter carries a null reason and conversely.
+    broken = json.loads(json.dumps(good))
+    broken["journal"]["counter_reasons"]["exits"] = "read_failed"
+    bads.append(json.dumps(broken, sort_keys=True).encode("utf-8"))
+    broken = json.loads(json.dumps(good))
+    broken["journal"]["counters"]["exits"] = None
+    bads.append(json.dumps(broken, sort_keys=True).encode("utf-8"))
+    for bad in bads:
+        with pytest.raises(ValueError,
+                            match="session bytes malformed"):
+            check(worker, bad, events, ledger, tracer)
+
+
+def test_witness_rejects_unfinalized_or_unknown_capture():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    # A prefix cut is not a terminal observation: the witness
+    # joins a finalized capture only.
+    open_capture = _witness_session()
+    open_capture["capture"]["finalized"] = False
+    with pytest.raises(ValueError, match="not finalized"):
+        check(worker, _witness_session_bytes(open_capture),
+              events, ledger, tracer)
+    # Unknown entry admission cannot witness matched results.
+    unknown = _witness_session()
+    unknown["journal"]["admission_start_ns"] = None
+    unknown["journal"]["admission_start_reason"] = \
+        "readiness_unproved"
+    with pytest.raises(ValueError, match="admission window unknown"):
+        check(worker, _witness_session_bytes(unknown),
+              events, ledger, tracer)
+    # The session window ends at observation end: a stitched
+    # session with a foreign window refuses.
+    stitched = _witness_session()
+    stitched["journal"]["observation_end_ns"] = "2600"
+    with pytest.raises(ValueError, match="window inconsistent"):
+        check(worker, _witness_session_bytes(stitched),
+              events, ledger, tracer)
+
+
+def _witness_events_mutated(mutate):
+    first = _witness_event("0", "decrypt", "shared", 4, 0, "1",
+                           "1200", "1100", "1", "journal-witness")
+    second = _witness_event("1", "encrypt", "private", 4, 0, "2",
+                            "1800", "1700", "1", "journal-witness")
+    mutate(first, second)
+    return _witness_events_bytes_from([first, second])
+
+
+def test_witness_rejects_malformed_events():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    bads = [b"not json\n",
+            b'{"schema_version": "0.2.0"}\n',
+            b"\n",
+            _witness_events_bytes().replace(b'"seq": "1"',
+                                            b'"seq": "2"'),
+            _witness_events_mutated(
+                lambda first, second: second.update(seq="0")),
+            _witness_events_mutated(
+                lambda first, second: first["data"].update(
+                    operation_token="0")),
+            _witness_events_mutated(
+                lambda first, second: second["data"].update(
+                    operation_token="1")),
+            _witness_events_mutated(
+                lambda first, second: first["data"].update(
+                    entry_ns="1300")),
+            _witness_events_mutated(
+                lambda first, second: first["data"].update(
+                    requested_pages="5")),
+            _witness_events_mutated(
+                lambda first, second: first["data"].update(
+                    requested_bytes="8192")),
+            _witness_events_mutated(
+                lambda first, second: first["data"].update(
+                    requested_state="private")),
+            _witness_events_mutated(
+                lambda first, second: first["source"].update(
+                    measurement="derived")),
+            _witness_events_mutated(
+                lambda first, second: first["data"].update(
+                    membership="unmatched_exit",
+                    operation_token=None, entry_ns=None)),
+            _witness_events_mutated(
+                lambda first, second: first["data"]["caller"]
+                .update(status="ambiguous")),
+            ]
+    for bad in bads:
+        with pytest.raises(ValueError,
+                            match="events bytes malformed"):
+            check(worker, session, bad, ledger, tracer)
+
+
+def test_witness_rejects_events_from_another_session():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    # An event naming a foreign session is stitched evidence,
+    # even when every other field matches.
+    foreign = _witness_events_mutated(
+        lambda first, second: second.update(
+            session_id="journal-other"))
+    with pytest.raises(ValueError, match="another session"):
+        check(worker, session, foreign, ledger, tracer)
+
+
+def test_witness_rejects_event_outside_capture_window():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    # Outside the session window: the event cannot belong to
+    # this capture, so the checker refuses before testing
+    # worker-interval containment.
+    outside = _witness_events_mutated(
+        lambda first, second: first.update(ts_ns="2600"))
+    with pytest.raises(ValueError,
+                        match="outside capture window"):
+        check(worker, session, outside, ledger, tracer)
+
+
+def test_witness_rejects_event_entry_outside_admission():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    # A matched entry outside the half-open admission window
+    # never verifies, even when the exit falls inside it.
+    early = _witness_events_mutated(
+        lambda first, second: first["data"].update(
+            entry_ns="100"))
+    with pytest.raises(ValueError,
+                        match="entry outside admission"):
+        check(worker, session, early, ledger, tracer)
+
+
+def test_witness_rejects_malformed_tracer():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    good = json.loads(_witness_tracer_bytes().decode("utf-8"))
+    bads = [b"not json", b"[]", b"{}"]
+    for key in ("start_ns", "end_ns", "output"):
+        dropped = dict(good)
+        del dropped[key]
+        bads.append(json.dumps(dropped,
+                               sort_keys=True).encode("utf-8"))
+    extra = dict(good)
+    extra["counts"] = {"shared_entry": 1}
+    bads.append(json.dumps(extra, sort_keys=True).encode("utf-8"))
+    for bad_ns in ("x", "01", "18446744073709551616",
+                   500, None):
+        for key in ("start_ns", "end_ns"):
+            mutated = dict(good)
+            mutated[key] = bad_ns
+            bads.append(json.dumps(mutated,
+                                   sort_keys=True).encode("utf-8"))
+    swapped = dict(good)
+    swapped["start_ns"], swapped["end_ns"] = "2500", "500"
+    bads.append(json.dumps(swapped,
+                           sort_keys=True).encode("utf-8"))
+    bads.append(json.dumps({"start_ns": "500", "end_ns": "2500",
+                            "output": ["not", "text"]},
+                           sort_keys=True).encode("utf-8"))
+    for bad in bads:
+        with pytest.raises(ValueError,
+                            match="tracer document malformed"):
+            check(worker, session, events, ledger, bad)
+
+
+def test_witness_rejects_counter_not_one():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    base = {"shared_entry": 1, "private_entry": 1,
+            "shared_exit": 1, "private_exit": 1}
+    wrong = dict(base)
+    wrong["shared_entry"] = 2
+    with pytest.raises(ValueError, match="tracer counters"):
+        check(worker, session, events, ledger,
+              _witness_tracer_bytes(
+                  output=_witness_tracer_output(wrong)))
+    missing = dict(base)
+    del missing["private_exit"]
+    with pytest.raises(ValueError, match="tracer counters"):
+        check(worker, session, events, ledger,
+              _witness_tracer_bytes(
+                  output=_witness_tracer_output(missing)))
+    foreign = dict(base)
+    foreign["shared_probe"] = 1
+    with pytest.raises(ValueError, match="tracer counters"):
+        check(worker, session, events, ledger,
+              _witness_tracer_bytes(
+                  output=_witness_tracer_output(foreign)))
+
+
+def test_witness_rejects_malformed_artifacts():
+    check = _witness()
+    worker = _witness_worker_bytes()
+    session = _witness_session_bytes()
+    events = _witness_events_bytes()
+    ledger = _witness_ledger_text()
+    tracer = _witness_tracer_bytes()
+    with pytest.raises(ValueError, match="worker receipt"):
+        check(["not", "bytes"], session, events, ledger, tracer)
+    with pytest.raises(ValueError, match="session bytes"):
+        check(worker, ["not", "bytes"], events, ledger, tracer)
+    with pytest.raises(ValueError, match="events bytes"):
+        check(worker, session, ["not", "bytes"], ledger, tracer)
+    with pytest.raises(ValueError, match="ledger text malformed"):
+        check(worker, session, events, ["not", "text"], tracer)
+    with pytest.raises(ValueError, match="tracer document"):
+        check(worker, session, events, ledger, ["not", "bytes"])
 
 
 def _tracer_stable():
