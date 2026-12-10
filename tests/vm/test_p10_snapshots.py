@@ -519,3 +519,45 @@ def test_input_digests_cover_journal_candidates():
     for name in ("linux-7.0.14-x86-journal-provisional.json",
                  "linux-7.0.14-x86-journal-snp.json"):
         assert "profiles/journal-candidates/%s" % name in text, name
+
+
+def test_census_pressure_row_drives_dma_workload():
+    # B3: the pool sweep re-qualifies under real pool
+    # pressure. Fails until the row exists: mixed
+    # attempt-trace+census selection, the dma oracle
+    # inside the window, and debugfs pool snapshots
+    # bracketing the record for host-side judging.
+    text = _script_text()
+    guard = '[ "$ROW" = "census-pressure" ]'
+    assert guard in text, "missing census-pressure row"
+    branch = text[text.index(guard):text.index("exit 0", text.index(guard))]
+    assert "attempt-trace,census" in branch, branch[-600:]
+    assert "memveil_dma_oracle.ko" in branch, branch[-600:]
+    assert "oracle-pool-before" in branch, branch[-600:]
+    assert "oracle-pool-after" in branch, branch[-600:]
+
+
+def test_census_directmap_row_brackets_owned_cycle():
+    # B3: the direct-map row drives the owned share/restore
+    # cycle inside a census window with DirectMap brackets
+    # and the oracle ledger for host-side judging. Fails
+    # until the row exists.
+    text = _script_text()
+    guard = '[ "$ROW" = "census-directmap" ]'
+    assert guard in text, "missing census-directmap row"
+    branch = text[text.index(guard):text.index("exit 0", text.index(guard))]
+    assert "memveil_exposure_oracle.ko" in branch, branch[-600:]
+    assert "oracle-directmap-before" in branch, branch[-600:]
+    assert "oracle-directmap-after" in branch, branch[-600:]
+    assert "oracle-ledger" in branch, branch[-600:]
+
+
+def test_census_directmap_denied_row_withholds_kallsyms():
+    # B3: the denied row proves denied traversal reads
+    # unknown (never zero) with the pool sweep exact
+    # beside it. Fails until the row exists.
+    text = _script_text()
+    guard = '[ "$ROW" = "census-directmap-denied" ]'
+    assert guard in text, "missing census-directmap-denied row"
+    branch = text[text.index(guard):text.index("exit 0", text.index(guard))]
+    assert "kptr_restrict" in branch, branch[-600:]

@@ -1385,3 +1385,47 @@ fn sweep_labels_stay_in_vocab() {
         assert!(is_source_reason(reason), "{reason}");
     }
 }
+
+#[test]
+fn sweep_phase_freeze_keeps_pre_attach() {
+    // B3 meaning freeze: the close-time pool sweep keeps its
+    // historical wire ids (source/subject/phase) byte for
+    // byte; only the documented meaning is re-frozen as a
+    // close-time interval sweep, never a true pre-attach
+    // baseline. The true baseline is direct-map-census.
+    use memveil::capture::exposure_census::{
+        SWEEP_NAMESPACE, SWEEP_PHASE, SWEEP_SCOPE, SWEEP_SOURCE_ID, SWEEP_SUBJECT_ID,
+    };
+    assert_eq!(SWEEP_SOURCE_ID, "sharing-census");
+    assert_eq!(SWEEP_SUBJECT_ID, "guest-direct-map");
+    assert_eq!(SWEEP_PHASE, "pre_attach");
+    assert_eq!(SWEEP_NAMESPACE, "guest_physical");
+    assert_eq!(SWEEP_SCOPE, "guest-view");
+    let out = sweep_census(&sweep_input());
+    assert_eq!(out.coverage.phase, "pre_attach");
+}
+
+#[test]
+fn traversal_source_accepted_under_census() {
+    // B3: the B0-reserved direct-map traversal source reads
+    // as census-owned. Fails until the model admits it.
+    use memveil::model::exposure::source_capability;
+    assert!(is_exposure_source("direct-map-census"));
+    assert_eq!(source_capability("direct-map-census"), Some("census"));
+}
+
+#[test]
+fn old_pre_attach_capture_replays_recorded_meanings() {
+    // Backward replay: the recorded 0.3.0 capture keeps its
+    // sweep row under the recorded wire meanings.
+    use memveil::model::session::parse_session;
+    let bytes = std::fs::read("tests/fixtures/reader/exposure-030-live-a/session.json")
+        .expect("fixture reads");
+    let session = parse_session(&bytes).expect("recorded session parses");
+    assert!(session.has_exposure);
+    assert_eq!(session.exposure.sources.len(), 1);
+    let source = &session.exposure.sources[0];
+    assert_eq!(source.source_id, "sharing-census");
+    assert_eq!(source.phase, "pre_attach");
+    assert_eq!(session.exposure.samples.len(), 2);
+}

@@ -1153,6 +1153,32 @@ mod tests {
     }
 
     #[test]
+    fn guest_tdx_needs_hypervisor_evidence() {
+        // B3 P2 residual: node plus tdx_guest flag without the
+        // hypervisor token withholds the tdx label (unknown
+        // plus a conflict), never tdx-standalone. Fails until
+        // the verdict requires hypervisor evidence.
+        let r = open_evidence_reader(&fx("tdx-no-hypervisor-7.0")).expect("fixture opens");
+        let env = detect_environment(&r);
+        assert_eq!(env.guest.tech, "unknown");
+        assert!(!env.guest.conflict.is_empty());
+        assert!(has_signal(&env.guest.signals, "tdx-node:present"));
+        assert!(has_signal(&env.guest.signals, "cpu-flags:ok:tdx_guest"));
+        assert_eq!(platform_cell_for_guest(&env.guest), None);
+    }
+
+    #[test]
+    fn guest_tdx_keeps_label_with_hypervisor() {
+        // Control: node plus flag plus hypervisor evidence
+        // keeps the tdx label and its exact cell.
+        let r = open_evidence_reader(&fx("tdx-7.0")).expect("fixture opens");
+        let env = detect_environment(&r);
+        assert_eq!(env.guest.tech, "tdx");
+        assert_eq!(env.guest.conflict, "");
+        assert_eq!(platform_cell_for_guest(&env.guest), Some("tdx-standalone"));
+    }
+
+    #[test]
     fn guest_sev_classic() {
         let r = open_evidence_reader(&fx("sev-classic-7.0")).expect("fixture opens");
         let env = detect_environment(&r);

@@ -26,6 +26,22 @@ write_cpuinfo() {
   } > "$1"
 }
 
+write_cpuinfo_no_hypervisor() {
+  # $1 = file, $2 = extra flag tokens: the ordinary flag set
+  # without the hypervisor token, for guests whose device
+  # nodes contradict a bare-metal flag set.
+  local extra="$2"
+  {
+    printf 'processor\t: 0\n'
+    printf 'vendor_id\t: GenuineIntel\n'
+    printf 'cpu family\t: 6\n'
+    printf 'model\t\t: 142\n'
+    printf 'model name\t: Fixture CPU Model One\n'
+    printf 'flags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx rdtscp lm constant_tsc arch_perfmon nopl xtopology tsc_reliable nonstop_tsc cpuid pni pclmulqdq ssse3 cx16 sse4_1 sse4_2 movbe popcnt aes xsave avx rdrand lahf_lm abm invpcid_single pti fsgsbase avx2 invpcid rdseed clflushopt md_clear flush_l1d arch_capabilities%s\n' "$extra"
+    printf '\n'
+  } > "$1"
+}
+
 write_cpuinfo_decoy() {
   # $1 = file: ordinary flags plus a second processor whose model
   # name carries token-lookalike words. Pins that verdicts read
@@ -104,6 +120,11 @@ base_fixture tdx-7.0
 mkdir -p "$ROOT/tdx-7.0/dev"
 : > "$ROOT/tdx-7.0/dev/tdx_guest"
 write_cpuinfo "$ROOT/tdx-7.0/proc/cpuinfo" " tdx_guest"
+
+base_fixture tdx-no-hypervisor-7.0
+mkdir -p "$ROOT/tdx-no-hypervisor-7.0/dev"
+: > "$ROOT/tdx-no-hypervisor-7.0/dev/tdx_guest"
+write_cpuinfo_no_hypervisor "$ROOT/tdx-no-hypervisor-7.0/proc/cpuinfo" " tdx_guest"
 
 base_fixture sev-classic-7.0
 mkdir -p "$ROOT/sev-classic-7.0/dev"

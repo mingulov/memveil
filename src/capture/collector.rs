@@ -9934,6 +9934,66 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_preserves_census_sweep_row() {
+        // B3 P2 residual: checkpoint recovery of an unfinalized
+        // census run preserves the coverage row over the partial
+        // window (partial grade, no loss count), instead of
+        // losing it. Fails today: the sweep skips checkpoints.
+        let tmp = TestDir::create("memveil-checkpoint-census").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/checkpoint-census", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.has_attempt = true;
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.session_id = "cap-100-4242".to_string();
+        collector.persisted_attempt = 5;
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
+        assert!(made.ok);
+        let note = collector.checkpoint(&mut writer, 1000);
+        assert_eq!(note, "");
+        let snap = parse_session(&writer.last_checkpoint).expect("checkpoint parses");
+        assert!(!snap.finalized);
+        assert!(snap.has_exposure);
+        assert_eq!(snap.exposure.sources.len(), 1);
+        let source = &snap.exposure.sources[0];
+        assert_eq!(source.source_id, "sharing-census");
+        assert_eq!(source.phase, "pre_attach");
+        assert_eq!(source.window_start_ns, 100);
+        // Partial window: classes covered, quality partial,
+        // terminal copied from the checkpoint terminal.
+        assert_eq!(source.quality[DETAIL].status, "partial");
+        assert_eq!(source.quality[DETAIL].loss, None);
+        assert_eq!(source.quality[TERMINAL].status, "partial");
+        assert_eq!(snap.exposure.samples.len(), 2);
+        let counts = &snap.exposure.samples[1];
+        assert!(
+            counts
+                .counts
+                .iter()
+                .any(|(name, value)| name == "bounce-attempts" && *value == 5)
+        );
+    }
+
+    #[test]
+    fn checkpoint_sweep_keeps_end_closed() {
+        // The checkpoint sweep must not disturb the live run:
+        // end_ns restores to its pre-checkpoint value, so the
+        // closing assembly still sees the running window.
+        let tmp = TestDir::create("memveil-checkpoint-census").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/checkpoint-census-end", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
+        assert!(made.ok);
+        let note = collector.checkpoint(&mut writer, 1000);
+        assert_eq!(note, "");
+        assert_eq!(collector.end_ns, 0);
+    }
+
+    #[test]
     fn evaluate_bridge_overflow_unfinalizable() {
         // A delivered-plus-staged sum past u64::MAX fails the
         // run closed ("unfinalizable") instead of trapping.
