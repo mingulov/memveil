@@ -1417,11 +1417,8 @@ if [ "$ROW" = "census-directmap-hammer" ]; then
         fail "exposure oracle module missing"
     command -v bpftool > /dev/null 2>&1 || \
         fail "bpftool missing: lifecycle untestable"
-    EXPOSURE_LOADED=0
     fail_hammer() {
-        if [ "$EXPOSURE_LOADED" = 1 ]; then
-            rmmod memveil_exposure_oracle 2> /dev/null || true
-        fi
+        rmmod memveil_exposure_oracle 2> /dev/null || true
         fail "$1"
     }
     row_fail() { fail_hammer "$1"; }
@@ -1454,30 +1451,46 @@ if [ "$ROW" = "census-directmap-hammer" ]; then
         wait "$REC"
         fail_hammer "record exited $? before readiness: $(tail -c 300 "$OUT/record.stderr")"
     fi
-    EPOCH=$(date +%s%N)
-    insmod "$SHARE/memveil_exposure_oracle.ko" mv_exposure_oracle_arm=1 \
-        mv_exposure_oracle_epoch="$EPOCH" mv_exposure_oracle_pages=16 \
-        || fail_hammer "insmod exposure oracle failed"
-    EXPOSURE_LOADED=1
     SYS=/sys/module/memveil_exposure_oracle/parameters
-    echo "epoch=$EPOCH" > "$OUT/oracle-epoch" \
+    BASE_EPOCH=$(date +%s%N)
+    echo "epoch_base=$BASE_EPOCH" > "$OUT/oracle-epoch" \
         || fail_hammer "epoch note failed"
     cat /sys/module/kfence/parameters/sample_interval \
         > "$OUT/oracle-kfence" 2> /dev/null \
         || echo "absent" > "$OUT/oracle-kfence" \
         || fail_hammer "kfence note failed"
     snap_directmap_inputs before
-    # Hammer until the record exits: thousands of
-    # share/restore pairs, so the close sweep overlaps
-    # conversion attempts with certainty.
+    # Hammer until the record exits: the oracle runs one
+    # share/restore lifecycle per load, so each cycle
+    # reloads the module (unique epoch per load), drives
+    # share/restore, and unloads again. Back-to-back
+    # cycles across the window overlap the close sweep
+    # with lifecycle churn (alloc, conversions, free,
+    # load, unload) with certainty.
     (
         COUNT=0
         while kill -0 "$REC" 2> /dev/null; do
-            echo share > "$SYS/command" 2> /dev/null || break
-            echo restore > "$SYS/command" 2> /dev/null || break
+            EPOCH=$((BASE_EPOCH + COUNT))
+            insmod "$SHARE/memveil_exposure_oracle.ko" \
+                mv_exposure_oracle_arm=1 \
+                mv_exposure_oracle_epoch="$EPOCH" \
+                mv_exposure_oracle_pages=16 2> /dev/null || break
+            echo share > "$SYS/command" 2> /dev/null || {
+                rmmod memveil_exposure_oracle 2> /dev/null || true
+                break
+            }
+            echo restore > "$SYS/command" 2> /dev/null || {
+                rmmod memveil_exposure_oracle 2> /dev/null || true
+                break
+            }
+            cat "$SYS/ledger" > "$OUT/oracle-ledger-hammer" 2> /dev/null || {
+                rmmod memveil_exposure_oracle 2> /dev/null || true
+                break
+            }
+            rmmod memveil_exposure_oracle 2> /dev/null || break
             COUNT=$((COUNT + 1))
         done
-        echo "hammer_pairs=$COUNT" > "$OUT/oracle-hammer"
+        echo "hammer_cycles=$COUNT" > "$OUT/oracle-hammer"
     ) &
     HAMMER=$!
     for _ in $(seq 150); do
@@ -1494,12 +1507,9 @@ if [ "$ROW" = "census-directmap-hammer" ]; then
     echo "$?" > "$OUT/record.exit"
     wait "$HAMMER" 2> /dev/null || true
     snap_directmap_inputs after
-    cat "$SYS/ledger" > "$OUT/oracle-ledger-hammer" \
-        || fail_hammer "hammer ledger failed"
     cp "$OUT/oracle-ledger-hammer" "$OUT/oracle-ledger" \
         || fail_hammer "ledger export failed"
-    rmmod memveil_exposure_oracle || fail_hammer "rmmod oracle failed"
-    EXPOSURE_LOADED=0
+    rmmod memveil_exposure_oracle 2> /dev/null || true
     bpftool prog list > "$OUT/oracle-bpf-prog-after" 2> /dev/null \
         || fail_hammer "bpf prog snapshot failed"
     bpftool map list > "$OUT/oracle-bpf-map-after" 2> /dev/null \

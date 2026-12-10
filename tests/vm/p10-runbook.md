@@ -257,14 +257,17 @@ short pointer so the kernel command line never truncates.
   (repeatability within 1%), while the owned cycle
   proves exact against a quiescent map here.
 - Hammer row (`census-directmap-hammer`): background
-  census-only 25 s record with a tight share/restore
-  loop across the whole window (thousands of pairs, so
-  the close sweep overlaps conversion attempts with
+  census-only 25 s record with back-to-back oracle
+  lifecycles across the whole window (the oracle runs
+  one share/restore cycle per load, so each hammer
+  cycle reloads with a unique epoch, drives
+  share/restore, and unloads; dozens of cycles
+  overlap the close sweep with lifecycle churn with
   certainty) plus BPF program/map snapshots bracketing
   the record. Boots with the same KFENCE isolation as
   the direct-map row. The host requires the close
   available with owned deltas exact despite the
-  hammering, the pair count in the thousands, and no
+  hammering, dozens of completed cycles, and no
   BPF residue (before/after snapshots equal modulo
   IDs, nothing memveil-named).
 - Traversal-denied row (`census-directmap-denied`):
