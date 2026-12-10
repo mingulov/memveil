@@ -130,3 +130,19 @@ def test_rust_suite_covers_golden_case():
         "rust suite never covers the owned-delta case"
     assert "reconcile_never_nets_partial_sides" in suite, \
         "rust suite never covers the gapped case"
+
+
+def test_probe_counts_enc_marks_in_base_page_slots():
+    probe_path = os.path.join(
+        ROOT, "crates", "ebpf", "src", "bin", "direct_map.rs")
+    with open(probe_path, encoding="utf-8") as handle:
+        probe = handle.read()
+    # Every encrypted sighting contributes its leaf's base-page
+    # slots: no bare single bump of the enc counter remains,
+    # and the huge-leaf branches add their per-level slot
+    # counts. Fails while a huge leaf counts one mark.
+    for token in ("DM_ENC_SLOTS_2M", "DM_ENC_SLOTS_1G"):
+        assert token in probe, \
+            "probe never adds per-level enc slots: %s" % token
+    assert "bump(MV_DM_CNT_ENC" not in probe, \
+        "probe still counts a huge leaf as one enc mark"

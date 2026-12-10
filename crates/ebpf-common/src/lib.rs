@@ -1590,4 +1590,20 @@ mod tests {
         assert_eq!(counts[MV_DM_CNT_CALLS], 60);
         assert!(decode_dm_counts(&raw[..47]).is_none());
     }
+
+    #[test]
+    fn dm_enc_sighting_slots_survive_huge_page_splits() {
+        // Encryption marks count in base-page slots at every leaf
+        // level: one encrypted 2M leaf contributes exactly what its
+        // 512 post-split 4K sightings contribute, and likewise one
+        // 1G leaf against its 262144. A split that moves no pages
+        // moves the encrypted count by nothing. Fails while no
+        // per-level slot rule exists.
+        assert_eq!(DM_ENC_SLOTS_4K, 1);
+        assert_eq!(DM_ENC_SLOTS_2M, 512 * DM_ENC_SLOTS_4K);
+        assert_eq!(DM_ENC_SLOTS_1G, 512 * DM_ENC_SLOTS_2M);
+        assert_eq!(DM_ENC_SLOTS_1G, 262_144 * DM_ENC_SLOTS_4K);
+        assert_eq!(DM_ENC_SLOTS_2M, MV_DM_SLOTS_PER_TABLE);
+        assert_eq!(DM_ENC_SLOTS_1G, MV_DM_PUD_SPAN_SLOTS);
+    }
 }

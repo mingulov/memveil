@@ -1364,6 +1364,42 @@ mod tests {
     }
 
     #[test]
+    fn render_text_direct_map_reconcile() {
+        // The recorded baseline/close pair reconciles through the
+        // production report path: exact per-class deltas render
+        // beside the samples. Fails while the renderer emits
+        // samples only.
+        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-040-a");
+        let out = render_text(&rep, "");
+        assert!(
+            out.contains("exposure direct-map reconcile (5):\n"),
+            "reconcile block renders: {out}"
+        );
+        assert!(
+            out.contains("direct-enc-marked-slots: delta +0 [compatible]\n"),
+            "enc delta renders exact: {out}"
+        );
+    }
+
+    #[test]
+    fn render_text_direct_map_reconcile_unknowns() {
+        // Unknowns render through the production report path: a
+        // denied pair shows unknown rows with the coverage
+        // reason, never zeroes. Fails while the renderer emits
+        // samples only.
+        let rep = analyze_fixture("tests/fixtures/reader/census-denied-040-a");
+        let out = render_text(&rep, "");
+        assert!(
+            out.contains("exposure direct-map reconcile (5):\n"),
+            "reconcile block renders: {out}"
+        );
+        assert!(
+            out.contains("direct-4k-slots: unknown (access-denied) [compatible]\n"),
+            "unknown rows name the coverage reason: {out}"
+        );
+    }
+
+    #[test]
     fn render_compact_facts_disclose_withheld() {
         // Compact carries no limitations section: a
         // capped fact list discloses its withheld tail

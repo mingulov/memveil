@@ -10331,6 +10331,134 @@ mod tests {
     }
 
     #[test]
+    fn readiness_checkpoint_horizon_covers_baseline() {
+        // The readiness checkpoint carries the attach baseline, so
+        // its horizon lands after the baseline closes: readiness
+        // is declared once the baseline window is exact, and the
+        // checkpoint window covers the baseline sample end. Fails
+        // while ready_ns stamps before the baseline starts.
+        let tmp = TestDir::create("memveil-checkpoint-horizon").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/cap", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
+        let mut kernel = ScriptKernel::new();
+        zero_snaps(&mut kernel, 0);
+        zero_stats(&mut kernel);
+        let mut clock = ScriptClock::new();
+        clock.step = 1000;
+        clock.add(1000);
+        let mut signal = ScriptSignal::new();
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        let refusal = collector.startup(&mut kernel, &mut clock, &mut signal, &mut writer);
+        assert_eq!(refusal, "");
+        let baseline = collector
+            .direct_map
+            .as_ref()
+            .expect("baseline stored")
+            .baseline
+            .as_ref()
+            .expect("baseline point");
+        assert!(
+            collector.ready_ns >= baseline.outcome.end_ns,
+            "readiness {} predates baseline end {}",
+            collector.ready_ns,
+            baseline.outcome.end_ns
+        );
+        let snap = parse_session(&writer.first_checkpoint).expect("checkpoint parses");
+        let sample = snap
+            .exposure
+            .samples
+            .iter()
+            .find(|sample| {
+                sample.sample_id == crate::capture::direct_map::TRAVERSAL_BASELINE_HANDLE
+            })
+            .expect("checkpoint carries the baseline");
+        assert!(
+            snap.window_end_ns > sample.end_time,
+            "checkpoint horizon {} predates baseline end {}",
+            snap.window_end_ns,
+            sample.end_time
+        );
+    }
+
+    #[test]
+    fn assemble_two_gap_heavy_sweeps_replay_within_evidence_cap() {
+        // Two gap-heavy sweeps budget their traversal diagnostics
+        // within the session-wide evidence cap: assemble, encode,
+        // and replay roundtrip instead of refusing too many
+        // items. Fails while traversal diagnostics append past
+        // the reader's session-evidence limit.
+        use crate::capture::direct_map::{
+            ClassCounts, DirectMapStored, TRAVERSAL_BASELINE_HANDLE, TRAVERSAL_CLOSE_HANDLE,
+            TRAVERSAL_MAX_GAPS, TraversalGap, TraversalOutcome, TraversalRecord,
+        };
+        use crate::model::encode::encode_session;
+        fn heavy(handle: &str) -> TraversalRecord {
+            let gaps: Vec<TraversalGap> = (0..TRAVERSAL_MAX_GAPS as u64)
+                .map(|i| TraversalGap {
+                    start_slot: i * 4096,
+                    end_slot: (i + 1) * 4096,
+                    reason: "chunk-read-failed".to_string(),
+                })
+                .collect();
+            let gap_evidence: Vec<String> = gaps
+                .iter()
+                .map(|gap| {
+                    format!(
+                        "direct-map-census: gap slots [{},{}): {}",
+                        gap.start_slot, gap.end_slot, gap.reason
+                    )
+                })
+                .collect();
+            TraversalRecord {
+                outcome: TraversalOutcome {
+                    counts: ClassCounts {
+                        slots_4k: 1_048_576,
+                        leaves_2m: 0,
+                        leaves_1g: 0,
+                        unmapped: 0,
+                        enc_marked: 0,
+                    },
+                    visited_slots: 1_048_576,
+                    range_slots: 1_310_720,
+                    gaps,
+                    wall_ms: 40,
+                    complete: false,
+                    start_ns: 100,
+                    end_ns: 40_000_100,
+                },
+                profile_id: "probe".to_string(),
+                platform_cell: "ordinary-linux".to_string(),
+                evidence_id: handle.to_string(),
+                gap_evidence,
+            }
+        }
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.session_id = "cap-100-4242".to_string();
+        collector.direct_map = Some(DirectMapStored {
+            baseline: Some(heavy(TRAVERSAL_BASELINE_HANDLE)),
+            close: Some(heavy(TRAVERSAL_CLOSE_HANDLE)),
+        });
+        let session = collector.assemble().expect("assemble");
+        let encoded = encode_session(&session).expect("encode");
+        let replay = parse_session(encoded.as_bytes()).expect("gap-heavy session replays");
+        assert!(replay.evidence.len() <= 64);
+        let rows: Vec<_> = replay
+            .exposure
+            .sources
+            .iter()
+            .filter(|source| source.source_id == "direct-map-census")
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.status == "partial"));
+    }
+
+    #[test]
     fn evaluate_bridge_overflow_unfinalizable() {
         // A delivered-plus-staged sum past u64::MAX fails the
         // run closed ("unfinalizable") instead of trapping.

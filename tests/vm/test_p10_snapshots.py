@@ -588,3 +588,120 @@ def test_census_directmap_denied_row_withholds_kallsyms():
     branch = text[text.index(guard):text.index("exit 0", text.index(guard))]
     assert "kptr_restrict" in branch, branch[-600:]
     assert "oracle-kallsyms-hidden" in branch, branch[-600:]
+
+
+def _hammer_stubs(tmp_path, insmod_ok=True):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    moddir = tmp_path / "mod"
+    sysdir = moddir / "parameters"
+    sysdir.mkdir(parents=True)
+    (sysdir / "command").write_text("")
+    (sysdir / "ledger").write_text(
+        "epoch=1 ordinal=1 object=owned direction=shared pages=16 result=0\n")
+    insmod = bindir / "insmod"
+    insmod.write_text(
+        "#!/bin/bash\n"
+        "if [ \"%s\" = 1 ]; then\n"
+        "  mkdir -p '%s'\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n" % (1 if insmod_ok else 0, sysdir))
+    insmod.chmod(0o755)
+    rmmod = bindir / "rmmod"
+    rmmod.write_text(
+        "#!/bin/bash\nrm -rf '%s'\nexit 0\n" % moddir)
+    rmmod.chmod(0o755)
+    return bindir, sysdir
+
+
+def test_hammer_worker_retains_timed_successes(tmp_path):
+    # The hammer worker retains every successful cycle with
+    # its timed operation window plus a confirmed-teardown
+    # proof. Fails while no timed worker exists.
+    bindir, sysdir = _hammer_stubs(tmp_path)
+    ops = tmp_path / "ops"
+    status = tmp_path / "status"
+    proof = tmp_path / "teardown"
+    ledger = tmp_path / "ledger-hammer"
+    driver = (
+        "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
+        "ROW=probe\n"
+        "source '%s'\n"
+        "export PATH='%s':\"$PATH\"\n"
+        "sleep 30 &\n"
+        "REC=$!\n"
+        "HAMMER_SYS='%s' HAMMER_KO='%s/x.ko' HAMMER_EPOCH_BASE=100 "
+        "HAMMER_OUT='%s' HAMMER_STATUS='%s' HAMMER_TEARDOWN='%s' "
+        "HAMMER_LEDGER='%s' HAMMER_MAX_CYCLES=3 "
+        "hammer_worker \"$REC\"\n"
+        "CODE=$?\n"
+        "kill \"$REC\" 2>/dev/null || true\n"
+        "exit \"$CODE\"\n"
+        % (SCRIPT, bindir, sysdir, tmp_path, ops, status,
+           proof, ledger)
+    )
+    proc = _drive(driver)
+    assert proc.returncode == 0, (proc.returncode, proc.stderr[-800:])
+    lines = ops.read_text().splitlines()
+    assert len(lines) == 3, lines
+    for num, line in enumerate(lines):
+        assert "cycle=%d" % num in line, line
+        assert "epoch=%d" % (100 + num) in line, line
+        assert "result=ok" in line, line
+        assert "start_uptime=" in line and "end_uptime=" in line, line
+    assert "status=done" in status.read_text(), status.read_text()
+    assert "cycles=3" in status.read_text(), status.read_text()
+    assert "module_present=0" in proof.read_text(), proof.read_text()
+    assert ledger.is_file(), "last-cycle ledger retained"
+
+
+def test_hammer_worker_propagates_failures(tmp_path):
+    # A worker whose load fails reports failure (never a
+    # silent break): nonzero exit, a failed status naming
+    # the operation, and the retained failure line. Fails
+    # while no failing worker exists.
+    bindir, sysdir = _hammer_stubs(tmp_path, insmod_ok=False)
+    ops = tmp_path / "ops"
+    status = tmp_path / "status"
+    proof = tmp_path / "teardown"
+    driver = (
+        "export P10_GUEST_ROW_SOURCE_ONLY=1\n"
+        "ROW=probe\n"
+        "source '%s'\n"
+        "export PATH='%s':\"$PATH\"\n"
+        "sleep 30 &\n"
+        "REC=$!\n"
+        "HAMMER_SYS='%s' HAMMER_KO='%s/x.ko' HAMMER_EPOCH_BASE=100 "
+        "HAMMER_OUT='%s' HAMMER_STATUS='%s' HAMMER_TEARDOWN='%s' "
+        "HAMMER_MAX_CYCLES=3 "
+        "hammer_worker \"$REC\"\n"
+        "CODE=$?\n"
+        "kill \"$REC\" 2>/dev/null || true\n"
+        "exit \"$CODE\"\n"
+        % (SCRIPT, bindir, sysdir, tmp_path, ops, status, proof)
+    )
+    proc = _drive(driver)
+    assert proc.returncode == 1, (proc.returncode, proc.stderr[-800:])
+    assert "status=failed" in status.read_text(), status.read_text()
+    assert "op=insmod" in status.read_text(), status.read_text()
+    assert "op=insmod" in ops.read_text(), ops.read_text()
+    assert "result=failed" in ops.read_text(), ops.read_text()
+
+
+def test_hammer_parent_propagates_worker_status():
+    # The hammer parent banks the worker exit and fails the
+    # row on worker failure (never `wait || true`), and
+    # requires the timed ops log plus confirmed teardown
+    # before crediting the row. Fails while the parent
+    # ignores the worker status.
+    text = _script_text()
+    guard = '[ "$ROW" = "census-directmap-hammer" ]'
+    assert guard in text, "missing census-directmap-hammer row"
+    branch = text[text.index(guard):text.index("exit 0", text.index(guard))]
+    assert 'wait "$HAMMER" 2>/dev/null || true' not in branch, \
+        "parent still ignores the worker exit status"
+    assert "oracle-hammer-ops" in branch, branch[-600:]
+    assert "oracle-hammer-status" in branch, branch[-600:]
+    assert "oracle-hammer-teardown" in branch, branch[-600:]
+    assert "module_present=0" in branch, branch[-600:]

@@ -400,6 +400,388 @@ fn recorded_denied_rows_stay_unavailable() {
 }
 
 #[test]
+fn report_reconcile_binds_comparable_scan_scope() {
+    // Production entry point: the report path reconciles the recorded
+    // baseline/close pair bound to one comparable scan scope. Fails
+    // while no report-level reconcile exists (the replay test above
+    // calls the kernel directly instead).
+    use memveil::capture::direct_map::reconcile_report_samples;
+    use memveil::model::session::parse_session;
+    let bytes = std::fs::read("tests/fixtures/reader/census-directmap-040-a/session.json")
+        .expect("fixture reads");
+    let session = parse_session(&bytes).expect("recorded session parses");
+    let deltas = reconcile_report_samples(&session.session_id, &session.exposure)
+        .expect("recorded pair reconciles through the report entry point");
+    assert_eq!(deltas.len(), 5);
+    for delta in &deltas {
+        assert_eq!(delta.compatibility, "compatible", "{}", delta.class_id);
+        assert_eq!(delta.delta, Some(0), "{}", delta.class_id);
+        assert_eq!(delta.delta_reason, None, "{}", delta.class_id);
+    }
+}
+
+#[test]
+fn report_reconcile_denied_pair_yields_unknowns() {
+    // Unknowns through the report entry point: a denied pair yields
+    // null deltas with the coverage reason, never zeroes. Fails
+    // while no report-level reconcile exists.
+    use memveil::capture::direct_map::reconcile_report_samples;
+    use memveil::model::session::parse_session;
+    let bytes =
+        std::fs::read("tests/fixtures/reader/census-denied-040-a/session.json").expect("reads");
+    let session = parse_session(&bytes).expect("recorded session parses");
+    let deltas = reconcile_report_samples(&session.session_id, &session.exposure)
+        .expect("denied pair reconciles to unknowns");
+    assert_eq!(deltas.len(), 5);
+    for delta in &deltas {
+        assert_eq!(delta.compatibility, "compatible", "{}", delta.class_id);
+        assert_eq!(delta.delta, None, "{}", delta.class_id);
+        assert_eq!(
+            delta.delta_reason.as_deref(),
+            Some("access-denied"),
+            "{}",
+            delta.class_id
+        );
+    }
+}
+
+fn report_pair_exposure() -> memveil::model::session::SessionExposure {
+    // Synthetic comparable pair: both sides available over the same
+    // scan scope and span, differing only in window.
+    use memveil::model::exposure::{BaselineSample, CoverageSource};
+    let mut baseline_cov = CoverageSource::example();
+    baseline_cov.source_id = "direct-map-census".to_string();
+    baseline_cov.capability = "census".to_string();
+    baseline_cov.profile_id = "prof-1".to_string();
+    baseline_cov.subject_id = "guest-direct-map".to_string();
+    baseline_cov.platform_cell = "ordinary-linux".to_string();
+    baseline_cov.address_namespace = "guest_physical".to_string();
+    baseline_cov.phase = "observed".to_string();
+    baseline_cov.status = "available".to_string();
+    baseline_cov.reason = "none".to_string();
+    baseline_cov.window_start_ns = 1_000;
+    baseline_cov.window_end_ns = 2_000;
+    let mut close_cov = baseline_cov.clone();
+    close_cov.window_start_ns = 3_000;
+    close_cov.window_end_ns = 4_000;
+    let mut baseline_sample = BaselineSample::example();
+    baseline_sample.sample_id = "direct-map-baseline".to_string();
+    baseline_sample.source_id = "direct-map-census".to_string();
+    baseline_sample.start_time = 1_000;
+    baseline_sample.end_time = 2_000;
+    baseline_sample.scope = "guest-view".to_string();
+    baseline_sample.counts = vec![
+        ("direct-4k-slots".to_string(), 100),
+        ("direct-2m-leaves".to_string(), 10),
+        ("direct-1g-leaves".to_string(), 1),
+        ("direct-unmapped-slots".to_string(), 50),
+        ("direct-enc-marked-slots".to_string(), 7),
+    ];
+    baseline_sample.units = "count".to_string();
+    baseline_sample.visited = 1_000;
+    baseline_sample.returned = 1_000;
+    let mut close_sample = baseline_sample.clone();
+    close_sample.sample_id = "direct-map-close".to_string();
+    close_sample.start_time = 3_000;
+    close_sample.end_time = 4_000;
+    memveil::model::session::SessionExposure {
+        sources: vec![baseline_cov, close_cov],
+        objects: Vec::new(),
+        samples: vec![baseline_sample, close_sample],
+    }
+}
+
+#[test]
+fn report_reconcile_refuses_scope_mismatch() {
+    // Scopes that differ are never netted: every class refuses
+    // scope-mismatch through the report entry point. Fails while
+    // no report-level reconcile exists.
+    use memveil::capture::direct_map::reconcile_report_samples;
+    let mut exposure = report_pair_exposure();
+    exposure.samples[1].scope = "other-scope".to_string();
+    let deltas =
+        reconcile_report_samples("session-1", &exposure).expect("mismatch still rows every class");
+    assert_eq!(deltas.len(), 5);
+    for delta in &deltas {
+        assert_eq!(delta.compatibility, "incompatible", "{}", delta.class_id);
+        assert_eq!(delta.reason, "scope-mismatch", "{}", delta.class_id);
+        assert_eq!(delta.delta, None, "{}", delta.class_id);
+    }
+}
+
+#[test]
+fn report_reconcile_refuses_span_mismatch() {
+    // Swept spans that differ are never netted: every class refuses
+    // coverage-mismatch through the report entry point. Fails while
+    // no report-level reconcile exists.
+    use memveil::capture::direct_map::reconcile_report_samples;
+    let mut exposure = report_pair_exposure();
+    exposure.samples[1].visited = 2_000;
+    exposure.samples[1].returned = 2_000;
+    let deltas =
+        reconcile_report_samples("session-1", &exposure).expect("mismatch still rows every class");
+    assert_eq!(deltas.len(), 5);
+    for delta in &deltas {
+        assert_eq!(delta.compatibility, "incompatible", "{}", delta.class_id);
+        assert_eq!(delta.reason, "coverage-mismatch", "{}", delta.class_id);
+        assert_eq!(delta.delta, None, "{}", delta.class_id);
+    }
+}
+
+#[test]
+fn report_reconcile_refuses_unit_mismatch() {
+    // Units that differ are never netted: every class refuses
+    // unit-mismatch through the report entry point. Fails while
+    // no report-level reconcile exists.
+    use memveil::capture::direct_map::reconcile_report_samples;
+    let mut exposure = report_pair_exposure();
+    exposure.samples[1].units = "bytes".to_string();
+    let deltas =
+        reconcile_report_samples("session-1", &exposure).expect("mismatch still rows every class");
+    assert_eq!(deltas.len(), 5);
+    for delta in &deltas {
+        assert_eq!(delta.compatibility, "incompatible", "{}", delta.class_id);
+        assert_eq!(delta.reason, "unit-mismatch", "{}", delta.class_id);
+        assert_eq!(delta.delta, None, "{}", delta.class_id);
+    }
+}
+
+#[test]
+fn report_reconcile_refuses_profile_mismatch() {
+    // Profiles that differ are never netted: every class refuses
+    // profile-mismatch through the report entry point. Fails while
+    // no report-level reconcile exists.
+    use memveil::capture::direct_map::reconcile_report_samples;
+    let mut exposure = report_pair_exposure();
+    exposure.sources[1].profile_id = "prof-2".to_string();
+    let deltas =
+        reconcile_report_samples("session-1", &exposure).expect("mismatch still rows every class");
+    assert_eq!(deltas.len(), 5);
+    for delta in &deltas {
+        assert_eq!(delta.compatibility, "incompatible", "{}", delta.class_id);
+        assert_eq!(delta.reason, "profile-mismatch", "{}", delta.class_id);
+        assert_eq!(delta.delta, None, "{}", delta.class_id);
+    }
+}
+
+#[test]
+fn report_reconcile_refuses_cell_mismatch() {
+    // Platform cells that differ are never netted: every class
+    // refuses device-binding-mismatch through the report entry
+    // point. Fails while no report-level reconcile exists.
+    use memveil::capture::direct_map::reconcile_report_samples;
+    let mut exposure = report_pair_exposure();
+    exposure.sources[1].platform_cell = "sev-snp".to_string();
+    let deltas =
+        reconcile_report_samples("session-1", &exposure).expect("mismatch still rows every class");
+    assert_eq!(deltas.len(), 5);
+    for delta in &deltas {
+        assert_eq!(delta.compatibility, "incompatible", "{}", delta.class_id);
+        assert_eq!(
+            delta.reason, "device-binding-mismatch",
+            "{}",
+            delta.class_id
+        );
+        assert_eq!(delta.delta, None, "{}", delta.class_id);
+    }
+}
+
+#[test]
+fn recorded_pair_reconcile_renders_in_text_report() {
+    // Production report path end to end: the recorded pair's exact
+    // deltas render in the text report. Fails while the renderer
+    // emits samples only.
+    use memveil::model::report::Report;
+    use memveil::model::session::parse_session;
+    use memveil::render::render_text;
+    let bytes = std::fs::read("tests/fixtures/reader/census-directmap-040-a/session.json")
+        .expect("fixture reads");
+    let session = parse_session(&bytes).expect("recorded session parses");
+    let rep = Report {
+        has_exposure: session.has_exposure,
+        exposure: session.exposure.clone(),
+        session_id: session.session_id.clone(),
+        ..Default::default()
+    };
+    let out = render_text(&rep, "");
+    assert!(
+        out.contains("exposure direct-map reconcile (5):\n"),
+        "reconcile block renders"
+    );
+    assert!(
+        out.contains("direct-enc-marked-slots: delta +0 [compatible]\n"),
+        "enc delta renders exact"
+    );
+}
+
+#[test]
+fn denied_pair_reconcile_renders_unknowns_in_text_report() {
+    // Unknowns render through the production report path: a denied
+    // pair shows unknown rows with the coverage reason, never
+    // zeroes. Fails while the renderer emits samples only.
+    use memveil::model::report::Report;
+    use memveil::model::session::parse_session;
+    use memveil::render::render_text;
+    let bytes =
+        std::fs::read("tests/fixtures/reader/census-denied-040-a/session.json").expect("reads");
+    let session = parse_session(&bytes).expect("recorded session parses");
+    let rep = Report {
+        has_exposure: session.has_exposure,
+        exposure: session.exposure.clone(),
+        session_id: session.session_id.clone(),
+        ..Default::default()
+    };
+    let out = render_text(&rep, "");
+    assert!(
+        out.contains("exposure direct-map reconcile (5):\n"),
+        "reconcile block renders"
+    );
+    assert!(
+        out.contains("direct-4k-slots: unknown (access-denied) [compatible]\n"),
+        "unknown rows name the coverage reason"
+    );
+}
+
+#[test]
+fn split_walk_coverage_mismatch_grades_incomplete() {
+    // A huge-page split during a walk double-counts: the aligned
+    // leaf sighting plus the post-split 4K slots exceed the swept
+    // span. The walk grader refuses completeness instead of
+    // publishing the inconsistent totals. Fails while no walk
+    // grader exists.
+    use memveil::capture::direct_map::{TraversalGap, grade_walk_coverage};
+    let gaps: Vec<TraversalGap> = Vec::new();
+    assert_eq!(
+        grade_walk_coverage(0, 8192, 8192 + 512, &gaps, 8192),
+        Err("coverage-mismatch")
+    );
+    assert_eq!(grade_walk_coverage(0, 8192, 8192, &gaps, 8192), Ok(()));
+    assert_eq!(
+        grade_walk_coverage(
+            0,
+            8192,
+            4096,
+            &[TraversalGap {
+                start_slot: 4096,
+                end_slot: 8192,
+                reason: "chunk-read-failed".to_string(),
+            }],
+            8192,
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        grade_walk_coverage(0, 8192, 8192, &gaps, 4096),
+        Err("coverage-mismatch")
+    );
+}
+
+#[test]
+fn failed_counter_restore_refuses_rollback() {
+    // A faulted chunk restores its counter snapshot; when the
+    // restore itself fails, the rollback reports failure so the
+    // sweep refuses instead of retaining polluted totals. Fails
+    // while no fallible restore exists.
+    use memveil::capture::direct_map::CounterRestore;
+    use memveil::capture::direct_map::restore_traversal_counters;
+    struct FailingStore {
+        writes: u64,
+    }
+    impl CounterRestore for FailingStore {
+        fn restore(&mut self, _snapshot: &[u64; 6]) -> bool {
+            self.writes += 1;
+            false
+        }
+    }
+    struct ExactStore {
+        held: [u64; 6],
+    }
+    impl CounterRestore for ExactStore {
+        fn restore(&mut self, snapshot: &[u64; 6]) -> bool {
+            self.held = *snapshot;
+            true
+        }
+    }
+    let mut failing = FailingStore { writes: 0 };
+    assert!(!restore_traversal_counters(
+        &mut failing,
+        &[1, 2, 3, 4, 5, 6]
+    ));
+    assert_eq!(failing.writes, 1);
+    let mut exact = ExactStore { held: [0; 6] };
+    assert!(restore_traversal_counters(&mut exact, &[1, 2, 3, 4, 5, 6]));
+    assert_eq!(exact.held, [1, 2, 3, 4, 5, 6]);
+}
+
+#[test]
+fn gap_evidence_lines_carry_sizes_without_slot_endpoints() {
+    // Gap diagnostics persist sizes and reasons only: absolute slot
+    // endpoints (guest frame numbers) never persist. Fails while
+    // no size-only gap line exists.
+    use memveil::capture::direct_map::{chunk_fault_note, gap_evidence_line};
+    assert_eq!(
+        gap_evidence_line(4096, "over-budget"),
+        "direct-map-census: gap 4096 slots (over-budget)"
+    );
+    assert_eq!(
+        chunk_fault_note(4096, 0xFFFF_FFFF),
+        "direct-map-census: chunk 4096 slots faulted (return 0xffffffff)"
+    );
+}
+
+#[test]
+fn traversal_window_stamps_both_capture_clock_endpoints() {
+    // The persisted window spans exactly the capture-clock
+    // endpoints around the whole capture, never start plus the
+    // rounded backend-internal duration. Fails while capture
+    // takes only the start stamp.
+    use memveil::capture::direct_map::capture_traversal;
+    use memveil::platform::reader::open_evidence_reader;
+    let root =
+        std::env::temp_dir().join(format!("memveil-traversal-window-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("proc")).expect("proc dir");
+    std::fs::write(
+        root.join("meta.txt"),
+        "arch=x86_64\nrelease=7.2.13\neuid=0\n",
+    )
+    .expect("meta");
+    std::fs::write(
+        root.join("proc/iomem"),
+        "00001000-0009fbff : System RAM\n00100000-13fffffff : System RAM\n",
+    )
+    .expect("iomem");
+    std::fs::write(
+        root.join("proc/cpuinfo"),
+        "processor\t: 0\nflags\t\t: fpu pse hypervisor\n\n",
+    )
+    .expect("cpuinfo");
+    std::fs::write(
+        root.join("proc/kallsyms"),
+        "ffffffff9a01b000 t init_top_pgt\n\
+        ffffffff9c234000 d page_offset_base\n\
+        ffffffff9d345000 d sme_me_mask\n",
+    )
+    .expect("kallsyms");
+    let reader = open_evidence_reader(root.to_str().expect("utf8")).expect("reader opens");
+    let mut backend = FixtureBackend {
+        outcome: outcome_at(counts(18_906, 2_011, 0, 262_182, 0), 0, 0),
+        calls: 0,
+    };
+    let (record, _) = capture_traversal(
+        &reader,
+        &mut backend,
+        "prof-1",
+        "ordinary-linux",
+        "direct-map-baseline",
+        1_000,
+        9_000,
+    );
+    assert_eq!(record.outcome.start_ns, 1_000);
+    assert_eq!(record.outcome.end_ns, 9_000);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn join_keys_present_on_rows() {
     // Consumers join census baselines on source, subject, namespace,
     // window, class, and evidence identity: every row carries

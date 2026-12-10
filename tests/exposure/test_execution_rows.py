@@ -337,6 +337,32 @@ def test_directmap_positive_row():
     assert row.get("evidence"), row
 
 
+def test_directmap_snp_candidate_row():
+    # The direct-map source carries its own standalone SNP
+    # positive candidate row (the SNP combined-cell listing
+    # names no executable row): the cvm runner route, an
+    # owned-cycle workload against foreign truth, and its
+    # current BLOCKED result. Fails while the row is missing.
+    section = execution()
+    active = active_revisions(section["rows"])
+    key = "census-direct-map-census-sev-snp-7.2-pos"
+    assert key in active, "standalone SNP direct-map row missing"
+    row = active[key]
+    assert row["revision"] == 1, row
+    assert row["id"] == key + "-r1", row
+    assert row["supersedes"] is None, row
+    assert row["capability"] == "census", row
+    assert row["source"] == "direct-map-census", row
+    assert row["platform"] == "sev-snp", row
+    assert row["kernel"] == "7.2", row
+    assert row["expected"]["verdict"] == "positive", row
+    assert row["runner"] == ["cvm:sev-snp"], row
+    evidence = row.get("evidence", {})
+    assert evidence.get("workload"), row
+    assert evidence.get("oracle"), row
+    assert "BLOCKED" in row.get("note", ""), row
+
+
 def test_combined_cells_maximal():
     section = execution()
     catalog = load_catalog()

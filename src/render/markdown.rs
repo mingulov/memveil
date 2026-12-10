@@ -667,6 +667,34 @@ mod tests {
     }
 
     #[test]
+    fn render_markdown_direct_map_reconcile() {
+        // The recorded baseline/close pair reconciles through the
+        // production report path: exact per-class deltas render
+        // beside the samples. Fails while the renderer emits
+        // samples only.
+        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-040-a");
+        let out = render_markdown(&rep, "");
+        assert!(
+            out.contains("| direct-enc-marked-slots | compatible | +0 |"),
+            "enc delta renders exact: {out}"
+        );
+    }
+
+    #[test]
+    fn render_markdown_direct_map_reconcile_unknowns() {
+        // Unknowns render through the production report path: a
+        // denied pair shows unknown rows with the coverage
+        // reason, never zeroes. Fails while the renderer emits
+        // samples only.
+        let rep = analyze_fixture("tests/fixtures/reader/census-denied-040-a");
+        let out = render_markdown(&rep, "");
+        assert!(
+            out.contains("| direct-4k-slots | compatible |  | access-denied |"),
+            "unknown rows name the coverage reason: {out}"
+        );
+    }
+
+    #[test]
     fn golden_markdown_mapping() {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
         assert_eq!(

@@ -1635,4 +1635,95 @@ mod tests {
         let refusal = resolve_inputs(&reader).expect_err("missing mask refuses");
         assert_eq!(refusal.reason, "no-safe-source");
     }
+
+    #[test]
+    fn captured_gap_lines_carry_sizes_without_slot_endpoints() {
+        // Faulted and capped captures persist gap sizes and reasons
+        // only: absolute slot endpoints (guest frame numbers) never
+        // reach session evidence. Fails while gap lines print
+        // absolute [start,end) endpoints.
+        use crate::platform::reader::open_evidence_reader;
+        use crate::platform::test_support::TestDir;
+        let tmp = TestDir::create("memveil-direct-map-gaplines").expect("mkdtemp");
+        let root = tmp.as_str();
+        std::fs::create_dir_all(format!("{root}/proc")).expect("proc dir");
+        std::fs::write(
+            format!("{root}/meta.txt"),
+            "arch=x86_64\nrelease=7.2.13\neuid=0\n",
+        )
+        .expect("meta");
+        std::fs::write(
+            format!("{root}/proc/iomem"),
+            "00100000-9ffffffff : System RAM\n",
+        )
+        .expect("iomem");
+        std::fs::write(
+            format!("{root}/proc/cpuinfo"),
+            "processor\t: 0\nflags\t\t: fpu pse hypervisor\n\n",
+        )
+        .expect("cpuinfo");
+        std::fs::write(
+            format!("{root}/proc/kallsyms"),
+            "ffffffff9a01b000 t init_top_pgt\n\
+            ffffffff9c234000 d page_offset_base\n\
+            ffffffff9d345000 d sme_me_mask\n",
+        )
+        .expect("kallsyms");
+        let reader = open_evidence_reader(root).expect("reader opens");
+        // A faulted chunk inside a capped sweep: both the faulted
+        // gap and the over-budget remainder emit evidence.
+        let mut backend = FixtureBackend {
+            outcome: TraversalOutcome {
+                counts: ClassCounts {
+                    slots_4k: TRAVERSAL_MAX_SLOTS - 4096,
+                    leaves_2m: 0,
+                    leaves_1g: 0,
+                    unmapped: 0,
+                    enc_marked: 0,
+                },
+                visited_slots: TRAVERSAL_MAX_SLOTS - 4096,
+                range_slots: TRAVERSAL_MAX_SLOTS,
+                gaps: vec![TraversalGap {
+                    start_slot: 4096,
+                    end_slot: 8192,
+                    reason: "chunk-read-failed".to_string(),
+                }],
+                wall_ms: 9,
+                complete: false,
+                start_ns: 0,
+                end_ns: 0,
+            },
+        };
+        let (record, _) = capture_traversal(
+            &reader,
+            &mut backend,
+            "prof-1",
+            "ordinary-linux",
+            "direct-map-baseline",
+            1_000,
+        );
+        assert_eq!(record.gap_evidence.len(), 2);
+        for line in &record.gap_evidence {
+            assert!(
+                !line.contains('['),
+                "absolute slot endpoints persist: {line}"
+            );
+        }
+        assert!(
+            record
+                .gap_evidence
+                .iter()
+                .any(|line| line.contains("4096") && line.contains("chunk-read-failed")),
+            "faulted gap keeps its size and reason: {:?}",
+            record.gap_evidence
+        );
+        assert!(
+            record
+                .gap_evidence
+                .iter()
+                .any(|line| line.contains("over-budget")),
+            "capped remainder keeps its reason: {:?}",
+            record.gap_evidence
+        );
+    }
 }
