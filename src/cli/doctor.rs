@@ -1088,11 +1088,12 @@ fn decide_doctor_whole(
 /// the admission hash.
 pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     // Selection refusals precede journal dispatch, like
-    // record: refused journal-selecting sets never probe
-    // journal inputs (zero evaluations).
+    // record: every refused set — unwired requests without
+    // the journal included — never probes journal inputs
+    // (zero evaluations).
     let ask = parse_requested_caps(&opts.capabilities);
     let journal_selected = ask.ok && ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
-    let skip_for_selection = journal_selected && doctor_selection_refusal(&ask).is_some();
+    let skip_for_selection = doctor_selection_refusal(&ask).is_some();
     let dispatch = if skip_for_selection {
         None
     } else {
@@ -1139,18 +1140,19 @@ fn assess_doctor_inner(
         return out;
     }
     // Record parity: selection refusals precede journal
-    // dispatch and manifest access, so refused
-    // journal-selecting sets skip both. Journal-only record
-    // never loads the ordinary manifest, so journal-only
-    // doctor skips it too (no matched ordinary profile is
-    // reported). A refused journal skips ordinary manifest
-    // access and ordinary admission entirely, like record's
-    // early return — ordinary rows stay unjudged then, even
-    // with a valid manifest. Any other request still
-    // requires the manifest, like record.
+    // dispatch and manifest access, so every refused set —
+    // unwired requests without the journal included — skips
+    // both. Journal-only record never loads the ordinary
+    // manifest, so journal-only doctor skips it too (no
+    // matched ordinary profile is reported). A refused
+    // journal skips ordinary manifest access and ordinary
+    // admission entirely, like record's early return —
+    // ordinary rows stay unjudged then, even with a valid
+    // manifest. Any other request still requires the
+    // manifest, like record.
     let selection_refusal = doctor_selection_refusal(&ask);
     let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
-    let skip_for_selection = journal_selected && selection_refusal.is_some();
+    let skip_for_selection = selection_refusal.is_some();
     let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
     let journal_refused = matches!(journal_dispatch, Some(JournalDispatch::Refused(_)));
     let mut manifest_skipped = false;
@@ -1279,8 +1281,19 @@ fn assess_doctor_inner(
                 None => {
                     if let Some(refusal) = &selection_refusal {
                         entry.status = "unavailable".to_string();
-                        entry.reason = clip_n(&refusal.refusal, 512);
-                        entry.reason_code = refusal.refusal_code.clone();
+                        // The schema has no channel-less or
+                        // mixed-envelope code: report the shared
+                        // unsupported code (like the channel-less
+                        // rows) and retain the specific refusal in
+                        // the diagnostic text.
+                        entry.reason = clip_n(
+                            &format!(
+                                "{} [{}]",
+                                refusal.refusal, refusal.refusal_code
+                            ),
+                            512,
+                        );
+                        entry.reason_code = "unsupported".to_string();
                         entry.remedy = clip_n(&refusal.fix, 512);
                         out.caps.push(entry);
                         continue;
@@ -1327,13 +1340,9 @@ fn assess_doctor_inner(
             out.caps.push(entry);
             continue;
         }
-        // A refused journal or a selection refusal skips
-        // ordinary admission: ordinary rows stay unjudged
-        // (no manifest was read to judge them with) while
-        // the verdict carries the refusal.
-        if manifest_skipped {
-            continue;
-        }
+        // Channel-less rows need no manifest: they render
+        // even when a selection refusal skipped it, exactly
+        // as standalone. Wired rows below stay unjudged then.
         if is_planned_capability(cap) && !is_adapter_shipped(cap) {
             entry.status = "unsupported".to_string();
             entry.reason = format!("capability {cap} has no record channel");
@@ -1342,6 +1351,13 @@ fn assess_doctor_inner(
             // means the same thing (unsupported channel).
             entry.reason_code = "unsupported".to_string();
             out.caps.push(entry);
+            continue;
+        }
+        // A refused journal or a selection refusal skips
+        // ordinary admission: wired ordinary rows stay
+        // unjudged (no manifest was read to judge them with)
+        // while the verdict carries the refusal.
+        if manifest_skipped {
             continue;
         }
         // Shipped census needs an exact platform cell, like
@@ -2200,7 +2216,7 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     // selection refusal skipped both.
     let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
     let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
-    let skip_for_selection = journal_selected && doctor_selection_refusal(&ask).is_some();
+    let skip_for_selection = doctor_selection_refusal(&ask).is_some();
     let journal_dispatch = if skip_for_selection {
         None
     } else {
@@ -2339,11 +2355,14 @@ pub fn run_doctor(args: &[String]) -> i64 {
     }
     // Argv validates before the world is probed: a malformed list
     // fails here (exit 2) even when profiles are also missing.
+    // Record parity: selection refusals precede default-profile
+    // discovery, so refused selections probe nothing.
     let ask = parse_requested_caps(&capabilities);
     if !ask.ok {
         return doctor_failed(&invalid_capability_message(&ask.err));
     }
-    if !has_profiles_dir {
+    let selection_refused = doctor_selection_refusal(&ask).is_some();
+    if !has_profiles_dir && !selection_refused {
         match resolve_profiles_dir() {
             Ok(dir) => profiles_dir = dir,
             Err(e) => {
@@ -2511,12 +2530,15 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     }
     // Argv validates before the world is probed: a malformed list
     // fails here (exit 2) even when the executable path is also
-    // bad, mirroring the UTF-8 path above.
+    // bad, mirroring the UTF-8 path above. Record parity:
+    // selection refusals precede default-profile discovery, so
+    // refused selections probe nothing.
     let ask = parse_requested_caps(&capabilities);
     if !ask.ok {
         return Err(OsDoctorFail::Message(invalid_capability_message(&ask.err)));
     }
-    if !has_profiles_dir {
+    let selection_refused = doctor_selection_refusal(&ask).is_some();
+    if !has_profiles_dir && !selection_refused {
         match resolve_profiles_dir() {
             Ok(dir) => profiles_dir = dir,
             Err(e) => {
