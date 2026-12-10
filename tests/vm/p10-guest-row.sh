@@ -448,6 +448,81 @@ export_strace_watches() {
         || fail "output-watch failed"
 }
 
+hammer_worker() {
+    # $1=REC pid: loop share/restore lifecycles while the
+    # recorder lives (the oracle runs one lifecycle per
+    # load, so each cycle reloads the module with a unique
+    # epoch, drives share/restore, and unloads again).
+    # Retains every cycle with its timed operation window
+    # plus a confirmed-teardown proof; any load, command,
+    # ledger, or unload failure fails loudly (never a
+    # silent break). Exits 0 on a clean run with confirmed
+    # teardown, 1 otherwise. Env knobs (defaults = live
+    # guest paths) seam the module, sysfs, and outputs
+    # for the offline probes.
+    REC_PID=$1
+    HAMMER_MOD=${HAMMER_MOD:-memveil_exposure_oracle}
+    SYS=${HAMMER_SYS:-/sys/module/memveil_exposure_oracle/parameters}
+    KO=${HAMMER_KO:-${SHARE:-/tmp/export}/memveil_exposure_oracle.ko}
+    BASE=${HAMMER_EPOCH_BASE:-0}
+    OPS=${HAMMER_OUT:-${OUT:-/tmp/work/out}/oracle-hammer-ops}
+    STATUS=${HAMMER_STATUS:-${OUT:-/tmp/work/out}/oracle-hammer-status}
+    PROOF=${HAMMER_TEARDOWN:-${OUT:-/tmp/work/out}/oracle-hammer-teardown}
+    LEDGER=${HAMMER_LEDGER:-${OUT:-/tmp/work/out}/oracle-ledger-hammer}
+    MAX=${HAMMER_MAX_CYCLES:-0}
+    COUNT=0
+    : > "$OPS" || return 1
+    hammer_fail() {
+        # $1=op: retain the failure line plus a failed
+        # status naming the operation.
+        echo "cycle=$COUNT epoch=$((BASE + COUNT)) op=$1 result=failed uptime=$(guest_uptime)" >> "$OPS" 2>/dev/null || true
+        echo "status=failed op=$1 cycles=$COUNT" > "$STATUS" 2>/dev/null || true
+        return 1
+    }
+    while kill -0 "$REC_PID" 2>/dev/null; do
+        if [ "$MAX" != 0 ] && [ "$COUNT" -ge "$MAX" ]; then
+            break
+        fi
+        EPOCH=$((BASE + COUNT))
+        START=$(guest_uptime)
+        insmod "$KO" mv_exposure_oracle_arm=1 \
+            mv_exposure_oracle_epoch="$EPOCH" \
+            mv_exposure_oracle_pages=16 2>/dev/null \
+            || { hammer_fail insmod; return 1; }
+        echo share > "$SYS/command" 2>/dev/null || {
+            rmmod "$HAMMER_MOD" 2>/dev/null || true
+            hammer_fail share
+            return 1
+        }
+        echo restore > "$SYS/command" 2>/dev/null || {
+            rmmod "$HAMMER_MOD" 2>/dev/null || true
+            hammer_fail restore
+            return 1
+        }
+        cat "$SYS/ledger" > "$LEDGER" 2>/dev/null || {
+            rmmod "$HAMMER_MOD" 2>/dev/null || true
+            hammer_fail ledger
+            return 1
+        }
+        rmmod "$HAMMER_MOD" 2>/dev/null || { hammer_fail rmmod; return 1; }
+        END=$(guest_uptime)
+        echo "cycle=$COUNT epoch=$EPOCH start_uptime=$START end_uptime=$END result=ok" >> "$OPS" \
+            || { hammer_fail ops-log; return 1; }
+        COUNT=$((COUNT + 1))
+    done
+    # Confirmed teardown: the module dir must be gone (a
+    # silent survivor would fake the lifecycle case).
+    MODDIR=$(dirname "$SYS")
+    if [ -e "$MODDIR" ]; then
+        echo "teardown_uptime=$(guest_uptime) module_present=1" > "$PROOF" 2>/dev/null || true
+        echo "status=failed op=teardown cycles=$COUNT" > "$STATUS" 2>/dev/null || true
+        return 1
+    fi
+    echo "teardown_uptime=$(guest_uptime) module_present=0" > "$PROOF" || return 1
+    echo "status=done cycles=$COUNT" > "$STATUS" || return 1
+    return 0
+}
+
 # Sourcing hook for the offline failure-path tests: with
 # the guard set, sourcing defines the functions above and
 # returns before ROW/main (sourcing requires the guard).
@@ -1451,7 +1526,6 @@ if [ "$ROW" = "census-directmap-hammer" ]; then
         wait "$REC"
         fail_hammer "record exited $? before readiness: $(tail -c 300 "$OUT/record.stderr")"
     fi
-    SYS=/sys/module/memveil_exposure_oracle/parameters
     BASE_EPOCH=$(date +%s%N)
     echo "epoch_base=$BASE_EPOCH" > "$OUT/oracle-epoch" \
         || fail_hammer "epoch note failed"
@@ -1466,32 +1540,10 @@ if [ "$ROW" = "census-directmap-hammer" ]; then
     # share/restore, and unloads again. Back-to-back
     # cycles across the window overlap the close sweep
     # with lifecycle churn (alloc, conversions, free,
-    # load, unload) with certainty.
-    (
-        COUNT=0
-        while kill -0 "$REC" 2> /dev/null; do
-            EPOCH=$((BASE_EPOCH + COUNT))
-            insmod "$SHARE/memveil_exposure_oracle.ko" \
-                mv_exposure_oracle_arm=1 \
-                mv_exposure_oracle_epoch="$EPOCH" \
-                mv_exposure_oracle_pages=16 2> /dev/null || break
-            echo share > "$SYS/command" 2> /dev/null || {
-                rmmod memveil_exposure_oracle 2> /dev/null || true
-                break
-            }
-            echo restore > "$SYS/command" 2> /dev/null || {
-                rmmod memveil_exposure_oracle 2> /dev/null || true
-                break
-            }
-            cat "$SYS/ledger" > "$OUT/oracle-ledger-hammer" 2> /dev/null || {
-                rmmod memveil_exposure_oracle 2> /dev/null || true
-                break
-            }
-            rmmod memveil_exposure_oracle 2> /dev/null || break
-            COUNT=$((COUNT + 1))
-        done
-        echo "hammer_cycles=$COUNT" > "$OUT/oracle-hammer"
-    ) &
+    # load, unload) with certainty. The worker retains
+    # timed successful operations plus teardown proof;
+    # its exit status decides the row (never ignored).
+    HAMMER_EPOCH_BASE=$BASE_EPOCH hammer_worker "$REC" &
     HAMMER=$!
     for _ in $(seq 150); do
         if ! kill -0 "$REC" 2> /dev/null; then
@@ -1505,7 +1557,24 @@ if [ "$ROW" = "census-directmap-hammer" ]; then
     fi
     wait "$REC"
     echo "$?" > "$OUT/record.exit"
-    wait "$HAMMER" 2> /dev/null || true
+    wait "$HAMMER"
+    HAMMER_STATUS=$?
+    if [ "$HAMMER_STATUS" != 0 ]; then
+        fail_hammer "hammer worker failed (status $(cat "$OUT/oracle-hammer-status" 2>/dev/null || echo missing))"
+    fi
+    if ! grep -q "module_present=0" "$OUT/oracle-hammer-teardown" 2>/dev/null; then
+        fail_hammer "hammer teardown unconfirmed"
+    fi
+    if [ ! -f "$OUT/oracle-hammer-ops" ]; then
+        fail_hammer "hammer ops log missing"
+    fi
+    CYCLES=$(sed -n 's/^status=done cycles=\([0-9][0-9]*\)$/\1/p' \
+        "$OUT/oracle-hammer-status" 2>/dev/null | head -n 1)
+    if [ -z "$CYCLES" ]; then
+        fail_hammer "hammer status unreadable"
+    fi
+    echo "hammer_cycles=$CYCLES" > "$OUT/oracle-hammer" \
+        || fail_hammer "hammer summary failed"
     snap_directmap_inputs after
     cp "$OUT/oracle-ledger-hammer" "$OUT/oracle-ledger" \
         || fail_hammer "ledger export failed"

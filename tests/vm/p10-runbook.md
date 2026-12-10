@@ -265,11 +265,17 @@ short pointer so the kernel command line never truncates.
   overlap the close sweep with lifecycle churn with
   certainty) plus BPF program/map snapshots bracketing
   the record. Boots with the same KFENCE isolation as
-  the direct-map row. The host requires the close
+  the direct-map row. The worker retains every cycle
+  with its timed operation window plus a worker status
+  and a confirmed-teardown proof; any load, command,
+  ledger, or unload failure fails the row (never a
+  silent stop). The host requires the close
   available with owned deltas exact despite the
-  hammering, dozens of completed cycles, and no
-  BPF residue (before/after snapshots equal modulo
-  IDs, nothing memveil-named).
+  hammering, dozens of completed cycles with timed
+  successes overlapping the close window, confirmed
+  teardown, and no BPF residue (before/after
+  snapshots equal modulo IDs, nothing
+  memveil-named).
 - Traversal-denied row (`census-directmap-denied`):
   foreground census-only 12 s record as root with
   `kptr_restrict=2` hiding kallsyms addresses for the
@@ -397,6 +403,8 @@ short pointer so the kernel command line never truncates.
   + `oracle-iomem-ram-*` + `oracle-ledger-share/restore`
   + `oracle-epoch` + `oracle-kfence` + `timeline`
   (direct-map row), `oracle-hammer` +
+  `oracle-hammer-ops` + `oracle-hammer-status` +
+  `oracle-hammer-teardown` +
   `oracle-ledger-hammer` + `oracle-bpf-prog/map-before/after`
   (hammer row),
   `oracle-kptr` + `oracle-kallsyms-hidden` (denied

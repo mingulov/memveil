@@ -600,13 +600,18 @@ def _hammer_stubs(tmp_path, insmod_ok=True):
     (sysdir / "ledger").write_text(
         "epoch=1 ordinal=1 object=owned direction=shared pages=16 result=0\n")
     insmod = bindir / "insmod"
+    # A load recreates the sysfs files like a real module
+    # load (an unload removes the whole module dir).
     insmod.write_text(
         "#!/bin/bash\n"
         "if [ \"%s\" = 1 ]; then\n"
         "  mkdir -p '%s'\n"
+        "  : > '%s/command'\n"
+        "  printf 'epoch=1 ordinal=1 object=owned direction=shared pages=16 result=0\\n'"
+        " > '%s/ledger'\n"
         "  exit 0\n"
         "fi\n"
-        "exit 1\n" % (1 if insmod_ok else 0, sysdir))
+        "exit 1\n" % (1 if insmod_ok else 0, sysdir, sysdir, sysdir))
     insmod.chmod(0o755)
     rmmod = bindir / "rmmod"
     rmmod.write_text(
