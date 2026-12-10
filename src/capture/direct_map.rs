@@ -228,6 +228,41 @@ pub trait TraversalBackend {
     }
 }
 
+/// Grade one finished walk: classified slots plus gapped slots must
+/// cover the swept span exactly, and the probe cursor must have
+/// reached the span end. A huge-page split mid-walk double-counts
+/// (the aligned leaf sighting plus the post-split slots), and
+/// fallback chunk advances can outrun a stuck cursor; both read as
+/// `coverage-mismatch` instead of a complete walk.
+pub fn grade_walk_coverage(
+    span_start: u64,
+    span_end: u64,
+    walked_slots: u64,
+    gaps: &[TraversalGap],
+    final_cursor: u64,
+) -> Result<(), &'static str> {
+    let mut covered: u128 = walked_slots as u128;
+    for gap in gaps {
+        covered += gap.end_slot.saturating_sub(gap.start_slot) as u128;
+    }
+    if covered != span_end.saturating_sub(span_start) as u128 {
+        return Err("coverage-mismatch");
+    }
+    if final_cursor != span_end {
+        return Err("coverage-mismatch");
+    }
+    Ok(())
+}
+
+/// One traversal counter store that can roll a faulted chunk back:
+/// restoring the pre-chunk snapshot must succeed before the sweep
+/// retains any partial totals.
+pub trait CounterRestore {
+    /// Restore every counter to its snapshot value; false when any
+    /// index refuses (the totals are then polluted and unusable).
+    fn restore(&mut self, snapshot: &[u64; memveil_ebpf_common::MV_DM_CNT_LEN]) -> bool;
+}
+
 /// Coarsen a specific gap/refusal reason into the frozen source
 /// reasons (no catalog vocabulary change): denials and absent
 /// sources keep their names; everything held out quarantines.
@@ -971,19 +1006,31 @@ fn read_totals(bpf: &aya::Ebpf) -> Option<[u64; memveil_ebpf_common::MV_DM_CNT_L
     Some(totals)
 }
 
-/// Restore a counter snapshot; best-effort per index (a faulted
-/// chunk's partial counts must not pollute the totals).
-fn restore_totals(bpf: &mut aya::Ebpf, snapshot: &[u64; memveil_ebpf_common::MV_DM_CNT_LEN]) {
-    use aya::maps::Array;
-    let Ok(mut counters) = bpf
-        .map_mut("mv_dm_counts")
-        .ok_or(())
-        .and_then(|map| Array::<_, u64>::try_from(map).map_err(|_| ()))
-    else {
-        return;
-    };
-    for (i, value) in snapshot.iter().enumerate() {
-        let _ = counters.set(i as u32, value, 0);
+/// Live counter store over the traversal maps.
+struct AyaCounterStore<'a> {
+    bpf: &'a mut aya::Ebpf,
+}
+
+impl CounterRestore for AyaCounterStore<'_> {
+    /// Restore a counter snapshot; false when any index refuses
+    /// (a faulted chunk's partial counts must not pollute the
+    /// totals, so the sweep refuses instead of retaining them).
+    fn restore(&mut self, snapshot: &[u64; memveil_ebpf_common::MV_DM_CNT_LEN]) -> bool {
+        use aya::maps::Array;
+        let Ok(mut counters) = self
+            .bpf
+            .map_mut("mv_dm_counts")
+            .ok_or(())
+            .and_then(|map| Array::<_, u64>::try_from(map).map_err(|_| ()))
+        else {
+            return false;
+        };
+        for (i, value) in snapshot.iter().enumerate() {
+            if counters.set(i as u32, value, 0).is_err() {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -1185,7 +1232,13 @@ impl TraversalBackend for NativeTraversal {
                 );
             }
             if returned != 0 {
-                restore_totals(&mut bpf, &snapshot);
+                // Roll the faulted chunk back: only a successful
+                // rollback retains the pre-chunk totals, so a
+                // refused restore refuses the sweep outright.
+                let mut store = AyaCounterStore { bpf: &mut bpf };
+                if !store.restore(&snapshot) {
+                    return self.refused(plan, "direct-map-census: counter restore refused".to_string());
+                }
                 let gap_end = chunk.saturating_add(MV_DM_CHUNK_SLOTS).min(stop);
                 gaps.push(TraversalGap {
                     start_slot: chunk,
@@ -1242,12 +1295,48 @@ impl TraversalBackend for NativeTraversal {
             ));
             return self.refused(plan, "direct-map-census: call count drift".to_string());
         }
+        // Final cursor plus coverage arithmetic: an empty gap list
+        // alone never grades a walk complete (a huge-page split
+        // double-counts, a stuck cursor stalls under fallback
+        // advances). A mismatch degrades the walk to a typed span
+        // gap with unknown counts while the pool sweep beside it
+        // stays exact.
+        let final_cursor = match read_config(&bpf) {
+            Some(installed) => installed.cursor,
+            None => {
+                return self.refused(
+                    plan,
+                    "direct-map-census: config re-read refused".to_string(),
+                );
+            }
+        };
         // `bpf` drops here: programs and maps unload, residue-free.
         let wall_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         let walked = totals[MV_DM_CNT_4K]
             .saturating_add(totals[MV_DM_CNT_2M].saturating_mul(512))
             .saturating_add(totals[MV_DM_CNT_1G].saturating_mul(262_144))
             .saturating_add(totals[MV_DM_CNT_UNMAPPED]);
+        if grade_walk_coverage(plan.start_slot, stop, walked, &gaps, final_cursor).is_err() {
+            self.note(format!(
+                "direct-map-census: coverage mismatch (walked {walked} over span {} with {} gaps)",
+                stop.saturating_sub(plan.start_slot),
+                gaps.len()
+            ));
+            return TraversalOutcome {
+                counts: ClassCounts::default(),
+                visited_slots: 0,
+                range_slots: stop.saturating_sub(plan.start_slot),
+                gaps: vec![TraversalGap {
+                    start_slot: plan.start_slot,
+                    end_slot: stop,
+                    reason: "coverage-mismatch".to_string(),
+                }],
+                wall_ms,
+                complete: false,
+                start_ns: 0,
+                end_ns: 0,
+            };
+        }
         let complete = gaps.is_empty();
         TraversalOutcome {
             counts: ClassCounts {

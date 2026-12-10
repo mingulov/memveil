@@ -683,7 +683,6 @@ fn failed_counter_restore_refuses_rollback() {
     // sweep refuses instead of retaining polluted totals. Fails
     // while no fallible restore exists.
     use memveil::capture::direct_map::CounterRestore;
-    use memveil::capture::direct_map::restore_traversal_counters;
     struct FailingStore {
         writes: u64,
     }
@@ -703,13 +702,10 @@ fn failed_counter_restore_refuses_rollback() {
         }
     }
     let mut failing = FailingStore { writes: 0 };
-    assert!(!restore_traversal_counters(
-        &mut failing,
-        &[1, 2, 3, 4, 5, 6]
-    ));
+    assert!(!failing.restore(&[1, 2, 3, 4, 5, 6]));
     assert_eq!(failing.writes, 1);
     let mut exact = ExactStore { held: [0; 6] };
-    assert!(restore_traversal_counters(&mut exact, &[1, 2, 3, 4, 5, 6]));
+    assert!(exact.restore(&[1, 2, 3, 4, 5, 6]));
     assert_eq!(exact.held, [1, 2, 3, 4, 5, 6]);
 }
 
