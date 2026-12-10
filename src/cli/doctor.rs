@@ -24,9 +24,9 @@ use crate::capture::journal_admission::{
 };
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
-    ScanDecision, attempt_program_names, collection_selection, copy_program_names, decide_record,
-    lifecycle_program_names, loadcheck_bridge_sha, parse_requested_caps, resolve_channel_object,
-    resolve_journal_object, resolve_object,
+    CapsOut, ScanDecision, attempt_program_names, collection_selection, copy_program_names,
+    decide_record, lifecycle_program_names, loadcheck_bridge_sha, parse_requested_caps,
+    resolve_channel_object, resolve_journal_object, resolve_object,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
@@ -800,15 +800,6 @@ fn assess_journal_dispatch(
     admit_journal(selection, false, &binding, &evidence)
 }
 
-/// True when the requested capabilities select the journal.
-///
-/// Malformed lists select nothing: the caller refuses them
-/// before any admission runs.
-fn journal_selected_in(capabilities: &str) -> bool {
-    let ask = parse_requested_caps(capabilities);
-    ask.ok && ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
-}
-
 /// One passive journal decision for journal selections, else none.
 ///
 /// Reports without the journal skip journal probing entirely:
@@ -869,6 +860,44 @@ fn doctor_verdict_name(
     }
 }
 
+/// Selection refusal for one parsed request, if any.
+///
+/// Mirrors record's pre-journal prechecks exactly: unwired
+/// channels refuse `no-record-channel` first, then
+/// journal-plus-exposure mixes refuse
+/// `mixed-envelope-unsupported`. Both refuse before journal
+/// dispatch, manifest access, or ordinary admission, so
+/// refused sets never probe journal inputs. Returns the
+/// whole-set refusal; `None` means the set passes selection.
+fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
+    if !ask.unwired.is_empty() {
+        return Some(ScanDecision {
+            ok: false,
+            refusal: format!(
+                "capability {} has no record channel",
+                ask.unwired.join(", ")
+            ),
+            refusal_code: "no-record-channel".to_string(),
+            ..Default::default()
+        });
+    }
+    if ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
+        && ask.caps.iter().any(|cap| {
+            cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT
+        })
+    {
+        return Some(ScanDecision {
+            ok: false,
+            refusal:
+                "journal and exposure selections cannot record together: mixed envelope unsupported"
+                    .to_string(),
+            refusal_code: "mixed-envelope-unsupported".to_string(),
+            ..Default::default()
+        });
+    }
+    None
+}
+
 /// Whole-set decision with journal admission parity.
 ///
 /// Mirrors record's pre-native structure: sets without the
@@ -883,10 +912,12 @@ fn doctor_verdict_name(
 /// with the same forwarded selector. Journal-only admitted
 /// sets read ok. Ordinary rows judge with the same forwarded
 /// selector (see `assess_doctor_inner`), so rows and verdict
-/// agree under an explicit profile. `journal` is `None`
-/// exactly when the request selects no journal channel; a
-/// journal selection without a decision refuses closed
-/// (unreachable: the helper always decides journal
+/// agree under an explicit profile. `journal` is `None` when
+/// the request selects no journal channel, or when a
+/// selection refusal skipped dispatch (unwired and mixed
+/// sets return before touching it); any other journal
+/// selection without a decision refuses closed (unreachable:
+/// the helper always decides non-refused journal
 /// selections).
 #[allow(clippy::too_many_arguments)]
 fn decide_doctor_whole(
@@ -1012,21 +1043,32 @@ fn decide_doctor_whole(
 /// not a load failure: the bridge override only binds receipts through
 /// the admission hash.
 pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
-    assess_doctor_inner(
-        opts,
-        journal_dispatch_for(opts, journal_selected_in(&opts.capabilities)),
-    )
+    // Selection refusals precede journal dispatch, like
+    // record: refused journal-selecting sets never probe
+    // journal inputs (zero evaluations).
+    let ask = parse_requested_caps(&opts.capabilities);
+    let journal_selected = ask.ok && ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
+    let skip_for_selection = journal_selected && doctor_selection_refusal(&ask).is_some();
+    let dispatch = if skip_for_selection {
+        None
+    } else {
+        journal_dispatch_for(opts, journal_selected)
+    };
+    assess_doctor_inner(opts, dispatch)
 }
 
 /// Judge one report over a precomputed journal decision.
 ///
 /// `journal_dispatch` is the report's one passive journal
-/// decision (`None` exactly when the request selects no
-/// journal channel): the row and the whole-set verdict share
-/// it, so one report never holds two admission decisions.
-/// Record parity: journal admission precedes the ordinary
-/// manifest, so a refused journal wins over a missing
-/// manifest and ordinary rows stay unjudged then.
+/// decision (`None` when the request selects no journal
+/// channel, or when a selection refusal skipped dispatch):
+/// the row and the whole-set verdict share it, so one report
+/// never holds two admission decisions. Record parity:
+/// selection refusals precede journal dispatch and manifest
+/// access; journal admission precedes the ordinary manifest,
+/// so a refused journal skips ordinary manifest access and
+/// ordinary admission entirely, and ordinary rows stay
+/// unjudged then.
 fn assess_doctor_inner(
     opts: &DoctorOptions,
     journal_dispatch: Option<JournalDispatch>,
@@ -1052,28 +1094,33 @@ fn assess_doctor_inner(
         out.summary = format!("unavailable: {}", invalid_capability_message(&ask.err));
         return out;
     }
-    // Record parity: journal-only record never loads the
-    // ordinary manifest, so journal-only doctor skips it
-    // too (no matched ordinary profile is reported). Any
-    // other request still requires it, like record, but
-    // journal admission runs first: a refused journal wins
-    // over a missing manifest, and ordinary rows stay
-    // unjudged then.
+    // Record parity: selection refusals precede journal
+    // dispatch and manifest access, so refused
+    // journal-selecting sets skip both. Journal-only record
+    // never loads the ordinary manifest, so journal-only
+    // doctor skips it too (no matched ordinary profile is
+    // reported). A refused journal skips ordinary manifest
+    // access and ordinary admission entirely, like record's
+    // early return — ordinary rows stay unjudged then, even
+    // with a valid manifest. Any other request still
+    // requires the manifest, like record.
+    let selection_refusal = doctor_selection_refusal(&ask);
+    let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
+    let skip_for_selection = journal_selected && selection_refusal.is_some();
     let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
+    let journal_refused = matches!(journal_dispatch, Some(JournalDispatch::Refused(_)));
     let mut manifest_skipped = false;
-    let profiles: Vec<Profile> = if journal_only {
+    let profiles: Vec<Profile> = if skip_for_selection || journal_only || journal_refused {
+        if !journal_only {
+            manifest_skipped = true;
+        }
         Vec::new()
     } else {
         match load_profiles_counted(&opts.profiles_dir) {
             Ok(profiles) => profiles,
             Err(e) => {
-                if matches!(journal_dispatch, Some(JournalDispatch::Refused(_))) {
-                    manifest_skipped = true;
-                    Vec::new()
-                } else {
-                    out.summary = format!("unavailable: cannot load profiles: {e}");
-                    return out;
-                }
+                out.summary = format!("unavailable: cannot load profiles: {e}");
+                return out;
             }
         }
     };
@@ -1180,13 +1227,24 @@ fn assess_doctor_inner(
             // available-load-unchecked (the row loads
             // nothing, like the hookless rows); refusals read
             // unavailable with the frozen code and the failed
-            // gate as remedy.
+            // gate as remedy. Selection-refused sets carry
+            // no dispatch: the row reports the selection
+            // refusal without probing journal inputs.
             let dispatch = match &journal_dispatch {
                 Some(dispatch) => dispatch,
-                // Unreachable: this row runs only for journal
-                // selections, which always carry a decision.
-                // Fails closed instead of judging half a row.
                 None => {
+                    if let Some(refusal) = &selection_refusal {
+                        entry.status = "unavailable".to_string();
+                        entry.reason = clip_n(&refusal.refusal, 512);
+                        entry.reason_code = refusal.refusal_code.clone();
+                        entry.remedy = clip_n(&refusal.fix, 512);
+                        out.caps.push(entry);
+                        continue;
+                    }
+                    // Unreachable: journal selections always
+                    // carry a decision unless a selection
+                    // refusal skipped dispatch. Fails closed
+                    // instead of judging half a row.
                     entry.status = "unavailable".to_string();
                     entry.reason = "journal decision unavailable".to_string();
                     entry.reason_code = "profile".to_string();
@@ -1225,9 +1283,10 @@ fn assess_doctor_inner(
             out.caps.push(entry);
             continue;
         }
-        // A refused journal wins over a missing manifest:
-        // ordinary rows stay unjudged (no manifest to judge
-        // them with) while the verdict carries the refusal.
+        // A refused journal or a selection refusal skips
+        // ordinary admission: ordinary rows stay unjudged
+        // (no manifest was read to judge them with) while
+        // the verdict carries the refusal.
         if manifest_skipped {
             continue;
         }
@@ -1352,6 +1411,20 @@ fn assess_doctor_inner(
         opts.has_profile,
         journal_dispatch.as_ref(),
     );
+    // The displayed profile follows the effective ordinary
+    // admission decision, like the rows and the verdict: a
+    // ready report names the profile that admitted the
+    // request (explicit or default), never a separate default
+    // match or none. Unavailable reports keep the default
+    // match for diagnosis; journal-only admissions carry no
+    // ordinary profile.
+    if whole.ok && !whole.profile.profile_id.is_empty() {
+        out.matched = whole.kind == "validated" || whole.kind == "local-auto";
+        out.has_profile = true;
+        out.profile_id = whole.profile.profile_id.clone();
+        out.profile_status = whole.profile.status.clone();
+        out.profile_reason = whole.reason.clone();
+    }
     if loading {
         out.mode = "load-check".to_string();
         let mut targets: Vec<LoadTarget> = Vec::new();
@@ -2071,21 +2144,28 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     if let Err(e) = open_evidence_reader(&opts.root) {
         return doctor_failed(&format!("cannot open evidence: {e}"));
     }
-    // Record parity: the report's one passive journal decision
-    // is computed here, before the ordinary manifest, and
-    // shared with the report, so journal admission precedes
-    // the manifest exactly like record. Journal-only requests
-    // bypass the ordinary manifest (record never loads it
-    // there); anything else still requires it unless the
-    // journal already refused.
+    // Record parity: selection refusals precede journal
+    // dispatch and manifest access, like record's
+    // pre-journal prechecks. The report's one passive
+    // journal decision is computed here, before the ordinary
+    // manifest, and shared with the report, so journal
+    // admission precedes the manifest exactly like record.
+    // Journal-only requests bypass the ordinary manifest
+    // (record never loads it there); anything else still
+    // requires it unless the journal already refused or a
+    // selection refusal skipped both.
     let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
-    let journal_dispatch = journal_dispatch_for(
-        opts,
-        ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL),
-    );
+    let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
+    let skip_for_selection = journal_selected && doctor_selection_refusal(&ask).is_some();
+    let journal_dispatch = if skip_for_selection {
+        None
+    } else {
+        journal_dispatch_for(opts, journal_selected)
+    };
     let journal_refused = matches!(journal_dispatch, Some(JournalDispatch::Refused(_)));
     if !journal_only
         && !journal_refused
+        && !skip_for_selection
         && let Err(e) = load_profiles_counted(&opts.profiles_dir)
     {
         if profiles_manifest_missing(&opts.profiles_dir) {
@@ -3446,8 +3526,8 @@ mod tests {
     fn doctor2_journal_mixed_attempts_refuses_journal_first() {
         // Journal-plus-attempts judges the journal first: a
         // refused default journal fails the whole set with
-        // the journal code before ordinary admission runs.
-        // Exit 3.
+        // the journal code and skips ordinary admission
+        // entirely — ordinary rows stay unjudged. Exit 3.
         let tmp = TestDir::create("memveil-doctor-jmix").expect("scratch");
         let (root, profiles, _) = journal_scratch(&tmp, "7.2.13-test", "", true);
         let opts = doctor2_opts(
@@ -3459,7 +3539,8 @@ mod tests {
             &repo("tests/fixtures/elf/cp-ok.o"),
         );
         let rep = assess_doctor(&opts);
-        assert_eq!(rep.caps.len(), 2);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "conversion-journal");
         assert_eq!(rep.verdict, "unavailable");
         assert!(
             rep.summary.contains("journal_profile_not_admitted"),
