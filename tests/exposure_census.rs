@@ -1415,6 +1415,47 @@ fn traversal_source_accepted_under_census() {
 }
 
 #[test]
+fn recorded_pressure_sweep_is_exact_nonzero() {
+    // B3 referee: the recorded pool-pressure capture replays
+    // with exact nonzero sweep classes (hiwater proves the
+    // pressure happened; attempts match the workload).
+    use memveil::model::session::parse_session;
+    let bytes = std::fs::read("tests/fixtures/reader/census-pressure-040-a/session.json")
+        .expect("fixture reads");
+    let session = parse_session(&bytes).expect("recorded session parses");
+    let bytes_sample = session
+        .exposure
+        .samples
+        .iter()
+        .find(|sample| sample.sample_id == "census-sweep-bytes")
+        .expect("byte sample recorded");
+    let get = |name: &str| {
+        bytes_sample
+            .counts
+            .iter()
+            .find(|(other, _)| other == name)
+            .unwrap_or_else(|| panic!("class {name} recorded"))
+            .1
+    };
+    assert_eq!(get("pool-capacity-bytes"), 67108864);
+    assert_eq!(get("pool-hiwater-bytes"), 4096);
+    assert_eq!(get("pool-used-bytes"), 4096);
+    let count_sample = session
+        .exposure
+        .samples
+        .iter()
+        .find(|sample| sample.sample_id == "census-sweep-count")
+        .expect("count sample recorded");
+    let attempts = count_sample
+        .counts
+        .iter()
+        .find(|(name, _)| name == "bounce-attempts")
+        .expect("attempts recorded")
+        .1;
+    assert_eq!(attempts, 300);
+}
+
+#[test]
 fn old_pre_attach_capture_replays_recorded_meanings() {
     // Backward replay: the recorded 0.3.0 capture keeps its
     // sweep row under the recorded wire meanings.

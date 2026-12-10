@@ -282,6 +282,123 @@ fn traversal_persists_no_addresses() {
 }
 
 #[test]
+fn recorded_owned_cycle_reconciles_exact() {
+    // B3 referee: the recorded owned-cycle capture replays
+    // through the reader, and its baseline/close samples
+    // reconcile to exact per-class zeros (the ordinary
+    // set_memory cycle moves nothing; KFENCE was isolated
+    // for this row).
+    use memveil::model::session::parse_session;
+    let bytes = std::fs::read("tests/fixtures/reader/census-directmap-040-a/session.json")
+        .expect("fixture reads");
+    let session = parse_session(&bytes).expect("recorded session parses");
+    assert!(session.has_exposure);
+    let rows: Vec<_> = session
+        .exposure
+        .sources
+        .iter()
+        .filter(|source| source.source_id == "direct-map-census")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.status == "available"));
+    let sample = |id: &str| {
+        session
+            .exposure
+            .samples
+            .iter()
+            .find(|sample| sample.sample_id == id)
+            .unwrap_or_else(|| panic!("sample {id} recorded"))
+    };
+    let baseline = sample("direct-map-baseline");
+    let close = sample("direct-map-close");
+    for (name, value) in &baseline.counts {
+        let shut = close
+            .counts
+            .iter()
+            .find(|(other, _)| other == name)
+            .unwrap_or_else(|| panic!("class {name} recorded both sides"));
+        assert_eq!(*value, shut.1, "class {name}");
+    }
+    // The reconcile over the recorded numbers nets nothing.
+    let outcome = |sample: &memveil::model::exposure::BaselineSample| {
+        let mut counts = ClassCounts {
+            slots_4k: 0,
+            leaves_2m: 0,
+            leaves_1g: 0,
+            unmapped: 0,
+            enc_marked: 0,
+        };
+        for (name, value) in &sample.counts {
+            match name.as_str() {
+                "direct-4k-slots" => counts.slots_4k = *value,
+                "direct-2m-leaves" => counts.leaves_2m = *value,
+                "direct-1g-leaves" => counts.leaves_1g = *value,
+                "direct-unmapped-slots" => counts.unmapped = *value,
+                "direct-enc-marked-slots" => counts.enc_marked = *value,
+                _ => panic!("unexpected class {name}"),
+            }
+        }
+        TraversalOutcome {
+            counts,
+            visited_slots: sample.visited,
+            range_slots: sample.visited,
+            gaps: Vec::new(),
+            wall_ms: 0,
+            complete: true,
+            start_ns: sample.start_time,
+            end_ns: sample.end_time,
+        }
+    };
+    let deltas = reconcile_traversals(&outcome(baseline), &outcome(close), "ev-a", "ev-b");
+    assert_eq!(deltas.len(), 5);
+    for delta in &deltas {
+        assert_eq!(delta.compatibility, "compatible", "{}", delta.class_id);
+        assert_eq!(delta.delta, Some(0), "{}", delta.class_id);
+    }
+}
+
+#[test]
+fn recorded_denied_rows_stay_unavailable() {
+    // B3 referee: the recorded kptr-denied capture replays
+    // with both traversal rows unavailable for access-denied
+    // and empty samples (unknown, never zero) beside a
+    // usable sweep row.
+    use memveil::model::session::parse_session;
+    let bytes =
+        std::fs::read("tests/fixtures/reader/census-denied-040-a/session.json").expect("reads");
+    let session = parse_session(&bytes).expect("recorded session parses");
+    let rows: Vec<_> = session
+        .exposure
+        .sources
+        .iter()
+        .filter(|source| source.source_id == "direct-map-census")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row.status, "unavailable");
+        assert_eq!(row.reason, "access-denied");
+    }
+    for id in ["direct-map-baseline", "direct-map-close"] {
+        let sample = session
+            .exposure
+            .samples
+            .iter()
+            .find(|sample| sample.sample_id == id)
+            .unwrap_or_else(|| panic!("sample {id} recorded"));
+        assert!(sample.counts.is_empty(), "{id}");
+    }
+    assert!(
+        session
+            .exposure
+            .sources
+            .iter()
+            .any(|source| source.source_id == "sharing-census"
+                && (source.status == "available" || source.status == "partial")),
+        "sweep beside denial stays usable"
+    );
+}
+
+#[test]
 fn b4_join_keys_present_on_rows() {
     // B4 joins census baselines on source, subject, namespace,
     // window, class, and evidence identity: every row carries
