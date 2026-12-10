@@ -1317,6 +1317,53 @@ mod tests {
     }
 
     #[test]
+    fn render_compact_direct_map() {
+        // The compact exposure line carries direct-map rows
+        // verbatim: sources stay distinct per row.
+        use crate::capture::direct_map::{ClassCounts, TraversalOutcome};
+        let outcome = TraversalOutcome {
+            counts: ClassCounts {
+                slots_4k: 10,
+                leaves_2m: 2,
+                leaves_1g: 0,
+                unmapped: 5,
+                enc_marked: 0,
+            },
+            visited_slots: 1039,
+            range_slots: 1039,
+            gaps: Vec::new(),
+            wall_ms: 3,
+            complete: true,
+            start_ns: 100,
+            end_ns: 3_000_100,
+        };
+        let coverage = crate::capture::direct_map::build_traversal_coverage(
+            &outcome,
+            "prof-1",
+            "ordinary-linux",
+            "direct-map-baseline",
+        );
+        let sample =
+            crate::capture::direct_map::build_traversal_sample(&outcome, "direct-map-baseline");
+        let rep = Report {
+            has_exposure: true,
+            exposure: SessionExposure {
+                sources: vec![coverage],
+                samples: vec![sample],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let out = render_compact(&rep);
+        assert!(
+            out.contains(
+                "exposure: direct-map-census/census available, direct-map-baseline 1039/1039\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn render_compact_facts_disclose_withheld() {
         // Compact carries no limitations section: a
         // capped fact list discloses its withheld tail

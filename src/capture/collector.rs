@@ -22,6 +22,7 @@
 //! behavior and the scripted matrix exactly.
 
 use super::correlation::CorrelationRegistry;
+use super::direct_map;
 use super::exposure_census::{SWEEP_SOURCE_ID, SweepInput, sweep_census};
 use super::exposure_context_scan as context_scan;
 use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
@@ -62,6 +63,7 @@ use crate::platform::evidence::GuestInfo;
 use crate::platform::narrow::{encode_offsets_table, validate_table_extents};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader};
+use crate::platform::runtime::embedded_object;
 use crate::platform::signal::{LiveSignalSource, SignalOut};
 
 /// Clean finalized exit.
@@ -429,6 +431,12 @@ pub struct CollectorConfig {
     /// Empty reads the live host; tests point it at
     /// fixture roots. Mirrors the mapping root.
     pub context_root: String,
+    /// Evidence root override for direct-map traversal
+    /// reads (iomem, cpuinfo, kallsyms).
+    ///
+    /// Empty reads the live host; tests point it at
+    /// fixture roots. Mirrors the mapping root.
+    pub direct_map_root: String,
     /// True when the attempt channel runs.
     ///
     /// Exposure-only runs set this false: startup skips the
@@ -486,6 +494,7 @@ impl Default for CollectorConfig {
             mapping_root: String::new(),
             context_cell: String::new(),
             context_root: String::new(),
+            direct_map_root: String::new(),
             has_attempt: true,
         }
     }
@@ -897,6 +906,7 @@ pub struct Collector {
     pool_has_final: bool,
     mapping: Option<MappingStored>,
     context: Option<context_scan::ContextStored>,
+    direct_map: Option<direct_map::DirectMapStored>,
     context_records: Vec<context_scan::TickRecord>,
     context_samples: u64,
     context_next_ts: u64,
@@ -1040,6 +1050,7 @@ impl Collector {
             pool_has_final: false,
             mapping: None,
             context: None,
+            direct_map: None,
             context_records: Vec::new(),
             context_samples: 0,
             context_next_ts: 0,
@@ -2049,6 +2060,10 @@ impl Collector {
                 return "journal attach failed".to_string();
             }
         }
+        // The attach baseline anchors the late-attach census
+        // before readiness is declared: no workload precedes
+        // it, and the readiness checkpoint already carries it.
+        self.run_direct_map_baseline(clock);
         let checkpoint_note = self.checkpoint(writer, self.ready_ns);
         if !checkpoint_note.is_empty() {
             return format!("output readiness checkpoint: {checkpoint_note}");
@@ -2826,6 +2841,9 @@ impl Collector {
         // Close context sample, closing the resample
         // span under the same guarantee.
         self.run_context_close(clock);
+        // Close direct-map re-measurement, closing the
+        // baseline-to-close reconcile window.
+        self.run_direct_map_close(clock);
     }
 
     /// Bounded consume-and-count; every record omitted.
@@ -3262,6 +3280,8 @@ impl Collector {
         self.run_mapping_scan(clock);
         // Same close resample as the success path.
         self.run_context_close(clock);
+        // Same close re-measurement as the success path.
+        self.run_direct_map_close(clock);
         let valid = self.stop_counters_valid();
         self.stop_ctl.sample_counters(valid);
         let t1 = clock.now();
@@ -3682,6 +3702,73 @@ impl Collector {
     /// window end the finish path stamps next. Journal-only
     /// captures skip the scan: facts never persist there,
     /// so assembly claims nothing.
+    /// Capture one direct-map traversal point and store it.
+    ///
+    /// Gated on the census admission token like the sweep (the
+    /// traversal rides census capture); refused outcomes store
+    /// as unavailable rows, never as skips.
+    fn run_direct_map_point<C: ClockSource>(&mut self, clock: &mut C, baseline: bool) {
+        if self.cfg.census_cell.is_empty() || self.cfg.journal_only {
+            return;
+        }
+        let handle = if baseline {
+            direct_map::TRAVERSAL_BASELINE_HANDLE
+        } else {
+            direct_map::TRAVERSAL_CLOSE_HANDLE
+        };
+        let start_ns = clock.now();
+        let reader = match open_evidence_reader(&self.cfg.direct_map_root) {
+            Ok(reader) => reader,
+            Err(_) => {
+                let outcome =
+                    direct_map::TraversalOutcome::refused("quarantined", start_ns, start_ns);
+                let record = direct_map::TraversalRecord {
+                    outcome,
+                    profile_id: self.cfg.profile_id.clone(),
+                    platform_cell: self.cfg.census_cell.clone(),
+                    evidence_id: handle.to_string(),
+                    gap_evidence: vec!["direct-map-census: evidence root unopenable".to_string()],
+                };
+                self.store_direct_map(record, baseline);
+                return;
+            }
+        };
+        let mut backend = direct_map::NativeTraversal::new(embedded_object("direct-map"));
+        let (record, _) = direct_map::capture_traversal(
+            &reader,
+            &mut backend,
+            &self.cfg.profile_id,
+            &self.cfg.census_cell,
+            handle,
+            start_ns,
+        );
+        self.store_direct_map(record, baseline);
+    }
+
+    /// Store one traversal point beside its sibling.
+    fn store_direct_map(&mut self, record: direct_map::TraversalRecord, baseline: bool) {
+        let mut stored = self.direct_map.take().unwrap_or_default();
+        if baseline {
+            stored.baseline = Some(record);
+        } else {
+            stored.close = Some(record);
+        }
+        self.direct_map = Some(stored);
+    }
+
+    /// Attach-time interval baseline, ahead of the readiness
+    /// checkpoint and the ready line, so no workload precedes it
+    /// and the earliest recovery already carries it.
+    fn run_direct_map_baseline<C: ClockSource>(&mut self, clock: &mut C) {
+        self.run_direct_map_point(clock, true);
+    }
+
+    /// Close-time re-measurement, beside the mapping scan and
+    /// context close sample, on success and error paths alike.
+    fn run_direct_map_close<C: ClockSource>(&mut self, clock: &mut C) {
+        self.run_direct_map_point(clock, false);
+    }
+
     fn run_mapping_scan<C: ClockSource>(&mut self, clock: &mut C) {
         if self.cfg.mapping_cell.is_empty() || self.cfg.journal_only {
             return;
@@ -5780,6 +5867,47 @@ impl Collector {
             out.has_exposure = true;
             out.exposure.sources.push(swept.coverage);
             out.exposure.samples.extend(swept.samples);
+        }
+        // The direct-map baseline emits whenever stored: its
+        // window closed at attach, so checkpoints preserve it
+        // exactly with no re-grade. The close side emits once
+        // its window closed too; at checkpoint time it is
+        // honestly absent. Gap specifics ride provenance
+        // evidence beside the coarse row reasons.
+        if let Some(stored) = self.direct_map.as_ref() {
+            if let Some(baseline) = stored.baseline.as_ref() {
+                let coverage = direct_map::build_traversal_coverage(
+                    &baseline.outcome,
+                    &baseline.profile_id,
+                    &baseline.platform_cell,
+                    &baseline.evidence_id,
+                );
+                let sample =
+                    direct_map::build_traversal_sample(&baseline.outcome, &baseline.evidence_id);
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+                out.exposure.samples.push(sample);
+                for line in &baseline.gap_evidence {
+                    Self::provenance(&mut out, "direct-map-census", line);
+                }
+            }
+            if self.end_ns >= self.attach_ns
+                && let Some(close) = stored.close.as_ref()
+            {
+                let coverage = direct_map::build_traversal_coverage(
+                    &close.outcome,
+                    &close.profile_id,
+                    &close.platform_cell,
+                    &close.evidence_id,
+                );
+                let sample = direct_map::build_traversal_sample(&close.outcome, &close.evidence_id);
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+                out.exposure.samples.push(sample);
+                for line in &close.gap_evidence {
+                    Self::provenance(&mut out, "direct-map-census", line);
+                }
+            }
         }
         // The mapping scan runs at close and stores facts
         // plus its read span; checkpoints assemble with no
@@ -8689,6 +8817,10 @@ mod tests {
             pool_root: tmp.as_str().to_string(),
             has_attempt: false,
             census_cell: "ordinary-linux".to_string(),
+            // The traversal reads fixture roots only: the bare
+            // tmp dir has no meta.txt, so both points refuse
+            // deterministically with no live-host reads.
+            direct_map_root: tmp.as_str().to_string(),
             ..Default::default()
         };
         let mut kernel = ScriptKernel::new();
@@ -8722,9 +8854,13 @@ mod tests {
         );
         let parsed = parse_session(session.as_bytes()).expect("parses");
         assert!(parsed.has_exposure);
-        assert_eq!(parsed.exposure.sources.len(), 1);
+        assert_eq!(parsed.exposure.sources.len(), 3);
         assert_eq!(parsed.exposure.sources[0].source_id, "sharing-census");
-        assert_eq!(parsed.exposure.samples.len(), 2);
+        assert_eq!(parsed.exposure.sources[1].source_id, "direct-map-census");
+        assert_eq!(parsed.exposure.sources[2].source_id, "direct-map-census");
+        assert_eq!(parsed.exposure.sources[1].status, "unavailable");
+        assert_eq!(parsed.exposure.sources[2].status, "unavailable");
+        assert_eq!(parsed.exposure.samples.len(), 4);
     }
 
     #[test]
@@ -10036,6 +10172,162 @@ mod tests {
         let note = collector.checkpoint(&mut writer, 1000);
         assert_eq!(note, "");
         assert_eq!(collector.end_ns, 0);
+    }
+
+    #[test]
+    fn assemble_direct_map_baseline_emits_ungated() {
+        // The attach baseline emits whenever stored: its window
+        // closed at attach, so no capture-window gate applies
+        // (checkpoints preserve it exactly, un-regraded).
+        use crate::capture::direct_map::{
+            ClassCounts, DirectMapStored, TRAVERSAL_BASELINE_HANDLE, TraversalOutcome,
+            TraversalRecord,
+        };
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.direct_map = Some(DirectMapStored {
+            baseline: Some(TraversalRecord {
+                outcome: TraversalOutcome {
+                    counts: ClassCounts {
+                        slots_4k: 10,
+                        leaves_2m: 2,
+                        leaves_1g: 0,
+                        unmapped: 5,
+                        enc_marked: 0,
+                    },
+                    visited_slots: 1039,
+                    range_slots: 1039,
+                    gaps: Vec::new(),
+                    wall_ms: 3,
+                    complete: true,
+                    start_ns: 100,
+                    end_ns: 3_000_100,
+                },
+                profile_id: "probe".to_string(),
+                platform_cell: "ordinary-linux".to_string(),
+                evidence_id: TRAVERSAL_BASELINE_HANDLE.to_string(),
+                gap_evidence: Vec::new(),
+            }),
+            close: None,
+        });
+        let session = collector.assemble().expect("assemble");
+        assert!(session.has_exposure);
+        let found = session
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "direct-map-census")
+            .expect("baseline row");
+        assert_eq!(found.phase, "observed");
+        assert_eq!(found.status, "available");
+        assert_eq!(found.window_start_ns, 100);
+        let sample = session
+            .exposure
+            .samples
+            .iter()
+            .find(|sample| sample.sample_id == TRAVERSAL_BASELINE_HANDLE)
+            .expect("baseline sample");
+        assert_eq!(sample.counts.len(), 5);
+    }
+
+    #[test]
+    fn assemble_direct_map_close_gated_on_window() {
+        // The close side emits once its window closed; with the
+        // window open it stays honestly absent.
+        use crate::capture::direct_map::{
+            DirectMapStored, TRAVERSAL_CLOSE_HANDLE, TraversalOutcome, TraversalRecord,
+        };
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.direct_map = Some(DirectMapStored {
+            baseline: None,
+            close: Some(TraversalRecord {
+                outcome: TraversalOutcome::refused("quarantined", 100, 200),
+                profile_id: "probe".to_string(),
+                platform_cell: "ordinary-linux".to_string(),
+                evidence_id: TRAVERSAL_CLOSE_HANDLE.to_string(),
+                gap_evidence: Vec::new(),
+            }),
+        });
+        let session = collector.assemble().expect("assemble");
+        assert!(
+            session
+                .exposure
+                .sources
+                .iter()
+                .all(|source| source.source_id != "direct-map-census"),
+            "open window withholds the close row"
+        );
+        collector.end_ns = 200;
+        let session = collector.assemble().expect("assemble");
+        assert!(
+            session
+                .exposure
+                .sources
+                .iter()
+                .any(|source| source.source_id == "direct-map-census"),
+            "closed window emits the close row"
+        );
+    }
+
+    #[test]
+    fn checkpoint_preserves_direct_map_baseline_exact() {
+        // The checkpoint preserves the attach baseline without
+        // re-grading it: its window already closed at attach,
+        // unlike the partial pool sweep beside it.
+        use crate::capture::direct_map::{
+            ClassCounts, DirectMapStored, TRAVERSAL_BASELINE_HANDLE, TraversalOutcome,
+            TraversalRecord,
+        };
+        let tmp = TestDir::create("memveil-checkpoint-census").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/checkpoint-baseline", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.session_id = "cap-100-4242".to_string();
+        collector.direct_map = Some(DirectMapStored {
+            baseline: Some(TraversalRecord {
+                outcome: TraversalOutcome {
+                    counts: ClassCounts {
+                        slots_4k: 10,
+                        leaves_2m: 2,
+                        leaves_1g: 0,
+                        unmapped: 5,
+                        enc_marked: 0,
+                    },
+                    visited_slots: 1039,
+                    range_slots: 1039,
+                    gaps: Vec::new(),
+                    wall_ms: 3,
+                    complete: true,
+                    start_ns: 100,
+                    end_ns: 3_000_100,
+                },
+                profile_id: "probe".to_string(),
+                platform_cell: "ordinary-linux".to_string(),
+                evidence_id: TRAVERSAL_BASELINE_HANDLE.to_string(),
+                gap_evidence: Vec::new(),
+            }),
+            close: None,
+        });
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
+        assert!(made.ok);
+        let note = collector.checkpoint(&mut writer, 1000);
+        assert_eq!(note, "");
+        let snap = parse_session(&writer.last_checkpoint).expect("checkpoint parses");
+        let found = snap
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "direct-map-census")
+            .expect("baseline preserved");
+        assert_eq!(found.status, "available");
+        assert_eq!(found.quality[DETAIL].status, "complete_for_scope");
     }
 
     #[test]

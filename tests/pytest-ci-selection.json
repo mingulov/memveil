@@ -66,6 +66,7 @@
     "tests/exposure/test_cli.py",
     "tests/exposure/test_context.py",
     "tests/exposure/test_contracts.py",
+    "tests/exposure/test_direct_map.py",
     "tests/exposure/test_dma.py",
     "tests/exposure/test_execution_rows.py",
     "tests/exposure/test_exposure_compare.py",

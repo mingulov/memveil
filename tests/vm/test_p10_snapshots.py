@@ -523,41 +523,50 @@ def test_input_digests_cover_journal_candidates():
 
 def test_census_pressure_row_drives_dma_workload():
     # B3: the pool sweep re-qualifies under real pool
-    # pressure. Fails until the row exists: mixed
-    # attempt-trace+census selection, the dma oracle
-    # inside the window, and debugfs pool snapshots
-    # bracketing the record for host-side judging.
+    # pressure: mixed attempt-trace+census selection, the
+    # dma oracle inside the window, and debugfs pool
+    # snapshots bracketing the record for host-side
+    # judging.
     text = _script_text()
     guard = '[ "$ROW" = "census-pressure" ]'
     assert guard in text, "missing census-pressure row"
     branch = text[text.index(guard):text.index("exit 0", text.index(guard))]
     assert "attempt-trace,census" in branch, branch[-600:]
     assert "memveil_dma_oracle.ko" in branch, branch[-600:]
-    assert "oracle-pool-before" in branch, branch[-600:]
-    assert "oracle-pool-after" in branch, branch[-600:]
+    assert "snap_pool_inputs before" in branch, branch[-600:]
+    assert "snap_pool_inputs after" in branch, branch[-600:]
+    helper = text[text.index("snap_pool_inputs() {"):text.index(
+        "snap_directmap_inputs() {")]
+    assert "oracle-pool-$1" in helper, helper[-400:]
+    assert "io_tlb_used_hiwater" in helper, helper[-400:]
 
 
 def test_census_directmap_row_brackets_owned_cycle():
     # B3: the direct-map row drives the owned share/restore
     # cycle inside a census window with DirectMap brackets
-    # and the oracle ledger for host-side judging. Fails
-    # until the row exists.
+    # and the oracle ledger for host-side judging.
     text = _script_text()
     guard = '[ "$ROW" = "census-directmap" ]'
     assert guard in text, "missing census-directmap row"
     branch = text[text.index(guard):text.index("exit 0", text.index(guard))]
     assert "memveil_exposure_oracle.ko" in branch, branch[-600:]
-    assert "oracle-directmap-before" in branch, branch[-600:]
-    assert "oracle-directmap-after" in branch, branch[-600:]
-    assert "oracle-ledger" in branch, branch[-600:]
+    assert "snap_directmap_inputs before" in branch, branch[-600:]
+    assert "snap_directmap_inputs after" in branch, branch[-600:]
+    assert "oracle-ledger-share" in branch, branch[-600:]
+    assert "oracle-ledger-restore" in branch, branch[-600:]
+    helper = text[text.index("snap_directmap_inputs() {"):]
+    helper = helper[:helper.index("\n}\n")]
+    assert "oracle-directmap-$1" in helper, helper[-400:]
+    assert "No kallsyms" in helper, helper[-400:]
 
 
 def test_census_directmap_denied_row_withholds_kallsyms():
     # B3: the denied row proves denied traversal reads
     # unknown (never zero) with the pool sweep exact
-    # beside it. Fails until the row exists.
+    # beside it.
     text = _script_text()
     guard = '[ "$ROW" = "census-directmap-denied" ]'
     assert guard in text, "missing census-directmap-denied row"
     branch = text[text.index(guard):text.index("exit 0", text.index(guard))]
     assert "kptr_restrict" in branch, branch[-600:]
+    assert "oracle-kallsyms-hidden" in branch, branch[-600:]

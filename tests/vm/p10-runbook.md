@@ -25,14 +25,16 @@ of this runbook.
   attachment and output creation during the run.
 - A release build from a clean tree:
   `cargo build --release --locked` with the pinned toolchain.
-- The oracle module built for the host kernel (it is
+- The oracle modules built for the host kernel (they are
   generated, never committed):
   `make -C /lib/modules/$(uname -r)/build M=$PWD/tests/kernel modules`
   (override `KDIR` when the guest kernel differs). Per run,
-  check its vermagic names the booted kernel before staging:
+  check each vermagic names the booted kernel before staging:
   `modinfo -F vermagic tests/kernel/memveil_dma_oracle.ko`
-  must start with `uname -r` (trailing flags vary).
-  Rebuild when the host kernel moves.
+  and `modinfo -F vermagic
+  tests/kernel/memveil_exposure_oracle.ko` must start with
+  `uname -r` (trailing flags vary). Rebuild when the host
+  kernel moves.
 
 ## Staging (per run, under `build/vm/p10-<row>/`)
 
@@ -40,6 +42,7 @@ of this runbook.
 share/
   memveil                     release binary copy (executable)
   memveil_dma_oracle.ko       oracle module copy
+  memveil_exposure_oracle.ko  exposure oracle module copy
   profiles/battery-profile.json   bound profile copy
   profiles/manifest.txt       names exactly battery-profile.json
   profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json
@@ -70,8 +73,8 @@ io-disk.img                   fresh 2G raw scratch disk, sparse
 ```
 
 Record `sha256sum` of every staged input before booting; the
-guest re-records the binary, module, profile, manifest,
-row-script, and scratch-expect digests into
+guest re-records the binary, both modules, profile,
+manifest, row-script, and scratch-expect digests into
 `out/<row>/input-digests`, and the host compares both
 sets. Re-run the plain release build
 immediately before staging and re-verify the binary digest:
@@ -105,6 +108,8 @@ vng --run --user root --memory 4G --cpus 2 \
 `<row>` is `attempt`, `lifecycle`, `copy`, `census`,
 `mapping`, `context`, `context-transient`,
 `context-denied`, `context-gap-change`,
+`census-pressure`, `census-directmap`,
+`census-directmap-denied`,
 `refuse-<capability-id>`,
 `refuse-mixed-<id>+<id>[+<id>...]`,
 `refuse-journal-default`,
@@ -141,9 +146,10 @@ short pointer so the kernel command line never truncates.
   trigger.
 - Snapshot rows (`census`, `mapping`): `record --duration 12`
   with `--capability`, no module, no tracepoint. The
-  `census` row is smoke evidence only: full census
-  acceptance needs the pool-pressure oracle, which stays
-  open until its row runs. The `mapping` row brackets
+  `census` row is smoke evidence only: pool-sweep
+  acceptance runs on the `census-pressure` row and
+  traversal acceptance on the `census-directmap` rows.
+  The `mapping` row brackets
   the record with independent oracle snapshots of every
   scan input (`/proc/iomem` text plus PCI and DAX sysfs
   listings, before and after); the host judges the
@@ -215,6 +221,38 @@ short pointer so the kernel command line never truncates.
   restores with content verified after. The denied
   control reads unknown with no loss; every other
   control reads exact. The row uses no scratch disk.
+- Pressure row (`census-pressure`): background mixed
+  `record --duration 25 --capability
+  attempt-trace,census` with the dma oracle workload
+  (300 ops) inside its window, mirroring the DMA rows
+  (tracepoint arm, `dmesg` oracle logs, tracepoint
+  count, `rmmod` after the record exits). Debugfs pool
+  snapshots bracket the record (before at readiness,
+  after at exit while the held mapping still pins the
+  final pool state). The host judges the pool classes
+  against the after-snapshot and the event classes
+  against the tracepoint/ledger. No scratch disk.
+- Direct-map row (`census-directmap`): background
+  census-only 25 s record with the exposure oracle
+  share/restore cycle inside its window. After
+  readiness the script stages the exposure oracle
+  (`mv_exposure_oracle_arm=1`, a boot-unique epoch,
+  16 owned pages), snapshots DirectMap, drives
+  `share`, snapshots DirectMap plus the ledger, drives
+  `restore`, snapshots DirectMap plus the ledger
+  again, then awaits the record exit and unloads the
+  module. DirectMap/iomem brackets plus both ledgers
+  export for host-side judging; no kallsyms content
+  ever exports. No scratch disk, no tracepoint.
+- Traversal-denied row (`census-directmap-denied`):
+  foreground census-only 12 s record as root with
+  `kptr_restrict=2` hiding kallsyms addresses for the
+  whole window (saved value restored after, verified).
+  The kptr state plus a hidden-address proof (the
+  three traversal symbols reading zero) export beside
+  the capture; the traversal row must read unavailable
+  with its denial reason while the pool sweep beside
+  it reads exact. No scratch disk.
 - Refusal rows (`refuse-<id>`, `refuse-mixed-<a>+<b>`):
   `record --duration 5` with the selection, expecting
   exit 3 with no output created and no attachment. The
@@ -291,6 +329,26 @@ short pointer so the kernel command line never truncates.
   design gaps, and the coverage residual names
   them); no fact interpolates across a recorded
   interval gap.
+- Pool oracle (pressure row): the before/after debugfs
+  counter snapshots. The host converts slots to bytes
+  with the kernel-fixed slot size and requires the
+  swept pool classes to equal the after-snapshot
+  exactly; hiwater above zero proves pressure
+  happened; event classes judge against the
+  tracepoint/ledger like the DMA rows.
+- Direct-map oracle: the oracle sysfs ledgers (epoch,
+  ordinal, object, direction, pages, result per
+  conversion) plus the DirectMap/iomem brackets. The
+  host re-derives the planned slot span from the
+  System RAM ranges with its own rules (never the
+  collector's), requires both traversals complete
+  within 1 s with structural classes exact against
+  the brackets, and requires the owned-cycle deltas
+  exact against the ledger (on ordinary hosts the
+  `set_memory` cycle is a direct-map no-op, so exact
+  0/0 with reason passes); back-to-back idle sweeps
+  agree within 1%; the denied row reads unavailable
+  with `access-denied` while its sweep reads exact.
 - The guest script never judges; every row is judged
   host-side from the exports against these oracles.
 
@@ -305,7 +363,12 @@ short pointer so the kernel command line never truncates.
   rows), `oracle-iomem-*` + `oracle-pci-*` +
   `oracle-dax-*` (mapping and context rows),
   `oracle-swaps-*` + `oracle-*-before/after` +
-  `timeline` (context row), `session.json` +
+  `timeline` (context row), `oracle-pool-before/after`
+  (pressure row), `oracle-directmap-before/share/after`
+  + `oracle-iomem-ram-*` + `oracle-ledger-share/restore`
+  + `oracle-epoch` + `timeline` (direct-map row),
+  `oracle-kptr` + `oracle-kallsyms-hidden` (denied
+  traversal row), `session.json` +
   `events.ndjson` when produced.
 - Host verifies: staged-vs-guest input digests equal;
   oracle op count is 300 with zero failures; memveil
@@ -315,7 +378,11 @@ short pointer so the kernel command line never truncates.
   exit-release; copy: per-direction executed bytes equal
   the witness verified sums); mapping and context facts
   equal their independent oracles exactly per the rules
-  above; integrity verifies on report.
+  above; pressure pool classes equal the after-snapshot
+  exactly with hiwater above zero; direct-map
+  traversals complete within 1 s with structural
+  classes exact and owned-cycle deltas exact per the
+  oracle rules above; integrity verifies on report.
 - Host verifies each refusal row: exit 3, the
   selection-specific stderr lines below, `output-state`
   `absent` (a present dir, with or without `session.json`,

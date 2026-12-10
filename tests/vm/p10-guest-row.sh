@@ -328,6 +328,46 @@ snap_mapping_inputs() {
     snap_bus_dir /sys/bus/dax/devices "$OUT/oracle-dax-$1"
 }
 
+pool_counter_line() {
+    # $1=file $2=label: one `label=value` line with
+    # DENIED/ABSENT markers (snap_file semantics inline).
+    if [ -r "$1" ]; then
+        echo "$2=$(cat "$1" 2>/dev/null)"
+    elif [ -e "$1" ]; then
+        echo "$2=DENIED"
+    else
+        echo "$2=ABSENT"
+    fi
+}
+
+snap_pool_inputs() {
+    # $1=tag: snapshot the SWIOTLB debugfs pool counters
+    # (used/nslabs/hiwater lines) for the host-side pool
+    # oracle.
+    {
+        pool_counter_line /sys/kernel/debug/swiotlb/io_tlb_used used
+        pool_counter_line /sys/kernel/debug/swiotlb/io_tlb_nslabs nslabs
+        pool_counter_line /sys/kernel/debug/swiotlb/io_tlb_used_hiwater hiwater
+    } > "$OUT/oracle-pool-$1" || row_fail "pool snapshot failed"
+}
+
+snap_directmap_inputs() {
+    # $1=tag: snapshot the direct-map oracle inputs (the
+    # kernel DirectMap accounting plus the System RAM
+    # ranges the traversal plans from). No kallsyms
+    # content ever exports: addresses stay in the guest.
+    if grep DirectMap /proc/meminfo > "$OUT/oracle-directmap-$1" 2> /dev/null; then
+        :
+    else
+        row_fail "directmap snapshot failed"
+    fi
+    if grep "System RAM" /proc/iomem > "$OUT/oracle-iomem-ram-$1" 2> /dev/null; then
+        :
+    else
+        row_fail "iomem-ram snapshot failed"
+    fi
+}
+
 snap_context_inputs() {
     # $1=tag: snapshot every context control file for
     # the host-side oracle.
@@ -454,7 +494,7 @@ else
     echo "absent" > "$OUT/identity-config-sha256"
 fi
 (
-    cd "$SHARE" && sha256sum memveil memveil_dma_oracle.ko \
+    cd "$SHARE" && sha256sum memveil memveil_dma_oracle.ko memveil_exposure_oracle.ko \
         profiles/battery-profile.json profiles/manifest.txt \
         profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json \
         profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json \
@@ -465,7 +505,7 @@ case "$ROW" in
     attempt|lifecycle|copy)
         NEED_ORACLE=1
         ;;
-    census|mapping|context|context-transient|context-denied|context-gap-change)
+    census|mapping|context|context-transient|context-denied|context-gap-change|census-pressure|census-directmap|census-directmap-denied)
         NEED_ORACLE=0
         ;;
     refuse-*)
@@ -477,7 +517,7 @@ case "$ROW" in
 esac
 
 case "$ROW" in
-    census|mapping|context|context-transient|context-denied|context-gap-change) ;;
+    census|mapping|context|context-transient|context-denied|context-gap-change|census-pressure|census-directmap|census-directmap-denied) ;;
     *) command -v strace >/dev/null 2>&1 \
         || fail "strace missing: attach/output unobservable" ;;
 esac
@@ -1163,6 +1203,240 @@ if [ "$ROW" = "context-denied" ]; then
         cp "$DENIED_CAP/session.json" "$DENIED_CAP/events.ndjson" \
             "$SHARE/out/$ROW/" 2> /dev/null \
             || fail_denied "capture copy-out failed"
+    fi
+    echo "p10-guest-row: $ROW done, record exit $(cat "$OUT/record.exit")"
+    exit 0
+fi
+if [ "$ROW" = "census-pressure" ]; then
+    # 2e. Pressure row: background mixed attempt+census
+    # record with the dma oracle workload inside its
+    # window. The pool sweep re-qualifies on non-idle
+    # truth: debugfs pool snapshots bracket the record,
+    # and the tracepoint plus dmesg ledger judge the
+    # event classes. This branch owns its copy-out and
+    # exits; the sections after it never run.
+    [ -f "$SHARE/memveil_dma_oracle.ko" ] || \
+        fail "oracle module missing"
+    TR=/sys/kernel/tracing
+    [ -d "$TR/events/swiotlb" ] || \
+        fail "swiotlb trace events absent"
+    ORACLE_LOADED=0
+    fail_pressure() {
+        if [ "$ORACLE_LOADED" = 1 ]; then
+            rmmod memveil_dma_oracle 2> /dev/null || true
+        fi
+        fail "$1"
+    }
+    row_fail() { fail_pressure "$1"; }
+    snap_pool_inputs before
+    # shellcheck disable=SC2086
+    $RECORD_ARGV --duration 25 --output "$CAP" \
+        --capability attempt-trace,census \
+        > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
+    REC=$!
+    READY=0
+    for _ in $(seq 60); do
+        if grep -q "ready session=" "$OUT/record.stdout" \
+                2> /dev/null; then
+            READY=1
+            break
+        fi
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if [ "$READY" != 1 ]; then
+        if kill -0 "$REC" 2> /dev/null; then
+            stop_tracer_tree "$REC"
+            fail_pressure "record never reached readiness"
+        fi
+        wait "$REC"
+        fail_pressure "record exited $? before readiness: $(tail -c 300 "$OUT/record.stderr")"
+    fi
+    echo 0 > "$TR/tracing_on" || fail_pressure "tracing off failed"
+    echo > "$TR/trace" || fail_pressure "trace clear failed"
+    echo 1 > "$TR/events/swiotlb/swiotlb_bounced/enable" \
+        || fail_pressure "tracepoint enable failed"
+    echo 1 > "$TR/tracing_on" || fail_pressure "tracing on failed"
+    insmod "$SHARE/memveil_dma_oracle.ko" mv_oracle_arm=1 \
+        mv_oracle_ops=300 mv_oracle_delay_ms=20 \
+        || fail_pressure "insmod oracle failed"
+    ORACLE_LOADED=1
+    for _ in $(seq 150); do
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if kill -0 "$REC" 2> /dev/null; then
+        fail_pressure "record hung past its window"
+    fi
+    wait "$REC"
+    echo "$?" > "$OUT/record.exit"
+    echo 0 > "$TR/tracing_on" || fail_pressure "tracing off failed"
+    echo 0 > "$TR/events/swiotlb/swiotlb_bounced/enable" \
+        || fail_pressure "tracepoint disable failed"
+    dmesg | grep "mv-oracle:" > "$OUT/oracle.log" \
+        || fail_pressure "dmesg oracle snapshot failed"
+    grep -c "swiotlb_bounced:" "$TR/trace" \
+        > "$OUT/tracepoint-count" \
+        || fail_pressure "tracepoint count failed"
+    # Pool truth before rmmod: the held mapping still pins
+    # the final pool state the sweep read at close.
+    snap_pool_inputs after
+    rmmod memveil_dma_oracle || fail_pressure "rmmod oracle failed"
+    ORACLE_LOADED=0
+    dmesg | grep "mv-oracle:" > "$OUT/oracle-exit.log" \
+        || fail_pressure "dmesg exit snapshot failed"
+    READY_COUNT=$(grep -c "ready session=" "$OUT/record.stdout" \
+        2> /dev/null || true)
+    echo "ready_lines=$READY_COUNT" > "$OUT/attach-state" \
+        || fail_pressure "attach-state failed"
+    mkdir -p "$SHARE/out" || fail_pressure "cannot create share out dir"
+    cp -r "$OUT" "$SHARE/out/$ROW" || fail_pressure "copy-out failed"
+    if [ -f "$CAP/session.json" ]; then
+        cp "$CAP/session.json" "$CAP/events.ndjson" \
+            "$SHARE/out/$ROW/" 2> /dev/null \
+            || fail_pressure "capture copy-out failed"
+    fi
+    echo "p10-guest-row: $ROW done, record exit $(cat "$OUT/record.exit")"
+    exit 0
+fi
+if [ "$ROW" = "census-directmap" ]; then
+    # 2f. Direct-map row: background census record with the
+    # exposure oracle share/restore cycle inside its
+    # window. DirectMap brackets plus the oracle ledger
+    # judge the owned-cycle deltas host-side. This branch
+    # owns its copy-out and exits; the sections after it
+    # never run.
+    [ -f "$SHARE/memveil_exposure_oracle.ko" ] || \
+        fail "exposure oracle module missing"
+    EXPOSURE_LOADED=0
+    fail_directmap() {
+        if [ "$EXPOSURE_LOADED" = 1 ]; then
+            rmmod memveil_exposure_oracle 2> /dev/null || true
+        fi
+        fail "$1"
+    }
+    row_fail() { fail_directmap "$1"; }
+    # shellcheck disable=SC2086
+    $RECORD_ARGV --duration 25 --output "$CAP" \
+        --capability census \
+        > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
+    REC=$!
+    READY=0
+    for _ in $(seq 60); do
+        if grep -q "ready session=" "$OUT/record.stdout" \
+                2> /dev/null; then
+            READY=1
+            break
+        fi
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if [ "$READY" != 1 ]; then
+        if kill -0 "$REC" 2> /dev/null; then
+            stop_tracer_tree "$REC"
+            fail_directmap "record never reached readiness"
+        fi
+        wait "$REC"
+        fail_directmap "record exited $? before readiness: $(tail -c 300 "$OUT/record.stderr")"
+    fi
+    EPOCH=$(date +%s%N)
+    insmod "$SHARE/memveil_exposure_oracle.ko" mv_exposure_oracle_arm=1 \
+        mv_exposure_oracle_epoch="$EPOCH" mv_exposure_oracle_pages=16 \
+        || fail_directmap "insmod exposure oracle failed"
+    EXPOSURE_LOADED=1
+    SYS=/sys/module/memveil_exposure_oracle/parameters
+    echo "epoch=$EPOCH" > "$OUT/oracle-epoch" \
+        || fail_directmap "epoch note failed"
+    snap_directmap_inputs before
+    echo share > "$SYS/command" || fail_directmap "oracle share failed"
+    echo "share uptime=$(guest_uptime)" > "$OUT/timeline" \
+        || fail_directmap "timeline failed"
+    snap_directmap_inputs share
+    cat "$SYS/ledger" > "$OUT/oracle-ledger-share" \
+        || fail_directmap "share ledger failed"
+    echo restore > "$SYS/command" || fail_directmap "oracle restore failed"
+    echo "restore uptime=$(guest_uptime)" >> "$OUT/timeline" \
+        || fail_directmap "timeline failed"
+    snap_directmap_inputs after
+    cat "$SYS/ledger" > "$OUT/oracle-ledger-restore" \
+        || fail_directmap "restore ledger failed"
+    cp "$OUT/oracle-ledger-restore" "$OUT/oracle-ledger" \
+        || fail_directmap "ledger export failed"
+    for _ in $(seq 150); do
+        if ! kill -0 "$REC" 2> /dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if kill -0 "$REC" 2> /dev/null; then
+        fail_directmap "record hung past its window"
+    fi
+    wait "$REC"
+    echo "$?" > "$OUT/record.exit"
+    rmmod memveil_exposure_oracle || fail_directmap "rmmod oracle failed"
+    EXPOSURE_LOADED=0
+    READY_COUNT=$(grep -c "ready session=" "$OUT/record.stdout" \
+        2> /dev/null || true)
+    echo "ready_lines=$READY_COUNT" > "$OUT/attach-state" \
+        || fail_directmap "attach-state failed"
+    mkdir -p "$SHARE/out" || fail_directmap "cannot create share out dir"
+    cp -r "$OUT" "$SHARE/out/$ROW" || fail_directmap "copy-out failed"
+    if [ -f "$CAP/session.json" ]; then
+        cp "$CAP/session.json" "$CAP/events.ndjson" \
+            "$SHARE/out/$ROW/" 2> /dev/null \
+            || fail_directmap "capture copy-out failed"
+    fi
+    echo "p10-guest-row: $ROW done, record exit $(cat "$OUT/record.exit")"
+    exit 0
+fi
+if [ "$ROW" = "census-directmap-denied" ]; then
+    # 2g. Denied row: foreground census record with
+    # kptr_restrict=2 hiding kallsyms addresses. The
+    # traversal row reads unavailable with its denial
+    # reason while the pool sweep beside it reads exact.
+    # This branch owns its copy-out and exits; the
+    # sections after it never run.
+    KPTR=/proc/sys/kernel/kptr_restrict
+    [ -f "$KPTR" ] || fail "kptr_restrict absent: denial untestable"
+    KPTR_SAVED=$(cat "$KPTR" 2>/dev/null) || fail "kptr read failed"
+    kptr_cleanup() {
+        echo "$KPTR_SAVED" > "$KPTR" 2> /dev/null || true
+    }
+    fail_kptr() {
+        kptr_cleanup
+        fail "$1"
+    }
+    row_fail() { fail_kptr "$1"; }
+    echo "kptr-before=$KPTR_SAVED" > "$OUT/oracle-kptr" \
+        || fail_kptr "kptr note failed"
+    echo 2 > "$KPTR" || fail_kptr "kptr_restrict=2 failed"
+    grep -E " (init_top_pgt|page_offset_base|sme_me_mask)$" /proc/kallsyms \
+        > "$OUT/oracle-kallsyms-hidden" 2> /dev/null \
+        || fail_kptr "kallsyms hidden proof failed"
+    # shellcheck disable=SC2086
+    $RECORD_ARGV --duration 12 --output "$CAP" \
+        --capability census \
+        > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+    echo "$?" > "$OUT/record.exit"
+    kptr_cleanup
+    echo "kptr-after=$(cat "$KPTR" 2>/dev/null)" >> "$OUT/oracle-kptr" \
+        || fail_kptr "kptr note failed"
+    READY_COUNT=$(grep -c "ready session=" "$OUT/record.stdout" \
+        2> /dev/null || true)
+    echo "ready_lines=$READY_COUNT" > "$OUT/attach-state" \
+        || fail_kptr "attach-state failed"
+    mkdir -p "$SHARE/out" || fail_kptr "cannot create share out dir"
+    cp -r "$OUT" "$SHARE/out/$ROW" || fail_kptr "copy-out failed"
+    if [ -f "$CAP/session.json" ]; then
+        cp "$CAP/session.json" "$CAP/events.ndjson" \
+            "$SHARE/out/$ROW/" 2> /dev/null \
+            || fail_kptr "capture copy-out failed"
     fi
     echo "p10-guest-row: $ROW done, record exit $(cat "$OUT/record.exit")"
     exit 0

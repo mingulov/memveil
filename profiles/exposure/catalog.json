@@ -702,6 +702,28 @@
         }
       },
       {
+        "key": "census-direct-map-census-ordinary-linux-7.2-pos",
+        "revision": 1,
+        "id": "census-direct-map-census-ordinary-linux-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "census",
+        "source": "direct-map-census",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Attach baseline plus close re-measurement complete within 1 s; structural classes exact vs DirectMap brackets; owned share/restore deltas exact vs ledger (ordinary CPA no-op reads exact 0/0 with reason); idle repeatability within 1%; denied reads omit as unknown, never zero.",
+        "evidence": {
+          "workload": "census-directmap P10 row (exposure oracle share/restore inside a census window) plus the census-directmap-denied kptr row",
+          "oracle": "oracle sysfs ledger plus guest DirectMap/iomem brackets re-classified host-side, never the collector"
+        }
+      },
+      {
         "key": "mapping-inventory-mapping-inventory-scan-ordinary-linux-7.2-pos",
         "revision": 1,
         "id": "mapping-inventory-mapping-inventory-scan-ordinary-linux-7.2-pos-r1",

@@ -18,8 +18,14 @@ The `census`, `mapping-inventory`, and
 `record --capability census` runs a hookless
 sweep on profiles that declare it (candidate status:
 pool files and event counts are read passively,
-semantics unproven) and writes a 0.3.0 session with a
-coverage row plus byte and count baseline samples,
+semantics unproven) plus a direct-map traversal
+(attach-time interval baseline and close-time
+re-measurement over guest page tables, reconciled
+into exact per-class deltas; needs BPF plus readable
+kallsyms and 4-level paging, degrades per source)
+and writes a 0.3.0 session with sweep and traversal
+coverage rows plus byte, count, and traversal
+baseline samples,
 `record --capability mapping-inventory` runs a hookless
 mapping scan on profiles that declare it (candidate
 status: `/proc/iomem` and bus listings are read
@@ -125,9 +131,10 @@ no unsealed sidecar can supply policy evidence, and
 quality stays independent per detail, aggregate,
 identity, baseline and terminal channel. Scans stay
 bounded: 65,536 live objects, 262,144 reference edges,
-1,048,576 visited entries and 65,536 returned records
-per inventory scan, with census inside one second on
-its admitted reference cell.
+8,388,608 visited entries and 8,388,608 returned
+records per scan (the direct-map traversal visited
+cap; smaller scans use small fractions), with census
+inside one second on its admitted reference cell.
 
 Policy evaluation binds records to the snapshot's own
 capture id and requires a sealed stream, a settled

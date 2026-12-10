@@ -894,6 +894,21 @@ fn smoke_source_status_bytes(raw: &[u8], source_id: &str) -> Option<String> {
         .map(|source| source.status.clone())
 }
 
+/// Every coverage status for one source id, in row order:
+/// multi-row sources (the traversal baseline plus close)
+/// mint on any usable row, never on the first alone.
+fn smoke_source_statuses_bytes(raw: &[u8], source_id: &str) -> Vec<String> {
+    parse_session(raw).map_or(Vec::new(), |session| {
+        session
+            .exposure
+            .sources
+            .iter()
+            .filter(|source| source.source_id == source_id)
+            .map(|source| source.status.clone())
+            .collect()
+    })
+}
+
 /// True when already-bound session bytes show a usable
 /// context observation: an available or partial
 /// egress-controls row plus a persisted usable fact.
@@ -1122,22 +1137,30 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
                 format!("layout holds; {smoke}"),
             ));
         } else if cap == CAP_CENSUS {
-            // Hookless census has no signatures to hold:
-            // the receipt certifies observed coverage, so
-            // a smoke that observed nothing usable mints
-            // nothing.
-            match smoke_source_status_bytes(&session_raw, "sharing-census") {
-                Some(status) if status == "available" || status == "partial" => {
-                    caps.push(CapQualification::new(
-                        cap.clone(),
-                        format!("sweep observed, coverage {status}; {smoke}"),
-                    ));
-                }
-                _ => {
-                    return qualify_failed(
-                        "smoke observed no usable census evidence: coverage unavailable or missing",
-                    );
-                }
+            // Census has no signatures to hold: the receipt
+            // certifies observed coverage, so a smoke that
+            // observed nothing usable mints nothing. The sweep
+            // and the traversal degrade independently, so
+            // either usable row mints, naming both rows.
+            let sweep = smoke_source_statuses_bytes(&session_raw, "sharing-census");
+            let traversal = smoke_source_statuses_bytes(&session_raw, "direct-map-census");
+            let usable = |rows: &[String]| {
+                rows.iter()
+                    .any(|status| status == "available" || status == "partial")
+            };
+            if usable(&sweep) || usable(&traversal) {
+                caps.push(CapQualification::new(
+                    cap.clone(),
+                    format!(
+                        "census observed, sweep [{}]; traversal [{}]; {smoke}",
+                        sweep.join("+"),
+                        traversal.join("+"),
+                    ),
+                ));
+            } else {
+                return qualify_failed(
+                    "smoke observed no usable census evidence: coverage unavailable or missing",
+                );
             }
         } else if cap == CAP_MAPPING_INVENTORY {
             // Hookless mapping mints on observed scans
@@ -1280,7 +1303,7 @@ mod tests {
         EXIT_REFUSAL, QualifyOptions, missing_channel_object, parse_qualify_args,
         plan_qualification, publish_receipt, qualify_usage, run_qualify_with, smoke_bridge_hash,
         smoke_census_status, smoke_context_status, smoke_mapping_status, smoke_note_for,
-        smoke_object_hash, smoke_shutdown_ok,
+        smoke_object_hash, smoke_shutdown_ok, smoke_source_statuses_bytes,
     };
     use crate::capture::run::decide_record;
     use crate::platform::artifact_files::{open_bridge_snapshot, open_object_snapshot};
@@ -1872,6 +1895,44 @@ mod tests {
             Some("partial".to_string())
         );
         assert_eq!(smoke_census_status(&repo("tests/fixtures/attempts")), None);
+    }
+
+    #[test]
+    fn smoke_source_statuses_reads_rows_in_order() {
+        // Multi-row sources read every row in order: the mint
+        // gate judges any usable row, never the first alone.
+        let raw = read_host_file(
+            &repo("tests/fixtures/reader/exposure-030-live-a/session.json"),
+            "session",
+            8388608,
+        )
+        .expect("read fixture");
+        assert_eq!(
+            smoke_source_statuses_bytes(&raw, "sharing-census"),
+            vec!["partial".to_string()]
+        );
+        assert!(smoke_source_statuses_bytes(&raw, "direct-map-census").is_empty());
+        let text = String::from_utf8(raw).expect("utf-8");
+        let direct = "{\"source_id\":\"direct-map-census\",\"capability\":\"census\",\
+            \"profile_id\":\"linux-x86_64-7.0-reference\",\"subject_id\":\"guest-direct-map\",\
+            \"platform_cell\":\"ordinary-linux\",\"address_namespace\":\"guest_physical\",\
+            \"phase\":\"observed\",\"status\":\"available\",\"reason\":\"none\",\
+            \"window\":{\"start_ns\":\"3171267887585000\",\"end_ns\":\"3171267897585000\"},\
+            \"quality\":{\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":null},\
+            \"aggregate\":{\"status\":\"complete_for_scope\",\"loss_count\":null},\
+            \"identity\":{\"status\":\"complete_for_scope\",\"loss_count\":null},\
+            \"baseline\":{\"status\":\"complete_for_scope\",\"loss_count\":null},\
+            \"terminal\":{\"status\":\"complete_for_scope\",\"loss_count\":null}}},";
+        let patched = text.replacen("\"sources\":[", &format!("\"sources\":[{direct}"), 1);
+        assert_ne!(patched, text);
+        assert_eq!(
+            smoke_source_statuses_bytes(patched.as_bytes(), "direct-map-census"),
+            vec!["available".to_string()]
+        );
+        assert_eq!(
+            smoke_source_statuses_bytes(patched.as_bytes(), "sharing-census"),
+            vec!["partial".to_string()]
+        );
     }
 
     #[test]

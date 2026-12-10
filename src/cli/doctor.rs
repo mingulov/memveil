@@ -1086,6 +1086,31 @@ fn decide_doctor_whole(
 /// The loader links statically, so an empty bridge is the normal case,
 /// not a load failure: the bridge override only binds receipts through
 /// the admission hash.
+/// Census traversal readiness lines (passive): input
+/// resolvability plus the lockdown hard block. Display only:
+/// unreadiness degrades the traversal row at capture time,
+/// never the census row itself.
+fn traversal_readiness_lines(reader: &EvidenceReader, lockdown_mode: &str) -> Vec<String> {
+    if lockdown_mode == "confidentiality" {
+        return vec![
+            "traversal refused under lockdown=confidentiality: BPF is blocked".to_string(),
+        ];
+    }
+    match crate::capture::direct_map::resolve_inputs(reader) {
+        Ok(_) => vec![
+            "traversal ready: iomem span, 4-level paging, and page-table symbols resolvable"
+                .to_string(),
+        ],
+        Err(refusal) => {
+            let specific = refusal
+                .detail
+                .strip_prefix("direct-map-census: ")
+                .unwrap_or(&refusal.detail);
+            vec![format!("traversal {}: {specific}", refusal.reason)]
+        }
+    }
+}
+
 pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     // Selection refusals precede journal dispatch, like
     // record: every refused set — unwired requests without
@@ -1447,6 +1472,20 @@ fn assess_doctor_inner(
                 "attempt loss counts are a lower bound before 6.7: trace_call_bpf skipped programs without counting them"
                     .to_string(),
             );
+        }
+        if entry.id == CAP_CENSUS && entry.evidence.len() < 64 {
+            // Per-row profile attribution: the row names the
+            // profile that admitted it (explicit or default),
+            // never just the summary's first covering profile.
+            entry.evidence.push(format!(
+                "admitted under profile {} ({})",
+                pick.profile.profile_id, pick.kind
+            ));
+            for line in traversal_readiness_lines(&reader, &out.lockdown.mode) {
+                if entry.evidence.len() < 64 {
+                    entry.evidence.push(line);
+                }
+            }
         }
         out.caps.push(entry);
     }
@@ -4838,6 +4877,96 @@ mod tests {
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "census");
         assert_eq!(rep.caps[0].status, "available-load-unchecked");
+    }
+
+    #[test]
+    fn doctor2_census_row_attributes_profile_and_traversal() {
+        // B3 per-row attribution: the census row names the
+        // profile that admitted it plus the traversal
+        // readiness. The fixture lacks traversal inputs, so
+        // readiness degrades honestly while the row stays
+        // usable (per-source degradation is display-only).
+        let ordinary = doctor2_opts(
+            fx("ordinary-7.0"),
+            profiles_dir(),
+            "census",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&ordinary);
+        assert_eq!(rep.caps.len(), 1);
+        let row = &rep.caps[0];
+        assert_ne!(row.status, "unsupported");
+        assert!(
+            row.evidence
+                .iter()
+                .any(|line| line.starts_with("admitted under profile ")
+                    && line.contains("linux-x86_64-7.0-reference")),
+            "profile attribution missing: {row:?}"
+        );
+        assert!(
+            row.evidence
+                .iter()
+                .any(|line| line.starts_with("traversal ")),
+            "traversal readiness missing: {row:?}"
+        );
+        assert!(
+            row.evidence
+                .iter()
+                .any(|line| line.contains("iomem absent")),
+            "absent iomem must read absent, never denied: {row:?}"
+        );
+    }
+
+    #[test]
+    fn doctor2_census_traversal_ready_on_full_inputs() {
+        // With iomem, 4-level paging, and resolvable symbols
+        // the census row reports traversal readiness.
+        use crate::platform::test_support::TestDir;
+        let tmp = TestDir::create("memveil-doctor-traversal").expect("scratch");
+        let root = tmp.as_str();
+        std::fs::create_dir_all(format!("{root}/proc")).expect("proc dir");
+        std::fs::write(
+            format!("{root}/meta.txt"),
+            "arch=x86_64\nrelease=7.2.13\neuid=0\n",
+        )
+        .expect("meta");
+        std::fs::write(
+            format!("{root}/proc/iomem"),
+            "00001000-0009fbff : System RAM\n00100000-13fffffff : System RAM\n",
+        )
+        .expect("iomem");
+        std::fs::write(
+            format!("{root}/proc/cpuinfo"),
+            "processor\t: 0\nflags\t\t: fpu pse hypervisor\n\n",
+        )
+        .expect("cpuinfo");
+        std::fs::write(
+            format!("{root}/proc/kallsyms"),
+            "ffffffff9a01b000 t init_top_pgt\n\
+            ffffffff9c234000 d page_offset_base\n\
+            0000000000000000 d sme_me_mask\n",
+        )
+        .expect("kallsyms");
+        let full = doctor2_opts(
+            root.to_string(),
+            profiles_dir(),
+            "census",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&full);
+        assert_eq!(rep.caps.len(), 1);
+        assert!(
+            rep.caps[0]
+                .evidence
+                .iter()
+                .any(|line| line == "traversal ready: iomem span, 4-level paging, and page-table symbols resolvable"),
+            "ready line missing: {:?}",
+            rep.caps[0]
+        );
     }
 
     #[test]

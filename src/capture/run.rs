@@ -2480,6 +2480,9 @@ pub fn run_collector_with<W: WriterSource>(
         // The resample follows the same root for the
         // same reason.
         context_root: root.to_string(),
+        // The traversal follows the same root for the
+        // same reason.
+        direct_map_root: root.to_string(),
         has_attempt: precheck.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
         ..Default::default()
     };

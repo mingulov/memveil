@@ -316,6 +316,27 @@ def test_journal_runtime_refusal_row():
     assert runtime.get("evidence"), runtime
 
 
+def test_directmap_positive_row():
+    # The direct-map source carries one ordinary positive
+    # row (candidate until the P10 run measures it): the
+    # B0-reserved wire ids, the p10-host runner, and an
+    # owned-cycle workload against foreign truth.
+    section = execution()
+    active = active_revisions(section["rows"])
+    key = "census-direct-map-census-ordinary-linux-7.2-pos"
+    assert key in active, active
+    row = active[key]
+    assert row["revision"] == 1, row
+    assert row["id"] == key + "-r1", row
+    assert row["supersedes"] is None, row
+    assert row["capability"] == "census", row
+    assert row["source"] == "direct-map-census", row
+    assert row["platform"] == "ordinary-linux", row
+    assert row["expected"]["verdict"] == "positive", row
+    assert row["runner"] == ["p10-host"], row
+    assert row.get("evidence"), row
+
+
 def test_combined_cells_maximal():
     section = execution()
     catalog = load_catalog()
