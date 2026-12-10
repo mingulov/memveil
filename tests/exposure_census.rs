@@ -1388,7 +1388,7 @@ fn sweep_labels_stay_in_vocab() {
 
 #[test]
 fn sweep_phase_freeze_keeps_pre_attach() {
-    // B3 meaning freeze: the close-time pool sweep keeps its
+    // Frozen meanings: the close-time pool sweep keeps its
     // historical wire ids (source/subject/phase) byte for
     // byte; only the documented meaning is re-frozen as a
     // close-time interval sweep, never a true pre-attach
@@ -1407,8 +1407,8 @@ fn sweep_phase_freeze_keeps_pre_attach() {
 
 #[test]
 fn traversal_source_accepted_under_census() {
-    // B3: the B0-reserved direct-map traversal source reads
-    // as census-owned. Fails until the model admits it.
+    // The reserved-id direct-map traversal source reads as
+    // census-owned. Regresses if the model drops it.
     use memveil::model::exposure::source_capability;
     assert!(is_exposure_source("direct-map-census"));
     assert_eq!(source_capability("direct-map-census"), Some("census"));
@@ -1416,7 +1416,7 @@ fn traversal_source_accepted_under_census() {
 
 #[test]
 fn recorded_pressure_sweep_is_exact_nonzero() {
-    // B3 referee: the recorded pool-pressure capture replays
+    // Independent replay check: the recorded pool-pressure capture replays
     // with exact nonzero sweep classes (hiwater proves the
     // pressure happened; attempts match the workload).
     use memveil::model::session::parse_session;

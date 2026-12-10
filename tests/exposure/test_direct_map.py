@@ -78,7 +78,7 @@ def oracle_row(side_left, side_right, class_id):
 def test_owned_delta_golden_exists():
     for name in GOLDENS:
         path = os.path.join(FIXTURES, name)
-        assert os.path.isfile(path), "missing B3 golden: %s" % name
+        assert os.path.isfile(path), "missing golden file: %s" % name
 
 
 def test_golden_names_frozen_classes():

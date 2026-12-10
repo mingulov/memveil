@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Direct-map census contracts: owned deltas, late-attach baseline,
-//! denied/partial unknowns. Step-1 failing tests: the producer module
-//! does not exist yet, so this suite fails to build (B1 RED precedent).
+//! denied/partial unknowns. Initial failing tests: the producer
+//! module does not exist yet, so this suite fails to build (a
+//! missing module fails the build, by design).
 
 use memveil::capture::direct_map::{
     ClassCounts, SweepPlan, TRAVERSAL_CHUNK_SLOTS, TRAVERSAL_CLASSES, TRAVERSAL_MAX_CALLS,
@@ -35,8 +36,8 @@ fn outcome_at(counts: ClassCounts, start: u64, end: u64) -> TraversalOutcome {
 }
 
 #[test]
-fn wire_ids_match_b0_reservation() {
-    // The B0 catalog reserves exactly these wire ids for the
+fn wire_ids_match_catalog_reservation() {
+    // The exposure catalog reserves exactly these wire ids for the
     // direct-map traversal producer; the implementer does not
     // re-choose them. Distinct from the pool sweep source.
     assert_eq!(TRAVERSAL_SOURCE_ID, "direct-map-census");
@@ -283,7 +284,7 @@ fn traversal_persists_no_addresses() {
 
 #[test]
 fn recorded_owned_cycle_reconciles_exact() {
-    // B3 referee: the recorded owned-cycle capture replays
+    // Independent replay check: the recorded owned-cycle capture replays
     // through the reader, and its baseline/close samples
     // reconcile to exact per-class zeros (the ordinary
     // set_memory cycle moves nothing; KFENCE was isolated
@@ -359,7 +360,7 @@ fn recorded_owned_cycle_reconciles_exact() {
 
 #[test]
 fn recorded_denied_rows_stay_unavailable() {
-    // B3 referee: the recorded kptr-denied capture replays
+    // Independent replay check: the recorded kptr-denied capture replays
     // with both traversal rows unavailable for access-denied
     // and empty samples (unknown, never zero) beside a
     // usable sweep row.
@@ -399,8 +400,8 @@ fn recorded_denied_rows_stay_unavailable() {
 }
 
 #[test]
-fn b4_join_keys_present_on_rows() {
-    // B4 joins census baselines on source, subject, namespace,
+fn join_keys_present_on_rows() {
+    // Consumers join census baselines on source, subject, namespace,
     // window, class, and evidence identity: every row carries
     // the full join surface.
     let at = outcome_at(counts(18_906, 2_011, 0, 262_182, 0), 1_000, 2_000);

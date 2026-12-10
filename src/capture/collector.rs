@@ -2191,8 +2191,8 @@ impl Collector {
             // checkpoint's own partial quality: an open window
             // never claims complete detail or a loss count,
             // and the terminal copies the checkpoint terminal.
-            // Status still answers class coverage (P2 loss-axis
-            // split), so it stays as swept.
+            // Status still answers class coverage (loss is
+            // tracked on a separate axis), so it stays as swept.
             let terminal_loss = if snapshot.q_terminal.has_loss_count {
                 Some(snapshot.q_terminal.loss_count)
             } else {
@@ -10116,10 +10116,10 @@ mod tests {
 
     #[test]
     fn checkpoint_preserves_census_sweep_row() {
-        // B3 P2 residual: checkpoint recovery of an unfinalized
-        // census run preserves the coverage row over the partial
-        // window (partial grade, no loss count), instead of
-        // losing it. Fails today: the sweep skips checkpoints.
+        // Checkpoint recovery of an unfinalized census run
+        // preserves the coverage row over the partial window
+        // (partial grade, no loss count), instead of losing
+        // it. Regresses if the sweep skips checkpoints.
         let tmp = TestDir::create("memveil-checkpoint-census").expect("mkdtemp");
         let mut cfg = base_config(&format!("{}/checkpoint-census", tmp.as_str()), 1 << 20);
         cfg.census_cell = "ordinary-linux".to_string();

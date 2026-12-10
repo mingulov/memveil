@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Direct-map traversal census producer.
 //!
-//! The second census source (`direct-map-census`, B0-reserved): a bounded
+//! The second census source (`direct-map-census`, on reserved wire ids): a bounded
 //! guest-view walk of the direct-map page tables counting slot
 //! observations per class, plus the attach-time interval baseline and
 //! close-time re-measurement reconciliation. The pool sweep keeps its
@@ -28,7 +28,7 @@ use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource};
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, file_state, read_evidence};
 use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK};
 
-/// Catalog source this producer observes (B0-reserved).
+/// Catalog source this producer observes (a reserved wire id).
 pub const TRAVERSAL_SOURCE_ID: &str = "direct-map-census";
 /// Owning capability of the traversal.
 pub const TRAVERSAL_CAPABILITY: &str = "census";
@@ -36,11 +36,11 @@ pub const TRAVERSAL_CAPABILITY: &str = "census";
 pub const TRAVERSAL_SUBJECT_ID: &str = "guest-direct-map";
 /// Address namespace of traversal observations.
 pub const TRAVERSAL_NAMESPACE: &str = "guest_physical";
-/// Capture phase of the traversal (B0-reserved).
+/// Capture phase of the traversal (a reserved phase id).
 pub const TRAVERSAL_PHASE: &str = "observed";
 /// Deferred scan scope of traversal samples.
 pub const TRAVERSAL_SCOPE: &str = "guest-view";
-/// Traversal count unit (P2-admitted census count unit).
+/// Traversal count unit (the admitted census count unit).
 pub const TRAVERSAL_UNIT: &str = "count";
 /// Traversal classes in canonical order.
 pub const TRAVERSAL_CLASSES: [&str; 5] = [
@@ -1297,7 +1297,7 @@ mod tests {
 
     #[test]
     fn fixed_object_charge_matches_frozen_formula() {
-        // The B0 accounting formula applied to the fixed two-map
+        // The frozen object-charge formula applied to the fixed two-map
         // geometry: arrays at max entries times key plus value.
         // Any geometry drift breaks this pin, and the catalog
         // declaration must match it exactly (148 non-per-CPU

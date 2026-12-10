@@ -1163,10 +1163,10 @@ mod tests {
 
     #[test]
     fn guest_tdx_needs_hypervisor_evidence() {
-        // B3 P2 residual: node plus tdx_guest flag without the
-        // hypervisor token withholds the tdx label (unknown
-        // plus a conflict), never tdx-standalone. Fails until
-        // the verdict requires hypervisor evidence.
+        // A node plus tdx_guest flag without the hypervisor
+        // token withholds the tdx label (unknown plus a
+        // conflict), never tdx-standalone. Regresses if the
+        // verdict stops requiring hypervisor evidence.
         let r = open_evidence_reader(&fx("tdx-no-hypervisor-7.0")).expect("fixture opens");
         let env = detect_environment(&r);
         assert_eq!(env.guest.tech, "unknown");

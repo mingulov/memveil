@@ -4881,7 +4881,7 @@ mod tests {
 
     #[test]
     fn doctor2_census_row_attributes_profile_and_traversal() {
-        // B3 per-row attribution: the census row names the
+        // Per-row attribution: the census row names the
         // profile that admitted it plus the traversal
         // readiness. The fixture lacks traversal inputs, so
         // readiness degrades honestly while the row stays

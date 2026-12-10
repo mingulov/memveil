@@ -319,7 +319,7 @@ def test_journal_runtime_refusal_row():
 def test_directmap_positive_row():
     # The direct-map source carries one ordinary positive
     # row (candidate until the P10 run measures it): the
-    # B0-reserved wire ids, the p10-host runner, and an
+    # reserved wire ids, the p10-host runner, and an
     # owned-cycle workload against foreign truth.
     section = execution()
     active = active_revisions(section["rows"])

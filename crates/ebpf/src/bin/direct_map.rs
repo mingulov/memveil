@@ -6,8 +6,8 @@
 //! traversal program plus the stock run path is the instrument. Each
 //! call sweeps up to 4096 slots through `bpf_loop`, whose callback
 //! classifies exactly one slot; neither function contains a loop
-//! (open-coded loops failed the verifier in the S3 proof and are not
-//! re-attempted).
+//! (open-coded loops failed the verifier during prototype
+//! bring-up and are not re-attempted).
 //!
 //! Userspace installs symbol addresses plus the range in `mv_dm_config`
 //! before the first call; the probe dereferences the base/mask

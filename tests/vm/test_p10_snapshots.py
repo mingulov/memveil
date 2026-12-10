@@ -522,7 +522,7 @@ def test_input_digests_cover_journal_candidates():
 
 
 def test_census_pressure_row_drives_dma_workload():
-    # B3: the pool sweep re-qualifies under real pool
+    # The pool sweep re-qualifies under real pool
     # pressure: mixed attempt-trace+census selection, the
     # dma oracle inside the window, and debugfs pool
     # snapshots bracketing the record for host-side
@@ -542,7 +542,7 @@ def test_census_pressure_row_drives_dma_workload():
 
 
 def test_census_directmap_row_brackets_owned_cycle():
-    # B3: the direct-map row drives the owned share/restore
+    # The direct-map row drives the owned share/restore
     # cycle inside a census window with DirectMap brackets
     # and the oracle ledger for host-side judging.
     text = _script_text()
@@ -562,7 +562,7 @@ def test_census_directmap_row_brackets_owned_cycle():
 
 
 def test_census_directmap_hammer_row_hammers_and_brackets_bpf():
-    # B3: the hammer row drives a share/restore loop across
+    # The hammer row drives a share/restore loop across
     # the whole window (guaranteed overlap with the close
     # sweep) and brackets BPF program/map state for the
     # lifecycle case.
@@ -579,7 +579,7 @@ def test_census_directmap_hammer_row_hammers_and_brackets_bpf():
 
 
 def test_census_directmap_denied_row_withholds_kallsyms():
-    # B3: the denied row proves denied traversal reads
+    # The denied row proves denied traversal reads
     # unknown (never zero) with the pool sweep exact
     # beside it.
     text = _script_text()
