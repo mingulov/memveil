@@ -924,8 +924,8 @@ fn dispatch_refusal_form_is_bare_code_with_fix() {
     assert_eq!(invalid.exit_code, 3);
     assert_eq!(invalid.diagnostic, "journal_profile_not_admitted");
     assert!(
-        invalid.fix.contains("invalid") || invalid.fix.contains("unavailable"),
-        "invalid fix: {}",
+        invalid.fix.contains("invalid"),
+        "invalid-document fix names invalidity: {}",
         invalid.fix
     );
     write_profile(
@@ -1205,7 +1205,7 @@ fn dispatch_floor_precedes_status_on_subfloor_fixture() {
         let root = scratch(name);
         let (guest, config, btf) = fixture_guest(&root, "6.8-test", "");
         let (arch, pages) = host_props();
-        let (_, obj_sha) = garbage_object(&root);
+        let (obj_path, obj_sha) = garbage_object(&root);
         let body = if name == "rebound" {
             rebound_provisional_body(&config, &btf, &obj_sha, &arch, pages)
         } else {
@@ -1213,11 +1213,17 @@ fn dispatch_floor_precedes_status_on_subfloor_fixture() {
         };
         write_profile(&root, "linux-7.0.14-x86-journal-provisional.json", &body);
         let out = root.join("cap");
-        let opts = RecordOptions {
+        let mut opts = RecordOptions {
             output: out.to_str().expect("utf-8").to_string(),
             capabilities: "conversion-journal".to_string(),
             ..Default::default()
         };
+        // The rebound case binds every leg, including the
+        // hashed object it selects: the floor must win over
+        // an otherwise fully rebound admission.
+        if name == "rebound" {
+            opts.journal_object = obj_path.to_str().expect("utf-8").to_string();
+        }
         let mut writer = MemWriter::new();
         let result = run_collector_with(
             guest.to_str().expect("utf-8"),
