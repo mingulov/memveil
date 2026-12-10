@@ -221,7 +221,7 @@ pub trait TraversalBackend {
     /// Sweep one plan.
     fn sweep(&mut self, plan: &SweepPlan) -> TraversalOutcome;
     /// Drain backend evidence specifics queued by the last
-    /// sweep (errno classes, verifier tails, fail slots).
+    /// sweep (errno classes, verifier tails, chunk sizes).
     /// Fixtures queue nothing.
     fn drain_evidence(&mut self) -> Vec<String> {
         Vec::new()
@@ -758,6 +758,21 @@ pub struct TraversalRecord {
     pub gap_evidence: Vec<String>,
 }
 
+/// One gap evidence line: the gap size and its specific reason.
+/// Absolute slot endpoints are guest frame numbers, so they never
+/// persist (not even scan-relative: sweeps usually start at slot
+/// zero, where a relative offset is the absolute slot again).
+pub fn gap_evidence_line(len_slots: u64, reason: &str) -> String {
+    format!("direct-map-census: gap {len_slots} slots ({reason})")
+}
+
+/// One chunk-fault note: the faulted chunk size and the probe
+/// return code. Chunk positions never persist (see
+/// [`gap_evidence_line`]); the return code stays for diagnosis.
+pub fn chunk_fault_note(len_slots: u64, returned: u32) -> String {
+    format!("direct-map-census: chunk {len_slots} slots faulted (return {returned:#x})")
+}
+
 /// Stored direct-map state: the attach baseline plus the close
 /// re-measurement. Checkpoints preserve the baseline (already
 /// closed and exact); the close side is honestly absent until
@@ -849,9 +864,9 @@ pub fn capture_traversal(
         outcome.complete = false;
     }
     for gap in &outcome.gaps {
-        evidence.push(format!(
-            "direct-map-census: gap slots [{},{}): {}",
-            gap.start_slot, gap.end_slot, gap.reason
+        evidence.push(gap_evidence_line(
+            gap.end_slot.saturating_sub(gap.start_slot),
+            &gap.reason,
         ));
     }
     (
@@ -925,7 +940,7 @@ impl NativeTraversal {
     /// Queue one chunk-fault note, folding past the kept
     /// prefix (the gap record itself always persists).
     fn note_fault(&mut self, detail: String) {
-        const PREFIX: &str = "direct-map-census: chunk [";
+        const PREFIX: &str = "direct-map-census: chunk ";
         let kept = self
             .evidence
             .iter()
@@ -1177,8 +1192,9 @@ impl TraversalBackend for NativeTraversal {
                     end_slot: gap_end,
                     reason: "chunk-read-failed".to_string(),
                 });
-                self.note_fault(format!(
-                    "direct-map-census: chunk [{chunk},{gap_end}) faulted (return {returned:#x})"
+                self.note_fault(chunk_fault_note(
+                    gap_end.saturating_sub(chunk),
+                    returned,
                 ));
                 chunk = gap_end;
                 // Advance past the faulted chunk so the sweep

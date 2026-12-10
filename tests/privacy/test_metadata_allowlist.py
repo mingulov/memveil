@@ -505,9 +505,10 @@ def main():
     # by the journal inventory audit below). The direct-map
     # bin reads table-entry words (never frame contents)
     # through one checked width reader; only class counts,
-    # the cursor, and status cross the maps (slot numbers
-    # in gap evidence are iomem-derivable spans, while
-    # kallsyms addresses never persist).
+    # the cursor, and status cross the maps (gap evidence
+    # carries sizes and reasons only: slot numbers are
+    # guest frame numbers and never persist, while
+    # kallsyms addresses never persist either).
     read_sites = {
         "attempt.rs": (1, 0, 0),
         "copy.rs": (0, 4, 0),
