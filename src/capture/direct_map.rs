@@ -710,7 +710,10 @@ pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, Traver
             Err(_) => missing_any = true,
         }
     }
-    if values[0] == 0 || values[1] == 0 {
+    // Address 0 is never a legitimate symbol address: any
+    // unresolved table symbol refuses here (hidden reads as
+    // access-denied, missing as no-safe-source).
+    if values[0] == 0 || values[1] == 0 || values[2] == 0 {
         if hidden_any {
             return Err(TraversalRefusal {
                 reason: "access-denied",
@@ -1433,11 +1436,14 @@ mod tests {
             "processor\t: 0\nflags\t\t: fpu pse hypervisor\n\n",
         )
         .expect("cpuinfo");
+        // Happy path: all three table symbols resolve (a
+        // hidden mask refuses access-denied, a missing one
+        // no-safe-source).
         std::fs::write(
             format!("{root}/proc/kallsyms"),
             "ffffffff9a01b000 t init_top_pgt\n\
             ffffffff9c234000 d page_offset_base\n\
-            0000000000000000 d sme_me_mask\n",
+            ffffffff9d345000 d sme_me_mask\n",
         )
         .expect("kallsyms");
         let reader = open_evidence_reader(root).expect("reader opens");
