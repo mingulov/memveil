@@ -5036,7 +5036,8 @@ def _fake_release_repo(root, artifacts, target="target"):
 _FAKE_BODIES = {"attempt": b"fake-attempt-elf",
                 "lifecycle": b"fake-lifecycle-elf",
                 "copy": b"fake-copy-elf",
-                "journal": b"fake-journal-elf"}
+                "journal": b"fake-journal-elf",
+                "direct-map": b"fake-direct-map-elf"}
 
 
 def test_build_release_honors_cargo_target_dir(tmp_path, monkeypatch):
