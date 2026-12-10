@@ -56,7 +56,9 @@ use crate::model::encode::{EncodeError, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
 use crate::model::exposure::{AGGREGATE, ChannelQuality, DETAIL, ExposureFact, TERMINAL};
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
-use crate::model::session::{Capability, Channel, DeviceEntry, EvidenceItem, Session};
+use crate::model::session::{
+    Capability, Channel, DeviceEntry, EvidenceItem, MAX_EVIDENCE_ITEMS, Session,
+};
 use crate::model::validate::format_u64;
 use crate::platform::clock::MonoClock;
 use crate::platform::evidence::GuestInfo;
@@ -5803,9 +5805,6 @@ impl Collector {
                 out.q_baseline.has_loss_count = false;
             }
         }
-        while out.evidence.len() > 64 {
-            out.evidence.pop();
-        }
         if !self.cfg.has_attempt && !self.cfg.journal_only {
             Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
             out.q_detail.scope = "exposure only".to_string();
@@ -5892,7 +5891,7 @@ impl Collector {
                 out.has_exposure = true;
                 out.exposure.sources.push(coverage);
                 out.exposure.samples.push(sample);
-                for line in &baseline.gap_evidence {
+                for line in &direct_map::fold_gap_evidence(&baseline.gap_evidence) {
                     Self::provenance(&mut out, "direct-map-census", line);
                 }
             }
@@ -5909,7 +5908,7 @@ impl Collector {
                 out.has_exposure = true;
                 out.exposure.sources.push(coverage);
                 out.exposure.samples.push(sample);
-                for line in &close.gap_evidence {
+                for line in &direct_map::fold_gap_evidence(&close.gap_evidence) {
                     Self::provenance(&mut out, "direct-map-census", line);
                 }
             }
@@ -5978,6 +5977,12 @@ impl Collector {
             out.has_exposure = true;
             out.exposure.sources.push(coverage);
             out.exposure.samples.push(sample);
+        }
+        // Session-wide evidence cap, enforced after every append
+        // (traversal diagnostics included): the reader refuses
+        // oversize arrays, so assembled sessions never exceed it.
+        while out.evidence.len() > MAX_EVIDENCE_ITEMS {
+            out.evidence.pop();
         }
         Ok(out)
     }
@@ -10446,11 +10451,14 @@ mod tests {
         collector.attach_ns = 100;
         collector.end_ns = 200;
         collector.session_id = "cap-100-4242".to_string();
+        collector.stop_reason = "duration".to_string();
         collector.direct_map = Some(DirectMapStored {
             baseline: Some(heavy(TRAVERSAL_BASELINE_HANDLE)),
             close: Some(heavy(TRAVERSAL_CLOSE_HANDLE)),
         });
-        let session = collector.assemble().expect("assemble");
+        let mut session = collector.assemble().expect("assemble");
+        session.has_integrity = true;
+        session.integrity = collector.committed_stream.snapshot();
         let encoded = encode_session(&session).expect("encode");
         let replay = parse_session(encoded.as_bytes()).expect("gap-heavy session replays");
         assert!(replay.evidence.len() <= 64);

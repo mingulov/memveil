@@ -809,6 +809,26 @@ pub fn chunk_fault_note(len_slots: u64, returned: u32) -> String {
     format!("direct-map-census: chunk {len_slots} slots faulted (return {returned:#x})")
 }
 
+/// Gap evidence lines kept verbatim per traversal point; further
+/// lines fold into one summary so gap-heavy sweeps budget within
+/// the session-wide evidence cap.
+pub const TRAVERSAL_KEPT_GAP_LINES: usize = 8;
+
+/// Fold one point's gap evidence to its kept prefix plus a summary
+/// line naming the folded count. Short inputs pass through
+/// untouched.
+pub fn fold_gap_evidence(lines: &[String]) -> Vec<String> {
+    if lines.len() <= TRAVERSAL_KEPT_GAP_LINES {
+        return lines.to_vec();
+    }
+    let mut kept = lines[..TRAVERSAL_KEPT_GAP_LINES].to_vec();
+    kept.push(format!(
+        "direct-map-census: {} further traversal notes folded",
+        lines.len() - TRAVERSAL_KEPT_GAP_LINES
+    ));
+    kept
+}
+
 /// Stored direct-map state: the attach baseline plus the close
 /// re-measurement. Checkpoints preserve the baseline (already
 /// closed and exact); the close side is honestly absent until
