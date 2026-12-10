@@ -109,15 +109,16 @@ vng --run --user root --memory 4G --cpus 2 \
 `mapping`, `context`, `context-transient`,
 `context-denied`, `context-gap-change`,
 `census-pressure`, `census-directmap`,
-`census-directmap-denied`,
+`census-directmap-denied`, `census-directmap-hammer`,
 `refuse-<capability-id>`,
 `refuse-mixed-<id>+<id>[+<id>...]`,
 `refuse-journal-default`,
 `refuse-mixed-journal-default`, `refuse-journal-snp`,
 or `refuse-mixed-journal-snp` (mixed selections join
 ids with `+`, translated to the comma list `record`
-parses). The `census-directmap` row appends
-`kfence.sample_interval=0` (documented isolation; its
+parses). The `census-directmap` and
+`census-directmap-hammer` rows append
+`kfence.sample_interval=0` (documented isolation; each
 cmdline identity records it). The guest sees the share
 at `/tmp/export`;
 captures record guest-local under `/tmp/work` and copy
@@ -255,6 +256,17 @@ short pointer so the kernel command line never truncates.
   behavior is characterized on the smoke row instead
   (repeatability within 1%), while the owned cycle
   proves exact against a quiescent map here.
+- Hammer row (`census-directmap-hammer`): background
+  census-only 25 s record with a tight share/restore
+  loop across the whole window (thousands of pairs, so
+  the close sweep overlaps conversion attempts with
+  certainty) plus BPF program/map snapshots bracketing
+  the record. Boots with the same KFENCE isolation as
+  the direct-map row. The host requires the close
+  available with owned deltas exact despite the
+  hammering, the pair count in the thousands, and no
+  BPF residue (before/after snapshots equal modulo
+  IDs, nothing memveil-named).
 - Traversal-denied row (`census-directmap-denied`):
   foreground census-only 12 s record as root with
   `kptr_restrict=2` hiding kallsyms addresses for the
@@ -381,7 +393,9 @@ short pointer so the kernel command line never truncates.
   (pressure row), `oracle-directmap-before/share/after`
   + `oracle-iomem-ram-*` + `oracle-ledger-share/restore`
   + `oracle-epoch` + `oracle-kfence` + `timeline`
-  (direct-map row),
+  (direct-map row), `oracle-hammer` +
+  `oracle-ledger-hammer` + `oracle-bpf-prog/map-before/after`
+  (hammer row),
   `oracle-kptr` + `oracle-kallsyms-hidden` (denied
   traversal row), `session.json` +
   `events.ndjson` when produced.

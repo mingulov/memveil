@@ -561,6 +561,23 @@ def test_census_directmap_row_brackets_owned_cycle():
     assert "No kallsyms" in helper, helper[-400:]
 
 
+def test_census_directmap_hammer_row_hammers_and_brackets_bpf():
+    # B3: the hammer row drives a share/restore loop across
+    # the whole window (guaranteed overlap with the close
+    # sweep) and brackets BPF program/map state for the
+    # lifecycle case.
+    text = _script_text()
+    guard = '[ "$ROW" = "census-directmap-hammer" ]'
+    assert guard in text, "missing census-directmap-hammer row"
+    branch = text[text.index(guard):text.index("exit 0", text.index(guard))]
+    assert "memveil_exposure_oracle.ko" in branch, branch[-600:]
+    assert "oracle-hammer" in branch, branch[-600:]
+    assert "oracle-bpf-prog-before" in branch, branch[-600:]
+    assert "oracle-bpf-prog-after" in branch, branch[-600:]
+    assert "oracle-bpf-map-before" in branch, branch[-600:]
+    assert "oracle-bpf-map-after" in branch, branch[-600:]
+
+
 def test_census_directmap_denied_row_withholds_kallsyms():
     # B3: the denied row proves denied traversal reads
     # unknown (never zero) with the pool sweep exact
