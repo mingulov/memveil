@@ -1151,7 +1151,6 @@ fn assess_doctor_inner(
     // manifest. Any other request still requires the
     // manifest, like record.
     let selection_refusal = doctor_selection_refusal(&ask);
-    let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
     let skip_for_selection = selection_refusal.is_some();
     let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
     let journal_refused = matches!(journal_dispatch, Some(JournalDispatch::Refused(_)));
