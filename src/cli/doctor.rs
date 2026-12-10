@@ -1286,10 +1286,7 @@ fn assess_doctor_inner(
                         // rows) and retain the specific refusal in
                         // the diagnostic text.
                         entry.reason = clip_n(
-                            &format!(
-                                "{} [{}]",
-                                refusal.refusal, refusal.refusal_code
-                            ),
+                            &format!("{} [{}]", refusal.refusal, refusal.refusal_code),
                             512,
                         );
                         entry.reason_code = "unsupported".to_string();
@@ -2609,7 +2606,6 @@ mod tests {
         reset_ordinary_manifest_loads, resolve_profiles_dir, run_doctor, run_doctor_opts,
         run_doctor_with,
     };
-    use std::ffi::OsString;
     use crate::capture::run::decide_record;
     use crate::platform::evidence::detect_environment;
     use crate::platform::hash::sha256_hex;
@@ -2618,6 +2614,7 @@ mod tests {
     use crate::platform::profiles::load_profiles;
     use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture, repo_root};
+    use std::ffi::OsString;
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
@@ -6120,8 +6117,7 @@ mod tests {
             assert_eq!(rep.caps[0].id, "dma-paths", "{caps}");
             assert_eq!(rep.caps[0].status, "unsupported", "{caps}");
             assert_eq!(
-                rep.caps[0].reason,
-                "capability dma-paths has no record channel",
+                rep.caps[0].reason, "capability dma-paths has no record channel",
                 "{caps}"
             );
             assert_eq!(rep.caps[0].reason_code, "unsupported", "{caps}");
