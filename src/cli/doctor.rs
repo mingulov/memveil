@@ -717,6 +717,51 @@ fn note_journal_dispatch_eval() {
 #[cfg(not(test))]
 fn note_journal_dispatch_eval() {}
 
+// Test-only count of ordinary manifest loads on this
+// thread. Thread-local, so parallel unit tests never share
+// it: the journal-refusal and selection-refusal pins reset
+// it, drive one refused report, and require zero loads,
+// proving the ordinary manifest was never accessed.
+#[cfg(test)]
+thread_local! {
+    static ORDINARY_MANIFEST_LOADS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Test-only read of this thread's manifest load count.
+#[cfg(test)]
+fn ordinary_manifest_loads() -> u64 {
+    ORDINARY_MANIFEST_LOADS.with(|loads| loads.get())
+}
+
+/// Test-only reset of this thread's manifest load count.
+#[cfg(test)]
+fn reset_ordinary_manifest_loads() {
+    ORDINARY_MANIFEST_LOADS.with(|loads| loads.set(0));
+}
+
+/// Note one ordinary manifest load (test builds only).
+#[cfg(test)]
+fn note_ordinary_manifest_load() {
+    ORDINARY_MANIFEST_LOADS.with(|loads| loads.set(loads.get() + 1));
+}
+
+/// Note one ordinary manifest load (no-op off test builds).
+#[cfg(not(test))]
+fn note_ordinary_manifest_load() {}
+
+/// Load the ordinary profiles, counting the access for tests.
+///
+/// Production behavior is exactly `load_profiles`; test builds
+/// additionally note one manifest load, so refusal pins can
+/// prove the ordinary manifest was never accessed.
+fn load_profiles_counted(
+    dir: &str,
+) -> Result<Vec<Profile>, crate::model::validate::ValidationError> {
+    note_ordinary_manifest_load();
+    load_profiles(dir)
+}
+
 /// Passive journal admission: discovery plus rebound evidence
 /// plus the admission gates, exactly like record's pre-native
 /// path, but with no load, no attach, and no output creation.
@@ -1019,7 +1064,7 @@ fn assess_doctor_inner(
     let profiles: Vec<Profile> = if journal_only {
         Vec::new()
     } else {
-        match load_profiles(&opts.profiles_dir) {
+        match load_profiles_counted(&opts.profiles_dir) {
             Ok(profiles) => profiles,
             Err(e) => {
                 if matches!(journal_dispatch, Some(JournalDispatch::Refused(_))) {
@@ -2041,7 +2086,7 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     let journal_refused = matches!(journal_dispatch, Some(JournalDispatch::Refused(_)));
     if !journal_only
         && !journal_refused
-        && let Err(e) = load_profiles(&opts.profiles_dir)
+        && let Err(e) = load_profiles_counted(&opts.profiles_dir)
     {
         if profiles_manifest_missing(&opts.profiles_dir) {
             return doctor_unavailable_profiles(&opts.profiles_dir);
@@ -2413,9 +2458,10 @@ mod tests {
     use super::{
         DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, apply_copy_preflight,
         apply_lifecycle_dma_verify, assess_doctor, cargo_checkout_profiles, copy_preflight_for,
-        default_profiles_dir, doctor_usage, journal_dispatch_evals, precheck_demotes,
-        render_doctor_json2, render_doctor_text2, reset_journal_dispatch_evals,
-        resolve_profiles_dir, run_doctor, run_doctor_opts, run_doctor_with,
+        default_profiles_dir, doctor_usage, journal_dispatch_evals, ordinary_manifest_loads,
+        precheck_demotes, render_doctor_json2, render_doctor_text2, reset_journal_dispatch_evals,
+        reset_ordinary_manifest_loads, resolve_profiles_dir, run_doctor, run_doctor_opts,
+        run_doctor_with,
     };
     use crate::capture::run::decide_record;
     use crate::platform::evidence::detect_environment;
@@ -3617,6 +3663,164 @@ mod tests {
     }
 
     #[test]
+    fn doctor2_mixed_refused_journal_skips_ordinary_manifest_and_admission() {
+        // Record parity: `record` returns on the journal refusal
+        // without touching the ordinary manifest or judging
+        // ordinary rows. A mixed request whose journal refuses
+        // must skip ordinary manifest access and ordinary
+        // admission even when the manifest is valid — the
+        // visible refusal alone does not prove the skip.
+        let tmp = TestDir::create("memveil-doctor-jmixskip").expect("scratch");
+        let (root, profiles, _) = journal_scratch(&tmp, "7.2.13-test", "", true);
+        // Valid manifest kept: the skip must hold regardless.
+        let opts = doctor2_opts(
+            root,
+            profiles,
+            "attempt-trace,conversion-journal",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        // Default (unselected) journal over ordinary evidence:
+        // the provisional gate refuses.
+        reset_ordinary_manifest_loads();
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains("journal_profile_not_admitted"),
+            "journal refusal wins: {}",
+            rep.summary
+        );
+        assert_eq!(
+            rep.caps.len(),
+            1,
+            "ordinary rows stay unjudged after journal refusal: {:?}",
+            rep.caps.iter().map(|cap| &cap.id).collect::<Vec<_>>()
+        );
+        assert_eq!(rep.caps[0].id, "conversion-journal");
+        assert_eq!(
+            ordinary_manifest_loads(),
+            0,
+            "refused journal must skip ordinary manifest access"
+        );
+        reset_ordinary_manifest_loads();
+        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
+        assert_eq!(
+            ordinary_manifest_loads(),
+            0,
+            "refused journal run must skip ordinary manifest access"
+        );
+    }
+
+    #[test]
+    fn doctor2_selection_refusals_skip_journal_and_manifest() {
+        // Record parity: `record` rejects unwired channels and
+        // journal-plus-exposure mixes before reading journal
+        // inputs or the ordinary manifest. Doctor must apply
+        // those selection refusals first as well: the verdict
+        // carries the selection code with zero journal
+        // evaluations and zero manifest loads, and the mixed
+        // refusal wins over a missing manifest.
+        let tmp = TestDir::create("memveil-doctor-jselref").expect("scratch");
+        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
+        // Admitting journal: without the early refusal the
+        // dispatch would evaluate and admit.
+        let admitting = |caps: &str| {
+            let mut opts = doctor2_opts(
+                root.clone(),
+                profiles.clone(),
+                caps,
+                &repo("tests/fixtures/elf/ok.o"),
+                &repo("tests/fixtures/elf/lc-ok.o"),
+                &repo("tests/fixtures/elf/cp-ok.o"),
+            );
+            opts.profile = JOURNAL_SNP_ID.to_string();
+            opts.has_profile = true;
+            opts.journal_object = object.clone();
+            opts
+        };
+        // Mixed journal-plus-exposure refuses before dispatch.
+        reset_journal_dispatch_evals();
+        reset_ordinary_manifest_loads();
+        let mixed = admitting("conversion-journal,exposure-context");
+        let rep = assess_doctor(&mixed);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains("mixed envelope"),
+            "verdict names the envelope: {}",
+            rep.summary
+        );
+        assert_eq!(
+            journal_dispatch_evals(),
+            0,
+            "mixed refusal must not probe journal inputs"
+        );
+        assert_eq!(
+            ordinary_manifest_loads(),
+            0,
+            "mixed refusal must skip ordinary manifest access"
+        );
+        reset_journal_dispatch_evals();
+        reset_ordinary_manifest_loads();
+        assert_eq!(run_doctor_opts(&mixed), EXIT_UNAVAILABLE);
+        assert_eq!(journal_dispatch_evals(), 0);
+        assert_eq!(ordinary_manifest_loads(), 0);
+        // Mixed journal-plus-unwired refuses before dispatch.
+        reset_journal_dispatch_evals();
+        reset_ordinary_manifest_loads();
+        let unwired = admitting("conversion-journal,dma-paths");
+        let rep = assess_doctor(&unwired);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains("has no record channel"),
+            "verdict names the unwired channel: {}",
+            rep.summary
+        );
+        assert_eq!(
+            journal_dispatch_evals(),
+            0,
+            "unwired refusal must not probe journal inputs"
+        );
+        assert_eq!(
+            ordinary_manifest_loads(),
+            0,
+            "unwired refusal must skip ordinary manifest access"
+        );
+        // Mixed refusal wins over a missing manifest.
+        let tmp = TestDir::create("memveil-doctor-jselmiss").expect("scratch");
+        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
+        std::fs::remove_file(format!("{profiles}/manifest.txt")).expect("drop manifest");
+        std::fs::remove_file(format!("{profiles}/valid.json")).expect("drop ordinary profile");
+        let mut missing = doctor2_opts(
+            root,
+            profiles,
+            "conversion-journal,exposure-context",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        missing.profile = JOURNAL_SNP_ID.to_string();
+        missing.has_profile = true;
+        missing.journal_object = object;
+        reset_journal_dispatch_evals();
+        reset_ordinary_manifest_loads();
+        let rep = assess_doctor(&missing);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains("mixed envelope"),
+            "mixed refusal wins over missing manifest: {}",
+            rep.summary
+        );
+        assert!(
+            !rep.summary.contains("cannot load profiles"),
+            "manifest must not mask the mixed refusal: {}",
+            rep.summary
+        );
+        assert_eq!(journal_dispatch_evals(), 0);
+        assert_eq!(ordinary_manifest_loads(), 0);
+    }
+
+    #[test]
     fn doctor2_ordinary_only_skips_journal_probing() {
         // Reports without the journal skip journal probing
         // entirely: no discovery, no object read, no binding
@@ -3725,7 +3929,10 @@ mod tests {
             "",
         );
         assert!(!refused.ok, "default must refuse");
-        // ...and doctor agrees on the row and the verdict.
+        // ...and doctor agrees on the row, the verdict, and
+        // the displayed profile: the ready report names the
+        // explicit profile that admitted the request, never
+        // the refusing default or none.
         let mut opts = doctor2_opts(root, pdir, "attempt-trace", &elf("ok.o"), "", "");
         opts.profile = explicit;
         opts.has_profile = true;
@@ -3740,6 +3947,30 @@ mod tests {
             rep.verdict, "ready-load-unchecked",
             "default must not veto: {}",
             rep.summary
+        );
+        assert!(
+            rep.has_profile,
+            "ready explicit report must carry a profile: {}",
+            rep.summary
+        );
+        assert_eq!(
+            rep.profile_id, "scan-valid",
+            "ready report names the admitting explicit profile"
+        );
+        assert!(
+            rep.summary.contains("under scan-valid"),
+            "summary names the admitting profile: {}",
+            rep.summary
+        );
+        let js = render_doctor_json2(&rep);
+        assert!(
+            js.contains("\"profile_id\": \"scan-valid\""),
+            "JSON names the admitting profile: {js}"
+        );
+        let text = render_doctor_text2(&rep);
+        assert!(
+            text.contains("profile: scan-valid (validated)"),
+            "text names the admitting profile: {text}"
         );
         assert_eq!(run_doctor_opts(&opts), 0);
     }

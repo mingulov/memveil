@@ -823,6 +823,113 @@ def test_witness_rejects_malformed_bundles():
         check(window, dropped, ledger, counts)
 
 
+def _witness_worker_bytes(window="1", pages=4,
+                          start_ns=1000, end_ns=2000):
+    # Independently recorded worker interval: the epoch the
+    # worker drove, the driven pages, and the runner-measured
+    # start/end monotonic nanoseconds. Retained as bytes,
+    # never caller tuples.
+    return json.dumps({"window": window, "pages": pages,
+                       "start_ns": start_ns,
+                       "end_ns": end_ns},
+                      sort_keys=True).encode("utf-8")
+
+
+def _witness_capture_bytes(window="1", pages=4,
+                           capture_start_ns=500,
+                           capture_end_ns=2500,
+                           exits=(1200, 1800)):
+    # Retained capture bytes: the admission window, the
+    # matched events in order with exit timestamps, the
+    # quality measured from that same capture, and the
+    # capture interval. The checker derives tuples and
+    # quality from these bytes, never from caller dicts.
+    first, second = exits
+    return json.dumps(
+        {"window": window,
+         "events": [{"direction": "decrypt", "pages": pages,
+                     "result": 0, "exit_ns": first},
+                    {"direction": "encrypt", "pages": pages,
+                     "result": 0, "exit_ns": second}],
+         "invalid_records": 0,
+         "counters_readable": True,
+         "terminal_loss_known": False,
+         "quiescence_observed": False,
+         "missed_callbacks_observable": False,
+         "capture_start_ns": capture_start_ns,
+         "capture_end_ns": capture_end_ns},
+        sort_keys=True).encode("utf-8")
+
+
+def _witness_ledger_text(window="1", pages=4):
+    # Native ledger text for the driven window: the epoch
+    # the ledger proves, parsed by the checker itself.
+    return _ledger(int(window), pages)
+
+
+def _witness_tracer_text():
+    # Independent tracer output measured while running the
+    # worker: four counters each exactly 1, parsed by the
+    # checker itself.
+    return ('{"type": "attached_probes", "data": {"probes": 4}}\n'
+            '{"type": "map", "data": {"@shared_entry": 1, '
+            '"@private_entry": 1, "@shared_exit": 1, '
+            '"@private_exit": 1}}\n')
+
+
+def test_witness_accepts_retained_capture_spanning_worker():
+    check = _witness()
+    # The retained capture spans the independently recorded
+    # worker interval, its events fall inside that interval,
+    # and its tuples match the ledger with exact counts and
+    # retained unknowns: the checker derives everything from
+    # the retained bytes, never from caller labels.
+    assert check(_witness_worker_bytes(),
+                 _witness_capture_bytes(),
+                 _witness_ledger_text(),
+                 _witness_tracer_text()) is None
+
+
+def test_witness_rejects_different_capture_with_identical_tuples():
+    check = _witness()
+    # Identical tuples, foreign retained capture: the events
+    # match, but the capture window names another worker, so
+    # the checker refuses even though the tuples agree.
+    worker = _witness_worker_bytes(window="1")
+    foreign = _witness_capture_bytes(window="2")
+    with pytest.raises(ValueError, match="another window"):
+        check(worker, foreign,
+              _witness_ledger_text(window="1"),
+              _witness_tracer_text())
+
+
+def test_witness_rejects_capture_not_spanning_worker():
+    check = _witness()
+    # Identical tuples, but the retained capture ends before
+    # the worker does: the capture cannot have observed the
+    # whole execution, so the checker refuses.
+    worker = _witness_worker_bytes(start_ns=1000, end_ns=2000)
+    short = _witness_capture_bytes(capture_start_ns=500,
+                                   capture_end_ns=1500)
+    with pytest.raises(ValueError, match="does not span"):
+        check(worker, short,
+              _witness_ledger_text(),
+              _witness_tracer_text())
+
+
+def test_witness_rejects_event_outside_worker_interval():
+    check = _witness()
+    # The capture spans the worker, but one event exits after
+    # the worker ended: the event cannot belong to this
+    # execution, so the checker refuses.
+    worker = _witness_worker_bytes(start_ns=1000, end_ns=2000)
+    late = _witness_capture_bytes(exits=(1200, 2100))
+    with pytest.raises(ValueError, match="outside worker"):
+        check(worker, late,
+              _witness_ledger_text(),
+              _witness_tracer_text())
+
+
 def _tracer_stable():
     from owned_region import verify_tracer_stable  # noqa: E402
 
