@@ -731,8 +731,18 @@ fn traversal_window_stamps_both_capture_clock_endpoints() {
     // endpoints around the whole capture, never start plus the
     // rounded backend-internal duration. Fails while capture
     // takes only the start stamp.
+    use memveil::capture::collector::ClockSource;
     use memveil::capture::direct_map::capture_traversal;
     use memveil::platform::reader::open_evidence_reader;
+    struct ScriptedClock {
+        next: Vec<u64>,
+    }
+    impl ClockSource for ScriptedClock {
+        fn now(&mut self) -> u64 {
+            self.next.remove(0)
+        }
+        fn sleep_ms(&mut self, _ms: i64) {}
+    }
     let root =
         std::env::temp_dir().join(format!("memveil-traversal-window-{}", std::process::id()));
     std::fs::create_dir_all(root.join("proc")).expect("proc dir");
@@ -763,17 +773,20 @@ fn traversal_window_stamps_both_capture_clock_endpoints() {
         outcome: outcome_at(counts(18_906, 2_011, 0, 262_182, 0), 0, 0),
         calls: 0,
     };
+    let mut clock = ScriptedClock {
+        next: vec![1_000, 9_000],
+    };
     let (record, _) = capture_traversal(
         &reader,
         &mut backend,
         "prof-1",
         "ordinary-linux",
         "direct-map-baseline",
-        1_000,
-        9_000,
+        &mut clock,
     );
     assert_eq!(record.outcome.start_ns, 1_000);
     assert_eq!(record.outcome.end_ns, 9_000);
+    assert!(clock.next.is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }
 

@@ -23,6 +23,7 @@
 //! transiently for the probe config and never persist. Unknown sources
 //! omit, never zero.
 
+use super::collector::ClockSource;
 use super::exposure_census::{CensusDelta, Quality};
 use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource};
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, file_state, read_evidence};
@@ -823,22 +824,25 @@ pub struct DirectMapStored {
 /// Capture one traversal point: resolve inputs, plan, sweep,
 /// and assemble the record. Total: every failure reads as an
 /// unavailable row with its coarse reason plus evidence
-/// specifics. The outcome window spans the sweep
-/// (`start_ns`, plus the measured wall time); over-budget
-/// remainders gap explicitly and gap lists fold past
-/// [`TRAVERSAL_MAX_GAPS`] into one `too-many-gaps` range.
+/// specifics. The outcome window spans exactly the capture,
+/// both endpoints stamped on the capture clock around the
+/// whole capture (the backend-internal wall time stays
+/// informational only). Over-budget remainders gap explicitly
+/// and gap lists fold past [`TRAVERSAL_MAX_GAPS`] into one
+/// `too-many-gaps` range.
 pub fn capture_traversal(
     reader: &EvidenceReader,
     backend: &mut impl TraversalBackend,
     profile_id: &str,
     platform_cell: &str,
     handle: &str,
-    start_ns: u64,
+    clock: &mut impl ClockSource,
 ) -> (TraversalRecord, Vec<String>) {
+    let start_ns = clock.now();
     let mut evidence = Vec::new();
-    let mut refused = |reason: &'static str, detail: String| {
+    let mut refused = |reason: &'static str, detail: String, end_ns: u64| {
         evidence.push(detail);
-        let outcome = TraversalOutcome::refused(reason, start_ns, start_ns);
+        let outcome = TraversalOutcome::refused(reason, start_ns, end_ns.max(start_ns));
         (
             TraversalRecord {
                 outcome,
@@ -852,14 +856,16 @@ pub fn capture_traversal(
     };
     let inputs = match resolve_inputs(reader) {
         Ok(inputs) => inputs,
-        Err(refusal) => return refused(refusal.reason, refusal.detail),
+        Err(refusal) => return refused(refusal.reason, refusal.detail, clock.now()),
     };
     let mut plan = match plan_traversal(inputs.ram_min_slot, inputs.ram_max_slot) {
         Ok(plan) => plan,
         Err(reason) => {
+            let end_ns = clock.now();
             return refused(
                 "quarantined",
                 format!("direct-map-census: unplannable RAM span ({reason})"),
+                end_ns,
             );
         }
     };
@@ -869,7 +875,6 @@ pub fn capture_traversal(
     let mut outcome = backend.sweep(&plan);
     evidence.extend(backend.drain_evidence());
     outcome.start_ns = start_ns;
-    outcome.end_ns = start_ns.saturating_add(outcome.wall_ms.saturating_mul(1_000_000));
     if plan.capped {
         // A capped sweep visits the budgeted prefix only: the
         // reported range is the swept span (every backend
@@ -904,6 +909,7 @@ pub fn capture_traversal(
             &gap.reason,
         ));
     }
+    outcome.end_ns = clock.now().max(start_ns);
     (
         TraversalRecord {
             outcome,
@@ -1557,19 +1563,22 @@ mod tests {
         let mut backend = FixtureBackend {
             outcome: complete_outcome(),
         };
+        let mut clock = crate::capture::collector::script::ScriptClock::new();
+        clock.step = 8_000_000;
+        clock.add(1_000);
         let (record, evidence) = capture_traversal(
             &reader,
             &mut backend,
             "prof-1",
             "ordinary-linux",
             "direct-map-baseline",
-            1_000,
+            &mut clock,
         );
         assert_eq!(record.profile_id, "prof-1");
         assert_eq!(record.evidence_id, "direct-map-baseline");
         assert!(record.outcome.complete);
         assert_eq!(record.outcome.start_ns, 1_000);
-        assert_eq!(record.outcome.end_ns, 1_000 + 9_000_000);
+        assert_eq!(record.outcome.end_ns, 1_000 + 8_000_000);
         assert!(evidence.is_empty());
         assert!(record.gap_evidence.is_empty());
     }
@@ -1601,16 +1610,21 @@ mod tests {
         let mut backend = FixtureBackend {
             outcome: complete_outcome(),
         };
+        let mut clock = crate::capture::collector::script::ScriptClock::new();
+        clock.step = 8_000_000;
+        clock.add(1_000);
         let (record, evidence) = capture_traversal(
             &reader,
             &mut backend,
             "prof-1",
             "ordinary-linux",
             "direct-map-baseline",
-            1_000,
+            &mut clock,
         );
         assert!(!record.outcome.complete);
         assert_eq!(record.outcome.visited_slots, 0);
+        assert_eq!(record.outcome.start_ns, 1_000);
+        assert_eq!(record.outcome.end_ns, 1_000 + 8_000_000);
         let coverage =
             build_traversal_coverage(&record.outcome, "prof-1", "ordinary-linux", "ev-1");
         assert_eq!(coverage.status, "unavailable");
@@ -1677,13 +1691,16 @@ mod tests {
                 end_ns: 0,
             },
         };
+        let mut clock = crate::capture::collector::script::ScriptClock::new();
+        clock.step = 8_000_000;
+        clock.add(1_000);
         let (record, _) = capture_traversal(
             &reader,
             &mut backend,
             "prof-1",
             "ordinary-linux",
             "direct-map-baseline",
-            1_000,
+            &mut clock,
         );
         assert!(!record.outcome.complete);
         let budget_gaps: Vec<_> = record
@@ -1801,13 +1818,16 @@ mod tests {
                 end_ns: 0,
             },
         };
+        let mut clock = crate::capture::collector::script::ScriptClock::new();
+        clock.step = 8_000_000;
+        clock.add(1_000);
         let (record, _) = capture_traversal(
             &reader,
             &mut backend,
             "prof-1",
             "ordinary-linux",
             "direct-map-baseline",
-            1_000,
+            &mut clock,
         );
         assert_eq!(record.gap_evidence.len(), 2);
         for line in &record.gap_evidence {

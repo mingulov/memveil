@@ -2050,10 +2050,6 @@ impl Collector {
                 return format!("arm copy: {}", armed.message);
             }
         }
-        // Ready means firing is live; R starts a guard later, past in-flight maps.
-        self.ready_ns = clock.now();
-        let t_r = sat_add_u64(self.ready_ns, LIVENESS_GUARD_NS).0;
-        self.live.retarget(self.attach_ns, t_r);
         if self.cfg.has_journal {
             self.journal_data.capture_start = self.attach_ns;
             if !journal.attach().ok {
@@ -2064,6 +2060,12 @@ impl Collector {
         // before readiness is declared: no workload precedes
         // it, and the readiness checkpoint already carries it.
         self.run_direct_map_baseline(clock);
+        // Ready means firing is live; R starts a guard later, past in-flight maps.
+        // Readiness declares once the baseline window closed, so the
+        // readiness checkpoint horizon covers the baseline it carries.
+        self.ready_ns = clock.now();
+        let t_r = sat_add_u64(self.ready_ns, LIVENESS_GUARD_NS).0;
+        self.live.retarget(self.attach_ns, t_r);
         let checkpoint_note = self.checkpoint(writer, self.ready_ns);
         if !checkpoint_note.is_empty() {
             return format!("output readiness checkpoint: {checkpoint_note}");
@@ -3720,8 +3722,11 @@ impl Collector {
         let reader = match open_evidence_reader(&self.cfg.direct_map_root) {
             Ok(reader) => reader,
             Err(_) => {
-                let outcome =
-                    direct_map::TraversalOutcome::refused("quarantined", start_ns, start_ns);
+                let outcome = direct_map::TraversalOutcome::refused(
+                    "quarantined",
+                    start_ns,
+                    clock.now().max(start_ns),
+                );
                 let record = direct_map::TraversalRecord {
                     outcome,
                     profile_id: self.cfg.profile_id.clone(),
@@ -3740,7 +3745,7 @@ impl Collector {
             &self.cfg.profile_id,
             &self.cfg.census_cell,
             handle,
-            start_ns,
+            clock,
         );
         self.store_direct_map(record, baseline);
     }
