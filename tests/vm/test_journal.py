@@ -1570,6 +1570,20 @@ def _require_canonical_epoch(value):
         raise AssertionError(message) from None
 
 
+def _canonical_u64_ok(value):
+    """True for a canonical decimal u64 string (zero allowed).
+
+    Lane-owned boolean check (no guest data in any message):
+    ASCII digits, no leading zeros, range 0..2^64-1. The
+    length bound runs before int() so a megabyte of digits
+    refuses typed.
+    """
+    return (isinstance(value, str) and 1 <= len(value) <= 20
+            and value.isascii() and value.isdigit()
+            and str(int(value)) == value
+            and int(value) < 2**64)
+
+
 # Concrete-state keys, CLOSED set from the frozen journal
 # contracts (read-only oracle): report-v0.2.0
 # properties.journal pins `shared_bytes`/`unreverted_ranges`
@@ -1676,7 +1690,8 @@ TRANSPORT_CYCLE_REQUIRED_KEYS = frozenset({"epoch",
 WORKER_RECEIPT_REQUIRED_KEYS = frozenset({"epoch", "pages", "rows",
                                           "cleanup",
                                           "retained_seconds",
-                                          "status"})
+                                          "status", "start_ns",
+                                          "end_ns"})
 
 
 def _refuse_concrete_state(section, where):
@@ -2533,8 +2548,11 @@ def verify_worker_receipt(receipt, cycle, pages, caller):
 
     receipt is the parsed worker receipt fetched from the guest
     (the owned_region.worker shape: epoch/pages/rows/cleanup/
-    retained_seconds/status); cycle is the transport cycle entry
-    naming it. Ordinal is the 1-based row position per the
+    retained_seconds/status/start_ns/end_ns); cycle is the
+    transport cycle entry naming it. The start/end stamps are
+    the worker-measured interval on the capture clock; the
+    verdict pins them canonical and ordered. Ordinal is the
+    1-based row position per the
     worker's native contract (shared first, private second);
     the test-attributed comparison runs through the same gate
     entry as the offline tuple leg.
@@ -2619,6 +2637,16 @@ def verify_worker_receipt(receipt, cycle, pages, caller):
             cycle.get("retained_seconds")
         assert retained_ok, \
             "fetched worker receipt retention disagrees with its cycle"
+        start_ok = _canonical_u64_ok(receipt["start_ns"])
+        assert start_ok, \
+            "fetched worker receipt start is not canonical nanoseconds"
+        end_ok = _canonical_u64_ok(receipt["end_ns"])
+        assert end_ok, \
+            "fetched worker receipt end is not canonical nanoseconds"
+        interval_ok = int(receipt["start_ns"]) <= \
+            int(receipt["end_ns"])
+        assert interval_ok, \
+            "fetched worker receipt interval does not order"
         rows = receipt["rows"]
         # Precomputed booleans with static messages: pytest
         # introspection renders assert OPERANDS, so a guest
@@ -5862,7 +5890,8 @@ def _sample_worker_receipt(pages=4, epoch="101", retained="0"):
             "rows": [["shared", str(pages), 0],
                      ["private", str(pages), 0]],
             "cleanup": "unloaded", "retained_seconds": retained,
-            "status": "PASS"}
+            "status": "PASS", "start_ns": "1000",
+            "end_ns": "2000"}
 
 
 def test_offline_worker_receipt_verdict_pins_exact_sequences():
@@ -5970,6 +5999,27 @@ def test_offline_worker_receipt_rejects_noncanonical_epochs():
     receipt = _sample_worker_receipt(epoch=str(2**64 - 1))
     cycle = {"epoch": str(2**64 - 1), "retained_seconds": "0"}
     verify_worker_receipt(receipt, cycle, 4, caller)
+
+
+def test_offline_worker_receipt_rejects_bad_intervals():
+    caller = owned_caller(packaged_profile())
+    cycle = {"epoch": "101", "retained_seconds": "0"}
+    for field, bad in (("start_ns", "x"), ("start_ns", "01"),
+                       ("start_ns", str(2**64)),
+                       ("start_ns", 1000), ("start_ns", None),
+                       ("end_ns", "x"), ("end_ns", "01"),
+                       ("end_ns", str(2**64)),
+                       ("end_ns", 2000), ("end_ns", None)):
+        receipt = _sample_worker_receipt()
+        receipt[field] = bad
+        with pytest.raises(AssertionError):
+            verify_worker_receipt(receipt, cycle, 4, caller)
+    swapped = _sample_worker_receipt()
+    swapped["start_ns"], swapped["end_ns"] = "2000", "1000"
+    with pytest.raises(AssertionError):
+        verify_worker_receipt(swapped, cycle, 4, caller)
+    verify_worker_receipt(_sample_worker_receipt(), cycle, 4,
+                          caller)
 
 
 def test_offline_per_cpu_receipt_pins_zero_retention():

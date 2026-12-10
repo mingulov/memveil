@@ -613,7 +613,7 @@ def run(args):
             receipt['observation'] = trace.finish()
         if args.mode == 'owned':
             native = read(native_path)
-            expected = {'epoch', 'pages', 'rows', 'cleanup', 'retained_seconds', 'status'}
+            expected = {'epoch', 'pages', 'rows', 'cleanup', 'retained_seconds', 'status', 'start_ns', 'end_ns'}
             if (set(native) != expected or native['status'] != 'PASS' or native['cleanup'] != 'unloaded' or
                     native['epoch'] != str(epoch) or native['pages'] != str(args.pages) or
                     native['retained_seconds'] != str(args.retain_seconds)):

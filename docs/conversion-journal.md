@@ -55,46 +55,53 @@ Shipping `record` asserts no owned module, so driven tuples carry unresolved
 callers (the owned labels stay zeroed on both the journal-only and the mixed
 path); no capture from the shipping path can bear an owned caller label. The
 conversion witness attributes the driven tuples without one, as a
-retained-capture exact ordered comparison over one independently recorded
-worker interval (executable form: `check_conversion_witness` in the
+retained shipping-capture exact ordered comparison over one independently
+recorded worker interval (executable form: `check_conversion_witness` in the
 owned-region oracle):
 
-- One worker interval: the judge takes the retained worker-interval
-  bytes (the oracle epoch the worker drove, the driven pages, and the
-  runner-measured start/end monotonic nanoseconds), the retained
-  capture bytes, the native ledger text, and the independent tracer
-  output. The driven window is the worker epoch, never a caller
-  label. The capture window must equal it; the ledger epochs must
-  equal it; a different retained capture refuses even when its tuples
-  would otherwise match, so separately supplied tuples can never be
-  assembled across workers.
-- Spanning execution: the capture interval must span the worker
-  interval, and every matched event must exit inside the worker
-  interval — so the capture provably observed this execution. The
-  tracer runs that worker as its child, so its counts were measured
-  in the same execution.
+- One worker interval: the judge takes the retained worker-receipt
+  bytes (the oracle epoch the worker drove, the driven pages, the
+  successful rows/cleanup, and the worker-measured start/end
+  monotonic nanoseconds on the capture clock), the retained shipping
+  session bytes, the retained shipping event bytes, the native ledger
+  text, and the retained tracer artifact (the runner-measured tracer
+  interval plus the raw tracer output). The driven window is the
+  worker epoch, never a caller label. The session epoch must equal
+  it; the ledger epochs must equal it; a different retained capture
+  refuses even when its tuples would otherwise match, so separately
+  supplied tuples can never be assembled across workers.
+- Spanning execution: the session window must span the worker
+  interval and end at observation end, and every matched event must
+  name the session and epoch, exit inside the session window and the
+  worker interval, and enter inside the half-open admission window —
+  so the capture provably observed this execution. The tracer
+  interval must span the worker interval on the same clock, binding
+  its counts to this execution.
 - Ordered tuple sequences with cardinality: the capture's matched
   `(direction, pages, result)` sequence, derived here from the
-  retained capture bytes in matched-event order, must equal the
+  retained shipping events in seq order, must equal the
   region-oracle ledger sequence, parsed here from the ledger text in
   ledger order, element for element. Order and duplicates are
   significant: a swap, a missing or stray tuple, or a collapsed
   duplicate breaks the witness. Directions map across vocabularies
-  (ledger `shared`/`private` versus capture `decrypt`/`encrypt`);
-  pages and result compare exactly.
+  (ledger `shared`/`private` versus event `decrypt`/`encrypt` with
+  the matching requested state); pages and result compare exactly.
+  Foreign event kinds and owned caller labels refuse.
 - Independent attribution: the four tracer counters (`shared_entry`,
   `private_entry`, `shared_exit`, `private_exit`), parsed here from
-  the independent tracer output rather than the journal transport,
+  the retained tracer artifact rather than the journal transport,
   must each read exactly 1. Exact sequence agreement plus the
   independent counts is the attribution; a stray conversion breaks
   the sequence or the counts.
 - Measured quality from the capture: the quality derives here from
-  the retained capture bytes, and there is no separate quality
-  input. No invalid wire records, and readable session counters,
-  must pass.
+  the retained shipping session, and there is no separate quality
+  input. The capture must be finalized with exactly two entries,
+  exits, and matched results, zero unmatched/exhaustion/drop/invalid
+  counters, all measured, and zero measured detail loss.
 - Retained unknowns: terminal loss stays uncounted (no loss total is
-  claimed, not even zero), quiescence stays unobserved, and missed
-  callbacks stay unobservable. Unknown is not zero: a capture claiming
+  claimed, not even zero), quiescence stays unobserved, missed
+  callbacks stay unobservable (null with the unobservable reason),
+  and closure stays unproved. Unknown is not zero: a capture claiming
   any of these values never verifies.
 
 Any future verified owned-module stability re-pins this witness with its
