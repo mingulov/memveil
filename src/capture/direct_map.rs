@@ -1492,4 +1492,128 @@ mod tests {
         assert_eq!(evidence.len(), 1);
         assert!(evidence[0].contains("kallsyms denied"));
     }
+
+    #[test]
+    fn capped_sweep_sample_validates_within_visited_cap() {
+        // A RAM span past the visited cap sweeps the budgeted
+        // prefix and gaps the remainder over-budget: the sample
+        // reports the swept span (never the full planned span),
+        // validates against the scan bound, and carries the
+        // bound bit. Fails while range_slots carries the full
+        // span (visited over the bound breaks session encode).
+        use crate::platform::reader::open_evidence_reader;
+        use crate::platform::test_support::TestDir;
+        let tmp = TestDir::create("memveil-direct-map-capped").expect("mkdtemp");
+        let root = tmp.as_str();
+        std::fs::create_dir_all(format!("{root}/proc")).expect("proc dir");
+        std::fs::write(
+            format!("{root}/meta.txt"),
+            "arch=x86_64\nrelease=7.2.13\neuid=0\n",
+        )
+        .expect("meta");
+        std::fs::write(
+            format!("{root}/proc/iomem"),
+            "00100000-9ffffffff : System RAM\n",
+        )
+        .expect("iomem");
+        std::fs::write(
+            format!("{root}/proc/cpuinfo"),
+            "processor\t: 0\nflags\t\t: fpu pse hypervisor\n\n",
+        )
+        .expect("cpuinfo");
+        std::fs::write(
+            format!("{root}/proc/kallsyms"),
+            "ffffffff9a01b000 t init_top_pgt\n\
+            ffffffff9c234000 d page_offset_base\n\
+            ffffffff9d345000 d sme_me_mask\n",
+        )
+        .expect("kallsyms");
+        let reader = open_evidence_reader(root).expect("reader opens");
+        let plan = plan_traversal(256, 10_485_760).expect("plan");
+        assert!(plan.capped);
+        // Script the backend-shaped outcome: the swept prefix
+        // classified, the range carrying the full planned span.
+        let mut backend = FixtureBackend {
+            outcome: TraversalOutcome {
+                counts: ClassCounts {
+                    slots_4k: TRAVERSAL_MAX_SLOTS,
+                    leaves_2m: 0,
+                    leaves_1g: 0,
+                    unmapped: 0,
+                    enc_marked: 0,
+                },
+                visited_slots: TRAVERSAL_MAX_SLOTS,
+                range_slots: plan.end_slot - plan.start_slot,
+                gaps: Vec::new(),
+                wall_ms: 9,
+                complete: true,
+                start_ns: 0,
+                end_ns: 0,
+            },
+        };
+        let (record, _) = capture_traversal(
+            &reader,
+            &mut backend,
+            "prof-1",
+            "ordinary-linux",
+            "direct-map-baseline",
+            1_000,
+        );
+        assert!(!record.outcome.complete);
+        let budget_gaps: Vec<_> = record
+            .outcome
+            .gaps
+            .iter()
+            .filter(|gap| gap.reason == "over-budget")
+            .collect();
+        assert_eq!(budget_gaps.len(), 1);
+        assert_eq!(
+            budget_gaps[0].start_slot,
+            plan.start_slot + TRAVERSAL_MAX_SLOTS
+        );
+        assert_eq!(budget_gaps[0].end_slot, plan.end_slot);
+        let sample = build_traversal_sample(&record.outcome, "ev-1");
+        sample.validate().expect("capped sample validates");
+        assert_eq!(sample.visited, TRAVERSAL_MAX_SLOTS);
+        assert_eq!(sample.returned, TRAVERSAL_MAX_SLOTS);
+        assert!(sample.bounded);
+    }
+
+    #[test]
+    fn missing_mask_symbol_refuses_without_safe_source() {
+        // A kernel without sme_me_mask (ordinary builds without
+        // the encryption mask) offers no safe traversal source:
+        // resolution refuses no-safe-source instead of handing
+        // the probe a null mask address. Fails while only the
+        // first two symbols gate resolution.
+        use crate::platform::reader::open_evidence_reader;
+        use crate::platform::test_support::TestDir;
+        let tmp = TestDir::create("memveil-direct-map-nomask").expect("mkdtemp");
+        let root = tmp.as_str();
+        std::fs::create_dir_all(format!("{root}/proc")).expect("proc dir");
+        std::fs::write(
+            format!("{root}/meta.txt"),
+            "arch=x86_64\nrelease=7.2.13\neuid=0\n",
+        )
+        .expect("meta");
+        std::fs::write(
+            format!("{root}/proc/iomem"),
+            "00001000-0009fbff : System RAM\n00100000-13fffffff : System RAM\n",
+        )
+        .expect("iomem");
+        std::fs::write(
+            format!("{root}/proc/cpuinfo"),
+            "processor\t: 0\nflags\t\t: fpu pse hypervisor\n\n",
+        )
+        .expect("cpuinfo");
+        std::fs::write(
+            format!("{root}/proc/kallsyms"),
+            "ffffffff9a01b000 t init_top_pgt\n\
+            ffffffff9c234000 d page_offset_base\n",
+        )
+        .expect("kallsyms");
+        let reader = open_evidence_reader(root).expect("reader opens");
+        let refusal = resolve_inputs(&reader).expect_err("missing mask refuses");
+        assert_eq!(refusal.reason, "no-safe-source");
+    }
 }
