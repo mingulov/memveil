@@ -577,135 +577,172 @@ def _witness():
     return check_conversion_witness
 
 
-def _witness_capture(pages=4):
-    # Capture vocabulary (decrypt/encrypt), ledger order, exact
-    # cardinality: the driven share/restore pair as matched
-    # journal events carry it (callers unresolved, no labels).
-    return [("decrypt", pages, 0), ("encrypt", pages, 0)]
+def _witness_window():
+    # The driven window id: the oracle epoch the worker
+    # drove, as the canonical decimal the ledger text
+    # carries.
+    return "1"
 
 
-def _witness_counts():
-    return {"shared_entry": "1", "private_entry": "1",
-            "shared_exit": "1", "private_exit": "1"}
-
-
-def _witness_quality():
-    # Measured quality the shipping producer supplies:
-    # readable counters, no invalid wire records, and the
-    # unknowns it cannot supply (terminal loss, quiescence,
-    # missed callbacks) retained as unknown.
-    return {"invalid_records": 0, "counters_readable": True,
+def _witness_capture(window="1", pages=4):
+    # Capture vocabulary (decrypt/encrypt), ledger order,
+    # exact cardinality: the driven share/restore pair as
+    # matched journal events carry it (callers unresolved,
+    # no labels), bundled with the quality measured from
+    # that same capture.
+    return {"window": window,
+            "tuples": [("decrypt", pages, 0),
+                       ("encrypt", pages, 0)],
+            "invalid_records": 0,
+            "counters_readable": True,
             "terminal_loss_known": False,
             "quiescence_observed": False,
             "missed_callbacks_observable": False}
 
 
-def test_witness_accepts_ordered_pair_with_exact_counts():
+def _witness_ledger(window="1", pages=4):
+    # Native ledger tuples for the driven window: parsed
+    # with the window epoch, so the tag names the epoch
+    # the ledger text proved.
+    epoch = int(window)
+    return {"window": window,
+            "tuples": parse_ledger(_ledger(epoch, pages),
+                                   epoch, pages)}
+
+
+def _witness_counts(window="1"):
+    # Independent tracer counters measured while running
+    # the worker the driven window drove.
+    return {"window": window,
+            "counters": {"shared_entry": "1",
+                         "private_entry": "1",
+                         "shared_exit": "1",
+                         "private_exit": "1"}}
+
+
+def test_witness_accepts_window_bound_pair_with_exact_counts():
     check = _witness()
-    ledger = parse_ledger(_ledger(1, 4), 1, 4)
-    assert check(_witness_capture(), ledger, _witness_counts(),
-                 _witness_quality()) is None
+    assert check(_witness_window(), _witness_capture(),
+                 _witness_ledger(), _witness_counts()) is None
 
 
 def test_witness_rejects_order_swap():
     check = _witness()
-    ledger = parse_ledger(_ledger(1, 4), 1, 4)
-    swapped = [("encrypt", 4, 0), ("decrypt", 4, 0)]
+    window = _witness_window()
+    capture = _witness_capture()
+    capture["tuples"] = [("encrypt", 4, 0), ("decrypt", 4, 0)]
     with pytest.raises(ValueError, match="tuple sequence differs"):
-        check(swapped, ledger, _witness_counts(), _witness_quality())
+        check(window, capture, _witness_ledger(),
+              _witness_counts())
 
 
 def test_witness_rejects_missing_tuple():
     check = _witness()
-    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    window = _witness_window()
+    capture = _witness_capture()
+    capture["tuples"] = [("decrypt", 4, 0)]
     with pytest.raises(ValueError, match="tuple count differs"):
-        check([("decrypt", 4, 0)], ledger, _witness_counts(),
-              _witness_quality())
+        check(window, capture, _witness_ledger(),
+              _witness_counts())
 
 
 def test_witness_rejects_stray_tuple():
     check = _witness()
-    ledger = parse_ledger(_ledger(1, 4), 1, 4)
-    stray = [("decrypt", 4, 0), ("encrypt", 4, 0),
-             ("decrypt", 4, 0)]
+    window = _witness_window()
+    capture = _witness_capture()
+    capture["tuples"] = [("decrypt", 4, 0), ("encrypt", 4, 0),
+                         ("decrypt", 4, 0)]
     with pytest.raises(ValueError, match="tuple count differs"):
-        check(stray, ledger, _witness_counts(), _witness_quality())
+        check(window, capture, _witness_ledger(),
+              _witness_counts())
 
 
 def test_witness_rejects_duplicate_collapse():
     check = _witness()
-    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    window = _witness_window()
+    capture = _witness_capture()
     # Same length, collapsed direction: cardinality is
     # significant, so a duplicated row never verifies.
-    collapsed = [("decrypt", 4, 0), ("decrypt", 4, 0)]
+    capture["tuples"] = [("decrypt", 4, 0), ("decrypt", 4, 0)]
     with pytest.raises(ValueError, match="tuple sequence differs"):
-        check(collapsed, ledger, _witness_counts(),
-              _witness_quality())
+        check(window, capture, _witness_ledger(),
+              _witness_counts())
 
 
 def test_witness_rejects_pages_or_result_mismatch():
     check = _witness()
-    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    window = _witness_window()
+    ledger = _witness_ledger()
+    counts = _witness_counts()
+    capture = _witness_capture()
+    capture["tuples"] = [("decrypt", 5, 0), ("encrypt", 4, 0)]
     with pytest.raises(ValueError, match="tuple sequence differs"):
-        check([("decrypt", 5, 0), ("encrypt", 4, 0)], ledger,
-              _witness_counts(), _witness_quality())
+        check(window, capture, ledger, counts)
+    capture = _witness_capture()
+    capture["tuples"] = [("decrypt", 4, 0), ("encrypt", 4, -5)]
     with pytest.raises(ValueError, match="tuple sequence differs"):
-        check([("decrypt", 4, 0), ("encrypt", 4, -5)], ledger,
-              _witness_counts(), _witness_quality())
+        check(window, capture, ledger, counts)
 
 
 def test_witness_rejects_malformed_capture():
     check = _witness()
-    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    window = _witness_window()
+    ledger = _witness_ledger()
+    counts = _witness_counts()
     for bad in (None, "decrypt", [("shared", 4, 0),
                                   ("private", 4, 0)],
                 [("decrypt", "4", 0), ("encrypt", 4, 0)],
                 [("decrypt", 4, 0.0), ("encrypt", 4, 0)],
                 [("decrypt", 4, 0, 0), ("encrypt", 4, 0)],
                 ["decrypt"]):
-        with pytest.raises(ValueError, match="capture tuple"):
-            check(bad, ledger, _witness_counts(),
-                  _witness_quality())
+        capture = _witness_capture()
+        capture["tuples"] = bad
+        with pytest.raises(ValueError, match="capture tuple malformed"):
+            check(window, capture, ledger, counts)
 
 
 def test_witness_rejects_counter_not_one():
     check = _witness()
-    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    window = _witness_window()
     capture = _witness_capture()
-    quality = _witness_quality()
+    ledger = _witness_ledger()
     wrong = _witness_counts()
-    wrong["shared_entry"] = "2"
+    wrong["counters"]["shared_entry"] = "2"
     with pytest.raises(ValueError, match="tracer counters"):
-        check(capture, ledger, wrong, quality)
+        check(window, capture, ledger, wrong)
     missing = _witness_counts()
-    del missing["private_exit"]
+    del missing["counters"]["private_exit"]
     with pytest.raises(ValueError, match="tracer counters"):
-        check(capture, ledger, missing, quality)
+        check(window, capture, ledger, missing)
     foreign = _witness_counts()
-    foreign["shared_probe"] = "1"
+    foreign["counters"]["shared_probe"] = "1"
     with pytest.raises(ValueError, match="tracer counters"):
-        check(capture, ledger, foreign, quality)
+        check(window, capture, ledger, foreign)
 
 
 def test_witness_rejects_invalid_records_or_unreadable_counters():
     check = _witness()
-    ledger = parse_ledger(_ledger(1, 4), 1, 4)
-    capture = _witness_capture()
+    window = _witness_window()
+    ledger = _witness_ledger()
     counts = _witness_counts()
-    dirty = _witness_quality()
+    # The quality travels with the capture it was measured
+    # from: a dirty capture bundle refuses, and there is no
+    # separate quality input to substitute a clean one.
+    dirty = _witness_capture()
     dirty["invalid_records"] = 1
     with pytest.raises(ValueError, match="invalid wire records"):
-        check(capture, ledger, counts, dirty)
-    dirty = _witness_quality()
+        check(window, dirty, ledger, counts)
+    dirty = _witness_capture()
     dirty["counters_readable"] = False
     with pytest.raises(ValueError, match="counters unreadable"):
-        check(capture, ledger, counts, dirty)
+        check(window, dirty, ledger, counts)
 
 
 def test_witness_rejects_claimed_unknowns():
     check = _witness()
-    ledger = parse_ledger(_ledger(1, 4), 1, 4)
+    window = _witness_window()
     capture = _witness_capture()
+    ledger = _witness_ledger()
     counts = _witness_counts()
     # Unknown is not zero: a terminal-loss claim the producer
     # cannot supply never verifies, even a zero one.
@@ -714,10 +751,76 @@ def test_witness_rejects_claimed_unknowns():
             ("quiescence_observed", "quiescence claimed"),
             ("missed_callbacks_observable",
              "missed callbacks claimed")):
-        dirty = _witness_quality()
+        dirty = _witness_capture()
         dirty[field] = True
         with pytest.raises(ValueError, match=reason):
-            check(capture, ledger, counts, dirty)
+            check(window, dirty, ledger, counts)
+
+
+def test_witness_rejects_capture_from_another_window():
+    check = _witness()
+    # Identical values, foreign window tag: the tuples
+    # match, but evidence from another window never
+    # verifies against this driven window.
+    with pytest.raises(ValueError, match="another window"):
+        check(_witness_window(), _witness_capture(window="2"),
+              _witness_ledger(), _witness_counts())
+
+
+def test_witness_rejects_ledger_from_another_window():
+    check = _witness()
+    # The foreign ledger parses with its own epoch, so its
+    # tuples carry matching values; the window tag still
+    # refuses.
+    with pytest.raises(ValueError, match="another window"):
+        check(_witness_window(), _witness_capture(),
+              _witness_ledger(window="2"), _witness_counts())
+
+
+def test_witness_rejects_counts_from_another_window():
+    check = _witness()
+    with pytest.raises(ValueError, match="another window"):
+        check(_witness_window(), _witness_capture(),
+              _witness_ledger(), _witness_counts(window="2"))
+
+
+def test_witness_rejects_mixed_window_assembly():
+    check = _witness()
+    # Capture and tracer agree on the driven window while
+    # the ledger names another: a cross-window assembly
+    # with otherwise-matching values still refuses.
+    with pytest.raises(ValueError, match="another window"):
+        check(_witness_window(), _witness_capture(),
+              _witness_ledger(window="2"), _witness_counts())
+
+
+def test_witness_rejects_malformed_window():
+    check = _witness()
+    capture = _witness_capture()
+    ledger = _witness_ledger()
+    counts = _witness_counts()
+    for bad in (None, "", "0", "00", "01", "1 ", " 1",
+                "18446744073709551616", "epoch-1", 1):
+        with pytest.raises(ValueError, match="window malformed"):
+            check(bad, capture, ledger, counts)
+
+
+def test_witness_rejects_malformed_bundles():
+    check = _witness()
+    window = _witness_window()
+    capture = _witness_capture()
+    ledger = _witness_ledger()
+    counts = _witness_counts()
+    with pytest.raises(ValueError, match="bundle"):
+        check(window, ["not", "a", "bundle"], ledger, counts)
+    with pytest.raises(ValueError, match="bundle"):
+        check(window, capture, ["not", "a", "bundle"], counts)
+    with pytest.raises(ValueError, match="bundle"):
+        check(window, capture, ledger, ["not", "a", "bundle"])
+    dropped = dict(capture)
+    del dropped["window"]
+    with pytest.raises(ValueError, match="bundle"):
+        check(window, dropped, ledger, counts)
 
 
 def _tracer_stable():

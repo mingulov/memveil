@@ -682,6 +682,39 @@ fn apply_copy_preflight(
     res
 }
 
+/// Test-only count of passive journal evaluations on this thread.
+///
+/// Thread-local, so parallel unit tests never share it: the
+/// skip-probing pin resets it, drives one ordinary-only
+/// report, and requires zero evaluations.
+#[cfg(test)]
+thread_local! {
+    static JOURNAL_DISPATCH_EVALS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Test-only read of this thread's evaluation count.
+#[cfg(test)]
+fn journal_dispatch_evals() -> u64 {
+    JOURNAL_DISPATCH_EVALS.with(|evals| evals.get())
+}
+
+/// Test-only reset of this thread's evaluation count.
+#[cfg(test)]
+fn reset_journal_dispatch_evals() {
+    JOURNAL_DISPATCH_EVALS.with(|evals| evals.set(0));
+}
+
+/// Note one passive journal evaluation (test builds only).
+#[cfg(test)]
+fn note_journal_dispatch_eval() {
+    JOURNAL_DISPATCH_EVALS.with(|evals| evals.set(evals.get() + 1));
+}
+
+/// Note one passive journal evaluation (no-op off test builds).
+#[cfg(not(test))]
+fn note_journal_dispatch_eval() {}
+
 /// Passive journal admission: discovery plus rebound evidence
 /// plus the admission gates, exactly like record's pre-native
 /// path, but with no load, no attach, and no output creation.
@@ -698,6 +731,7 @@ fn assess_journal_dispatch(
     journal_object: &str,
     journal_callers: bool,
 ) -> JournalDispatch {
+    note_journal_dispatch_eval();
     let binding = match discover_journal_binding(profiles_dir, profile, has_profile) {
         Ok(binding) => binding,
         Err(failure) => {
@@ -2280,8 +2314,9 @@ mod tests {
     use super::{
         DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, apply_copy_preflight,
         apply_lifecycle_dma_verify, assess_doctor, cargo_checkout_profiles, copy_preflight_for,
-        default_profiles_dir, doctor_usage, precheck_demotes, render_doctor_json2,
-        render_doctor_text2, resolve_profiles_dir, run_doctor, run_doctor_opts, run_doctor_with,
+        default_profiles_dir, doctor_usage, journal_dispatch_evals, precheck_demotes,
+        render_doctor_json2, render_doctor_text2, reset_journal_dispatch_evals,
+        resolve_profiles_dir, run_doctor, run_doctor_opts, run_doctor_with,
     };
     use crate::capture::run::decide_record;
     use crate::platform::evidence::detect_environment;
@@ -3445,6 +3480,169 @@ mod tests {
             rep.summary
         );
         assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
+    }
+
+    #[test]
+    fn doctor2_mixed_refused_journal_wins_over_missing_manifest() {
+        // Record parity: journal admission precedes the ordinary
+        // manifest, so a mixed request whose journal refuses
+        // reports the journal refusal even when the ordinary
+        // manifest is missing, never "cannot load profiles".
+        let tmp = TestDir::create("memveil-doctor-jmixboth").expect("scratch");
+        let (root, profiles, _) = journal_scratch(&tmp, "7.2.13-test", "", true);
+        std::fs::remove_file(format!("{profiles}/manifest.txt")).expect("drop manifest");
+        std::fs::remove_file(format!("{profiles}/valid.json")).expect("drop ordinary profile");
+        let opts = doctor2_opts(
+            root,
+            profiles,
+            "attempt-trace,conversion-journal",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        // Default (unselected) journal over ordinary evidence:
+        // the provisional gate refuses.
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains("journal_profile_not_admitted"),
+            "journal refusal wins: {}",
+            rep.summary
+        );
+        assert!(
+            !rep.summary.contains("cannot load profiles"),
+            "manifest must not mask the journal refusal: {}",
+            rep.summary
+        );
+        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
+    }
+
+    #[test]
+    fn doctor2_ordinary_only_skips_journal_probing() {
+        // Reports without the journal skip journal probing
+        // entirely: no discovery, no object read, no binding
+        // measurement for a channel the user did not request.
+        // A journal selection still evaluates exactly once.
+        reset_journal_dispatch_evals();
+        let opts = doctor2_opts(
+            gate_fixture("base"),
+            repo("tests/fixtures/scan/profiles-live"),
+            "attempt-trace",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(
+            journal_dispatch_evals(),
+            0,
+            "ordinary-only report probed the journal"
+        );
+        assert_eq!(run_doctor_opts(&opts), 0);
+        assert_eq!(
+            journal_dispatch_evals(),
+            0,
+            "ordinary-only run probed the journal"
+        );
+        let tmp = TestDir::create("memveil-doctor-jprobe").expect("scratch");
+        let (root, profiles, object) = journal_scratch(&tmp, "7.2.13-test", "snp", true);
+        let mut jopts = doctor2_opts(
+            root,
+            profiles,
+            "conversion-journal",
+            &repo("tests/fixtures/elf/ok.o"),
+            &repo("tests/fixtures/elf/lc-ok.o"),
+            &repo("tests/fixtures/elf/cp-ok.o"),
+        );
+        jopts.profile = JOURNAL_SNP_ID.to_string();
+        jopts.has_profile = true;
+        jopts.journal_object = object;
+        reset_journal_dispatch_evals();
+        let jrep = assess_doctor(&jopts);
+        assert_eq!(jrep.verdict, "ready-load-unchecked");
+        assert_eq!(journal_dispatch_evals(), 1);
+    }
+
+    #[test]
+    fn doctor2_explicit_profile_passing_with_refusing_default() {
+        // The ordinary rows judge with the effective explicit
+        // selector, like the whole-set verdict and record: an
+        // explicit profile that passes must not be vetoed by a
+        // refusing default.
+        let tmp = TestDir::create("memveil-doctor-expass").expect("scratch");
+        // Profiles dir whose only listed profile cannot cover
+        // the fixture kernel (min_kernel above it), so the
+        // default decision refuses...
+        let raw =
+            std::fs::read(repo("tests/fixtures/scan/profiles/valid.json")).expect("valid reads");
+        let mut text = String::from_utf8(raw).expect("utf-8");
+        text = text.replacen(
+            "\"profile_id\": \"scan-valid\"",
+            "\"profile_id\": \"scan-future\"",
+            1,
+        );
+        text = text.replacen("\"min_kernel\": \"7.0\"", "\"min_kernel\": \"9.9\"", 1);
+        assert!(text.contains("scan-future") && text.contains("\"9.9\""));
+        write_tmp_bytes(&tmp.path().join("future.json"), text.as_bytes());
+        write_tmp_bytes(&tmp.path().join("manifest.txt"), b"future.json\n");
+        let pdir = tmp.as_str().to_string();
+        let root = repo("tests/fixtures/scan/ok");
+        let explicit = repo("tests/fixtures/scan/profiles/valid.json");
+        // Record oracle: the explicit path admits attempt-trace
+        // while the default refuses (nothing covers).
+        let reader = open_evidence_reader(&root).expect("root opens");
+        let env = detect_environment(&reader);
+        let ps = load_profiles(&pdir).expect("profiles load");
+        let admitted = decide_record(
+            &root,
+            &env.kernel,
+            &ps,
+            &explicit,
+            true,
+            &elf("ok.o"),
+            "",
+            "",
+            "attempt-trace",
+            &pdir,
+            "",
+        );
+        assert!(
+            admitted.ok,
+            "explicit path must admit: {}",
+            admitted.refusal
+        );
+        let refused = decide_record(
+            &root,
+            &env.kernel,
+            &ps,
+            "",
+            false,
+            &elf("ok.o"),
+            "",
+            "",
+            "attempt-trace",
+            &pdir,
+            "",
+        );
+        assert!(!refused.ok, "default must refuse");
+        // ...and doctor agrees on the row and the verdict.
+        let mut opts = doctor2_opts(root, pdir, "attempt-trace", &elf("ok.o"), "", "");
+        opts.profile = explicit;
+        opts.has_profile = true;
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(
+            rep.caps[0].status, "available-load-unchecked",
+            "row uses the explicit selector: {}",
+            rep.caps[0].reason
+        );
+        assert_eq!(
+            rep.verdict, "ready-load-unchecked",
+            "default must not veto: {}",
+            rep.summary
+        );
+        assert_eq!(run_doctor_opts(&opts), 0);
     }
 
     #[test]
