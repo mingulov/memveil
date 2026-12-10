@@ -96,17 +96,19 @@ pub struct TraversalGap {
 }
 
 /// One traversal outcome: exact counts over visited slots plus
-/// explicit gaps. `range_slots` is the planned span;
-/// `visited_slots` the classified slots; their difference is
-/// exactly the gapped ranges. `start_ns`/`end_ns` bound the
-/// observation window.
+/// explicit gaps. `range_slots` is the swept span (the planned
+/// span within the visited budget); `visited_slots` the
+/// classified slots; their difference is exactly the gapped
+/// ranges inside the swept span. Any over-budget remainder
+/// beyond the swept span gaps explicitly. `start_ns`/`end_ns`
+/// bound the observation window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraversalOutcome {
     /// Class totals, exact over visited slots.
     pub counts: ClassCounts,
     /// Slots classified.
     pub visited_slots: u64,
-    /// Planned span slots.
+    /// Swept span slots (planned span within the visited budget).
     pub range_slots: u64,
     /// Unobserved ranges, in sweep order.
     pub gaps: Vec<TraversalGap>,
@@ -168,6 +170,13 @@ pub struct SweepPlan {
     /// `sme_me_mask` variable address; the probe reads the
     /// encryption mask value through it.
     pub mask: u64,
+}
+
+/// Swept end slot of one plan: the aligned end, capped to the
+/// visited budget (any remainder gaps `over-budget`).
+fn swept_end(plan: &SweepPlan) -> u64 {
+    plan.end_slot
+        .min(plan.start_slot.saturating_add(TRAVERSAL_MAX_SLOTS))
 }
 
 /// Plan one sweep over `[start, end)`: PUD-align the range (down
@@ -807,6 +816,12 @@ pub fn capture_traversal(
     outcome.start_ns = start_ns;
     outcome.end_ns = start_ns.saturating_add(outcome.wall_ms.saturating_mul(1_000_000));
     if plan.capped {
+        // A capped sweep visits the budgeted prefix only: the
+        // reported range is the swept span (every backend
+        // normalizes here), and the remainder gaps below.
+        outcome.range_slots = outcome
+            .range_slots
+            .min(swept_end(&plan).saturating_sub(plan.start_slot));
         let gap_start = plan.start_slot.saturating_add(TRAVERSAL_MAX_SLOTS);
         if gap_start < plan.end_slot {
             outcome.gaps.push(TraversalGap {
@@ -1087,9 +1102,7 @@ impl TraversalBackend for NativeTraversal {
             base_addr: plan.base,
             mask_addr: plan.mask,
             start: plan.start_slot,
-            end: plan
-                .end_slot
-                .min(plan.start_slot.saturating_add(TRAVERSAL_MAX_SLOTS)),
+            end: swept_end(plan),
             cursor: plan.start_slot,
             fail_slot: u64::MAX,
             status: 0,
@@ -1224,7 +1237,7 @@ impl TraversalBackend for NativeTraversal {
                 enc_marked: totals[MV_DM_CNT_ENC],
             },
             visited_slots: walked,
-            range_slots: plan.end_slot.saturating_sub(plan.start_slot),
+            range_slots: stop.saturating_sub(plan.start_slot),
             gaps,
             wall_ms,
             complete,
