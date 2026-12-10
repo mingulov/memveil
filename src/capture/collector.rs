@@ -10401,8 +10401,7 @@ mod tests {
         // the reader's session-evidence limit.
         use crate::capture::direct_map::{
             ClassCounts, DirectMapStored, TRAVERSAL_BASELINE_HANDLE, TRAVERSAL_CLOSE_HANDLE,
-            TRAVERSAL_MAX_GAPS, TraversalGap, TraversalOutcome, TraversalRecord,
-            gap_evidence_line,
+            TRAVERSAL_MAX_GAPS, TraversalGap, TraversalOutcome, TraversalRecord, gap_evidence_line,
         };
         use crate::model::encode::encode_session;
         fn heavy(handle: &str) -> TraversalRecord {
@@ -10416,10 +10415,7 @@ mod tests {
             let gap_evidence: Vec<String> = gaps
                 .iter()
                 .map(|gap| {
-                    gap_evidence_line(
-                        gap.end_slot.saturating_sub(gap.start_slot),
-                        &gap.reason,
-                    )
+                    gap_evidence_line(gap.end_slot.saturating_sub(gap.start_slot), &gap.reason)
                 })
                 .collect();
             TraversalRecord {

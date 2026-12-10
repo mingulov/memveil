@@ -290,7 +290,7 @@ fn refuse_input(reason: &str) -> SnapshotRefusal {
 /// line feed, carriage return, vertical tab or form feed.
 /// This definition is shared verbatim with the Python oracle
 /// so both sides always agree.
-fn is_blank(value: &str) -> bool {
+pub(crate) fn is_blank(value: &str) -> bool {
     value.is_empty()
         || value
             .chars()

@@ -171,6 +171,34 @@ fn exposure_text(rep: &Report) -> String {
         out.push_str(&quality_loss_text(&sample.quality));
         out.push('\n');
     }
+    if let Some(deltas) =
+        crate::capture::direct_map::reconcile_report_samples(&rep.session_id, &rep.exposure)
+    {
+        out.push_str("exposure direct-map reconcile (");
+        out.push_str(&deltas.len().to_string());
+        out.push_str("):\n");
+        for delta in &deltas {
+            out.push_str("  ");
+            out.push_str(&escape_text(&delta.class_id));
+            out.push_str(": ");
+            if delta.compatibility != "compatible" {
+                out.push_str("refused (");
+                out.push_str(&escape_text(&delta.reason));
+                out.push(')');
+            } else if let Some(exact) = delta.delta {
+                out.push_str(&format!("delta {exact:+}"));
+            } else {
+                out.push_str("unknown (");
+                out.push_str(&escape_text(
+                    delta.delta_reason.as_deref().unwrap_or("value-unknown"),
+                ));
+                out.push(')');
+            }
+            out.push_str(" [");
+            out.push_str(&escape_text(&delta.compatibility));
+            out.push_str("]\n");
+        }
+    }
     out.push_str(&exposure_facts_text(rep));
     out
 }
@@ -1126,6 +1154,15 @@ mod tests {
         assert_eq!(
             render_text(&rep, ""),
             golden("tests/golden/report-exposure.txt")
+        );
+    }
+
+    #[test]
+    fn golden_text_directmap_reconcile() {
+        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-040-a");
+        assert_eq!(
+            render_text(&rep, ""),
+            golden("tests/golden/report-directmap-reconcile.txt")
         );
     }
 

@@ -24,8 +24,9 @@
 //! omit, never zero.
 
 use super::collector::ClockSource;
-use super::exposure_census::{CensusDelta, Quality};
-use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource};
+use super::exposure_census::{CensusDelta, Quality, is_blank};
+use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource, UNITS};
+use crate::model::session::SessionExposure;
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, file_state, read_evidence};
 use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK};
 
@@ -483,6 +484,193 @@ pub fn reconcile_traversals(
             }
         })
         .collect()
+}
+
+/// Match one traversal sample to its coverage row by window:
+/// coverages carry no sample handle, so the closed window
+/// bounds join the two (windows are the frozen join keys).
+fn coverage_for<'a>(
+    exposure: &'a SessionExposure,
+    sample: &BaselineSample,
+) -> Option<&'a CoverageSource> {
+    exposure.sources.iter().find(|coverage| {
+        coverage.source_id == TRAVERSAL_SOURCE_ID
+            && coverage.window_start_ns == sample.start_time
+            && coverage.window_end_ns == sample.end_time
+    })
+}
+
+/// Rebuild one side's traversal outcome from its recorded sample
+/// plus coverage: counts from the sample classes, completeness
+/// from the coverage status, the specific unknown reason from
+/// the coverage reason (a missing row or a missing class reads
+/// incomplete with its own reason, never a zero).
+fn outcome_from_sample(
+    sample: &BaselineSample,
+    coverage: Option<&CoverageSource>,
+) -> TraversalOutcome {
+    let mut counts = ClassCounts::default();
+    let mut present = true;
+    for class in TRAVERSAL_CLASSES {
+        let value = sample
+            .counts
+            .iter()
+            .find(|(name, _)| name == class)
+            .map(|(_, value)| *value);
+        match (class, value) {
+            ("direct-4k-slots", Some(value)) => counts.slots_4k = value,
+            ("direct-2m-leaves", Some(value)) => counts.leaves_2m = value,
+            ("direct-1g-leaves", Some(value)) => counts.leaves_1g = value,
+            ("direct-unmapped-slots", Some(value)) => counts.unmapped = value,
+            ("direct-enc-marked-slots", Some(value)) => counts.enc_marked = value,
+            _ => present = false,
+        }
+    }
+    let reason = |name: &str| TraversalGap {
+        start_slot: 0,
+        end_slot: 0,
+        reason: name.to_string(),
+    };
+    let (complete, gaps) = match coverage {
+        Some(found) if found.status == "available" && present => (true, Vec::new()),
+        Some(found) if found.status == "available" => (false, vec![reason("class-missing")]),
+        Some(found) => (false, vec![reason(found.reason.as_str())]),
+        None => (false, vec![reason("value-unknown")]),
+    };
+    TraversalOutcome {
+        counts,
+        visited_slots: sample.returned,
+        range_slots: sample.visited,
+        gaps,
+        wall_ms: 0,
+        complete,
+        start_ns: sample.start_time,
+        end_ns: sample.end_time,
+    }
+}
+
+/// First pair-level incompatibility between two recorded sides,
+/// in compare order: units, scope, profile, platform cell, then
+/// the swept span (sides that scanned different spans never
+/// net, whatever their classes hold).
+fn pair_refusal(
+    baseline: &BaselineSample,
+    close: &BaselineSample,
+    baseline_coverage: Option<&CoverageSource>,
+    close_coverage: Option<&CoverageSource>,
+) -> Option<&'static str> {
+    if !UNITS.contains(&baseline.units.as_str()) || !UNITS.contains(&close.units.as_str()) {
+        return Some("unit-unknown");
+    }
+    if baseline.units != close.units {
+        return Some("unit-mismatch");
+    }
+    if is_blank(&baseline.scope) || is_blank(&close.scope) {
+        return Some("scope-unknown");
+    }
+    if baseline.scope != close.scope {
+        return Some("scope-mismatch");
+    }
+    if let (Some(left), Some(right)) = (baseline_coverage, close_coverage) {
+        if is_blank(&left.profile_id) || is_blank(&right.profile_id) {
+            return Some("profile-unknown");
+        }
+        if left.profile_id != right.profile_id {
+            return Some("profile-mismatch");
+        }
+        if is_blank(&left.platform_cell) || is_blank(&right.platform_cell) {
+            return Some("device-binding-unknown");
+        }
+        if left.platform_cell != right.platform_cell {
+            return Some("device-binding-mismatch");
+        }
+    }
+    if baseline.visited != close.visited {
+        return Some("coverage-mismatch");
+    }
+    None
+}
+
+/// One refused reconcile row: the comparison never ran, so no
+/// delta and no uncertainty, mirroring the snapshot compare.
+fn refused_reconcile_row(
+    class_id: &str,
+    reason: &str,
+    left_evidence: &str,
+    right_evidence: &str,
+    unit: &str,
+    scope: &str,
+) -> CensusDelta {
+    CensusDelta {
+        class_id: class_id.to_string(),
+        compatibility: "incompatible".to_string(),
+        reason: reason.to_string(),
+        left_evidence: left_evidence.to_string(),
+        right_evidence: right_evidence.to_string(),
+        delta: None,
+        delta_reason: None,
+        uncertainty: None,
+        uncertainty_reason: None,
+        unit: unit.to_string(),
+        scope: scope.to_string(),
+        quality: Quality::refused(),
+    }
+}
+
+/// Reconcile the recorded baseline/close pair through the report
+/// path: the production entry point the renderers call (the
+/// collector only persists the two samples). Both samples bind
+/// to one comparable scan scope first (units, scope, profile,
+/// cell, swept span); incomparable sides refuse every class
+/// with the first failing check, and incomplete sides yield
+/// nulls with their coverage reason through the shared kernel.
+/// Returns `None` when the pair is absent (older sessions and
+/// open checkpoints render exactly as before). Evidence composes
+/// as `session_id:sample_id` per the compare assembly.
+pub fn reconcile_report_samples(
+    session_id: &str,
+    exposure: &SessionExposure,
+) -> Option<Vec<CensusDelta>> {
+    let baseline = exposure.samples.iter().find(|sample| {
+        sample.source_id == TRAVERSAL_SOURCE_ID && sample.sample_id == TRAVERSAL_BASELINE_HANDLE
+    })?;
+    let close = exposure.samples.iter().find(|sample| {
+        sample.source_id == TRAVERSAL_SOURCE_ID && sample.sample_id == TRAVERSAL_CLOSE_HANDLE
+    })?;
+    let left_evidence = format!("{session_id}:{}", baseline.sample_id);
+    let right_evidence = format!("{session_id}:{}", close.sample_id);
+    let baseline_coverage = coverage_for(exposure, baseline);
+    let close_coverage = coverage_for(exposure, close);
+    if let Some(reason) = pair_refusal(baseline, close, baseline_coverage, close_coverage) {
+        let unit = if reason == "unit-unknown" {
+            "unknown"
+        } else {
+            baseline.units.as_str()
+        };
+        return Some(
+            TRAVERSAL_CLASSES
+                .into_iter()
+                .map(|class| {
+                    refused_reconcile_row(
+                        class,
+                        reason,
+                        &left_evidence,
+                        &right_evidence,
+                        unit,
+                        &baseline.scope,
+                    )
+                })
+                .collect(),
+        );
+    }
+    let left = outcome_from_sample(baseline, baseline_coverage);
+    let right = outcome_from_sample(close, close_coverage);
+    Some(reconcile_traversals(
+        &left,
+        &right,
+        &left_evidence,
+        &right_evidence,
+    ))
 }
 
 /// `/proc/iomem` evidence path.
@@ -1263,7 +1451,10 @@ impl TraversalBackend for NativeTraversal {
                 // refused restore refuses the sweep outright.
                 let mut store = AyaCounterStore { bpf: &mut bpf };
                 if !store.restore(&snapshot) {
-                    return self.refused(plan, "direct-map-census: counter restore refused".to_string());
+                    return self.refused(
+                        plan,
+                        "direct-map-census: counter restore refused".to_string(),
+                    );
                 }
                 let gap_end = chunk.saturating_add(MV_DM_CHUNK_SLOTS).min(stop);
                 gaps.push(TraversalGap {
@@ -1271,10 +1462,7 @@ impl TraversalBackend for NativeTraversal {
                     end_slot: gap_end,
                     reason: "chunk-read-failed".to_string(),
                 });
-                self.note_fault(chunk_fault_note(
-                    gap_end.saturating_sub(chunk),
-                    returned,
-                ));
+                self.note_fault(chunk_fault_note(gap_end.saturating_sub(chunk), returned));
                 chunk = gap_end;
                 // Advance past the faulted chunk so the sweep
                 // continues; a stuck cursor aborts instead.

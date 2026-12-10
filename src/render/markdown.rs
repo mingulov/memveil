@@ -190,6 +190,29 @@ fn exposure_markdown(rep: &Report) -> String {
         out.push_str(&quality_loss_cell(&sample.quality));
         out.push_str(" |\n");
     }
+    if let Some(deltas) =
+        crate::capture::direct_map::reconcile_report_samples(&rep.session_id, &rep.exposure)
+    {
+        out.push_str("\n| reconcile class | compatibility | delta | reason |\n");
+        out.push_str("| --- | --- | --- | --- |\n");
+        for delta in &deltas {
+            out.push_str("| ");
+            out.push_str(&escape_text(&delta.class_id));
+            out.push_str(" | ");
+            out.push_str(&delta.compatibility);
+            out.push_str(" | ");
+            if let Some(exact) = delta.delta {
+                out.push_str(&format!("{exact:+}"));
+            }
+            out.push_str(" | ");
+            if delta.compatibility != "compatible" {
+                out.push_str(&delta.reason);
+            } else if let Some(reason) = delta.delta_reason.as_deref() {
+                out.push_str(&escape_text(reason));
+            }
+            out.push_str(" |\n");
+        }
+    }
     out.push_str(&exposure_facts_markdown(rep));
     out
 }
@@ -646,6 +669,15 @@ mod tests {
         assert_eq!(
             render_markdown(&rep, ""),
             golden("tests/golden/report-exposure.md")
+        );
+    }
+
+    #[test]
+    fn golden_markdown_directmap_reconcile() {
+        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-040-a");
+        assert_eq!(
+            render_markdown(&rep, ""),
+            golden("tests/golden/report-directmap-reconcile.md")
         );
     }
 

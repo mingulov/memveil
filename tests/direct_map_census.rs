@@ -417,6 +417,18 @@ fn report_reconcile_binds_comparable_scan_scope() {
         assert_eq!(delta.compatibility, "compatible", "{}", delta.class_id);
         assert_eq!(delta.delta, Some(0), "{}", delta.class_id);
         assert_eq!(delta.delta_reason, None, "{}", delta.class_id);
+        assert_eq!(
+            delta.left_evidence,
+            format!("{}:direct-map-baseline", session.session_id),
+            "{}",
+            delta.class_id
+        );
+        assert_eq!(
+            delta.right_evidence,
+            format!("{}:direct-map-close", session.session_id),
+            "{}",
+            delta.class_id
+        );
     }
 }
 
