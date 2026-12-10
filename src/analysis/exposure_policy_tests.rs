@@ -2894,6 +2894,7 @@ fn class_only_obligation_needs_a_global_scope() {
     // A globally observed scope proves it.
     let all = [
         "sharing-census",
+        "direct-map-census",
         "object-lineage",
         "dma-virtio-paths",
         "heap-dmabuf-objects",
@@ -2931,6 +2932,7 @@ fn resolved_global_violation_keeps_one_lossy_source_visible() {
     policy.rules[0].selector = vec![("object_class".to_string(), "queue".to_string())];
     let all = [
         "sharing-census",
+        "direct-map-census",
         "object-lineage",
         "dma-virtio-paths",
         "heap-dmabuf-objects",

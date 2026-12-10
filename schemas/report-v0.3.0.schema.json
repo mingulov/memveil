@@ -833,6 +833,7 @@
           "items": {
             "enum": [
               "sharing-census",
+              "direct-map-census",
               "object-lineage",
               "dma-virtio-paths",
               "heap-dmabuf-objects",
@@ -852,6 +853,7 @@
           "items": {
             "enum": [
               "sharing-census",
+              "direct-map-census",
               "object-lineage",
               "dma-virtio-paths",
               "heap-dmabuf-objects",

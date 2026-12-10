@@ -33,10 +33,13 @@ pub fn is_exposure_version(version: &str) -> bool {
 pub const MAX_OBJECTS: u64 = 65_536;
 /// Reference edges per inventory scan.
 pub const MAX_EDGES: u64 = 262_144;
-/// Visited entries per inventory scan.
-pub const MAX_VISITED: u64 = 1_048_576;
-/// Returned records per inventory scan.
-pub const MAX_RETURNED: u64 = 65_536;
+/// Visited entries per scan: the largest admitted scan (the
+/// direct-map traversal visited cap); smaller scans use small
+/// fractions, and corrupt huge values still refuse.
+pub const MAX_VISITED: u64 = 8_388_608;
+/// Returned records per scan: same largest-scan bound as
+/// [`MAX_VISITED`].
+pub const MAX_RETURNED: u64 = 8_388_608;
 /// Policy file size cap in bytes.
 pub const POLICY_MAX_BYTES: usize = 1_048_576;
 /// Rules per policy file.
@@ -236,8 +239,9 @@ pub const ALL_CAPABILITIES: [&str; 12] = [
     CAP_EXPOSURE_CONTEXT,
 ];
 /// Each catalog source with its owning capability.
-pub const SOURCE_CAPABILITIES: [(&str, &str); 11] = [
+pub const SOURCE_CAPABILITIES: [(&str, &str); 12] = [
     ("sharing-census", CAP_CENSUS),
+    ("direct-map-census", CAP_CENSUS),
     ("object-lineage", CAP_OBJECT_LIFETIMES),
     ("dma-virtio-paths", CAP_DMA_PATHS),
     ("heap-dmabuf-objects", CAP_SHARED_BUFFERS),
@@ -273,8 +277,9 @@ pub fn capability_sources(capability: &str) -> Vec<&'static str> {
 
 /// Planned exposure source identifiers, plus the reserved
 /// journal-composition source that feeds composed rows.
-pub const EXPOSURE_SOURCES: [&str; 11] = [
+pub const EXPOSURE_SOURCES: [&str; 12] = [
     "sharing-census",
+    "direct-map-census",
     "object-lineage",
     "dma-virtio-paths",
     "heap-dmabuf-objects",
@@ -1299,8 +1304,8 @@ mod tests {
         assert_eq!(EXPOSURE_CATALOG_VERSION, "0.1.2");
         assert_eq!(MAX_OBJECTS, 65_536);
         assert_eq!(MAX_EDGES, 262_144);
-        assert_eq!(MAX_VISITED, 1_048_576);
-        assert_eq!(MAX_RETURNED, 65_536);
+        assert_eq!(MAX_VISITED, 8_388_608);
+        assert_eq!(MAX_RETURNED, 8_388_608);
         assert_eq!(POLICY_MAX_BYTES, 1_048_576);
         assert_eq!(POLICY_MAX_RULES, 1024);
         assert_eq!(POLICY_MAX_SOURCES, 1024);
@@ -1687,7 +1692,10 @@ mod tests {
             owned.validate().unwrap();
         }
         assert_eq!(source_capability("unknown-source"), None);
-        assert_eq!(capability_sources("census"), ["sharing-census"]);
+        assert_eq!(
+            capability_sources("census"),
+            ["sharing-census", "direct-map-census"]
+        );
         assert_eq!(
             capability_sources("host-interfaces"),
             [

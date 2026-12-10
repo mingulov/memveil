@@ -40,6 +40,10 @@ path = "src/bin/copy.rs"
 name = "memveil-ebpf-journal"
 path = "src/bin/conversion_journal.rs"
 
+[[bin]]
+name = "memveil-ebpf-direct-map"
+path = "src/bin/direct_map.rs"
+
 [profile.release]
 panic = "abort"
 lto = true

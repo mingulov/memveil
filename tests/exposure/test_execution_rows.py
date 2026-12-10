@@ -265,6 +265,17 @@ def test_journal_charge_counts_array_keys():
     assert "alternate" in rule["rule"].lower(), rule
 
 
+def test_directmap_charge_counts_array_keys():
+    # The frozen formula charges keys and values: the fixed
+    # two-map traversal object declares 148 non-per-CPU bytes
+    # (config 76 + counts 72) plus 0 per possible CPU.
+    section = execution()
+    rule = section["reservations"]["aggregate_memory"]
+    current = rule["current"]
+    assert current["directmap_maps_nonpercpu"] == 148, rule
+    assert current["directmap_percpu_bytes_per_cpu"] == 0, rule
+
+
 def test_journal_runtime_refusal_row():
     # The ordinary journal surface has two refusal routes:
     # the provisional default refuses binding, and an

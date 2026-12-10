@@ -8,11 +8,11 @@ every payload list, and the candidate must stay unadmitted with null
 runtime bindings. Full bundle/deb/rpm closure (fresh build, real
 staging, whole-payload gates) is covered by the package suites. The
 native channel wiring (build script, embedded-object table, payload
-gate) now covers all four channels including journal.
+gate) now covers all five channels including journal and direct-map.
 
 Counts, reconciled explicitly: the payload gate covers the engine
 binary plus one entry per BPF object in each of the three packages,
-so four declared objects close at 5 x 3 = 15 entries. The frozen
+so five declared objects close at 6 x 3 = 18 entries. The frozen
 fixture shape is separate: 13 scenarios with 12 reports (the
 `duplicate` scenario carries no report). Neither count implies the
 other; do not hardcode one where the other belongs.
@@ -54,27 +54,27 @@ def main():
     if channels.get("journal") != JOURNAL_OBJECT:
         fail("tarball CHANNELS lacks the journal object: %r"
              % (tarball.CHANNELS,))
-    if len(tarball.CHANNELS) != 4 or len(set(tarball.CHANNELS)) != 4:
-        fail("tarball CHANNELS must list exactly 4 unique channels")
+    if len(tarball.CHANNELS) != 5 or len(set(tarball.CHANNELS)) != 5:
+        fail("tarball CHANNELS must list exactly 5 unique channels")
     deb = load(DEB, "journal_deb")
     if JOURNAL_OBJECT not in deb.BPF_OBJECTS:
         fail("deb BPF_OBJECTS lacks the journal object")
-    if len(deb.BPF_OBJECTS) != 4 or len(set(deb.BPF_OBJECTS)) != 4:
-        fail("deb BPF_OBJECTS must list exactly 4 unique objects")
+    if len(deb.BPF_OBJECTS) != 5 or len(set(deb.BPF_OBJECTS)) != 5:
+        fail("deb BPF_OBJECTS must list exactly 5 unique objects")
     spec = SPEC.read_text()
     if JOURNAL_OBJECT not in spec:
         fail("rpm spec lacks the journal object")
     overrides = OVERRIDES.read_text()
     if JOURNAL_OBJECT not in overrides:
         fail("lintian overrides lack the journal object")
-    if len(re.findall(r"binary-from-other-architecture", overrides)) != 4:
-        fail("lintian overrides must name exactly 4 BPF objects")
+    if len(re.findall(r"binary-from-other-architecture", overrides)) != 5:
+        fail("lintian overrides must name exactly 5 BPF objects")
     # Payload inventory: binary + one BPF object each, in all three
     # packages. The declaration lists above are the source, matching
-    # the compiled payload gate (engine + 4 objects = 15 entries).
+    # the compiled payload gate (engine + 5 objects = 18 entries).
     entries = (1 + len(deb.BPF_OBJECTS)) * 3
-    if entries != 15:
-        fail("payload inventory closes at %d entries, want 15" % entries)
+    if entries != 18:
+        fail("payload inventory closes at %d entries, want 18" % entries)
     staged = sorted("bundle/bpf/%s" % name for name in deb.BPF_OBJECTS)
     if ("bundle/bpf/%s" % JOURNAL_OBJECT) not in staged:
         fail("journal object missing from the bundle inventory")
@@ -128,7 +128,7 @@ def main():
                if (ROOT / "tests" / "fixtures" / "journal" / name / "report.json").is_file()]
     if len(reports) != 12 or "duplicate" in reports:
         fail("fixture reports must be 12 with `duplicate` reportless")
-    print("journal packaging: 15-entry payload declared (bpf object + "
+    print("journal packaging: 18-entry payload declared (bpf object + "
           "candidate profile); 13-scenario / 12-report fixture shape "
           "reconciled; candidate unadmitted, production admitted")
 

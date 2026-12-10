@@ -3,6 +3,7 @@
 
 pub mod collector;
 pub mod correlation;
+pub mod direct_map;
 pub mod exposure_census;
 pub mod exposure_context_scan;
 pub mod exposure_records;

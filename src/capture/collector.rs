@@ -22,7 +22,7 @@
 //! behavior and the scripted matrix exactly.
 
 use super::correlation::CorrelationRegistry;
-use super::exposure_census::{SweepInput, sweep_census};
+use super::exposure_census::{SWEEP_SOURCE_ID, SweepInput, sweep_census};
 use super::exposure_context_scan as context_scan;
 use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
@@ -53,7 +53,7 @@ use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
 use crate::model::encode::{EncodeError, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
-use crate::model::exposure::ExposureFact;
+use crate::model::exposure::{AGGREGATE, ChannelQuality, DETAIL, ExposureFact, TERMINAL};
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{Capability, Channel, DeviceEntry, EvidenceItem, Session};
 use crate::model::validate::format_u64;
@@ -2118,16 +2118,25 @@ impl Collector {
         self.checkpoint_generation += 1;
         let mut note = String::new();
         let snap: Result<Session, EncodeError> = (|| {
-            let mut snapshot = self.assemble()?;
+            let horizon = now.max(self.max_persisted_ts);
+            if horizon == u64::MAX {
+                return Err(EncodeError::new("checkpoint", "window end overflow"));
+            }
+            // The checkpoint assembly runs over the partial
+            // window so the census sweep is preserved (mapping
+            // and context still skip on their unstored scans);
+            // end_ns restores before return so the live run
+            // keeps its running window.
+            let held_end = self.end_ns;
+            self.end_ns = horizon + 1;
+            let assembled = self.assemble();
+            self.end_ns = held_end;
+            let mut snapshot = assembled?;
             snapshot.finalized = false;
             snapshot.end_reason = "checkpoint".to_string();
             snapshot.has_end_reason = true;
             snapshot.has_checkpoint_generation = true;
             snapshot.checkpoint_generation = self.checkpoint_generation;
-            let horizon = now.max(self.max_persisted_ts);
-            if horizon == u64::MAX {
-                return Err(EncodeError::new("checkpoint", "window end overflow"));
-            }
             snapshot.window_end_ns = horizon + 1;
             if self.cfg.has_journal {
                 match self.journal_data.snapshot(
@@ -2163,6 +2172,42 @@ impl Collector {
             snapshot.q_detail.status = "partial".to_string();
             snapshot.q_detail.has_loss_count = false;
             snapshot.q_detail.reason = snapshot.stop.reason.clone();
+            // The preserved sweep row re-grades to the
+            // checkpoint's own partial quality: an open window
+            // never claims complete detail or a loss count,
+            // and the terminal copies the checkpoint terminal.
+            // Status still answers class coverage (P2 loss-axis
+            // split), so it stays as swept.
+            let terminal_loss = if snapshot.q_terminal.has_loss_count {
+                Some(snapshot.q_terminal.loss_count)
+            } else {
+                None
+            };
+            let terminal_status = snapshot.q_terminal.status.clone();
+            let partial = || ChannelQuality {
+                status: "partial".to_string(),
+                loss: None,
+            };
+            let terminal = || ChannelQuality {
+                status: terminal_status.clone(),
+                loss: terminal_loss,
+            };
+            for source in snapshot.exposure.sources.iter_mut() {
+                if source.source_id != SWEEP_SOURCE_ID {
+                    continue;
+                }
+                source.quality[DETAIL] = partial();
+                source.quality[AGGREGATE] = partial();
+                source.quality[TERMINAL] = terminal();
+            }
+            for sample in snapshot.exposure.samples.iter_mut() {
+                if sample.source_id != SWEEP_SOURCE_ID {
+                    continue;
+                }
+                sample.quality[DETAIL] = partial();
+                sample.quality[AGGREGATE] = partial();
+                sample.quality[TERMINAL] = terminal();
+            }
             snapshot.has_verdict = false;
             let text = encode_session(&snapshot)?;
             let result = writer.checkpoint(text.as_bytes());

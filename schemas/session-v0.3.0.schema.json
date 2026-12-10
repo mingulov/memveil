@@ -995,6 +995,7 @@
         "source_id": {
           "enum": [
             "sharing-census",
+            "direct-map-census",
             "object-lineage",
             "dma-virtio-paths",
             "heap-dmabuf-objects",
@@ -1149,6 +1150,7 @@
         "origin_source": {
           "enum": [
             "sharing-census",
+            "direct-map-census",
             "object-lineage",
             "dma-virtio-paths",
             "heap-dmabuf-objects",
@@ -1251,6 +1253,7 @@
         "source_id": {
           "enum": [
             "sharing-census",
+            "direct-map-census",
             "object-lineage",
             "dma-virtio-paths",
             "heap-dmabuf-objects",

@@ -33,11 +33,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// Shipped BPF object file names (inspection copies).
-pub const BPF_OBJECTS: [&str; 4] = [
+pub const BPF_OBJECTS: [&str; 5] = [
     "swiotlb_attempt.bpf.o",
     "swiotlb_lifecycle.bpf.o",
     "swiotlb_copy.bpf.o",
     "conversion_journal.bpf.o",
+    "direct_map.bpf.o",
 ];
 
 /// FHS payload members pinned literally, as root-relative paths:
@@ -45,13 +46,14 @@ pub const BPF_OBJECTS: [&str; 4] = [
 /// mirrors, and format-only files. The single source both the .deb
 /// and the .rpm fixed-set gates consume, so the two formats cannot
 /// drift (the .rpm maps each entry to its /-rooted form).
-pub const FHS_FIXED_FILES: [&str; 56] = [
+pub const FHS_FIXED_FILES: [&str; 57] = [
     "usr/bin/memveil",
     "usr/lib/memveil/libgcc_s.so.1",
     "usr/lib/memveil/swiotlb_attempt.bpf.o",
     "usr/lib/memveil/swiotlb_lifecycle.bpf.o",
     "usr/lib/memveil/swiotlb_copy.bpf.o",
     "usr/lib/memveil/conversion_journal.bpf.o",
+    "usr/lib/memveil/direct_map.bpf.o",
     "usr/share/doc/memveil/copyright",
     "usr/share/doc/memveil/LICENSE",
     "usr/share/doc/memveil/THIRD-PARTY-NOTICES.md",

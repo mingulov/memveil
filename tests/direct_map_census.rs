@@ -107,7 +107,7 @@ fn reconcile_never_nets_partial_sides() {
     gapped.gaps.push(TraversalGap {
         start_slot: 0,
         end_slot: 4096,
-        reason: "chunk-read-failed".to_string(),
+        reason: "over-budget".to_string(),
     });
     let deltas = reconcile_traversals(&baseline, &gapped, "ev-base", "ev-gap");
     assert_eq!(deltas.len(), 5);
@@ -207,10 +207,15 @@ fn over_budget_span_gaps_honestly() {
     // the remainder as an explicit quarantined gap: counts stay
     // exact over visited slots.
     assert_eq!(TRAVERSAL_CHUNK_SLOTS, 4096);
-    assert_eq!(TRAVERSAL_MAX_CALLS, 2000);
+    assert_eq!(TRAVERSAL_MAX_CALLS, 2048);
     assert_eq!(TRAVERSAL_MAX_SLOTS, 8_388_608);
+    assert_eq!(
+        TRAVERSAL_MAX_SLOTS,
+        TRAVERSAL_MAX_CALLS * TRAVERSAL_CHUNK_SLOTS
+    );
     let plan = plan_traversal(0, TRAVERSAL_MAX_SLOTS + 4096).expect("plan");
-    assert_eq!(plan.end_slot, TRAVERSAL_MAX_SLOTS + 4096);
+    assert_eq!(plan.end_slot, TRAVERSAL_MAX_SLOTS + 262_144);
+    assert_eq!(plan.end_slot % 262_144, 0);
     assert!(plan.capped);
 }
 

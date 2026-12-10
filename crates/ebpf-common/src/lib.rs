@@ -825,6 +825,193 @@ pub fn bound_ctx_off(off: u32, cap: u32) -> Option<usize> {
     Some(off64 as usize)
 }
 
+/* Direct-map traversal wire: config block, counters, gaps. */
+/// Traversal config magic (`"MDM1"`).
+pub const MV_DM_MAGIC: u32 = 0x314D_444D;
+/// Traversal config version.
+pub const MV_DM_VERSION: u16 = 1;
+/// Traversal page-table levels (4-level paging only).
+pub const MV_DM_LEVELS: u16 = 4;
+/// Traversal config length in bytes.
+pub const MV_DM_CONFIG_LEN: usize = 72;
+/// Present bit number (`_PAGE_BIT_PRESENT`).
+pub const MV_DM_PRESENT_BIT: u32 = 0;
+/// Page-size bit number (`_PAGE_BIT_PSE`).
+pub const MV_DM_PS_BIT: u32 = 7;
+/// Frame-number field mask (bits 12..=51).
+pub const MV_DM_FRAME_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+/// PGD/P4D level shift (P4D folded).
+pub const MV_DM_PGD_SHIFT: u32 = 39;
+/// PUD level shift.
+pub const MV_DM_PUD_SHIFT: u32 = 30;
+/// PMD level shift.
+pub const MV_DM_PMD_SHIFT: u32 = 21;
+/// PTE level shift.
+pub const MV_DM_PTE_SHIFT: u32 = 12;
+/// Slots per page table.
+pub const MV_DM_SLOTS_PER_TABLE: u64 = 512;
+/// Slots per PUD span (1G-leaf sighting stride).
+pub const MV_DM_PUD_SPAN_SLOTS: u64 = 262_144;
+/// Slots per traversal call (chunk cap).
+pub const MV_DM_CHUNK_SLOTS: u64 = 4096;
+/// Counter map indices (`mv_dm_counts`, array of 6 u64).
+pub const MV_DM_CNT_4K: usize = 0;
+/// Counter index: 2M leaves.
+pub const MV_DM_CNT_2M: usize = 1;
+/// Counter index: 1G leaves.
+pub const MV_DM_CNT_1G: usize = 2;
+/// Counter index: unmapped slots.
+pub const MV_DM_CNT_UNMAPPED: usize = 3;
+/// Counter index: encryption-marked slots.
+pub const MV_DM_CNT_ENC: usize = 4;
+/// Counter index: completed calls.
+pub const MV_DM_CNT_CALLS: usize = 5;
+/// Counter map length.
+pub const MV_DM_CNT_LEN: usize = 6;
+
+/// Traversal config block: exactly 72 bytes, little-endian.
+/// Userspace installs root/base/mask/start/end before the first
+/// call; the probe advances `cursor`, reports `status`, and names
+/// `fail_slot` on faults. All fields are naturally aligned.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DmConfig {
+    /// Magic, must equal [`MV_DM_MAGIC`].
+    pub magic: u32,
+    /// Version, must equal [`MV_DM_VERSION`].
+    pub version: u16,
+    /// Page-table levels, must equal [`MV_DM_LEVELS`].
+    pub levels: u16,
+    /// Page-table root (`init_top_pgt` value).
+    pub root: u64,
+    /// Direct-map base (`page_offset_base` value).
+    pub base: u64,
+    /// Encryption mask (`sme_me_mask` value).
+    pub mask: u64,
+    /// First slot to sweep, inclusive.
+    pub start: u64,
+    /// Sweep end slot, exclusive.
+    pub end: u64,
+    /// Next slot to sweep (probe-advanced).
+    pub cursor: u64,
+    /// Failing slot on faults, `u64::MAX` when none.
+    pub fail_slot: u64,
+    /// Probe status: 0 idle, 1 faulted, 2 refused.
+    pub status: u32,
+    /// Reserved, must be zero.
+    pub reserved: u32,
+}
+
+impl DmConfig {
+    /// Wire length in bytes.
+    pub const LEN: usize = MV_DM_CONFIG_LEN;
+}
+
+/// True when a page-table entry is present.
+#[inline(always)]
+pub fn dm_present(entry: u64) -> bool {
+    entry & (1 << MV_DM_PRESENT_BIT) != 0
+}
+
+/// True when a page-table entry carries the page-size bit.
+#[inline(always)]
+pub fn dm_ps(entry: u64) -> bool {
+    entry & (1 << MV_DM_PS_BIT) != 0
+}
+
+/// True when an entry carries the encryption marking.
+#[inline(always)]
+pub fn dm_enc_marked(entry: u64, mask: u64) -> bool {
+    entry & mask != 0
+}
+
+/// Next-table address through the live direct-map base: the
+/// frame field re-enters through `base`, with the encryption
+/// bit cleared (a raw frame is never a valid address).
+#[inline(always)]
+pub fn dm_table_addr(base: u64, entry: u64, mask: u64) -> u64 {
+    base.wrapping_add(entry & MV_DM_FRAME_MASK & !mask)
+}
+
+/// Table index of one slot at one level shift.
+#[inline(always)]
+pub fn dm_index(slot: u64, shift: u32) -> u64 {
+    (slot >> shift) & (MV_DM_SLOTS_PER_TABLE - 1)
+}
+
+/// Encode one config block to wire bytes.
+pub fn encode_dm_config(cfg: &DmConfig) -> [u8; MV_DM_CONFIG_LEN] {
+    let mut out = [0u8; MV_DM_CONFIG_LEN];
+    out[0..4].copy_from_slice(&cfg.magic.to_le_bytes());
+    out[4..6].copy_from_slice(&cfg.version.to_le_bytes());
+    out[6..8].copy_from_slice(&cfg.levels.to_le_bytes());
+    out[8..16].copy_from_slice(&cfg.root.to_le_bytes());
+    out[16..24].copy_from_slice(&cfg.base.to_le_bytes());
+    out[24..32].copy_from_slice(&cfg.mask.to_le_bytes());
+    out[32..40].copy_from_slice(&cfg.start.to_le_bytes());
+    out[40..48].copy_from_slice(&cfg.end.to_le_bytes());
+    out[48..56].copy_from_slice(&cfg.cursor.to_le_bytes());
+    out[56..64].copy_from_slice(&cfg.fail_slot.to_le_bytes());
+    out[64..68].copy_from_slice(&cfg.status.to_le_bytes());
+    out[68..72].copy_from_slice(&cfg.reserved.to_le_bytes());
+    out
+}
+
+/// Decode one config block; `None` on short input or a
+/// magic/version/levels mismatch.
+pub fn decode_dm_config(raw: &[u8]) -> Option<DmConfig> {
+    if raw.len() < MV_DM_CONFIG_LEN {
+        return None;
+    }
+    let word = |at: usize| {
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(&raw[at..at + 8]);
+        u64::from_le_bytes(buf)
+    };
+    let half = |at: usize| {
+        let mut buf = [0u8; 2];
+        buf.copy_from_slice(&raw[at..at + 2]);
+        u16::from_le_bytes(buf)
+    };
+    let quad = |at: usize| {
+        let mut buf = [0u8; 4];
+        buf.copy_from_slice(&raw[at..at + 4]);
+        u32::from_le_bytes(buf)
+    };
+    let cfg = DmConfig {
+        magic: quad(0),
+        version: half(4),
+        levels: half(6),
+        root: word(8),
+        base: word(16),
+        mask: word(24),
+        start: word(32),
+        end: word(40),
+        cursor: word(48),
+        fail_slot: word(56),
+        status: quad(64),
+        reserved: quad(68),
+    };
+    if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || cfg.levels != MV_DM_LEVELS {
+        return None;
+    }
+    Some(cfg)
+}
+
+/// Decode the six traversal counters; `None` on short input.
+pub fn decode_dm_counts(raw: &[u8]) -> Option<[u64; MV_DM_CNT_LEN]> {
+    if raw.len() < MV_DM_CNT_LEN * 8 {
+        return None;
+    }
+    let mut out = [0u64; MV_DM_CNT_LEN];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(&raw[i * 8..i * 8 + 8]);
+        *slot = u64::from_le_bytes(buf);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1257,5 +1444,115 @@ mod tests {
             }
         }
         assert!(effective_skipped > 0, "expected effective vectors");
+    }
+
+    #[test]
+    fn dm_config_size_and_offsets() {
+        assert_eq!(core::mem::size_of::<DmConfig>(), 72);
+        assert_eq!(core::mem::offset_of!(DmConfig, magic), 0);
+        assert_eq!(core::mem::offset_of!(DmConfig, version), 4);
+        assert_eq!(core::mem::offset_of!(DmConfig, levels), 6);
+        assert_eq!(core::mem::offset_of!(DmConfig, root), 8);
+        assert_eq!(core::mem::offset_of!(DmConfig, base), 16);
+        assert_eq!(core::mem::offset_of!(DmConfig, mask), 24);
+        assert_eq!(core::mem::offset_of!(DmConfig, start), 32);
+        assert_eq!(core::mem::offset_of!(DmConfig, end), 40);
+        assert_eq!(core::mem::offset_of!(DmConfig, cursor), 48);
+        assert_eq!(core::mem::offset_of!(DmConfig, fail_slot), 56);
+        assert_eq!(core::mem::offset_of!(DmConfig, status), 64);
+        assert_eq!(core::mem::offset_of!(DmConfig, reserved), 68);
+    }
+
+    #[test]
+    fn dm_config_round_trip() {
+        let cfg = DmConfig {
+            magic: MV_DM_MAGIC,
+            version: MV_DM_VERSION,
+            levels: MV_DM_LEVELS,
+            root: 0x1000,
+            base: 0xffff888000000000,
+            mask: 0x800000000000,
+            start: 0,
+            end: 4096,
+            cursor: 0,
+            fail_slot: u64::MAX,
+            status: 0,
+            reserved: 0,
+        };
+        let raw = encode_dm_config(&cfg);
+        assert_eq!(raw.len(), MV_DM_CONFIG_LEN);
+        let back = decode_dm_config(&raw).expect("round trip");
+        assert_eq!(back.magic, MV_DM_MAGIC);
+        assert_eq!(back.root, 0x1000);
+        assert_eq!(back.mask, 0x800000000000);
+        assert_eq!(back.fail_slot, u64::MAX);
+        assert!(decode_dm_config(&raw[..71]).is_none());
+        let mut bad = raw;
+        bad[0] ^= 0xff;
+        assert!(decode_dm_config(&bad).is_none());
+    }
+
+    #[test]
+    fn dm_classifier_table() {
+        // Truth table for the entry-bit predicates the probe
+        // walks on: present bit 0, page-size bit 7, and the
+        // runtime encryption mask (no baked bit position).
+        assert!(dm_present(0x1));
+        assert!(!dm_present(0x0));
+        assert!(dm_present(0x80000010063));
+        assert!(dm_ps(0x80));
+        assert!(dm_ps(0xe3));
+        assert!(!dm_ps(0x63));
+        assert!(!dm_ps(0x0));
+        assert!(dm_enc_marked(0x80000010063, 0x800000000000));
+        assert!(!dm_enc_marked(0x63, 0x800000000000));
+        assert!(!dm_enc_marked(0xffffffffffffffff, 0));
+        // A zero mask (ordinary guest, encryption off) marks
+        // nothing, whatever the entry holds.
+        assert!(!dm_enc_marked(0x80000010063, 0));
+    }
+
+    #[test]
+    fn dm_table_addr_clears_enc_bit() {
+        // Next-table frames re-enter through the live base
+        // with the encryption bit cleared: a raw frame is
+        // never a valid address.
+        let base = 0xffff888000000000u64;
+        assert_eq!(dm_table_addr(base, 0x63, 0), base.wrapping_add(0x0));
+        assert_eq!(
+            dm_table_addr(base, 0x80000010063, 0x800000000000),
+            base.wrapping_add(0x10000)
+        );
+        // Without the mask the enc bit would poison the frame.
+        assert_eq!(
+            dm_table_addr(base, 0x80000010063, 0),
+            base.wrapping_add(0x80000010000)
+        );
+    }
+
+    #[test]
+    fn dm_index_strides() {
+        assert_eq!(dm_index(0, MV_DM_PTE_SHIFT), 0);
+        assert_eq!(dm_index(511, MV_DM_PTE_SHIFT), 511);
+        assert_eq!(dm_index(512, MV_DM_PTE_SHIFT), 0);
+        assert_eq!(dm_index(512, MV_DM_PMD_SHIFT), 1);
+        assert_eq!(dm_index(262_144, MV_DM_PUD_SHIFT), 1);
+        assert_eq!(dm_index(1_310_720 - 1, MV_DM_PGD_SHIFT), 0);
+        assert_eq!(MV_DM_PUD_SPAN_SLOTS, 512 * 512);
+        assert_eq!(MV_DM_CHUNK_SLOTS % 512, 0);
+        assert_eq!(MV_DM_PUD_SPAN_SLOTS % MV_DM_CHUNK_SLOTS, 0);
+    }
+
+    #[test]
+    fn dm_counts_decode() {
+        let mut raw = [0u8; 48];
+        for (i, chunk) in raw.chunks_exact_mut(8).enumerate() {
+            chunk.copy_from_slice(&((i as u64 + 1) * 10).to_le_bytes());
+        }
+        let counts = decode_dm_counts(&raw).expect("counts decode");
+        assert_eq!(counts[MV_DM_CNT_4K], 10);
+        assert_eq!(counts[MV_DM_CNT_ENC], 50);
+        assert_eq!(counts[MV_DM_CNT_CALLS], 60);
+        assert!(decode_dm_counts(&raw[..47]).is_none());
     }
 }

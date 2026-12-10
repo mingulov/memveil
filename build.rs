@@ -43,11 +43,12 @@ const BPF_TOOLCHAIN: &str = "nightly-2026-05-20";
 
 /// (channel, `DEP_MEMVEIL_EBPF_<CH>_PATH` suffix): one BPF object per
 /// channel; the journal channel rides the same Aya build.
-const CHANNELS: [(&str, &str); 4] = [
+const CHANNELS: [(&str, &str); 5] = [
     ("attempt", "ATTEMPT"),
     ("lifecycle", "LIFECYCLE"),
     ("copy", "COPY"),
     ("journal", "JOURNAL"),
+    ("direct-map", "DIRECT_MAP"),
 ];
 
 /// Read the `channel = "..."` value from a `rust-toolchain.toml`. Minimal

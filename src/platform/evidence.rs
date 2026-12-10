@@ -20,8 +20,11 @@
 //!   (`sev_snp` for snp, `sev` without `sev_snp` for sev-classic,
 //!   `tdx_guest` for tdx). A flag token for the *other* technology
 //!   contradicts the node and means unknown plus a conflict, as do
-//!   readable flags that lack the node's own token. Unreadable flags
-//!   mean unknown with an unavailable note.
+//!   readable flags that lack the node's own token. The tdx verdict
+//!   additionally requires the `hypervisor` token: a guest
+//!   attestation device with no hypervisor underneath is
+//!   contradictory, so node plus flag alone withhold the label.
+//!   Unreadable flags mean unknown with an unavailable note.
 //! - No nodes: readable flags mean ordinary, recorded explicitly as an
 //!   absence-of-node inference; unreadable flags mean unknown. Stray
 //!   technology tokens without any node do not contradict the
@@ -823,8 +826,14 @@ fn detect_guest(reader: &EvidenceReader) -> GuestInfo {
             conflict = String::new();
         } else if has_sev || has_snp {
             conflict = "tdx-guest node present with sev cpu flags".to_string();
-        } else if has_tdx {
+        } else if has_tdx && has_hypervisor {
             tech = "tdx".to_string();
+        } else if has_tdx {
+            // A guest attestation device with no hypervisor
+            // underneath is contradictory: withhold the tdx
+            // label instead of asserting it.
+            conflict =
+                "tdx-guest node present with tdx_guest cpu flag but no hypervisor flag".to_string();
         } else {
             conflict = "tdx-guest node present but cpu flags lack tdx_guest".to_string();
         }
