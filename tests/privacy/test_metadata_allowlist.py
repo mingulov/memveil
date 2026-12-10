@@ -502,7 +502,12 @@ def main():
     # the host-resolved tabled offset) through one checked
     # width reader; pairing keys stay in kernel maps and no
     # address, frame, or task name reaches the ring (pinned
-    # by the journal inventory audit below).
+    # by the journal inventory audit below). The direct-map
+    # bin reads table-entry words (never frame contents)
+    # through one checked width reader; only class counts,
+    # the cursor, and status cross the maps (slot numbers
+    # in gap evidence are iomem-derivable spans, while
+    # kallsyms addresses never persist).
     read_sites = {
         "attempt.rs": (1, 0, 0),
         "copy.rs": (0, 4, 0),
@@ -512,6 +517,7 @@ def main():
         "bin/copy.rs": (0, 0, 0),
         "bin/lifecycle.rs": (0, 0, 0),
         "bin/conversion_journal.rs": (0, 1, 0),
+        "bin/direct_map.rs": (0, 1, 0),
     }
     got_files = sorted(
         os.path.relpath(p, os.path.join(RUST, "crates", "ebpf", "src"))
