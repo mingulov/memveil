@@ -116,7 +116,10 @@ vng --run --user root --memory 4G --cpus 2 \
 `refuse-mixed-journal-default`, `refuse-journal-snp`,
 or `refuse-mixed-journal-snp` (mixed selections join
 ids with `+`, translated to the comma list `record`
-parses). The guest sees the share at `/tmp/export`;
+parses). The `census-directmap` row appends
+`kfence.sample_interval=0` (documented isolation; its
+cmdline identity records it). The guest sees the share
+at `/tmp/export`;
 captures record guest-local under `/tmp/work` and copy
 out to `/tmp/export/out`. The `--exec` payload stays a
 short pointer so the kernel command line never truncates.
@@ -243,7 +246,15 @@ short pointer so the kernel command line never truncates.
   again, then awaits the record exit and unloads the
   module. DirectMap/iomem brackets plus both ledgers
   export for host-side judging; no kallsyms content
-  ever exports. No scratch disk, no tracepoint.
+  ever exports. No scratch disk, no tracepoint. This
+  row boots with `kfence.sample_interval=0` appended
+  (row-specific isolation, recorded in its cmdline
+  identity): stock KFENCE sampling unmaps freed slabs
+  behind the sweep, which moves tens of slots per
+  minute invisibly to DirectMap counters; the stock
+  behavior is characterized on the smoke row instead
+  (repeatability within 1%), while the owned cycle
+  proves exact against a quiescent map here.
 - Traversal-denied row (`census-directmap-denied`):
   foreground census-only 12 s record as root with
   `kptr_restrict=2` hiding kallsyms addresses for the
@@ -346,9 +357,12 @@ short pointer so the kernel command line never truncates.
   the brackets, and requires the owned-cycle deltas
   exact against the ledger (on ordinary hosts the
   `set_memory` cycle is a direct-map no-op, so exact
-  0/0 with reason passes); back-to-back idle sweeps
-  agree within 1%; the denied row reads unavailable
-  with `access-denied` while its sweep reads exact.
+  0/0 with reason passes on the KFENCE-isolated row;
+  KFENCE sampling reads 0 in its exports); the smoke
+  row characterizes stock KFENCE flapping instead
+  (back-to-back idle sweeps agree within 1%); the
+  denied row reads unavailable with `access-denied`
+  while its sweep reads exact.
 - The guest script never judges; every row is judged
   host-side from the exports against these oracles.
 
@@ -366,7 +380,8 @@ short pointer so the kernel command line never truncates.
   `timeline` (context row), `oracle-pool-before/after`
   (pressure row), `oracle-directmap-before/share/after`
   + `oracle-iomem-ram-*` + `oracle-ledger-share/restore`
-  + `oracle-epoch` + `timeline` (direct-map row),
+  + `oracle-epoch` + `oracle-kfence` + `timeline`
+  (direct-map row),
   `oracle-kptr` + `oracle-kallsyms-hidden` (denied
   traversal row), `session.json` +
   `events.ndjson` when produced.

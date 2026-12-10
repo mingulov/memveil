@@ -1353,6 +1353,15 @@ if [ "$ROW" = "census-directmap" ]; then
     SYS=/sys/module/memveil_exposure_oracle/parameters
     echo "epoch=$EPOCH" > "$OUT/oracle-epoch" \
         || fail_directmap "epoch note failed"
+    # KFENCE sampling must read 0 on this row: the launcher
+    # boots it off so background slab unmapping cannot move
+    # slots under the owned cycle (isolation, documented in
+    # the runbook; stock behavior is characterized on the
+    # smoke row instead).
+    cat /sys/module/kfence/parameters/sample_interval \
+        > "$OUT/oracle-kfence" 2> /dev/null \
+        || echo "absent" > "$OUT/oracle-kfence" \
+        || fail_directmap "kfence note failed"
     snap_directmap_inputs before
     echo share > "$SYS/command" || fail_directmap "oracle share failed"
     echo "share uptime=$(guest_uptime)" > "$OUT/timeline" \

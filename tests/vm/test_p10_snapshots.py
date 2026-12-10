@@ -554,6 +554,7 @@ def test_census_directmap_row_brackets_owned_cycle():
     assert "snap_directmap_inputs after" in branch, branch[-600:]
     assert "oracle-ledger-share" in branch, branch[-600:]
     assert "oracle-ledger-restore" in branch, branch[-600:]
+    assert "oracle-kfence" in branch, branch[-600:]
     helper = text[text.index("snap_directmap_inputs() {"):]
     helper = helper[:helper.index("\n}\n")]
     assert "oracle-directmap-$1" in helper, helper[-400:]
