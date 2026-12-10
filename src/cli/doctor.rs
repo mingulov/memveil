@@ -4946,7 +4946,7 @@ mod tests {
             format!("{root}/proc/kallsyms"),
             "ffffffff9a01b000 t init_top_pgt\n\
             ffffffff9c234000 d page_offset_base\n\
-            0000000000000000 d sme_me_mask\n",
+            ffffffff9d345000 d sme_me_mask\n",
         )
         .expect("kallsyms");
         let full = doctor2_opts(
