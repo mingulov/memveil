@@ -864,6 +864,16 @@ pub const MV_DM_CNT_1G: usize = 2;
 pub const MV_DM_CNT_UNMAPPED: usize = 3;
 /// Counter index: encryption-marked slots.
 pub const MV_DM_CNT_ENC: usize = 4;
+/// Base-page slots one encrypted 4K sighting contributes.
+pub const DM_ENC_SLOTS_4K: u64 = 1;
+/// Base-page slots one encrypted 2M-leaf sighting contributes:
+/// the leaf's whole span, so a later split into 512 4K
+/// sightings moves the encrypted count by nothing.
+pub const DM_ENC_SLOTS_2M: u64 = MV_DM_SLOTS_PER_TABLE;
+/// Base-page slots one encrypted 1G-leaf sighting contributes:
+/// the leaf's whole span, so a later split into 2M or 4K
+/// sightings moves the encrypted count by nothing.
+pub const DM_ENC_SLOTS_1G: u64 = MV_DM_PUD_SPAN_SLOTS;
 /// Counter index: completed calls.
 pub const MV_DM_CNT_CALLS: usize = 5;
 /// Counter map length.

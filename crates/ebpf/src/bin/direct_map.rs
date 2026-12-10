@@ -19,9 +19,10 @@
 //! userspace gaps the chunk and restores its counter snapshot), or
 //! -2 (config refused, including unreadable base/mask values).
 //! Frame contents are never read; only table-entry words.
-//! Enc-marking counts mapped leaves only: a non-present entry (holes,
-//! MMIO gaps, swap-shaped words) carries no mapping and never marks.
-//! 2M/1G leaves count on the aligned sighting only (slot % 512 == 0,
+//! Enc-marking counts mapped leaves only, in base-page slots: a
+//! non-present entry (holes, MMIO gaps, swap-shaped words)
+//! carries no mapping and never marks. 2M/1G leaves count on the
+//! aligned sighting only (slot % 512 == 0,
 //! slot % 262144 == 0); the planner PUD-aligns ranges so no leaf
 //! straddles a call boundary and none is missed.
 #![no_std]
@@ -37,11 +38,11 @@ use aya_ebpf::{
 };
 use core::ffi::c_void;
 use memveil_ebpf_common::{
-    DmConfig, MV_DM_CHUNK_SLOTS, MV_DM_CNT_1G, MV_DM_CNT_2M, MV_DM_CNT_4K, MV_DM_CNT_CALLS,
-    MV_DM_CNT_ENC, MV_DM_CNT_LEN, MV_DM_CNT_UNMAPPED, MV_DM_CONFIG_LEN, MV_DM_LEVELS, MV_DM_MAGIC,
-    MV_DM_PGD_SHIFT, MV_DM_PMD_SHIFT, MV_DM_PTE_SHIFT, MV_DM_PUD_SHIFT, MV_DM_PUD_SPAN_SLOTS,
-    MV_DM_SLOTS_PER_TABLE, MV_DM_VERSION, dm_enc_marked, dm_index, dm_present, dm_ps,
-    dm_table_addr, dm_vaddr,
+    DM_ENC_SLOTS_1G, DM_ENC_SLOTS_2M, DM_ENC_SLOTS_4K, DmConfig, MV_DM_CHUNK_SLOTS,
+    MV_DM_CNT_1G, MV_DM_CNT_2M, MV_DM_CNT_4K, MV_DM_CNT_CALLS, MV_DM_CNT_ENC, MV_DM_CNT_LEN,
+    MV_DM_CNT_UNMAPPED, MV_DM_CONFIG_LEN, MV_DM_LEVELS, MV_DM_MAGIC, MV_DM_PGD_SHIFT,
+    MV_DM_PMD_SHIFT, MV_DM_PTE_SHIFT, MV_DM_PUD_SHIFT, MV_DM_PUD_SPAN_SLOTS, MV_DM_SLOTS_PER_TABLE,
+    MV_DM_VERSION, dm_enc_marked, dm_index, dm_present, dm_ps, dm_table_addr, dm_vaddr,
 };
 
 // The shared wire const must resolve with the expected type; dependency or
@@ -99,11 +100,18 @@ fn read_word(addr: u64) -> Option<u64> {
 /// case; the counters are exact by construction.
 #[inline(always)]
 fn bump(idx: u32) {
+    add(idx, 1);
+}
+
+/// Add `n` to one class total (encryption marks arrive in
+/// base-page slots, so huge leaves add their whole span).
+#[inline(always)]
+fn add(idx: u32, n: u64) {
     let Some(slot) = MV_DM_COUNTS.get_ptr_mut(idx) else {
         return;
     };
     unsafe {
-        *slot = (*slot).wrapping_add(1);
+        *slot = (*slot).wrapping_add(n);
     }
 }
 
@@ -155,11 +163,12 @@ unsafe extern "C" fn walk_one(index: u32, ctx: *mut c_void) -> u64 {
     }
     if dm_ps(pud) {
         // 1G leaf: count on the PUD-aligned sighting only, so the
-        // 262144 slots under one leaf yield exactly one count.
+        // 262144 slots under one leaf yield exactly one count;
+        // the enc mark covers the same span in base-page slots.
         if slot % MV_DM_PUD_SPAN_SLOTS == 0 {
             bump(MV_DM_CNT_1G as u32);
             if dm_enc_marked(pud, mask) {
-                bump(MV_DM_CNT_ENC as u32);
+                add(MV_DM_CNT_ENC as u32, DM_ENC_SLOTS_1G);
             }
         }
         return 0;
@@ -174,11 +183,12 @@ unsafe extern "C" fn walk_one(index: u32, ctx: *mut c_void) -> u64 {
         return 0;
     }
     if dm_ps(pmd) {
-        // 2M leaf: count on the 512-aligned sighting only.
+        // 2M leaf: count on the 512-aligned sighting only; the
+        // enc mark covers the same span in base-page slots.
         if slot % MV_DM_SLOTS_PER_TABLE == 0 {
             bump(MV_DM_CNT_2M as u32);
             if dm_enc_marked(pmd, mask) {
-                bump(MV_DM_CNT_ENC as u32);
+                add(MV_DM_CNT_ENC as u32, DM_ENC_SLOTS_2M);
             }
         }
         return 0;
@@ -194,7 +204,7 @@ unsafe extern "C" fn walk_one(index: u32, ctx: *mut c_void) -> u64 {
     }
     bump(MV_DM_CNT_4K as u32);
     if dm_enc_marked(pte, mask) {
-        bump(MV_DM_CNT_ENC as u32);
+        add(MV_DM_CNT_ENC as u32, DM_ENC_SLOTS_4K);
     }
     0
 }

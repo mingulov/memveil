@@ -77,8 +77,10 @@ pub struct ClassCounts {
     pub leaves_1g: u64,
     /// Unmapped slots (holes, MMIO gaps, never-mapped).
     pub unmapped: u64,
-    /// Mapped leaves carrying the encryption marking (a
-    /// subset of mapped slots, never additive).
+    /// Base-page slots carrying the encryption marking (a
+    /// subset of mapped slots, never additive): huge leaves
+    /// contribute their whole span, so a split moves this
+    /// count by nothing.
     pub enc_marked: u64,
 }
 
