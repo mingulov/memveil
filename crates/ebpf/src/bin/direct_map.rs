@@ -9,13 +9,16 @@
 //! (open-coded loops failed the verifier in the S3 proof and are not
 //! re-attempted).
 //!
-//! Userspace installs root/base/mask/range in `mv_dm_config` before the
-//! first call; the probe advances `cursor`, accumulates the five class
-//! totals plus the call count in `mv_dm_counts`, and reports faults via
-//! `status`/`fail_slot`. Entry returns 0 (chunk complete, more remain),
-//! 1 (sweep complete), -1 (chunk faulted; cursor unadvanced, userspace
-//! gaps the chunk and restores its counter snapshot), or -2 (config
-//! refused). Frame contents are never read; only table-entry words.
+//! Userspace installs symbol addresses plus the range in `mv_dm_config`
+//! before the first call; the probe dereferences the base/mask
+//! variables at sweep start (the root is a table symbol address,
+//! used directly), advances `cursor`, accumulates the five class
+//! totals plus the call count in `mv_dm_counts`, and reports faults
+//! via `status`/`fail_slot`. Entry returns 0 (chunk complete, more
+//! remain), 1 (sweep complete), -1 (chunk faulted; cursor unadvanced,
+//! userspace gaps the chunk and restores its counter snapshot), or
+//! -2 (config refused, including unreadable base/mask values).
+//! Frame contents are never read; only table-entry words.
 //! Enc-marking counts mapped leaves only: a non-present entry (holes,
 //! MMIO gaps, swap-shaped words) carries no mapping and never marks.
 //! 2M/1G leaves count on the aligned sighting only (slot % 512 == 0,
@@ -209,7 +212,7 @@ pub fn mv_dm_traverse(_ctx: SkBuffContext) -> i64 {
         cfg.status = 2;
         return -2;
     }
-    if cfg.root == 0 || cfg.base == 0 || cfg.start >= cfg.end {
+    if cfg.root == 0 || cfg.base_addr == 0 || cfg.mask_addr == 0 || cfg.start >= cfg.end {
         cfg.status = 2;
         return -2;
     }
@@ -222,6 +225,23 @@ pub fn mv_dm_traverse(_ctx: SkBuffContext) -> i64 {
     }
     cfg.status = 0;
     cfg.fail_slot = u64::MAX;
+    // Dereference the live base/mask values through the probe:
+    // userspace cannot read kernel memory, so the config
+    // carries variable addresses, never values.
+    let base = match read_word(cfg.base_addr) {
+        Some(value) if value != 0 => value,
+        _ => {
+            cfg.status = 2;
+            return -2;
+        }
+    };
+    let mask = match read_word(cfg.mask_addr) {
+        Some(value) => value,
+        None => {
+            cfg.status = 2;
+            return -2;
+        }
+    };
     let remaining = cfg.end - cfg.cursor;
     let n = if remaining > MV_DM_CHUNK_SLOTS {
         MV_DM_CHUNK_SLOTS as u32
@@ -231,8 +251,8 @@ pub fn mv_dm_traverse(_ctx: SkBuffContext) -> i64 {
     let mut walk = WalkCtx {
         slot_base: cfg.cursor,
         root: cfg.root,
-        base: cfg.base,
-        mask: cfg.mask,
+        base,
+        mask,
     };
     let cb: unsafe extern "C" fn(u32, *mut c_void) -> u64 = walk_one;
     let rc = unsafe {

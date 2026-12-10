@@ -159,11 +159,14 @@ pub struct SweepPlan {
     /// covers the first [`TRAVERSAL_MAX_SLOTS`] slots and the
     /// remainder gaps explicitly.
     pub capped: bool,
-    /// Page-table root value (`init_top_pgt`).
+    /// Page-table root: `init_top_pgt` table address, used
+    /// directly by the probe.
     pub root: u64,
-    /// Direct-map base value (`page_offset_base`).
+    /// `page_offset_base` variable address; the probe reads
+    /// the direct-map base value through it.
     pub base: u64,
-    /// Encryption mask value (`sme_me_mask`).
+    /// `sme_me_mask` variable address; the probe reads the
+    /// encryption mask value through it.
     pub mask: u64,
 }
 
@@ -447,15 +450,16 @@ const TEXT_CAP: usize = 1_048_576;
 /// kallsyms read cap in bytes.
 const KALLSYMS_CAP: usize = 16_777_216;
 
-/// Resolved traversal inputs: the table values plus the RAM slot
-/// span. Addresses are transient probe config, never persisted.
+/// Resolved traversal inputs: the table symbol addresses plus
+/// the RAM slot span. Addresses are transient probe config,
+/// never persisted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraversalInputs {
-    /// Page-table root value.
+    /// Page-table root: `init_top_pgt` table address.
     pub root: u64,
-    /// Direct-map base value.
+    /// `page_offset_base` variable address.
     pub base: u64,
-    /// Encryption mask value (zero on ordinary guests).
+    /// `sme_me_mask` variable address.
     pub mask: u64,
     /// First RAM slot, inclusive.
     pub ram_min_slot: u64,
@@ -874,7 +878,14 @@ pub struct NativeTraversal {
     elf: Option<&'static [u8]>,
     /// Queued evidence specifics for [`TraversalBackend::drain_evidence`].
     evidence: Vec<String>,
+    /// Fault notes folded past the kept prefix.
+    folded_faults: u64,
 }
+
+/// Fault notes kept verbatim per sweep; the rest fold into
+/// one summary line so a pathological sweep cannot flood
+/// session evidence.
+const KEPT_FAULT_NOTES: usize = 8;
 
 impl NativeTraversal {
     /// One backend over the embedded object bytes (or `None`
@@ -883,11 +894,28 @@ impl NativeTraversal {
         Self {
             elf,
             evidence: Vec::new(),
+            folded_faults: 0,
         }
     }
 
     fn note(&mut self, detail: String) {
         self.evidence.push(detail);
+    }
+
+    /// Queue one chunk-fault note, folding past the kept
+    /// prefix (the gap record itself always persists).
+    fn note_fault(&mut self, detail: String) {
+        const PREFIX: &str = "direct-map-census: chunk [";
+        let kept = self
+            .evidence
+            .iter()
+            .filter(|line| line.starts_with(PREFIX))
+            .count();
+        if kept < KEPT_FAULT_NOTES {
+            self.evidence.push(detail);
+        } else {
+            self.folded_faults = self.folded_faults.saturating_add(1);
+        }
     }
 
     fn refused(&mut self, plan: &SweepPlan, detail: String) -> TraversalOutcome {
@@ -1056,8 +1084,8 @@ impl TraversalBackend for NativeTraversal {
             version: MV_DM_VERSION,
             levels: MV_DM_LEVELS,
             root: plan.root,
-            base: plan.base,
-            mask: plan.mask,
+            base_addr: plan.base,
+            mask_addr: plan.mask,
             start: plan.start_slot,
             end: plan
                 .end_slot
@@ -1105,6 +1133,24 @@ impl TraversalBackend for NativeTraversal {
                 chunk = stop;
                 continue;
             }
+            // A config refusal (-2) aborts the sweep: its cause
+            // (bad config, unreadable table values) poisons
+            // every chunk, so retrying per chunk is pointless.
+            // Anything else unexpected also aborts; only -1
+            // gaps one chunk and continues.
+            if returned == 0xFFFFFFFE {
+                return self.refused(
+                    plan,
+                    "direct-map-census: probe refused config (table values unreadable?)"
+                        .to_string(),
+                );
+            }
+            if returned != 0 && returned != 0xFFFFFFFF {
+                return self.refused(
+                    plan,
+                    format!("direct-map-census: unexpected probe return {returned:#x}"),
+                );
+            }
             if returned != 0 {
                 restore_totals(&mut bpf, &snapshot);
                 let gap_end = chunk.saturating_add(MV_DM_CHUNK_SLOTS).min(stop);
@@ -1113,7 +1159,7 @@ impl TraversalBackend for NativeTraversal {
                     end_slot: gap_end,
                     reason: "chunk-read-failed".to_string(),
                 });
-                self.note(format!(
+                self.note_fault(format!(
                     "direct-map-census: chunk [{chunk},{gap_end}) faulted (return {returned:#x})"
                 ));
                 chunk = gap_end;
@@ -1188,6 +1234,13 @@ impl TraversalBackend for NativeTraversal {
     }
 
     fn drain_evidence(&mut self) -> Vec<String> {
+        if self.folded_faults > 0 {
+            self.evidence.push(format!(
+                "direct-map-census: {} further chunk faults folded",
+                self.folded_faults
+            ));
+            self.folded_faults = 0;
+        }
         std::mem::take(&mut self.evidence)
     }
 }

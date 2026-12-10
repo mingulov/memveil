@@ -870,9 +870,11 @@ pub const MV_DM_CNT_CALLS: usize = 5;
 pub const MV_DM_CNT_LEN: usize = 6;
 
 /// Traversal config block: exactly 72 bytes, little-endian.
-/// Userspace installs root/base/mask/start/end before the first
-/// call; the probe advances `cursor`, reports `status`, and names
-/// `fail_slot` on faults. All fields are naturally aligned.
+/// Userspace installs symbol addresses plus start/end before the
+/// first call; the probe dereferences the base/mask variables
+/// at sweep start (userspace cannot read kernel memory),
+/// advances `cursor`, reports `status`, and names `fail_slot`
+/// on faults. All fields are naturally aligned.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DmConfig {
@@ -882,12 +884,15 @@ pub struct DmConfig {
     pub version: u16,
     /// Page-table levels, must equal [`MV_DM_LEVELS`].
     pub levels: u16,
-    /// Page-table root (`init_top_pgt` value).
+    /// Page-table root: `init_top_pgt` table address, used
+    /// directly (a table symbol, not a pointer).
     pub root: u64,
-    /// Direct-map base (`page_offset_base` value).
-    pub base: u64,
-    /// Encryption mask (`sme_me_mask` value).
-    pub mask: u64,
+    /// `page_offset_base` variable address; the probe reads
+    /// the direct-map base value through it.
+    pub base_addr: u64,
+    /// `sme_me_mask` variable address; the probe reads the
+    /// encryption mask value through it.
+    pub mask_addr: u64,
     /// First slot to sweep, inclusive.
     pub start: u64,
     /// Sweep end slot, exclusive.
@@ -956,8 +961,8 @@ pub fn encode_dm_config(cfg: &DmConfig) -> [u8; MV_DM_CONFIG_LEN] {
     out[4..6].copy_from_slice(&cfg.version.to_le_bytes());
     out[6..8].copy_from_slice(&cfg.levels.to_le_bytes());
     out[8..16].copy_from_slice(&cfg.root.to_le_bytes());
-    out[16..24].copy_from_slice(&cfg.base.to_le_bytes());
-    out[24..32].copy_from_slice(&cfg.mask.to_le_bytes());
+    out[16..24].copy_from_slice(&cfg.base_addr.to_le_bytes());
+    out[24..32].copy_from_slice(&cfg.mask_addr.to_le_bytes());
     out[32..40].copy_from_slice(&cfg.start.to_le_bytes());
     out[40..48].copy_from_slice(&cfg.end.to_le_bytes());
     out[48..56].copy_from_slice(&cfg.cursor.to_le_bytes());
@@ -993,8 +998,8 @@ pub fn decode_dm_config(raw: &[u8]) -> Option<DmConfig> {
         version: half(4),
         levels: half(6),
         root: word(8),
-        base: word(16),
-        mask: word(24),
+        base_addr: word(16),
+        mask_addr: word(24),
         start: word(32),
         end: word(40),
         cursor: word(48),
@@ -1463,8 +1468,8 @@ mod tests {
         assert_eq!(core::mem::offset_of!(DmConfig, version), 4);
         assert_eq!(core::mem::offset_of!(DmConfig, levels), 6);
         assert_eq!(core::mem::offset_of!(DmConfig, root), 8);
-        assert_eq!(core::mem::offset_of!(DmConfig, base), 16);
-        assert_eq!(core::mem::offset_of!(DmConfig, mask), 24);
+        assert_eq!(core::mem::offset_of!(DmConfig, base_addr), 16);
+        assert_eq!(core::mem::offset_of!(DmConfig, mask_addr), 24);
         assert_eq!(core::mem::offset_of!(DmConfig, start), 32);
         assert_eq!(core::mem::offset_of!(DmConfig, end), 40);
         assert_eq!(core::mem::offset_of!(DmConfig, cursor), 48);
@@ -1480,8 +1485,8 @@ mod tests {
             version: MV_DM_VERSION,
             levels: MV_DM_LEVELS,
             root: 0x1000,
-            base: 0xffff888000000000,
-            mask: 0x800000000000,
+            base_addr: 0xffff888000000000,
+            mask_addr: 0x800000000000,
             start: 0,
             end: 4096,
             cursor: 0,
@@ -1494,7 +1499,7 @@ mod tests {
         let back = decode_dm_config(&raw).expect("round trip");
         assert_eq!(back.magic, MV_DM_MAGIC);
         assert_eq!(back.root, 0x1000);
-        assert_eq!(back.mask, 0x800000000000);
+        assert_eq!(back.mask_addr, 0x800000000000);
         assert_eq!(back.fail_slot, u64::MAX);
         assert!(decode_dm_config(&raw[..71]).is_none());
         let mut bad = raw;
