@@ -82,121 +82,210 @@ def compare_observations(native, observations, caller):
 # set_memory_encrypted restores to private.
 WITNESS_LEDGER_DIRECTION = {"decrypt": "shared", "encrypt": "private"}
 
+# Bounds for retained witness artifacts: the worker interval
+# is one small JSON document, the capture is one bounded
+# matched-event list with quality and interval.
+WITNESS_WORKER_BYTES_CAP = 4096
+WITNESS_CAPTURE_BYTES_CAP = 65536
 
-def check_conversion_witness(window, capture, ledger, counts):
-    """Caller-free ordered witness over one driven window.
 
-    window: the driven window id (canonical nonzero u64
-    decimal string: the oracle epoch the worker drove).
-    capture: the capture bundle measured from the journal
-    capture spanning that window: {"window": str, "tuples":
-    ordered [(direction, pages, result)] from the capture's
-    matched journal events (capture vocabulary:
-    decrypt/encrypt, integer pages, integer result),
-    "invalid_records": int, "counters_readable": bool,
-    "terminal_loss_known"/"quiescence_observed"/
-    "missed_callbacks_observable": bools}; the quality
-    fields are measured from that same capture, never
-    asserted separately.
-    ledger: the native ledger bundle for that window:
-    {"window": str, "tuples": ordered [(direction, pages,
-    result)] from parse_ledger (ledger vocabulary:
-    shared/private, pages text, integer result)}; the tag
-    names the epoch the ledger text parsed with.
-    counts: the independent tracer bundle measured while
-    running that worker: {"window": str, "counters": the
-    four parse_counts counters}.
+def _witness_window_ok(window):
+    return (type(window) is str and window.isascii()
+            and window.isdigit() and len(window) <= 20
+            and 1 <= int(window) < 2 ** 64
+            and str(int(window)) == window)
 
-    Every bundle must name the driven window: evidence
-    from another window refuses even when its values would
-    otherwise match, so separately supplied tuples, counts,
-    and quality can never be assembled across windows. The
-    mapped capture sequence must equal the ledger sequence
-    element for element (order and cardinality
-    significant); every tracer counter must read exactly
-    1; invalid records must be absent with readable
-    counters; and the producer's unknowns (terminal loss,
-    quiescence, missed callbacks) must stay unknown —
-    unknown is not zero, so a claimed value never
-    verifies. Returns None; every mismatch raises a named
-    ValueError.
+
+def parse_witness_worker(data):
+    """Parse the independently recorded worker interval.
+
+    data: retained bytes of one JSON document
+    {"window": canonical nonzero u64 decimal (the oracle
+    epoch the worker drove), "pages": driven pages 1..256,
+    "start_ns"/"end_ns": runner-measured start/end
+    monotonic nanoseconds, u64 with start <= end}.
+    Returns (window, pages, start_ns, end_ns); every
+    malformation raises ValueError naming the interval.
     """
-    if (type(window) is not str or not window.isascii()
-            or not window.isdigit() or len(window) > 20
-            or int(window) < 1 or int(window) >= 2 ** 64
-            or str(int(window)) != window):
-        raise ValueError('witness driven window malformed')
-    if (not isinstance(capture, dict)
-            or set(capture) != {'window', 'tuples', 'invalid_records',
-                                'counters_readable',
-                                'terminal_loss_known',
-                                'quiescence_observed',
-                                'missed_callbacks_observable'}):
-        raise ValueError('witness capture bundle missing or malformed')
-    if capture['window'] != window:
+    if type(data) is not bytes or len(data) > WITNESS_WORKER_BYTES_CAP:
+        raise ValueError('witness worker interval malformed')
+    try:
+        doc = json.loads(data.decode('utf-8'))
+    except (UnicodeError, ValueError):
+        raise ValueError('witness worker interval malformed') from None
+    if not isinstance(doc, dict) or set(doc) != {'window', 'pages', 'start_ns', 'end_ns'}:
+        raise ValueError('witness worker interval malformed')
+    window, pages, start, end = doc['window'], doc['pages'], doc['start_ns'], doc['end_ns']
+    if not _witness_window_ok(window):
+        raise ValueError('witness worker interval malformed')
+    if type(pages) is not int or not 1 <= pages <= 256:
+        raise ValueError('witness worker interval malformed')
+    if (type(start) is not int or type(end) is not int
+            or not 0 <= start < 2 ** 64 or not 0 <= end < 2 ** 64
+            or start > end):
+        raise ValueError('witness worker interval malformed')
+    return window, pages, start, end
+
+
+def parse_witness_capture(data):
+    """Parse the retained capture for the witness.
+
+    data: retained bytes of one JSON document {"window":
+    canonical nonzero u64 decimal (the admission epoch),
+    "events": ordered matched events [{"direction":
+    decrypt/encrypt, "pages"/"result": signed 32-bit,
+    "exit_ns": u64 exit monotonic nanoseconds}],
+    "invalid_records": int, "counters_readable"/
+    "terminal_loss_known"/"quiescence_observed"/
+    "missed_callbacks_observable": bools (the quality
+    measured from that same capture),
+    "capture_start_ns"/"capture_end_ns": u64 capture
+    interval with start <= end}. Returns (window, events,
+    invalid_records, counters_readable,
+    terminal_loss_known, quiescence_observed,
+    missed_callbacks_observable, capture_start_ns,
+    capture_end_ns); every malformation raises ValueError
+    naming the capture bytes.
+    """
+    if type(data) is not bytes or len(data) > WITNESS_CAPTURE_BYTES_CAP:
+        raise ValueError('witness capture bytes malformed')
+    try:
+        doc = json.loads(data.decode('utf-8'))
+    except (UnicodeError, ValueError):
+        raise ValueError('witness capture bytes malformed') from None
+    if (not isinstance(doc, dict)
+            or set(doc) != {'window', 'events', 'invalid_records',
+                            'counters_readable',
+                            'terminal_loss_known',
+                            'quiescence_observed',
+                            'missed_callbacks_observable',
+                            'capture_start_ns', 'capture_end_ns'}):
+        raise ValueError('witness capture bytes malformed')
+    if not _witness_window_ok(doc['window']):
+        raise ValueError('witness capture bytes malformed')
+    events = doc['events']
+    if not isinstance(events, list):
+        raise ValueError('witness capture bytes malformed')
+    for event in events:
+        if (not isinstance(event, dict)
+                or set(event) != {'direction', 'pages', 'result', 'exit_ns'}):
+            raise ValueError('witness capture bytes malformed')
+        if (type(event['direction']) is not str
+                or event['direction'] not in WITNESS_LEDGER_DIRECTION
+                or type(event['pages']) is not int
+                or type(event['result']) is not int
+                or not -(2 ** 31) <= event['pages'] < 2 ** 31
+                or not -(2 ** 31) <= event['result'] < 2 ** 31
+                or type(event['exit_ns']) is not int
+                or not 0 <= event['exit_ns'] < 2 ** 64):
+            raise ValueError('witness capture bytes malformed')
+    if (type(doc['invalid_records']) is not int
+            or type(doc['counters_readable']) is not bool
+            or type(doc['terminal_loss_known']) is not bool
+            or type(doc['quiescence_observed']) is not bool
+            or type(doc['missed_callbacks_observable']) is not bool):
+        raise ValueError('witness capture bytes malformed')
+    start, end = doc['capture_start_ns'], doc['capture_end_ns']
+    if (type(start) is not int or type(end) is not int
+            or not 0 <= start < 2 ** 64 or not 0 <= end < 2 ** 64
+            or start > end):
+        raise ValueError('witness capture bytes malformed')
+    return (doc['window'], events, doc['invalid_records'],
+            doc['counters_readable'], doc['terminal_loss_known'],
+            doc['quiescence_observed'],
+            doc['missed_callbacks_observable'], start, end)
+
+
+def check_conversion_witness(worker_bytes, capture_bytes, ledger_text, tracer_text):
+    """Retained-capture ordered witness over one worker interval.
+
+    worker_bytes: retained bytes of the independently
+    recorded worker interval (see parse_witness_worker):
+    the epoch the worker drove, the driven pages, and the
+    runner-measured start/end monotonic nanoseconds. The
+    driven window is this epoch, never a caller label.
+    capture_bytes: retained bytes of the journal capture
+    (see parse_witness_capture): the admission window, the
+    ordered matched events with exit timestamps, the
+    quality measured from that same capture, and the
+    capture interval. Tuples and quality derive from these
+    bytes, never from caller tuples.
+    ledger_text: native ledger text for that window, parsed
+    here with the worker epoch and pages.
+    tracer_text: independent tracer output measured while
+    running that worker, parsed here (four counters).
+
+    The capture window must equal the worker window; the
+    capture interval must span the worker interval, and
+    every event must exit inside the worker interval — so
+    the capture provably observed this execution. A
+    different retained capture refuses even when its tuples
+    would otherwise match. The mapped capture sequence
+    must equal the ledger sequence element for element
+    (order and cardinality significant); every tracer
+    counter must read exactly 1; invalid records must be
+    absent with readable counters; and the producer's
+    unknowns (terminal loss, quiescence, missed callbacks)
+    must stay unknown — unknown is not zero, so a claimed
+    value never verifies. Returns None; every mismatch
+    raises a named ValueError.
+    """
+    worker_window, worker_pages, worker_start, worker_end = \
+        parse_witness_worker(worker_bytes)
+    (capture_window, events, invalid_records,
+     counters_readable, terminal_loss_known,
+     quiescence_observed, missed_callbacks_observable,
+     capture_start, capture_end) = \
+        parse_witness_capture(capture_bytes)
+    if capture_window != worker_window:
         raise ValueError('witness capture from another window')
-    tuples = capture['tuples']
-    if not isinstance(tuples, list):
-        raise ValueError('witness capture tuple malformed')
-    mapped = []
-    for row in tuples:
-        if not isinstance(row, tuple) or len(row) != 3:
-            raise ValueError('witness capture tuple malformed')
-        direction, pages, result = row
-        if (type(direction) is not str
-                or direction not in WITNESS_LEDGER_DIRECTION
-                or type(pages) is not int or type(result) is not int
-                or not -(2 ** 31) <= pages < 2 ** 31
-                or not -(2 ** 31) <= result < 2 ** 31):
-            raise ValueError('witness capture tuple malformed')
-        mapped.append(
-            (WITNESS_LEDGER_DIRECTION[direction], str(pages), result))
-    if (not isinstance(ledger, dict)
-            or set(ledger) != {'window', 'tuples'}):
-        raise ValueError('witness ledger bundle missing or malformed')
-    if ledger['window'] != window:
+    if not (capture_start <= worker_start and worker_end <= capture_end):
+        raise ValueError('witness capture does not span worker execution')
+    for event in events:
+        if not worker_start <= event['exit_ns'] <= worker_end:
+            raise ValueError('witness event outside worker interval')
+    mapped = [(WITNESS_LEDGER_DIRECTION[event['direction']],
+               str(event['pages']), event['result'])
+              for event in events]
+    if type(ledger_text) is not str:
+        raise ValueError('witness ledger text malformed')
+    epochs = re.findall(r'epoch=([0-9]+)', ledger_text)
+    if not epochs or any(epoch != worker_window for epoch in epochs):
         raise ValueError('witness ledger from another window')
-    rows = ledger['tuples']
-    if not isinstance(rows, list) or not rows:
-        raise ValueError('witness ledger tuples missing or malformed')
-    for row in rows:
-        if (not isinstance(row, tuple) or len(row) != 3
-                or row[0] not in ('shared', 'private')
-                or type(row[1]) is not str or type(row[2]) is not int):
-            raise ValueError('witness ledger tuples missing or malformed')
+    try:
+        rows = parse_ledger(ledger_text, int(worker_window), worker_pages)
+    except ValueError as exc:
+        raise ValueError(
+            'witness ledger tuples missing or malformed') from exc
     if len(mapped) != len(rows):
         raise ValueError(
             'witness capture tuple count differs from ledger')
     if mapped != rows:
         raise ValueError(
             'witness capture tuple sequence differs from ledger')
-    if (not isinstance(counts, dict)
-            or set(counts) != {'window', 'counters'}):
-        raise ValueError('witness tracer bundle missing or malformed')
-    if counts['window'] != window:
-        raise ValueError('witness tracer counts from another window')
-    counters = counts['counters']
+    if type(tracer_text) is not str:
+        raise ValueError(
+            'witness tracer counters are not exactly one per hook')
+    try:
+        counters = parse_counts(tracer_text)
+    except ValueError as exc:
+        raise ValueError(
+            'witness tracer counters are not exactly one per hook') from exc
     if (not isinstance(counters, dict) or set(counters) != COUNTERS
             or any(value != '1' for value in counters.values())):
         raise ValueError(
             'witness tracer counters are not exactly one per hook')
-    if (type(capture['invalid_records']) is not int
-            or type(capture['counters_readable']) is not bool
-            or type(capture['terminal_loss_known']) is not bool
-            or type(capture['quiescence_observed']) is not bool
-            or type(capture['missed_callbacks_observable']) is not bool):
-        raise ValueError('witness capture quality missing or malformed')
-    if capture['invalid_records'] != 0:
+    if invalid_records != 0:
         raise ValueError('witness invalid wire records present')
-    if capture['counters_readable'] is not True:
+    if counters_readable is not True:
         raise ValueError('witness counters unreadable')
-    if capture['terminal_loss_known'] is not False:
+    if terminal_loss_known is not False:
         raise ValueError(
             'witness terminal loss claimed without evidence')
-    if capture['quiescence_observed'] is not False:
+    if quiescence_observed is not False:
         raise ValueError(
             'witness quiescence claimed without observation')
-    if capture['missed_callbacks_observable'] is not False:
+    if missed_callbacks_observable is not False:
         raise ValueError(
             'witness missed callbacks claimed observable')
     return None
