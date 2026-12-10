@@ -1994,10 +1994,11 @@ fn push_journal_evidence(
 /// unresolved (zeroed) on both the journal-only and the
 /// mixed path. The conversion oracle witness relies on this
 /// shape: driven tuples carry unresolved callers and are
-/// attributed by exact ordered tuple-sequence agreement
-/// plus the independent tracer counters, never by an owned
-/// label. Any future verified stability flips this one
-/// decision (with its proof) and re-pins the witness.
+/// attributed by window-bound exact ordered tuple-sequence
+/// agreement plus the window-bound independent tracer
+/// counters, never by an owned label. Any future verified
+/// stability flips this one decision (with its proof) and
+/// re-pins the witness.
 pub(crate) fn journal_owned_module_stable() -> bool {
     false
 }

@@ -83,22 +83,36 @@ def compare_observations(native, observations, caller):
 WITNESS_LEDGER_DIRECTION = {"decrypt": "shared", "encrypt": "private"}
 
 
-def check_conversion_witness(capture, ledger, counts, quality):
-    """Caller-free ordered witness over the driven window.
+def check_conversion_witness(window, capture, ledger, counts):
+    """Caller-free ordered witness over one driven window.
 
-    capture: ordered [(direction, pages, result)] from the
-    capture's matched journal events (capture vocabulary:
-    decrypt/encrypt, integer pages, integer result).
-    ledger: ordered [(direction, pages, result)] from
-    parse_ledger (ledger vocabulary: shared/private, pages
-    text, integer result). counts: the four independent
-    tracer counters (parse_counts shape). quality: measured
-    capture quality (invalid_records int, counters_readable
-    bool, terminal_loss_known/quiescence_observed/
-    missed_callbacks_observable bools).
+    window: the driven window id (canonical nonzero u64
+    decimal string: the oracle epoch the worker drove).
+    capture: the capture bundle measured from the journal
+    capture spanning that window: {"window": str, "tuples":
+    ordered [(direction, pages, result)] from the capture's
+    matched journal events (capture vocabulary:
+    decrypt/encrypt, integer pages, integer result),
+    "invalid_records": int, "counters_readable": bool,
+    "terminal_loss_known"/"quiescence_observed"/
+    "missed_callbacks_observable": bools}; the quality
+    fields are measured from that same capture, never
+    asserted separately.
+    ledger: the native ledger bundle for that window:
+    {"window": str, "tuples": ordered [(direction, pages,
+    result)] from parse_ledger (ledger vocabulary:
+    shared/private, pages text, integer result)}; the tag
+    names the epoch the ledger text parsed with.
+    counts: the independent tracer bundle measured while
+    running that worker: {"window": str, "counters": the
+    four parse_counts counters}.
 
-    The mapped capture sequence must equal the ledger
-    sequence element for element (order and cardinality
+    Every bundle must name the driven window: evidence
+    from another window refuses even when its values would
+    otherwise match, so separately supplied tuples, counts,
+    and quality can never be assembled across windows. The
+    mapped capture sequence must equal the ledger sequence
+    element for element (order and cardinality
     significant); every tracer counter must read exactly
     1; invalid records must be absent with readable
     counters; and the producer's unknowns (terminal loss,
@@ -107,10 +121,25 @@ def check_conversion_witness(capture, ledger, counts, quality):
     verifies. Returns None; every mismatch raises a named
     ValueError.
     """
-    if not isinstance(capture, list):
-        raise ValueError('witness capture tuples missing or malformed')
+    if (type(window) is not str or not window.isascii()
+            or not window.isdigit() or len(window) > 20
+            or int(window) < 1 or int(window) >= 2 ** 64
+            or str(int(window)) != window):
+        raise ValueError('witness driven window malformed')
+    if (not isinstance(capture, dict)
+            or set(capture) != {'window', 'tuples', 'invalid_records',
+                                'counters_readable',
+                                'terminal_loss_known',
+                                'quiescence_observed',
+                                'missed_callbacks_observable'}):
+        raise ValueError('witness capture bundle missing or malformed')
+    if capture['window'] != window:
+        raise ValueError('witness capture from another window')
+    tuples = capture['tuples']
+    if not isinstance(tuples, list):
+        raise ValueError('witness capture tuple malformed')
     mapped = []
-    for row in capture:
+    for row in tuples:
         if not isinstance(row, tuple) or len(row) != 3:
             raise ValueError('witness capture tuple malformed')
         direction, pages, result = row
@@ -122,45 +151,52 @@ def check_conversion_witness(capture, ledger, counts, quality):
             raise ValueError('witness capture tuple malformed')
         mapped.append(
             (WITNESS_LEDGER_DIRECTION[direction], str(pages), result))
-    if not isinstance(ledger, list) or not ledger:
-        raise ValueError('witness ledger missing or malformed')
-    for row in ledger:
+    if (not isinstance(ledger, dict)
+            or set(ledger) != {'window', 'tuples'}):
+        raise ValueError('witness ledger bundle missing or malformed')
+    if ledger['window'] != window:
+        raise ValueError('witness ledger from another window')
+    rows = ledger['tuples']
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('witness ledger tuples missing or malformed')
+    for row in rows:
         if (not isinstance(row, tuple) or len(row) != 3
                 or row[0] not in ('shared', 'private')
                 or type(row[1]) is not str or type(row[2]) is not int):
-            raise ValueError('witness ledger missing or malformed')
-    if len(mapped) != len(ledger):
+            raise ValueError('witness ledger tuples missing or malformed')
+    if len(mapped) != len(rows):
         raise ValueError(
             'witness capture tuple count differs from ledger')
-    if mapped != ledger:
+    if mapped != rows:
         raise ValueError(
             'witness capture tuple sequence differs from ledger')
-    if (not isinstance(counts, dict) or set(counts) != COUNTERS
-            or any(value != '1' for value in counts.values())):
+    if (not isinstance(counts, dict)
+            or set(counts) != {'window', 'counters'}):
+        raise ValueError('witness tracer bundle missing or malformed')
+    if counts['window'] != window:
+        raise ValueError('witness tracer counts from another window')
+    counters = counts['counters']
+    if (not isinstance(counters, dict) or set(counters) != COUNTERS
+            or any(value != '1' for value in counters.values())):
         raise ValueError(
             'witness tracer counters are not exactly one per hook')
-    if (not isinstance(quality, dict)
-            or set(quality) != {'invalid_records', 'counters_readable',
-                                'terminal_loss_known',
-                                'quiescence_observed',
-                                'missed_callbacks_observable'}
-            or type(quality['invalid_records']) is not int
-            or type(quality['counters_readable']) is not bool
-            or type(quality['terminal_loss_known']) is not bool
-            or type(quality['quiescence_observed']) is not bool
-            or type(quality['missed_callbacks_observable']) is not bool):
-        raise ValueError('witness quality missing or malformed')
-    if quality['invalid_records'] != 0:
+    if (type(capture['invalid_records']) is not int
+            or type(capture['counters_readable']) is not bool
+            or type(capture['terminal_loss_known']) is not bool
+            or type(capture['quiescence_observed']) is not bool
+            or type(capture['missed_callbacks_observable']) is not bool):
+        raise ValueError('witness capture quality missing or malformed')
+    if capture['invalid_records'] != 0:
         raise ValueError('witness invalid wire records present')
-    if quality['counters_readable'] is not True:
+    if capture['counters_readable'] is not True:
         raise ValueError('witness counters unreadable')
-    if quality['terminal_loss_known'] is not False:
+    if capture['terminal_loss_known'] is not False:
         raise ValueError(
             'witness terminal loss claimed without evidence')
-    if quality['quiescence_observed'] is not False:
+    if capture['quiescence_observed'] is not False:
         raise ValueError(
             'witness quiescence claimed without observation')
-    if quality['missed_callbacks_observable'] is not False:
+    if capture['missed_callbacks_observable'] is not False:
         raise ValueError(
             'witness missed callbacks claimed observable')
     return None
