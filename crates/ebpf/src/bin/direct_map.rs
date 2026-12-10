@@ -38,7 +38,7 @@ use memveil_ebpf_common::{
     MV_DM_CNT_ENC, MV_DM_CNT_LEN, MV_DM_CNT_UNMAPPED, MV_DM_CONFIG_LEN, MV_DM_LEVELS, MV_DM_MAGIC,
     MV_DM_PGD_SHIFT, MV_DM_PMD_SHIFT, MV_DM_PTE_SHIFT, MV_DM_PUD_SHIFT, MV_DM_PUD_SPAN_SLOTS,
     MV_DM_SLOTS_PER_TABLE, MV_DM_VERSION, dm_enc_marked, dm_index, dm_present, dm_ps,
-    dm_table_addr,
+    dm_table_addr, dm_vaddr,
 };
 
 // The shared wire const must resolve with the expected type; dependency or
@@ -130,7 +130,10 @@ unsafe extern "C" fn walk_one(index: u32, ctx: *mut c_void) -> u64 {
     let root = walk.root;
     let base = walk.base;
     let mask = walk.mask;
-    let pgd_addr = root.wrapping_add(dm_index(slot, MV_DM_PGD_SHIFT).wrapping_mul(8));
+    // Indices derive from the slot's virtual address: the
+    // KASLR-slid base moves the upper indices.
+    let vaddr = dm_vaddr(base, slot);
+    let pgd_addr = root.wrapping_add(dm_index(vaddr, MV_DM_PGD_SHIFT).wrapping_mul(8));
     let Some(pgd) = read_word(pgd_addr) else {
         return fault(slot);
     };
@@ -138,8 +141,8 @@ unsafe extern "C" fn walk_one(index: u32, ctx: *mut c_void) -> u64 {
         bump(MV_DM_CNT_UNMAPPED as u32);
         return 0;
     }
-    let pud_addr =
-        dm_table_addr(base, pgd, mask).wrapping_add(dm_index(slot, MV_DM_PUD_SHIFT).wrapping_mul(8));
+    let pud_addr = dm_table_addr(base, pgd, mask)
+        .wrapping_add(dm_index(vaddr, MV_DM_PUD_SHIFT).wrapping_mul(8));
     let Some(pud) = read_word(pud_addr) else {
         return fault(slot);
     };
@@ -158,8 +161,8 @@ unsafe extern "C" fn walk_one(index: u32, ctx: *mut c_void) -> u64 {
         }
         return 0;
     }
-    let pmd_addr =
-        dm_table_addr(base, pud, mask).wrapping_add(dm_index(slot, MV_DM_PMD_SHIFT).wrapping_mul(8));
+    let pmd_addr = dm_table_addr(base, pud, mask)
+        .wrapping_add(dm_index(vaddr, MV_DM_PMD_SHIFT).wrapping_mul(8));
     let Some(pmd) = read_word(pmd_addr) else {
         return fault(slot);
     };
@@ -177,8 +180,8 @@ unsafe extern "C" fn walk_one(index: u32, ctx: *mut c_void) -> u64 {
         }
         return 0;
     }
-    let pte_addr =
-        dm_table_addr(base, pmd, mask).wrapping_add(dm_index(slot, MV_DM_PTE_SHIFT).wrapping_mul(8));
+    let pte_addr = dm_table_addr(base, pmd, mask)
+        .wrapping_add(dm_index(vaddr, MV_DM_PTE_SHIFT).wrapping_mul(8));
     let Some(pte) = read_word(pte_addr) else {
         return fault(slot);
     };

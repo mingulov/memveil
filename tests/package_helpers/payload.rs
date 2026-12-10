@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Payload-manifest collect/check port (15 entries, no bridge).
+//! Payload-manifest collect/check port (18 entries, no bridge).
 //!
 //! Collect/check over the Rust release packages (ported from the
 //! retired `tools/payload-gate`): the engine binary plus the four

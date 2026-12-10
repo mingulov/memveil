@@ -933,10 +933,20 @@ pub fn dm_table_addr(base: u64, entry: u64, mask: u64) -> u64 {
     base.wrapping_add(entry & MV_DM_FRAME_MASK & !mask)
 }
 
-/// Table index of one slot at one level shift.
+/// Direct-map virtual address of one slot: the live base plus
+/// the slot scaled by page size. Indices derive from this
+/// address, never from the slot alone: the KASLR-slid base
+/// moves the PUD/PGD indices, and no base alignment is
+/// assumed.
 #[inline(always)]
-pub fn dm_index(slot: u64, shift: u32) -> u64 {
-    (slot >> shift) & (MV_DM_SLOTS_PER_TABLE - 1)
+pub fn dm_vaddr(base: u64, slot: u64) -> u64 {
+    base.wrapping_add(slot.wrapping_mul(4096))
+}
+
+/// Table index of one virtual address at one level shift.
+#[inline(always)]
+pub fn dm_index(vaddr: u64, shift: u32) -> u64 {
+    (vaddr >> shift) & (MV_DM_SLOTS_PER_TABLE - 1)
 }
 
 /// Encode one config block to wire bytes.
@@ -1499,17 +1509,17 @@ mod tests {
         // runtime encryption mask (no baked bit position).
         assert!(dm_present(0x1));
         assert!(!dm_present(0x0));
-        assert!(dm_present(0x80000010063));
+        assert!(dm_present(0x800000010063));
         assert!(dm_ps(0x80));
         assert!(dm_ps(0xe3));
         assert!(!dm_ps(0x63));
         assert!(!dm_ps(0x0));
-        assert!(dm_enc_marked(0x80000010063, 0x800000000000));
+        assert!(dm_enc_marked(0x800000010063, 0x800000000000));
         assert!(!dm_enc_marked(0x63, 0x800000000000));
         assert!(!dm_enc_marked(0xffffffffffffffff, 0));
         // A zero mask (ordinary guest, encryption off) marks
         // nothing, whatever the entry holds.
-        assert!(!dm_enc_marked(0x80000010063, 0));
+        assert!(!dm_enc_marked(0x800000010063, 0));
     }
 
     #[test]
@@ -1520,24 +1530,44 @@ mod tests {
         let base = 0xffff888000000000u64;
         assert_eq!(dm_table_addr(base, 0x63, 0), base.wrapping_add(0x0));
         assert_eq!(
-            dm_table_addr(base, 0x80000010063, 0x800000000000),
+            dm_table_addr(base, 0x800000010063, 0x800000000000),
             base.wrapping_add(0x10000)
         );
         // Without the mask the enc bit would poison the frame.
         assert_eq!(
-            dm_table_addr(base, 0x80000010063, 0),
-            base.wrapping_add(0x80000010000)
+            dm_table_addr(base, 0x800000010063, 0),
+            base.wrapping_add(0x800000010000)
         );
     }
 
     #[test]
     fn dm_index_strides() {
-        assert_eq!(dm_index(0, MV_DM_PTE_SHIFT), 0);
-        assert_eq!(dm_index(511, MV_DM_PTE_SHIFT), 511);
-        assert_eq!(dm_index(512, MV_DM_PTE_SHIFT), 0);
-        assert_eq!(dm_index(512, MV_DM_PMD_SHIFT), 1);
-        assert_eq!(dm_index(262_144, MV_DM_PUD_SHIFT), 1);
-        assert_eq!(dm_index(1_310_720 - 1, MV_DM_PGD_SHIFT), 0);
+        // Indices derive from the slot's virtual address
+        // (live base plus slot): the KASLR-slid base moves
+        // the upper indices, so slot-only math is wrong.
+        // Vectors below use the canonical direct-map base.
+        let base = 0xffff888000000000u64;
+        let at = |slot: u64, shift: u32| dm_index(dm_vaddr(base, slot), shift);
+        assert_eq!(dm_vaddr(base, 0), base);
+        assert_eq!(dm_vaddr(base, 1), base.wrapping_add(4096));
+        assert_eq!(at(0, MV_DM_PGD_SHIFT), 273);
+        assert_eq!(at(0, MV_DM_PUD_SHIFT), 0);
+        assert_eq!(at(0, MV_DM_PMD_SHIFT), 0);
+        assert_eq!(at(0, MV_DM_PTE_SHIFT), 0);
+        assert_eq!(at(511, MV_DM_PTE_SHIFT), 511);
+        assert_eq!(at(512, MV_DM_PTE_SHIFT), 0);
+        assert_eq!(at(512, MV_DM_PMD_SHIFT), 1);
+        assert_eq!(at(262_143, MV_DM_PUD_SHIFT), 0);
+        assert_eq!(at(262_144, MV_DM_PUD_SHIFT), 1);
+        assert_eq!(at(262_144, MV_DM_PMD_SHIFT), 0);
+        assert_eq!(at(1_310_719, MV_DM_PGD_SHIFT), 273);
+        assert_eq!(at(1_310_719, MV_DM_PUD_SHIFT), 4);
+        // A slid base moves the upper indices but keeps the
+        // table strides: one PUD span per 262144 slots.
+        let slid = base.wrapping_add(2 * 1024 * 1024 * 1024);
+        assert_eq!(dm_index(dm_vaddr(slid, 0), MV_DM_PGD_SHIFT), 273);
+        assert_eq!(dm_index(dm_vaddr(slid, 0), MV_DM_PUD_SHIFT), 2);
+        assert_eq!(dm_index(dm_vaddr(slid, 262_144), MV_DM_PUD_SHIFT), 3);
         assert_eq!(MV_DM_PUD_SPAN_SLOTS, 512 * 512);
         assert_eq!(MV_DM_CHUNK_SLOTS % 512, 0);
         assert_eq!(MV_DM_PUD_SPAN_SLOTS % MV_DM_CHUNK_SLOTS, 0);

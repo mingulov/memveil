@@ -826,12 +826,15 @@ fn zero_width_coverage_is_unusable() {
 #[test]
 fn empty_sealed_stream_proves_absence() {
     // A sealed, settled, usable capture with zero lines replays
-    // zero records: proved absence conforms.
+    // zero records: proved absence conforms. The rule narrows
+    // the census capability to its covered source (the
+    // capability now spans two sources; multi-source scope
+    // pins live with the global-scope tests).
     let bundle = EvalInput::from_snapshot(SEALED_EMPTY_STREAM, SCOPE.to_string())
         .expect("empty sealed bytes bind");
     assert!(bundle.facts().is_empty());
     let text = capability_policy(
-        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""selector": {"capability": "census", "source_id": "sharing-census", "semantics": "inventory"}"#,
         r#""required_sources": ["sharing-census"]"#,
     );
     let mut policy = parse_policy_text(&text).expect("parse");
@@ -873,9 +876,10 @@ fn coverage_must_cover_the_capture_window() {
     // Absence over the capture window needs complete-detail rows
     // covering every instant of it: a row outside the window or
     // beside a gap vouches nothing, while split rows that
-    // jointly cover settle the claim.
+    // jointly cover settle the claim. The rule narrows the
+    // census capability to its covered source.
     let policy_text = capability_policy(
-        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""selector": {"capability": "census", "source_id": "sharing-census", "semantics": "inventory"}"#,
         r#""required_sources": ["sharing-census"]"#,
     );
     let mut policy = parse_policy_text(&policy_text).expect("parse");
@@ -1016,9 +1020,10 @@ fn terminal_loss_blocks_absence() {
 fn sealed_gaps_gate_absence_by_loss() {
     // Sealed detail gaps join the detail gate: positive or
     // unknown loss blocks absence while the seal still holds;
-    // an explicit zero-loss gap changes nothing.
+    // an explicit zero-loss gap changes nothing. The rule
+    // narrows the census capability to its covered source.
     let policy_text = capability_policy(
-        r#""selector": {"capability": "census", "semantics": "inventory"}"#,
+        r#""selector": {"capability": "census", "source_id": "sharing-census", "semantics": "inventory"}"#,
         r#""required_sources": ["sharing-census"]"#,
     );
     let mut policy = parse_policy_text(&policy_text).expect("parse");
