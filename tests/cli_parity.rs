@@ -618,7 +618,8 @@ Passive by default: no BPF load, no bridge access;
 Journal selections stay load-unchecked.
 conversion-journal selects only global wrapper requests/results.
 --profile selects the journal document and, like record,
-the ordinary explicit profile in the whole-set verdict.
+the ordinary explicit profile in the rows and
+the whole-set verdict.
 --journal-object and --journal-callers judge the journal
 row only, with record's selection/admission semantics.
 

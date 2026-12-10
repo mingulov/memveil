@@ -112,7 +112,8 @@ pub fn doctor_usage() -> String {
         "Journal selections stay load-unchecked.\n",
         "conversion-journal selects only global wrapper requests/results.\n",
         "--profile selects the journal document and, like record,\n",
-        "the ordinary explicit profile in the whole-set verdict.\n",
+        "the ordinary explicit profile in the rows and\n",
+        "the whole-set verdict.\n",
         "--journal-object and --journal-callers judge the journal\n",
         "row only, with record's selection/admission semantics.\n",
         "\n",
@@ -315,7 +316,9 @@ pub struct DoctorOptions {
     pub bridge: String,
     /// True when --bridge was passed.
     pub has_bridge: bool,
-    /// Explicit journal profile id or path (journal row only).
+    /// Explicit profile id or path: the journal document for
+    /// the journal row, and the ordinary explicit profile for
+    /// the ordinary rows and the whole-set verdict, like record.
     pub profile: String,
     /// True when --profile was passed.
     pub has_profile: bool,
@@ -682,11 +685,10 @@ fn apply_copy_preflight(
     res
 }
 
-/// Test-only count of passive journal evaluations on this thread.
-///
-/// Thread-local, so parallel unit tests never share it: the
-/// skip-probing pin resets it, drives one ordinary-only
-/// report, and requires zero evaluations.
+// Test-only count of passive journal evaluations on this
+// thread. Thread-local, so parallel unit tests never share
+// it: the skip-probing pin resets it, drives one
+// ordinary-only report, and requires zero evaluations.
 #[cfg(test)]
 thread_local! {
     static JOURNAL_DISPATCH_EVALS: std::cell::Cell<u64> =
@@ -720,9 +722,10 @@ fn note_journal_dispatch_eval() {}
 /// path, but with no load, no attach, and no output creation.
 /// Discovery failures answer the binding code with the
 /// discovery fix, mirroring record's discovery arm.
-/// `assess_doctor` calls this once per report and shares the
-/// decision between the row and the whole-set verdict, so the
-/// two consumers can never disagree.
+/// `journal_dispatch_for` calls this once per journal report
+/// and shares the decision between the row and the
+/// whole-set verdict, so the two consumers can never
+/// disagree. Journal-less reports never call it.
 fn assess_journal_dispatch(
     root: &str,
     profiles_dir: &str,
@@ -750,6 +753,37 @@ fn assess_journal_dispatch(
         callers: journal_callers,
     };
     admit_journal(selection, false, &binding, &evidence)
+}
+
+/// True when the requested capabilities select the journal.
+///
+/// Malformed lists select nothing: the caller refuses them
+/// before any admission runs.
+fn journal_selected_in(capabilities: &str) -> bool {
+    let ask = parse_requested_caps(capabilities);
+    ask.ok && ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
+}
+
+/// One passive journal decision for journal selections, else none.
+///
+/// Reports without the journal skip journal probing entirely:
+/// no discovery, no object read, and no binding measurement
+/// for a channel the user did not request. Reports selecting
+/// the journal compute exactly one decision, shared by the
+/// row and the whole-set verdict, so the two consumers can
+/// never disagree.
+fn journal_dispatch_for(opts: &DoctorOptions, journal_selected: bool) -> Option<JournalDispatch> {
+    if !journal_selected {
+        return None;
+    }
+    Some(assess_journal_dispatch(
+        &opts.root,
+        &opts.profiles_dir,
+        &opts.profile,
+        opts.has_profile,
+        &opts.journal_object,
+        opts.journal_callers,
+    ))
 }
 
 /// Reason code for one journal dispatch: floor refusals read
@@ -802,8 +836,13 @@ fn doctor_verdict_name(
 /// code), and an admitted journal strips its cap so the
 /// remaining ordinary caps judge through `decide_record`
 /// with the same forwarded selector. Journal-only admitted
-/// sets read ok. Per-capability rows stay display-only and
-/// keep judging without the selector.
+/// sets read ok. Ordinary rows judge with the same forwarded
+/// selector (see `assess_doctor_inner`), so rows and verdict
+/// agree under an explicit profile. `journal` is `None`
+/// exactly when the request selects no journal channel; a
+/// journal selection without a decision refuses closed
+/// (unreachable: the helper always decides journal
+/// selections).
 #[allow(clippy::too_many_arguments)]
 fn decide_doctor_whole(
     root: &str,
@@ -817,7 +856,7 @@ fn decide_doctor_whole(
     bridge_sha: &str,
     profile: &str,
     has_profile: bool,
-    journal: &JournalDispatch,
+    journal: Option<&JournalDispatch>,
 ) -> ScanDecision {
     let ask = parse_requested_caps(want);
     if !ask.ok
@@ -853,14 +892,14 @@ fn decide_doctor_whole(
         };
     }
     match journal {
-        JournalDispatch::Refused(refusal) => ScanDecision {
+        Some(JournalDispatch::Refused(refusal)) => ScanDecision {
             ok: false,
             refusal: refusal.reason.clone(),
             refusal_code: "profile".to_string(),
             fix: refusal.fix.clone(),
             ..Default::default()
         },
-        JournalDispatch::Ready(_) => {
+        Some(JournalDispatch::Ready(_)) => {
             let stripped: Vec<String> = ask
                 .caps
                 .iter()
@@ -888,6 +927,15 @@ fn decide_doctor_whole(
                 bridge_sha,
             )
         }
+        // Unreachable: the helper always decides journal
+        // selections, so a journal mix without a decision
+        // refuses closed instead of judging half a set.
+        None => ScanDecision {
+            ok: false,
+            refusal: "journal decision unavailable".to_string(),
+            refusal_code: "profile".to_string(),
+            ..Default::default()
+        },
     }
 }
 
@@ -919,6 +967,25 @@ fn decide_doctor_whole(
 /// not a load failure: the bridge override only binds receipts through
 /// the admission hash.
 pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
+    assess_doctor_inner(
+        opts,
+        journal_dispatch_for(opts, journal_selected_in(&opts.capabilities)),
+    )
+}
+
+/// Judge one report over a precomputed journal decision.
+///
+/// `journal_dispatch` is the report's one passive journal
+/// decision (`None` exactly when the request selects no
+/// journal channel): the row and the whole-set verdict share
+/// it, so one report never holds two admission decisions.
+/// Record parity: journal admission precedes the ordinary
+/// manifest, so a refused journal wins over a missing
+/// manifest and ordinary rows stay unjudged then.
+fn assess_doctor_inner(
+    opts: &DoctorOptions,
+    journal_dispatch: Option<JournalDispatch>,
+) -> DoctorReport2 {
     let mut out = DoctorReport2::default();
     let reader = match open_evidence_reader(&opts.root) {
         Ok(reader) => reader,
@@ -942,17 +1009,26 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     }
     // Record parity: journal-only record never loads the
     // ordinary manifest, so journal-only doctor skips it
-    // too (no matched ordinary profile is reported); any
-    // other request still requires it, like record.
+    // too (no matched ordinary profile is reported). Any
+    // other request still requires it, like record, but
+    // journal admission runs first: a refused journal wins
+    // over a missing manifest, and ordinary rows stay
+    // unjudged then.
     let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
+    let mut manifest_skipped = false;
     let profiles: Vec<Profile> = if journal_only {
         Vec::new()
     } else {
         match load_profiles(&opts.profiles_dir) {
             Ok(profiles) => profiles,
             Err(e) => {
-                out.summary = format!("unavailable: cannot load profiles: {e}");
-                return out;
+                if matches!(journal_dispatch, Some(JournalDispatch::Refused(_))) {
+                    manifest_skipped = true;
+                    Vec::new()
+                } else {
+                    out.summary = format!("unavailable: cannot load profiles: {e}");
+                    return out;
+                }
             }
         }
     };
@@ -1037,19 +1113,6 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     if unp.state != "pass" && plines.len() < 64 {
         plines.push(clip_n(&precheck_line(&unp), 512));
     }
-    // One passive journal decision per report: the row and the
-    // whole-set verdict share it, so a profile, object, or host
-    // change between two reads can never give one report two
-    // admission decisions. Reports without the journal compute
-    // but ignore it.
-    let journal_dispatch = assess_journal_dispatch(
-        &opts.root,
-        &opts.profiles_dir,
-        &opts.profile,
-        opts.has_profile,
-        &opts.journal_object,
-        opts.journal_callers,
-    );
     for cap in &ask.caps {
         let mut entry = DoctorCap {
             id: cap.clone(),
@@ -1073,8 +1136,21 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             // nothing, like the hookless rows); refusals read
             // unavailable with the frozen code and the failed
             // gate as remedy.
-            entry.reason_code = journal_reason_code(&journal_dispatch);
-            match &journal_dispatch {
+            let dispatch = match &journal_dispatch {
+                Some(dispatch) => dispatch,
+                // Unreachable: this row runs only for journal
+                // selections, which always carry a decision.
+                // Fails closed instead of judging half a row.
+                None => {
+                    entry.status = "unavailable".to_string();
+                    entry.reason = "journal decision unavailable".to_string();
+                    entry.reason_code = "profile".to_string();
+                    out.caps.push(entry);
+                    continue;
+                }
+            };
+            entry.reason_code = journal_reason_code(dispatch);
+            match dispatch {
                 JournalDispatch::Refused(refusal) => {
                     entry.status = "unavailable".to_string();
                     entry.reason = clip_n(&refusal.reason, 512);
@@ -1102,6 +1178,12 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 }
             }
             out.caps.push(entry);
+            continue;
+        }
+        // A refused journal wins over a missing manifest:
+        // ordinary rows stay unjudged (no manifest to judge
+        // them with) while the verdict carries the refusal.
+        if manifest_skipped {
             continue;
         }
         if is_planned_capability(cap) && !is_adapter_shipped(cap) {
@@ -1142,12 +1224,17 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         } else {
             format!("attempt-trace,{cap}")
         };
+        // Rows judge with the effective explicit selector,
+        // like the whole-set verdict and record: a passing
+        // explicit profile must not be vetoed by a refusing
+        // default. Load-check targets derive from these rows,
+        // so they follow the same selector.
         let pick = decide_record(
             &opts.root,
             &env.kernel,
             &profiles,
-            "",
-            false,
+            &opts.profile,
+            opts.has_profile,
             &object_path,
             &lc_path,
             &cp_path,
@@ -1218,7 +1305,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         &bridge_sha,
         &opts.profile,
         opts.has_profile,
-        &journal_dispatch,
+        journal_dispatch.as_ref(),
     );
     if loading {
         out.mode = "load-check".to_string();
@@ -1939,17 +2026,29 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     if let Err(e) = open_evidence_reader(&opts.root) {
         return doctor_failed(&format!("cannot open evidence: {e}"));
     }
-    // Record parity: journal-only requests bypass the ordinary
-    // manifest (record never loads it there); anything else
-    // still requires it.
+    // Record parity: the report's one passive journal decision
+    // is computed here, before the ordinary manifest, and
+    // shared with the report, so journal admission precedes
+    // the manifest exactly like record. Journal-only requests
+    // bypass the ordinary manifest (record never loads it
+    // there); anything else still requires it unless the
+    // journal already refused.
     let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
-    if !journal_only && let Err(e) = load_profiles(&opts.profiles_dir) {
+    let journal_dispatch = journal_dispatch_for(
+        opts,
+        ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL),
+    );
+    let journal_refused = matches!(journal_dispatch, Some(JournalDispatch::Refused(_)));
+    if !journal_only
+        && !journal_refused
+        && let Err(e) = load_profiles(&opts.profiles_dir)
+    {
         if profiles_manifest_missing(&opts.profiles_dir) {
             return doctor_unavailable_profiles(&opts.profiles_dir);
         }
         return doctor_failed(&format!("cannot load profiles: {e}"));
     }
-    let drep = assess_doctor(opts);
+    let drep = assess_doctor_inner(opts, journal_dispatch);
     let ready = drep.verdict == "ready" || drep.verdict == "ready-load-unchecked";
     let text = if opts.as_json {
         render_doctor_json2(&drep)
