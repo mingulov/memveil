@@ -724,6 +724,28 @@
         }
       },
       {
+        "key": "census-direct-map-census-sev-snp-7.2-pos",
+        "revision": 1,
+        "id": "census-direct-map-census-sev-snp-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "census",
+        "source": "direct-map-census",
+        "platform": "sev-snp",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:sev-snp"
+        ],
+        "note": "BLOCKED: no SNP access provided, never run. Standalone SNP positive candidate: attach baseline plus close re-measurement complete within 1 s with exact nonzero sharing deltas vs the oracle ledger on the admitted SNP cell, idle repeatability within 1%. Ordinary evidence never qualifies this cell.",
+        "evidence": {
+          "workload": "census-directmap row inside the admitted SNP guest (exposure oracle share/restore inside a census window)",
+          "oracle": "oracle sysfs ledger plus guest DirectMap/iomem brackets re-classified host-side, never the collector"
+        }
+      },
+      {
         "key": "mapping-inventory-mapping-inventory-scan-ordinary-linux-7.2-pos",
         "revision": 1,
         "id": "mapping-inventory-mapping-inventory-scan-ordinary-linux-7.2-pos-r1",
