@@ -226,7 +226,7 @@ READABLE_SCHEMAS = {
 # write format (0.1.5 emits only with a nameless device filter).
 # The readable 0.2.0 journal line is pinned separately below.
 SCHEMA_CONTRACTS = {
-    "schema_version": "0.3.0",
+    "schema_version": "0.3.1",
     "event_schema_version": "0.3.0",
     "event_retained_versions": ["0.1.2", "0.1.1"],
     "profile_schema_version": "0.1.3",
@@ -236,7 +236,7 @@ SCHEMA_CONTRACTS = {
     "report_schema_version": "0.1.4",
     "report_retained_versions": ["0.1.3", "0.1.2", "0.1.1", "0.1.0"],
     "receipt_schema_version": "0.1.0",
-    "schema_retained_versions": ["0.1.5", "0.1.4", "0.1.3", "0.1.2", "0.1.1"],
+    "schema_retained_versions": ["0.3.0", "0.1.5", "0.1.4", "0.1.3", "0.1.2", "0.1.1"],
 }
 
 
