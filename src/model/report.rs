@@ -58,6 +58,9 @@ pub struct Report {
     pub integrity_context: String,
     /// Integrity status enum.
     pub integrity_status: String,
+    /// Metadata commitment status: `verified`, `absent`, or ""
+    /// when no commitment check ran.
+    pub commitment_status: String,
     /// Suffix bytes past the verified prefix.
     pub unverified_bytes: u64,
     /// Verified prefix bytes.
@@ -135,6 +138,7 @@ impl Default for Report {
         Self {
             integrity_context: "capture".to_string(),
             integrity_status: "legacy_unverified".to_string(),
+            commitment_status: String::new(),
             unverified_bytes: 0,
             verified_bytes: 0,
             verified_events: 0,
@@ -383,6 +387,20 @@ fn demote_integrity(rep: &mut Report, note: &str) {
         if m.coverage == "complete_for_scope" {
             m.coverage = "partial".to_string();
         }
+    }
+}
+
+/// Record metadata-commitment presence and verification without
+/// changing reduction arithmetic. Mismatches never reach here:
+/// the reader refuses them before reduction, so `present`
+/// without `verified` cannot happen.
+pub fn apply_commitment(rep: &mut Report, present: bool, verified: bool) {
+    if present && verified {
+        rep.commitment_status = "verified".to_string();
+    } else if !present {
+        rep.commitment_status = "absent".to_string();
+    } else {
+        rep.commitment_status = String::new();
     }
 }
 

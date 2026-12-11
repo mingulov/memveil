@@ -281,6 +281,27 @@
             }
           }
         },
+        "commitment": {
+          "type": "object",
+          "required": [
+            "version",
+            "algorithm",
+            "sealed_sha256"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "const": "2"
+            },
+            "algorithm": {
+              "const": "sha256"
+            },
+            "sealed_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
         "checkpoint_generation": {
           "$ref": "#/$defs/u64",
           "description": "Positive monotonic checkpoint attempt generation; present only in an unfinalized checkpoint."

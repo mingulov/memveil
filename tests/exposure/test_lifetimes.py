@@ -27,7 +27,7 @@ RUST_MODULE = os.path.join(
     ROOT, "src", "capture", "lifetime_resolver.rs")
 CATALOG = os.path.join(ROOT, "profiles", "exposure", "catalog.json")
 PROFILE = os.path.join(
-    ROOT, "profiles", "linux-7.0.14-x86-lifetimes-snp.json")
+    ROOT, "profiles", "lifetimes", "linux-7.0.14-x86-lifetimes-snp.json")
 MANIFEST = os.path.join(ROOT, "profiles", "manifest.txt")
 
 GOLDENS = (
@@ -202,6 +202,11 @@ def test_snp_profile_declares_lifetimes():
         doc = json.load(handle)
     caps = {cap["id"] for cap in doc["capabilities"]}
     assert "object-lifetimes" in caps
+    # The SNP lifetimes profile stays out of the scanned
+    # manifest (explicit-path selection only): default scans
+    # must never bind it, so the binding refusal keeps its
+    # default-selection meaning.
     with open(MANIFEST, encoding="utf-8") as handle:
         lines = [line.strip() for line in handle if line.strip()]
-    assert "linux-7.0.14-x86-lifetimes-snp.json" in lines
+    assert "linux-7.0.14-x86-lifetimes-snp.json" not in lines
+    assert "lifetimes/linux-7.0.14-x86-lifetimes-snp.json" not in lines

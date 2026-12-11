@@ -5,7 +5,8 @@
 //! pins: standalone lifetimes refuses with its own code, the
 //! journal+lifetimes mix routes to the journal leg first, the new
 //! `--journal-profile` flag selects the journal leg distinctly, and
-//! a 0.3.1 combined capture replays. All fail before B4 lands.
+//! a 0.3.1 combined capture replays. All fail before the
+//! object-lifetimes implementation lands.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -85,9 +86,16 @@ fn mixed_lifetimes_routes_to_journal_leg_first() {
     );
     assert_eq!(out.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&out.stderr);
+    // The journal leg refuses diagnostic-only (B2-frozen shape: no
+    // `code:` line); the mixed-envelope refusal is retired for
+    // this selection only.
     assert!(
-        stderr.contains("code: journal_profile_not_admitted"),
+        stderr.contains("memveil record: journal_profile_not_admitted"),
         "stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("code: journal_profile_not_admitted"),
+        "journal leg carries no code line: {stderr}"
     );
     assert!(
         !stderr.contains("mixed-envelope-unsupported"),
@@ -124,8 +132,12 @@ fn explicit_journal_profile_selects_distinctly() {
     assert_eq!(out.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("code: journal_runtime_technology_not_bound"),
+        stderr.contains("memveil record: journal_runtime_technology_not_bound"),
         "stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("code: journal_runtime_technology_not_bound"),
+        "journal leg carries no code line: {stderr}"
     );
     assert!(
         !Path::new(&outdir).exists(),

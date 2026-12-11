@@ -6,7 +6,7 @@ external schema family are independent. The current exact contracts are:
 
 | Family | Accepted runtime input | Current output | Other versions / retained contracts |
 | --- | --- | --- | --- |
-| Session | 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5, 0.2.0 (journal), 0.3.0 | 0.1.4 (0.1.5 with a nameless filter; 0.3.0 for exposure captures) | 0.1.0 refused (not shipped) |
+| Session | 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5, 0.2.0 (journal), 0.3.0, 0.3.1 (combined) | 0.1.4 (0.1.5 with a nameless filter; 0.3.0 for exposure captures; 0.3.1 for combined captures) | 0.1.0 refused (not shipped) |
 | Event | 0.1.1, 0.1.2, 0.2.0 (journal), 0.3.0 | 0.1.2 (0.3.0 for exposure-fact lines) | 0.1.0 refused (not shipped) |
 | Profile | 0.1.1, 0.1.2, 0.1.3 | Authored profile documents | 0.1.0 refused (not shipped) |
 | Report | None (output only) | 0.1.4 (0.2.0 for journal captures; exposure captures render 0.1.4 without the exposure block) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 |
@@ -33,7 +33,13 @@ recorded without a literal; integrity stays optional there. Session 0.3.0
 adds the exposure block (coverage sources, objects, baseline samples),
 present only in, and required by, 0.3.0; writers emit 0.3.0 only when
 exposure content is present, and readers accept it alongside every older
-session.
+session. Session 0.3.1 is the combined envelope: journal and exposure
+blocks, both required; writers emit it only when both are present, and
+per-record event versions (0.2.0 journal lines beside 0.3.0 fact lines)
+coexist in one stream. Sessions 0.1.4, 0.1.5, 0.3.0, and 0.3.1 may carry
+the optional `capture.commitment` version-2 metadata seal; journal-only
+0.2.0 keeps v1-only bytes, and legacy v1-only documents keep replaying
+with window-wide absence inconclusive over them.
 Fields introduced in a later version are refused in older documents. Session
 0.1.1/0.1.2/0.1.3 can carry optional `boot_id`. Report 0.1.2 adds the required
 verdict, and 0.1.3 adds `LONG_LIVED_NOT_EVALUATED`. Reports are output only;

@@ -56,7 +56,7 @@ use crate::cli::report::{
     write_capture_location, write_stderr, write_stderr_trusted,
 };
 use crate::model::event::Event;
-use crate::model::report::{Report, apply_checkpoint, apply_integrity};
+use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::model::session::Session;
 use crate::model::validate::format_u64;
 use crate::platform::clock::MonoClock;
@@ -1419,12 +1419,22 @@ fn journal_finish_after_signal(
             reader.session.integrity.line_count,
             reader.unverified_bytes,
         );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
+        );
     } else {
         apply_integrity(
             &mut reduced.report,
             reader.integrity_verified,
             reader.session.integrity.events_bytes,
             reader.session.integrity.line_count,
+        );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
         );
     }
     let line = watch.warn_for(&reduced.report);
@@ -1570,12 +1580,22 @@ fn run_journal_replay(
             reader.session.integrity.line_count,
             reader.unverified_bytes,
         );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
+        );
     } else {
         apply_integrity(
             &mut reduced.report,
             reader.integrity_verified,
             reader.session.integrity.events_bytes,
             reader.session.integrity.line_count,
+        );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
         );
     }
     let line = watch.warn_for(&reduced.report);
@@ -1850,12 +1870,22 @@ fn drain<A: TopReducer>(
         reader.session.integrity.events_bytes,
         reader.session.integrity.line_count,
     );
+    apply_commitment(
+        &mut rep,
+        reader.session.has_commitment,
+        reader.commitment_verified,
+    );
     if reader.checkpoint_prefix {
         apply_checkpoint(
             &mut rep,
             reader.session.integrity.events_bytes,
             reader.session.integrity.line_count,
             reader.unverified_bytes,
+        );
+        apply_commitment(
+            &mut rep,
+            reader.session.has_commitment,
+            reader.commitment_verified,
         );
     }
     let line = watch.warn_for(&rep);
@@ -1958,12 +1988,22 @@ fn finish_after_signal<A: TopReducer>(
         reader.session.integrity.events_bytes,
         reader.session.integrity.line_count,
     );
+    apply_commitment(
+        &mut rep,
+        reader.session.has_commitment,
+        reader.commitment_verified,
+    );
     if reader.checkpoint_prefix {
         apply_checkpoint(
             &mut rep,
             reader.session.integrity.events_bytes,
             reader.session.integrity.line_count,
             reader.unverified_bytes,
+        );
+        apply_commitment(
+            &mut rep,
+            reader.session.has_commitment,
+            reader.commitment_verified,
         );
     }
     let line = watch.warn_for(&rep);

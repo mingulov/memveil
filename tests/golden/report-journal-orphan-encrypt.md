@@ -4,7 +4,7 @@
 - summary scope: proves conversion requests were counted; does not prove conversions took effect, state changed, or bytes were shared
 - synthetic: yes
 - engine: memveil-0.3.0
-- integrity: verified (verified bytes=690, events=1); literal capture bytes match SHA-256; no authenticity claim
+- integrity: verified (verified bytes=690, events=1); literal capture bytes match SHA-256; no authenticity claim; commitment=absent
 - verdict: partial_unknown_loss (loss >=0.00%, 0 delivered)
 - window: [1000000000,2500000000)
 - duration: 1.500000000 s (1500000000 ns)

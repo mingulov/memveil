@@ -63,7 +63,8 @@
     "status": "checkpoint_prefix",
     "verified_bytes": "0",
     "verified_events": "0",
-    "unverified_bytes": "0"
+    "unverified_bytes": "0",
+    "commitment": "absent"
   },
   "journal": {
     "requests": "0",

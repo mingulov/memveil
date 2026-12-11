@@ -6,7 +6,7 @@
 - summary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded
 - synthetic: yes
 - engine: memveil-0.3.0
-- integrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld
+- integrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld; commitment=absent
 - verdict: partial_unknown_loss (loss >=0.00%, 3 delivered)
 - window: [1000000000,4000000000)
 - duration: 3.000000000 s (3000000000 ns)

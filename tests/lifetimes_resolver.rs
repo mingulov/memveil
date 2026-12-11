@@ -13,6 +13,7 @@ use memveil::capture::lifetime_resolver::{
     JournalCorroboration, LifetimeObservation, ResolverInput, resolve_lifetimes,
 };
 
+#[allow(clippy::too_many_arguments)]
 fn obs(
     token: u64,
     generation: u64,

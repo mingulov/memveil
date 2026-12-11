@@ -159,7 +159,7 @@ ALLOWED_FLAGS = {
     "--long-lived-after", "--max-events-bytes", "--max-line-bytes",
     "--max-session-bytes", "--object", "--output", "--profile",
     "--profiles-dir", "--compact", "--strict", "--profile-id",
-    "--journal-object", "--journal-callers",
+    "--journal-object", "--journal-callers", "--journal-profile",
 }
 
 # SUDO_UID/SUDO_GID reviewed 2026-10-11: read once by

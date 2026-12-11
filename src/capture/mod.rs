@@ -13,6 +13,8 @@ pub mod journal_capture;
 pub mod journal_kernel;
 pub mod kernel;
 pub mod lifecycle;
+pub mod lifetime_resolver;
+pub mod lifetimes;
 pub mod live;
 pub mod liveness;
 pub mod loadcheck;

@@ -272,12 +272,7 @@ fn mixed_ordinary_context_selects_with_hook() {
 
 #[test]
 fn every_unwired_channel_refuses_channel_less() {
-    for id in [
-        "object-lifetimes",
-        "dma-paths",
-        "shared-buffers",
-        "host-interfaces",
-    ] {
+    for id in ["dma-paths", "shared-buffers", "host-interfaces"] {
         let outcome = resolve_cli_selection(&request(Some(id), None, false));
         assert_eq!(outcome.exit, memveil::cli::compare::EXIT_REFUSAL, "id {id}");
         assert_eq!(

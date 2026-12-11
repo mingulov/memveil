@@ -488,6 +488,17 @@ def check_integrity(value):
         fail("bad-sequence", "integrity sequence bounds")
 
 
+def check_commitment(value):
+    check_keys(value, ("version", "algorithm", "sealed_sha256"), (), "capture.commitment")
+    if value["version"] != "2":
+        fail("bad-version", "capture.commitment.version")
+    if value["algorithm"] != "sha256":
+        fail("bad-algorithm", "capture.commitment.algorithm")
+    digest = value["sealed_sha256"]
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        fail("bad-digest", "commitment.sealed_sha256")
+
+
 def check_session(obj):
     check_keys(obj,
                ("schema_version", "session_id", "synthetic", "product",
@@ -518,11 +529,13 @@ def check_session(obj):
     versioned = obj["schema_version"] in (SESSION_VERSION_INTEGRITY,
                                            SESSION_VERSION_FILTERED)
     check_keys(capture, ("mode", "window", "filters", "finalized"),
-               ("end_reason", "integrity", "checkpoint_generation") if versioned else ("end_reason",), "capture")
+               ("end_reason", "integrity", "commitment", "checkpoint_generation") if versioned else ("end_reason",), "capture")
     if obj["schema_version"] == SESSION_VERSION_INTEGRITY and "integrity" not in capture:
         fail("missing-key", "capture.integrity")
     if "integrity" in capture:
         check_integrity(capture["integrity"])
+    if "commitment" in capture:
+        check_commitment(capture["commitment"])
     check_enum(capture["mode"], ("live", "synthetic"), "capture.mode")
     window = capture["window"]
     check_keys(window, ("start_ns", "end_ns"), ("baseline_start_ns",),
@@ -631,6 +644,7 @@ def check_session(obj):
     return {"id": session_id, "synthetic": obj["synthetic"],
             "start": start, "end": end,
             "integrity": capture.get("integrity"),
+            "commitment": capture.get("commitment"),
             "window_baseline": window_baseline,
             "devices": devices,
             "quality": obj["quality"],
@@ -1190,11 +1204,12 @@ def compare_report_obj(obj, session, summary):
         integrity = obj.get("integrity")
         if not isinstance(integrity, dict):
             fail("missing-key", "report.integrity")
-        check_keys(integrity, ("status", "verified_bytes", "verified_events"), (), "report.integrity")
+        check_keys(integrity, ("status", "verified_bytes", "verified_events"), ("commitment",), "report.integrity")
         sealed = session.get("integrity")
         expected = {"status": "verified" if sealed else "legacy_unverified",
                     "verified_bytes": sealed["events_bytes"] if sealed else "0",
-                    "verified_events": sealed["line_count"] if sealed else "0"}
+                    "verified_events": sealed["line_count"] if sealed else "0",
+                    "commitment": "verified" if session.get("commitment") else "absent"}
         if integrity != expected:
             fail("integrity-mismatch", "report integrity differs from verified capture")
         if not sealed:

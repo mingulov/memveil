@@ -31,6 +31,7 @@
 //! EOF.
 
 use crate::model::common::parse_u64_field;
+use crate::model::encode::canonical_commitment;
 use crate::model::event::{
     EVENT_SCHEMA_VERSION, EVENT_SCHEMA_VERSION_PREV, Event, MAX_CPU, MAX_PID, parse_data_span,
     parse_event, parse_fact_channel, parse_fact_interval, parse_fact_quality, parse_observer,
@@ -54,7 +55,7 @@ use crate::model::validate::{
     ValidationError, check_opaque_id, checked_add, is_id_rest, is_id_start,
 };
 use crate::platform::capturefiles::{RecoveryFiles, file_stat};
-use crate::platform::hash::Sha256;
+use crate::platform::hash::{Sha256, sha256_hex};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -4675,7 +4676,10 @@ pub fn partial_record_definitive(
     let data_start = cut_data_start(data, &members);
     let mut ok = false;
     'done: for version in &versions {
-        if (*version == JOURNAL_SCHEMA_VERSION) != has_journal {
+        // Combined sessions mix journal and legacy lines per
+        // record; single-block sessions keep the strict mode.
+        let combined = has_journal && has_exposure;
+        if !combined && (*version == JOURNAL_SCHEMA_VERSION) != has_journal {
             continue;
         }
         if *version == EXPOSURE_EVENT_VERSION && !has_exposure {
@@ -4900,6 +4904,8 @@ pub struct CaptureReader {
     pub unverified_bytes: u64,
     /// True once an integrity-bearing stream binds at checked EOF.
     pub integrity_verified: bool,
+    /// True once a present metadata commitment verifies.
+    pub commitment_verified: bool,
     recovery: RecoveryFiles,
     integrity: Integrity,
     hash: Sha256,
@@ -5118,6 +5124,7 @@ impl CaptureReader {
             checkpoint_prefix: false,
             unverified_bytes: 0,
             integrity_verified: false,
+            commitment_verified: false,
             recovery: RecoveryFiles::new(),
             integrity: Integrity::default(),
             hash: Sha256::new(),
@@ -5436,7 +5443,10 @@ impl CaptureReader {
         if ev.ts_ns < floor || ev.ts_ns >= self.session.window_end_ns {
             return false;
         }
-        if ev.journal_version != self.session.has_journal {
+        // Combined sessions mix journal and legacy lines per
+        // record; single-block sessions keep the strict mode.
+        let combined = self.session.has_journal && self.session.has_exposure;
+        if !combined && ev.journal_version != self.session.has_journal {
             return false;
         }
         if ev.exposure_version && !self.session.has_exposure {
@@ -5869,7 +5879,10 @@ impl CaptureReader {
                 message: format!("line {lineno}: ts after"),
             });
         }
-        if ev.journal_version != self.session.has_journal {
+        // Combined sessions mix journal and legacy lines per
+        // record; single-block sessions keep the strict mode.
+        let combined = self.session.has_journal && self.session.has_exposure;
+        if !combined && ev.journal_version != self.session.has_journal {
             return Err(ReadError {
                 code: READ_INVALID,
                 line_no: lineno,
@@ -6133,6 +6146,31 @@ impl CaptureReader {
                 });
             }
         }
+        if self.session.has_commitment {
+            // The writer and the verifier share the canonical
+            // bytes: any committed-metadata change with fixed
+            // event bytes fails here, for ordinary and mixed
+            // captures alike. Legacy v1-only documents skip
+            // this block and keep replaying.
+            let canonical = match canonical_commitment(&self.session) {
+                Ok(canonical) => canonical,
+                Err(e) => {
+                    return Err(ReadError {
+                        code: READ_INVALID,
+                        line_no: 0,
+                        message: format!("capture commitment: {e}"),
+                    });
+                }
+            };
+            if sha256_hex(canonical.as_bytes()) != self.session.commitment.sealed_sha256 {
+                return Err(ReadError {
+                    code: READ_INVALID,
+                    line_no: 0,
+                    message: "capture integrity: commitment mismatch".to_string(),
+                });
+            }
+            self.commitment_verified = true;
+        }
         let copy_ok = self.class_expected(&self.session.q_corr_copy.status.clone());
         for i in 0..self.ref_copy_ids.len() {
             if !self.maps.contains(&self.ref_copy_ids[i]) {
@@ -6219,6 +6257,7 @@ impl std::fmt::Debug for CaptureReader {
             .field("checkpoint_prefix", &self.checkpoint_prefix)
             .field("unverified_bytes", &self.unverified_bytes)
             .field("integrity_verified", &self.integrity_verified)
+            .field("commitment_verified", &self.commitment_verified)
             .finish_non_exhaustive()
     }
 }

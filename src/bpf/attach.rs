@@ -103,6 +103,37 @@ pub fn copy_specs() -> Vec<AttachSpec> {
     ]
 }
 
+/// Lifetimes-channel specs: exits before entries, so no entry can
+/// strand an operation its exit never sees.
+pub fn lifetimes_specs() -> Vec<AttachSpec> {
+    vec![
+        AttachSpec::new(
+            "mv_lt_dec_exit",
+            AttachKind::FExit,
+            "set_memory_decrypted",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_lt_enc_exit",
+            AttachKind::FExit,
+            "set_memory_encrypted",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_lt_dec_enter",
+            AttachKind::FEntry,
+            "set_memory_decrypted",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_lt_enc_enter",
+            AttachKind::FEntry,
+            "set_memory_encrypted",
+            "",
+        ),
+    ]
+}
+
 /// Multi-channel attach order, inner channels first: copies execute inside
 /// map, sync, and unmap, so the copy hooks are live before any outer hook
 /// can fire.

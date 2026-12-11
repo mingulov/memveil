@@ -1112,6 +1112,10 @@ pub fn integrity_line(rep: &Report) -> String {
     } else {
         out.push_str("; arithmetic is unverified; completeness withheld");
     }
+    if !rep.commitment_status.is_empty() {
+        out.push_str("; commitment=");
+        out.push_str(&rep.commitment_status);
+    }
     out
 }
 
@@ -1304,7 +1308,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         let doc = render_text(&rep, "");
         assert!(doc.starts_with(
-            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld\nmemveil report "
+            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld; commitment=absent\nmemveil report "
         ));
     }
 
@@ -1313,7 +1317,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld\nattempts: 3  requested bytes: 9216\ndetail: partial, loss 0\nterminal: partial\nfindings: none\n"
+            "verdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\nintegrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld; commitment=absent\nattempts: 3  requested bytes: 9216\ndetail: partial, loss 0\nterminal: partial\nfindings: none\n"
         );
     }
 
@@ -1340,7 +1344,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
+            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=absent\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
         );
     }
 
@@ -1349,7 +1353,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2505, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
+            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2505, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=absent\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
         );
     }
 
@@ -1467,7 +1471,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/detail-gap");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss >=50.00%, 2 delivered)\nintegrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld\nattempts: 2  requested bytes: 5120\ndetail: partial, loss 2\nterminal: partial\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
+            "verdict: partial_unknown_loss (loss >=50.00%, 2 delivered)\nintegrity: legacy_unverified (verified bytes=0, events=0); arithmetic is unverified; completeness withheld; commitment=absent\nattempts: 2  requested bytes: 5120\ndetail: partial, loss 2\nterminal: partial\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
         );
     }
 

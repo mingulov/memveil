@@ -1488,6 +1488,36 @@ pub fn cp_trace() -> Vec<TraceWant> {
     ]
 }
 
+/// Frozen object-lifetimes tracing hooks; mirrors the hook freeze.
+pub fn lt_trace() -> Vec<TraceWant> {
+    vec![
+        TraceWant::of(
+            "fentry:set_memory_decrypted",
+            "set_memory_decrypted",
+            "fentry",
+            "int set_memory_decrypted(unsigned long addr, int numpages)",
+        ),
+        TraceWant::of(
+            "fexit:set_memory_decrypted",
+            "set_memory_decrypted",
+            "fexit",
+            "int set_memory_decrypted(unsigned long addr, int numpages)",
+        ),
+        TraceWant::of(
+            "fentry:set_memory_encrypted",
+            "set_memory_encrypted",
+            "fentry",
+            "int set_memory_encrypted(unsigned long addr, int numpages)",
+        ),
+        TraceWant::of(
+            "fexit:set_memory_encrypted",
+            "set_memory_encrypted",
+            "fexit",
+            "int set_memory_encrypted(unsigned long addr, int numpages)",
+        ),
+    ]
+}
+
 /// First reason the doc's tracing bindings fail, else "".
 ///
 /// Every hook named by a requested extra capability must
@@ -1514,6 +1544,8 @@ pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
             lc_trace()
         } else if cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT {
             Vec::new()
+        } else if cap == CAP_OBJECT_LIFETIMES {
+            lt_trace()
         } else {
             cp_trace()
         };

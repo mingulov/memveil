@@ -458,6 +458,10 @@ pub fn remedy_for(code: &str) -> String {
     if code == "bridge-unchecked" {
         return "run memveil doctor --load-check or memveil record to check the bridge".to_string();
     }
+    if code == "lifetimes_profile_not_admitted" {
+        return "pass --profile with the SNP lifetimes profile; default profiles declare no lifetimes capability"
+            .to_string();
+    }
     String::new()
 }
 

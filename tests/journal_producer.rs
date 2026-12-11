@@ -1275,9 +1275,14 @@ fn journal_only_collection_uses_no_attempt_source() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = ScriptSignal;
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1314,9 +1319,14 @@ fn journal_checkpoint_carries_open_snapshot() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = ScriptSignal;
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1412,9 +1422,14 @@ fn unproved_close_keeps_admission_end_absent() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = ScriptSignal;
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1434,9 +1449,14 @@ fn journal_attach_failure_refuses_cleanly() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = ScriptSignal;
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1472,9 +1492,14 @@ fn mixed_close_drain_fault_still_detaches_ordinary_session() {
     // timeout polls persist nothing and checkpoints bypass
     // append, so the first-append fault lands in the drain.
     writer.fail_append_at = 1;
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,

@@ -412,11 +412,15 @@ fingerprints. See docs/support.md.
        [--profiles-dir DIR] [--capability IDS]
        [--lc-object PATH] [--cp-object PATH]
        [--journal-object PATH] [--journal-callers]
+       [--journal-profile ID|PATH]
        [--device NAME] [--strict]
 
 conversion-journal selects only global wrapper requests/results.
 Mixed lists also select attempts. Journal callers are off by default.
 Provisional journal profiles refuse with exit 3; no unsafe override.
+Mixed journal-plus-lifetimes requests bind the journal leg with
+--journal-profile (defaulting to --profile); each leg binds
+exactly, and either refusal aborts before attach or output.
 
 Capture swiotlb bounce attempts into DIR (needs root): the
 common case is sudo memveil record --output DIR --duration 10.

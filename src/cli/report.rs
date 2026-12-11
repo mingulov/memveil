@@ -20,7 +20,7 @@ use crate::capture::reader::{
 };
 use crate::cli::durations::parse_duration_ns;
 use crate::model::exposure::{JOURNAL_CAPABILITIES, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
-use crate::model::report::{Report, apply_checkpoint, apply_integrity};
+use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::platform::stdout::write_stdout;
 use crate::render::json::render_journal_json;
 use crate::render::markdown::render_journal_markdown;
@@ -991,12 +991,22 @@ fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
             reader.session.integrity.line_count,
             reader.unverified_bytes,
         );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
+        );
     } else {
         apply_integrity(
             &mut reduced.report,
             reader.integrity_verified,
             reader.session.integrity.events_bytes,
             reader.session.integrity.line_count,
+        );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
         );
     }
     let text = match opts.format.as_str() {
@@ -1024,6 +1034,166 @@ fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
     exit_for_report(&reduced.report, opts.strict)
 }
 
+/// Run the combined journal-plus-exposure report pipeline.
+///
+/// Each event line routes to its own reducer (journal lines to
+/// the journal analyzer, everything else to the ordinary one),
+/// so results (transition outcomes) and state (object
+/// lifetimes) reduce separately and stay distinct in every
+/// render. Text and Markdown concatenate the journal render
+/// ahead of the ordinary render; JSON embeds both documents
+/// under `journal`/`ordinary` (reports are output only). The
+/// ordinary JSON keeps its explicit exposure omission.
+/// Strict exits 4 unless both reductions are complete.
+fn run_combined_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
+    let mut journal = JournalAnalyzer::new(reader.session.clone());
+    let mut ordinary = Analyzer::new(reader.session.clone());
+    loop {
+        let more = match reader.has_more() {
+            Ok(more) => more,
+            Err(e) => {
+                return report_read_failed(&e.message);
+            }
+        };
+        if !more {
+            break;
+        }
+        let ev = match reader.next_event() {
+            Ok(ev) => ev,
+            Err(e) => {
+                return report_read_failed(&e.message);
+            }
+        };
+        let routed = if ev.has_journal && ev.journal_version {
+            journal.consume(&ev).map_err(|e| e.message.clone())
+        } else {
+            ordinary.consume(&ev).map_err(|e| e.message.clone())
+        };
+        if let Err(message) = routed {
+            return report_failed("memveil report: cannot reduce capture: ", &message);
+        }
+    }
+    let mut reduced = match journal.finish(reader.session.window_end_ns, reader.partial) {
+        Ok(reduced) => reduced,
+        Err(e) => {
+            return report_failed("memveil report: ", &analysis_error_text(&e.message));
+        }
+    };
+    let mut rep = match ordinary.finish(reader.session.window_end_ns, reader.partial) {
+        Ok(rep) => rep,
+        Err(e) => {
+            return report_failed("memveil report: ", &analysis_error_text(&e.message));
+        }
+    };
+    if reader.checkpoint_prefix {
+        apply_journal_checkpoint(
+            &mut reduced.report,
+            reader.session.integrity.events_bytes,
+            reader.session.integrity.line_count,
+            reader.unverified_bytes,
+        );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
+        );
+        apply_checkpoint(
+            &mut rep,
+            reader.session.integrity.events_bytes,
+            reader.session.integrity.line_count,
+            reader.unverified_bytes,
+        );
+        apply_commitment(
+            &mut rep,
+            reader.session.has_commitment,
+            reader.commitment_verified,
+        );
+    } else {
+        apply_integrity(
+            &mut reduced.report,
+            reader.integrity_verified,
+            reader.session.integrity.events_bytes,
+            reader.session.integrity.line_count,
+        );
+        apply_commitment(
+            &mut reduced.report,
+            reader.session.has_commitment,
+            reader.commitment_verified,
+        );
+        apply_integrity(
+            &mut rep,
+            reader.integrity_verified,
+            reader.session.integrity.events_bytes,
+            reader.session.integrity.line_count,
+        );
+        apply_commitment(
+            &mut rep,
+            reader.session.has_commitment,
+            reader.commitment_verified,
+        );
+    }
+    diagnose_report(
+        &mut rep,
+        opts.has_long_lived_after,
+        opts.long_lived_after_ns,
+    );
+    let text = match opts.format.as_str() {
+        "json" => {
+            let journal_doc = render_journal_json(&reduced.report, &reduced.summary, "")
+                .trim_end()
+                .to_string();
+            let ordinary_doc = match render(&rep, &opts.format, "") {
+                Ok(text) => text.trim_end().to_string(),
+                Err(_) => {
+                    let _ = write_stderr("memveil report: internal error: cannot render report\n");
+                    return EXIT_INTERNAL;
+                }
+            };
+            format!("{{\"journal\":{journal_doc},\"ordinary\":{ordinary_doc}}}")
+        }
+        "markdown" => {
+            let journal_doc =
+                render_journal_markdown(&reduced.report, &reduced.summary, &reduced.regions, "");
+            let ordinary_doc = match render(&rep, &opts.format, "") {
+                Ok(text) => text,
+                Err(_) => {
+                    let _ = write_stderr("memveil report: internal error: cannot render report\n");
+                    return EXIT_INTERNAL;
+                }
+            };
+            format!("{}\n{}", journal_doc.trim_end(), ordinary_doc)
+        }
+        _ => {
+            let journal_doc =
+                render_journal_text(&reduced.report, &reduced.summary, &reduced.regions, "");
+            let ordinary_doc = match render(&rep, &opts.format, "") {
+                Ok(text) => text,
+                Err(_) => {
+                    let _ = write_stderr("memveil report: internal error: cannot render report\n");
+                    return EXIT_INTERNAL;
+                }
+            };
+            format!("{}\n{}", journal_doc.trim_end(), ordinary_doc)
+        }
+    };
+    if let Err(e) = check_rendered_size(&text, MAX_RENDERED_BYTES) {
+        return report_failed("memveil report: ", &e.message);
+    }
+    if write_stdout(&text).is_err() {
+        let _ = write_stderr("memveil report: cannot write stdout\n");
+        return EXIT_INTERNAL;
+    }
+    let raw = text.as_bytes();
+    if (raw.is_empty() || raw[raw.len() - 1] != 0x0a) && write_stdout("\n").is_err() {
+        let _ = write_stderr("memveil report: cannot write stdout\n");
+        return EXIT_INTERNAL;
+    }
+    if reader.checkpoint_prefix {
+        return EXIT_INCOMPLETE;
+    }
+    exit_for_report(&reduced.report, opts.strict).max(exit_for_report(&rep, opts.strict))
+}
+
 /// Run the report pipeline over parsed options; return the exit code.
 ///
 /// `dir_os` carries the raw capture directory when the words did
@@ -1042,6 +1212,9 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         Ok(reader) => reader,
         Err(e) => return report_read_failed(&e.message),
     };
+    if reader.session.has_journal && reader.session.has_exposure {
+        return run_combined_report(&mut reader, opts);
+    }
     if reader.session.has_journal {
         return run_journal_report(&mut reader, opts);
     }
@@ -1078,12 +1251,22 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         reader.session.integrity.events_bytes,
         reader.session.integrity.line_count,
     );
+    apply_commitment(
+        &mut rep,
+        reader.session.has_commitment,
+        reader.commitment_verified,
+    );
     if reader.checkpoint_prefix {
         apply_checkpoint(
             &mut rep,
             reader.session.integrity.events_bytes,
             reader.session.integrity.line_count,
             reader.unverified_bytes,
+        );
+        apply_commitment(
+            &mut rep,
+            reader.session.has_commitment,
+            reader.commitment_verified,
         );
     }
     diagnose_report(

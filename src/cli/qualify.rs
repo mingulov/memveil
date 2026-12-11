@@ -24,7 +24,7 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
 };
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::model::session::parse_session;
@@ -1206,6 +1206,13 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
                     );
                 }
             }
+        } else if cap == CAP_OBJECT_LIFETIMES {
+            // Lifetimes mint no receipts: object identities
+            // need settlement proof, so a smoke result alone
+            // never qualifies them.
+            return qualify_failed(
+                "smoke cannot mint lifetimes evidence: settlement proof required",
+            );
         } else {
             caps.push(CapQualification::new(
                 cap.clone(),

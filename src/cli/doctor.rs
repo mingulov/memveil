@@ -22,6 +22,9 @@ use crate::bpf::{SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
 use crate::capture::journal_admission::{
     JournalDispatch, JournalRefusal, admit_journal, fix_for_discovery, gather_journal_evidence,
 };
+use crate::capture::lifetimes::{
+    LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_runtime_ok,
+};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
     CapsOut, ScanDecision, attempt_program_names, collection_selection, copy_program_names,
@@ -35,8 +38,8 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, is_adapter_shipped,
-    is_planned_capability,
+    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    is_adapter_shipped, is_planned_capability,
 };
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
@@ -1406,6 +1409,8 @@ fn assess_doctor_inner(
             CAP_MAPPING_INVENTORY.to_string()
         } else if cap == CAP_EXPOSURE_CONTEXT {
             CAP_EXPOSURE_CONTEXT.to_string()
+        } else if cap == CAP_OBJECT_LIFETIMES {
+            CAP_OBJECT_LIFETIMES.to_string()
         } else {
             format!("attempt-trace,{cap}")
         };
@@ -1428,7 +1433,10 @@ fn assess_doctor_inner(
             &bridge_sha,
         );
         if !pick.ok {
-            if is_unsupported_declaration(&pick.refusal, cap) {
+            if cap == CAP_OBJECT_LIFETIMES && pick.refusal_code == LIFETIMES_PROFILE_NOT_ADMITTED {
+                entry.status = "unavailable".to_string();
+                entry.reason_code = LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
+            } else if is_unsupported_declaration(&pick.refusal, cap) {
                 entry.status = "unsupported".to_string();
                 entry.reason_code = "unsupported".to_string();
             } else if pick.refusal_unknown {
@@ -1444,6 +1452,19 @@ fn assess_doctor_inner(
             } else {
                 entry.remedy = clip_n(&remedy_for(&entry.reason_code), 512);
             }
+            out.caps.push(entry);
+            continue;
+        }
+        // The lifetimes runtime leg: decide_record has no
+        // guest verdict, so the row binds the required SNP
+        // technology itself after admission clears.
+        if entry.id == CAP_OBJECT_LIFETIMES
+            && !lifetimes_runtime_ok(&env.guest.tech, &env.guest.conflict)
+        {
+            entry.status = "unavailable".to_string();
+            entry.reason = "snp runtime evidence is not bound by the profile".to_string();
+            entry.reason_code = LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND.to_string();
+            entry.remedy = "run inside an SNP guest with the SNP lifetimes profile".to_string();
             out.caps.push(entry);
             continue;
         }

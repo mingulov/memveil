@@ -150,6 +150,12 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
             format_u64(rep.unverified_bytes)
         ));
     }
+    if !rep.commitment_status.is_empty() {
+        out.push_str(&format!(
+            ", \"commitment\": {}",
+            escape_json(&rep.commitment_status)
+        ));
+    }
     out.push_str("},\n");
     out.push_str(&format!(
         "  \"session_id\": {},\n",
@@ -647,6 +653,12 @@ pub fn render_journal_json(rep: &Report, summary: &JournalSummary, device_filter
         out.push_str(&format!(
             ", \"unverified_bytes\": \"{}\"",
             format_u64(rep.unverified_bytes)
+        ));
+    }
+    if !rep.commitment_status.is_empty() {
+        out.push_str(&format!(
+            ", \"commitment\": {}",
+            escape_json(&rep.commitment_status)
         ));
     }
     out.push_str("},\n");

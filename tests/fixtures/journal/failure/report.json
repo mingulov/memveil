@@ -73,7 +73,8 @@
   "integrity": {
     "status": "verified",
     "verified_bytes": "683",
-    "verified_events": "1"
+    "verified_events": "1",
+    "commitment": "absent"
   },
   "journal": {
     "requests": "1",

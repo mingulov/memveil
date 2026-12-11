@@ -34,6 +34,13 @@ use super::lifecycle::{
     HOOK_UNMAP, LC_LEN, copy_unknown_reason_name, decode_copy, decode_lifecycle,
     normalize_copy_event, normalize_lifecycle_event,
 };
+use super::lifetime_resolver::{
+    JournalCorroboration, ResolvedLifetimes, ResolverInput, resolve_lifetimes,
+};
+use super::lifetimes::{
+    LifetimesCapture, LifetimesKernel, NativeLifetimes, build_lifetimes_coverage,
+    build_unavailable_lifetimes_coverage, encode_lifetimes_control,
+};
 use super::live::WriterSource;
 use super::liveness::{
     LIVENESS_GUARD_NS, LivenessLoss, LivenessTally, LivenessVerdict, evaluate_liveness, sat_add_u64,
@@ -52,7 +59,7 @@ use super::pools::{
 };
 use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
-use crate::model::encode::{EncodeError, encode_event_line, encode_session};
+use crate::model::encode::{EncodeError, canonical_commitment, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
 use crate::model::exposure::{AGGREGATE, ChannelQuality, DETAIL, ExposureFact, TERMINAL};
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
@@ -62,6 +69,7 @@ use crate::model::session::{
 use crate::model::validate::format_u64;
 use crate::platform::clock::MonoClock;
 use crate::platform::evidence::GuestInfo;
+use crate::platform::hash::sha256_hex;
 use crate::platform::narrow::{encode_offsets_table, validate_table_extents};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader};
@@ -450,6 +458,16 @@ pub struct CollectorConfig {
     /// Defaults true: every existing construction
     /// attaches.
     pub has_attempt: bool,
+    /// True when the lifetimes channel runs.
+    pub has_lifetimes: bool,
+    /// Admitted lifetimes cell; empty disables the channel.
+    ///
+    /// Same admission-token contract as the census cell:
+    /// prepare, attach, poll, and assembly run if and only
+    /// if it is set.
+    pub lifetimes_cell: String,
+    /// Lifetimes source profile identity.
+    pub lifetimes_profile: String,
 }
 
 impl Default for CollectorConfig {
@@ -498,6 +516,9 @@ impl Default for CollectorConfig {
             context_root: String::new(),
             direct_map_root: String::new(),
             has_attempt: true,
+            has_lifetimes: false,
+            lifetimes_cell: String::new(),
+            lifetimes_profile: String::new(),
         }
     }
 }
@@ -931,6 +952,12 @@ pub struct Collector {
     journal_counts: Vec<u64>,
     journal_readable: bool,
     journal_done: bool,
+    lifetimes_data: LifetimesCapture,
+    lifetimes_counts: Vec<u64>,
+    lifetimes_readable: bool,
+    lifetimes_done: bool,
+    lifetimes_resolved: Option<ResolvedLifetimes>,
+    lifetimes_emit_failed: bool,
 }
 
 /// Bounded admission-close drain budget in nanoseconds.
@@ -1094,10 +1121,17 @@ impl Collector {
                 sequence_gaps: 0,
                 sequences: std::collections::HashMap::new(),
                 last_result: 0,
+                last_wire: None,
             },
             journal_counts: Vec::new(),
             journal_readable: false,
             journal_done: false,
+            lifetimes_data: LifetimesCapture::new(),
+            lifetimes_counts: Vec::new(),
+            lifetimes_readable: false,
+            lifetimes_done: false,
+            lifetimes_resolved: None,
+            lifetimes_emit_failed: false,
         }
     }
 
@@ -1393,10 +1427,11 @@ impl Collector {
         writer: &mut W,
     ) -> RunResult {
         let mut journal = NativeJournalKernel::new();
-        self.run_with_journal(kernel, &mut journal, clock, signal, writer)
+        let mut lifetimes = NativeLifetimes::new();
+        self.run_with_journal(kernel, &mut journal, &mut lifetimes, clock, signal, writer)
     }
 
-    /// Full run with an explicit journal source.
+    /// Full run with explicit journal and lifetimes sources.
     pub fn run_with_journal<
         K: KernelSource,
         J: JournalKernel,
@@ -1407,11 +1442,12 @@ impl Collector {
         &mut self,
         kernel: &mut K,
         journal: &mut J,
+        lifetimes: &mut dyn LifetimesKernel,
         clock: &mut C,
         signal: &mut G,
         writer: &mut W,
     ) -> RunResult {
-        let refusal = self.startup_with_journal(kernel, journal, clock, signal, writer);
+        let refusal = self.startup_with_journal(kernel, journal, lifetimes, clock, signal, writer);
         if !refusal.is_empty() {
             if self.cfg.journal_only {
                 // Journal-only rollback mirrors the ordinary
@@ -1461,11 +1497,17 @@ impl Collector {
             if self.cfg.has_journal {
                 let _ = journal.close();
             }
+            if self.cfg.has_lifetimes {
+                let _ = lifetimes.close();
+            }
             return self.refuse(kernel, writer, refusal);
         }
-        let stop = self.poll_loop_with_journal(kernel, journal, clock, signal, writer);
+        let stop = self.poll_loop_with_journal(kernel, journal, lifetimes, clock, signal, writer);
         if self.cfg.has_journal {
             self.close_journal(journal, clock, writer);
+        }
+        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
+            self.close_lifetimes(lifetimes, clock, writer);
         }
         if stop == "unfinalizable"
             || (self.cfg.journal_only && self.result_state == "unfinalizable")
@@ -1542,7 +1584,29 @@ impl Collector {
         if event.ts_ns > self.max_persisted_ts {
             self.max_persisted_ts = event.ts_ns;
         }
+        self.tap_journal_corroboration();
         String::new()
+    }
+
+    /// Retain the latest accepted journal wire result for
+    /// lifetimes corroboration (bounded, overflow marks
+    /// transport loss). Runs after every persisted journal
+    /// line, in the poll loop and both close drains alike.
+    fn tap_journal_corroboration(&mut self) {
+        if !self.cfg.has_lifetimes || self.cfg.lifetimes_cell.is_empty() {
+            return;
+        }
+        if let Some(wire) = self.journal_data.last_wire {
+            self.lifetimes_data.push_journal(JournalCorroboration {
+                epoch: wire.epoch,
+                direction: wire.direction,
+                pages: wire.pages,
+                entry_ns: wire.entry_ns,
+                exit_ns: wire.exit_ns,
+                native_result: wire.native_result,
+                evidence_id: format!("jr-{}-{}-{}", wire.token, wire.cpu, wire.sequence),
+            });
+        }
     }
 
     /// Bounded admission close: close admission, drain, detach, snapshot.
@@ -1637,6 +1701,7 @@ impl Collector {
             if event.ts_ns > self.max_persisted_ts {
                 self.max_persisted_ts = event.ts_ns;
             }
+            self.tap_journal_corroboration();
         }
         let final_counters = journal.counters();
         self.journal_counts = final_counters.values.clone();
@@ -1644,6 +1709,174 @@ impl Collector {
         self.journal_done = true;
         if !journal.close().ok {
             self.fail("error".to_string());
+        }
+    }
+
+    /// Bounded admission close: close admission, drain, detach, snapshot,
+    /// then resolve and persist fact lines.
+    fn close_lifetimes<C: ClockSource, W: WriterSource>(
+        &mut self,
+        lifetimes: &mut dyn LifetimesKernel,
+        clock: &mut C,
+        writer: &mut W,
+    ) {
+        let close_ns = clock.now();
+        let epoch = self.start_ns.max(1);
+        let closed = lifetimes.control(&encode_lifetimes_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            true,
+        ));
+        let close_ns = clock.now();
+        if !closed.ok {
+            self.fail("error".to_string());
+        }
+        let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let result = self.lifetimes_poll(lifetimes, clock, 10);
+            if !result.is_empty() {
+                break;
+            }
+            let counters = lifetimes.counters();
+            if counters.ok
+                && counters.values.len() == super::lifetimes::LIFETIMES_NATIVE_COUNTERS
+                && counters.values[super::lifetimes::LT_CNT_ACTIVE] == 0
+            {
+                break;
+            }
+        }
+        let disabled = lifetimes.control(&encode_lifetimes_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            false,
+        ));
+        let detached = lifetimes.detach();
+        // Detached/quiet is only a bounded observation cut, never closure proof.
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let polled = lifetimes.poll(0);
+            if !polled.ok || polled.data.is_empty() {
+                break;
+            }
+            if self.lifetimes_data.consume(&polled.data) == super::lifetimes::Consumed::Invalid {
+                self.fail("error".to_string());
+                break;
+            }
+        }
+        let final_counters = lifetimes.counters();
+        self.lifetimes_counts = final_counters.values.clone();
+        self.lifetimes_data.fold_counters(&final_counters);
+        self.lifetimes_readable = final_counters.ok && disabled.ok && detached.ok;
+        self.lifetimes_done = true;
+        if !lifetimes.close().ok {
+            self.fail("error".to_string());
+        }
+        self.resolve_lifetimes();
+        self.emit_lifetimes_facts(writer);
+    }
+
+    /// Resolve retained observations against tapped journal
+    /// corroboration over the capture window. The end bound is
+    /// open: close runs before the final window end exists,
+    /// and the reader enforces the true end on replay.
+    fn resolve_lifetimes(&mut self) {
+        let input = ResolverInput {
+            observations: self.lifetimes_data.observations.clone(),
+            journal: self.lifetimes_data.journal.clone(),
+            window_start_ns: self.attach_ns,
+            window_end_ns: u64::MAX,
+            transport_loss: self.lifetimes_data.transport_loss,
+        };
+        self.lifetimes_resolved = Some(resolve_lifetimes(&input));
+    }
+
+    /// Persist resolved fact lines in one closing group. Any
+    /// failure rolls the group back and quarantines the row:
+    /// unwritten facts stay visible as quarantined, never as
+    /// silent drops, and no dangling evidence cites them.
+    fn emit_lifetimes_facts<W: WriterSource>(&mut self, writer: &mut W) {
+        let facts = match self.lifetimes_resolved.as_ref() {
+            Some(resolved) => resolved.facts.clone(),
+            None => return,
+        };
+        if facts.is_empty() {
+            return;
+        }
+        let begun = writer.group_begin();
+        eprintln!("DBG emit: begun={}", begun.ok);
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return;
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let mut failed = false;
+        for fact in &facts {
+            match self.fact_event(
+                fact,
+                fact.observed_end,
+                "lifetimes:transitions",
+                "fentry_fexit",
+            ) {
+                Ok(line) => lines.push(line),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        // Fact lines order by observation exit inside the
+        // window; the persisted-ts maximum tracks the
+        // group's latest end.
+        let group_end = facts.last().map(|fact| fact.observed_end).unwrap_or(0);
+        if !failed {
+            for line in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return;
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, "exposure_fact");
+                if group_end > self.max_persisted_ts {
+                    self.max_persisted_ts = group_end;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return;
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            self.lifetimes_data.transport_loss = true;
+            self.lifetimes_resolved = None;
+            self.lifetimes_emit_failed = true;
+            return;
+        }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
         }
     }
 
@@ -1667,6 +1900,57 @@ impl Collector {
         }
         if self.journal_data.opened(start).is_err() {
             return "journal readiness clock invalid".to_string();
+        }
+        String::new()
+    }
+
+    /// Poll one lifetimes record into retention; "" continues.
+    ///
+    /// Records retain in memory for close-time resolution;
+    /// undecodable bytes fail the run (journal parity) while
+    /// unattributable markers and retention overflow count
+    /// with transport loss.
+    fn lifetimes_poll<C: ClockSource>(
+        &mut self,
+        lifetimes: &mut dyn LifetimesKernel,
+        clock: &mut C,
+        wait_ms: i64,
+    ) -> String {
+        let polled = lifetimes.poll(wait_ms);
+        if !polled.ok {
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        }
+        if polled.data.is_empty() {
+            return String::new();
+        }
+        let now = clock.now();
+        if now == u64::MAX {
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        }
+        // Undecodable bytes fail closed (journal parity);
+        // markers and retention overflow stay counted loss.
+        if self.lifetimes_data.consume(&polled.data) == super::lifetimes::Consumed::Invalid {
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        }
+        String::new()
+    }
+
+    /// Open lifetimes admission at readiness.
+    fn open_lifetimes<C: ClockSource>(
+        &mut self,
+        lifetimes: &mut dyn LifetimesKernel,
+        clock: &mut C,
+    ) -> String {
+        let start = clock.now();
+        if start == u64::MAX {
+            return "lifetimes readiness clock invalid".to_string();
+        }
+        let control = encode_lifetimes_control(self.start_ns.max(1), start, 0, true, true);
+        if !lifetimes.control(&control).ok {
+            return "lifetimes readiness control failed".to_string();
         }
         String::new()
     }
@@ -1786,7 +2070,8 @@ impl Collector {
         writer: &mut W,
     ) -> String {
         let mut journal = NativeJournalKernel::new();
-        self.startup_with_journal(kernel, &mut journal, clock, signal, writer)
+        let mut lifetimes = NativeLifetimes::new();
+        self.startup_with_journal(kernel, &mut journal, &mut lifetimes, clock, signal, writer)
     }
 
     /// Transactional start with an explicit journal source.
@@ -1800,6 +2085,7 @@ impl Collector {
         &mut self,
         kernel: &mut K,
         journal: &mut J,
+        lifetimes: &mut dyn LifetimesKernel,
         clock: &mut C,
         signal: &mut G,
         writer: &mut W,
@@ -1819,18 +2105,18 @@ impl Collector {
                 self.cfg.journal_evidence_class.as_str(),
                 self.cfg.journal_callers,
             );
-            let prepared = journal.prepare(&encode_journal_control(
-                self.journal_data.session.epoch,
-                0,
-                0,
-                false,
-                false,
-                self.cfg.journal_callers,
-            ));
-            if !prepared.ok {
-                return prepared.message;
-            }
             if self.cfg.journal_only {
+                let prepared = journal.prepare(&encode_journal_control(
+                    self.journal_data.session.epoch,
+                    0,
+                    0,
+                    false,
+                    false,
+                    self.cfg.journal_callers,
+                ));
+                if !prepared.ok {
+                    return prepared.message;
+                }
                 let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
                 if !made.ok {
                     return "journal output create failed".to_string();
@@ -2013,6 +2299,36 @@ impl Collector {
                 }
             }
         }
+        // Loader entries order ordinary, journal, lifetimes: the
+        // mixed-path journal prepare moved after the ordinary
+        // load, and lifetimes prepares last. Journal-only keeps
+        // its early prepare above.
+        if self.cfg.has_journal && !self.cfg.journal_only {
+            let prepared = journal.prepare(&encode_journal_control(
+                self.journal_data.session.epoch,
+                0,
+                0,
+                false,
+                false,
+                self.cfg.journal_callers,
+            ));
+            if !prepared.ok {
+                return prepared.message;
+            }
+        }
+        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
+            self.lifetimes_data = LifetimesCapture::new();
+            let prepared = lifetimes.prepare(&encode_lifetimes_control(
+                self.start_ns.max(1),
+                0,
+                0,
+                false,
+                false,
+            ));
+            if !prepared.ok {
+                return prepared.message;
+            }
+        }
         let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
         if !made.ok {
             return format!("output {}: {}", made.kind, made.message);
@@ -2058,6 +2374,9 @@ impl Collector {
                 return "journal attach failed".to_string();
             }
         }
+        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() && !lifetimes.attach().ok {
+            return "lifetimes attach failed".to_string();
+        }
         // The attach baseline anchors the late-attach census
         // before readiness is declared: no workload precedes
         // it, and the readiness checkpoint already carries it.
@@ -2074,6 +2393,12 @@ impl Collector {
         }
         if self.cfg.has_journal {
             let note = self.open_journal(journal, clock);
+            if !note.is_empty() {
+                return note;
+            }
+        }
+        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
+            let note = self.open_lifetimes(lifetimes, clock);
             if !note.is_empty() {
                 return note;
             }
@@ -2228,6 +2553,21 @@ impl Collector {
                 sample.quality[TERMINAL] = terminal();
             }
             snapshot.has_verdict = false;
+            // The commitment seals last: it binds the final
+            // checkpoint stop, quality, and coverage above.
+            // Journal-content-only and integrity-less
+            // sessions keep v1-only bytes.
+            let journal_content_only = snapshot.has_journal && !snapshot.has_exposure;
+            if snapshot.has_integrity && !journal_content_only {
+                let canonical = match canonical_commitment(&snapshot) {
+                    Ok(canonical) => canonical,
+                    Err(_) => {
+                        return Err(EncodeError::new("checkpoint", "commitment unencodable"));
+                    }
+                };
+                snapshot.has_commitment = true;
+                snapshot.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+            }
             let text = encode_session(&snapshot)?;
             let result = writer.checkpoint(text.as_bytes());
             if result.ok {
@@ -2298,7 +2638,8 @@ impl Collector {
         writer: &mut W,
     ) -> String {
         let mut journal = NativeJournalKernel::new();
-        self.poll_loop_with_journal(kernel, &mut journal, clock, signal, writer)
+        let mut lifetimes = NativeLifetimes::new();
+        self.poll_loop_with_journal(kernel, &mut journal, &mut lifetimes, clock, signal, writer)
     }
 
     /// Collect with an explicit journal source.
@@ -2312,6 +2653,7 @@ impl Collector {
         &mut self,
         kernel: &mut K,
         journal: &mut J,
+        lifetimes: &mut dyn LifetimesKernel,
         clock: &mut C,
         signal: &mut G,
         writer: &mut W,
@@ -2360,6 +2702,12 @@ impl Collector {
                 }
                 if self.cfg.journal_only {
                     continue;
+                }
+            }
+            if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
+                let lifetimes_tick = self.lifetimes_poll(lifetimes, clock, 0);
+                if !lifetimes_tick.is_empty() {
+                    return lifetimes_tick;
                 }
             }
             let ptick = self.maybe_sample_pool(clock, writer, now);
@@ -3364,6 +3712,7 @@ impl Collector {
         fact: &ExposureFact,
         ts_ns: u64,
         hook: &str,
+        backend: &str,
     ) -> Result<Vec<u8>, EncodeError> {
         let seq = self.next_seq;
         self.next_seq += 1;
@@ -3373,7 +3722,7 @@ impl Collector {
             journal_version: self.cfg.has_journal,
             exposure_version: true,
             source_hook: hook.to_string(),
-            source_backend: "snapshot".to_string(),
+            source_backend: backend.to_string(),
             source_profile_id: self.cfg.profile_id.clone(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
@@ -4065,7 +4414,7 @@ impl Collector {
             // per-tick read stamps live in the fact
             // interval, while the event line orders the
             // atomic group at close.
-            match self.fact_event(fact, ts, "context:snapshot") {
+            match self.fact_event(fact, ts, "context:snapshot", "snapshot") {
                 Ok(line) => lines.push(line),
                 Err(_) => {
                     failed = true;
@@ -4163,7 +4512,7 @@ impl Collector {
             .map(|stored| stored.facts.clone())
             .unwrap_or_default();
         for fact in &facts {
-            match self.fact_event(fact, ts, "mapping:snapshot") {
+            match self.fact_event(fact, ts, "mapping:snapshot", "snapshot") {
                 Ok(line) => lines.push(line),
                 Err(_) => {
                     failed = true;
@@ -4569,6 +4918,21 @@ impl Collector {
             Ok(mut assembled) => {
                 assembled.has_integrity = true;
                 assembled.integrity = integrity;
+                // The versioned commitment seals after
+                // integrity attaches (it chains the event
+                // digest). Journal-content-only sessions
+                // (0.2.0, journal-only or mixed without
+                // exposure) and integrity-less sessions
+                // keep v1-only bytes.
+                let journal_content_only = assembled.has_journal && !assembled.has_exposure;
+                if assembled.has_integrity && !journal_content_only {
+                    let canonical = match canonical_commitment(&assembled) {
+                        Ok(canonical) => canonical,
+                        Err(_) => return self.drop_unfinalizable(writer),
+                    };
+                    assembled.has_commitment = true;
+                    assembled.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+                }
                 assembled
             }
             Err(_) => return self.drop_unfinalizable(writer),
@@ -5977,6 +6341,54 @@ impl Collector {
             out.has_exposure = true;
             out.exposure.sources.push(coverage);
             out.exposure.samples.push(sample);
+        }
+        // Lifetimes resolve at close and persist facts in
+        // the closing group; checkpoints assemble the prefix
+        // resolution with no fact lines yet. An emit failure
+        // quarantines the row with no objects, so no
+        // dangling evidence cites unpersisted lines.
+        if !self.cfg.lifetimes_cell.is_empty()
+            && self.end_ns >= self.attach_ns
+            && (self.cfg.has_lifetimes || self.lifetimes_done)
+        {
+            if self.lifetimes_emit_failed {
+                let coverage = build_unavailable_lifetimes_coverage(
+                    &self.cfg.lifetimes_profile,
+                    &self.cfg.lifetimes_cell,
+                    self.attach_ns,
+                    self.end_ns,
+                );
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+            } else {
+                let resolved = match self.lifetimes_resolved.clone() {
+                    Some(resolved) => resolved,
+                    None => {
+                        let input = ResolverInput {
+                            observations: self.lifetimes_data.observations.clone(),
+                            journal: self.lifetimes_data.journal.clone(),
+                            window_start_ns: self.attach_ns,
+                            window_end_ns: u64::MAX,
+                            transport_loss: self.lifetimes_data.transport_loss,
+                        };
+                        resolve_lifetimes(&input)
+                    }
+                };
+                let coverage = build_lifetimes_coverage(
+                    &self.cfg.lifetimes_profile,
+                    &self.cfg.lifetimes_cell,
+                    self.attach_ns,
+                    self.end_ns,
+                    &self.lifetimes_data,
+                );
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+                out.exposure.objects.extend(resolved.objects);
+                let loss = self.lifetimes_data.invalid_records + self.lifetimes_data.unretained;
+                if loss > 0 {
+                    Self::provenance(&mut out, "object-lineage", &format!("invalid={loss}"));
+                }
+            }
         }
         // Session-wide evidence cap, enforced after every append
         // (traversal diagnostics included): the reader refuses
@@ -15449,9 +15861,13 @@ mod tests {
         assert_eq!(c.events, GOLDEN_EVENTS);
         assert!(c.session.contains(GOLDEN_INTEGRITY));
         assert!(c.session.contains(r#""schema_version":"0.1.4""#));
+        // New captures seal a versioned metadata commitment
+        // beside the event integrity; legacy bytes predate it.
+        assert!(c.session.contains(r#""commitment":{"version":"2""#));
+        let commitment_stripped = strip_commitment(&c.session);
         // This scripted run has no checkpoint failures; prove that new field
         // before removing only its exact encoding for the legacy comparison.
-        let legacy = without_zero_checkpoint_failures(&c.session);
+        let legacy = without_zero_checkpoint_failures(&commitment_stripped);
         let legacy = legacy.replace(GOLDEN_INTEGRITY, "");
         let legacy = legacy.replace(
             r#""schema_version":"0.1.4","#,
@@ -15459,6 +15875,19 @@ mod tests {
         );
         let golden = GOLDEN_SESSION.replace("memveil-0.1.1", crate::ENGINE_VERSION);
         assert_eq!(mask_output_fs(&legacy), mask_output_fs(&golden));
+    }
+
+    fn strip_commitment(session: &str) -> String {
+        // The commitment object is flat (no nested braces),
+        // so the first close brace past its key ends it.
+        let Some(start) = session.find(r#","commitment":{"#) else {
+            return session.to_string();
+        };
+        let rest = &session[start..];
+        let Some(end) = rest.find('}') else {
+            return session.to_string();
+        };
+        format!("{}{}", &session[..start], &session[start + end + 1..])
     }
 
     fn without_zero_checkpoint_failures(session: &str) -> String {

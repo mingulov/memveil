@@ -53,16 +53,26 @@ not observed memory contents. It detects accidental edits and truncation;
 an actor able to rewrite both stream and digest defeats it.
 It supplies no authenticity, attestation or host-access verdict.
 
-The digest covers the literal event lines and their kind
-census only: the session block itself (objects, terminal
-status, coverage rows, finalization bit) is read and
-consistency-checked, never digested. Exposure evaluation
-binds replayed records to the snapshot's own capture id,
-requires the exposure session version, and derives
-sealed, settled and usability bits from the same bytes —
-but none of this authenticates the session block against
-an actor who rewrites it alongside the stream. The seal
-is unkeyed consistency evidence, not authenticity.
+The v1 digest covers the literal event lines and their kind
+census only. Sessions 0.1.4, 0.1.5, 0.3.0, and 0.3.1 may
+additionally carry `capture.commitment`, the version-2
+metadata seal: SHA-256 over fixed-order canonical bytes
+covering finalization, terminal settlement
+(`stop.outcome`, admission closure, quiescence), every
+capability profile binding, the full coverage rows and
+baseline samples used for absence, the window bounds,
+and the v1 event digest itself (chaining event bytes to
+metadata). Any committed-metadata change with fixed
+event bytes fails verification. Journal-only 0.2.0 keeps
+v1-only bytes; legacy v1-only documents keep replaying,
+but window-wide absence over them stays inconclusive.
+Exposure evaluation binds replayed records to the
+snapshot's own capture id, requires the exposure session
+version, and derives sealed, settled and usability bits
+from the same bytes. The seal is unkeyed consistency
+evidence, not authenticity: none of this authenticates a
+capture against an actor who rewrites stream, session,
+and both digests together.
 
 ## Reader and report behavior
 

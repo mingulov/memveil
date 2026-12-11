@@ -336,7 +336,8 @@ class ReportValidation(unittest.TestCase):
                             state_reason='request_only_source')
             self.assertEqual(evidence['journal'], expected)
             self.assertEqual(evidence['failed_refs'], ['event:1'])
-            self.assertEqual(evidence['integrity'], dict(status='verified', verified_bytes=str(len(raw)), verified_events='3'))
+            self.assertEqual(evidence['integrity'], dict(status='verified', verified_bytes=str(len(raw)), verified_events='3',
+                                                        commitment='absent'))
             for reason in ('not_observable', 'read_failed', 'overflow'):
                 session['journal']['counters']['censored'] = None
                 session['journal']['counter_reasons']['censored'] = reason

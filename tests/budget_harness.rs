@@ -8,7 +8,7 @@
 //! line before one marker per selected loader. Fails to build until
 //! the harness target lands.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn harness() -> PathBuf {

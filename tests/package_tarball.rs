@@ -443,7 +443,7 @@ fn mismatched_bpf_inputs_refuse() {
     let tmp = h::scratch("bpf-mismatch");
     let doctored = tmp.join("bpf");
     fs::create_dir_all(&doctored).unwrap();
-    for channel in ["attempt", "lifecycle", "copy", "journal", "direct-map"] {
+    for channel in ["attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes"] {
         let name = format!("memveil-ebpf-{channel}");
         let mut bytes = fs::read(out.join(&name)).unwrap();
         if channel == "copy" {
@@ -517,7 +517,7 @@ fn appended_bpf_overlay_refuses() {
 
     let doctored_dir = tmp.join("bpf");
     fs::create_dir_all(&doctored_dir).unwrap();
-    for channel in ["attempt", "lifecycle", "journal", "direct-map"] {
+    for channel in ["attempt", "lifecycle", "journal", "direct-map", "lifetimes"] {
         let name = format!("memveil-ebpf-{channel}");
         fs::copy(out.join(&name), doctored_dir.join(&name)).unwrap();
     }
@@ -737,7 +737,7 @@ fn planted_loadable_section_refuses() {
 
     let doctored_dir = tmp.join("bpf");
     fs::create_dir_all(&doctored_dir).unwrap();
-    for channel in ["attempt", "lifecycle", "journal", "direct-map"] {
+    for channel in ["attempt", "lifecycle", "journal", "direct-map", "lifetimes"] {
         let name = format!("memveil-ebpf-{channel}");
         fs::copy(out.join(&name), doctored_dir.join(&name)).unwrap();
     }
@@ -823,7 +823,7 @@ fn planted_loadable_section_refuses() {
     assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
     for (row, channel) in rows
         .iter()
-        .zip(["attempt", "lifecycle", "copy", "journal", "direct-map"])
+        .zip(["attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes"])
     {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
         assert_eq!(name, channel);
@@ -886,7 +886,7 @@ fn embedded_manifest_matches_bpf_dir() {
     assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
     for (row, channel) in rows
         .iter()
-        .zip(["attempt", "lifecycle", "copy", "journal", "direct-map"])
+        .zip(["attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes"])
     {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
         assert_eq!(name, channel);
@@ -957,12 +957,13 @@ fn embedded_manifest_parser_rejects_malformed() {
     let script = h::scripts_dir().join("package-tarball.py");
     let digest = |byte: &str| byte.repeat(32);
     let good = format!(
-        "attempt {}\\nlifecycle {}\\ncopy {}\\njournal {}\\ndirect-map {}\\n",
+        "attempt {}\\nlifecycle {}\\ncopy {}\\njournal {}\\ndirect-map {}\\nlifetimes {}\\n",
         digest("aa"),
         digest("bb"),
         digest("cc"),
         digest("dd"),
-        digest("ee")
+        digest("ee"),
+        digest("ff")
     );
     // Dumps travel as Python `\n` escapes (Rust Debug would
     // double-escape the newlines into literal backslashes).
@@ -972,7 +973,7 @@ fn embedded_manifest_parser_rejects_malformed() {
          l = importlib.util.spec_from_file_location('m', {script:?}); \
          m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
          got = m.parse_embedded_manifest('{good}', 'fake-binary'); \
-         assert got == {{'attempt': '{a}', 'lifecycle': '{b}', 'copy': '{c}', 'journal': '{d}', 'direct-map': '{e}'}}, got; \
+         assert got == {{'attempt': '{a}', 'lifecycle': '{b}', 'copy': '{c}', 'journal': '{d}', 'direct-map': '{e}', 'lifetimes': '{f}'}}, got; \
          print('manifest-ok')",
         good = py(&good),
         a = digest("aa"),
@@ -980,6 +981,7 @@ fn embedded_manifest_parser_rejects_malformed() {
         c = digest("cc"),
         d = digest("dd"),
         e = digest("ee"),
+        f = digest("ff"),
     );
     let text = h::run_ok("python3", &["-B", "-c", &probe], None);
     assert!(text.contains("manifest-ok"), "{text}");
@@ -991,18 +993,19 @@ fn embedded_manifest_parser_rejects_malformed() {
         ),
         (
             "extra-row",
-            format!("{good}spare {}\n", digest("ff")),
-            "dumps 6 manifest rows",
+            format!("{good}spare {}\n", digest("00")),
+            "dumps 7 manifest rows",
         ),
         (
             "swapped-order",
             format!(
-                "lifecycle {}\nattempt {}\ncopy {}\njournal {}\ndirect-map {}\n",
+                "lifecycle {}\nattempt {}\ncopy {}\njournal {}\ndirect-map {}\nlifetimes {}\n",
                 digest("bb"),
                 digest("aa"),
                 digest("cc"),
                 digest("dd"),
-                digest("ee")
+                digest("ee"),
+                digest("ff")
             ),
             "bad manifest row",
         ),
@@ -1430,7 +1433,7 @@ fn staged_bpf_swap_refuses() {
 
     let bpf_dir = tmp.join("bpf");
     fs::create_dir_all(&bpf_dir).unwrap();
-    for channel in ["attempt", "lifecycle", "journal", "direct-map"] {
+    for channel in ["attempt", "lifecycle", "journal", "direct-map", "lifetimes"] {
         let name = format!("memveil-ebpf-{channel}");
         fs::copy(out.join(&name), bpf_dir.join(&name)).unwrap();
     }
@@ -1615,7 +1618,7 @@ fn staged_binary_exec_split_refuses() {
     assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
     for (row, channel) in rows
         .iter()
-        .zip(["attempt", "lifecycle", "copy", "journal", "direct-map"])
+        .zip(["attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes"])
     {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
         assert_eq!(name, channel);
@@ -1632,7 +1635,7 @@ fn staged_binary_exec_split_refuses() {
     // passes: only the exec/read split may refuse this run).
     let bpf_dir = tmp.join("bpf");
     fs::create_dir_all(&bpf_dir).unwrap();
-    for channel in ["attempt", "lifecycle", "journal", "direct-map"] {
+    for channel in ["attempt", "lifecycle", "journal", "direct-map", "lifetimes"] {
         let name = format!("memveil-ebpf-{channel}");
         fs::copy(out.join(&name), bpf_dir.join(&name)).unwrap();
     }
@@ -2052,19 +2055,34 @@ fn swapped_bpf_inputs_refuse() {
     for (leaf, sources) in [
         (
             "swap",
-            ["copy", "lifecycle", "attempt", "journal", "direct-map"],
+            [
+                "copy",
+                "lifecycle",
+                "attempt",
+                "journal",
+                "lifetimes",
+                "direct-map",
+            ],
         ),
         (
             "both",
-            ["attempt", "lifecycle", "attempt", "journal", "direct-map"],
+            [
+                "attempt",
+                "lifecycle",
+                "attempt",
+                "journal",
+                "direct-map",
+                "lifetimes",
+            ],
         ),
     ] {
         let tmp = h::scratch(&format!("bpf-{leaf}"));
         let renamed = tmp.join("bpf");
         fs::create_dir_all(&renamed).unwrap();
-        for (channel, source) in ["attempt", "lifecycle", "copy", "journal", "direct-map"]
-            .iter()
-            .zip(sources.iter())
+        for (channel, source) in
+            ["attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes"]
+                .iter()
+                .zip(sources.iter())
         {
             let bytes = fs::read(out.join(format!("memveil-ebpf-{source}"))).unwrap();
             fs::write(renamed.join(format!("memveil-ebpf-{channel}")), &bytes).unwrap();

@@ -1,0 +1,1258 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Object-lifetimes producer: the `lifetimes` channel backend,
+//! normalization, and coverage builders.
+//!
+//! The second attach-based channel (after the conversion
+//! journal): a native backend loads the `lifetimes` object
+//! transiently per capture, installs the host-resolved birth
+//! offset plus the admission control block, attaches the four
+//! set_memory hooks (exits before entries), and drains
+//! transition records from the ring; fixtures script decoded
+//! records and counters. Normalization decodes wire bytes
+//! into resolver observations (unattributable markers drop
+//! counted), and the builders assemble the `object-lineage`
+//! coverage row. Identity resolution itself lives in
+//! [`lifetime_resolver`](super::lifetime_resolver).
+
+use super::lifetime_resolver::{JournalCorroboration, LifetimeObservation};
+use crate::bpf::attach::{AttachKind, AttachSpec};
+use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
+use crate::bpf::poll::open_consumer;
+use crate::model::exposure::{ChannelQuality, CoverageSource};
+use crate::platform::btf::resolve_btf_member;
+use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
+use crate::platform::outcome::OpOut;
+use crate::platform::reader::read_host_file;
+use crate::platform::runtime::embedded_object;
+use aya::maps::{Array, Map, MapData, RingBuf};
+use aya::programs::fentry::FEntryLinkId;
+use aya::programs::fexit::FExitLinkId;
+use aya::programs::{FEntry, FExit};
+use aya::{Btf, Ebpf, EbpfLoader};
+use memveil_ebpf_common::{
+    Lifetime, MV_LT_CREATED, MV_LT_DIR_RESTORE, MV_LT_DIR_SHARE, MV_LT_LIVE, MV_LT_QUARANTINED,
+    MV_LT_RELEASED, decode_lifetime,
+};
+use std::time::{Duration, Instant};
+
+/// `BPF_MAP_TYPE_PERCPU_ARRAY` (`linux/bpf.h`).
+const BPF_MAP_TYPE_PERCPU_ARRAY: u32 = 6;
+
+/// Catalog source this producer observes.
+pub const LIFETIMES_SOURCE_ID: &str = "object-lineage";
+/// Owning capability of the producer.
+pub const LIFETIMES_CAPABILITY: &str = "object-lifetimes";
+/// Subject class of the producer (frozen catalog entry).
+pub const LIFETIMES_SUBJECT_ID: &str = "guest-kernel-allocator";
+/// Address namespace of lifetime observations.
+pub const LIFETIMES_NAMESPACE: &str = "session_token";
+/// Capture phase of the producer.
+pub const LIFETIMES_PHASE: &str = "observed";
+/// Deferred scan scope of lifetime samples.
+pub const LIFETIMES_SCOPE: &str = "guest-view";
+
+/// Refusal code: default or otherwise unbound selection.
+pub const LIFETIMES_PROFILE_NOT_ADMITTED: &str = "lifetimes_profile_not_admitted";
+/// Refusal code: explicit SNP profile without runtime SNP evidence.
+pub const LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND: &str = "lifetimes_runtime_technology_not_bound";
+/// Runtime technology the lifetimes leg requires.
+pub const LIFETIMES_REQUIRED_TECHNOLOGY: &str = "snp";
+
+/// Lifetimes control block length in bytes.
+pub const CONTROL_LEN: usize = 48;
+/// Ring poll sleep step while waiting for a record.
+const POLL_STEP: Duration = Duration::from_millis(2);
+/// Live BTF path for the task-birth offset resolution.
+const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
+
+/// Expected live geometry: (name, type, key, value, max entries).
+pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 8] = [
+    ("mv_lt_control", BPF_MAP_TYPE_ARRAY, 4, 48, 1),
+    ("mv_lt_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 15),
+    ("mv_lt_sequence", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1),
+    ("mv_lt_tasks", BPF_MAP_TYPE_HASH, 32, 16, 4096),
+    ("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 24, 4096),
+    ("mv_lt_ranges", BPF_MAP_TYPE_HASH, 16, 24, 4096),
+    ("mv_lifetimes", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
+    ("mv_lt_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
+];
+
+/// Declared maximum aggregate charge, non-per-CPU bytes: control
+/// 52 + counts 180 + sequence key 4 + tasks 196608 + ops
+/// 229376 + ranges 163840 + ring 8388608 + offs 12.
+pub const LIFETIMES_MAPS_NONPERCPU: u64 = 8978680;
+/// Declared maximum aggregate charge per possible CPU.
+pub const LIFETIMES_PERCPU_PER_CPU: u64 = 8;
+
+/// Retained observations per capture: the persistence cap for
+/// identity lines doubles as the memory bound. Overflow drops
+/// counted with transport loss; detail past the bound is
+/// unresolvable, never silently merged.
+pub const LIFETIMES_MAX_RETAINED: usize = 65536;
+/// Retained journal corroboration rows per capture. Overflow
+/// marks transport loss; joining past the bound stays
+/// unlinked, never guessed.
+pub const LIFETIMES_MAX_CORROBORATION: usize = 4096;
+
+/// Native counter count.
+pub const LIFETIMES_NATIVE_COUNTERS: usize = 15;
+/// Counter index: entries.
+pub const LT_CNT_ENTRIES: usize = 0;
+/// Counter index: exits.
+pub const LT_CNT_EXITS: usize = 1;
+/// Counter index: matched exits.
+pub const LT_CNT_MATCHED: usize = 2;
+/// Counter index: unmatched exits.
+pub const LT_CNT_UNMATCHED: usize = 3;
+/// Counter index: emitted records.
+pub const LT_CNT_EMITTED: usize = 4;
+/// Counter index: ring reserve failures.
+pub const LT_CNT_RING_DROPS: usize = 5;
+/// Counter index: operation budget exhaustion.
+pub const LT_CNT_OP_EXHAUSTION: usize = 6;
+/// Counter index: range-table budget exhaustion.
+pub const LT_CNT_RANGE_EXHAUSTION: usize = 7;
+/// Counter index: token space exhaustion.
+pub const LT_CNT_TOKEN_EXHAUSTION: usize = 8;
+/// Counter index: task identity read failures.
+pub const LT_CNT_IDENTITY_FAILURE: usize = 9;
+/// Counter index: nesting budget exhaustion.
+pub const LT_CNT_NESTING_EXHAUSTION: usize = 10;
+/// Counter index: sticky overflow bits.
+pub const LT_CNT_OVERFLOW: usize = 11;
+/// Counter index: currently retained operations.
+pub const LT_CNT_ACTIVE: usize = 12;
+/// Counter index: last assigned object token.
+pub const LT_CNT_NEXT_TOKEN: usize = 13;
+/// Counter index: quarantined records emitted.
+pub const LT_CNT_QUARANTINED: usize = 14;
+
+/// Attach specs in attach order (the frozen `attach` list).
+pub fn lifetimes_attach_specs() -> Vec<AttachSpec> {
+    crate::bpf::attach::lifetimes_specs()
+}
+
+/// Encode one 48-byte admission control block.
+pub fn encode_lifetimes_control(
+    epoch: u64,
+    start_ns: u64,
+    end_ns: u64,
+    open: bool,
+    observe: bool,
+) -> [u8; CONTROL_LEN] {
+    let mut out = [0u8; CONTROL_LEN];
+    out[0..8].copy_from_slice(&epoch.to_le_bytes());
+    out[8..16].copy_from_slice(&start_ns.to_le_bytes());
+    out[16..24].copy_from_slice(&end_ns.to_le_bytes());
+    out[24..32].copy_from_slice(&(open as u64).to_le_bytes());
+    out[32..40].copy_from_slice(&(observe as u64).to_le_bytes());
+    out
+}
+
+/// True when the guest verdict binds the required SNP runtime.
+pub fn lifetimes_runtime_ok(guest_tech: &str, guest_conflict: &str) -> bool {
+    guest_tech == LIFETIMES_REQUIRED_TECHNOLOGY && guest_conflict.is_empty()
+}
+
+/// One ring poll outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LifetimesPoll {
+    /// False on transport failure; true with empty data on timeout.
+    pub ok: bool,
+    /// One raw wire record, or empty on timeout.
+    pub data: Vec<u8>,
+}
+
+/// One native counter snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LifetimesCounters {
+    /// False when the counters are unreadable.
+    pub ok: bool,
+    /// Fifteen native counters in `LT_CNT_*` order.
+    pub values: Vec<u64>,
+}
+
+/// Owned lifetimes tracing transport contract.
+///
+/// Method signatures only: prepare opens the object, attach
+/// enables the hooks, control writes the admission window,
+/// poll/counters read records and counters, detach/close
+/// release. Mirrors the journal transport one channel over.
+pub trait LifetimesKernel {
+    /// Open the lifetimes object and check it into a readable state.
+    fn prepare(&mut self, control: &[u8]) -> OpOut;
+    /// Attach the lifetimes hooks.
+    fn attach(&mut self) -> OpOut;
+    /// Write the admission control block with readback.
+    fn control(&mut self, value: &[u8]) -> OpOut;
+    /// Poll one ring record, waiting at most `timeout_ms`.
+    fn poll(&mut self, timeout_ms: i64) -> LifetimesPoll;
+    /// Read back the native counters.
+    fn counters(&mut self) -> LifetimesCounters;
+    /// Detach the lifetimes hooks.
+    fn detach(&mut self) -> OpOut;
+    /// Close the lifetimes object.
+    fn close(&mut self) -> OpOut;
+}
+
+/// Normalize one decoded wire record into a resolver observation.
+/// The unattributable marker (token 0) normalizes to `None`: the
+/// caller counts it as transport loss evidence, never as an
+/// observation.
+pub fn normalize_lifetime(record: &Lifetime) -> Option<LifetimeObservation> {
+    if record.token == 0 {
+        return None;
+    }
+    let transition = match record.transition {
+        MV_LT_CREATED | MV_LT_LIVE | MV_LT_RELEASED | MV_LT_QUARANTINED => record.transition,
+        _ => return None,
+    };
+    if record.dir != MV_LT_DIR_SHARE && record.dir != MV_LT_DIR_RESTORE {
+        return None;
+    }
+    Some(LifetimeObservation {
+        epoch: record.epoch,
+        direction: record.dir,
+        pages: record.pages,
+        entry_ns: record.entry_ns,
+        exit_ns: record.exit_ns,
+        native_result: record.result,
+        token: record.token,
+        generation: record.generation,
+        transition,
+        seq: record.seq,
+    })
+}
+
+/// Decode one raw ring record into a resolver observation.
+/// Returns `None` for undecodable bytes and for the
+/// unattributable marker; both count as transport loss.
+pub fn decode_observation(raw: &[u8]) -> Option<LifetimeObservation> {
+    normalize_lifetime(&decode_lifetime(raw).ok()?)
+}
+
+/// One ingest outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consumed {
+    /// A resolved observation retained.
+    Observation,
+    /// A defined unattributable marker counted.
+    Marker,
+    /// A valid observation dropped past the retention bound.
+    Capped,
+    /// Undecodable bytes counted.
+    Invalid,
+}
+
+/// True when the bytes decode to the defined unattributable
+/// marker (token 0): a counted transport signal, never a
+/// corruption failure.
+pub fn is_unattributable(raw: &[u8]) -> bool {
+    matches!(decode_lifetime(raw), Ok(record) if record.token == 0)
+}
+
+fn refused(message: &str) -> OpOut {
+    OpOut {
+        ok: false,
+        message: message.to_string(),
+    }
+}
+
+fn map_data(map: &Map) -> Option<&MapData> {
+    match map {
+        Map::Array(data) | Map::HashMap(data) | Map::PerCpuArray(data) | Map::RingBuf(data) => {
+            Some(data)
+        }
+        _ => None,
+    }
+}
+
+/// Live geometry of one loaded map.
+fn live_geometry(bpf: &Ebpf, name: &str) -> Option<(u32, u32, u32, u32)> {
+    let map = bpf.map(name)?;
+    let data = map_data(map)?;
+    let info = data.info().ok()?;
+    let map_type = info.map_type().ok()? as u32;
+    Some((
+        map_type,
+        info.key_size(),
+        info.value_size(),
+        info.max_entries(),
+    ))
+}
+
+fn read_array_u64(bpf: &Ebpf, name: &str, key: u32) -> Option<u64> {
+    let map = bpf.map(name)?;
+    let array = Array::<_, u64>::try_from(map).ok()?;
+    array.get(&key, 0).ok()
+}
+
+fn read_array_bytes<const N: usize>(bpf: &Ebpf, name: &str, key: u32) -> Option<[u8; N]> {
+    let map = bpf.map(name)?;
+    let array = Array::<_, [u8; N]>::try_from(map).ok()?;
+    array.get(&key, 0).ok()
+}
+
+fn write_array_u64(bpf: &mut Ebpf, name: &str, key: u32, value: u64) -> bool {
+    let Some(map) = bpf.map_mut(name) else {
+        return false;
+    };
+    let Ok(mut array) = Array::<_, u64>::try_from(map) else {
+        return false;
+    };
+    array.set(key, value, 0).is_ok()
+}
+
+fn write_array_bytes<const N: usize>(bpf: &mut Ebpf, name: &str, key: u32, value: [u8; N]) -> bool {
+    let Some(map) = bpf.map_mut(name) else {
+        return false;
+    };
+    let Ok(mut array) = Array::<_, [u8; N]>::try_from(map) else {
+        return false;
+    };
+    array.set(key, value, 0).is_ok()
+}
+
+/// One live attach link.
+enum LifetimesLink {
+    /// Entry program with its link id.
+    Enter { program: String, id: FEntryLinkId },
+    /// Exit program with its link id.
+    Exit { program: String, id: FExitLinkId },
+}
+
+/// One owned native lifetimes session.
+struct NativeSession {
+    /// Loaded object; dropped on close.
+    bpf: Ebpf,
+    /// Pinned ring consumer for the session's life.
+    consumer: RingBuf<MapData>,
+    /// Live attach links in attach order.
+    links: Vec<LifetimesLink>,
+}
+
+/// Native lifetimes source: explicit ELF bytes plus one owned session.
+///
+/// Native diagnostics never export verifier contents: every failure
+/// below reports a fixed lifetimes message, never loader, BTF, or
+/// verifier text. Geometry is verified live after load and any gate
+/// failure unloads again, so a refused session is never left
+/// half-loaded.
+pub struct NativeLifetimes {
+    /// Object bytes to load at prepare.
+    elf: Vec<u8>,
+    /// Owned session while open.
+    session: Option<NativeSession>,
+}
+
+impl NativeLifetimes {
+    /// A closed source; call [`NativeLifetimes::setup`] next.
+    pub fn new() -> Self {
+        Self {
+            elf: Vec::new(),
+            session: None,
+        }
+    }
+
+    /// Stage the object bytes.
+    pub fn setup(&mut self, elf: Vec<u8>) {
+        self.elf = elf;
+    }
+
+    /// Stage the embedded lifetimes object bytes, when present.
+    pub fn setup_embedded(&mut self) -> bool {
+        match embedded_object("lifetimes") {
+            Some(bytes) => {
+                self.setup(bytes.to_vec());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Resolve the `task_struct.start_boottime` byte offset from live
+    /// BTF: an unambiguous non-bitfield 64-bit member at a byte
+    /// offset, or nothing.
+    fn birth_offset() -> Option<u64> {
+        let data = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).ok()?;
+        let resolved = resolve_btf_member(&data, "task_struct", "start_boottime");
+        if !resolved.ok || !resolved.found || resolved.ambiguous || resolved.bitfield {
+            return None;
+        }
+        if resolved.bit_size != 64 || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0 {
+            return None;
+        }
+        u64::try_from(resolved.bit_offset / 8).ok()
+    }
+
+    /// Detach every live link in reverse order.
+    fn detach_links(session: &mut NativeSession) -> bool {
+        let links = std::mem::take(&mut session.links);
+        let mut ok = true;
+        for link in links.into_iter().rev() {
+            let detached = match link {
+                LifetimesLink::Enter { program, id } => session
+                    .bpf
+                    .program_mut(&program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FEntry, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .is_some_and(|typed| typed.detach(id).is_ok()),
+                LifetimesLink::Exit { program, id } => session
+                    .bpf
+                    .program_mut(&program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FExit, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .is_some_and(|typed| typed.detach(id).is_ok()),
+            };
+            if !detached {
+                ok = false;
+            }
+        }
+        ok
+    }
+}
+
+impl Default for NativeLifetimes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LifetimesKernel for NativeLifetimes {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        if self.session.is_some() {
+            return refused("lifetimes already open");
+        }
+        if self.elf.len() < 64 || self.elf[0..4] != [0x7f, b'E', b'L', b'F'] {
+            return refused("lifetimes open/load unavailable");
+        }
+        let mut loader = EbpfLoader::new();
+        let live_btf = Btf::from_sys_fs().ok();
+        loader.btf(live_btf.as_ref());
+        let mut bpf = match loader.load(&self.elf) {
+            Ok(bpf) => bpf,
+            Err(_) => return refused("lifetimes open/load unavailable"),
+        };
+        for (name, want_type, want_key, want_value, want_max) in EXPECTED_LT_MAPS {
+            let geometry = live_geometry(&bpf, name);
+            if geometry != Some((want_type, want_key, want_value, want_max)) {
+                return refused("lifetimes map geometry");
+            }
+        }
+        let Some(offset) = Self::birth_offset() else {
+            return refused("lifetimes offsets unavailable");
+        };
+        if !write_array_u64(&mut bpf, "mv_lt_offs", 0, offset)
+            || read_array_u64(&bpf, "mv_lt_offs", 0) != Some(offset)
+        {
+            return refused("lifetimes offsets unavailable");
+        }
+        let consumer = match bpf.map("mv_lifetimes") {
+            Some(map) => match open_consumer(map, "mv_lifetimes") {
+                Ok(consumer) => consumer,
+                Err(_) => return refused("lifetimes open/load unavailable"),
+            },
+            None => return refused("lifetimes open/load unavailable"),
+        };
+        let session = NativeSession {
+            bpf,
+            consumer,
+            links: Vec::new(),
+        };
+        for index in 0..LIFETIMES_NATIVE_COUNTERS {
+            match read_array_u64(&session.bpf, "mv_lt_counts", index as u32) {
+                Some(0) => {}
+                _ => return refused("lifetimes initial counters unavailable"),
+            }
+        }
+        self.session = Some(session);
+        self.control(control)
+    }
+
+    fn attach(&mut self) -> OpOut {
+        let Some(session) = self.session.as_mut() else {
+            return refused("lifetimes not open");
+        };
+        if !session.links.is_empty() {
+            return refused("lifetimes attach failed");
+        }
+        let live_btf = match Btf::from_sys_fs() {
+            Ok(btf) => btf,
+            Err(_) => return refused("lifetimes attach failed"),
+        };
+        for spec in lifetimes_attach_specs() {
+            let loaded = match spec.kind {
+                AttachKind::FEntry => session
+                    .bpf
+                    .program_mut(&spec.program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FEntry, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .is_some_and(|typed| typed.load(&spec.target_a, &live_btf).is_ok()),
+                AttachKind::FExit => session
+                    .bpf
+                    .program_mut(&spec.program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FExit, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .is_some_and(|typed| typed.load(&spec.target_a, &live_btf).is_ok()),
+                AttachKind::Tracepoint => false,
+            };
+            if !loaded {
+                Self::detach_links(session);
+                return refused("lifetimes attach failed");
+            }
+            let link = match spec.kind {
+                AttachKind::FEntry => session
+                    .bpf
+                    .program_mut(&spec.program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FEntry, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .and_then(|typed| typed.attach().ok())
+                    .map(|id| LifetimesLink::Enter {
+                        program: spec.program.clone(),
+                        id,
+                    }),
+                AttachKind::FExit => session
+                    .bpf
+                    .program_mut(&spec.program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FExit, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .and_then(|typed| typed.attach().ok())
+                    .map(|id| LifetimesLink::Exit {
+                        program: spec.program.clone(),
+                        id,
+                    }),
+                AttachKind::Tracepoint => None,
+            };
+            match link {
+                Some(link) => session.links.push(link),
+                None => {
+                    Self::detach_links(session);
+                    return refused("lifetimes attach failed");
+                }
+            }
+        }
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        let Some(session) = self.session.as_mut() else {
+            return refused("lifetimes control unavailable");
+        };
+        if value.len() != CONTROL_LEN {
+            return refused("lifetimes control unavailable");
+        }
+        let mut block = [0u8; CONTROL_LEN];
+        block.copy_from_slice(value);
+        if !write_array_bytes(&mut session.bpf, "mv_lt_control", 0, block) {
+            return refused("lifetimes control write/readback failed");
+        }
+        match read_array_bytes::<CONTROL_LEN>(&session.bpf, "mv_lt_control", 0) {
+            Some(actual) if actual == block => OpOut {
+                ok: true,
+                message: String::new(),
+            },
+            _ => refused("lifetimes control write/readback failed"),
+        }
+    }
+
+    fn poll(&mut self, timeout_ms: i64) -> LifetimesPoll {
+        let Some(session) = self.session.as_mut() else {
+            return LifetimesPoll {
+                ok: false,
+                data: Vec::new(),
+            };
+        };
+        let wait = u64::from(timeout_ms.clamp(0, u32::MAX as i64) as u32);
+        let deadline = Instant::now() + Duration::from_millis(wait);
+        loop {
+            if let Some(item) = session.consumer.next() {
+                return LifetimesPoll {
+                    ok: true,
+                    data: item.to_vec(),
+                };
+            }
+            if Instant::now() >= deadline {
+                return LifetimesPoll {
+                    ok: true,
+                    data: Vec::new(),
+                };
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(remaining.min(POLL_STEP));
+        }
+    }
+
+    fn counters(&mut self) -> LifetimesCounters {
+        let empty = LifetimesCounters {
+            ok: false,
+            values: Vec::new(),
+        };
+        let Some(session) = self.session.as_ref() else {
+            return empty;
+        };
+        let mut values = Vec::with_capacity(LIFETIMES_NATIVE_COUNTERS);
+        for index in 0..LIFETIMES_NATIVE_COUNTERS {
+            match read_array_u64(&session.bpf, "mv_lt_counts", index as u32) {
+                Some(value) => values.push(value),
+                None => return empty,
+            }
+        }
+        LifetimesCounters { ok: true, values }
+    }
+
+    fn detach(&mut self) -> OpOut {
+        let Some(session) = self.session.as_mut() else {
+            return OpOut {
+                ok: true,
+                message: String::new(),
+            };
+        };
+        if Self::detach_links(session) {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        } else {
+            refused("lifetimes detach failed")
+        }
+    }
+
+    fn close(&mut self) -> OpOut {
+        if self.session.is_none() {
+            return OpOut {
+                ok: true,
+                message: String::new(),
+            };
+        }
+        let detach_ok = match self.session.as_mut() {
+            Some(session) => Self::detach_links(session),
+            None => true,
+        };
+        if !detach_ok {
+            return refused("lifetimes close failed");
+        }
+        self.session = None;
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+}
+
+/// Fixture lifetimes source: scripted records and counters.
+///
+/// `poll` serves each scripted record once (in order) as wire
+/// bytes, then idles; `counters` serves the scripted vector.
+/// Control writes validate the length only. Relative
+/// fixtures rebase scripted epochs and timestamps onto the
+/// installed control block, so scripted joins stay exact
+/// under any scripted clock.
+pub struct FixtureLifetimes {
+    /// Scripted records in serve order.
+    records: Vec<Lifetime>,
+    /// Scripted counters.
+    counters: Vec<u64>,
+    /// True once prepared.
+    open: bool,
+    /// True when records carry control-relative times.
+    relative: bool,
+    /// Installed control epoch.
+    epoch: u64,
+    /// Installed control start.
+    base_ns: u64,
+}
+
+impl FixtureLifetimes {
+    /// Script one record/counter outcome.
+    pub fn new(records: Vec<Lifetime>, counters: Vec<u64>) -> Self {
+        Self {
+            records,
+            counters,
+            open: false,
+            relative: false,
+            epoch: 0,
+            base_ns: 0,
+        }
+    }
+
+    /// Script records with entry/exit as offsets from the
+    /// installed control start (epochs rebase onto the
+    /// installed control epoch).
+    pub fn new_relative(records: Vec<Lifetime>, counters: Vec<u64>) -> Self {
+        Self {
+            records,
+            counters,
+            open: false,
+            relative: true,
+            epoch: 0,
+            base_ns: 0,
+        }
+    }
+
+    /// Rebase one scripted record onto the installed control.
+    fn rebase(&self, record: &Lifetime) -> Lifetime {
+        if !self.relative {
+            return *record;
+        }
+        let mut rebased = *record;
+        rebased.epoch = self.epoch;
+        rebased.entry_ns = self.base_ns.saturating_add(record.entry_ns);
+        rebased.exit_ns = self.base_ns.saturating_add(record.exit_ns);
+        rebased
+    }
+}
+
+impl LifetimesKernel for FixtureLifetimes {
+    fn prepare(&mut self, _control: &[u8]) -> OpOut {
+        self.open = true;
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+
+    fn attach(&mut self) -> OpOut {
+        OpOut {
+            ok: self.open,
+            message: String::new(),
+        }
+    }
+
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        if self.open && value.len() == CONTROL_LEN {
+            let mut epoch = [0u8; 8];
+            let mut base = [0u8; 8];
+            epoch.copy_from_slice(&value[0..8]);
+            base.copy_from_slice(&value[8..16]);
+            self.epoch = u64::from_le_bytes(epoch);
+            self.base_ns = u64::from_le_bytes(base);
+        }
+        OpOut {
+            ok: self.open && value.len() == CONTROL_LEN,
+            message: String::new(),
+        }
+    }
+
+    fn poll(&mut self, _timeout_ms: i64) -> LifetimesPoll {
+        if !self.open {
+            return LifetimesPoll {
+                ok: false,
+                data: Vec::new(),
+            };
+        }
+        match self.records.first().cloned() {
+            Some(record) => {
+                self.records.remove(0);
+                let record = self.rebase(&record);
+                LifetimesPoll {
+                    ok: true,
+                    data: memveil_ebpf_common::encode_lifetime(&record).to_vec(),
+                }
+            }
+            None => LifetimesPoll {
+                ok: true,
+                data: Vec::new(),
+            },
+        }
+    }
+
+    fn counters(&mut self) -> LifetimesCounters {
+        LifetimesCounters {
+            ok: self.open,
+            values: self.counters.clone(),
+        }
+    }
+
+    fn detach(&mut self) -> OpOut {
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+
+    fn close(&mut self) -> OpOut {
+        self.open = false;
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+}
+
+/// Typed lifetimes ingest: resolved observations plus transport
+/// accounting over one capture window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LifetimesCapture {
+    /// Resolved observations in ring order.
+    pub observations: Vec<LifetimeObservation>,
+    /// Journal corroboration rows in capture order.
+    pub journal: Vec<JournalCorroboration>,
+    /// Undecodable records plus unattributable markers so far.
+    pub invalid_records: u64,
+    /// Valid observations dropped past the retention bound.
+    pub unretained: u64,
+    /// True when any counter-indicated loss struck the window.
+    pub transport_loss: bool,
+}
+
+impl LifetimesCapture {
+    /// Start an empty capture.
+    pub fn new() -> Self {
+        Self {
+            observations: Vec::new(),
+            journal: Vec::new(),
+            invalid_records: 0,
+            unretained: 0,
+            transport_loss: false,
+        }
+    }
+
+    /// Ingest one raw wire record. Decodable attributed records
+    /// resolve (bounded: overflow drops counted with transport
+    /// loss); undecodable bytes and unattributable markers
+    /// count one invalid record and mark transport loss.
+    pub fn consume(&mut self, raw: &[u8]) -> Consumed {
+        match decode_observation(raw) {
+            Some(obs) => {
+                if self.observations.len() >= LIFETIMES_MAX_RETAINED {
+                    self.unretained = self.unretained.saturating_add(1);
+                    self.transport_loss = true;
+                    Consumed::Capped
+                } else {
+                    self.observations.push(obs);
+                    Consumed::Observation
+                }
+            }
+            None => {
+                self.invalid_records = self.invalid_records.saturating_add(1);
+                self.transport_loss = true;
+                if is_unattributable(raw) {
+                    Consumed::Marker
+                } else {
+                    Consumed::Invalid
+                }
+            }
+        }
+    }
+
+    /// Retain one journal result for corroboration (bounded:
+    /// overflow marks transport loss, never merges).
+    pub fn push_journal(&mut self, row: JournalCorroboration) {
+        if self.journal.len() >= LIFETIMES_MAX_CORROBORATION {
+            self.transport_loss = true;
+        } else {
+            self.journal.push(row);
+        }
+    }
+
+    /// Fold one native counter snapshot into the loss flag: ring
+    /// drops, exhaustions, identity failures, and unmatched exits
+    /// all mark transport loss. Short vectors refuse loudly.
+    pub fn fold_counters(&mut self, counters: &LifetimesCounters) {
+        if !counters.ok || counters.values.len() != LIFETIMES_NATIVE_COUNTERS {
+            self.transport_loss = true;
+            return;
+        }
+        let loss = counters.values[LT_CNT_RING_DROPS]
+            | counters.values[LT_CNT_OP_EXHAUSTION]
+            | counters.values[LT_CNT_RANGE_EXHAUSTION]
+            | counters.values[LT_CNT_TOKEN_EXHAUSTION]
+            | counters.values[LT_CNT_IDENTITY_FAILURE]
+            | counters.values[LT_CNT_NESTING_EXHAUSTION]
+            | counters.values[LT_CNT_UNMATCHED]
+            | counters.values[LT_CNT_OVERFLOW];
+        if loss != 0 {
+            self.transport_loss = true;
+        }
+    }
+}
+
+impl Default for LifetimesCapture {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Build the `object-lineage` coverage row for one capture.
+pub fn build_lifetimes_coverage(
+    profile_id: &str,
+    platform_cell: &str,
+    window_start_ns: u64,
+    window_end_ns: u64,
+    capture: &LifetimesCapture,
+) -> CoverageSource {
+    // Frozen source reasons only (the traversal
+    // coarsening rule): transport loss quarantines the row;
+    // specifics ride the bounded evidence line the
+    // collector assembles beside.
+    let (status, reason) = if capture.transport_loss {
+        ("partial", "quarantined")
+    } else {
+        ("available", "none")
+    };
+    let graded = if capture.transport_loss {
+        "partial"
+    } else {
+        "complete_for_scope"
+    };
+    CoverageSource {
+        source_id: LIFETIMES_SOURCE_ID.to_string(),
+        capability: LIFETIMES_CAPABILITY.to_string(),
+        profile_id: profile_id.to_string(),
+        subject_id: LIFETIMES_SUBJECT_ID.to_string(),
+        platform_cell: platform_cell.to_string(),
+        address_namespace: LIFETIMES_NAMESPACE.to_string(),
+        phase: LIFETIMES_PHASE.to_string(),
+        status: status.to_string(),
+        reason: reason.to_string(),
+        window_start_ns,
+        window_end_ns,
+        quality: [
+            ChannelQuality {
+                status: graded.to_string(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: "complete_for_scope".to_string(),
+                loss: Some(0),
+            },
+            ChannelQuality {
+                status: "complete_for_scope".to_string(),
+                loss: Some(0),
+            },
+            ChannelQuality {
+                status: "complete_for_scope".to_string(),
+                loss: Some(0),
+            },
+            ChannelQuality {
+                status: "complete_for_scope".to_string(),
+                loss: Some(0),
+            },
+        ],
+    }
+}
+
+/// Build an unavailable `object-lineage` coverage row: unwritten
+/// facts stay visible as quarantined, never a silent skip.
+pub fn build_unavailable_lifetimes_coverage(
+    profile_id: &str,
+    platform_cell: &str,
+    window_start_ns: u64,
+    window_end_ns: u64,
+) -> CoverageSource {
+    CoverageSource {
+        source_id: LIFETIMES_SOURCE_ID.to_string(),
+        capability: LIFETIMES_CAPABILITY.to_string(),
+        profile_id: profile_id.to_string(),
+        subject_id: LIFETIMES_SUBJECT_ID.to_string(),
+        platform_cell: platform_cell.to_string(),
+        address_namespace: LIFETIMES_NAMESPACE.to_string(),
+        phase: LIFETIMES_PHASE.to_string(),
+        status: "unavailable".to_string(),
+        reason: "quarantined".to_string(),
+        window_start_ns,
+        window_end_ns,
+        quality: [
+            ChannelQuality {
+                status: "unavailable".to_string(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: "unavailable".to_string(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: "unavailable".to_string(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: "unavailable".to_string(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: "unavailable".to_string(),
+                loss: None,
+            },
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use memveil_ebpf_common::{MV_LT_LEN, encode_lifetime};
+
+    fn sample_record() -> Lifetime {
+        Lifetime {
+            transition: MV_LT_LIVE,
+            dir: MV_LT_DIR_SHARE,
+            seq: 3,
+            entry_ns: 100,
+            exit_ns: 150,
+            token: 7,
+            generation: 2,
+            epoch: 9,
+            pages: 4,
+            result: 0,
+        }
+    }
+
+    #[test]
+    fn declared_charge_matches_frozen_formula() {
+        // The map-set aggregate accounting rule applied to the
+        // fixed eight-map geometry: ringbuf at byte size; array
+        // and hash at max entries times key plus value (keys
+        // count); per-CPU values times the possible-CPU count.
+        // Any geometry drift breaks this pin, and the catalog
+        // declaration must match it exactly.
+        let mut nonpercpu: u64 = 0;
+        let mut percpu_per_cpu: u64 = 0;
+        for (name, map_type, key, value, max) in EXPECTED_LT_MAPS {
+            let (key, value, max) = (u64::from(key), u64::from(value), u64::from(max));
+            if map_type == BPF_MAP_TYPE_RINGBUF {
+                assert_eq!((key, value), (0, 0), "{name} ring geometry");
+                nonpercpu += max;
+            } else if map_type == BPF_MAP_TYPE_PERCPU_ARRAY {
+                nonpercpu += max * key;
+                percpu_per_cpu += max * value;
+            } else if map_type == BPF_MAP_TYPE_ARRAY || map_type == BPF_MAP_TYPE_HASH {
+                nonpercpu += max * (key + value);
+            } else {
+                panic!("{name} has an unchargeable map type {map_type}");
+            }
+        }
+        assert_eq!(EXPECTED_LT_MAPS.len(), 8);
+        assert_eq!(nonpercpu, LIFETIMES_MAPS_NONPERCPU);
+        assert_eq!(nonpercpu, 8978680);
+        assert_eq!(percpu_per_cpu, LIFETIMES_PERCPU_PER_CPU);
+        assert_eq!(percpu_per_cpu, 8);
+    }
+
+    #[test]
+    fn probe_source_agrees_with_geometry() {
+        // The producer's expected maps, programs, and counter
+        // indices name the probe's own tables: drift fails here.
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
+            .expect("probe source reads");
+        for (name, _, _, _, _) in EXPECTED_LT_MAPS {
+            assert!(probe.contains(&format!("\"{name}\"")), "probe names {name}");
+        }
+        for spec in lifetimes_attach_specs() {
+            assert!(
+                probe.contains(&format!("pub fn {}", spec.program)),
+                "probe defines {}",
+                spec.program
+            );
+        }
+        for (index, token) in [
+            (LT_CNT_ENTRIES, "MV_LT_ENTRIES"),
+            (LT_CNT_EXITS, "MV_LT_EXITS"),
+            (LT_CNT_MATCHED, "MV_LT_MATCHED"),
+            (LT_CNT_UNMATCHED, "MV_LT_UNMATCHED"),
+            (LT_CNT_EMITTED, "MV_LT_EMITTED"),
+            (LT_CNT_RING_DROPS, "MV_LT_RING_DROPS"),
+            (LT_CNT_OP_EXHAUSTION, "MV_LT_OPERATION_EXHAUSTION"),
+            (LT_CNT_RANGE_EXHAUSTION, "MV_LT_RANGE_EXHAUSTION"),
+            (LT_CNT_TOKEN_EXHAUSTION, "MV_LT_TOKEN_EXHAUSTION"),
+            (LT_CNT_IDENTITY_FAILURE, "MV_LT_IDENTITY_FAILURE"),
+            (LT_CNT_NESTING_EXHAUSTION, "MV_LT_NESTING_EXHAUSTION"),
+            (LT_CNT_OVERFLOW, "MV_LT_OVERFLOW"),
+            (LT_CNT_ACTIVE, "MV_LT_ACTIVE"),
+            (LT_CNT_NEXT_TOKEN, "MV_LT_NEXT_TOKEN"),
+            (LT_CNT_QUARANTINED, "MV_LT_QUARANTINED"),
+        ] {
+            let pin = format!("{token}: u32 = {index}");
+            assert!(probe.contains(&pin), "probe pins {pin}");
+        }
+        assert!(probe.contains("memveil-channel:lifetimes"));
+    }
+
+    #[test]
+    fn attach_specs_exit_before_entry() {
+        let specs = lifetimes_attach_specs();
+        assert_eq!(specs.len(), 4);
+        assert!(
+            specs
+                .iter()
+                .take(2)
+                .all(|spec| spec.kind == AttachKind::FExit)
+        );
+        assert!(
+            specs
+                .iter()
+                .skip(2)
+                .all(|spec| spec.kind == AttachKind::FEntry)
+        );
+        let programs: Vec<&str> = specs.iter().map(|spec| spec.program.as_str()).collect();
+        assert_eq!(
+            programs,
+            vec![
+                "mv_lt_dec_exit",
+                "mv_lt_enc_exit",
+                "mv_lt_dec_enter",
+                "mv_lt_enc_enter"
+            ]
+        );
+    }
+
+    #[test]
+    fn control_block_encodes_admission() {
+        let block = encode_lifetimes_control(9, 100, 200, true, true);
+        assert_eq!(block.len(), CONTROL_LEN);
+        assert_eq!(u64::from_le_bytes(block[0..8].try_into().unwrap()), 9);
+        assert_eq!(u64::from_le_bytes(block[8..16].try_into().unwrap()), 100);
+        assert_eq!(u64::from_le_bytes(block[16..24].try_into().unwrap()), 200);
+        assert_eq!(u64::from_le_bytes(block[24..32].try_into().unwrap()), 1);
+        assert_eq!(u64::from_le_bytes(block[32..40].try_into().unwrap()), 1);
+        assert_eq!(u64::from_le_bytes(block[40..48].try_into().unwrap()), 0);
+    }
+
+    #[test]
+    fn normalize_maps_record_fields() {
+        let obs = normalize_lifetime(&sample_record()).expect("normalizes");
+        assert_eq!(obs.token, 7);
+        assert_eq!(obs.generation, 2);
+        assert_eq!(obs.transition, MV_LT_LIVE);
+        assert_eq!(obs.direction, MV_LT_DIR_SHARE);
+        assert_eq!((obs.entry_ns, obs.exit_ns), (100, 150));
+    }
+
+    #[test]
+    fn normalize_drops_marker_and_bad_transition() {
+        let marker = Lifetime {
+            token: 0,
+            generation: 0,
+            transition: MV_LT_QUARANTINED,
+            ..sample_record()
+        };
+        assert!(normalize_lifetime(&marker).is_none());
+        let bad = Lifetime {
+            transition: 9,
+            ..sample_record()
+        };
+        assert!(normalize_lifetime(&bad).is_none());
+        let bad_dir = Lifetime {
+            dir: 3,
+            ..sample_record()
+        };
+        assert!(normalize_lifetime(&bad_dir).is_none());
+    }
+
+    #[test]
+    fn fixture_serves_records_then_idles() {
+        let mut fixture =
+            FixtureLifetimes::new(vec![sample_record()], vec![0u64; LIFETIMES_NATIVE_COUNTERS]);
+        assert!(fixture.prepare(&[0u8; CONTROL_LEN]).ok);
+        assert!(fixture.attach().ok);
+        let first = fixture.poll(0);
+        assert!(first.ok);
+        assert_eq!(first.data.len(), MV_LT_LEN);
+        assert_eq!(decode_observation(&first.data).expect("decodes").token, 7);
+        let idle = fixture.poll(0);
+        assert!(idle.ok);
+        assert!(idle.data.is_empty());
+        let counters = fixture.counters();
+        assert!(counters.ok);
+        assert_eq!(counters.values.len(), LIFETIMES_NATIVE_COUNTERS);
+        assert!(fixture.detach().ok);
+        assert!(fixture.close().ok);
+    }
+
+    #[test]
+    fn capture_counts_invalid_and_folds_loss() {
+        use super::Consumed;
+        let mut capture = LifetimesCapture::new();
+        assert_eq!(
+            capture.consume(&encode_lifetime(&sample_record())),
+            Consumed::Observation
+        );
+        assert_eq!(capture.consume(&[0u8; 10]), Consumed::Invalid);
+        let marker = Lifetime {
+            token: 0,
+            generation: 0,
+            transition: MV_LT_QUARANTINED,
+            ..sample_record()
+        };
+        assert_eq!(capture.consume(&encode_lifetime(&marker)), Consumed::Marker);
+        assert_eq!(capture.observations.len(), 1);
+        assert_eq!(capture.invalid_records, 2);
+        assert!(capture.transport_loss);
+        let mut clean = LifetimesCapture::new();
+        clean.fold_counters(&LifetimesCounters {
+            ok: true,
+            values: vec![0u64; LIFETIMES_NATIVE_COUNTERS],
+        });
+        assert!(!clean.transport_loss);
+        let mut lossy = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+        lossy[LT_CNT_UNMATCHED] = 1;
+        clean.fold_counters(&LifetimesCounters {
+            ok: true,
+            values: lossy,
+        });
+        assert!(clean.transport_loss);
+    }
+
+    #[test]
+    fn coverage_row_validates() {
+        let clean = LifetimesCapture::new();
+        let row = build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &clean);
+        assert_eq!(row.status, "available");
+        assert_eq!(row.reason, "none");
+        row.validate().expect("clean row validates");
+        let mut lossy = LifetimesCapture::new();
+        lossy.transport_loss = true;
+        let row = build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &lossy);
+        assert_eq!(row.status, "partial");
+        assert_eq!(row.reason, "quarantined");
+        row.validate().expect("lossy row validates");
+    }
+
+    #[test]
+    fn embedded_object_parses_with_frozen_inventory() {
+        // Offline loadable-shape proof (no kernel needed):
+        // the embedded object parses, carries the four
+        // frozen programs and eight frozen maps, and keeps
+        // BTF for the verifier.
+        let bytes = crate::platform::runtime::embedded_object("lifetimes")
+            .expect("lifetimes object embedded");
+        let object = aya_obj::Object::parse(bytes).expect("object parses");
+        for program in [
+            "mv_lt_dec_enter",
+            "mv_lt_dec_exit",
+            "mv_lt_enc_enter",
+            "mv_lt_enc_exit",
+        ] {
+            assert!(object.programs.contains_key(program), "program {program}");
+        }
+        assert_eq!(object.programs.len(), 4);
+        for (name, _, _, _, _) in EXPECTED_LT_MAPS {
+            assert!(object.maps.contains_key(name), "map {name}");
+        }
+        assert_eq!(object.maps.len(), 8);
+        assert!(object.btf.is_some(), "object keeps BTF");
+    }
+
+    #[test]
+    fn runtime_leg_requires_snp_without_conflict() {
+        assert!(lifetimes_runtime_ok("snp", ""));
+        assert!(!lifetimes_runtime_ok("ordinary", ""));
+        assert!(!lifetimes_runtime_ok("snp", "conflict"));
+        assert!(!lifetimes_runtime_ok("", ""));
+    }
+}

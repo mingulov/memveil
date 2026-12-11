@@ -1406,9 +1406,14 @@ fn matrix_mixed_collection_uses_both_sources() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1461,9 +1466,14 @@ fn matrix_attach_failure_refuses_cleanly() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1493,9 +1503,14 @@ fn matrix_journal_only_refusal_carries_rollback_detail() {
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
     writer.residual = "scripted residual".to_string();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1519,9 +1534,14 @@ fn matrix_control_write_failure_refuses() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1543,9 +1563,14 @@ fn matrix_read_failure_goes_error_path() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1570,9 +1595,14 @@ fn matrix_write_failure_marks_unfinalizable() {
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
     writer.fail_append_at = 1;
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1593,9 +1623,14 @@ fn matrix_stop_signal_closes_journal_run() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::new(3);
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1625,9 +1660,14 @@ fn matrix_duration_timeout_closes_journal_run() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1657,9 +1697,14 @@ fn matrix_initial_and_open_checkpoints() {
     let mut clock = ScriptClock::new(1_000_000_000, 1_000_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1702,9 +1747,14 @@ fn matrix_writer_reader_roundtrip() {
     let mut clock = ScriptClock::new(1000, 100_000_000);
     let mut signal = StepSignal::quiet();
     let mut writer = LiveWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
+        &mut lifetimes_idle,
         &mut clock,
         &mut signal,
         &mut writer,

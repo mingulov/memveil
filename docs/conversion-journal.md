@@ -334,6 +334,9 @@ refuse rather than reinterpret data. Ordinary event kinds remain in mixed `0.2.0
 captures. The integrity `kinds` set is exactly the same ten event kind names,
 including zero counts. No extra event kind is needed for censored operations:
 those are explicit journal session counters, not fabricated native results.
+Journal-plus-lifetimes requests record the combined session 0.3.1 instead
+(see [format compatibility](format-compatibility.md)); any other
+journal/exposure mix still refuses.
 
 `transition_result.data` contains direction/target, signed native requested pages,
 nullable requested pages/bytes, page size, signed native result, epoch, nullable

@@ -48,6 +48,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
             "--help",
             "--journal-callers",
             "--journal-object",
+            "--journal-profile",
             "--lc-object",
             "--max-events-bytes",
             "--object",

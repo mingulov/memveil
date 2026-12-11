@@ -27,13 +27,16 @@ use super::journal_admission::{
 };
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::kernel::AyaKernel;
+use super::lifetimes::NativeLifetimes;
+use super::lifetimes::{LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND};
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, ORDINARY_CAPABILITIES,
-    is_adapter_shipped, is_ordinary_capability, is_planned_capability, split_capability_items,
+    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    ORDINARY_CAPABILITIES, is_adapter_shipped, is_ordinary_capability, is_planned_capability,
+    split_capability_items,
 };
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::EvidenceItem;
@@ -118,6 +121,10 @@ pub struct RecordOptions {
     pub cp_object: String,
     /// Explicit journal object path.
     pub journal_object: String,
+    /// Explicit journal-leg profile id or path (mixed requests).
+    pub journal_profile: String,
+    /// True when --journal-profile was passed.
+    pub has_journal_profile: bool,
     /// True when bounded journal caller processing is requested.
     pub journal_callers: bool,
     /// Requested capabilities list.
@@ -146,6 +153,8 @@ impl Default for RecordOptions {
             lc_object: String::new(),
             cp_object: String::new(),
             journal_object: String::new(),
+            journal_profile: String::new(),
+            has_journal_profile: false,
             journal_callers: false,
             capabilities: String::new(),
             device: String::new(),
@@ -1105,6 +1114,158 @@ fn static_gap(doc: &Profile, caps: &[String]) -> String {
     tracing_gap(doc, caps)
 }
 
+/// True when the lifetimes capability is requested but unbound
+/// under `doc`: declaration or tracing bindings fail for it
+/// alone. Binding failures elsewhere keep their own codes.
+fn lifetimes_gap(doc: &Profile, caps: &[String]) -> bool {
+    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        return false;
+    }
+    let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
+    !selection_gap(doc, &single).is_empty() || !tracing_gap(doc, &single).is_empty()
+}
+
+/// One binding refusal, recoded to the lifetimes leg when the
+/// lifetimes capability is requested but unbound under `doc`.
+fn refuse_binding(doc: &Profile, caps: &[String], gap: String) -> ScanDecision {
+    if lifetimes_gap(doc, caps) {
+        return refuse_scan_code(gap, LIFETIMES_PROFILE_NOT_ADMITTED);
+    }
+    refuse_scan(gap)
+}
+
+/// Scan-mode skip code: the lifetimes leg when the lifetimes
+/// capability is requested but unbound under `doc`, else the
+/// generic selection class.
+fn lifetimes_skip_code(doc: &Profile, caps: &[String]) -> String {
+    if lifetimes_gap(doc, caps) {
+        return LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
+    }
+    "profile".to_string()
+}
+
+/// Resolve one explicit `--profile` selection to its document:
+/// file bytes first (parsed), else a loaded-profile id match.
+/// Returns the diagnostic decide_record reports on failure.
+fn resolve_explicit_doc(
+    explicit: &str,
+    profiles: &[Profile],
+    kernel: &KernelInfo,
+) -> Result<Profile, String> {
+    let doc = {
+        let doc_bytes = read_host_file(explicit, "profile", MAX_PROFILE_DOC_BYTES);
+        if let Ok(doc_bytes) = doc_bytes {
+            match parse_profile_bytes(&doc_bytes) {
+                Ok(doc) => doc,
+                Err(e) => return Err(format!("cannot parse --profile: {e}")),
+            }
+        } else {
+            let mut found: Option<Profile> = None;
+            for p in profiles {
+                if p.profile_id == explicit {
+                    found = Some(p.clone());
+                    break;
+                }
+            }
+            match found {
+                Some(doc) => doc,
+                None => {
+                    return Err(format!("unknown --profile: {}", refusal_basename(explicit)));
+                }
+            }
+        }
+    };
+    if !covers(kernel, &doc) {
+        return Err("profile does not cover this kernel".to_string());
+    }
+    Ok(doc)
+}
+
+/// Lifetimes pre-decision: the binding (i) and runtime (ii)
+/// legs ahead of the privileged gates.
+///
+/// Gate order is fixed: kernel floor, then document binding
+/// (declaration plus tracing bindings under the selected
+/// doc), then the guest verdict against the required SNP
+/// technology. Every leg refuses privilege-independently
+/// (exit 3, no attach, no output); `None` proceeds to the
+/// full ordinary decision, whose live checks and bindings
+/// still gate recording.
+fn lifetimes_pre_decision(
+    caps: &[String],
+    kernel: &KernelInfo,
+    profiles: &[Profile],
+    explicit: &str,
+    has_explicit: bool,
+    guest: &GuestInfo,
+) -> Option<RunResult> {
+    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        return None;
+    }
+    let refused = |diagnostic: String, fix: String, code: &str| RunResult {
+        exit_code: EXIT_REFUSAL,
+        end_reason: String::new(),
+        outcome: String::new(),
+        diagnostic,
+        fix,
+        code: code.to_string(),
+        unknown: false,
+        trusted: true,
+    };
+    if !cap_floor_ok(CAP_OBJECT_LIFETIMES, &kernel.release) {
+        return Some(refused(
+            cap_floor_refusal(CAP_OBJECT_LIFETIMES, &kernel.release),
+            String::new(),
+            LIFETIMES_PROFILE_NOT_ADMITTED,
+        ));
+    }
+    if has_explicit {
+        let doc = match resolve_explicit_doc(explicit, profiles, kernel) {
+            Ok(doc) => doc,
+            Err(diagnostic) => {
+                return Some(refused(
+                    diagnostic,
+                    String::new(),
+                    LIFETIMES_PROFILE_NOT_ADMITTED,
+                ));
+            }
+        };
+        let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
+        let gap = selection_gap(&doc, &single);
+        let gap = if gap.is_empty() {
+            tracing_gap(&doc, &single)
+        } else {
+            gap
+        };
+        if !gap.is_empty() {
+            return Some(refused(gap, String::new(), LIFETIMES_PROFILE_NOT_ADMITTED));
+        }
+    } else {
+        let bound = profiles
+            .iter()
+            .filter(|doc| covers(kernel, doc))
+            .any(|doc| !lifetimes_gap(doc, caps));
+        if !bound {
+            return Some(refused(
+                format!(
+                    "capability {} unsupported by reference profiles",
+                    CAP_OBJECT_LIFETIMES
+                ),
+                String::new(),
+                LIFETIMES_PROFILE_NOT_ADMITTED,
+            ));
+        }
+    }
+    if !super::lifetimes::lifetimes_runtime_ok(&guest.tech, &guest.conflict) {
+        return Some(refused(
+            "snp runtime evidence is not bound by the profile".to_string(),
+            "run inside an SNP guest with the SNP lifetimes profile".to_string(),
+            LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
+        ));
+    }
+    None
+}
+
 /// True when the doc carries a parseable narrow note.
 fn noted_doc(doc: &Profile) -> bool {
     if !doc.identity.source.has_note {
@@ -1254,6 +1415,12 @@ pub fn decide_record(
     }
     for cap in &ask.caps {
         if !cap_floor_ok(cap, &kernel.release) {
+            if cap == CAP_OBJECT_LIFETIMES {
+                return refuse_scan_code(
+                    cap_floor_refusal(cap, &kernel.release),
+                    LIFETIMES_PROFILE_NOT_ADMITTED,
+                );
+            }
             return refuse_scan(cap_floor_refusal(cap, &kernel.release));
         }
     }
@@ -1265,29 +1432,9 @@ pub fn decide_record(
     let mut candidates: Vec<Profile> = Vec::new();
     let want_explicit = has_explicit;
     if want_explicit {
-        let doc_bytes = read_host_file(explicit, "profile", MAX_PROFILE_DOC_BYTES);
-        if let Ok(doc_bytes) = doc_bytes {
-            match parse_profile_bytes(&doc_bytes) {
-                Ok(doc) => candidates.push(doc),
-                Err(e) => {
-                    return refuse_scan(format!("cannot parse --profile: {e}"));
-                }
-            }
-        } else {
-            let mut found = false;
-            for p in profiles {
-                if p.profile_id == explicit {
-                    candidates.push(p.clone());
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
-                return refuse_scan(format!("unknown --profile: {}", refusal_basename(explicit)));
-            }
-        }
-        if !covers(kernel, &candidates[0]) {
-            return refuse_scan("profile does not cover this kernel".to_string());
+        match resolve_explicit_doc(explicit, profiles, kernel) {
+            Ok(doc) => candidates.push(doc),
+            Err(diagnostic) => return refuse_scan(diagnostic),
         }
     } else {
         for p in profiles {
@@ -1352,10 +1499,27 @@ pub fn decide_record(
     // kernel gate. Receipt checks against fresh live
     // measurements, hook format reads, live checks, and
     // bindings all run after it.
+    if ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES)
+        && candidates.iter().all(|doc| lifetimes_gap(doc, &ask.caps))
+    {
+        // No candidate binds the lifetimes leg: default
+        // selections (no reference profile declares it)
+        // and explicit docs that fail it refuse here with
+        // the binding code, whatever the privilege.
+        let reason = if want_explicit {
+            static_gap(&candidates[0], &ask.caps)
+        } else {
+            format!(
+                "capability {} unsupported by reference profiles",
+                CAP_OBJECT_LIFETIMES
+            )
+        };
+        return refuse_scan_code(reason, LIFETIMES_PROFILE_NOT_ADMITTED);
+    }
     if want_explicit {
         let egap = static_gap(&candidates[0], &ask.caps);
         if !egap.is_empty() {
-            return refuse_scan(egap);
+            return refuse_binding(&candidates[0], &ask.caps, egap);
         }
     } else if want_extra {
         let mut pool: Vec<usize> = Vec::new();
@@ -1379,6 +1543,7 @@ pub fn decide_record(
         let bridge_open = bridge_drop && bridge_sha.is_empty();
         if !pool.is_empty() {
             let mut last_gap = String::new();
+            let mut last_doc = 0usize;
             let mut all_gapped = true;
             for r in pool {
                 let g = static_gap(&candidates[r], &ask.caps);
@@ -1387,6 +1552,7 @@ pub fn decide_record(
                     break;
                 }
                 last_gap = g;
+                last_doc = r;
             }
             if all_gapped {
                 if bridge_open {
@@ -1396,7 +1562,7 @@ pub fn decide_record(
                         true,
                     );
                 }
-                return refuse_scan(last_gap);
+                return refuse_binding(&candidates[last_doc], &ask.caps, last_gap);
             }
         } else if !denied_drop {
             if bridge_open {
@@ -1475,20 +1641,20 @@ pub fn decide_record(
         let gap = selection_gap(&doc, &ask.caps);
         if !gap.is_empty() {
             if want_explicit {
-                return refuse_scan(gap);
+                return refuse_binding(&doc, &ask.caps, gap);
             }
             skip_reason = gap;
-            skip_code = "profile".to_string();
+            skip_code = lifetimes_skip_code(&doc, &ask.caps);
             skip_unknown = false;
             continue;
         }
         let tgap = tracing_gap(&doc, &ask.caps);
         if !tgap.is_empty() {
             if want_explicit {
-                return refuse_scan(tgap);
+                return refuse_binding(&doc, &ask.caps, tgap);
             }
             skip_reason = tgap;
-            skip_code = "profile".to_string();
+            skip_code = lifetimes_skip_code(&doc, &ask.caps);
             skip_unknown = false;
             continue;
         }
@@ -1696,7 +1862,7 @@ pub fn decide_record(
     // below), so its fallback is unchanged.
     let gap = static_gap(&first, &ask.caps);
     if !gap.is_empty() {
-        return refuse_scan(gap);
+        return refuse_binding(&first, &ask.caps, gap);
     }
     let admitted: Option<AdmittedHook> = if want_attempt_hook {
         match admit_hook(root, &first) {
@@ -2071,7 +2237,15 @@ fn run_journal_only<W: WriterSource>(
     let mut clock = MonoClock::new();
     let mut signal = LiveSignalSource::new();
     let mut collector = Collector::new(cfg);
-    collector.run_with_journal(&mut kernel, &mut journal, &mut clock, &mut signal, writer)
+    let mut lifetimes = NativeLifetimes::new();
+    collector.run_with_journal(
+        &mut kernel,
+        &mut journal,
+        &mut lifetimes,
+        &mut clock,
+        &mut signal,
+        writer,
+    )
 }
 
 /// Map one requested exposure capability to its platform
@@ -2095,13 +2269,12 @@ fn exposure_cell(caps: &[String], cap: &str, guest: &GuestInfo) -> Result<String
 }
 
 /// True when a journal-ready request takes the ordinary
-/// path (journal armed): attempts always do. Exposure
-/// mixes never reach here: the entry point refuses
-/// journal-plus-exposure before admission, since the
-/// session envelope carries one block or the other,
-/// never both.
-fn journal_takes_ordinary_path(selection_attempts: bool, _caps: &[String]) -> bool {
-    selection_attempts
+/// path (journal armed): attempts always do, as does the
+/// combined journal-plus-lifetimes envelope. Other exposure
+/// mixes never reach here: the entry point refuses them
+/// before admission.
+fn journal_takes_ordinary_path(selection_attempts: bool, caps: &[String]) -> bool {
+    selection_attempts || caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES)
 }
 
 /// Run admission plus collection; return the raw outcome.
@@ -2161,11 +2334,12 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
-    // The session envelope carries exposure or a
-    // journal block, never both (the encoder refuses the
-    // mix), so a mixed request refuses here, before
-    // journal admission, attach, or output, until the
-    // mixed envelope is supported.
+    // The session envelope carries exposure or a journal block,
+    // except for the combined envelope (session 0.3.1), which
+    // admits exactly journal-plus-lifetimes (plus legacy
+    // channels). Any other exposure id mixed with journal
+    // refuses here, before journal admission, attach, or
+    // output.
     if selection.journal
         && precheck.caps.iter().any(|cap| {
             cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT
@@ -2199,22 +2373,30 @@ pub fn run_collector_with<W: WriterSource>(
         // gate; readiness arms the channel (journal-only runs
         // its own path, mixed requests fall through to ordinary
         // admission below).
-        let binding = match discover_journal_binding(profiles_dir, &opts.profile, opts.has_profile)
-        {
-            Ok(binding) => binding,
-            Err(failure) => {
-                return RunResult {
-                    exit_code: EXIT_REFUSAL,
-                    end_reason: String::new(),
-                    outcome: String::new(),
-                    diagnostic: JOURNAL_PROFILE_NOT_ADMITTED.to_string(),
-                    fix: fix_for_discovery(failure),
-                    code: String::new(),
-                    unknown: false,
-                    trusted: true,
-                };
-            }
+        // The journal leg binds distinctly: an explicit
+        // --journal-profile wins for mixed requests, else the
+        // shared --profile (journal-only behavior unchanged).
+        let (journal_selector, journal_has_selector) = if opts.has_journal_profile {
+            (opts.journal_profile.as_str(), true)
+        } else {
+            (opts.profile.as_str(), opts.has_profile)
         };
+        let binding =
+            match discover_journal_binding(profiles_dir, journal_selector, journal_has_selector) {
+                Ok(binding) => binding,
+                Err(failure) => {
+                    return RunResult {
+                        exit_code: EXIT_REFUSAL,
+                        end_reason: String::new(),
+                        outcome: String::new(),
+                        diagnostic: JOURNAL_PROFILE_NOT_ADMITTED.to_string(),
+                        fix: fix_for_discovery(failure),
+                        code: String::new(),
+                        unknown: false,
+                        trusted: true,
+                    };
+                }
+            };
         let elf = resolve_journal_object(&opts.journal_object);
         let evidence = gather_journal_evidence(root, elf.as_deref());
         let sub = JournalSelection {
@@ -2360,6 +2542,11 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
+    // The cell resolves without refusing: binding failures keep
+    // precedence (floor/status before runtime), so the runtime
+    // leg below refuses only after the decision clears (i).
+    let lifetimes_cell =
+        exposure_cell(&precheck.caps, CAP_OBJECT_LIFETIMES, &env.guest).unwrap_or_default();
     let profiles = match load_profiles(profiles_dir) {
         Ok(profiles) => profiles,
         Err(e) => {
@@ -2375,6 +2562,19 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
+    // Lifetimes legs run here, after the journal leg and
+    // before the privileged ordinary gates: binding (i) then
+    // runtime (ii), each atomic with no attach or output.
+    if let Some(refusal) = lifetimes_pre_decision(
+        &precheck.caps,
+        &env.kernel,
+        &profiles,
+        &opts.profile,
+        opts.has_profile,
+        &env.guest,
+    ) {
+        return refusal;
+    }
     // Mixed journal requests arrive with the journal cap already
     // stripped: the ordinary decision sees ordinary caps only.
     let decision = decide_record(
@@ -2484,6 +2684,9 @@ pub fn run_collector_with<W: WriterSource>(
         // same reason.
         direct_map_root: root.to_string(),
         has_attempt: precheck.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
+        has_lifetimes: precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES),
+        lifetimes_cell,
+        lifetimes_profile: decision.profile.profile_id.clone(),
         ..Default::default()
     };
     if let Some(armed) = &journal_armed {
@@ -2578,13 +2781,25 @@ pub fn run_collector_with<W: WriterSource>(
     );
     let mut clock = MonoClock::new();
     let mut signal = LiveSignalSource::new();
+    let want_lifetimes = cfg.has_lifetimes;
     let mut collector = Collector::new(cfg);
     let mut journal = NativeJournalKernel::new();
     if let Some(armed) = &journal_armed {
         journal.setup(armed.elf.clone(), journal_owned_module_stable());
     }
-    let mut out = if journal_armed.is_some() {
-        collector.run_with_journal(&mut kernel, &mut journal, &mut clock, &mut signal, writer)
+    let mut lifetimes = NativeLifetimes::new();
+    if want_lifetimes {
+        lifetimes.setup_embedded();
+    }
+    let mut out = if journal_armed.is_some() || want_lifetimes {
+        collector.run_with_journal(
+            &mut kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut clock,
+            &mut signal,
+            writer,
+        )
     } else {
         collector.run(&mut kernel, &mut clock, &mut signal, writer)
     };

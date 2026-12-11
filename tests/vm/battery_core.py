@@ -88,8 +88,7 @@ FIXTURE_ATTEMPT_SHA256 = "1e9752c88cd2da6b3c75413d05dd3048d531fe27" \
 # record3-ephemeral mint.
 PROFILE_REL = os.path.join(
     "profiles", "linux-x86_64-7.0-reference.json")
-PROFILE_SHA256 = "cc9db3c96dea2c99c7849bd3e979ac54d2" \
-    "e4c3738911846291ccd0ee5dca27c9"
+PROFILE_SHA256 = "512f1400856c7c04e33e23cf5628c28605889b8c994f09423d6d20a27e07d385"
 PROFILE_ID = "linux-x86_64-7.0-reference"
 PROFILE_DECISION = ("candidate linux-x86_64-7.0-reference: "
                     "live interfaces verified "
@@ -246,7 +245,7 @@ def guest_binding(repo):
 
 # Channels the release binary embeds and reports through
 # --embedded-manifest, in manifest order.
-RELEASE_CHANNELS = ("attempt", "lifecycle", "copy", "journal", "direct-map")
+RELEASE_CHANNELS = ("attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes")
 
 
 def build_release(repo):

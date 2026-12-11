@@ -47,11 +47,15 @@ pub fn record_usage() -> String {
         "       [--profiles-dir DIR] [--capability IDS]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
+        "       [--journal-profile ID|PATH]\n",
         "       [--device NAME] [--strict]\n",
         "\n",
         "conversion-journal selects only global wrapper requests/results.\n",
         "Mixed lists also select attempts. Journal callers are off by default.\n",
         "Provisional journal profiles refuse with exit 3; no unsafe override.\n",
+        "Mixed journal-plus-lifetimes requests bind the journal leg with\n",
+        "--journal-profile (defaulting to --profile); each leg binds\n",
+        "exactly, and either refusal aborts before attach or output.\n",
         "\n",
         "Capture swiotlb bounce attempts into DIR (needs root): the\n",
         "common case is sudo memveil record --output DIR --duration 10.\n",
@@ -164,6 +168,7 @@ const RECORD_VALUE_FLAGS: &[&str] = &[
     "--lc-object",
     "--cp-object",
     "--journal-object",
+    "--journal-profile",
     "--capability",
     "--device",
 ];
@@ -316,6 +321,20 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
         } else if tok == "--journal-callers" {
             opts.journal_callers = true;
             i += 1;
+        } else if tok == "--journal-profile" {
+            if i + 1 >= args.len() {
+                return Err(CliError {
+                    message: "--journal-profile needs a value".to_string(),
+                });
+            }
+            if args[i + 1].is_empty() {
+                return Err(CliError {
+                    message: "--journal-profile needs a value".to_string(),
+                });
+            }
+            opts.journal_profile = args[i + 1].clone();
+            opts.has_journal_profile = true;
+            i += 2;
         } else if tok == "--capability" {
             // A repeated flag refuses instead of silently
             // keeping the last list: dropping a requested

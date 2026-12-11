@@ -1290,6 +1290,7 @@ suite_exposure_lineage() {
     fast_cargo test --locked --test exposure_lineage || return 1
     fast_cargo test --locked --test lifetimes_resolver || return 1
     fast_cargo test --locked --test lifetimes_cli || return 1
+    fast_cargo test --locked --test lifetimes_capture || return 1
     fast_cargo test --locked --test budget_harness
 }
 

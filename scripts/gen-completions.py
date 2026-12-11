@@ -38,7 +38,7 @@ FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
     "record": ("--bridge", "--capability", "--cp-object",
                "--device", "--duration", "--help", "--journal-callers",
-               "--journal-object", "--lc-object",
+               "--journal-object", "--journal-profile", "--lc-object",
                "--max-events-bytes", "--object", "--output",
                "--profile", "--profiles-dir", "--strict", "-h"),
     "report": ("--allow-partial", "--format", "--help",
@@ -88,6 +88,7 @@ _ZSH_DESC = {
     "--interval": "refresh interval",
     "--journal-callers": "journal caller labels",
     "--journal-object": "journal channel object",
+    "--journal-profile": "journal leg profile",
     "--json": "print the JSON report",
     "--lc-object": "lifecycle channel object",
     "--load-check": "load objects without attaching",

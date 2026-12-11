@@ -32,7 +32,8 @@ def report(path, *args):
 class IntegrityTests(unittest.TestCase):
     def assert_unverified(self, doc):
         self.assertEqual(doc['integrity'], {'status': 'legacy_unverified',
-                         'verified_bytes': '0', 'verified_events': '0'})
+                         'verified_bytes': '0', 'verified_events': '0',
+                         'commitment': 'absent'})
         self.assertNotEqual(doc['verdict']['name'], 'complete')
         def walk(value):
             if isinstance(value, dict):
@@ -150,7 +151,8 @@ class IntegrityTests(unittest.TestCase):
                             self.assertEqual(doc['schema_version'], '0.1.4')
                             self.assertEqual(doc['integrity'], {
                                 'status': 'verified', 'verified_bytes': str(len(raw)),
-                                'verified_events': sealed['line_count']})
+                                'verified_events': sealed['line_count'],
+                                'commitment': 'absent'})
                             VALIDATOR['compare_report_obj'](doc, session, summary)
                         else:
                             self.assertIn('integrity: verified', proc.stdout)
@@ -292,7 +294,7 @@ class IntegrityTests(unittest.TestCase):
         doc = json.loads(report(path, '--format', 'json').stdout)
         mutations = []
         for field, value in [('status', 'verified'), ('verified_bytes', '1'),
-                             ('verified_events', '1')]:
+                             ('verified_events', '1'), ('commitment', 'verified')]:
             altered = copy.deepcopy(doc)
             altered['integrity'][field] = value
             mutations.append(altered)
