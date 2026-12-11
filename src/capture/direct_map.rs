@@ -265,6 +265,21 @@ pub trait CounterRestore {
     fn restore(&mut self, snapshot: &[u64; memveil_ebpf_common::MV_DM_CNT_LEN]) -> bool;
 }
 
+/// Roll a faulted chunk back: restore the pre-chunk snapshot, and
+/// refuse when the restore itself fails (the partial totals are
+/// then polluted, so the sweep must refuse instead of retaining
+/// them). The sweep refusal carries this reason.
+pub fn rollback_traversal_counters<S: CounterRestore>(
+    store: &mut S,
+    snapshot: &[u64; memveil_ebpf_common::MV_DM_CNT_LEN],
+) -> Result<(), &'static str> {
+    if store.restore(snapshot) {
+        Ok(())
+    } else {
+        Err("counter-restore-refused")
+    }
+}
+
 /// Coarsen a specific gap/refusal reason into the frozen source
 /// reasons (no catalog vocabulary change): denials and absent
 /// sources keep their names; everything held out quarantines.
@@ -1450,7 +1465,7 @@ impl TraversalBackend for NativeTraversal {
                 // rollback retains the pre-chunk totals, so a
                 // refused restore refuses the sweep outright.
                 let mut store = AyaCounterStore { bpf: &mut bpf };
-                if !store.restore(&snapshot) {
+                if rollback_traversal_counters(&mut store, &snapshot).is_err() {
                     return self.refused(
                         plan,
                         "direct-map-census: counter restore refused".to_string(),
