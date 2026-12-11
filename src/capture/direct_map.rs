@@ -1303,6 +1303,23 @@ fn run_chunk(bpf: &mut aya::Ebpf, input: &[u8; 64]) -> Result<u32, ()> {
         .map_err(|_| ())
 }
 
+/// Loader-event latch: set once the first sweep allocates.
+static DIRECT_MAP_MARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Emit the direct-map entry marker exactly once per flag.
+fn mark_direct_map_once(
+    marked: &std::sync::atomic::AtomicBool,
+    sink: &mut dyn std::io::Write,
+    diagnostic: bool,
+) {
+    if !diagnostic {
+        return;
+    }
+    if !marked.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        super::budget::emit_marker(sink, super::budget::BudgetLoader::DirectMap);
+    }
+}
+
 impl TraversalBackend for NativeTraversal {
     fn sweep(&mut self, plan: &SweepPlan) -> TraversalOutcome {
         use aya::EbpfLoader;
@@ -1317,6 +1334,16 @@ impl TraversalBackend for NativeTraversal {
                 "direct-map-census: embedded object absent".to_string(),
             );
         };
+        // Once-per-process loader event at first allocation:
+        // sweeps load transiently (baseline, then close),
+        // but the fit timeline carries exactly one
+        // direct-map marker, positioned after the startup
+        // loaders' markers.
+        mark_direct_map_once(
+            &DIRECT_MAP_MARKED,
+            &mut std::io::stderr(),
+            super::budget::diagnostic_mode(),
+        );
         let mut bpf = match EbpfLoader::new().load(elf) {
             Ok(bpf) => bpf,
             Err(error) => {
@@ -2075,5 +2102,20 @@ mod tests {
             "capped remainder keeps its reason: {:?}",
             record.gap_evidence
         );
+    }
+
+    #[test]
+    fn direct_map_marker_fires_once() {
+        use std::sync::atomic::AtomicBool;
+        let flag = AtomicBool::new(false);
+        let mut first: Vec<u8> = Vec::new();
+        super::mark_direct_map_once(&flag, &mut first, true);
+        assert_eq!(first, b"loader-enter id=direct-map\n");
+        let mut second: Vec<u8> = Vec::new();
+        super::mark_direct_map_once(&flag, &mut second, true);
+        assert!(second.is_empty());
+        let mut off: Vec<u8> = Vec::new();
+        super::mark_direct_map_once(&AtomicBool::new(false), &mut off, false);
+        assert!(off.is_empty());
     }
 }

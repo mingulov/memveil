@@ -65,6 +65,9 @@ share/
                               staged journal candidate copy
   profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json
                               staged journal production copy
+  profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json
+                              staged lifetimes SNP copy
+  memveil-budget-harness      harness binary copy (executable)
   p10-guest-row.sh            guest row script copy
   scratch-expect              staged scratch identity: `size=<bytes>`
                               plus `token=<label>` (short hyphenated
@@ -89,10 +92,11 @@ io-disk.img                   fresh 2G raw scratch disk, sparse
 ```
 
 Record `sha256sum` of every staged input before booting; the
-guest re-records the binary, both modules, profile,
-manifest, row-script, and scratch-expect digests into
-`out/<row>/input-digests`, and the host compares both
-sets. Re-run the plain release build
+guest re-records the binary, the harness binary, both
+modules, profile, manifest, journal candidates,
+lifetimes SNP profile, row-script, and scratch-expect
+digests into `out/<row>/input-digests`, and the host
+compares both sets. Re-run the plain release build
 immediately before staging and re-verify the binary digest:
 workspace Rust tests rebuild the release binary with remap
 flags as a side effect, silently swapping these bytes. The guest also records BTF identity
@@ -130,8 +134,12 @@ vng --run --user root --memory 4G --cpus 2 \
 `refuse-mixed-<id>+<id>[+<id>...]`,
 `refuse-journal-default`,
 `refuse-mixed-journal-default`, `refuse-journal-snp`,
-or `refuse-mixed-journal-snp` (mixed selections join
-ids with `+`, translated to the comma list `record`
+`refuse-mixed-journal-snp`,
+`refuse-lifetimes-default`,
+`refuse-mixed-lifetimes-default`, `refuse-lifetimes-snp`,
+`refuse-mixed-lifetimes-snp`, `harness-over-budget`,
+`harness-fit`, or `diag-record-attempt` (mixed selections
+join ids with `+`, translated to the comma list `record`
 parses). The `census-directmap` and
 `census-directmap-hammer` rows append
 `kfence.sample_interval=0` (documented isolation; each
@@ -328,6 +336,32 @@ short pointer so the kernel command line never truncates.
   the journal with `attempt-trace` (no separate
   ordinary profile is needed: the journal refuses
   before ordinary admission runs).
+- Lifetimes refusal rows (`refuse-lifetimes-default`,
+  `refuse-mixed-lifetimes-default`,
+  `refuse-lifetimes-snp`, `refuse-mixed-lifetimes-snp`):
+  the same refusal exports, pinning the two
+  ordinary-host lifetimes refusals separately, and
+  the journal-first order on mixes. Default rows
+  omit `--profile` so the reference scan refuses
+  binding; SNP rows pass the staged lifetimes
+  profile path so the runtime leg refuses without
+  SNP evidence. Mixed rows pair the journal with
+  `object-lifetimes`; the mixed SNP row additionally
+  passes `--journal-profile` with the staged journal
+  production id, and the journal leg refuses first.
+- Budget rows (`harness-over-budget`, `harness-fit`,
+  `diag-record-attempt`): no workload, no oracle, no
+  strace; the stderr timelines are the evidence. The
+  harness rows run the staged harness binary below
+  admission (unprivileged-safe, no BPF): the
+  over-budget row substitutes over-ceiling charges
+  and must refuse exit 3 with the guard-refusal
+  record and zero loader markers, while the fit row
+  must exit 0 with the guard line ahead of one
+  ordered marker per selected loader. The diag row
+  records attempts with `MEMVEIL_BUDGET_DIAG=1` and
+  must show the guard line ahead of the ordinary
+  marker beside a normal capture.
 
 ## Oracle commands
 
@@ -472,7 +506,19 @@ short pointer so the kernel command line never truncates.
   `refuse-mixed-journal-default`) refuse
   `journal_profile_not_admitted`, production rows
   (`refuse-journal-snp`, `refuse-mixed-journal-snp`)
-  refuse `journal_runtime_technology_not_bound`.
+  refuse `journal_runtime_technology_not_bound`. The
+  lifetimes rows pin their two cases the same way:
+  default rows refuse `lifetimes_profile_not_admitted`
+  (with the `code:` line), SNP rows refuse
+  `lifetimes_runtime_technology_not_bound`; mixed
+  rows refuse through the journal leg first. The
+  harness rows judge stderr timelines only: refusal
+  record plus zero markers on over-budget, guard
+  line ahead of ordered per-loader markers on fit
+  (plus the diag record's ordinary marker beside a
+  normal capture). Harness results record separately
+  from shipped-CLI evidence and never support a
+  product claim alone.
 
 ## Cleanup
 

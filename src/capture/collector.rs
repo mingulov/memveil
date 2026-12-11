@@ -21,6 +21,7 @@
 //! which keeps the port reviewable; the split must preserve
 //! behavior and the scripted matrix exactly.
 
+use super::budget::{BudgetLoader, BudgetVerdict, enter_loader};
 use super::correlation::CorrelationRegistry;
 use super::direct_map;
 use super::exposure_census::{SWEEP_SOURCE_ID, SweepInput, sweep_census};
@@ -973,6 +974,49 @@ fn stats_out_blank(ok: bool) -> StatsOut {
         dropped: 0,
         message: String::new(),
     }
+}
+
+/// Shared aggregate-budget gate: derive the loader selection
+/// from one config, substitute charge overrides, and evaluate
+/// the formula with the live possible-CPU count.
+///
+/// Collector startup and the test-only budget harness enter
+/// here alike, below admission: startup always passes empty
+/// overrides (no shipped flag or variable reaches them), and
+/// the harness passes its parsed substitutions. Declared
+/// per-CPU charges always scale by the live count, never by
+/// an override.
+pub fn budget_gate(cfg: &CollectorConfig, overrides: &[(BudgetLoader, u64)]) -> BudgetVerdict {
+    let mut selected = Vec::new();
+    if cfg.has_attempt {
+        selected.push(BudgetLoader::Ordinary);
+    }
+    if cfg.has_journal {
+        selected.push(BudgetLoader::Journal);
+    }
+    if cfg.has_lifetimes && !cfg.lifetimes_cell.is_empty() {
+        selected.push(BudgetLoader::Lifetimes);
+    }
+    if !cfg.census_cell.is_empty() && !cfg.journal_only {
+        selected.push(BudgetLoader::DirectMap);
+    }
+    let cpus = super::budget::possible_cpus();
+    let mut verdict = super::budget::evaluate_budget(&selected, cpus);
+    if !overrides.is_empty() {
+        let mut total = 0u64;
+        for loader in &verdict.loaders {
+            let nonpercpu = overrides
+                .iter()
+                .find(|(id, _)| id == loader)
+                .map(|(_, charge)| *charge)
+                .unwrap_or_else(|| loader.declared_nonpercpu());
+            total = total.saturating_add(nonpercpu);
+            total = total.saturating_add(loader.declared_percpu().saturating_mul(cpus));
+        }
+        verdict.total = total;
+        verdict.fit = total <= super::budget::BUDGET_CEILING_BYTES;
+    }
+    verdict
 }
 
 impl Collector {
@@ -1983,13 +2027,20 @@ impl Collector {
                 trusted: false,
             };
         }
+        // The aggregate-budget refusal carries its frozen
+        // code; every other startup refusal stays codeless.
+        let code = if reason.starts_with(super::budget::AGGREGATE_OVER_BUDGET) {
+            super::budget::AGGREGATE_OVER_BUDGET.to_string()
+        } else {
+            String::new()
+        };
         RunResult {
             exit_code: EXIT_REFUSAL,
             end_reason: "unknown".to_string(),
             outcome: "refused".to_string(),
             diagnostic: reason,
             fix: String::new(),
-            code: String::new(),
+            code,
             unknown: false,
             trusted: false,
         }
@@ -2097,6 +2148,23 @@ impl Collector {
         self.start_ns = clock.now();
         self.max_persisted_ts = self.start_ns;
         self.session_id = format!("cap-{}-{}", format_u64(self.start_ns), self.cfg.pid);
+        // Aggregate-budget guard: evaluate from declared
+        // geometry before any loader call. The diagnostic
+        // line (mode-gated) precedes every loader marker;
+        // over budget refuses here with zero loader runs.
+        let verdict = budget_gate(&self.cfg, &[]);
+        let diagnostic = super::budget::diagnostic_mode();
+        if diagnostic {
+            super::budget::emit_guard(&mut std::io::stderr(), &verdict);
+        }
+        if !verdict.fit {
+            return format!(
+                "{}: total {} exceeds ceiling {}",
+                super::budget::AGGREGATE_OVER_BUDGET,
+                verdict.total,
+                verdict.ceiling,
+            );
+        }
         if self.cfg.has_journal {
             self.journal_data = JournalCapture::new(
                 self.start_ns.max(1),
@@ -2106,14 +2174,14 @@ impl Collector {
                 self.cfg.journal_callers,
             );
             if self.cfg.journal_only {
-                let prepared = journal.prepare(&encode_journal_control(
-                    self.journal_data.session.epoch,
-                    0,
-                    0,
-                    false,
-                    false,
-                    self.cfg.journal_callers,
-                ));
+                let epoch = self.journal_data.session.epoch;
+                let callers = self.cfg.journal_callers;
+                let prepared = enter_loader(
+                    BudgetLoader::Journal,
+                    &mut std::io::stderr(),
+                    diagnostic,
+                    || journal.prepare(&encode_journal_control(epoch, 0, 0, false, false, callers)),
+                );
                 if !prepared.ok {
                     return prepared.message;
                 }
@@ -2141,7 +2209,12 @@ impl Collector {
             if !opened.ok {
                 return format!("open: {}", opened.message);
             }
-            let loaded = kernel.load();
+            let loaded = enter_loader(
+                BudgetLoader::Ordinary,
+                &mut std::io::stderr(),
+                diagnostic,
+                || kernel.load(),
+            );
             if !loaded.ok {
                 return format!("load: {}", loaded.message);
             }
@@ -2304,27 +2377,27 @@ impl Collector {
         // load, and lifetimes prepares last. Journal-only keeps
         // its early prepare above.
         if self.cfg.has_journal && !self.cfg.journal_only {
-            let prepared = journal.prepare(&encode_journal_control(
-                self.journal_data.session.epoch,
-                0,
-                0,
-                false,
-                false,
-                self.cfg.journal_callers,
-            ));
+            let epoch = self.journal_data.session.epoch;
+            let callers = self.cfg.journal_callers;
+            let prepared = enter_loader(
+                BudgetLoader::Journal,
+                &mut std::io::stderr(),
+                diagnostic,
+                || journal.prepare(&encode_journal_control(epoch, 0, 0, false, false, callers)),
+            );
             if !prepared.ok {
                 return prepared.message;
             }
         }
         if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
             self.lifetimes_data = LifetimesCapture::new();
-            let prepared = lifetimes.prepare(&encode_lifetimes_control(
-                self.start_ns.max(1),
-                0,
-                0,
-                false,
-                false,
-            ));
+            let epoch = self.start_ns.max(1);
+            let prepared = enter_loader(
+                BudgetLoader::Lifetimes,
+                &mut std::io::stderr(),
+                diagnostic,
+                || lifetimes.prepare(&encode_lifetimes_control(epoch, 0, 0, false, false)),
+            );
             if !prepared.ok {
                 return prepared.message;
             }

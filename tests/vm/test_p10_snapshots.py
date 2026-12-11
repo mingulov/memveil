@@ -498,6 +498,63 @@ def test_journal_rows_pin_profile_selection_before_generic_arms():
     assert 'J_CAPS="conversion-journal"' in branch, branch
 
 
+def test_lifetimes_rows_pin_selection_before_generic_arms():
+    # The four lifetimes rows match explicit arms ahead of
+    # the generic id rows: default rows omit --profile so
+    # the reference scan refuses binding, SNP rows name the
+    # staged lifetimes profile path so the runtime leg
+    # refuses without SNP evidence, and mixed rows pair
+    # the journal with lifetimes under a distinct
+    # --journal-profile selection.
+    text = _script_text()
+    explicit = "refuse-lifetimes-default|refuse-lifetimes-snp|" \
+        "refuse-mixed-lifetimes-default|refuse-mixed-lifetimes-snp"
+    assert explicit in text, "lifetimes rows need explicit arms"
+    generic = '        refuse-mixed-*)\n            SEL='
+    assert text.index(explicit) < text.index(generic), \
+        "explicit lifetimes arms sort ahead of the generic mixed arm"
+    branch = text[text.index(explicit):text.index(generic, text.index(explicit))]
+    assert 'L_PROFILE=""' in branch, branch
+    assert '"--profile $SHARE/$LT_PROFILE_PATH"' in branch, branch
+    assert '"--journal-profile $SNP_PROFILE_ID"' in branch, branch
+    assert 'L_CAPS="conversion-journal,object-lifetimes"' in branch, branch
+    assert 'L_CAPS="object-lifetimes"' in branch, branch
+
+
+def test_lifetimes_snp_path_matches_shipped_profile():
+    # The script's lifetimes path names the shipped file: a
+    # renamed profile without a script update fails here
+    # instead of staging a file the rows never select.
+    import re
+
+    text = _script_text()
+    match = re.search(r'^LT_PROFILE_PATH="([^"]+)"$', text, re.M)
+    assert match, "script must pin LT_PROFILE_PATH"
+    staged = REPO / match.group(1)
+    assert staged.is_file(), "no shipped profile for %s" % match.group(1)
+
+
+def test_input_digests_cover_lifetimes_profile_and_harness():
+    # The guest re-records the staged lifetimes profile and
+    # the harness binary beside the ordinary inputs, so the
+    # host comparison binds the exact bytes the rows used.
+    text = _script_text()
+    assert "profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json" in text
+    assert "memveil-budget-harness" in text
+
+
+def test_budget_rows_drive_harness_and_diag_record():
+    # The budget rows run the staged harness below
+    # admission (over-budget refusal plus fit timelines)
+    # and one diagnostic-mode attempt record: no
+    # workload, no oracle, stderr timelines judged
+    # host-side.
+    text = _script_text()
+    assert "harness-over-budget|harness-fit|diag-record-attempt" in text
+    assert "--override-charge ordinary=2147483648" in text
+    assert "MEMVEIL_BUDGET_DIAG=1" in text
+
+
 def test_journal_snp_id_matches_shipped_profile():
     # The script's production id names the shipped file: a
     # renamed profile without a script update fails here

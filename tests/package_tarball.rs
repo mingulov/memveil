@@ -443,7 +443,14 @@ fn mismatched_bpf_inputs_refuse() {
     let tmp = h::scratch("bpf-mismatch");
     let doctored = tmp.join("bpf");
     fs::create_dir_all(&doctored).unwrap();
-    for channel in ["attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes"] {
+    for channel in [
+        "attempt",
+        "lifecycle",
+        "copy",
+        "journal",
+        "direct-map",
+        "lifetimes",
+    ] {
         let name = format!("memveil-ebpf-{channel}");
         let mut bytes = fs::read(out.join(&name)).unwrap();
         if channel == "copy" {
@@ -821,10 +828,14 @@ fn planted_loadable_section_refuses() {
     let dumped_text = String::from_utf8_lossy(&dumped.stdout).into_owned();
     let rows: Vec<&str> = dumped_text.lines().collect();
     assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
-    for (row, channel) in rows
-        .iter()
-        .zip(["attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes"])
-    {
+    for (row, channel) in rows.iter().zip([
+        "attempt",
+        "lifecycle",
+        "copy",
+        "journal",
+        "direct-map",
+        "lifetimes",
+    ]) {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
         assert_eq!(name, channel);
         assert_eq!(
@@ -884,10 +895,14 @@ fn embedded_manifest_matches_bpf_dir() {
     let text = String::from_utf8(proc.stdout).expect("manifest is UTF-8");
     let rows: Vec<&str> = text.lines().collect();
     assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
-    for (row, channel) in rows
-        .iter()
-        .zip(["attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes"])
-    {
+    for (row, channel) in rows.iter().zip([
+        "attempt",
+        "lifecycle",
+        "copy",
+        "journal",
+        "direct-map",
+        "lifetimes",
+    ]) {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
         assert_eq!(name, channel);
         assert_eq!(
@@ -1616,10 +1631,14 @@ fn staged_binary_exec_split_refuses() {
     let dumped_text = String::from_utf8_lossy(&dumped.stdout).into_owned();
     let rows: Vec<&str> = dumped_text.lines().collect();
     assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
-    for (row, channel) in rows
-        .iter()
-        .zip(["attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes"])
-    {
+    for (row, channel) in rows.iter().zip([
+        "attempt",
+        "lifecycle",
+        "copy",
+        "journal",
+        "direct-map",
+        "lifetimes",
+    ]) {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
         assert_eq!(name, channel);
         let want = if channel == "copy" {
@@ -2079,10 +2098,16 @@ fn swapped_bpf_inputs_refuse() {
         let tmp = h::scratch(&format!("bpf-{leaf}"));
         let renamed = tmp.join("bpf");
         fs::create_dir_all(&renamed).unwrap();
-        for (channel, source) in
-            ["attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes"]
-                .iter()
-                .zip(sources.iter())
+        for (channel, source) in [
+            "attempt",
+            "lifecycle",
+            "copy",
+            "journal",
+            "direct-map",
+            "lifetimes",
+        ]
+        .iter()
+        .zip(sources.iter())
         {
             let bytes = fs::read(out.join(format!("memveil-ebpf-{source}"))).unwrap();
             fs::write(renamed.join(format!("memveil-ebpf-{channel}")), &bytes).unwrap();

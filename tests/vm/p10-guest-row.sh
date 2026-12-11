@@ -540,7 +540,12 @@ mkdir -p "$WORK" "$OUT" || fail "cannot create $WORK"
     fail "staged journal candidate missing"
 [ -f "$SHARE/profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json" ] || \
     fail "staged journal production profile missing"
+[ -f "$SHARE/profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json" ] || \
+    fail "staged lifetimes SNP profile missing"
+[ -f "$SHARE/memveil-budget-harness" ] || \
+    fail "staged budget harness missing"
 SNP_PROFILE_ID="linux-7.0.14-x86-journal-snp"
+LT_PROFILE_PATH="profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json"
 
 # 1. Identity and input digests (recorded, judged host-side).
 uname -r > "$OUT/identity-release" || fail "uname failed"
@@ -569,10 +574,11 @@ else
     echo "absent" > "$OUT/identity-config-sha256"
 fi
 (
-    cd "$SHARE" && sha256sum memveil memveil_dma_oracle.ko memveil_exposure_oracle.ko \
+    cd "$SHARE" && sha256sum memveil memveil-budget-harness memveil_dma_oracle.ko memveil_exposure_oracle.ko \
         profiles/battery-profile.json profiles/manifest.txt \
         profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json \
         profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json \
+        profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json \
         p10-guest-row.sh scratch-expect
 ) > "$OUT/input-digests" || fail "input digest failed"
 
@@ -584,6 +590,9 @@ case "$ROW" in
         NEED_ORACLE=0
         ;;
     refuse-*)
+        NEED_ORACLE=0
+        ;;
+    harness-over-budget|harness-fit|diag-record-attempt)
         NEED_ORACLE=0
         ;;
     *)
@@ -1772,6 +1781,65 @@ else
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
             CODE=$?
             snap_mapping_inputs after
+            ;;
+        refuse-lifetimes-default|refuse-lifetimes-snp|refuse-mixed-lifetimes-default|refuse-mixed-lifetimes-snp)
+            # Pinned lifetimes refusals (explicit arms ahead of
+            # the generic id rows): default rows omit
+            # --profile so the reference scan refuses
+            # binding, while SNP rows name the staged
+            # lifetimes profile path so the runtime leg
+            # refuses without SNP evidence on this
+            # ordinary host. Mixed rows pair the journal
+            # with lifetimes; the journal leg binds
+            # distinctly and refuses first.
+            L_JPROFILE=""
+            case "$ROW" in
+                *-default) L_PROFILE="" ; L_JPROFILE="" ;;
+                *) L_PROFILE="--profile $SHARE/$LT_PROFILE_PATH" ;;
+            esac
+            case "$ROW" in
+                refuse-mixed-lifetimes-snp) L_JPROFILE="--journal-profile $SNP_PROFILE_ID" ; L_CAPS="conversion-journal,object-lifetimes" ;;
+                refuse-mixed-*) L_CAPS="conversion-journal,object-lifetimes" ;;
+                *) L_CAPS="object-lifetimes" ;;
+            esac
+            # shellcheck disable=SC2086
+            strace -f -qq -e trace="$STRACE_CLASSES" -s 256 \
+                -o "$OUT/strace.log" "$SHARE/memveil" record \
+                --profiles-dir "$SHARE/profiles" $L_PROFILE $L_JPROFILE \
+                --duration 5 --output "$CAP" \
+                --capability "$L_CAPS" \
+                > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+            CODE=$?
+            ;;
+        harness-over-budget|harness-fit|diag-record-attempt)
+            # Budget rows: the harness enters shared startup
+            # below admission (no profiles, no attach, no
+            # BPF), while the diag row records attempts with
+            # the diagnostic mode armed. No workload, no
+            # oracle, no strace: the stderr timelines are
+            # the evidence, judged host-side.
+            case "$ROW" in
+                harness-over-budget)
+                    MEMVEIL_BUDGET_DIAG=1 "$SHARE/memveil-budget-harness" \
+                        --loaders ordinary,journal,lifetimes \
+                        --override-charge ordinary=2147483648 \
+                        > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+                    CODE=$?
+                    ;;
+                harness-fit)
+                    MEMVEIL_BUDGET_DIAG=1 "$SHARE/memveil-budget-harness" \
+                        --loaders ordinary,journal,lifetimes \
+                        > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+                    CODE=$?
+                    ;;
+                diag-record-attempt)
+                    # shellcheck disable=SC2086
+                    MEMVEIL_BUDGET_DIAG=1 $RECORD_ARGV --duration 8 \
+                        --output "$CAP" \
+                        > "$OUT/record.stdout" 2> "$OUT/record.stderr"
+                    CODE=$?
+                    ;;
+            esac
             ;;
         refuse-mixed-journal-default|refuse-mixed-journal-snp|refuse-journal-default|refuse-journal-snp)
             # Pinned journal refusals (explicit arms ahead of

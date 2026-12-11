@@ -594,3 +594,26 @@ fn frozen_sbom_binds_full_payload_once() {
     .expect_err("overwrite must fail");
     assert!(err.contains("refusing to overwrite"), "{err}");
 }
+
+#[test]
+fn budget_harness_excluded_from_packages() {
+    // The test-only harness binary (charge override plus
+    // admission bypass) must never ship: no member of any
+    // format carries it.
+    let (deb, rpm, bundle) = packages();
+    for member in h::tar_members(&bundle) {
+        assert!(
+            !member.name.contains("budget-harness"),
+            "tarball ships {}",
+            member.name
+        );
+    }
+    let (files, _dirs) = h::deb_listing(&deb);
+    for name in files.keys() {
+        assert!(!name.contains("budget-harness"), "deb ships {name}");
+    }
+    let db = h::scratch("rpm-harness-excluded").join("rpmdb");
+    for name in h::rpm_listing(&rpm, &db) {
+        assert!(!name.contains("budget-harness"), "rpm ships {name}");
+    }
+}
