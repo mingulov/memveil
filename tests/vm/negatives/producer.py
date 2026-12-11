@@ -72,8 +72,8 @@ PINNED_INPUTS = {
         "657c8d393a73b47d61d0cde44129f255f73fdc5d72d115830"
         "d7ecd1ca0f51c63",
     "crates/ebpf-common/src/lib.rs":
-        "e0a97c8cc684d5cce8d5a8ce9a4f8b387abce04d72a183e8"
-        "2ba9b92060319d1c",
+        "41621816ea862a24db7f3561ed39562398aadf5f07c7a5b02"
+        "bca12e97e331cac",
     "crates/ebpf-common/Cargo.toml":
         "e59200948711141d02dd44718c9e00bceee5cd3c7ffd22077"
         "5af9b70ba0d19e8",
