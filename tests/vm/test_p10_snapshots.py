@@ -694,6 +694,25 @@ def test_hammer_worker_propagates_failures(tmp_path):
     assert "result=failed" in ops.read_text(), ops.read_text()
 
 
+def test_census_smoke_row_brackets_directmap_inputs():
+    # The census smoke row brackets its record with
+    # direct-map oracle snapshots like the mapping row,
+    # so the host span-binds the idle pair against
+    # independent truth. The recorder exit banks before
+    # the after-snapshot (never the snapshot status).
+    # Fails while the census branch records unbracketed.
+    text = _script_text()
+    start = text.index("        census)")
+    branch = text[start:text.index("            ;;", start)]
+    assert "snap_directmap_inputs before" in branch, branch
+    assert "snap_directmap_inputs after" in branch, branch
+    before = branch.index("snap_directmap_inputs before")
+    record = branch.index("$RECORD_ARGV")
+    banked = branch.index("CODE=$?")
+    after = branch.index("snap_directmap_inputs after")
+    assert before < record < banked < after, branch
+
+
 def test_hammer_parent_propagates_worker_status():
     # The hammer parent banks the worker exit and fails the
     # row on worker failure (never `wait || true`), and
