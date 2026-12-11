@@ -152,8 +152,10 @@ short pointer so the kernel command line never truncates.
   with `--capability`, no module, no tracepoint. The
   `census` row is smoke evidence only: pool-sweep
   acceptance runs on the `census-pressure` row and
-  traversal acceptance on the `census-directmap` rows.
-  The `mapping` row brackets
+  traversal acceptance on the `census-directmap` rows;
+  its idle pair still span-binds against DirectMap/iomem
+  brackets exported before and after the record. The
+  `mapping` row brackets
   the record with independent oracle snapshots of every
   scan input (`/proc/iomem` text plus PCI and DAX sysfs
   listings, before and after); the host judges the
@@ -399,7 +401,9 @@ short pointer so the kernel command line never truncates.
   `oracle-dax-*` (mapping and context rows),
   `oracle-swaps-*` + `oracle-*-before/after` +
   `timeline` (context row), `oracle-pool-before/after`
-  (pressure row), `oracle-directmap-before/share/after`
+  (pressure row), `oracle-directmap-before/after` +
+  `oracle-iomem-ram-before/after` (smoke row),
+  `oracle-directmap-before/share/after`
   + `oracle-iomem-ram-*` + `oracle-ledger-share/restore`
   + `oracle-epoch` + `oracle-kfence` + `timeline`
   (direct-map row), `oracle-hammer` +

@@ -1746,11 +1746,17 @@ else
     # 3. Snapshot and refusal rows: foreground record, no workload.
     case "$ROW" in
         census)
+            # Direct-map inputs bracket the record like the
+            # mapping row: the host span-binds the idle pair
+            # against these independent snapshots. The
+            # recorder exit banks before the after-snapshot.
+            snap_directmap_inputs before
             # shellcheck disable=SC2086
             $RECORD_ARGV --duration 12 --output "$CAP" \
                 --capability census \
                 > "$OUT/record.stdout" 2> "$OUT/record.stderr"
             CODE=$?
+            snap_directmap_inputs after
             ;;
         mapping)
             # Oracle inputs bracket the record: the host
