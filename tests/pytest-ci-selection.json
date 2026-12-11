@@ -71,6 +71,7 @@
     "tests/exposure/test_execution_rows.py",
     "tests/exposure/test_exposure_compare.py",
     "tests/exposure/test_lineage.py",
+    "tests/exposure/test_lifetimes.py",
     "tests/exposure/test_mappings.py",
     "tests/exposure/test_platforms.py",
     "tests/exposure/test_policy.py",

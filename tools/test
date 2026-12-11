@@ -1286,7 +1286,11 @@ suite_iterator() {
 
 suite_exposure_lineage() {
     python3 -m pytest "$ROOT/tests/exposure/test_lineage.py" -q || return 1
-    fast_cargo test --locked --test exposure_lineage
+    python3 -m pytest "$ROOT/tests/exposure/test_lifetimes.py" -q || return 1
+    fast_cargo test --locked --test exposure_lineage || return 1
+    fast_cargo test --locked --test lifetimes_resolver || return 1
+    fast_cargo test --locked --test lifetimes_cli || return 1
+    fast_cargo test --locked --test budget_harness
 }
 
 suite_exposure_dma() {
