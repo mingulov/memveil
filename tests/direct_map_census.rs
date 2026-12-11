@@ -691,10 +691,12 @@ fn split_walk_coverage_mismatch_grades_incomplete() {
 #[test]
 fn failed_counter_restore_refuses_rollback() {
     // A faulted chunk restores its counter snapshot; when the
-    // restore itself fails, the rollback reports failure so the
-    // sweep refuses instead of retaining polluted totals. Fails
-    // while no fallible restore exists.
-    use memveil::capture::direct_map::CounterRestore;
+    // restore itself fails, the rollback decision refuses so the
+    // sweep refuses instead of retaining polluted totals. The
+    // doubles drive the product rollback-or-refuse decision
+    // (never their own trait methods directly). Fails while no
+    // fallible rollback decision exists.
+    use memveil::capture::direct_map::{CounterRestore, rollback_traversal_counters};
     struct FailingStore {
         writes: u64,
     }
@@ -714,10 +716,16 @@ fn failed_counter_restore_refuses_rollback() {
         }
     }
     let mut failing = FailingStore { writes: 0 };
-    assert!(!failing.restore(&[1, 2, 3, 4, 5, 6]));
+    assert_eq!(
+        rollback_traversal_counters(&mut failing, &[1, 2, 3, 4, 5, 6]),
+        Err("counter-restore-refused")
+    );
     assert_eq!(failing.writes, 1);
     let mut exact = ExactStore { held: [0; 6] };
-    assert!(exact.restore(&[1, 2, 3, 4, 5, 6]));
+    assert_eq!(
+        rollback_traversal_counters(&mut exact, &[1, 2, 3, 4, 5, 6]),
+        Ok(())
+    );
     assert_eq!(exact.held, [1, 2, 3, 4, 5, 6]);
 }
 
