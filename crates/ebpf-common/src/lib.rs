@@ -1037,6 +1037,193 @@ pub fn decode_dm_counts(raw: &[u8]) -> Option<[u64; MV_DM_CNT_LEN]> {
     Some(out)
 }
 
+/* Lifetimes v1 wire format: 72 bytes, little-endian, packed. */
+/// Lifetime record length in bytes.
+pub const MV_LT_LEN: usize = 72;
+/// Lifetime magic (`"MVLT"`).
+pub const MV_LT_MAGIC: u32 = 0x544C_564D;
+/// Lifetime version.
+pub const MV_LT_VERSION: u16 = 1;
+/// Lifetime transitions.
+pub const MV_LT_CREATED: u16 = 1;
+pub const MV_LT_LIVE: u16 = 2;
+pub const MV_LT_RELEASED: u16 = 3;
+pub const MV_LT_QUARANTINED: u16 = 4;
+/// Lifetime directions: share (decrypt) and restore (encrypt).
+pub const MV_LT_DIR_SHARE: u16 = 1;
+pub const MV_LT_DIR_RESTORE: u16 = 2;
+/// Largest assignable token and generation (0 marks unattributable).
+pub const MV_LT_ID_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFE;
+/// Lifetime field offsets.
+pub const MV_LT_OFF_MAGIC: usize = 0;
+pub const MV_LT_OFF_VERSION: usize = 4;
+pub const MV_LT_OFF_TRANSITION: usize = 6;
+pub const MV_LT_OFF_FLAGS: usize = 8;
+pub const MV_LT_OFF_DIR: usize = 10;
+pub const MV_LT_OFF_SEQ: usize = 12;
+pub const MV_LT_OFF_ENTRY_NS: usize = 20;
+pub const MV_LT_OFF_EXIT_NS: usize = 28;
+pub const MV_LT_OFF_TOKEN: usize = 36;
+pub const MV_LT_OFF_GENERATION: usize = 44;
+pub const MV_LT_OFF_EPOCH: usize = 52;
+pub const MV_LT_OFF_PAGES: usize = 60;
+pub const MV_LT_OFF_RESULT: usize = 64;
+pub const MV_LT_OFF_RESERVED0: usize = 68;
+pub const MV_LT_OFF_RESERVED1: usize = 70;
+
+/// Wire lifetime record: exactly 72 bytes, packed. Fields are
+/// unaligned; read them with `addr_of!` plus `read_unaligned`.
+#[repr(C, packed)]
+pub struct LifetimeRecord {
+    /// Magic, must equal [`MV_LT_MAGIC`].
+    pub magic: u32,
+    /// Version, must equal [`MV_LT_VERSION`].
+    pub version: u16,
+    /// Transition, one of `MV_LT_*`.
+    pub transition: u16,
+    /// Flags, reserved, must be zero.
+    pub flags: u16,
+    /// Direction, [`MV_LT_DIR_SHARE`] or [`MV_LT_DIR_RESTORE`].
+    pub dir: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp.
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Opaque object token (0 marks unattributable).
+    pub token: u64,
+    /// Reuse generation (0 exactly when the token is 0).
+    pub generation: u64,
+    /// Capture admission epoch.
+    pub epoch: u64,
+    /// Signed native requested pages.
+    pub pages: i32,
+    /// Signed native wrapper result.
+    pub result: i32,
+    /// Reserved, must be zero.
+    pub reserved0: u16,
+    /// Reserved, must be zero.
+    pub reserved1: u16,
+}
+
+impl LifetimeRecord {
+    /// Wire length in bytes.
+    pub const LEN: usize = MV_LT_LEN;
+}
+
+/// Decoded lifetime fields (host struct, not wire layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lifetime {
+    /// Transition, one of `MV_LT_*`.
+    pub transition: u16,
+    /// Direction, [`MV_LT_DIR_SHARE`] or [`MV_LT_DIR_RESTORE`].
+    pub dir: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp.
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Opaque object token (0 marks unattributable).
+    pub token: u64,
+    /// Reuse generation (0 exactly when the token is 0).
+    pub generation: u64,
+    /// Capture admission epoch.
+    pub epoch: u64,
+    /// Signed native requested pages.
+    pub pages: i32,
+    /// Signed native wrapper result.
+    pub result: i32,
+}
+
+/// Encode one lifetime record to wire bytes.
+pub fn encode_lifetime(lt: &Lifetime) -> [u8; MV_LT_LEN] {
+    let mut out = [0u8; MV_LT_LEN];
+    out[MV_LT_OFF_MAGIC..MV_LT_OFF_MAGIC + 4].copy_from_slice(&MV_LT_MAGIC.to_le_bytes());
+    out[MV_LT_OFF_VERSION..MV_LT_OFF_VERSION + 2].copy_from_slice(&MV_LT_VERSION.to_le_bytes());
+    out[MV_LT_OFF_TRANSITION..MV_LT_OFF_TRANSITION + 2]
+        .copy_from_slice(&lt.transition.to_le_bytes());
+    out[MV_LT_OFF_FLAGS..MV_LT_OFF_FLAGS + 2].copy_from_slice(&0u16.to_le_bytes());
+    out[MV_LT_OFF_DIR..MV_LT_OFF_DIR + 2].copy_from_slice(&lt.dir.to_le_bytes());
+    out[MV_LT_OFF_SEQ..MV_LT_OFF_SEQ + 8].copy_from_slice(&lt.seq.to_le_bytes());
+    out[MV_LT_OFF_ENTRY_NS..MV_LT_OFF_ENTRY_NS + 8].copy_from_slice(&lt.entry_ns.to_le_bytes());
+    out[MV_LT_OFF_EXIT_NS..MV_LT_OFF_EXIT_NS + 8].copy_from_slice(&lt.exit_ns.to_le_bytes());
+    out[MV_LT_OFF_TOKEN..MV_LT_OFF_TOKEN + 8].copy_from_slice(&lt.token.to_le_bytes());
+    out[MV_LT_OFF_GENERATION..MV_LT_OFF_GENERATION + 8]
+        .copy_from_slice(&lt.generation.to_le_bytes());
+    out[MV_LT_OFF_EPOCH..MV_LT_OFF_EPOCH + 8].copy_from_slice(&lt.epoch.to_le_bytes());
+    out[MV_LT_OFF_PAGES..MV_LT_OFF_PAGES + 4].copy_from_slice(&lt.pages.to_le_bytes());
+    out[MV_LT_OFF_RESULT..MV_LT_OFF_RESULT + 4].copy_from_slice(&lt.result.to_le_bytes());
+    out
+}
+
+fn read_le_i32(buf: &[u8], off: usize) -> i32 {
+    i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+}
+
+/// Decode and strictly validate one 72-byte lifetime record.
+pub fn decode_lifetime(buf: &[u8]) -> Result<Lifetime, DecodeError> {
+    if buf.len() < MV_LT_OFF_VERSION + 2 {
+        return Err(DecodeError::Short);
+    }
+    if read_le32(buf, MV_LT_OFF_MAGIC) != MV_LT_MAGIC {
+        return Err(DecodeError::Magic);
+    }
+    if read_le16(buf, MV_LT_OFF_VERSION) != MV_LT_VERSION {
+        return Err(DecodeError::Version);
+    }
+    if buf.len() < MV_LT_LEN {
+        return Err(DecodeError::Short);
+    }
+    if buf.len() > MV_LT_LEN {
+        return Err(DecodeError::Long);
+    }
+    let transition = read_le16(buf, MV_LT_OFF_TRANSITION);
+    if transition != MV_LT_CREATED
+        && transition != MV_LT_LIVE
+        && transition != MV_LT_RELEASED
+        && transition != MV_LT_QUARANTINED
+    {
+        return Err(DecodeError::Kind);
+    }
+    if read_le16(buf, MV_LT_OFF_FLAGS) != 0 {
+        return Err(DecodeError::Flags);
+    }
+    let dir = read_le16(buf, MV_LT_OFF_DIR);
+    if dir != MV_LT_DIR_SHARE && dir != MV_LT_DIR_RESTORE {
+        return Err(DecodeError::Dir);
+    }
+    if read_le16(buf, MV_LT_OFF_RESERVED0) != 0 || read_le16(buf, MV_LT_OFF_RESERVED1) != 0 {
+        return Err(DecodeError::Pad);
+    }
+    let token = read_le64(buf, MV_LT_OFF_TOKEN);
+    let generation = read_le64(buf, MV_LT_OFF_GENERATION);
+    if token == 0 {
+        // The unattributable marker: zero token, zero
+        // generation, quarantined transition, nothing else.
+        if generation != 0 || transition != MV_LT_QUARANTINED {
+            return Err(DecodeError::Flags);
+        }
+    } else {
+        if token > MV_LT_ID_MAX || generation == 0 || generation > MV_LT_ID_MAX {
+            return Err(DecodeError::Range);
+        }
+    }
+    Ok(Lifetime {
+        transition,
+        dir,
+        seq: read_le64(buf, MV_LT_OFF_SEQ),
+        entry_ns: read_le64(buf, MV_LT_OFF_ENTRY_NS),
+        exit_ns: read_le64(buf, MV_LT_OFF_EXIT_NS),
+        token,
+        generation,
+        epoch: read_le64(buf, MV_LT_OFF_EPOCH),
+        pages: read_le_i32(buf, MV_LT_OFF_PAGES),
+        result: read_le_i32(buf, MV_LT_OFF_RESULT),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1599,6 +1786,116 @@ mod tests {
         assert_eq!(counts[MV_DM_CNT_ENC], 50);
         assert_eq!(counts[MV_DM_CNT_CALLS], 60);
         assert!(decode_dm_counts(&raw[..47]).is_none());
+    }
+
+    #[test]
+    fn lifetime_size_and_offsets() {
+        assert_eq!(core::mem::size_of::<LifetimeRecord>(), 72);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, magic), 0);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, version), 4);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, transition), 6);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, flags), 8);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, dir), 10);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, seq), 12);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, entry_ns), 20);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, exit_ns), 28);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, token), 36);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, generation), 44);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, epoch), 52);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, pages), 60);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, result), 64);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, reserved0), 68);
+        assert_eq!(core::mem::offset_of!(LifetimeRecord, reserved1), 70);
+        assert_eq!(LifetimeRecord::LEN, MV_LT_LEN);
+    }
+
+    fn lifetime_sample() -> Lifetime {
+        Lifetime {
+            transition: MV_LT_LIVE,
+            dir: MV_LT_DIR_SHARE,
+            seq: 11,
+            entry_ns: 100,
+            exit_ns: 150,
+            token: 7,
+            generation: 2,
+            epoch: 9,
+            pages: 4,
+            result: 0,
+        }
+    }
+
+    #[test]
+    fn lifetime_roundtrip() {
+        let sample = lifetime_sample();
+        let bytes = encode_lifetime(&sample);
+        assert_eq!(bytes.len(), MV_LT_LEN);
+        assert_eq!(decode_lifetime(&bytes).expect("decodes"), sample);
+        // The unattributable marker round-trips exactly.
+        let marker = Lifetime {
+            transition: MV_LT_QUARANTINED,
+            dir: MV_LT_DIR_RESTORE,
+            seq: 12,
+            entry_ns: 200,
+            exit_ns: 260,
+            token: 0,
+            generation: 0,
+            epoch: 9,
+            pages: 8,
+            result: -5,
+        };
+        let bytes = encode_lifetime(&marker);
+        assert_eq!(decode_lifetime(&bytes).expect("marker decodes"), marker);
+    }
+
+    #[test]
+    fn lifetime_rejects_faults() {
+        let good = encode_lifetime(&lifetime_sample());
+        let mut bad = good;
+        bad[MV_LT_OFF_MAGIC] ^= 0xff;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Magic));
+        let mut bad = good;
+        bad[MV_LT_OFF_VERSION] ^= 0xff;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Version));
+        assert_eq!(
+            decode_lifetime(&good[..MV_LT_LEN - 1]),
+            Err(DecodeError::Short)
+        );
+        let mut long = Vec::from(good);
+        long.push(0);
+        assert_eq!(decode_lifetime(&long), Err(DecodeError::Long));
+        let mut bad = good;
+        bad[MV_LT_OFF_TRANSITION] = 9;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Kind));
+        let mut bad = good;
+        bad[MV_LT_OFF_FLAGS] = 1;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Flags));
+        let mut bad = good;
+        bad[MV_LT_OFF_DIR] = 3;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Dir));
+        let mut bad = good;
+        bad[MV_LT_OFF_RESERVED1] = 1;
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Pad));
+        // Zero token with a nonzero generation is incoherent.
+        let mut bad = good;
+        bad[MV_LT_OFF_TOKEN..MV_LT_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Flags));
+        // Zero token with a non-quarantine transition likewise.
+        let bad = encode_lifetime(&Lifetime {
+            transition: MV_LT_LIVE,
+            token: 0,
+            generation: 0,
+            ..lifetime_sample()
+        });
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Flags));
+        // Generations past the max refuse.
+        let mut bad = good;
+        bad[MV_LT_OFF_GENERATION..MV_LT_OFF_GENERATION + 8]
+            .copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Range));
+        // Zero generation with a live token refuses.
+        let mut bad = good;
+        bad[MV_LT_OFF_GENERATION..MV_LT_OFF_GENERATION + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_lifetime(&bad), Err(DecodeError::Range));
     }
 
     #[test]

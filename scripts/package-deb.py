@@ -95,6 +95,7 @@ BPF_OBJECTS = (
     "swiotlb_copy.bpf.o",
     "conversion_journal.bpf.o",
     "direct_map.bpf.o",
+    "lifetimes.bpf.o",
 )
 
 CLOSURE_LIB = "libgcc_s.so.1"

@@ -1712,6 +1712,120 @@
           "p10-host"
         ],
         "note": "Superseded by the shipped exposure-context adapter: the capability now records with test evidence, so the no-record-channel premise no longer holds; the refusal gate pins the remaining unwired ids."
+      },
+      {
+        "key": "object-lifetimes-object-lineage-sev-snp-7.2-pos",
+        "revision": 1,
+        "id": "object-lifetimes-object-lineage-sev-snp-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "object-lifetimes",
+        "source": "object-lineage",
+        "platform": "sev-snp",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:sev-snp"
+        ],
+        "note": "BLOCKED: no SNP access provided, never run. Admitted SNP positive: one owned shared-to-private lifecycle vs the native ledger with cleanup evidence; any actual failure must show quarantine plus cleanup evidence. Ordinary evidence never qualifies this cell.",
+        "evidence": {
+          "workload": "owned share-restore cycle inside the admitted SNP guest with the exposure-oracle module armed",
+          "oracle": "oracle sysfs ledger plus the native ledger with cleanup evidence, never the collector"
+        }
+      },
+      {
+        "key": "object-lifetimes-object-lineage-ordinary-linux-7.2-inapplicable",
+        "revision": 1,
+        "id": "object-lifetimes-object-lineage-ordinary-linux-7.2-inapplicable-r1",
+        "supersedes": null,
+        "capability": "object-lifetimes",
+        "source": "object-lineage",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "inapplicable",
+        "expected": {
+          "verdict": "justified-inapplicable"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Ordinary lifetimes justified-inapplicable for qualification: admission needs SNP runtime evidence, so no ordinary-guest live row qualifies. Ordinary coverage is replay, bindings, and atomic refusal only; combined recording on ordinary is not claimed in any mode.",
+        "evidence": {
+          "workload": "selection, binding, and refusal rows on the ordinary host beside the attempt positive control",
+          "oracle": "typed exit-3 judge with the lifetimes codes, no output, no attach, beside the admitted control"
+        }
+      },
+      {
+        "key": "object-lifetimes-object-lineage-ordinary-linux-7.2-refuse-binding",
+        "revision": 1,
+        "id": "object-lifetimes-object-lineage-ordinary-linux-7.2-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "object-lifetimes",
+        "source": "object-lineage",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "lifetimes_profile_not_admitted"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Default selection refuses at the binding leg: no reference profile declares the capability. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "record --capability object-lifetimes with default profiles, standalone and mixed with conversion-journal on the ordinary host",
+          "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
+        }
+      },
+      {
+        "key": "object-lifetimes-object-lineage-ordinary-linux-7.2-refuse-runtime",
+        "revision": 1,
+        "id": "object-lifetimes-object-lineage-ordinary-linux-7.2-refuse-runtime-r1",
+        "supersedes": null,
+        "capability": "object-lifetimes",
+        "source": "object-lineage",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-runtime",
+        "expected": {
+          "verdict": "refusal",
+          "code": "lifetimes_runtime_technology_not_bound"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "An explicit otherwise-matching SNP profile without runtime SNP evidence refuses at the runtime leg. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "record --capability object-lifetimes with the explicit SNP lifetimes profile, standalone and mixed with conversion-journal on the ordinary host",
+          "oracle": "typed exit-3 judge with the runtime-technology code, no output, no attach, and zero strace watches beside the attempt positive control"
+        }
+      },
+      {
+        "key": "object-lifetimes-object-lineage-ordinary-linux-7.2-over-budget",
+        "revision": 1,
+        "id": "object-lifetimes-object-lineage-ordinary-linux-7.2-over-budget-r1",
+        "supersedes": null,
+        "capability": "object-lifetimes",
+        "source": "object-lineage",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "over-budget",
+        "expected": {
+          "verdict": "refusal",
+          "code": "aggregate-over-budget"
+        },
+        "runner": [
+          "p10-host",
+          "offline"
+        ],
+        "note": "The harness enters shared collector startup below admission with ordinary, journal, and lifetimes selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
+        "evidence": {
+          "workload": "all-loader selection with declared over-budget charges",
+          "oracle": "guard accounting record plus loader-marker timeline"
+        }
       }
     ],
     "reservations": {
@@ -1754,6 +1868,8 @@
           "journal_percpu_bytes_per_cpu": 8,
           "directmap_maps_nonpercpu": 148,
           "directmap_percpu_bytes_per_cpu": 0,
+          "lifetimes_maps_nonpercpu": 8978680,
+          "lifetimes_percpu_bytes_per_cpu": 8,
           "note": "Near 81.3 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one."
         }
       }

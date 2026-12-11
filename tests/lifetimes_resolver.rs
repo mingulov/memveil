@@ -37,7 +37,13 @@ fn obs(
     }
 }
 
-fn jr(direction: u16, entry_ns: u64, exit_ns: u64, native_result: i32, n: u64) -> JournalCorroboration {
+fn jr(
+    direction: u16,
+    entry_ns: u64,
+    exit_ns: u64,
+    native_result: i32,
+    n: u64,
+) -> JournalCorroboration {
     JournalCorroboration {
         epoch: 7,
         direction,
@@ -49,7 +55,10 @@ fn jr(direction: u16, entry_ns: u64, exit_ns: u64, native_result: i32, n: u64) -
     }
 }
 
-fn input(observations: Vec<LifetimeObservation>, journal: Vec<JournalCorroboration>) -> ResolverInput {
+fn input(
+    observations: Vec<LifetimeObservation>,
+    journal: Vec<JournalCorroboration>,
+) -> ResolverInput {
     ResolverInput {
         observations,
         journal,
@@ -99,7 +108,10 @@ fn reuse_mints_new_generation() {
 #[test]
 fn alias_restore_stays_one_chain() {
     let out = resolve_lifetimes(&input(
-        vec![obs(9, 1, 0, 2, 1, 100, 150, 0), obs(9, 1, 1, 2, 1, 200, 250, 0)],
+        vec![
+            obs(9, 1, 0, 2, 1, 100, 150, 0),
+            obs(9, 1, 1, 2, 1, 200, 250, 0),
+        ],
         vec![jr(1, 105, 145, 0, 5), jr(1, 205, 245, 0, 6)],
     ));
     assert_eq!(out.objects.len(), 1);
@@ -123,7 +135,10 @@ fn capture_end_keeps_open_lines() {
 #[test]
 fn failed_restore_quarantines() {
     let out = resolve_lifetimes(&input(
-        vec![obs(5, 1, 0, 1, 1, 100, 150, 0), obs(5, 1, 1, 4, 2, 200, 260, -5)],
+        vec![
+            obs(5, 1, 0, 1, 1, 100, 150, 0),
+            obs(5, 1, 1, 4, 2, 200, 260, -5),
+        ],
         vec![jr(1, 105, 145, 0, 8), jr(2, 205, 255, -5, 9)],
     ));
     let only = line(&out, "lt-5", 1);
@@ -142,9 +157,10 @@ fn journal_only_yields_no_objects() {
 
 #[test]
 fn singleton_join_links_journal_evidence() {
-    let out = resolve_lifetimes(&input(vec![obs(7, 1, 0, 1, 1, 100, 150, 0)], vec![jr(
-        1, 105, 145, 0, 1,
-    )]));
+    let out = resolve_lifetimes(&input(
+        vec![obs(7, 1, 0, 1, 1, 100, 150, 0)],
+        vec![jr(1, 105, 145, 0, 1)],
+    ));
     let only = line(&out, "lt-7", 1);
     assert!(only.state_evidence.contains(&"lt-7-1-0".to_string()));
     assert!(only.state_evidence.contains(&"jr-1-0-1".to_string()));
@@ -154,9 +170,10 @@ fn singleton_join_links_journal_evidence() {
 fn contradicting_result_quarantines() {
     // Unique key but disagreeing native results: failure evidence,
     // never a proved transition.
-    let out = resolve_lifetimes(&input(vec![obs(7, 1, 0, 2, 1, 100, 150, 0)], vec![jr(
-        1, 105, 145, -5, 1,
-    )]));
+    let out = resolve_lifetimes(&input(
+        vec![obs(7, 1, 0, 2, 1, 100, 150, 0)],
+        vec![jr(1, 105, 145, -5, 1)],
+    ));
     let only = line(&out, "lt-7", 1);
     assert_eq!(only.lifecycle_status, "quarantined");
     assert!(!only.state_evidence.iter().any(|e| e.starts_with("jr-")));

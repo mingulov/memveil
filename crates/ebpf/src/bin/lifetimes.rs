@@ -1,0 +1,891 @@
+//! SPDX-License-Identifier: GPL-2.0-only
+//! MemVeil object-lifetimes BPF object: the set_memory fentry/fexit
+//! producer plus its maps, built for bpfel-unknown-none.
+//!
+//! Same four hooks as the conversion journal
+//! (`set_memory_decrypted`, `set_memory_encrypted`): entry/exit
+//! pairing per bounded task/birth/epoch/depth operation, but the
+//! retained operation feeds a per-range identity table instead of
+//! a result record. Each requested range `(start_page, pages)`
+//! owns one opaque token; the first share mints generation 1 and
+//! every share-after-release (or share-after-quarantine) mints
+//! the next generation on the same token. Exits emit MVLT v1
+//! transition records (`created`, `live`, `released`,
+//! `quarantined`) on `mv_lifetimes`.
+//!
+//! Pairing keys and range keys stay in kernel maps. The birth
+//! timestamp reads through the host-resolved `mv_lt_offs` table
+//! (aya emits no field relocations); the probe refuses pairing
+//! when the table is missing or unreasonable. No caller capture:
+//! caller evidence rides the journal leg.
+//!
+//! Emission bans: NO_ADDRESSES (no pointer, address, or offset
+//! crosses the ring — the ring carries tokens, generations,
+//! counts, timestamps, and results only), NO_FRAMES (no stack
+//! reads at all), NO_TASK_NAMES (task identity stays a
+//! transient map key).
+//!
+//! Verifier shape: the four hooks are thin stubs over BPF
+//! subprograms (`#[inline(never)]`), mirroring the journal
+//! object: counting, key build, poisoning, entry retain, and
+//! the exit transition each verify once under their own
+//! budget. Subprogram boundaries carry scalars and borrowed
+//! pointers only.
+#![no_std]
+#![no_main]
+#![feature(core_intrinsics)]
+#![allow(internal_features)]
+
+use aya_ebpf::{
+    bindings::BPF_NOEXIST,
+    helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel, generated::bpf_get_current_task_btf},
+    macros::{fentry, fexit, map},
+    maps::{Array, HashMap, PerCpuArray, RingBuf},
+    programs::{FEntryContext, FExitContext},
+    EbpfContext as _,
+};
+
+#[path = "../common.rs"]
+// Helpers used only by other channels are dead in this bin by design.
+#[allow(dead_code)]
+mod common;
+
+use crate::common::{count_cas, count_fetch_add, count_or, func_arg_cnt};
+
+/// MVLT wire magic (`MVLT` in ASCII).
+const MV_LT_MAGIC: u32 = 0x544C_564D;
+/// Fixed MVLT wire record length in bytes.
+const MV_LT_LEN: usize = 72;
+/// Wire field offsets, matching the ebpf-common table.
+const MV_LT_OFF_MAGIC: usize = 0;
+/// Wire version field offset.
+const MV_LT_OFF_VERSION: usize = 4;
+/// Wire transition field offset.
+const MV_LT_OFF_TRANSITION: usize = 6;
+/// Wire flags field offset.
+const MV_LT_OFF_FLAGS: usize = 8;
+/// Wire direction field offset.
+const MV_LT_OFF_DIRECTION: usize = 10;
+/// Wire sequence field offset.
+const MV_LT_OFF_SEQ: usize = 12;
+/// Wire entry timestamp field offset.
+const MV_LT_OFF_ENTRY_NS: usize = 20;
+/// Wire exit timestamp field offset.
+const MV_LT_OFF_EXIT_NS: usize = 28;
+/// Wire token field offset.
+const MV_LT_OFF_TOKEN: usize = 36;
+/// Wire generation field offset.
+const MV_LT_OFF_GENERATION: usize = 44;
+/// Wire epoch field offset.
+const MV_LT_OFF_EPOCH: usize = 52;
+/// Wire pages field offset.
+const MV_LT_OFF_PAGES: usize = 60;
+/// Wire native result field offset.
+const MV_LT_OFF_RESULT: usize = 64;
+/// Layout check: the trailing reserved pair ends the record.
+const _: () = assert!(MV_LT_OFF_RESULT + 4 + 4 == MV_LT_LEN);
+
+/// Wire transitions.
+const MV_LT_CREATED: u16 = 1;
+/// Live observation.
+const MV_LT_LIVE: u16 = 2;
+/// Released observation.
+const MV_LT_RELEASED: u16 = 3;
+/// Quarantined observation.
+const MV_LT_QUARANTINED_OUT: u16 = 4;
+/// Wire directions: 1 share (decrypt), 2 restore (encrypt).
+const MV_LT_DIR_SHARE: u32 = 1;
+/// Restore direction.
+const MV_LT_DIR_RESTORE: u32 = 2;
+
+/// Outstanding operations retained across task stacks.
+const MV_LT_OPERATION_CAPACITY: u64 = 4096;
+/// Tracked nesting depths per task.
+const MV_LT_NESTING_CAPACITY: u64 = 8;
+/// Lifetimes ring capacity in bytes.
+const MV_LT_RING_BYTES: u32 = 8388608;
+/// Highest assignable object token; the final u64 is exhaustion.
+const MV_LT_TOKEN_MAX: u64 = u64::MAX - 1;
+/// Expected wrapper argument count, verified live per firing.
+const MV_LT_ARGC: i64 = 2;
+/// Sanity ceiling for the installed birth-timestamp offset.
+const MV_LT_OFFS_MAX: u64 = 65536;
+
+/// Counter indices: entries.
+const MV_LT_ENTRIES: u32 = 0;
+/// Exit observations.
+const MV_LT_EXITS: u32 = 1;
+/// Matched exits.
+const MV_LT_MATCHED: u32 = 2;
+/// Unmatched exits.
+const MV_LT_UNMATCHED: u32 = 3;
+/// Emitted records.
+const MV_LT_EMITTED: u32 = 4;
+/// Ring reserve failures.
+const MV_LT_RING_DROPS: u32 = 5;
+/// Operation budget exhaustion.
+const MV_LT_OPERATION_EXHAUSTION: u32 = 6;
+/// Range-table budget exhaustion.
+const MV_LT_RANGE_EXHAUSTION: u32 = 7;
+/// Token space exhaustion.
+const MV_LT_TOKEN_EXHAUSTION: u32 = 8;
+/// Task identity read failures.
+const MV_LT_IDENTITY_FAILURE: u32 = 9;
+/// Nesting budget exhaustion.
+const MV_LT_NESTING_EXHAUSTION: u32 = 10;
+/// Sticky overflow bits.
+const MV_LT_OVERFLOW: u32 = 11;
+/// Currently retained operations.
+const MV_LT_ACTIVE: u32 = 12;
+/// Last assigned object token.
+const MV_LT_NEXT_TOKEN: u32 = 13;
+/// Quarantined records emitted.
+const MV_LT_QUARANTINED: u32 = 14;
+
+/// Pairing key: transient task identity plus epoch and depth.
+/// Internal map key only; never enters the wire.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LtKey {
+    /// Current task pointer (transient).
+    task: u64,
+    /// Task birth timestamp (transient).
+    birth: u64,
+    /// Capture admission epoch.
+    epoch: u64,
+    /// Nesting depth; zero for the task row.
+    depth: u32,
+    /// Reserved, always zero.
+    reserved: u32,
+}
+
+/// Per-task pairing state.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LtTask {
+    /// Current nesting depth.
+    depth: u64,
+    /// Nonzero once pairing is unavailable.
+    poisoned: u64,
+}
+
+/// One retained entry-side operation.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LtOp {
+    /// Entry monotonic nanoseconds.
+    entry_ns: u64,
+    /// Requested range start page (`addr >> 12`).
+    start_page: u64,
+    /// Signed native requested pages.
+    pages: i32,
+    /// Direction: 1 share, 2 restore.
+    direction: u32,
+}
+
+/// Range identity key: the requested `(start_page, pages)`
+/// pair. Internal map key only; never enters the wire.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LtRangeKey {
+    /// Requested range start page.
+    start_page: u64,
+    /// Requested page count.
+    pages: u32,
+    /// Reserved, always zero.
+    reserved: u32,
+}
+
+/// Per-range identity and lifecycle state.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LtRange {
+    /// Opaque object token.
+    token: u64,
+    /// Reuse generation (shares-after-release mint anew).
+    generation: u64,
+    /// Status: 1 created, 2 live, 3 released, 4 quarantined.
+    status: u32,
+    /// Reserved, always zero.
+    reserved: u32,
+}
+
+/// Admission control block, written by the host with readback.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LtControl {
+    /// Capture admission epoch; zero disables.
+    epoch: u64,
+    /// Admission start; entries before it stay unretained.
+    start_ns: u64,
+    /// Admission end (informational; close is explicit).
+    end_ns: u64,
+    /// Nonzero while entry admission is open.
+    open: u64,
+    /// Nonzero while observation runs.
+    observe: u64,
+    /// Reserved, always zero.
+    reserved: u64,
+}
+
+#[map(name = "mv_lt_tasks")]
+static MV_LT_TASKS: HashMap<LtKey, LtTask> = HashMap::with_max_entries(4096, 0);
+
+#[map(name = "mv_lt_ops")]
+static MV_LT_OPS: HashMap<LtKey, LtOp> = HashMap::with_max_entries(4096, 0);
+
+#[map(name = "mv_lt_control")]
+static MV_LT_CONTROL: Array<LtControl> = Array::with_max_entries(1, 0);
+
+#[map(name = "mv_lt_counts")]
+static MV_LT_COUNTS: Array<u64> = Array::with_max_entries(15, 0);
+
+#[map(name = "mv_lt_sequence")]
+static MV_LT_SEQUENCE: PerCpuArray<u64> = PerCpuArray::with_max_entries(1, 0);
+
+#[map(name = "mv_lt_ranges")]
+static MV_LT_RANGES: HashMap<LtRangeKey, LtRange> = HashMap::with_max_entries(4096, 0);
+
+#[map(name = "mv_lifetimes")]
+static MV_LIFETIMES: RingBuf = RingBuf::with_byte_size(MV_LT_RING_BYTES, 0);
+
+/// Host-resolved `task_struct.start_boottime` byte offset, one u64.
+#[map(name = "mv_lt_offs")]
+static MV_LT_OFFS: Array<u64> = Array::with_max_entries(1, 0);
+
+/// Set the sticky overflow bit for one counter.
+#[inline(never)]
+fn mv_overflow(index: u32) {
+    if let Some(bits) = MV_LT_COUNTS.get_ptr_mut(MV_LT_OVERFLOW) {
+        unsafe { count_or(bits, 1u64 << index) };
+    }
+}
+
+/// Checked saturating increment: 1 with the new value in `out` on
+/// success, 0 at the ceiling, on contention, or when the slot is
+/// missing. Same 16-retry CAS shape as the journal object.
+#[inline(never)]
+fn mv_increment(index: u32, ceiling: u64, out: &mut u64) -> u64 {
+    let slot = match MV_LT_COUNTS.get_ptr_mut(index) {
+        Some(slot) => slot,
+        None => return 0,
+    };
+    let mut old = unsafe { *slot };
+    for _ in 0..16 {
+        if old >= ceiling {
+            return 0;
+        }
+        let seen = unsafe { count_cas(slot, old, old + 1) };
+        if seen == old {
+            *out = old + 1;
+            return 1;
+        }
+        old = seen;
+    }
+    0
+}
+
+/// Unbounded increment with sticky overflow on wrap.
+#[inline(never)]
+fn mv_count(index: u32) {
+    let mut next = 0u64;
+    if mv_increment(index, u64::MAX, &mut next) == 0 {
+        mv_overflow(index);
+    }
+}
+
+/// Release one retained operation.
+#[inline(never)]
+fn mv_release() {
+    if let Some(slot) = MV_LT_COUNTS.get_ptr_mut(MV_LT_ACTIVE) {
+        unsafe { count_fetch_add(slot, u64::MAX) };
+    }
+}
+
+/// Build the pairing key for the current task into `out` (1), or
+/// refuse pairing (0).
+#[inline(never)]
+fn mv_key(epoch: u64, out: &mut LtKey) -> u64 {
+    let task = unsafe { bpf_get_current_task_btf() };
+    if task.is_null() {
+        mv_count(MV_LT_IDENTITY_FAILURE);
+        return 0;
+    }
+    let off = match MV_LT_OFFS.get_ptr(0) {
+        Some(slot) => unsafe { *slot },
+        None => {
+            mv_count(MV_LT_IDENTITY_FAILURE);
+            return 0;
+        }
+    };
+    // Sequential direct compares (same verifier shape as the
+    // journal object): zero, misaligned, or at/past the ceiling
+    // all refuse.
+    if off == 0 {
+        mv_count(MV_LT_IDENTITY_FAILURE);
+        return 0;
+    }
+    if off & 7 != 0 {
+        mv_count(MV_LT_IDENTITY_FAILURE);
+        return 0;
+    }
+    if off >= MV_LT_OFFS_MAX {
+        mv_count(MV_LT_IDENTITY_FAILURE);
+        return 0;
+    }
+    let birth =
+        unsafe { bpf_probe_read_kernel((task as *const u8).add(off as usize) as *const u64) };
+    match birth {
+        Ok(birth) => {
+            *out = LtKey {
+                task: task as u64,
+                birth,
+                epoch,
+                depth: 0,
+                reserved: 0,
+            };
+            1
+        }
+        Err(_) => {
+            mv_count(MV_LT_IDENTITY_FAILURE);
+            0
+        }
+    }
+}
+
+/// True while no identity read has failed on this object lifetime.
+#[inline(never)]
+fn mv_identity_healthy() -> bool {
+    match MV_LT_COUNTS.get_ptr(MV_LT_IDENTITY_FAILURE) {
+        Some(slot) => unsafe { *slot == 0 },
+        None => false,
+    }
+}
+
+/// Poison one task: pairing stays unavailable and every retained
+/// operation for it is released without emission (the triggering
+/// exhaustion counter is the visible record).
+///
+/// # Safety
+///
+/// `task` must be a live map-value pointer from `get_ptr_mut`, as
+/// returned for `key` with depth zero.
+#[inline(never)]
+unsafe fn mv_poison(key: &mut LtKey, task: *mut LtTask) {
+    unsafe { (*task).poisoned = 1 };
+    for depth in 1..=MV_LT_NESTING_CAPACITY {
+        key.depth = depth as u32;
+        if MV_LT_OPS.get_ptr_mut(&*key).is_some() && MV_LT_OPS.remove(&*key).is_ok() {
+            mv_release();
+        }
+    }
+    key.depth = 0;
+}
+
+/// Join one present range row: a share on a released or
+/// quarantined line mints the next generation on the same
+/// token; every other entry joins unchanged. 1 joined, 0 on
+/// generation exhaustion.
+///
+/// # Safety
+///
+/// `row` must be a live map-value pointer from `get_ptr_mut`.
+#[inline(never)]
+unsafe fn mv_range_join(row: *mut LtRange, direction: u32) -> u64 {
+    let status = unsafe { (*row).status };
+    let terminal = status == MV_LT_RELEASED as u32 || status == MV_LT_QUARANTINED_OUT as u32;
+    if direction == MV_LT_DIR_SHARE && terminal {
+        let generation = unsafe { (*row).generation };
+        if generation == u64::MAX {
+            mv_count(MV_LT_RANGE_EXHAUSTION);
+            return 0;
+        }
+        unsafe {
+            (*row).generation = generation + 1;
+            (*row).status = MV_LT_CREATED as u32;
+        }
+    }
+    1
+}
+
+/// Entry-side identity step: mint or join the range line.
+///
+/// Missing ranges mint `(fresh token, 1, created)`; present
+/// rows join per [`mv_range_join`]. A failed insert re-reads
+/// before refusing, so a lost creation race joins the
+/// winner instead of refusing a healthy range. 1 leaves the
+/// row ready for the exit transition; 0 refuses the retain.
+#[inline(never)]
+fn mv_range_enter(start_page: u64, pages: i32, direction: u32) -> u64 {
+    let key = LtRangeKey {
+        start_page,
+        pages: pages as u32,
+        reserved: 0,
+    };
+    if let Some(row) = MV_LT_RANGES.get_ptr_mut(&key) {
+        return unsafe { mv_range_join(row, direction) };
+    }
+    let mut token = 0u64;
+    if mv_increment(MV_LT_NEXT_TOKEN, MV_LT_TOKEN_MAX, &mut token) == 0 {
+        mv_count(MV_LT_TOKEN_EXHAUSTION);
+        return 0;
+    }
+    let row = LtRange {
+        token,
+        generation: 1,
+        status: MV_LT_CREATED as u32,
+        reserved: 0,
+    };
+    if MV_LT_RANGES.insert(&key, &row, BPF_NOEXIST as u64).is_err() {
+        // Lost race or full table: a present row now means a
+        // concurrent entry won the creation, so join it; a
+        // still-absent row is genuine exhaustion.
+        if let Some(row) = MV_LT_RANGES.get_ptr_mut(&key) {
+            return unsafe { mv_range_join(row, direction) };
+        }
+        mv_count(MV_LT_RANGE_EXHAUSTION);
+        return 0;
+    }
+    1
+}
+
+/// Entry-side pairing: retain one operation.
+#[inline(never)]
+fn mv_enter(direction: u32, addr: u64, pages: i32) {
+    let control = match MV_LT_CONTROL.get_ptr_mut(0) {
+        Some(slot) => slot,
+        None => return,
+    };
+    let epoch = unsafe { (*control).epoch };
+    let observe = unsafe { (*control).observe };
+    if epoch == 0 || observe == 0 {
+        return;
+    }
+    let now = unsafe { bpf_ktime_get_ns() };
+    let open = unsafe { (*control).open };
+    let start_ns = unsafe { (*control).start_ns };
+    let eligible = open != 0 && now >= start_ns;
+    if eligible {
+        mv_count(MV_LT_ENTRIES);
+    }
+    let mut key = LtKey {
+        task: 0,
+        birth: 0,
+        epoch: 0,
+        depth: 0,
+        reserved: 0,
+    };
+    if mv_key(epoch, &mut key) == 0 {
+        return;
+    }
+    if !mv_identity_healthy() {
+        return;
+    }
+    if MV_LT_TASKS.get_ptr_mut(&key).is_none() {
+        let empty = LtTask {
+            depth: 0,
+            poisoned: 0,
+        };
+        if MV_LT_TASKS
+            .insert(&key, &empty, BPF_NOEXIST as u64)
+            .is_err()
+        {
+            mv_count(MV_LT_OPERATION_EXHAUSTION);
+            return;
+        }
+    }
+    let task = match MV_LT_TASKS.get_ptr_mut(&key) {
+        Some(task) => task,
+        None => {
+            mv_count(MV_LT_OPERATION_EXHAUSTION);
+            return;
+        }
+    };
+    let seen = unsafe { (*task).depth };
+    if seen == u64::MAX {
+        unsafe { mv_poison(&mut key, task) };
+        mv_overflow(MV_LT_NESTING_EXHAUSTION);
+        return;
+    }
+    unsafe { (*task).depth = seen + 1 };
+    if seen + 1 > MV_LT_NESTING_CAPACITY {
+        mv_count(MV_LT_NESTING_EXHAUSTION);
+        unsafe { mv_poison(&mut key, task) };
+        return;
+    }
+    if unsafe { (*task).poisoned } != 0 || !eligible {
+        return;
+    }
+    // Identity before retention: a refused range refuses the
+    // operation, so no retained entry lacks its range row.
+    if mv_range_enter(addr >> 12, pages, direction) == 0 {
+        unsafe { mv_poison(&mut key, task) };
+        return;
+    }
+    let mut active = 0u64;
+    if mv_increment(MV_LT_ACTIVE, MV_LT_OPERATION_CAPACITY, &mut active) == 0 {
+        mv_count(MV_LT_OPERATION_EXHAUSTION);
+        unsafe { mv_poison(&mut key, task) };
+        return;
+    }
+    key.depth = (seen + 1) as u32;
+    let op = LtOp {
+        entry_ns: now,
+        start_page: addr >> 12,
+        pages,
+        direction,
+    };
+    if MV_LT_OPS.insert(&key, &op, BPF_NOEXIST as u64).is_err() {
+        mv_release();
+        mv_count(MV_LT_OPERATION_EXHAUSTION);
+        unsafe { mv_poison(&mut key, task) };
+    }
+}
+
+/// Little-endian field writers over the wire record.
+#[inline(always)]
+fn put_u16(wire: &mut [u8; MV_LT_LEN], off: usize, value: u16) {
+    wire[off..off + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Little-endian u32 field writer.
+#[inline(always)]
+fn put_u32(wire: &mut [u8; MV_LT_LEN], off: usize, value: u32) {
+    wire[off..off + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Little-endian u64 field writer.
+#[inline(always)]
+fn put_u64(wire: &mut [u8; MV_LT_LEN], off: usize, value: u64) {
+    wire[off..off + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Little-endian i32 field writer (signed native values stay signed).
+#[inline(always)]
+fn put_i32(wire: &mut [u8; MV_LT_LEN], off: usize, value: i32) {
+    wire[off..off + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+/// Exit-side working set, threaded by pointer: BPF
+/// subprograms take at most five arguments, so the exit path
+/// carries one stack struct instead of a scalar fan-out.
+struct LtExit {
+    /// Requested range start page.
+    start_page: u64,
+    /// Retained entry nanoseconds (0 when unmatched).
+    entry_ns: u64,
+    /// Exit nanoseconds.
+    exit_ns: u64,
+    /// Capture admission epoch.
+    epoch: u64,
+    /// Resolved object token.
+    token: u64,
+    /// Resolved reuse generation.
+    generation: u64,
+    /// Signed native requested pages.
+    pages: i32,
+    /// Signed native wrapper result.
+    result: i32,
+    /// Direction: 1 share, 2 restore.
+    direction: u32,
+    /// Computed transition.
+    transition: u16,
+    /// Nonzero when the exit matched a retained entry.
+    matched: u16,
+}
+
+/// Resolve the transition for one exit into `work`.
+///
+/// A matched exit applies its outcome to the range row: a
+/// nonzero result quarantines the line; a clean share on a
+/// created line emits `created` and opens it live; a clean
+/// restore releases from any status; anything else observes.
+/// An unmatched exit quarantines the range row its live
+/// arguments name (or marks unattributable when none
+/// exists).
+#[inline(never)]
+fn mv_transition(work: *mut LtExit) {
+    let start_page = unsafe { (*work).start_page };
+    let pages = unsafe { (*work).pages };
+    let direction = unsafe { (*work).direction };
+    let result = unsafe { (*work).result };
+    let matched = unsafe { (*work).matched };
+    let key = LtRangeKey {
+        start_page,
+        pages: pages as u32,
+        reserved: 0,
+    };
+    let row = match MV_LT_RANGES.get_ptr_mut(&key) {
+        Some(row) => row,
+        None => {
+            unsafe {
+                (*work).token = 0;
+                (*work).generation = 0;
+                (*work).transition = MV_LT_QUARANTINED_OUT;
+            }
+            return;
+        }
+    };
+    let token = unsafe { (*row).token };
+    let generation = unsafe { (*row).generation };
+    let status = unsafe { (*row).status };
+    let transition = if matched == 0 || result != 0 {
+        unsafe { (*row).status = MV_LT_QUARANTINED_OUT as u32 };
+        MV_LT_QUARANTINED_OUT
+    } else if direction == MV_LT_DIR_SHARE {
+        if status == MV_LT_CREATED as u32 {
+            unsafe { (*row).status = MV_LT_LIVE as u32 };
+            MV_LT_CREATED
+        } else {
+            unsafe { (*row).status = MV_LT_LIVE as u32 };
+            MV_LT_LIVE
+        }
+    } else if status == MV_LT_RELEASED as u32 {
+        MV_LT_RELEASED
+    } else {
+        unsafe { (*row).status = MV_LT_RELEASED as u32 };
+        MV_LT_RELEASED
+    };
+    unsafe {
+        (*work).token = token;
+        (*work).generation = generation;
+        (*work).transition = transition;
+    }
+}
+
+/// Submit the resolved exit record; 1 on emission, 0 on ring
+/// drop or sequence exhaustion.
+#[inline(never)]
+fn mv_submit(work: *const LtExit) -> u64 {
+    let slot = match MV_LT_SEQUENCE.get_ptr_mut(0) {
+        Some(slot) => slot,
+        None => {
+            mv_overflow(MV_LT_EXITS);
+            return 0;
+        }
+    };
+    let sequence = unsafe { *slot };
+    if sequence == u64::MAX {
+        mv_overflow(MV_LT_EXITS);
+        return 0;
+    }
+    unsafe { *slot = sequence + 1 };
+    let transition = unsafe { (*work).transition };
+    let direction = unsafe { (*work).direction };
+    let mut payload = [0u8; MV_LT_LEN];
+    put_u32(&mut payload, MV_LT_OFF_MAGIC, MV_LT_MAGIC);
+    put_u16(&mut payload, MV_LT_OFF_VERSION, 1);
+    put_u16(&mut payload, MV_LT_OFF_TRANSITION, transition);
+    put_u16(&mut payload, MV_LT_OFF_FLAGS, 0);
+    put_u16(&mut payload, MV_LT_OFF_DIRECTION, direction as u16);
+    put_u64(&mut payload, MV_LT_OFF_SEQ, sequence);
+    put_u64(&mut payload, MV_LT_OFF_ENTRY_NS, unsafe {
+        (*work).entry_ns
+    });
+    put_u64(&mut payload, MV_LT_OFF_EXIT_NS, unsafe {
+        (*work).exit_ns
+    });
+    put_u64(&mut payload, MV_LT_OFF_TOKEN, unsafe { (*work).token });
+    put_u64(&mut payload, MV_LT_OFF_GENERATION, unsafe {
+        (*work).generation
+    });
+    put_u64(&mut payload, MV_LT_OFF_EPOCH, unsafe { (*work).epoch });
+    put_i32(&mut payload, MV_LT_OFF_PAGES, unsafe { (*work).pages });
+    put_i32(&mut payload, MV_LT_OFF_RESULT, unsafe {
+        (*work).result
+    });
+    match MV_LIFETIMES.reserve_bytes(MV_LT_LEN, 0) {
+        Some(mut wire) => {
+            wire.copy_from_slice(&payload);
+            wire.submit(0);
+        }
+        None => {
+            mv_count(MV_LT_RING_DROPS);
+            return 0;
+        }
+    }
+    mv_count(MV_LT_EMITTED);
+    if transition == MV_LT_QUARANTINED_OUT {
+        mv_count(MV_LT_QUARANTINED);
+    }
+    1
+}
+
+/// Exit-side pairing and emission: match, transition, submit.
+#[inline(never)]
+fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
+    let control = match MV_LT_CONTROL.get_ptr_mut(0) {
+        Some(slot) => slot,
+        None => return,
+    };
+    let epoch = unsafe { (*control).epoch };
+    let observe = unsafe { (*control).observe };
+    if epoch == 0 || observe == 0 {
+        return;
+    }
+    let now = unsafe { bpf_ktime_get_ns() };
+    let mut work = LtExit {
+        start_page: addr >> 12,
+        entry_ns: 0,
+        exit_ns: now,
+        epoch,
+        token: 0,
+        generation: 0,
+        pages,
+        result,
+        direction,
+        transition: 0,
+        matched: 0,
+    };
+    mv_count(MV_LT_EXITS);
+    let mut key = LtKey {
+        task: 0,
+        birth: 0,
+        epoch: 0,
+        depth: 0,
+        reserved: 0,
+    };
+    if mv_key(epoch, &mut key) != 0 {
+        if let Some(task) = MV_LT_TASKS.get_ptr_mut(&key) {
+            if unsafe { (*task).depth } != 0 {
+                if !mv_identity_healthy() {
+                    unsafe { mv_poison(&mut key, task) };
+                }
+                let poisoned = unsafe { (*task).poisoned };
+                let depth = unsafe { (*task).depth };
+                if poisoned == 0 && depth <= MV_LT_NESTING_CAPACITY {
+                    key.depth = depth as u32;
+                    if let Some(op) = MV_LT_OPS.get_ptr(&key) {
+                        let op_direction = unsafe { (*op).direction };
+                        let op_pages = unsafe { (*op).pages };
+                        let op_start = unsafe { (*op).start_page };
+                        let op_entry = unsafe { (*op).entry_ns };
+                        if op_direction == direction
+                            && op_pages == pages
+                            && op_start == work.start_page
+                            && op_entry <= now
+                        {
+                            work.entry_ns = op_entry;
+                            if MV_LT_OPS.remove(&key).is_ok() {
+                                mv_release();
+                                work.matched = 1;
+                            } else {
+                                unsafe { mv_poison(&mut key, task) };
+                            }
+                        } else {
+                            unsafe { mv_poison(&mut key, task) };
+                        }
+                    }
+                }
+                key.depth = 0;
+                unsafe { (*task).depth -= 1 };
+                if unsafe { (*task).depth } == 0 {
+                    let _ = MV_LT_TASKS.remove(&key);
+                }
+            }
+        }
+    }
+    mv_count(if work.matched != 0 {
+        MV_LT_MATCHED
+    } else {
+        MV_LT_UNMATCHED
+    });
+    mv_transition(&mut work);
+    mv_submit(&work);
+}
+
+/// fentry on `set_memory_decrypted`: retain one share operation.
+#[fentry(function = "set_memory_decrypted")]
+pub fn mv_lt_dec_enter(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_LT_ARGC {
+        mv_count(MV_LT_IDENTITY_FAILURE);
+        return 0;
+    }
+    let addr: u64 = ctx.arg(0);
+    let pages: i32 = ctx.arg(1);
+    mv_enter(MV_LT_DIR_SHARE, addr, pages);
+    0
+}
+
+/// fexit on `set_memory_decrypted`: match and emit one share result.
+#[fexit(function = "set_memory_decrypted")]
+pub fn mv_lt_dec_exit(ctx: FExitContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_LT_ARGC {
+        mv_count(MV_LT_IDENTITY_FAILURE);
+        return 0;
+    }
+    let addr: u64 = ctx.arg(0);
+    let pages: i32 = ctx.arg(1);
+    let result: i32 = match ctx.ret() {
+        Ok(value) => value,
+        Err(_) => {
+            mv_count(MV_LT_EXITS);
+            mv_count(MV_LT_IDENTITY_FAILURE);
+            mv_count(MV_LT_UNMATCHED);
+            return 0;
+        }
+    };
+    mv_exit(MV_LT_DIR_SHARE, addr, pages, result);
+    0
+}
+
+/// fentry on `set_memory_encrypted`: retain one restore operation.
+#[fentry(function = "set_memory_encrypted")]
+pub fn mv_lt_enc_enter(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_LT_ARGC {
+        mv_count(MV_LT_IDENTITY_FAILURE);
+        return 0;
+    }
+    let addr: u64 = ctx.arg(0);
+    let pages: i32 = ctx.arg(1);
+    mv_enter(MV_LT_DIR_RESTORE, addr, pages);
+    0
+}
+
+/// fexit on `set_memory_encrypted`: match and emit one restore result.
+#[fexit(function = "set_memory_encrypted")]
+pub fn mv_lt_enc_exit(ctx: FExitContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_LT_ARGC {
+        mv_count(MV_LT_IDENTITY_FAILURE);
+        return 0;
+    }
+    let addr: u64 = ctx.arg(0);
+    let pages: i32 = ctx.arg(1);
+    let result: i32 = match ctx.ret() {
+        Ok(value) => value,
+        Err(_) => {
+            mv_count(MV_LT_EXITS);
+            mv_count(MV_LT_IDENTITY_FAILURE);
+            mv_count(MV_LT_UNMATCHED);
+            return 0;
+        }
+    };
+    mv_exit(MV_LT_DIR_RESTORE, addr, pages, result);
+    0
+}
+
+// The shared wire const must resolve with the expected type; dependency or
+// type drift fails the build here. Name/type agreement only — const-eval
+// links no code from the dependency into this BPF object.
+const _: u32 = memveil_ebpf_common::MV_MAGIC;
+
+/// BPF license declaration: the kernel gates GPL-only helpers on it.
+#[link_section = "license"]
+#[no_mangle]
+static LICENSE: [u8; 4] = *b"GPL\0";
+
+/// Channel identity marker: self-describing bytes that travel with the
+/// object so packaging and load checks can prove which channel's bytes
+/// they stage (`memveil-channel:<name>` plus NUL). The packaging scripts
+/// read this section and refuse on mismatch or absence; the name must stay
+/// identical to the channel filename stem.
+#[link_section = "memveil_channel"]
+#[no_mangle]
+static MEMVEIL_CHANNEL: [u8; 26] = *b"memveil-channel:lifetimes\0";
+
+/// Required panic handler for the freestanding binary. Probe code must never
+/// panic; a bug that does stalls the invocation instead of emitting garbage.
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
+}

@@ -493,6 +493,8 @@ fn bpf_objects_match_build() {
         ("lifecycle", h::BPF_OBJECTS[1]),
         ("copy", h::BPF_OBJECTS[2]),
         ("journal", h::BPF_OBJECTS[3]),
+        ("direct-map", h::BPF_OBJECTS[4]),
+        ("lifetimes", h::BPF_OBJECTS[5]),
     ] {
         let staged = extracted.join("usr").join("lib").join("memveil").join(name);
         assert_eq!(

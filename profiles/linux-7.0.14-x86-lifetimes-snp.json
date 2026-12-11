@@ -1,0 +1,68 @@
+{
+  "schema_version": "0.1.3",
+  "profile_id": "linux-7.0.14-x86-lifetimes-snp",
+  "status": "reference-unvalidated",
+  "identity": {
+    "arch": "x86_64",
+    "min_kernel": "6.11",
+    "source": {
+      "origin": "upstream",
+      "revision": "458c6079fc1d41d564c37679c8ace02cd83ee817",
+      "note": "Hook signatures mirror the admitted conversion-journal SNP profile's required_btf (both wrappers: int (unsigned long addr, int numpages)); no independent source inspection is claimed by this document."
+    },
+    "note": "Reference identity only. A running kernel also needs its own source/config/BTF identity plus attachment, SNP runtime evidence, and test evidence before any validated claim."
+  },
+  "hooks": [
+    {
+      "attach": "fentry",
+      "function": "set_memory_decrypted",
+      "kind": "tracing",
+      "name": "fentry:set_memory_decrypted",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "int set_memory_decrypted(unsigned long addr, int numpages)"
+    },
+    {
+      "attach": "fexit",
+      "function": "set_memory_decrypted",
+      "kind": "tracing",
+      "name": "fexit:set_memory_decrypted",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "int set_memory_decrypted(unsigned long addr, int numpages)"
+    },
+    {
+      "attach": "fentry",
+      "function": "set_memory_encrypted",
+      "kind": "tracing",
+      "name": "fentry:set_memory_encrypted",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "int set_memory_encrypted(unsigned long addr, int numpages)"
+    },
+    {
+      "attach": "fexit",
+      "function": "set_memory_encrypted",
+      "kind": "tracing",
+      "name": "fexit:set_memory_encrypted",
+      "note": "Frozen tracing hook; live verification decides under this profile.",
+      "signature": "int set_memory_encrypted(unsigned long addr, int numpages)"
+    }
+  ],
+  "capabilities": [
+    {
+      "hooks": [
+        "fentry:set_memory_decrypted",
+        "fexit:set_memory_decrypted",
+        "fentry:set_memory_encrypted",
+        "fexit:set_memory_encrypted"
+      ],
+      "id": "object-lifetimes",
+      "reason": "Candidate conversion-lifetime source; live interfaces are verified per host, SNP runtime evidence is required at admission, semantics are unproven under this profile.",
+      "status": "candidate"
+    }
+  ],
+  "notes": [
+    "This file must not acquire validated status without the evidence gates in the execution plan.",
+    "SNP-ness is enforced by the runtime-technology admission leg, never by this document's identity match: the identity covers broadly so explicit-SNP-without-evidence selections reach that leg.",
+    "Inventory status: hook signatures transcribed from the admitted conversion-journal SNP profile; distro patch set not recorded; kernel config identity not recorded; BTF build identity not recorded. None of these become evidence until a validated profile records them with test receipts."
+  ],
+  "layouts": []
+}

@@ -508,7 +508,12 @@ def main():
     # the cursor, and status cross the maps (gap evidence
     # carries sizes and reasons only: slot numbers are
     # guest frame numbers and never persist, while
-    # kallsyms addresses never persist either).
+    # kallsyms addresses never persist either). The
+    # lifetimes bin reads one u64 (task birth at the
+    # host-resolved tabled offset) through one checked
+    # width reader; pairing and range keys stay in kernel
+    # maps and only tokens, generations, counts,
+    # timestamps, and results cross the ring.
     read_sites = {
         "attempt.rs": (1, 0, 0),
         "copy.rs": (0, 4, 0),
@@ -519,6 +524,7 @@ def main():
         "bin/lifecycle.rs": (0, 0, 0),
         "bin/conversion_journal.rs": (0, 1, 0),
         "bin/direct_map.rs": (0, 1, 0),
+        "bin/lifetimes.rs": (0, 1, 0),
     }
     got_files = sorted(
         os.path.relpath(p, os.path.join(RUST, "crates", "ebpf", "src"))

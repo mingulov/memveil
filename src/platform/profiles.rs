@@ -19,7 +19,7 @@
 
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_EXPOSURE_CONTEXT,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
 };
 use crate::model::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -878,6 +878,7 @@ fn parse_capability(
                     && !(allow_exposure && v == CAP_CENSUS)
                     && !(allow_exposure && v == CAP_MAPPING_INVENTORY)
                     && !(allow_exposure && v == CAP_EXPOSURE_CONTEXT)
+                    && !(allow_exposure && v == CAP_OBJECT_LIFETIMES)
                 {
                     return Err(ValidationError::new("capability.id", "bad enum"));
                 }

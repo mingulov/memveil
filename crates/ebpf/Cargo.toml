@@ -44,6 +44,10 @@ path = "src/bin/conversion_journal.rs"
 name = "memveil-ebpf-direct-map"
 path = "src/bin/direct_map.rs"
 
+[[bin]]
+name = "memveil-ebpf-lifetimes"
+path = "src/bin/lifetimes.rs"
+
 [profile.release]
 panic = "abort"
 lto = true

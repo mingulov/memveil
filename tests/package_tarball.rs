@@ -820,7 +820,7 @@ fn planted_loadable_section_refuses() {
     );
     let dumped_text = String::from_utf8_lossy(&dumped.stdout).into_owned();
     let rows: Vec<&str> = dumped_text.lines().collect();
-    assert_eq!(rows.len(), 5, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
     for (row, channel) in rows
         .iter()
         .zip(["attempt", "lifecycle", "copy", "journal", "direct-map"])
@@ -883,7 +883,7 @@ fn embedded_manifest_matches_bpf_dir() {
     );
     let text = String::from_utf8(proc.stdout).expect("manifest is UTF-8");
     let rows: Vec<&str> = text.lines().collect();
-    assert_eq!(rows.len(), 5, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
     for (row, channel) in rows
         .iter()
         .zip(["attempt", "lifecycle", "copy", "journal", "direct-map"])
@@ -1612,7 +1612,7 @@ fn staged_binary_exec_split_refuses() {
     );
     let dumped_text = String::from_utf8_lossy(&dumped.stdout).into_owned();
     let rows: Vec<&str> = dumped_text.lines().collect();
-    assert_eq!(rows.len(), 5, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
     for (row, channel) in rows
         .iter()
         .zip(["attempt", "lifecycle", "copy", "journal", "direct-map"])

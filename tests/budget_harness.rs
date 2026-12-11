@@ -30,7 +30,9 @@ fn run(args: &[&str]) -> Output {
 
 fn guard_total(stderr: &str, verdict: &str) -> u64 {
     let prefix = format!("budget verdict={verdict} total=");
-    let at = stderr.find(&prefix).unwrap_or_else(|| panic!("missing guard line: {stderr}"));
+    let at = stderr
+        .find(&prefix)
+        .unwrap_or_else(|| panic!("missing guard line: {stderr}"));
     let rest = &stderr[at + prefix.len()..];
     let end = rest.find(' ').expect("total field ends");
     rest[..end].parse().expect("total parses")
@@ -46,14 +48,23 @@ fn over_budget_refuses_without_loader_markers() {
     ]);
     assert_eq!(out.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("loaders=ordinary,journal,lifetimes"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("loaders=ordinary,journal,lifetimes"),
+        "stderr: {stderr}"
+    );
     assert!(stderr.contains("ceiling=1073741824"), "stderr: {stderr}");
-    assert!(guard_total(&stderr, "over-budget") > 1073741824, "stderr: {stderr}");
+    assert!(
+        guard_total(&stderr, "over-budget") > 1073741824,
+        "stderr: {stderr}"
+    );
     assert!(
         !stderr.contains("loader-enter"),
         "refusal must emit zero loader markers: {stderr}"
     );
-    assert!(stderr.contains("code: aggregate-over-budget"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("code: aggregate-over-budget"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]
@@ -61,7 +72,10 @@ fn fit_orders_guard_before_loader_markers() {
     let out = run(&["--loaders", "ordinary,journal,lifetimes"]);
     assert_eq!(out.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(guard_total(&stderr, "fit") <= 1073741824, "stderr: {stderr}");
+    assert!(
+        guard_total(&stderr, "fit") <= 1073741824,
+        "stderr: {stderr}"
+    );
     let guard = stderr.find("budget verdict=fit").expect("guard line");
     let mut cursor = guard;
     for id in ["ordinary", "journal", "lifetimes"] {
