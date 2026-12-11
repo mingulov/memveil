@@ -23,7 +23,23 @@ of this runbook.
 - `strace` on the host rootfs (the guest shares it):
   refusal and DMA rows run record under it to observe
   attachment and output creation during the run.
-- A release build from a clean tree:
+- A verified clean tree, checked immediately before the
+  build. `git rev-parse HEAD` must succeed and
+  `git status --porcelain` must succeed with empty
+  output; record the checked HEAD with the run. A failed
+  Git read or any listed change refuses the run: stop
+  before building, record the refusal, and never stage
+  or judge from that tree. Each check exits nonzero
+  before any build step:
+  ```
+  HEAD=$(git rev-parse HEAD) \
+      || { echo "p10: git HEAD read failed" >&2; exit 1; }
+  PORCELAIN=$(git status --porcelain) \
+      || { echo "p10: git status read failed" >&2; exit 1; }
+  [ -z "$PORCELAIN" ] \
+      || { echo "p10: tree dirty, refusing" >&2; exit 1; }
+  ```
+- A release build from that verified tree:
   `cargo build --release --locked` with the pinned toolchain.
 - The oracle modules built for the host kernel (they are
   generated, never committed):
