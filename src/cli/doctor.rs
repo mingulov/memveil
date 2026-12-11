@@ -22,14 +22,12 @@ use crate::bpf::{SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
 use crate::capture::journal_admission::{
     JournalDispatch, JournalRefusal, admit_journal, fix_for_discovery, gather_journal_evidence,
 };
-use crate::capture::lifetimes::{
-    LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_runtime_ok,
-};
+
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
     CapsOut, ScanDecision, attempt_program_names, collection_selection, copy_program_names,
-    decide_record, lifecycle_program_names, loadcheck_bridge_sha, parse_requested_caps,
-    resolve_channel_object, resolve_journal_object, resolve_object,
+    decide_record, lifecycle_program_names, lifetimes_pre_decision, loadcheck_bridge_sha,
+    parse_requested_caps, resolve_channel_object, resolve_journal_object, resolve_object,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
@@ -970,6 +968,7 @@ fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
 fn decide_doctor_whole(
     root: &str,
     kernel: &KernelInfo,
+    guest: &GuestInfo,
     profiles: &[Profile],
     object_path: &str,
     lc_path: &str,
@@ -982,6 +981,20 @@ fn decide_doctor_whole(
     journal: Option<&JournalDispatch>,
 ) -> ScanDecision {
     let ask = parse_requested_caps(want);
+    // Lifetimes legs first: the whole-set verdict matches
+    // record's privilege-independent legs exactly.
+    if ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES)
+        && let Some(legs) =
+            lifetimes_pre_decision(&ask.caps, kernel, profiles, profile, has_profile, guest)
+    {
+        return ScanDecision {
+            ok: false,
+            refusal: legs.diagnostic.clone(),
+            refusal_code: legs.code.clone(),
+            fix: legs.fix.clone(),
+            ..Default::default()
+        };
+    }
     if !ask.ok
         || !ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
         || !ask.unwired.is_empty()
@@ -1419,6 +1432,27 @@ fn assess_doctor_inner(
         // explicit profile must not be vetoed by a refusing
         // default. Load-check targets derive from these rows,
         // so they follow the same selector.
+        if cap == CAP_OBJECT_LIFETIMES {
+            let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
+            if let Some(legs) = lifetimes_pre_decision(
+                &single,
+                &env.kernel,
+                &profiles,
+                &opts.profile,
+                opts.has_profile,
+                &env.guest,
+            ) {
+                // The same legs record reaches, privilege-
+                // independently: binding (i), then runtime
+                // (ii), each with its frozen code.
+                entry.status = "unavailable".to_string();
+                entry.reason = clip_n(&legs.diagnostic, 512);
+                entry.reason_code = legs.code.clone();
+                entry.remedy = clip_n(&legs.fix, 512);
+                out.caps.push(entry);
+                continue;
+            }
+        }
         let pick = decide_record(
             &opts.root,
             &env.kernel,
@@ -1433,10 +1467,7 @@ fn assess_doctor_inner(
             &bridge_sha,
         );
         if !pick.ok {
-            if cap == CAP_OBJECT_LIFETIMES && pick.refusal_code == LIFETIMES_PROFILE_NOT_ADMITTED {
-                entry.status = "unavailable".to_string();
-                entry.reason_code = LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
-            } else if is_unsupported_declaration(&pick.refusal, cap) {
+            if is_unsupported_declaration(&pick.refusal, cap) {
                 entry.status = "unsupported".to_string();
                 entry.reason_code = "unsupported".to_string();
             } else if pick.refusal_unknown {
@@ -1452,19 +1483,6 @@ fn assess_doctor_inner(
             } else {
                 entry.remedy = clip_n(&remedy_for(&entry.reason_code), 512);
             }
-            out.caps.push(entry);
-            continue;
-        }
-        // The lifetimes runtime leg: decide_record has no
-        // guest verdict, so the row binds the required SNP
-        // technology itself after admission clears.
-        if entry.id == CAP_OBJECT_LIFETIMES
-            && !lifetimes_runtime_ok(&env.guest.tech, &env.guest.conflict)
-        {
-            entry.status = "unavailable".to_string();
-            entry.reason = "snp runtime evidence is not bound by the profile".to_string();
-            entry.reason_code = LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND.to_string();
-            entry.remedy = "run inside an SNP guest with the SNP lifetimes profile".to_string();
             out.caps.push(entry);
             continue;
         }
@@ -1516,6 +1534,7 @@ fn assess_doctor_inner(
     let whole = decide_doctor_whole(
         &opts.root,
         &env.kernel,
+        &env.guest,
         &profiles,
         &object_path,
         &lc_path,

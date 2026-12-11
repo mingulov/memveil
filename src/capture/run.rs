@@ -1191,7 +1191,7 @@ fn resolve_explicit_doc(
 /// (exit 3, no attach, no output); `None` proceeds to the
 /// full ordinary decision, whose live checks and bindings
 /// still gate recording.
-fn lifetimes_pre_decision(
+pub(crate) fn lifetimes_pre_decision(
     caps: &[String],
     kernel: &KernelInfo,
     profiles: &[Profile],
