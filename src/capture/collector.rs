@@ -6508,6 +6508,17 @@ impl Collector {
                 if loss > 0 {
                     Self::provenance(&mut out, "object-lineage", &format!("invalid={loss}"));
                 }
+                // The resolver's window-drop count persists as one
+                // bounded provenance item, never silently: drops
+                // are edge effects, not loss, so they ride their
+                // own item beside the invalid count.
+                if resolved.dropped_out_of_window > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "object-lineage",
+                        &format!("dropped_out_of_window={}", resolved.dropped_out_of_window),
+                    );
+                }
             }
         }
         // Session-wide evidence cap, enforced after every append

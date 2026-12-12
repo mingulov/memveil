@@ -198,10 +198,15 @@ fn overlaps(first_entry: u64, first_exit: u64, second_entry: u64, second_exit: u
 /// Journal candidates for one observation: same key, overlapping
 /// interval. Native-result agreement is checked by the caller so
 /// disagreement quarantines instead of silently unlinking.
+/// Unknown-entry observations take no part: no overlap claim
+/// without an interval.
 fn candidates<'a>(
     obs: &LifetimeObservation,
     journal: &'a [JournalCorroboration],
 ) -> Vec<&'a JournalCorroboration> {
+    if obs.entry_ns == 0 {
+        return Vec::new();
+    }
     journal
         .iter()
         .filter(|row| {
@@ -214,6 +219,8 @@ fn candidates<'a>(
 }
 
 /// Observation candidates for one journal row (the backward leg).
+/// Unknown-entry observations take no part either: a lost entry
+/// cannot support or break a singleton either way.
 fn back_candidates<'a>(
     row: &JournalCorroboration,
     observations: &'a [LifetimeObservation],
@@ -221,7 +228,8 @@ fn back_candidates<'a>(
     observations
         .iter()
         .filter(|obs| {
-            obs.epoch == row.epoch
+            obs.entry_ns != 0
+                && obs.epoch == row.epoch
                 && obs.direction == row.direction
                 && obs.pages == row.pages
                 && overlaps(obs.entry_ns, obs.exit_ns, row.entry_ns, row.exit_ns)
@@ -322,7 +330,13 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
     let mut dropped = 0u64;
     let mut kept: Vec<&LifetimeObservation> = Vec::new();
     for obs in &input.observations {
-        if obs.entry_ns >= input.window_start_ns && obs.exit_ns < input.window_end_ns {
+        // An entry of zero is explicitly unknown (an unmatched
+        // exit), never a below-floor timestamp: the observation
+        // is kept when its exit sits in the window, and the
+        // fact persists the unknown entry as observed.
+        let entry_ok = obs.entry_ns == 0 || obs.entry_ns >= input.window_start_ns;
+        let exit_ok = obs.exit_ns >= input.window_start_ns && obs.exit_ns < input.window_end_ns;
+        if entry_ok && exit_ok {
             kept.push(obs);
         } else {
             dropped += 1;
@@ -552,6 +566,85 @@ mod tests {
         assert_eq!(out.facts[0].evidence_id, "lt-7-1-0");
         assert_eq!(out.facts[1].evidence_id, "lt-7-1-1");
         assert_eq!(out.objects[0].lifecycle_status, "live");
+    }
+
+    #[test]
+    fn unknown_entry_kept_when_exit_in_window() {
+        // An entry of zero is explicitly unknown, not
+        // below-floor: the observation is kept when its
+        // exit sits in the window, and the fact persists
+        // the unknown entry as observed.
+        let out = resolve_lifetimes(&input(vec![obs(
+            7,
+            1,
+            0,
+            LT_QUARANTINED,
+            LT_DIR_RESTORE,
+            0,
+            200,
+            0,
+        )]));
+        assert_eq!(out.dropped_out_of_window, 0);
+        assert_eq!(out.objects.len(), 1);
+        assert_eq!(out.objects[0].lifecycle_status, "quarantined");
+        assert_eq!(out.facts.len(), 1);
+        assert_eq!(out.facts[0].observed_start, 0);
+        assert_eq!(out.facts[0].observed_end, 200);
+        // An exit outside the window still drops, unknown
+        // entry or not.
+        let out = resolve_lifetimes(&input(vec![
+            obs(7, 1, 0, LT_QUARANTINED, LT_DIR_RESTORE, 0, 20, 0),
+            obs(7, 1, 1, LT_QUARANTINED, LT_DIR_RESTORE, 0, 1000, 0),
+        ]));
+        assert_eq!(out.dropped_out_of_window, 2);
+        assert!(out.objects.is_empty());
+    }
+
+    #[test]
+    fn unknown_entry_links_neither_leg() {
+        // Forward leg: an unknown-entry observation never
+        // links, however well its exit overlaps.
+        let mut forward = input(vec![obs(8, 1, 0, LT_QUARANTINED, LT_DIR_SHARE, 0, 140, 0)]);
+        forward.journal = vec![jr_like(105, 145)];
+        let out = resolve_lifetimes(&forward);
+        assert_eq!(out.objects.len(), 1);
+        assert!(
+            !out.objects[0]
+                .state_evidence
+                .iter()
+                .any(|id| id.starts_with("jr-")),
+            "unknown entry stays unlinked: {:?}",
+            out.objects[0].state_evidence
+        );
+        // Backward leg: an unknown-entry observation neither
+        // supports nor breaks a singleton elsewhere.
+        let matched = obs(7, 1, 0, LT_LIVE, LT_DIR_SHARE, 100, 150, 0);
+        let unknown = obs(7, 1, 1, LT_LIVE, LT_DIR_SHARE, 0, 140, 0);
+        let mut backward = input(vec![matched, unknown]);
+        backward.journal = vec![jr_like(105, 145)];
+        let out = resolve_lifetimes(&backward);
+        let only = out
+            .objects
+            .iter()
+            .find(|o| o.object_token == "lt-7")
+            .expect("line");
+        assert!(
+            only.state_evidence.iter().any(|id| id.starts_with("jr-")),
+            "matched observation still links: {:?}",
+            only.state_evidence
+        );
+    }
+
+    fn jr_like(entry_ns: u64, exit_ns: u64) -> JournalCorroboration {
+        JournalCorroboration {
+            epoch: 7,
+            direction: LT_DIR_SHARE,
+            pages: 4,
+            entry_ns,
+            exit_ns,
+            native_result: 0,
+            evidence_id: "jr-1-0-1".to_string(),
+        }
     }
 
     #[test]

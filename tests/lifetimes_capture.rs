@@ -25,7 +25,8 @@ use memveil::platform::hash::sha256_hex;
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
 use memveil_ebpf_common::{
-    Lifetime, MV_LT_CREATED, MV_LT_DIR_RESTORE, MV_LT_DIR_SHARE, MV_LT_LIVE, MV_LT_RELEASED,
+    Lifetime, MV_LT_CREATED, MV_LT_DIR_RESTORE, MV_LT_DIR_SHARE, MV_LT_LIVE, MV_LT_QUARANTINED,
+    MV_LT_RELEASED,
 };
 use std::path::PathBuf;
 
@@ -468,6 +469,144 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn unmatched_exit_preserves_quarantine_through_replay() {
+    // Tier-2 F3: an unmatched restore exit (entry unknown)
+    // against a previously observed range preserves the
+    // observed quarantine with an explicitly unknown entry
+    // boundary, and replay verifies clean.
+    let share = Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq: 0,
+        entry_ns: 100,
+        exit_ns: 150,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let unmatched = Lifetime {
+        transition: MV_LT_QUARANTINED,
+        dir: MV_LT_DIR_RESTORE,
+        seq: 1,
+        entry_ns: 0,
+        exit_ns: 200,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let out = run_lifetimes_capture("f3-unmatched", vec![share, unmatched]);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("lifetimes session parses");
+    assert_eq!(session.exposure.objects.len(), 1);
+    let only = &session.exposure.objects[0];
+    assert_eq!(only.lifecycle_status, "quarantined");
+    assert_eq!(only.state, "restore-failed");
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    let restore = events
+        .lines()
+        .find(|line| line.contains("lt-7-1-1"))
+        .expect("restore fact persists");
+    assert!(
+        restore.contains(r#""observed_interval":{"start":"0""#),
+        "unknown entry boundary persists: {restore}"
+    );
+    assert!(
+        !session
+            .evidence
+            .iter()
+            .any(|item| item.interpretation.contains("dropped_out_of_window")),
+        "nothing drops: the unknown entry is kept"
+    );
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn window_drops_persist_bounded_count() {
+    // Tier-2 F3 (ex-P3-1): genuinely out-of-window
+    // observations drop counted, and the bounded count
+    // persists beside the invalid line.
+    let dir = std::env::temp_dir().join(format!("memveil-ltcap-f3-drops-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let below = |seq: u64| Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq,
+        entry_ns: 10,
+        exit_ns: 20,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    // Absolute scripted times far below any scripted
+    // attach floor: both observations drop.
+    let mut collector = Collector::new(lifetimes_only_config(out.to_str().unwrap()));
+    let mut kernel = IdleKernel;
+    let mut journal = OneJournal {
+        sent: false,
+        control: Vec::new(),
+    };
+    let mut lifetimes = FixtureLifetimes::new(
+        vec![below(0), below(1)],
+        vec![0u64; LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut clock = ScriptClock { now_ns: 1_000_000 };
+    let mut signal = QuietSignal;
+    let mut writer = LiveWriter::new();
+    let result = collector.run_with_journal(
+        &mut kernel,
+        &mut journal,
+        &mut lifetimes,
+        &mut clock,
+        &mut signal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("lifetimes session parses");
+    assert!(session.exposure.objects.is_empty());
+    assert!(
+        session.evidence.iter().any(|item| {
+            item.item_type == "provenance"
+                && item.source == "object-lineage"
+                && item.interpretation == "dropped_out_of_window=2"
+        }),
+        "bounded drop count persists: {:?}",
+        session
+            .evidence
+            .iter()
+            .map(|item| &item.interpretation)
+            .collect::<Vec<_>>()
+    );
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

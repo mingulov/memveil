@@ -68,6 +68,8 @@ def linkJournal(observations, journal):
     """Bidirectional-singleton exact join, re-derived here."""
     links = {}
     for obs in observations:
+        if obs["entry_ns"] == 0:
+            continue
         cands = [row for row in journal
                  if row["epoch"] == obs["epoch"]
                  and row["direction"] == obs["direction"]
@@ -77,7 +79,8 @@ def linkJournal(observations, journal):
         if len(cands) != 1:
             continue
         back = [other for other in observations
-                if other["epoch"] == cands[0]["epoch"]
+                if other["entry_ns"] != 0
+                and other["epoch"] == cands[0]["epoch"]
                 and other["direction"] == cands[0]["direction"]
                 and other["pages"] == cands[0]["pages"]
                 and other["native_result"] == cands[0]["native_result"]
@@ -91,7 +94,8 @@ def derive(golden):
     """Independently resolve observations into expected objects."""
     window = golden["window"]
     obs = [row for row in golden["observations"]
-           if window["start_ns"] <= row["entry_ns"]
+           if (row["entry_ns"] == 0 or window["start_ns"] <= row["entry_ns"])
+           and window["start_ns"] <= row["exit_ns"]
            and row["exit_ns"] < window["end_ns"]]
     dropped = len(golden["observations"]) - len(obs)
     links = linkJournal(obs, golden["journal"])

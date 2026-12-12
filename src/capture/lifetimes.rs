@@ -708,13 +708,17 @@ impl FixtureLifetimes {
     }
 
     /// Rebase one scripted record onto the installed control.
+    /// A scripted entry of zero is the unmatched-exit marker,
+    /// not offset zero: it survives rebasing as unknown.
     fn rebase(&self, record: &Lifetime) -> Lifetime {
         if !self.relative {
             return *record;
         }
         let mut rebased = *record;
         rebased.epoch = self.epoch;
-        rebased.entry_ns = self.base_ns.saturating_add(record.entry_ns);
+        if record.entry_ns != 0 {
+            rebased.entry_ns = self.base_ns.saturating_add(record.entry_ns);
+        }
         rebased.exit_ns = self.base_ns.saturating_add(record.exit_ns);
         rebased
     }
