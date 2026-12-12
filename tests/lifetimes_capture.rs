@@ -148,6 +148,118 @@ impl KernelSource for IdleKernel {
     }
 }
 
+/// One scripted attempt batch: the wire layout mirrors
+/// the collector's attempt payload (magic, version,
+/// flags, seq, ktime, size, name), padded to 98 bytes.
+fn attempt_batch(seq: u64, ktime: u64, size: u64, name: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x3741564Du32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(&ktime.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    while out.len() < 98 {
+        out.push(0);
+    }
+    out
+}
+
+/// A non-idle legacy kernel: one real attempt batch, then
+/// timeouts. Stats and snapshots flip from zeros to the
+/// consistent one-delivery cut once the batch serves, so
+/// the close-out bridge identity holds exactly.
+struct EmittingKernel {
+    served: bool,
+}
+
+impl KernelSource for EmittingKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, _channel: i64, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
+        if self.served {
+            return PollOut {
+                kind: "timeout".to_string(),
+                frame: Vec::new(),
+                required: 0,
+                message: String::new(),
+            };
+        }
+        self.served = true;
+        let payload = attempt_batch(1, 500_000_000, 64, "0000:00:0c.0");
+        let required = payload.len() as u32;
+        PollOut {
+            kind: "batch".to_string(),
+            frame: payload,
+            required,
+            message: String::new(),
+        }
+    }
+    fn stats(&mut self) -> StatsOut {
+        let delivered = u64::from(self.served);
+        StatsOut {
+            ok: true,
+            received: delivered,
+            delivered,
+            staged: 0,
+            malformed: 0,
+            dropped: 0,
+            message: String::new(),
+        }
+    }
+    fn stats_at(&mut self, _channel: i64) -> StatsOut {
+        self.stats()
+    }
+    fn read_full(&mut self) -> SnapOut {
+        let vals = if self.served {
+            vec![1, 64, 1, 64, 0, 0]
+        } else {
+            vec![0, 0, 0, 0, 0, 0]
+        };
+        SnapOut {
+            ok: true,
+            vals,
+            message: String::new(),
+        }
+    }
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
+        self.read_full()
+    }
+    fn channel_count(&self) -> i64 {
+        0
+    }
+    fn detach(&mut self) -> OpOut {
+        ok()
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        IdleKernel.recursion_misses()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
 struct ScriptClock {
     now_ns: u64,
 }
@@ -1331,6 +1443,97 @@ fn mixed_attempt_capture_emits_031_with_verified_commitment() {
     assert_eq!(
         session.cap_bounce_attempts.hooks,
         vec!["swiotlb:swiotlb_bounced".to_string()]
+    );
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+fn run_mixed_attempt_capture_with<K: KernelSource>(tag: &str, kernel: &mut K) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let record = Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq: 0,
+        entry_ns: 12,
+        exit_ns: 18,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let mut collector = Collector::new(mixed_attempt_config(out.to_str().unwrap()));
+    let mut journal = OneJournal {
+        sent: false,
+        control: Vec::new(),
+    };
+    let mut submitted = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    submitted[LT_CNT_EMITTED] = 1;
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![record], submitted);
+    let mut clock = ScriptClock { now_ns: 1_000_000 };
+    let mut signal = QuietSignal;
+    let mut writer = LiveWriter::new();
+    let result = collector.run_with_journal(
+        kernel,
+        &mut journal,
+        &mut lifetimes,
+        &mut clock,
+        &mut signal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    out
+}
+
+#[test]
+fn packaged_bindings_persist_nonidle_legacy_events_through_mixed_replay() {
+    // Tier-2 r2 F7-reopen: the packaged SNP document binds
+    // the legacy selections, and a mixed capture with a
+    // NON-idle legacy channel persists the legacy event
+    // through replay with a verified commitment. The
+    // attempt leg emits one real batch here (the idle
+    // variant stays pinned above).
+    let bytes = std::fs::read(repo_root().join("profiles/linux-7.0.14-x86-lifetimes-snp.json"))
+        .expect("packaged doc reads");
+    let doc =
+        memveil::platform::profiles::parse_profile_bytes(&bytes).expect("packaged doc parses");
+    let caps: Vec<String> = doc.caps.iter().map(|cap| cap.id.clone()).collect();
+    assert!(
+        caps.iter().any(|cap| cap == "mapping-lifecycle"),
+        "packaged lifecycle binding: {caps:?}"
+    );
+    assert!(
+        caps.iter().any(|cap| cap == "copy-actual"),
+        "packaged copy binding: {caps:?}"
+    );
+    let mut kernel = EmittingKernel { served: false };
+    let out = run_mixed_attempt_capture_with("f7-nonidle", &mut kernel);
+    let session_text = std::fs::read_to_string(out.join("session.json")).expect("session reads");
+    let session = parse_session(session_text.as_bytes()).expect("mixed session parses");
+    assert!(session.has_journal);
+    assert!(session.has_exposure);
+    assert_eq!(session.exposure.objects.len(), 1);
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("\"kind\":\"bounce_attempt\""),
+        "legacy event persists"
+    );
+    assert!(
+        session_text.contains("\"name\":\"0000:00:0c.0\""),
+        "legacy device cataloged"
     );
     let report = report_text(&out);
     assert_eq!(

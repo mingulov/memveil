@@ -132,6 +132,23 @@ fn fixture_btf(start_boottime: bool) -> Vec<u8> {
 }
 
 /// SNP guest root whose BTF carries good wrapper
+/// signatures (the lifetimes live leg clears) plus a
+/// bound swiotlb tracepoint site (the implied attempt leg
+/// clears), so a mixed selection reaches the legacy leg
+/// under test.
+fn f7_routing_root(tag: &str) -> std::path::PathBuf {
+    let root = snp_good_binding_root(tag, false);
+    let site = root.join("sys/kernel/tracing/events/swiotlb/swiotlb_bounced");
+    std::fs::create_dir_all(&site).expect("tracepoint site dir");
+    let model = repo_root().join(
+        "tests/fixtures/capabilities/kernel-38-73/sys/kernel/tracing/events/swiotlb/swiotlb_bounced",
+    );
+    std::fs::copy(model.join("id"), site.join("id")).expect("tracepoint id copies");
+    std::fs::copy(model.join("format"), site.join("format")).expect("tracepoint format copies");
+    root
+}
+
+/// SNP guest root whose BTF carries good wrapper
 /// signatures (the live signature leg clears) with the
 /// `start_boottime` member present or not.
 fn snp_good_binding_root(tag: &str, start_boottime: bool) -> std::path::PathBuf {
@@ -421,4 +438,84 @@ fn default_lifetimes_skips_usable_candidate_after_validated_fails() {
     }
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
     let _ = std::fs::remove_dir_all(profiles.parent().expect("scratch parent"));
+}
+
+#[test]
+fn packaged_lifecycle_selection_routes_to_live_verdict() {
+    // Tier-2 r2 F7-reopen: the packaged SNP document binds
+    // mapping-lifecycle, so an explicit mixed selection
+    // routes past static selection into live verification
+    // (which fails here: the fixture BTF carries no swiotlb
+    // hooks). Pre-declaration code refuses statically with
+    // the generic code instead.
+    let guest = f7_routing_root("f7lc");
+    let out = guest.parent().expect("scratch parent").join("cap");
+    let doc = repo_root()
+        .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
+        .to_str()
+        .expect("utf-8")
+        .to_string();
+    let opts = RecordOptions {
+        output: out.to_str().expect("utf-8").to_string(),
+        capabilities: "object-lifetimes,mapping-lifecycle".to_string(),
+        profile: doc,
+        has_profile: true,
+        ..Default::default()
+    };
+    let mut writer = LiveWriter::new();
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        repo_root().join("profiles").to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
+    assert_eq!(result.code, "btf-hook-missing", "{}", result.diagnostic);
+    assert!(
+        result.diagnostic.contains("live check failed"),
+        "live leg judges: {}",
+        result.diagnostic
+    );
+    assert!(!out.exists(), "zero output");
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn packaged_copy_selection_routes_to_live_verdict() {
+    // Tier-2 r2 F7-reopen: the packaged SNP document binds
+    // copy-actual, so an explicit mixed selection routes
+    // past static selection into live verification (which
+    // fails here: the fixture BTF carries no swiotlb
+    // hooks). Pre-declaration code refuses statically with
+    // the generic code instead.
+    let guest = f7_routing_root("f7cp");
+    let out = guest.parent().expect("scratch parent").join("cap");
+    let doc = repo_root()
+        .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
+        .to_str()
+        .expect("utf-8")
+        .to_string();
+    let opts = RecordOptions {
+        output: out.to_str().expect("utf-8").to_string(),
+        capabilities: "object-lifetimes,copy-actual".to_string(),
+        profile: doc,
+        has_profile: true,
+        ..Default::default()
+    };
+    let mut writer = LiveWriter::new();
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        repo_root().join("profiles").to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
+    assert_eq!(result.code, "btf-hook-missing", "{}", result.diagnostic);
+    assert!(
+        result.diagnostic.contains("live check failed"),
+        "live leg judges: {}",
+        result.diagnostic
+    );
+    assert!(!out.exists(), "zero output");
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }

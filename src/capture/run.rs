@@ -3323,12 +3323,50 @@ mod tests {
     }
 
     #[test]
-    fn default_legacy_verdict_survives_narrower_manifest_doc() {
-        // Tier-2 F7: the manifest-listed SNP doc omits the
-        // legacy channels, but a default lifecycle
-        // selection still reports the declaring reference
-        // docs' verdict — never the SNP doc's selection
-        // gap — in both last-wins loops.
+    fn packaged_snp_doc_routes_lifecycle_and_copy_selections() {
+        // Tier-2 r2 F7-reopen: the packaged document binds
+        // the legacy mapping-lifecycle and copy-actual
+        // selections from the frozen mixed envelope —
+        // capabilities declared, hooks bound.
+        use super::selection_gap;
+        use crate::model::exposure::{
+            CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+        };
+        use crate::platform::profiles::tracing_gap;
+        let doc = packaged_snp_doc();
+        for caps in [
+            vec![CAP_MAPPING_LIFECYCLE.to_string()],
+            vec![CAP_COPY_ACTUAL.to_string()],
+            vec![
+                CAP_OBJECT_LIFETIMES.to_string(),
+                CAP_MAPPING_LIFECYCLE.to_string(),
+                CAP_COPY_ACTUAL.to_string(),
+            ],
+        ] {
+            assert!(
+                selection_gap(&doc, &caps).is_empty(),
+                "lc/cp declares: {caps:?}"
+            );
+            assert!(tracing_gap(&doc, &caps).is_empty(), "lc/cp binds: {caps:?}");
+        }
+    }
+
+    #[test]
+    fn default_lc_refusal_unchanged_by_packaged_declarations() {
+        // Tier-2 r2 F7-reopen characterization (green both
+        // sides by design, not a RED pin): ordinary
+        // selections prepend the attempt leg, so hook
+        // admission gates before live verification and all
+        // three manifest documents fail closed identically
+        // on this fixture. The widened packaged
+        // declarations change no default-lifecycle outcome:
+        // the refusal stays the shared admission failure
+        // with the generic code, never a selection gap.
+        // (Reworks the fix-1 narrower-doc pin, whose omit
+        // premise the new declarations retire; omitter
+        // precedence stays pinned below with a synthetic
+        // doc, and the new declarations stay RED-pinned by
+        // the routing pins.)
         let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
         assert!(
             profiles
@@ -3349,26 +3387,33 @@ mod tests {
             &fixture("profiles"),
             "",
         );
-        assert!(!decision.ok, "reference verdicts refuse");
+        assert!(!decision.ok, "admission failures refuse");
         assert!(
-            !decision.refusal.contains("lifetimes-snp"),
+            !decision.refusal.contains("unsupported by"),
             "{}",
             decision.refusal
         );
-        assert!(decision.refusal.contains("layout:"), "{}", decision.refusal);
+        assert_eq!(decision.refusal, "layout: missing field common_type");
+        assert_eq!(decision.refusal_code, "profile");
     }
 
     #[test]
     fn pool_verdict_prefers_declaring_doc_over_narrower_doc() {
-        // Tier-2 F7: pool verdicts are last-wins; docs that
-        // declare the requested caps judge after docs that
-        // omit them, so the packaged SNP doc never shadows
-        // a declaring doc's verdict in the pool pre-check.
+        // Tier-2 F7, reworked for r2: pool verdicts are
+        // last-wins; docs that declare the requested caps
+        // judge after docs that omit them. The packaged SNP
+        // doc now declares the legacy channels, so the
+        // omitter role moves to a synthetic doc (the
+        // partial minus its lifecycle capability) while the
+        // precedence property stays identical.
         let bytes = std::fs::read(fixture("tests/fixtures/scan/profiles/lc-missing.json"))
             .expect("partial doc reads");
         let partial =
             crate::platform::profiles::parse_profile_bytes(&bytes).expect("partial doc parses");
-        let profiles = vec![partial, packaged_snp_doc()];
+        let mut omitter = partial.clone();
+        omitter.profile_id = "pool-omitter".to_string();
+        omitter.caps.retain(|cap| cap.id != "mapping-lifecycle");
+        let profiles = vec![partial, omitter];
         let decision = decide_record(
             &fixture("tests/fixtures/scan/ok"),
             &scan_kernel(),
@@ -3384,7 +3429,7 @@ mod tests {
         );
         assert!(!decision.ok, "all pool docs gap");
         assert!(
-            !decision.refusal.contains("lifetimes-snp"),
+            !decision.refusal.contains("pool-omitter"),
             "{}",
             decision.refusal
         );
@@ -3406,6 +3451,10 @@ mod tests {
         let caps: Vec<String> = doc.caps.iter().map(|cap| cap.id.clone()).collect();
         assert!(caps.iter().any(|cap| cap == "object-lifetimes"));
         assert!(caps.iter().any(|cap| cap == "attempt-trace"));
+        // Tier-2 r2 F7-reopen: the packaged ID also binds
+        // the legacy envelope selections.
+        assert!(caps.iter().any(|cap| cap == "mapping-lifecycle"));
+        assert!(caps.iter().any(|cap| cap == "copy-actual"));
     }
 
     #[test]
