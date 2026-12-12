@@ -17,9 +17,12 @@ use memveil::capture::collector::{
     SnapOut, StatsOut,
 };
 use memveil::capture::journal_capture::{JournalKernel, JournalPoll};
-use memveil::capture::lifetimes::{FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS};
+use memveil::capture::lifetimes::{
+    FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LifetimesCounters, LifetimesKernel, LifetimesPoll,
+};
 use memveil::capture::live::LiveWriter;
 use memveil::model::encode::{canonical_commitment, encode_session};
+use memveil::model::exposure::TERMINAL;
 use memveil::model::session::parse_session;
 use memveil::platform::hash::sha256_hex;
 use memveil::platform::outcome::OpOut;
@@ -317,6 +320,14 @@ fn lifetimes_only_config(output: &str) -> CollectorConfig {
 }
 
 fn run_lifetimes_capture(tag: &str, records: Vec<Lifetime>) -> PathBuf {
+    let mut lifetimes =
+        FixtureLifetimes::new_relative(records, vec![0u64; LIFETIMES_NATIVE_COUNTERS]);
+    let (out, exit) = run_lifetimes_capture_with(tag, &mut lifetimes);
+    assert_eq!(exit, 0);
+    out
+}
+
+fn run_lifetimes_capture_with(tag: &str, lifetimes: &mut dyn LifetimesKernel) -> (PathBuf, i64) {
     let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -327,23 +338,20 @@ fn run_lifetimes_capture(tag: &str, records: Vec<Lifetime>) -> PathBuf {
         sent: false,
         control: Vec::new(),
     };
-    let mut lifetimes =
-        FixtureLifetimes::new_relative(records, vec![0u64; LIFETIMES_NATIVE_COUNTERS]);
     let mut clock = ScriptClock { now_ns: 1_000_000 };
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
-        &mut lifetimes,
+        lifetimes,
         &mut clock,
         &mut signal,
         &mut writer,
     );
-    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
     assert!(out.join("session.json").is_file());
     assert!(out.join("events.ndjson").is_file());
-    out
+    (out, result.exit_code)
 }
 
 fn report_text(dir: &std::path::Path) -> std::process::Output {
@@ -682,6 +690,160 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
         "replay verifies"
     );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// A lifetimes fixture that fails one close leg: control
+/// writes numbered from `fail_control_from` (1-based; the
+/// readiness write is first, the close writes follow),
+/// polls numbered from `fail_poll_from`, or every detach.
+struct FailLegLifetimes {
+    inner: FixtureLifetimes,
+    fail_control_from: usize,
+    fail_poll_from: usize,
+    fail_detach: bool,
+    controls: usize,
+    polls: usize,
+}
+
+impl FailLegLifetimes {
+    fn wrap(records: Vec<Lifetime>) -> Self {
+        Self {
+            inner: FixtureLifetimes::new_relative(records, vec![0u64; LIFETIMES_NATIVE_COUNTERS]),
+            fail_control_from: usize::MAX,
+            fail_poll_from: usize::MAX,
+            fail_detach: false,
+            controls: 0,
+            polls: 0,
+        }
+    }
+}
+
+impl LifetimesKernel for FailLegLifetimes {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+
+    fn attach(&mut self) -> OpOut {
+        self.inner.attach()
+    }
+
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        self.controls += 1;
+        if self.controls >= self.fail_control_from {
+            return OpOut {
+                ok: false,
+                message: "injected control failure".to_string(),
+            };
+        }
+        self.inner.control(value)
+    }
+
+    fn poll(&mut self, timeout_ms: i64) -> LifetimesPoll {
+        self.polls += 1;
+        if self.polls >= self.fail_poll_from {
+            return LifetimesPoll {
+                ok: false,
+                data: Vec::new(),
+            };
+        }
+        self.inner.poll(timeout_ms)
+    }
+
+    fn counters(&mut self) -> LifetimesCounters {
+        self.inner.counters()
+    }
+
+    fn detach(&mut self) -> OpOut {
+        if self.fail_detach {
+            return OpOut {
+                ok: false,
+                message: "injected detach failure".to_string(),
+            };
+        }
+        self.inner.detach()
+    }
+
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+fn one_share(seq: u64) -> Lifetime {
+    Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq,
+        entry_ns: 100,
+        exit_ns: 150,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    }
+}
+
+fn assert_quarantined_row(out: &std::path::Path, leg: &str) {
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("lifetimes session parses");
+    let row = session
+        .exposure
+        .sources
+        .iter()
+        .find(|source| source.source_id == "object-lineage")
+        .expect("lifetimes row");
+    assert_eq!(row.status, "partial", "{leg} degrades status");
+    assert_eq!(row.reason, "quarantined", "{leg} degrades reason");
+    assert_eq!(
+        row.quality[TERMINAL].status, "partial",
+        "{leg} unproves terminal"
+    );
+    assert_eq!(
+        row.quality[TERMINAL].loss, None,
+        "{leg} claims no zero loss"
+    );
+    for object in &session.exposure.objects {
+        assert!(
+            object.uncertainty.loss_unknown,
+            "{leg} marks loss unknown: {:?}",
+            object.uncertainty
+        );
+    }
+}
+
+#[test]
+fn close_control_failure_degrades_persisted_coverage() {
+    // Tier-2 F4: failed close-time control writes degrade
+    // the persisted row and every resolved object.
+    let mut lifetimes = FailLegLifetimes::wrap(vec![one_share(0)]);
+    lifetimes.fail_control_from = 2;
+    let (out, _) = run_lifetimes_capture_with("f4-control", &mut lifetimes);
+    assert_quarantined_row(&out, "control");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn close_drain_failure_degrades_persisted_coverage() {
+    // Tier-2 F4: a failed drain degrades the persisted row.
+    // The first polls serve the scripted record, then the
+    // drain fails; the retained record still resolves, with
+    // loss unknown.
+    let mut lifetimes = FailLegLifetimes::wrap(vec![one_share(0)]);
+    lifetimes.fail_poll_from = 2;
+    let (out, _) = run_lifetimes_capture_with("f4-drain", &mut lifetimes);
+    assert_quarantined_row(&out, "drain");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn close_detach_failure_degrades_persisted_coverage() {
+    // Tier-2 F4: a failed detach degrades the persisted row
+    // and every resolved object.
+    let mut lifetimes = FailLegLifetimes::wrap(vec![one_share(0)]);
+    lifetimes.fail_detach = true;
+    let (out, _) = run_lifetimes_capture_with("f4-detach", &mut lifetimes);
+    assert_quarantined_row(&out, "detach");
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 

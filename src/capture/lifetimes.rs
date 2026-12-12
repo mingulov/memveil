@@ -903,6 +903,39 @@ impl Default for LifetimesCapture {
     }
 }
 
+/// Lifetimes close health: control, drain, and detach legs.
+///
+/// Control covers both close-time control writes; drain
+/// covers close-time record/counter collection (a quiet or
+/// failed drain leaves the cutoff unsettled); detach covers
+/// the detach, counter readback, and close. Any failed leg
+/// degrades the persisted coverage row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LifetimesCloseHealth {
+    /// Both close-time control writes succeeded.
+    pub control_ok: bool,
+    /// Close-time drain and counter reads succeeded.
+    pub drain_ok: bool,
+    /// Detach and close succeeded.
+    pub detach_ok: bool,
+}
+
+impl LifetimesCloseHealth {
+    /// A clean close: every leg succeeded.
+    pub fn clean() -> Self {
+        Self {
+            control_ok: true,
+            drain_ok: true,
+            detach_ok: true,
+        }
+    }
+
+    /// True when every close leg succeeded.
+    pub fn ok(&self) -> bool {
+        self.control_ok && self.drain_ok && self.detach_ok
+    }
+}
+
 /// Build the `object-lineage` coverage row for one capture.
 pub fn build_lifetimes_coverage(
     profile_id: &str,
@@ -910,21 +943,34 @@ pub fn build_lifetimes_coverage(
     window_start_ns: u64,
     window_end_ns: u64,
     capture: &LifetimesCapture,
+    close: &LifetimesCloseHealth,
 ) -> CoverageSource {
     // Frozen source reasons only (the traversal
-    // coarsening rule): transport loss quarantines the row;
-    // specifics ride the bounded evidence line the
-    // collector assembles beside.
-    let (status, reason) = if capture.transport_loss {
+    // coarsening rule): transport loss or a failed close
+    // leg quarantines the row; specifics ride the bounded
+    // evidence line the collector assembles beside.
+    // Detail degrades on any loss; aggregate and terminal
+    // additionally require a clean close (an unsettled
+    // cutoff proves no counts and no terminal evidence);
+    // identity and baseline stay complete (each published
+    // identity is proved, and no baseline is claimed).
+    let lossy = capture.transport_loss || !close.ok();
+    let (status, reason) = if lossy {
         ("partial", "quarantined")
     } else {
         ("available", "none")
     };
-    let graded = if capture.transport_loss {
+    let detail = if lossy {
         "partial"
     } else {
         "complete_for_scope"
     };
+    let settled = if close.ok() {
+        "complete_for_scope"
+    } else {
+        "partial"
+    };
+    let settled_loss = if close.ok() { Some(0) } else { None };
     CoverageSource {
         source_id: LIFETIMES_SOURCE_ID.to_string(),
         capability: LIFETIMES_CAPABILITY.to_string(),
@@ -939,12 +985,12 @@ pub fn build_lifetimes_coverage(
         window_end_ns,
         quality: [
             ChannelQuality {
-                status: graded.to_string(),
+                status: detail.to_string(),
                 loss: None,
             },
             ChannelQuality {
-                status: "complete_for_scope".to_string(),
-                loss: Some(0),
+                status: settled.to_string(),
+                loss: settled_loss,
             },
             ChannelQuality {
                 status: "complete_for_scope".to_string(),
@@ -955,8 +1001,8 @@ pub fn build_lifetimes_coverage(
                 loss: Some(0),
             },
             ChannelQuality {
-                status: "complete_for_scope".to_string(),
-                loss: Some(0),
+                status: settled.to_string(),
+                loss: settled_loss,
             },
         ],
     }
@@ -1294,16 +1340,55 @@ mod tests {
     #[test]
     fn coverage_row_validates() {
         let clean = LifetimesCapture::new();
-        let row = build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &clean);
+        let close = LifetimesCloseHealth::clean();
+        let row = build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &clean, &close);
         assert_eq!(row.status, "available");
         assert_eq!(row.reason, "none");
         row.validate().expect("clean row validates");
         let mut lossy = LifetimesCapture::new();
         lossy.transport_loss = true;
-        let row = build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &lossy);
+        let row = build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &lossy, &close);
         assert_eq!(row.status, "partial");
         assert_eq!(row.reason, "quarantined");
         row.validate().expect("lossy row validates");
+    }
+
+    #[test]
+    fn close_health_grades_coverage_row() {
+        // Tier-2 F4: a failed close leg quarantines the row
+        // and unproves the cutoff — terminal leaves
+        // complete_for_scope with no zero-loss claim — while
+        // a clean close keeps terminal complete.
+        use crate::model::exposure::{AGGREGATE, DETAIL, TERMINAL};
+        let clean = LifetimesCapture::new();
+        let close = LifetimesCloseHealth::clean();
+        let row = build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &clean, &close);
+        assert_eq!(row.quality[TERMINAL].status, "complete_for_scope");
+        assert_eq!(row.quality[TERMINAL].loss, Some(0));
+        for failed in [
+            LifetimesCloseHealth {
+                control_ok: false,
+                ..LifetimesCloseHealth::clean()
+            },
+            LifetimesCloseHealth {
+                drain_ok: false,
+                ..LifetimesCloseHealth::clean()
+            },
+            LifetimesCloseHealth {
+                detach_ok: false,
+                ..LifetimesCloseHealth::clean()
+            },
+        ] {
+            let row =
+                build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &clean, &failed);
+            assert_eq!(row.status, "partial");
+            assert_eq!(row.reason, "quarantined");
+            assert_eq!(row.quality[DETAIL].status, "partial");
+            assert_eq!(row.quality[AGGREGATE].status, "partial");
+            assert_eq!(row.quality[TERMINAL].status, "partial");
+            assert_eq!(row.quality[TERMINAL].loss, None);
+            row.validate().expect("graded row validates");
+        }
     }
 
     #[test]

@@ -39,8 +39,8 @@ use super::lifetime_resolver::{
     CensusWindow, JournalCorroboration, ResolvedLifetimes, ResolverInput, resolve_lifetimes,
 };
 use super::lifetimes::{
-    LifetimesCapture, LifetimesKernel, NativeLifetimes, build_lifetimes_coverage,
-    build_unavailable_lifetimes_coverage, encode_lifetimes_control,
+    LIFETIMES_SOURCE_ID, LifetimesCapture, LifetimesCloseHealth, LifetimesKernel, NativeLifetimes,
+    build_lifetimes_coverage, build_unavailable_lifetimes_coverage, encode_lifetimes_control,
 };
 use super::live::WriterSource;
 use super::liveness::{
@@ -955,10 +955,11 @@ pub struct Collector {
     journal_done: bool,
     lifetimes_data: LifetimesCapture,
     lifetimes_counts: Vec<u64>,
-    lifetimes_readable: bool,
+    lifetimes_close: LifetimesCloseHealth,
     lifetimes_done: bool,
     lifetimes_resolved: Option<ResolvedLifetimes>,
     lifetimes_emit_failed: bool,
+    assembling_checkpoint: bool,
 }
 
 /// Bounded admission-close drain budget in nanoseconds.
@@ -1172,10 +1173,11 @@ impl Collector {
             journal_done: false,
             lifetimes_data: LifetimesCapture::new(),
             lifetimes_counts: Vec::new(),
-            lifetimes_readable: false,
+            lifetimes_close: LifetimesCloseHealth::clean(),
             lifetimes_done: false,
             lifetimes_resolved: None,
             lifetimes_emit_failed: false,
+            assembling_checkpoint: false,
         }
     }
 
@@ -1774,7 +1776,15 @@ impl Collector {
             true,
         ));
         let close_ns = clock.now();
+        // Close health grades the persisted coverage: control
+        // covers both control writes, drain covers record and
+        // counter collection, detach covers the detach and
+        // close. Mid-run drain failures stick (the poll path
+        // clears the leg directly), so a close after a failed
+        // drain never claims clean.
+        let mut close = LifetimesCloseHealth::clean();
         if !closed.ok {
+            close.control_ok = false;
             self.fail("error".to_string());
         }
         let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
@@ -1801,28 +1811,50 @@ impl Collector {
             false,
             false,
         ));
+        if !disabled.ok {
+            close.control_ok = false;
+        }
         let detached = lifetimes.detach();
+        if !detached.ok {
+            close.detach_ok = false;
+        }
         // Detached/quiet is only a bounded observation cut, never closure proof.
         for _ in 0..10000 {
             if clock.now() >= deadline {
                 break;
             }
             let polled = lifetimes.poll(0);
-            if !polled.ok || polled.data.is_empty() {
+            if !polled.ok {
+                close.drain_ok = false;
+                break;
+            }
+            if polled.data.is_empty() {
                 break;
             }
             if self.lifetimes_data.consume(&polled.data) == super::lifetimes::Consumed::Invalid {
+                close.drain_ok = false;
                 self.fail("error".to_string());
                 break;
             }
         }
         let final_counters = lifetimes.counters();
+        if !final_counters.ok {
+            close.drain_ok = false;
+        }
         self.lifetimes_counts = final_counters.values.clone();
         self.lifetimes_data.fold_counters(&final_counters);
-        self.lifetimes_readable = final_counters.ok && disabled.ok && detached.ok;
+        close.drain_ok = close.drain_ok && self.lifetimes_close.drain_ok;
+        self.lifetimes_close = close;
         self.lifetimes_done = true;
         if !lifetimes.close().ok {
+            self.lifetimes_close.detach_ok = false;
             self.fail("error".to_string());
+        }
+        // A failed close leg degrades uncertainty exactly
+        // like transport loss: the window and cutoff are
+        // unproved, so loss is unknown on every object.
+        if !self.lifetimes_close.ok() {
+            self.lifetimes_data.transport_loss = true;
         }
         self.resolve_lifetimes();
         self.emit_lifetimes_facts(writer);
@@ -1965,6 +1997,11 @@ impl Collector {
     ) -> String {
         let polled = lifetimes.poll(wait_ms);
         if !polled.ok {
+            // A failed poll may have lost records: transport
+            // loss plus a sticky failed drain leg, so the
+            // persisted row degrades however the run ends.
+            self.lifetimes_data.transport_loss = true;
+            self.lifetimes_close.drain_ok = false;
             self.fail("error".to_string());
             return "error-path".to_string();
         }
@@ -1973,12 +2010,16 @@ impl Collector {
         }
         let now = clock.now();
         if now == u64::MAX {
+            self.lifetimes_close.drain_ok = false;
             self.fail("error".to_string());
             return "error-path".to_string();
         }
         // Undecodable bytes fail closed (journal parity);
         // markers and retention overflow stay counted loss.
+        // Consume already marks transport loss; the drain
+        // leg sticks failed beside it.
         if self.lifetimes_data.consume(&polled.data) == super::lifetimes::Consumed::Invalid {
+            self.lifetimes_close.drain_ok = false;
             self.fail("error".to_string());
             return "error-path".to_string();
         }
@@ -2549,7 +2590,13 @@ impl Collector {
             // keeps its running window.
             let held_end = self.end_ns;
             self.end_ns = horizon + 1;
+            // Checkpoint assembly publishes coverage but no
+            // lifetimes objects (facts commit only at close);
+            // the flag restores beside end_ns so the closing
+            // assembly still publishes resolved objects.
+            self.assembling_checkpoint = true;
             let assembled = self.assemble();
+            self.assembling_checkpoint = false;
             self.end_ns = held_end;
             let mut snapshot = assembled?;
             snapshot.finalized = false;
@@ -2613,7 +2660,10 @@ impl Collector {
                 loss: terminal_loss,
             };
             for source in snapshot.exposure.sources.iter_mut() {
-                if source.source_id != SWEEP_SOURCE_ID {
+                // The sweep row and the lifetimes row grade the
+                // open window: detail and aggregate partial,
+                // terminal copied from the checkpoint terminal.
+                if source.source_id != SWEEP_SOURCE_ID && source.source_id != LIFETIMES_SOURCE_ID {
                     continue;
                 }
                 source.quality[DETAIL] = partial();
@@ -6492,11 +6542,18 @@ impl Collector {
                     self.attach_ns,
                     self.end_ns,
                     &self.lifetimes_data,
+                    &self.lifetimes_close,
                 );
                 out.has_exposure = true;
                 out.exposure.sources.push(coverage);
                 let verdict = resolved.crosscheck.clone();
-                out.exposure.objects.extend(resolved.objects);
+                // Checkpoint objects build only from committed
+                // evidence: lifetime facts persist in the
+                // closing group, so a checkpoint snapshot
+                // carries the coverage row but zero objects.
+                if !self.assembling_checkpoint {
+                    out.exposure.objects.extend(resolved.objects);
+                }
                 if census_present {
                     out.evidence.push(EvidenceItem {
                         item_type: "lifetimes-census-crosscheck".to_string(),
@@ -10707,6 +10764,65 @@ mod tests {
                 .iter()
                 .any(|(name, value)| name == "bounce-attempts" && *value == 5)
         );
+    }
+
+    #[test]
+    fn checkpoint_carries_lifetimes_coverage_without_objects() {
+        // Tier-2 F4: checkpoint assembly publishes the
+        // lifetimes coverage row (re-graded like the sweep
+        // row) but zero objects — lifetime facts commit
+        // only in the closing group, so prefix objects
+        // would cite uncommitted evidence. The closing
+        // assembly still publishes resolved objects.
+        use crate::model::exposure::AGGREGATE;
+        use memveil_ebpf_common::{Lifetime, MV_LT_DIR_SHARE, MV_LT_LIVE, encode_lifetime};
+        let tmp = TestDir::create("memveil-checkpoint-lifetimes").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/checkpoint-lifetimes", tmp.as_str()), 1 << 20);
+        cfg.has_lifetimes = true;
+        cfg.lifetimes_cell = "sev-snp".to_string();
+        cfg.lifetimes_profile = "matrix-lifetimes".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.session_id = "cap-100-4242".to_string();
+        collector
+            .lifetimes_data
+            .consume(&encode_lifetime(&Lifetime {
+                epoch: 1,
+                transition: MV_LT_LIVE,
+                dir: MV_LT_DIR_SHARE,
+                seq: 0,
+                entry_ns: 150,
+                exit_ns: 200,
+                token: 7,
+                generation: 1,
+                pages: 3,
+                result: 0,
+            }));
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
+        assert!(made.ok);
+        let note = collector.checkpoint(&mut writer, 1000);
+        assert_eq!(note, "");
+        assert!(!collector.assembling_checkpoint);
+        let snap = parse_session(&writer.last_checkpoint).expect("checkpoint parses");
+        assert!(!snap.finalized);
+        let row = snap
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "object-lineage")
+            .expect("lifetimes row");
+        assert_eq!(row.quality[DETAIL].status, "partial");
+        assert_eq!(row.quality[AGGREGATE].status, "partial");
+        assert_eq!(row.quality[TERMINAL].status, "partial");
+        assert!(
+            snap.exposure.objects.is_empty(),
+            "checkpoint carries no objects"
+        );
+        collector.end_ns = 2000;
+        let closed = collector.assemble().expect("closing assembly");
+        assert_eq!(closed.exposure.objects.len(), 1);
+        assert_eq!(closed.exposure.objects[0].object_token, "lt-7");
     }
 
     #[test]
