@@ -1997,6 +1997,41 @@ mod tests {
     }
 
     #[test]
+    fn commitment_seals_sorted_counts() {
+        // The document encoder sorts sample counts by name, so
+        // the commitment seal must sort too: the verifier
+        // recomputes over parsed (sorted) order, and a seal over
+        // assembly (unsorted) order would fail every live census
+        // capture while round-trip fixtures stay green.
+        use super::super::exposure::BaselineSample;
+        use super::super::session::SessionExposure;
+        use crate::platform::hash::sha256_hex;
+        let mut s = base_session();
+        s.has_integrity = true;
+        s.has_exposure = true;
+        let mut sample = BaselineSample::example();
+        sample.counts = vec![("z-last".to_string(), 1), ("a-first".to_string(), 2)];
+        sample.visited = 2;
+        sample.returned = 2;
+        s.exposure = SessionExposure {
+            sources: vec![],
+            objects: vec![],
+            samples: vec![sample],
+        };
+        let canonical = canonical_commitment(&s).unwrap();
+        s.has_commitment = true;
+        s.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+        let text = encode_session(&s).unwrap();
+        let back = parse_session(text.as_bytes()).unwrap();
+        assert!(back.has_commitment);
+        let recomputed = canonical_commitment(&back).unwrap();
+        assert_eq!(
+            sha256_hex(recomputed.as_bytes()),
+            back.commitment.sealed_sha256
+        );
+    }
+
+    #[test]
     fn session_combined_mix_emits_031() {
         // The pre-combined exclusivity refusal is retired:
         // journal-plus-exposure encodes as session 0.3.1 and
