@@ -154,6 +154,25 @@ mod tests {
     }
 
     #[test]
+    fn cap_floor_lifetimes_611() {
+        assert_eq!(cap_floor_need("object-lifetimes"), "6.11");
+        assert!(cap_floor_ok("object-lifetimes", "6.11.0"));
+        assert!(cap_floor_ok("object-lifetimes", "7.0.0-43-generic"));
+        assert!(!cap_floor_ok("object-lifetimes", "6.10.14"));
+        assert!(!cap_floor_ok("object-lifetimes", "6.8.0-147-generic"));
+        assert!(!cap_floor_ok("object-lifetimes", "bogus"));
+        assert_eq!(
+            cap_floor_refusal("object-lifetimes", "6.8.0-147-generic"),
+            "capability object-lifetimes needs kernel 6.11+\
+             \u{20}(this kernel: 6.8.0-147-generic)"
+        );
+        assert_eq!(
+            cap_floor_refusal("object-lifetimes", "bogus"),
+            "release bogus is unparseable; floor unknown"
+        );
+    }
+
+    #[test]
     fn cap_floor_unknown_id() {
         assert!(!cap_floor_ok("no-such-cap", "7.3.0"));
         assert_eq!(cap_floor_need("no-such-cap"), "");
