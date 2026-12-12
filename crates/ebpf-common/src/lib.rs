@@ -1070,6 +1070,19 @@ pub const MV_LT_OFF_PAGES: usize = 60;
 pub const MV_LT_OFF_RESULT: usize = 64;
 pub const MV_LT_OFF_RESERVED0: usize = 68;
 pub const MV_LT_OFF_RESERVED1: usize = 70;
+/// Ceiling for a usable birth-timestamp byte offset: the
+/// probe reads the task birth through an 8-byte load, so
+/// the offset must sit below this bound.
+pub const MV_LT_BIRTH_OFF_MAX: u64 = 65536;
+
+/// True when a birth-timestamp byte offset is usable: the
+/// one shared definition admission preflight and the
+/// probe both enforce, so no accepted offset is one the
+/// probe rejects.
+#[inline(always)]
+pub const fn mv_lt_birth_offset_usable(off: u64) -> bool {
+    off != 0 && off & 7 == 0 && off < MV_LT_BIRTH_OFF_MAX
+}
 
 /// Wire lifetime record: exactly 72 bytes, packed. Fields are
 /// unaligned; read them with `addr_of!` plus `read_unaligned`.

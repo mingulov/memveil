@@ -32,7 +32,7 @@ use aya::programs::{FEntry, FExit};
 use aya::{Btf, Ebpf, EbpfLoader};
 use memveil_ebpf_common::{
     Lifetime, MV_LT_CREATED, MV_LT_DIR_RESTORE, MV_LT_DIR_SHARE, MV_LT_LIVE, MV_LT_QUARANTINED,
-    MV_LT_RELEASED, decode_lifetime,
+    MV_LT_RELEASED, decode_lifetime, mv_lt_birth_offset_usable,
 };
 use std::time::{Duration, Instant};
 
@@ -367,7 +367,14 @@ pub fn resolve_birth_offset(btf: &[u8]) -> Option<u64> {
     if resolved.bit_size != 64 || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0 {
         return None;
     }
-    u64::try_from(resolved.bit_offset / 8).ok()
+    let off = u64::try_from(resolved.bit_offset / 8).ok()?;
+    // The shared usability rule: a present but unusable
+    // offset (zero, misaligned, at/past the ceiling) is one
+    // the probe would reject on every firing.
+    if !mv_lt_birth_offset_usable(off) {
+        return None;
+    }
+    Some(off)
 }
 
 /// Parse-check the lifetimes object geometry without
@@ -469,16 +476,20 @@ pub fn lifetimes_preflight(root: &str) -> PreflightVerdict {
             resolved.bit_size
         ));
     }
-    match u64::try_from(resolved.bit_offset / 8) {
-        Ok(birth_offset) => PreflightVerdict {
+    // The checks above leave only the usability rule:
+    // resolve_birth_offset enforces the same shared
+    // definition the probe enforces, so a present but
+    // unusable member refuses here before loading.
+    match resolve_birth_offset(&btf) {
+        Some(birth_offset) => PreflightVerdict {
             ok: true,
             unknown: false,
             birth_offset,
             reason: String::new(),
         },
-        Err(_) => {
-            refused("lifetimes offsets unavailable: task_struct.start_boottime size 64".to_string())
-        }
+        None => refused(
+            "lifetimes offsets unavailable: task_struct.start_boottime unusable".to_string(),
+        ),
     }
 }
 
@@ -1403,6 +1414,21 @@ mod tests {
         assert!(!check_lifetimes_object_geometry(&elf[..elf.len() / 2]));
         assert!(resolve_birth_offset(&[]).is_none());
         assert!(resolve_birth_offset(&[0u8; 64]).is_none());
+    }
+
+    #[test]
+    fn birth_offset_usability_rule_pins_values() {
+        // The one shared definition preflight and the probe
+        // both enforce: usable iff nonzero, divisible by 8,
+        // and below the 65536 ceiling.
+        use memveil_ebpf_common::MV_LT_BIRTH_OFF_MAX;
+        assert_eq!(MV_LT_BIRTH_OFF_MAX, 65536);
+        for off in [0, 1, 7, 9, 65536, 65544, u64::MAX] {
+            assert!(!mv_lt_birth_offset_usable(off), "{off} unusable");
+        }
+        for off in [8, 16, 400, 65528] {
+            assert!(mv_lt_birth_offset_usable(off), "{off} usable");
+        }
     }
 
     #[test]

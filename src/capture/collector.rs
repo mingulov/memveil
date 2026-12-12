@@ -1928,8 +1928,7 @@ impl Collector {
                     break;
                 }
                 if counters.values[super::lifetimes::LT_CNT_ACTIVE] == 0
-                    && counters.values[super::lifetimes::LT_CNT_EMITTED]
-                        == self.lifetimes_drained()
+                    && counters.values[super::lifetimes::LT_CNT_EMITTED] == self.lifetimes_drained()
                 {
                     queue_drained = true;
                     break;

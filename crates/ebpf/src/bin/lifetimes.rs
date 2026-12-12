@@ -53,6 +53,7 @@ mod common;
 use crate::common::{
     count_cas, count_fetch_add, count_or, func_arg_cnt, slot_load, slot_store,
 };
+use memveil_ebpf_common::mv_lt_birth_offset_usable;
 
 /// MVLT wire magic (`MVLT` in ASCII).
 const MV_LT_MAGIC: u32 = 0x544C_564D;
@@ -110,8 +111,10 @@ const MV_LT_RING_BYTES: u32 = 8388608;
 const MV_LT_TOKEN_MAX: u64 = u64::MAX - 1;
 /// Expected wrapper argument count, verified live per firing.
 const MV_LT_ARGC: i64 = 2;
-/// Sanity ceiling for the installed birth-timestamp offset.
-const MV_LT_OFFS_MAX: u64 = 65536;
+/// Birth-offset usability (nonzero, divisible by 8, below
+/// the shared ceiling) is one definition shared with
+/// admission preflight: `mv_lt_birth_offset_usable` from
+/// `memveil_ebpf_common`, called on every key build.
 
 /// Counter indices: entries.
 const MV_LT_ENTRIES: u32 = 0;
@@ -390,18 +393,12 @@ fn mv_key(epoch: u64, out: &mut LtKey) -> u64 {
             return 0;
         }
     };
-    // Sequential direct compares (same verifier shape as the
-    // journal object): zero, misaligned, or at/past the ceiling
-    // all refuse.
-    if off == 0 {
-        mv_count(MV_LT_IDENTITY_FAILURE);
-        return 0;
-    }
-    if off & 7 != 0 {
-        mv_count(MV_LT_IDENTITY_FAILURE);
-        return 0;
-    }
-    if off >= MV_LT_OFFS_MAX {
+    // The shared usability rule (same verifier shape as the
+    // journal object once inlined): zero would read
+    // task_struct at offset zero and a misaligned or absurd
+    // offset would fault or alias pool memory, so an
+    // unusable offset refuses pairing.
+    if !mv_lt_birth_offset_usable(off) {
         mv_count(MV_LT_IDENTITY_FAILURE);
         return 0;
     }
