@@ -71,7 +71,7 @@ pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 8] = [
     ("mv_lt_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 15),
     ("mv_lt_sequence", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1),
     ("mv_lt_tasks", BPF_MAP_TYPE_HASH, 32, 16, 4096),
-    ("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 24, 4096),
+    ("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 40, 4096),
     ("mv_lt_ranges", BPF_MAP_TYPE_HASH, 16, 24, 4096),
     ("mv_lifetimes", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
     ("mv_lt_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
@@ -79,8 +79,8 @@ pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 8] = [
 
 /// Declared maximum aggregate charge, non-per-CPU bytes: control
 /// 52 + counts 180 + sequence key 4 + tasks 196608 + ops
-/// 229376 + ranges 163840 + ring 8388608 + offs 12.
-pub const LIFETIMES_MAPS_NONPERCPU: u64 = 8978680;
+/// 294912 + ranges 163840 + ring 8388608 + offs 12.
+pub const LIFETIMES_MAPS_NONPERCPU: u64 = 9044216;
 /// Declared maximum aggregate charge per possible CPU.
 pub const LIFETIMES_PERCPU_PER_CPU: u64 = 8;
 
@@ -1053,7 +1053,7 @@ mod tests {
         }
         assert_eq!(EXPECTED_LT_MAPS.len(), 8);
         assert_eq!(nonpercpu, LIFETIMES_MAPS_NONPERCPU);
-        assert_eq!(nonpercpu, 8978680);
+        assert_eq!(nonpercpu, 9044216);
         assert_eq!(percpu_per_cpu, LIFETIMES_PERCPU_PER_CPU);
         assert_eq!(percpu_per_cpu, 8);
     }
@@ -1096,6 +1096,33 @@ mod tests {
             assert!(probe.contains(&pin), "probe pins {pin}");
         }
         assert!(probe.contains("memveil-channel:lifetimes"));
+    }
+
+    #[test]
+    fn probe_binds_generation_at_entry() {
+        // Tier-2 F2: the retained operation carries the joined
+        // (token, generation), and an exit whose bound identity
+        // no longer matches the range row refuses the update on
+        // the bound identity. The probe verifies once per
+        // subprogram, so the pin reads its frozen shape: the
+        // bound fields, the entry outputs, and the exit
+        // mismatch branch.
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
+            .expect("probe source reads");
+        for marker in [
+            "bound_token: u64,",
+            "bound_generation: u64,",
+            "bound_token: *mut u64,",
+            "bound_token != token || bound_generation != generation",
+            "refuse the update and quarantine the bound",
+        ] {
+            assert!(probe.contains(marker), "probe binds {marker}");
+        }
+        // The bound identity widens the retained operation to
+        // 40 bytes: the expected geometry carries it, and the
+        // charge pin above reprices it.
+        assert!(EXPECTED_LT_MAPS.contains(&("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 40, 4096)));
     }
 
     #[test]

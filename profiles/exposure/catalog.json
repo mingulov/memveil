@@ -1886,9 +1886,9 @@
           "journal_percpu_bytes_per_cpu": 8,
           "directmap_maps_nonpercpu": 148,
           "directmap_percpu_bytes_per_cpu": 0,
-          "lifetimes_maps_nonpercpu": 8978680,
+          "lifetimes_maps_nonpercpu": 9044216,
           "lifetimes_percpu_bytes_per_cpu": 8,
-          "note": "Near 81.3 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one."
+          "note": "Near 89.9 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one."
         }
       }
     },

@@ -610,6 +610,82 @@ fn window_drops_persist_bounded_count() {
 }
 
 #[test]
+fn delayed_exit_quarantines_bound_generation_through_replay() {
+    // Tier-2 F2 interleaving, as the probe now emits it: a
+    // restore exits after a share minted the next generation
+    // on the same token. The delayed exit quarantines its
+    // bound generation and leaves the new generation live.
+    let share_old = Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq: 0,
+        entry_ns: 100,
+        exit_ns: 150,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let share_new = Lifetime {
+        transition: MV_LT_CREATED,
+        dir: MV_LT_DIR_SHARE,
+        seq: 1,
+        entry_ns: 200,
+        exit_ns: 250,
+        token: 7,
+        generation: 2,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let delayed = Lifetime {
+        transition: MV_LT_QUARANTINED,
+        dir: MV_LT_DIR_RESTORE,
+        seq: 2,
+        entry_ns: 120,
+        exit_ns: 300,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let out = run_lifetimes_capture("f2-delayed", vec![share_old, share_new, delayed]);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("lifetimes session parses");
+    assert_eq!(session.exposure.objects.len(), 2);
+    let old = session
+        .exposure
+        .objects
+        .iter()
+        .find(|o| o.generation == 1)
+        .expect("bound generation persists");
+    assert_eq!(old.lifecycle_status, "quarantined");
+    assert_eq!(old.state, "restore-failed");
+    let new = session
+        .exposure
+        .objects
+        .iter()
+        .find(|o| o.generation == 2)
+        .expect("new generation persists");
+    assert_eq!(new.lifecycle_status, "created");
+    assert_eq!(new.state, "restore-pending");
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
 fn mixed_capture_emits_031_with_verified_commitment() {
     let out = run_mixed_capture("mixed");
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))

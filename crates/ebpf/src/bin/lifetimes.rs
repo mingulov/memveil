@@ -177,6 +177,13 @@ struct LtOp {
     entry_ns: u64,
     /// Requested range start page (`addr >> 12`).
     start_page: u64,
+    /// Bound object token joined at entry.
+    bound_token: u64,
+    /// Bound reuse generation joined at entry: an exit
+    /// whose bound generation no longer matches the range
+    /// row refuses the update and quarantines the bound
+    /// identity instead.
+    bound_generation: u64,
     /// Signed native requested pages.
     pages: i32,
     /// Direction: 1 share, 2 restore.
@@ -385,13 +392,21 @@ unsafe fn mv_poison(key: &mut LtKey, task: *mut LtTask) {
 /// Join one present range row: a share on a released or
 /// quarantined line mints the next generation on the same
 /// token; every other entry joins unchanged. 1 joined, 0 on
-/// generation exhaustion.
+/// generation exhaustion. The joined identity lands in the
+/// bound outputs, so the exit can refuse a generation that
+/// advanced after its entry.
 ///
 /// # Safety
 ///
-/// `row` must be a live map-value pointer from `get_ptr_mut`.
+/// `row` must be a live map-value pointer from `get_ptr_mut`,
+/// and the bound outputs must be writable u64 slots.
 #[inline(never)]
-unsafe fn mv_range_join(row: *mut LtRange, direction: u32) -> u64 {
+unsafe fn mv_range_join(
+    row: *mut LtRange,
+    direction: u32,
+    bound_token: *mut u64,
+    bound_generation: *mut u64,
+) -> u64 {
     let status = unsafe { (*row).status };
     let terminal = status == MV_LT_RELEASED as u32 || status == MV_LT_QUARANTINED_OUT as u32;
     if direction == MV_LT_DIR_SHARE && terminal {
@@ -405,6 +420,10 @@ unsafe fn mv_range_join(row: *mut LtRange, direction: u32) -> u64 {
             (*row).status = MV_LT_CREATED as u32;
         }
     }
+    unsafe {
+        *bound_token = (*row).token;
+        *bound_generation = (*row).generation;
+    }
     1
 }
 
@@ -414,16 +433,24 @@ unsafe fn mv_range_join(row: *mut LtRange, direction: u32) -> u64 {
 /// rows join per [`mv_range_join`]. A failed insert re-reads
 /// before refusing, so a lost creation race joins the
 /// winner instead of refusing a healthy range. 1 leaves the
-/// row ready for the exit transition; 0 refuses the retain.
+/// row ready for the exit transition with the joined
+/// identity in the bound outputs; 0 refuses the retain.
+/// The bound outputs must point at writable u64 slots.
 #[inline(never)]
-fn mv_range_enter(start_page: u64, pages: i32, direction: u32) -> u64 {
+fn mv_range_enter(
+    start_page: u64,
+    pages: i32,
+    direction: u32,
+    bound_token: *mut u64,
+    bound_generation: *mut u64,
+) -> u64 {
     let key = LtRangeKey {
         start_page,
         pages: pages as u32,
         reserved: 0,
     };
     if let Some(row) = MV_LT_RANGES.get_ptr_mut(&key) {
-        return unsafe { mv_range_join(row, direction) };
+        return unsafe { mv_range_join(row, direction, bound_token, bound_generation) };
     }
     let mut token = 0u64;
     if mv_increment(MV_LT_NEXT_TOKEN, MV_LT_TOKEN_MAX, &mut token) == 0 {
@@ -441,10 +468,14 @@ fn mv_range_enter(start_page: u64, pages: i32, direction: u32) -> u64 {
         // concurrent entry won the creation, so join it; a
         // still-absent row is genuine exhaustion.
         if let Some(row) = MV_LT_RANGES.get_ptr_mut(&key) {
-            return unsafe { mv_range_join(row, direction) };
+            return unsafe { mv_range_join(row, direction, bound_token, bound_generation) };
         }
         mv_count(MV_LT_RANGE_EXHAUSTION);
         return 0;
+    }
+    unsafe {
+        *bound_token = token;
+        *bound_generation = 1;
     }
     1
 }
@@ -518,7 +549,19 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
     }
     // Identity before retention: a refused range refuses the
     // operation, so no retained entry lacks its range row.
-    if mv_range_enter(addr >> 12, pages, direction) == 0 {
+    // The joined identity binds into the retained operation,
+    // so a delayed exit can never update a generation minted
+    // after its entry.
+    let mut bound_token = 0u64;
+    let mut bound_generation = 0u64;
+    if mv_range_enter(
+        addr >> 12,
+        pages,
+        direction,
+        &mut bound_token,
+        &mut bound_generation,
+    ) == 0
+    {
         unsafe { mv_poison(&mut key, task) };
         return;
     }
@@ -532,6 +575,8 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
     let op = LtOp {
         entry_ns: now,
         start_page: addr >> 12,
+        bound_token,
+        bound_generation,
         pages,
         direction,
     };
@@ -578,6 +623,10 @@ struct LtExit {
     exit_ns: u64,
     /// Capture admission epoch.
     epoch: u64,
+    /// Bound object token from the retained entry.
+    bound_token: u64,
+    /// Bound reuse generation from the retained entry.
+    bound_generation: u64,
     /// Resolved object token.
     token: u64,
     /// Resolved reuse generation.
@@ -602,7 +651,10 @@ struct LtExit {
 /// restore releases from any status; anything else observes.
 /// An unmatched exit quarantines the range row its live
 /// arguments name (or marks unattributable when none
-/// exists).
+/// exists). A matched exit whose bound identity no longer
+/// matches the row (a generation minted after its entry)
+/// refuses the update: the row stays untouched and the
+/// exit emits `quarantined` on the bound identity.
 #[inline(never)]
 fn mv_transition(work: *mut LtExit) {
     let start_page = unsafe { (*work).start_page };
@@ -610,6 +662,8 @@ fn mv_transition(work: *mut LtExit) {
     let direction = unsafe { (*work).direction };
     let result = unsafe { (*work).result };
     let matched = unsafe { (*work).matched };
+    let bound_token = unsafe { (*work).bound_token };
+    let bound_generation = unsafe { (*work).bound_generation };
     let key = LtRangeKey {
         start_page,
         pages: pages as u32,
@@ -629,6 +683,17 @@ fn mv_transition(work: *mut LtExit) {
     let token = unsafe { (*row).token };
     let generation = unsafe { (*row).generation };
     let status = unsafe { (*row).status };
+    if matched != 0 && (bound_token != token || bound_generation != generation) {
+        // The bound generation advanced after this entry:
+        // refuse the update and quarantine the bound
+        // identity, leaving the current row untouched.
+        unsafe {
+            (*work).token = bound_token;
+            (*work).generation = bound_generation;
+            (*work).transition = MV_LT_QUARANTINED_OUT;
+        }
+        return;
+    }
     let transition = if matched == 0 || result != 0 {
         unsafe { (*row).status = MV_LT_QUARANTINED_OUT as u32 };
         MV_LT_QUARANTINED_OUT
@@ -729,6 +794,8 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
         entry_ns: 0,
         exit_ns: now,
         epoch,
+        bound_token: 0,
+        bound_generation: 0,
         token: 0,
         generation: 0,
         pages,
@@ -760,12 +827,16 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
                         let op_pages = unsafe { (*op).pages };
                         let op_start = unsafe { (*op).start_page };
                         let op_entry = unsafe { (*op).entry_ns };
+                        let op_token = unsafe { (*op).bound_token };
+                        let op_generation = unsafe { (*op).bound_generation };
                         if op_direction == direction
                             && op_pages == pages
                             && op_start == work.start_page
                             && op_entry <= now
                         {
                             work.entry_ns = op_entry;
+                            work.bound_token = op_token;
+                            work.bound_generation = op_generation;
                             if MV_LT_OPS.remove(&key).is_ok() {
                                 mv_release();
                                 work.matched = 1;
