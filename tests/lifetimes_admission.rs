@@ -137,7 +137,7 @@ fn fixture_btf_member(offset_bits: Option<i64>) -> Vec<u8> {
 /// bound swiotlb tracepoint site (the implied attempt leg
 /// clears), so a mixed selection reaches the legacy leg
 /// under test.
-fn f7_routing_root(tag: &str) -> std::path::PathBuf {
+fn packaged_routing_root(tag: &str) -> std::path::PathBuf {
     let root = snp_good_binding_root(tag, false);
     let site = root.join("sys/kernel/tracing/events/swiotlb/swiotlb_bounced");
     std::fs::create_dir_all(&site).expect("tracepoint site dir");
@@ -539,7 +539,7 @@ fn passing_runtime_failing_binding_refuses_before_startup() {
     // inside startup after admission, so an exit-3 refusal
     // proves no loader entry; any loader attempt would fail
     // loudly unprivileged with a different exit.
-    let guest = snp_failing_binding_root("f5");
+    let guest = snp_failing_binding_root("binding-fails");
     let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
     let env = detect_environment(&reader);
     assert_eq!(env.guest.tech, "snp", "fixture runtime passes");
@@ -666,7 +666,7 @@ fn missing_task_member_refuses_binding_before_loader() {
     // admission, so an exit-3 refusal proves no loader
     // entry; any loader attempt would fail loudly
     // unprivileged with a different exit.
-    let guest = snp_good_binding_root("f5r2", false);
+    let guest = snp_good_binding_root("missing-member", false);
     let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
     let env = detect_environment(&reader);
     assert_eq!(env.guest.tech, "snp", "fixture runtime passes");
@@ -712,7 +712,7 @@ fn unusable_task_member_refuses_binding_before_loader() {
     // refuses them. Wrapper signatures clear and the SNP
     // runtime passes in every case.
     for (bits, tag) in [(0, "zero"), (8, "misaligned"), (65536 * 8, "ceiling")] {
-        let guest = snp_btf_root(&format!("f5unusable-{tag}"), fixture_btf_member(Some(bits)));
+        let guest = snp_btf_root(&format!("unusable-{tag}"), fixture_btf_member(Some(bits)));
         let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
         let env = detect_environment(&reader);
         assert_eq!(env.guest.tech, "snp", "{tag}: fixture runtime passes");
@@ -766,8 +766,8 @@ fn default_lifetimes_skips_usable_candidate_after_validated_fails() {
     // and path legs on the same fixture still route to
     // that candidate (case (ii) on this ordinary guest),
     // proving explicit selection is preserved.
-    let guest = ordinary_good_binding_root("r2f2g");
-    let profiles = validated_clone_profiles_dir("r2f2p");
+    let guest = ordinary_good_binding_root("ordinary-guest");
+    let profiles = validated_clone_profiles_dir("validated-profiles");
     let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
     let env = detect_environment(&reader);
     assert_ne!(env.guest.tech, "snp", "fixture runtime ordinary");
@@ -845,7 +845,7 @@ fn packaged_lifecycle_selection_routes_to_live_verdict() {
     // (which fails here: the fixture BTF carries no swiotlb
     // hooks). Pre-declaration code refuses statically with
     // the generic code instead.
-    let guest = f7_routing_root("f7lc");
+    let guest = packaged_routing_root("lifecycle-route");
     let out = guest.parent().expect("scratch parent").join("cap");
     let doc = repo_root()
         .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
@@ -885,7 +885,7 @@ fn packaged_copy_selection_routes_to_live_verdict() {
     // fails here: the fixture BTF carries no swiotlb
     // hooks). Pre-declaration code refuses statically with
     // the generic code instead.
-    let guest = f7_routing_root("f7cp");
+    let guest = packaged_routing_root("copy-route");
     let out = guest.parent().expect("scratch parent").join("cap");
     let doc = repo_root()
         .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
@@ -921,7 +921,7 @@ fn packaged_copy_selection_routes_to_live_verdict() {
 /// packaged hook function listed exactly once, an enabled
 /// ftrace flag, and a bound swiotlb tracepoint site: the
 /// live signature, layout, and tracepoint legs all clear.
-fn f7_binding_root(tag: &str) -> std::path::PathBuf {
+fn packaged_binding_root(tag: &str) -> std::path::PathBuf {
     let root = snp_btf_root(tag, fixture_btf_full());
     std::fs::write(
         root.join("sys/kernel/tracing/available_filter_functions"),
@@ -981,7 +981,7 @@ fn packaged_lifecycle_selection_binds_passively() {
     // against interfaces the fixture carries, with the
     // lifetimes preflight clearing beside them. Real
     // lifecycle recording stays separately gated.
-    let guest = f7_binding_root("f7bindlc");
+    let guest = packaged_binding_root("lifecycle-bind");
     let decision = decide_packaged(&guest, "object-lifetimes,mapping-lifecycle");
     assert!(decision.ok, "passive binding binds: {}", decision.refusal);
     assert_eq!(decision.kind, "candidate");
@@ -1011,7 +1011,7 @@ fn packaged_copy_selection_binds_passively() {
     // against interfaces the fixture carries, with the
     // lifetimes preflight clearing beside them. Real copy
     // recording stays separately gated.
-    let guest = f7_binding_root("f7bindcp");
+    let guest = packaged_binding_root("copy-bind");
     let decision = decide_packaged(&guest, "object-lifetimes,copy-actual");
     assert!(decision.ok, "passive binding binds: {}", decision.refusal);
     assert_eq!(decision.kind, "candidate");

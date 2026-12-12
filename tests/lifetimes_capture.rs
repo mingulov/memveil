@@ -591,7 +591,7 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
         pages: 3,
         result: 0,
     };
-    let out = run_lifetimes_capture("f1-rewind", vec![share, restore]);
+    let out = run_lifetimes_capture("rewound-sequence", vec![share, restore]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("lifetimes session parses");
     assert_eq!(session.exposure.objects.len(), 1);
@@ -654,7 +654,7 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
         pages: 3,
         result: 0,
     };
-    let out = run_lifetimes_capture("f1-collide", vec![first, second]);
+    let out = run_lifetimes_capture("equal-sequences", vec![first, second]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("lifetimes session parses");
     assert_eq!(session.exposure.objects.len(), 1);
@@ -706,7 +706,7 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
         pages: 3,
         result: 0,
     };
-    let out = run_lifetimes_capture("f3-unmatched", vec![share, unmatched]);
+    let out = run_lifetimes_capture("unmatched-exit", vec![share, unmatched]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("lifetimes session parses");
     assert_eq!(session.exposure.objects.len(), 1);
@@ -748,7 +748,8 @@ fn window_drops_persist_bounded_count() {
     // Genuinely out-of-window
     // observations drop counted, and the bounded count
     // persists beside the invalid line.
-    let dir = std::env::temp_dir().join(format!("memveil-ltcap-f3-drops-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("memveil-ltcap-window-drops-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let out = dir.join("cap");
@@ -855,7 +856,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         pages: 3,
         result: 0,
     };
-    let out = run_lifetimes_capture("f2-delayed", vec![share_old, share_new, delayed]);
+    let out = run_lifetimes_capture("delayed-exit", vec![share_old, share_new, delayed]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("lifetimes session parses");
     assert_eq!(session.exposure.objects.len(), 2);
@@ -939,7 +940,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
     counters[LT_CNT_OVERFLOW] = 1u64 << LT_OVERFLOW_OVERLAP_BIT;
     let mut lifetimes =
         FixtureLifetimes::new_relative(skew_all(vec![share_old, share_new, delayed]), counters);
-    let (out, exit) = run_lifetimes_capture_with("f2-overlap", &mut lifetimes);
+    let (out, exit) = run_lifetimes_capture_with("generation-overlap", &mut lifetimes);
     assert_eq!(exit, 0);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("lifetimes session parses");
@@ -1112,7 +1113,7 @@ fn close_control_failure_degrades_persisted_coverage() {
     // the persisted row and every resolved object.
     let mut lifetimes = FailLegLifetimes::wrap(vec![one_share(0)]);
     lifetimes.fail_control_from = 2;
-    let (out, _) = run_lifetimes_capture_with("f4-control", &mut lifetimes);
+    let (out, _) = run_lifetimes_capture_with("close-control", &mut lifetimes);
     assert_quarantined_row(&out, "control");
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -1125,7 +1126,7 @@ fn close_drain_failure_degrades_persisted_coverage() {
     // loss unknown.
     let mut lifetimes = FailLegLifetimes::wrap(vec![one_share(0)]);
     lifetimes.fail_poll_from = 2;
-    let (out, _) = run_lifetimes_capture_with("f4-drain", &mut lifetimes);
+    let (out, _) = run_lifetimes_capture_with("close-drain", &mut lifetimes);
     assert_quarantined_row(&out, "drain");
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -1136,7 +1137,7 @@ fn close_detach_failure_degrades_persisted_coverage() {
     // and every resolved object.
     let mut lifetimes = FailLegLifetimes::wrap(vec![one_share(0)]);
     lifetimes.fail_detach = true;
-    let (out, _) = run_lifetimes_capture_with("f4-detach", &mut lifetimes);
+    let (out, _) = run_lifetimes_capture_with("close-detach", &mut lifetimes);
     assert_quarantined_row(&out, "detach");
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -1200,7 +1201,7 @@ fn early_zero_then_nonzero_final_degrades_persisted_coverage() {
         ),
         counters_calls: 0,
     };
-    let (out, exit) = run_lifetimes_capture_with("f4-earlyzero", &mut lifetimes);
+    let (out, exit) = run_lifetimes_capture_with("earlyzero", &mut lifetimes);
     assert_eq!(exit, 0);
     assert_quarantined_row(&out, "early-zero");
     let report = report_text(&out);
@@ -1226,7 +1227,7 @@ fn submitted_drain_mismatch_degrades_persisted_coverage() {
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     counters[LT_CNT_EMITTED] = 2;
     let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(one_share(0))], counters);
-    let (out, exit) = run_lifetimes_capture_with("f4-reconcile", &mut lifetimes);
+    let (out, exit) = run_lifetimes_capture_with("drain-mismatch", &mut lifetimes);
     assert_eq!(exit, 0);
     assert_quarantined_row(&out, "reconcile");
     let report = report_text(&out);
@@ -1369,7 +1370,7 @@ fn final_active_nonzero_degrades_persisted_coverage() {
     // that last read alone (a straggler still outstanding
     // after the validated sample) degrades the row instead
     // of yielding complete terminal coverage.
-    let (log, out) = run_final_disagree("f4-finactive", "final-active", 1, 1);
+    let (log, out) = run_final_disagree("final-active", "final-active", 1, 1);
     assert_only_last_disagrees(&log, "final-active", 1, 1);
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -1382,7 +1383,7 @@ fn final_emitted_changed_degrades_persisted_coverage() {
     // submission landing after the validated sample)
     // degrades the row instead of yielding complete
     // terminal coverage.
-    let (log, out) = run_final_disagree("f4-finemitted", "final-emitted", 0, 2);
+    let (log, out) = run_final_disagree("final-emitted", "final-emitted", 0, 2);
     assert_only_last_disagrees(&log, "final-emitted", 0, 2);
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -1397,7 +1398,7 @@ fn close_drain_deadline_degrades_persisted_coverage() {
     stuck[LT_CNT_ACTIVE] = 1;
     stuck[LT_CNT_EMITTED] = 1;
     let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(one_share(0))], stuck);
-    let (out, exit) = run_lifetimes_capture_with("f4-deadline", &mut lifetimes);
+    let (out, exit) = run_lifetimes_capture_with("drain-deadline", &mut lifetimes);
     assert_eq!(exit, 0);
     assert_quarantined_row(&out, "deadline");
     let report = report_text(&out);
@@ -1443,7 +1444,7 @@ fn assert_commitment_mismatch(out: &std::path::Path, field: &str) {
 fn commitment_binds_object_lifecycle_status() {
     // Mutating a policy-consumed object field
     // with event bytes fixed fails verification.
-    let out = run_mixed_capture("f6-status");
+    let out = run_mixed_capture("lifecycle-status");
     tamper_session_struct(&out, |session| {
         assert_eq!(session.exposure.objects.len(), 1);
         assert_eq!(session.exposure.objects[0].lifecycle_status, "live");
@@ -1457,7 +1458,7 @@ fn commitment_binds_object_lifecycle_status() {
 fn commitment_binds_object_uncertainty() {
     // The uncertainty flags are committed
     // independently of the status above.
-    let out = run_mixed_capture("f6-uncertainty");
+    let out = run_mixed_capture("object-uncertainty");
     tamper_session_struct(&out, |session| {
         assert_eq!(session.exposure.objects.len(), 1);
         session.exposure.objects[0].uncertainty.loss_unknown = true;
@@ -1470,7 +1471,7 @@ fn commitment_binds_object_uncertainty() {
 fn commitment_binds_object_state() {
     // The object state label is committed
     // independently of status and uncertainty.
-    let out = run_mixed_capture("f6-state");
+    let out = run_mixed_capture("object-state");
     tamper_session_struct(&out, |session| {
         assert_eq!(session.exposure.objects.len(), 1);
         assert_eq!(session.exposure.objects[0].state, "restore-pending");
@@ -1484,7 +1485,7 @@ fn commitment_binds_object_state() {
 fn commitment_binds_terminal_status() {
     // The session terminal channel is
     // committed independently of the objects above.
-    let out = run_mixed_capture("f6-terminal");
+    let out = run_mixed_capture("terminal-status");
     tamper_session_struct(&out, |session| {
         session.q_terminal.status = if session.q_terminal.status == "complete_for_scope" {
             "partial".to_string()
@@ -1500,7 +1501,7 @@ fn commitment_binds_terminal_status() {
 fn commitment_binds_terminal_loss() {
     // The terminal loss count is committed
     // independently of the terminal status above.
-    let out = run_mixed_capture("f6-tloss");
+    let out = run_mixed_capture("terminal-loss");
     tamper_session_struct(&out, |session| {
         session.q_terminal.has_loss_count = true;
         session.q_terminal.loss_count = session.q_terminal.loss_count.wrapping_add(1);
@@ -1519,7 +1520,7 @@ fn commitment_binds_journal_block_profile() {
     // already refuses first; the empty leg is the case the
     // commitment closes.)
     let mut journal = NeverJournal;
-    let out = run_mixed_capture_with("f6-jprofile", &mut journal);
+    let out = run_mixed_capture_with("journal-profile", &mut journal);
     let raw = std::fs::read(out.join("session.json")).expect("session reads");
     let session = parse_session(&raw).expect("parses");
     assert!(session.has_journal);
@@ -1542,7 +1543,7 @@ fn commitment_binds_journal_block_profile() {
 fn commitment_binds_journal_block_counter() {
     // Journal block counters are committed
     // independently of the profile binding above.
-    let out = run_mixed_capture("f6-jcounter");
+    let out = run_mixed_capture("journal-counter");
     tamper_session_struct(&out, |session| {
         assert!(session.has_journal);
         let first = &mut session.journal.counters[0];
@@ -1608,7 +1609,7 @@ fn mixed_attempt_capture_emits_031_with_verified_commitment() {
     // (journal plus lifetimes plus attempts) captures to
     // session 0.3.1 with a verified commitment; the
     // attempt leg stays idle but bound.
-    let out = run_mixed_attempt_capture("f7-attempt");
+    let out = run_mixed_attempt_capture("attempt-capture");
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("mixed session parses");
     assert!(session.has_journal);
@@ -1695,7 +1696,7 @@ fn packaged_bindings_persist_nonidle_legacy_events_through_mixed_replay() {
         "packaged copy binding: {caps:?}"
     );
     let mut kernel = EmittingKernel { served: false };
-    let out = run_mixed_attempt_capture_with("f7-nonidle", &mut kernel);
+    let out = run_mixed_attempt_capture_with("nonidle-legacy", &mut kernel);
     let session_text = std::fs::read_to_string(out.join("session.json")).expect("session reads");
     let session = parse_session(session_text.as_bytes()).expect("mixed session parses");
     assert!(session.has_journal);
@@ -2013,7 +2014,7 @@ fn packaged_lifecycle_copy_events_persist_through_mixed_replay() {
     // through replay with a verified commitment: the
     // packaged selections carry real legacy events, not
     // just the attempt bounce.
-    let out = run_mixed_lccp_capture("f7-lccp");
+    let out = run_mixed_lccp_capture("lccp-events");
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("mixed session parses");
     assert!(session.has_journal);
@@ -2141,7 +2142,7 @@ fn lifetime_bounds_exclude_blind_edges_in_mixed_capture() {
         sent: false,
         control: Vec::new(),
     };
-    let out = run_mixed_capture_with_lt("r2f1-bounds", &mut journal, &mut lifetimes);
+    let out = run_mixed_capture_with_lt("lifetime-bounds", &mut journal, &mut lifetimes);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("lifetimes session parses");
     let row = session
@@ -2324,7 +2325,10 @@ fn delayed_control_opens_at_confirmed_boundary() {
         delayed: false,
         pre_start: pre_start.clone(),
     };
-    let dir = std::env::temp_dir().join(format!("memveil-ltcap-r2f1delay-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "memveil-ltcap-delayed-control-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let out = dir.join("cap");
