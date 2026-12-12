@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Test-only aggregate-budget harness: shared startup below
-//! admission with substituted charges and stub loaders.
+//! Test-only aggregate-budget harness: the one shared startup
+//! path below admission, with substituted charges and stub
+//! loader bodies.
 //!
-//! Enters the shared collector budget gate ([`budget_gate`])
-//! with a config built from `--loaders`, substituting
-//! declared non-per-CPU charges from `--override-charge
-//! ID=N` (repeatable). Per-CPU charges always scale by the
-//! live possible-CPU count. Over budget refuses exit 3
-//! with the guard-refusal record and zero loader markers;
-//! fit enters each selected loader through the shared
-//! [`enter_loader`] wrapper with stub bodies that record
-//! the call and succeed without touching BPF, then exits 0.
+//! Enters [`startup_guarded`] with a config built from
+//! `--loaders`, substituting declared non-per-CPU charges
+//! from `--override-charge ID=N` (repeatable). Per-CPU
+//! charges always scale by the live possible-CPU count.
+//! Over budget refuses exit 3 with the guard-refusal record
+//! and zero loader markers; fit dispatches each selected
+//! loader through the shared path with stub bodies that
+//! record the call and succeed without touching BPF, then
+//! exits 0.
 //!
 //! Charge override and admission bypass compile only into
 //! this binary: the override argument parsing lives here,
@@ -21,10 +22,8 @@
 //! in the shipped binary, so diag-on/off runs behave
 //! identically apart from them.
 
-use memveil::capture::budget::{
-    AGGREGATE_OVER_BUDGET, BudgetLoader, diagnostic_mode, emit_guard, enter_loader,
-};
-use memveil::capture::collector::{CollectorConfig, budget_gate};
+use memveil::capture::budget::{AGGREGATE_OVER_BUDGET, BudgetLoader, diagnostic_mode};
+use memveil::capture::collector::{CollectorConfig, select_loaders, startup_guarded};
 use std::io::Write;
 
 fn usage() -> String {
@@ -125,15 +124,21 @@ fn main() {
             BudgetLoader::DirectMap => cfg.census_cell = "harness".to_string(),
         }
     }
-    let verdict = budget_gate(&cfg, &overrides);
     // The selection echoes back canonically: an override for
     // an unselected loader substitutes nothing.
     let diagnostic = diagnostic_mode();
     let mut err = std::io::stderr();
-    if diagnostic {
-        emit_guard(&mut err, &verdict);
-    }
-    if !verdict.fit {
+    // Stub bodies: the marker records the entry; the body
+    // succeeds without touching BPF.
+    let started = startup_guarded(
+        &cfg,
+        &overrides,
+        diagnostic,
+        &mut err,
+        &select_loaders(&cfg),
+        |_| Ok(()),
+    );
+    if started.is_err() {
         let _ = writeln!(
             err,
             "memveil-budget-harness: aggregate charges exceed the ceiling"
@@ -141,11 +146,6 @@ fn main() {
         let _ = writeln!(err, "code: {AGGREGATE_OVER_BUDGET}");
         let _ = err.flush();
         std::process::exit(3);
-    }
-    for loader in verdict.loaders.clone() {
-        // Stub bodies: the marker records the entry; the body
-        // succeeds without touching BPF.
-        enter_loader(loader, &mut err, diagnostic, || {});
     }
     let _ = err.flush();
     std::process::exit(0);

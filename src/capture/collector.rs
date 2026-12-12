@@ -987,7 +987,10 @@ fn stats_out_blank(ok: bool) -> StatsOut {
 /// the harness passes its parsed substitutions. Declared
 /// per-CPU charges always scale by the live count, never by
 /// an override.
-pub fn budget_gate(cfg: &CollectorConfig, overrides: &[(BudgetLoader, u64)]) -> BudgetVerdict {
+/// Canonical loader selection from one config: the gate's
+/// admitted set, in dispatch order. Pure flag derivation;
+/// charge overrides never change membership.
+pub fn select_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
     let mut selected = Vec::new();
     if cfg.has_attempt {
         selected.push(BudgetLoader::Ordinary);
@@ -1001,6 +1004,63 @@ pub fn budget_gate(cfg: &CollectorConfig, overrides: &[(BudgetLoader, u64)]) -> 
     if !cfg.census_cell.is_empty() && !cfg.journal_only {
         selected.push(BudgetLoader::DirectMap);
     }
+    selected
+}
+
+/// Startup dispatch list: the selection minus the lazy
+/// DirectMap entry (first sweep, not startup), and minus
+/// Ordinary under journal-only (the early return never
+/// opens the ordinary session).
+pub fn startup_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
+    select_loaders(cfg)
+        .into_iter()
+        .filter(|loader| {
+            *loader != BudgetLoader::DirectMap
+                && (*loader != BudgetLoader::Ordinary || !cfg.journal_only)
+        })
+        .collect()
+}
+
+/// One startup path: the aggregate-budget guard decision,
+/// then loader dispatch in `loaders` order through
+/// [`enter_loader`].
+///
+/// The gate evaluates first; over budget refuses with zero
+/// body runs, so no caller can move the guard below a
+/// loader entry. Production passes declared charges (empty
+/// overrides) with its real loader bodies; the test-only
+/// harness passes its parsed substitutions with recording
+/// stubs. Charge substitutions arrive evaluated — override
+/// parsing stays harness-confined. The diagnostic guard
+/// line precedes every marker exactly as before.
+pub fn startup_guarded(
+    cfg: &CollectorConfig,
+    overrides: &[(BudgetLoader, u64)],
+    diagnostic: bool,
+    sink: &mut dyn std::io::Write,
+    loaders: &[BudgetLoader],
+    mut body: impl FnMut(BudgetLoader) -> Result<(), String>,
+) -> Result<(), String> {
+    let verdict = budget_gate(cfg, overrides);
+    if diagnostic {
+        super::budget::emit_guard(sink, &verdict);
+    }
+    if !verdict.fit {
+        return Err(format!(
+            "{}: total {} exceeds ceiling {}",
+            super::budget::AGGREGATE_OVER_BUDGET,
+            verdict.total,
+            verdict.ceiling,
+        ));
+    }
+    for loader in loaders {
+        enter_loader(*loader, sink, diagnostic, || body(*loader))?;
+    }
+    Ok(())
+}
+
+pub fn budget_gate(cfg: &CollectorConfig, overrides: &[(BudgetLoader, u64)]) -> BudgetVerdict {
+    let selected = select_loaders(cfg);
     let cpus = super::budget::possible_cpus();
     let mut verdict = super::budget::evaluate_budget(&selected, cpus);
     if !overrides.is_empty() {
@@ -2169,6 +2229,213 @@ impl Collector {
         self.startup_with_journal(kernel, &mut journal, &mut lifetimes, clock, signal, writer)
     }
 
+    /// Ordinary startup phase: open, load, map geometries,
+    /// offsets, channel maps, start snapshots, start stats.
+    /// Runs as the Ordinary body of the shared startup path,
+    /// so the budget guard always precedes it.
+    fn startup_ordinary_phase<K: KernelSource, C: ClockSource>(
+        &mut self,
+        kernel: &mut K,
+        clock: &mut C,
+    ) -> Result<(), String> {
+        let opened = kernel.open_session();
+        if !opened.ok {
+            return Err(format!("open: {}", opened.message));
+        }
+        let loaded = kernel.load();
+        if !loaded.ok {
+            return Err(format!("load: {}", loaded.message));
+        }
+        let counts = kernel.map_info("mv_counts");
+        if !counts.ok {
+            return Err(format!("map mv_counts: {}", counts.message));
+        }
+        if counts.map_type != MAP_TYPE_ARRAY
+            || counts.key_size != 4
+            || counts.value_size != 8
+            || counts.max_entries != 6
+        {
+            return Err("map mv_counts geometry".to_string());
+        }
+        let ring = kernel.map_info("mv_attempts");
+        if !ring.ok {
+            return Err(format!("map mv_attempts: {}", ring.message));
+        }
+        if ring.map_type != MAP_TYPE_RINGBUF {
+            return Err("map mv_attempts geometry".to_string());
+        }
+        if self.cfg.has_ring_bytes && ring.max_entries != self.cfg.ring_bytes {
+            return Err("map mv_attempts ring size".to_string());
+        }
+        // The load-time offset table installs between load
+        // and attach: the program reads every attempt field
+        // through it, so a bad install refuses here, before
+        // any firing can misread.
+        let offgeom = kernel.map_info("mv_offsets");
+        if !offgeom.ok {
+            return Err(format!("map mv_offsets: {}", offgeom.message));
+        }
+        let offsets_len = crate::platform::narrow::MV_OFFSETS_TABLE_LEN as u32;
+        if offgeom.map_type != MAP_TYPE_ARRAY
+            || offgeom.key_size != 4
+            || offgeom.value_size != offsets_len
+            || offgeom.max_entries != 1
+        {
+            return Err("map mv_offsets geometry".to_string());
+        }
+        let bad = validate_table_extents(
+            self.cfg.off_loc,
+            self.cfg.off_size,
+            self.cfg.off_force,
+            self.cfg.off_fixed_end,
+        );
+        if !bad.is_empty() {
+            return Err(format!("install offsets: {bad}"));
+        }
+        let table = encode_offsets_table(
+            self.cfg.off_loc,
+            self.cfg.off_size,
+            self.cfg.off_force,
+            self.cfg.off_fixed_end,
+        );
+        let installed = kernel.install_offsets(&table);
+        if !installed.ok {
+            return Err(format!("install offsets: {}", installed.message));
+        }
+        if self.cfg.has_lifecycle {
+            let lc_maps = self.check_channel_maps(
+                kernel,
+                1,
+                "lc",
+                "mv_lifecycle",
+                self.cfg.lifecycle_ring_bytes,
+            );
+            if !lc_maps.is_empty() {
+                return Err(lc_maps);
+            }
+        }
+        if self.cfg.has_copy {
+            let cp_maps =
+                self.check_channel_maps(kernel, 2, "cp", "mv_copies", self.cfg.copy_ring_bytes);
+            if !cp_maps.is_empty() {
+                return Err(cp_maps);
+            }
+            let fb = kernel.map_info_at(2, "mv_copy_fb");
+            if !fb.ok {
+                return Err(format!("map cp mv_copy_fb: {}", fb.message));
+            }
+            if fb.map_type != MAP_TYPE_ARRAY
+                || fb.key_size != 4
+                || fb.value_size != 8
+                || fb.max_entries != 4
+            {
+                return Err("map cp mv_copy_fb geometry".to_string());
+            }
+            let claims = kernel.map_info_at(2, "mv_claims");
+            if !claims.ok {
+                return Err(format!("map cp mv_claims: {}", claims.message));
+            }
+            if claims.map_type != MAP_TYPE_ARRAY
+                || claims.key_size != 4
+                || claims.value_size != 16
+                || claims.max_entries != 4096
+            {
+                return Err("map cp mv_claims geometry".to_string());
+            }
+        }
+        if !self.stable_pair_at(kernel, clock, 0) {
+            return Err("start snapshot unresolved".to_string());
+        }
+        self.start_vals = self.end_vals.clone();
+        self.start_pair_ts = self.end_pair_ts;
+        self.has_start_pair = true;
+        self.has_end_cut = false;
+        if !all_zero(&self.start_vals) {
+            return Err("start snapshot nonzero".to_string());
+        }
+        if self.cfg.has_lifecycle {
+            if !self.stable_pair_at(kernel, clock, 1) {
+                return Err("start lc snapshot unresolved".to_string());
+            }
+            self.start_vals_lc = self.end_vals_lc.clone();
+            self.has_end_cut_lc = false;
+            if !all_zero(&self.start_vals_lc) {
+                return Err("start lc snapshot nonzero".to_string());
+            }
+        }
+        if self.cfg.has_copy {
+            if !self.stable_pair_at(kernel, clock, 2) {
+                return Err("start cp snapshot unresolved".to_string());
+            }
+            self.start_vals_cp = self.end_vals_cp.clone();
+            self.has_end_cut_cp = false;
+            if !all_zero(&self.start_vals_cp) {
+                return Err("start cp snapshot nonzero".to_string());
+            }
+        }
+        let baseline = kernel.stats();
+        if !baseline.ok {
+            return Err(format!("start stats: {}", baseline.message));
+        }
+        self.stats_start = baseline;
+        if self.extra_channels() {
+            let ch0 = kernel.stats_at(0);
+            if !ch0.ok {
+                return Err(format!("start ch0 stats: {}", ch0.message));
+            }
+            self.stats_start_ch0 = ch0;
+            if self.cfg.has_lifecycle {
+                let blc = kernel.stats_at(1);
+                if !blc.ok {
+                    return Err(format!("start lc stats: {}", blc.message));
+                }
+                self.stats_start_lc = blc;
+            }
+            if self.cfg.has_copy {
+                let bcp = kernel.stats_at(2);
+                if !bcp.ok {
+                    return Err(format!("start cp stats: {}", bcp.message));
+                }
+                self.stats_start_cp = bcp;
+            }
+        }
+        Ok(())
+    }
+
+    /// Journal startup phase: capture state, then prepare.
+    /// Runs as the Journal body of the shared startup path.
+    fn startup_journal_prepare<J: JournalKernel>(&mut self, journal: &mut J) -> Result<(), String> {
+        self.journal_data = JournalCapture::new(
+            self.start_ns.max(1),
+            self.start_ns,
+            self.cfg.journal_profile.clone(),
+            self.cfg.journal_evidence_class.as_str(),
+            self.cfg.journal_callers,
+        );
+        let epoch = self.journal_data.session.epoch;
+        let callers = self.cfg.journal_callers;
+        let prepared = journal.prepare(&encode_journal_control(epoch, 0, 0, false, false, callers));
+        if !prepared.ok {
+            return Err(prepared.message);
+        }
+        Ok(())
+    }
+
+    /// Lifetimes startup phase: capture state, then prepare.
+    /// Runs as the Lifetimes body of the shared startup path.
+    fn startup_lifetimes_prepare(
+        &mut self,
+        lifetimes: &mut dyn LifetimesKernel,
+    ) -> Result<(), String> {
+        self.lifetimes_data = LifetimesCapture::new();
+        let epoch = self.start_ns.max(1);
+        let prepared = lifetimes.prepare(&encode_lifetimes_control(epoch, 0, 0, false, false));
+        if !prepared.ok {
+            return Err(prepared.message);
+        }
+        Ok(())
+    }
+
     /// Transactional start with an explicit journal source.
     pub fn startup_with_journal<
         K: KernelSource,
@@ -2192,260 +2459,53 @@ impl Collector {
         self.start_ns = clock.now();
         self.max_persisted_ts = self.start_ns;
         self.session_id = format!("cap-{}-{}", format_u64(self.start_ns), self.cfg.pid);
-        // Aggregate-budget guard: evaluate from declared
-        // geometry before any loader call. The diagnostic
-        // line (mode-gated) precedes every loader marker;
-        // over budget refuses here with zero loader runs.
-        let verdict = budget_gate(&self.cfg, &[]);
+        // One startup path: the aggregate-budget guard
+        // decides first, then every loader entry dispatches
+        // in order; over budget refuses with zero entries.
+        // The config clone frees the bodies to borrow the
+        // collector mutably through dispatch. Exposure-only
+        // runs dispatch nothing: no hooks were requested, so
+        // nothing opens, loads, or attaches.
         let diagnostic = super::budget::diagnostic_mode();
-        if diagnostic {
-            super::budget::emit_guard(&mut std::io::stderr(), &verdict);
+        let gate_cfg = self.cfg.clone();
+        let started = startup_guarded(
+            &gate_cfg,
+            &[],
+            diagnostic,
+            &mut std::io::stderr(),
+            &startup_loaders(&gate_cfg),
+            |loader| match loader {
+                BudgetLoader::Ordinary => self.startup_ordinary_phase(kernel, clock),
+                BudgetLoader::Journal => self.startup_journal_prepare(journal),
+                BudgetLoader::Lifetimes => self.startup_lifetimes_prepare(lifetimes),
+                // Never dispatched: the lazy DirectMap entry
+                // runs at the first sweep, not at startup.
+                BudgetLoader::DirectMap => Ok(()),
+            },
+        );
+        if let Err(reason) = started {
+            return reason;
         }
-        if !verdict.fit {
-            return format!(
-                "{}: total {} exceeds ceiling {}",
-                super::budget::AGGREGATE_OVER_BUDGET,
-                verdict.total,
-                verdict.ceiling,
-            );
+        if self.cfg.has_journal && self.cfg.journal_only {
+            let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
+            if !made.ok {
+                return "journal output create failed".to_string();
+            }
+            self.attach_ns = clock.now();
+            self.journal_data.capture_start = self.attach_ns;
+            if !journal.attach().ok {
+                return "journal attach failed".to_string();
+            }
+            self.ready_ns = clock.now();
+            let checkpoint_note = self.checkpoint(writer, self.ready_ns);
+            if !checkpoint_note.is_empty() {
+                return checkpoint_note;
+            }
+            return self.open_journal(journal, clock);
         }
-        if self.cfg.has_journal {
-            self.journal_data = JournalCapture::new(
-                self.start_ns.max(1),
-                self.start_ns,
-                self.cfg.journal_profile.clone(),
-                self.cfg.journal_evidence_class.as_str(),
-                self.cfg.journal_callers,
-            );
-            if self.cfg.journal_only {
-                let epoch = self.journal_data.session.epoch;
-                let callers = self.cfg.journal_callers;
-                let prepared = enter_loader(
-                    BudgetLoader::Journal,
-                    &mut std::io::stderr(),
-                    diagnostic,
-                    || journal.prepare(&encode_journal_control(epoch, 0, 0, false, false, callers)),
-                );
-                if !prepared.ok {
-                    return prepared.message;
-                }
-                let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
-                if !made.ok {
-                    return "journal output create failed".to_string();
-                }
-                self.attach_ns = clock.now();
-                self.journal_data.capture_start = self.attach_ns;
-                if !journal.attach().ok {
-                    return "journal attach failed".to_string();
-                }
-                self.ready_ns = clock.now();
-                let checkpoint_note = self.checkpoint(writer, self.ready_ns);
-                if !checkpoint_note.is_empty() {
-                    return checkpoint_note;
-                }
-                return self.open_journal(journal, clock);
-            }
-        }
-        // Exposure-only runs load no kernel session: no hooks
-        // were requested, so nothing opens, loads, or attaches.
-        if self.cfg.has_attempt {
-            let opened = kernel.open_session();
-            if !opened.ok {
-                return format!("open: {}", opened.message);
-            }
-            let loaded = enter_loader(
-                BudgetLoader::Ordinary,
-                &mut std::io::stderr(),
-                diagnostic,
-                || kernel.load(),
-            );
-            if !loaded.ok {
-                return format!("load: {}", loaded.message);
-            }
-            let counts = kernel.map_info("mv_counts");
-            if !counts.ok {
-                return format!("map mv_counts: {}", counts.message);
-            }
-            if counts.map_type != MAP_TYPE_ARRAY
-                || counts.key_size != 4
-                || counts.value_size != 8
-                || counts.max_entries != 6
-            {
-                return "map mv_counts geometry".to_string();
-            }
-            let ring = kernel.map_info("mv_attempts");
-            if !ring.ok {
-                return format!("map mv_attempts: {}", ring.message);
-            }
-            if ring.map_type != MAP_TYPE_RINGBUF {
-                return "map mv_attempts geometry".to_string();
-            }
-            if self.cfg.has_ring_bytes && ring.max_entries != self.cfg.ring_bytes {
-                return "map mv_attempts ring size".to_string();
-            }
-            // The load-time offset table installs between load
-            // and attach: the program reads every attempt field
-            // through it, so a bad install refuses here, before
-            // any firing can misread.
-            let offgeom = kernel.map_info("mv_offsets");
-            if !offgeom.ok {
-                return format!("map mv_offsets: {}", offgeom.message);
-            }
-            let offsets_len = crate::platform::narrow::MV_OFFSETS_TABLE_LEN as u32;
-            if offgeom.map_type != MAP_TYPE_ARRAY
-                || offgeom.key_size != 4
-                || offgeom.value_size != offsets_len
-                || offgeom.max_entries != 1
-            {
-                return "map mv_offsets geometry".to_string();
-            }
-            let bad = validate_table_extents(
-                self.cfg.off_loc,
-                self.cfg.off_size,
-                self.cfg.off_force,
-                self.cfg.off_fixed_end,
-            );
-            if !bad.is_empty() {
-                return format!("install offsets: {bad}");
-            }
-            let table = encode_offsets_table(
-                self.cfg.off_loc,
-                self.cfg.off_size,
-                self.cfg.off_force,
-                self.cfg.off_fixed_end,
-            );
-            let installed = kernel.install_offsets(&table);
-            if !installed.ok {
-                return format!("install offsets: {}", installed.message);
-            }
-            if self.cfg.has_lifecycle {
-                let lc_maps = self.check_channel_maps(
-                    kernel,
-                    1,
-                    "lc",
-                    "mv_lifecycle",
-                    self.cfg.lifecycle_ring_bytes,
-                );
-                if !lc_maps.is_empty() {
-                    return lc_maps;
-                }
-            }
-            if self.cfg.has_copy {
-                let cp_maps =
-                    self.check_channel_maps(kernel, 2, "cp", "mv_copies", self.cfg.copy_ring_bytes);
-                if !cp_maps.is_empty() {
-                    return cp_maps;
-                }
-                let fb = kernel.map_info_at(2, "mv_copy_fb");
-                if !fb.ok {
-                    return format!("map cp mv_copy_fb: {}", fb.message);
-                }
-                if fb.map_type != MAP_TYPE_ARRAY
-                    || fb.key_size != 4
-                    || fb.value_size != 8
-                    || fb.max_entries != 4
-                {
-                    return "map cp mv_copy_fb geometry".to_string();
-                }
-                let claims = kernel.map_info_at(2, "mv_claims");
-                if !claims.ok {
-                    return format!("map cp mv_claims: {}", claims.message);
-                }
-                if claims.map_type != MAP_TYPE_ARRAY
-                    || claims.key_size != 4
-                    || claims.value_size != 16
-                    || claims.max_entries != 4096
-                {
-                    return "map cp mv_claims geometry".to_string();
-                }
-            }
-            if !self.stable_pair_at(kernel, clock, 0) {
-                return "start snapshot unresolved".to_string();
-            }
-            self.start_vals = self.end_vals.clone();
-            self.start_pair_ts = self.end_pair_ts;
-            self.has_start_pair = true;
-            self.has_end_cut = false;
-            if !all_zero(&self.start_vals) {
-                return "start snapshot nonzero".to_string();
-            }
-            if self.cfg.has_lifecycle {
-                if !self.stable_pair_at(kernel, clock, 1) {
-                    return "start lc snapshot unresolved".to_string();
-                }
-                self.start_vals_lc = self.end_vals_lc.clone();
-                self.has_end_cut_lc = false;
-                if !all_zero(&self.start_vals_lc) {
-                    return "start lc snapshot nonzero".to_string();
-                }
-            }
-            if self.cfg.has_copy {
-                if !self.stable_pair_at(kernel, clock, 2) {
-                    return "start cp snapshot unresolved".to_string();
-                }
-                self.start_vals_cp = self.end_vals_cp.clone();
-                self.has_end_cut_cp = false;
-                if !all_zero(&self.start_vals_cp) {
-                    return "start cp snapshot nonzero".to_string();
-                }
-            }
-            let baseline = kernel.stats();
-            if !baseline.ok {
-                return format!("start stats: {}", baseline.message);
-            }
-            self.stats_start = baseline;
-            if self.extra_channels() {
-                let ch0 = kernel.stats_at(0);
-                if !ch0.ok {
-                    return format!("start ch0 stats: {}", ch0.message);
-                }
-                self.stats_start_ch0 = ch0;
-                if self.cfg.has_lifecycle {
-                    let blc = kernel.stats_at(1);
-                    if !blc.ok {
-                        return format!("start lc stats: {}", blc.message);
-                    }
-                    self.stats_start_lc = blc;
-                }
-                if self.cfg.has_copy {
-                    let bcp = kernel.stats_at(2);
-                    if !bcp.ok {
-                        return format!("start cp stats: {}", bcp.message);
-                    }
-                    self.stats_start_cp = bcp;
-                }
-            }
-        }
-        // Loader entries order ordinary, journal, lifetimes: the
-        // mixed-path journal prepare moved after the ordinary
-        // load, and lifetimes prepares last. Journal-only keeps
-        // its early prepare above.
-        if self.cfg.has_journal && !self.cfg.journal_only {
-            let epoch = self.journal_data.session.epoch;
-            let callers = self.cfg.journal_callers;
-            let prepared = enter_loader(
-                BudgetLoader::Journal,
-                &mut std::io::stderr(),
-                diagnostic,
-                || journal.prepare(&encode_journal_control(epoch, 0, 0, false, false, callers)),
-            );
-            if !prepared.ok {
-                return prepared.message;
-            }
-        }
-        if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
-            self.lifetimes_data = LifetimesCapture::new();
-            let epoch = self.start_ns.max(1);
-            let prepared = enter_loader(
-                BudgetLoader::Lifetimes,
-                &mut std::io::stderr(),
-                diagnostic,
-                || lifetimes.prepare(&encode_lifetimes_control(epoch, 0, 0, false, false)),
-            );
-            if !prepared.ok {
-                return prepared.message;
-            }
-        }
+        // Loader entries dispatched up front through the
+        // shared startup path, in ordinary, journal,
+        // lifetimes order.
         let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
         if !made.ok {
             return format!("output {}: {}", made.kind, made.message);
@@ -8691,6 +8751,142 @@ mod tests {
         assert!(op_limited(4194304));
         assert!(op_limited(4194305));
         assert!(op_limited(u64::MAX));
+    }
+
+    #[test]
+    fn startup_guarded_refuses_before_any_body() {
+        // Tier-2 F8: the one startup path decides the guard
+        // first — over budget refuses with zero body runs,
+        // so no caller can move the guard below a loader.
+        use crate::capture::budget::BudgetLoader;
+        use crate::capture::collector::{startup_guarded, startup_loaders};
+        let cfg = CollectorConfig {
+            has_attempt: true,
+            has_journal: true,
+            ..CollectorConfig::default()
+        };
+        let loaders = startup_loaders(&cfg);
+        assert_eq!(loaders, vec![BudgetLoader::Ordinary, BudgetLoader::Journal]);
+        let overrides = vec![(BudgetLoader::Ordinary, u64::MAX)];
+        let mut ran: Vec<BudgetLoader> = Vec::new();
+        let mut sink: Vec<u8> = Vec::new();
+        let outcome = startup_guarded(&cfg, &overrides, true, &mut sink, &loaders, |loader| {
+            ran.push(loader);
+            Ok(())
+        });
+        let reason = outcome.expect_err("over budget refuses");
+        assert!(
+            reason.starts_with("aggregate-over-budget: total "),
+            "{reason}"
+        );
+        assert!(ran.is_empty(), "zero body runs: {ran:?}");
+        let text = String::from_utf8(sink).expect("utf-8 sink");
+        assert!(text.contains("budget verdict=over-budget"), "{text}");
+        assert!(!text.contains("loader-enter"), "{text}");
+    }
+
+    #[test]
+    fn startup_guarded_dispatches_fit_loaders_in_order() {
+        // Tier-2 F8: fit dispatches every listed loader in
+        // order through the marker wrapper, guard line
+        // first; a body failure stops dispatch with its own
+        // message and later bodies never run.
+        use crate::capture::budget::BudgetLoader;
+        use crate::capture::collector::{startup_guarded, startup_loaders};
+        let cfg = CollectorConfig {
+            has_attempt: true,
+            has_journal: true,
+            ..CollectorConfig::default()
+        };
+        let loaders = startup_loaders(&cfg);
+        let mut ran: Vec<BudgetLoader> = Vec::new();
+        let mut sink: Vec<u8> = Vec::new();
+        let outcome = startup_guarded(&cfg, &[], true, &mut sink, &loaders, |loader| {
+            ran.push(loader);
+            Ok(())
+        });
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(ran, loaders);
+        let text = String::from_utf8(sink).expect("utf-8 sink");
+        let guard = text.find("budget verdict=fit").expect("guard line");
+        assert!(!text[..guard].contains("loader-enter"), "{text}");
+        let first = text
+            .find("loader-enter id=ordinary")
+            .expect("ordinary marker");
+        let second = text
+            .find("loader-enter id=journal")
+            .expect("journal marker");
+        assert!(guard < first && first < second, "{text}");
+        // Body failure stops dispatch.
+        let mut ran: Vec<BudgetLoader> = Vec::new();
+        let mut sink: Vec<u8> = Vec::new();
+        let outcome = startup_guarded(&cfg, &[], true, &mut sink, &loaders, |loader| {
+            ran.push(loader);
+            if loader == BudgetLoader::Ordinary {
+                return Err("load: boom".to_string());
+            }
+            Ok(())
+        });
+        assert_eq!(outcome, Err("load: boom".to_string()));
+        assert_eq!(ran, vec![BudgetLoader::Ordinary]);
+    }
+
+    #[test]
+    fn startup_loaders_derive_from_config() {
+        // Tier-2 F8: the production dispatch list is the
+        // gate selection minus the lazy DirectMap entry,
+        // and minus Ordinary under journal-only (the early
+        // return never opens the ordinary session).
+        use crate::capture::budget::BudgetLoader;
+        use crate::capture::collector::startup_loaders;
+        // The default selects Ordinary (attempts on); the
+        // exposure-only empty set needs attempts off.
+        let empty = CollectorConfig {
+            has_attempt: false,
+            ..CollectorConfig::default()
+        };
+        assert!(startup_loaders(&empty).is_empty());
+        let ordinary = CollectorConfig::default();
+        assert_eq!(startup_loaders(&ordinary), vec![BudgetLoader::Ordinary]);
+        let journal_only = CollectorConfig {
+            has_attempt: false,
+            has_journal: true,
+            journal_only: true,
+            ..CollectorConfig::default()
+        };
+        assert_eq!(startup_loaders(&journal_only), vec![BudgetLoader::Journal]);
+        let mixed = CollectorConfig {
+            has_attempt: true,
+            has_journal: true,
+            has_lifetimes: true,
+            lifetimes_cell: "cell".to_string(),
+            census_cell: "cell".to_string(),
+            ..CollectorConfig::default()
+        };
+        assert_eq!(
+            startup_loaders(&mixed),
+            vec![
+                BudgetLoader::Ordinary,
+                BudgetLoader::Journal,
+                BudgetLoader::Lifetimes
+            ]
+        );
+        // Lifetimes without a cell selects nothing; a
+        // hypothetical journal-only plus attempt config
+        // still dispatches journal alone.
+        let unbound = CollectorConfig {
+            has_attempt: false,
+            has_lifetimes: true,
+            ..CollectorConfig::default()
+        };
+        assert!(startup_loaders(&unbound).is_empty());
+        let skewed = CollectorConfig {
+            has_attempt: true,
+            has_journal: true,
+            journal_only: true,
+            ..CollectorConfig::default()
+        };
+        assert_eq!(startup_loaders(&skewed), vec![BudgetLoader::Journal]);
     }
 
     #[test]
