@@ -1312,6 +1312,40 @@ fn journal_only_collection_uses_no_attempt_source() {
 }
 
 #[test]
+fn journal_only_session_carries_no_commitment() {
+    // The versioned commitment covers ordinary and mixed
+    // captures; journal-only 0.2.0 keeps v1-only bytes, so the
+    // writer emits no commitment key at all.
+    let mut collector = Collector::new(journal_only_config());
+    let mut kernel = ScriptKernel::new();
+    let mut journal = JournalFixture::new();
+    let mut clock = ScriptClock::new(1000, 100_000_000);
+    let mut signal = ScriptSignal;
+    let mut writer = MemWriter::new();
+    let mut lifetimes_idle = memveil::capture::lifetimes::FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let result = collector.run_with_journal(
+        &mut kernel,
+        &mut journal,
+        &mut lifetimes_idle,
+        &mut clock,
+        &mut signal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    let session = parse_session(&writer.session_bytes).expect("session parses");
+    assert!(session.has_journal);
+    assert!(!session.has_exposure);
+    assert!(!session.has_commitment);
+    assert!(
+        !String::from_utf8_lossy(&writer.session_bytes).contains("\"commitment\""),
+        "journal-only bytes stay v1-only"
+    );
+}
+
+#[test]
 fn journal_checkpoint_carries_open_snapshot() {
     let mut collector = Collector::new(journal_only_config());
     let mut kernel = ScriptKernel::new();

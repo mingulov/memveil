@@ -413,3 +413,41 @@ fn legacy_v1_only_replays_without_commitment() {
         );
     }
 }
+
+#[test]
+fn shipped_sources_carry_no_debug_markers() {
+    // Leftover debug prints on shipped paths pollute the stderr
+    // diagnostic channel (and the budget timeline); fail closed
+    // on the marker in shipped sources.
+    let mut stack = vec![repo_root().join("src"), repo_root().join("crates")];
+    let mut hits = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .expect("shipped sources readable")
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("source reads");
+            for (number, line) in text.lines().enumerate() {
+                if line.contains("dbg!") || line.contains("(\"DBG") {
+                    hits.push(format!(
+                        "{}:{}: {}",
+                        path.display(),
+                        number + 1,
+                        line.trim()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(hits.is_empty(), "debug markers: {hits:?}");
+}

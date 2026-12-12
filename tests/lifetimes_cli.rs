@@ -158,3 +158,43 @@ fn combined_capture_replays() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn shipped_record_has_no_charge_override_path() {
+    // The charge override compiles into the test-only harness
+    // alone: the shipped record refuses the flag as unknown and
+    // no shipped help names it.
+    let outdir = tmp_output("override");
+    let outdir = outdir.to_string_lossy().into_owned();
+    let out = run(
+        &bin(),
+        &[
+            "record",
+            "--override-charge",
+            "ordinary=1",
+            "--output",
+            outdir.as_str(),
+            "--duration",
+            "1",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("unknown option: --override-charge"),
+        "stderr: {stderr}"
+    );
+    for args in [&["record", "--help"][..], &["--help"][..]] {
+        let help = run(&bin(), args);
+        assert_eq!(help.status.code(), Some(0), "args: {args:?}");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&help.stdout),
+            String::from_utf8_lossy(&help.stderr)
+        );
+        assert!(
+            !text.contains("--override-charge"),
+            "shipped help names no override: {args:?}"
+        );
+    }
+}

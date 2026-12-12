@@ -10,7 +10,7 @@
 //! quarantine, ambiguous unlink, window drop, validity).
 
 use memveil::capture::lifetime_resolver::{
-    JournalCorroboration, LifetimeObservation, ResolverInput, resolve_lifetimes,
+    CensusWindow, JournalCorroboration, LifetimeObservation, ResolverInput, resolve_lifetimes,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -66,6 +66,16 @@ fn input(
         window_start_ns: 50,
         window_end_ns: 1000,
         transport_loss: false,
+        census_windows: Vec::new(),
+        enc_delta: None,
+    }
+}
+
+fn window(start_ns: u64, end_ns: u64, evidence_id: &str) -> CensusWindow {
+    CensusWindow {
+        start_ns,
+        end_ns,
+        evidence_id: evidence_id.to_string(),
     }
 }
 
@@ -214,5 +224,131 @@ fn emitted_records_validate() {
     }
     for fact in &out.facts {
         fact.validate().expect("fact validates");
+    }
+}
+
+#[test]
+fn census_containment_cites_sample_windows() {
+    // Interval fallback: an object span inside a census sample
+    // window cites that sample; a span no sample contains cites
+    // nothing. Containment is temporal co-location only, never
+    // observation proof.
+    let mut with_census = input(
+        vec![
+            obs(7, 1, 0, 1, 1, 100, 150, 0),
+            obs(7, 1, 1, 2, 1, 200, 250, 0),
+            obs(8, 1, 2, 2, 1, 112, 115, 0),
+        ],
+        vec![],
+    );
+    with_census.census_windows = vec![
+        window(50, 1000, "census-sweep-bytes"),
+        window(110, 120, "direct-map-baseline"),
+    ];
+    let out = resolve_lifetimes(&with_census);
+    let wide = line(&out, "lt-7", 1);
+    assert!(
+        wide.state_evidence.contains(&"census-sweep-bytes".to_string()),
+        "wide span cites the covering sweep: {:?}",
+        wide.state_evidence
+    );
+    assert!(
+        !wide
+            .state_evidence
+            .contains(&"direct-map-baseline".to_string()),
+        "wide span escapes the narrow sweep: {:?}",
+        wide.state_evidence
+    );
+    let narrow = line(&out, "lt-8", 1);
+    assert!(
+        narrow
+            .state_evidence
+            .contains(&"direct-map-baseline".to_string()),
+        "narrow span cites the containing sweep: {:?}",
+        narrow.state_evidence
+    );
+    for object in &out.objects {
+        object.validate().expect("cited object validates");
+    }
+}
+
+#[test]
+fn crosscheck_consistent_when_signs_oppose() {
+    // Shares clear enc markings, restores set them: net shares
+    // and the enc delta carry opposite signs when both sides
+    // agree, and a quiet window agrees on zero.
+    let mut shares = input(
+        vec![
+            obs(7, 1, 0, 1, 1, 100, 150, 0),
+            obs(7, 1, 1, 2, 1, 200, 250, 0),
+        ],
+        vec![],
+    );
+    shares.enc_delta = Some(-50);
+    assert_eq!(resolve_lifetimes(&shares).crosscheck, "consistent");
+    let mut quiet = input(vec![], vec![]);
+    quiet.enc_delta = Some(0);
+    assert_eq!(resolve_lifetimes(&quiet).crosscheck, "consistent");
+}
+
+#[test]
+fn crosscheck_diverged_when_signs_agree() {
+    // Same nonzero sign on both sides is failure evidence,
+    // never a proved transition; census motion with no
+    // lifetimes evidence diverges too.
+    let mut shares = input(vec![obs(7, 1, 0, 1, 1, 100, 150, 0)], vec![]);
+    shares.enc_delta = Some(50);
+    assert_eq!(resolve_lifetimes(&shares).crosscheck, "diverged");
+    let mut silent = input(vec![], vec![]);
+    silent.enc_delta = Some(5);
+    assert_eq!(resolve_lifetimes(&silent).crosscheck, "diverged");
+}
+
+#[test]
+fn crosscheck_unknown_without_delta() {
+    // No enc delta (incomplete census sides): unknown, never a
+    // forced verdict in either direction.
+    let mut shares = input(vec![obs(7, 1, 0, 1, 1, 100, 150, 0)], vec![]);
+    shares.enc_delta = None;
+    assert_eq!(resolve_lifetimes(&shares).crosscheck, "unknown");
+}
+
+#[test]
+fn reresolve_preserves_facts_and_objects_modulo_refs() {
+    // Census inputs only add containment references: facts stay
+    // byte-identical and objects differ solely by cited samples,
+    // so close-time facts survive assembly-time reconciliation.
+    let base = input(
+        vec![
+            obs(7, 1, 0, 1, 1, 100, 150, 0),
+            obs(7, 1, 1, 3, 2, 200, 260, 0),
+        ],
+        vec![jr(1, 105, 145, 0, 1), jr(2, 205, 255, 0, 2)],
+    );
+    let plain = resolve_lifetimes(&base);
+    let mut enriched = base.clone();
+    enriched.census_windows = vec![window(50, 1000, "census-sweep-bytes")];
+    enriched.enc_delta = Some(0);
+    let with_census = resolve_lifetimes(&enriched);
+    assert_eq!(with_census.facts, plain.facts);
+    assert_eq!(with_census.objects.len(), plain.objects.len());
+    for (fresh, old) in with_census.objects.iter().zip(plain.objects.iter()) {
+        assert_eq!(fresh.object_token, old.object_token);
+        assert_eq!(fresh.generation, old.generation);
+        assert_eq!(fresh.lifecycle_status, old.lifecycle_status);
+        assert_eq!(fresh.state, old.state);
+        for handle in &old.state_evidence {
+            assert!(
+                fresh.state_evidence.contains(handle),
+                "census keeps prior evidence: {handle}"
+            );
+        }
+        assert!(
+            fresh
+                .state_evidence
+                .contains(&"census-sweep-bytes".to_string()),
+            "census adds its reference: {:?}",
+            fresh.state_evidence
+        );
     }
 }

@@ -135,6 +135,10 @@ fn fit_orders_guard_before_loader_markers() {
         "stderr: {stderr}"
     );
     let guard = stderr.find("budget verdict=fit").expect("guard line");
+    assert!(
+        !stderr[..guard].contains("loader-enter"),
+        "a marker preceding the guard fails: {stderr}"
+    );
     let mut cursor = guard;
     for id in ["ordinary", "journal", "lifetimes"] {
         let marker = format!("loader-enter id={id}");
