@@ -141,6 +141,14 @@ const MV_LT_ACTIVE: u32 = 12;
 const MV_LT_NEXT_TOKEN: u32 = 13;
 /// Quarantined records emitted.
 const MV_LT_QUARANTINED: u32 = 14;
+/// Sticky overflow bit: a range-row update took the
+/// generation-overlap fallback (bounded lock acquire
+/// failed, row untouched). Bits 0-14 keep their
+/// counter-wrap meaning.
+const MV_LT_OVERLAP_BIT: u32 = 15;
+/// Bounded spin-bit acquire tries (same shape as the
+/// checked-increment CAS loop).
+const MV_LT_LOCK_RETRIES: u32 = 16;
 
 /// Pairing key: transient task identity plus epoch and depth.
 /// Internal map key only; never enters the wire.
@@ -213,7 +221,9 @@ struct LtRange {
     generation: u64,
     /// Status: 1 created, 2 live, 3 released, 4 quarantined.
     status: u32,
-    /// Reserved, always zero.
+    /// Cross-CPU spin bit: 0 free, 1 held. The (status,
+    /// spin) pair updates as one u64, so the value size
+    /// stays 24 bytes.
     reserved: u32,
 }
 
@@ -309,6 +319,59 @@ fn mv_release() {
     }
 }
 
+/// Persist generation-overlap uncertainty: the bounded
+/// lock acquire failed, so the update did not apply. The
+/// sticky bit folds into transport loss on the host.
+#[inline(never)]
+fn mv_overlap() {
+    if let Some(bits) = MV_LT_COUNTS.get_ptr_mut(MV_LT_OVERFLOW) {
+        unsafe { count_or(bits, 1u64 << MV_LT_OVERLAP_BIT) };
+    }
+}
+
+/// Acquire one range row's spin bit with a bounded
+/// compare-and-swap: 1 with the row status in `out` on
+/// success, 0 when the bit stays held past the bound. The
+/// (status, spin) pair reads and swaps as one u64, so the
+/// acquire observes a consistent word.
+///
+/// # Safety
+///
+/// `row` must be a live map-value pointer from
+/// `get_ptr_mut`, and `out` must be a writable u32 slot.
+#[inline(never)]
+unsafe fn mv_range_lock(row: *mut LtRange, out: *mut u32) -> u64 {
+    let pair = unsafe { core::ptr::addr_of_mut!((*row).status) as *mut u64 };
+    for _ in 0..MV_LT_LOCK_RETRIES {
+        let seen = unsafe { core::ptr::read_volatile(pair) };
+        if (seen >> 32) != 0 {
+            continue;
+        }
+        let want = seen | (1u64 << 32);
+        if unsafe { count_cas(pair, seen, want) } == seen {
+            unsafe { *out = seen as u32 };
+            return 1;
+        }
+    }
+    0
+}
+
+/// Publish `status` and release one range row's spin bit
+/// in one compare-and-swap. The caller holds the bit, so
+/// no contender can fail the swap; the LOCK form orders
+/// the critical section before the release.
+///
+/// # Safety
+///
+/// `row` must be a live map-value pointer from
+/// `get_ptr_mut`, with the spin bit held by this firing.
+#[inline(never)]
+unsafe fn mv_range_unlock(row: *mut LtRange, status: u32) {
+    let pair = unsafe { core::ptr::addr_of_mut!((*row).status) as *mut u64 };
+    let seen = unsafe { core::ptr::read_volatile(pair) };
+    let _ = unsafe { count_cas(pair, seen, u64::from(status)) };
+}
+
 /// Build the pairing key for the current task into `out` (1), or
 /// refuse pairing (0).
 #[inline(never)]
@@ -392,9 +455,11 @@ unsafe fn mv_poison(key: &mut LtKey, task: *mut LtTask) {
 /// Join one present range row: a share on a released or
 /// quarantined line mints the next generation on the same
 /// token; every other entry joins unchanged. 1 joined, 0 on
-/// generation exhaustion. The joined identity lands in the
-/// bound outputs, so the exit can refuse a generation that
-/// advanced after its entry.
+/// generation exhaustion or lock contention. The joined
+/// identity lands in the bound outputs, so the exit can
+/// refuse a generation that advanced after its entry. The
+/// join holds the row spin bit, so the read, the mint, and
+/// the status publish are atomic against exits.
 ///
 /// # Safety
 ///
@@ -407,22 +472,40 @@ unsafe fn mv_range_join(
     bound_token: *mut u64,
     bound_generation: *mut u64,
 ) -> u64 {
-    let status = unsafe { (*row).status };
+    let mut status = 0u32;
+    if unsafe { mv_range_lock(row, &mut status) } == 0 {
+        // Contended: refuse the retain without touching
+        // the row; the exit arrives unmatched and
+        // quarantines, the exhaustion shape.
+        mv_overlap();
+        return 0;
+    }
+    let token = unsafe { (*row).token };
+    let generation = unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*row).generation)) };
     let terminal = status == MV_LT_RELEASED as u32 || status == MV_LT_QUARANTINED_OUT as u32;
     if direction == MV_LT_DIR_SHARE && terminal {
-        let generation = unsafe { (*row).generation };
         if generation == u64::MAX {
+            unsafe { mv_range_unlock(row, status) };
             mv_count(MV_LT_RANGE_EXHAUSTION);
             return 0;
         }
         unsafe {
-            (*row).generation = generation + 1;
-            (*row).status = MV_LT_CREATED as u32;
+            core::ptr::write_volatile(
+                core::ptr::addr_of_mut!((*row).generation),
+                generation + 1,
+            )
+        };
+        unsafe { mv_range_unlock(row, MV_LT_CREATED as u32) };
+        unsafe {
+            *bound_token = token;
+            *bound_generation = generation + 1;
         }
+        return 1;
     }
+    unsafe { mv_range_unlock(row, status) };
     unsafe {
-        *bound_token = (*row).token;
-        *bound_generation = (*row).generation;
+        *bound_token = token;
+        *bound_generation = generation;
     }
     1
 }
@@ -654,7 +737,10 @@ struct LtExit {
 /// exists). A matched exit whose bound identity no longer
 /// matches the row (a generation minted after its entry)
 /// refuses the update: the row stays untouched and the
-/// exit emits `quarantined` on the bound identity.
+/// exit emits `quarantined` on the bound identity. The
+/// check and the status publish hold the row spin bit, so
+/// no generation advance can interleave between them; a
+/// failed acquire takes the overlap fallback below.
 #[inline(never)]
 fn mv_transition(work: *mut LtExit) {
     let start_page = unsafe { (*work).start_page };
@@ -680,13 +766,35 @@ fn mv_transition(work: *mut LtExit) {
             return;
         }
     };
+    let mut status = 0u32;
+    if unsafe { mv_range_lock(row, &mut status) } == 0 {
+        // Overlap fallback: the row stays untouched and the
+        // exit quarantines its bound identity (matched) or
+        // best-effort row identity (unmatched).
+        mv_overlap();
+        if matched != 0 {
+            unsafe {
+                (*work).token = bound_token;
+                (*work).generation = bound_generation;
+            }
+        } else {
+            unsafe {
+                (*work).token = (*row).token;
+                (*work).generation = (*row).generation;
+            }
+        }
+        unsafe {
+            (*work).transition = MV_LT_QUARANTINED_OUT;
+        }
+        return;
+    }
     let token = unsafe { (*row).token };
-    let generation = unsafe { (*row).generation };
-    let status = unsafe { (*row).status };
+    let generation = unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*row).generation)) };
     if matched != 0 && (bound_token != token || bound_generation != generation) {
         // The bound generation advanced after this entry:
         // refuse the update and quarantine the bound
         // identity, leaving the current row untouched.
+        unsafe { mv_range_unlock(row, status) };
         unsafe {
             (*work).token = bound_token;
             (*work).generation = bound_generation;
@@ -694,23 +802,20 @@ fn mv_transition(work: *mut LtExit) {
         }
         return;
     }
-    let transition = if matched == 0 || result != 0 {
-        unsafe { (*row).status = MV_LT_QUARANTINED_OUT as u32 };
-        MV_LT_QUARANTINED_OUT
+    let (transition, publish) = if matched == 0 || result != 0 {
+        (MV_LT_QUARANTINED_OUT, MV_LT_QUARANTINED_OUT as u32)
     } else if direction == MV_LT_DIR_SHARE {
         if status == MV_LT_CREATED as u32 {
-            unsafe { (*row).status = MV_LT_LIVE as u32 };
-            MV_LT_CREATED
+            (MV_LT_CREATED, MV_LT_LIVE as u32)
         } else {
-            unsafe { (*row).status = MV_LT_LIVE as u32 };
-            MV_LT_LIVE
+            (MV_LT_LIVE, MV_LT_LIVE as u32)
         }
     } else if status == MV_LT_RELEASED as u32 {
-        MV_LT_RELEASED
+        (MV_LT_RELEASED, status)
     } else {
-        unsafe { (*row).status = MV_LT_RELEASED as u32 };
-        MV_LT_RELEASED
+        (MV_LT_RELEASED, MV_LT_RELEASED as u32)
     };
+    unsafe { mv_range_unlock(row, publish) };
     unsafe {
         (*work).token = token;
         (*work).generation = generation;

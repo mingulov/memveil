@@ -6655,6 +6655,13 @@ impl Collector {
                         &format!("dropped_out_of_window={}", resolved.dropped_out_of_window),
                     );
                 }
+                // The generation-overlap fallback names its
+                // cause beside the loss it folds into: the
+                // sticky bit is presence-only, so the item is
+                // one fixed token, never a count.
+                if self.lifetimes_data.overlap_fallback {
+                    Self::provenance(&mut out, "object-lineage", "generation_overlap_fallback");
+                }
             }
         }
         // Session-wide evidence cap, enforced after every append

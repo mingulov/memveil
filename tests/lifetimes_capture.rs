@@ -18,8 +18,8 @@ use memveil::capture::collector::{
 };
 use memveil::capture::journal_capture::{JournalKernel, JournalPoll};
 use memveil::capture::lifetimes::{
-    FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_ACTIVE, LifetimesCounters, LifetimesKernel,
-    LifetimesPoll,
+    FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_ACTIVE, LT_CNT_EMITTED, LT_CNT_OVERFLOW,
+    LT_OVERFLOW_OVERLAP_BIT, LifetimesCounters, LifetimesKernel, LifetimesPoll,
 };
 use memveil::capture::live::LiveWriter;
 use memveil::model::encode::{canonical_commitment, encode_session};
@@ -729,6 +729,102 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         .expect("new generation persists");
     assert_eq!(new.lifecycle_status, "created");
     assert_eq!(new.state, "restore-pending");
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn generation_overlap_fallback_persists_uncertainty_through_replay() {
+    // Tier-2 r2 F2-reopen: when the probe takes the
+    // generation-overlap fallback (bounded lock acquire
+    // failed), the session persists the uncertainty: the
+    // bound generation quarantines, the overlap sticky bit
+    // folds into transport loss (every object loss-unknown),
+    // and one bounded provenance item names the cause.
+    // Replay still verifies the sealed commitment.
+    let share_old = Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq: 0,
+        entry_ns: 100,
+        exit_ns: 150,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let share_new = Lifetime {
+        transition: MV_LT_CREATED,
+        dir: MV_LT_DIR_SHARE,
+        seq: 1,
+        entry_ns: 200,
+        exit_ns: 250,
+        token: 7,
+        generation: 2,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let delayed = Lifetime {
+        transition: MV_LT_QUARANTINED,
+        dir: MV_LT_DIR_RESTORE,
+        seq: 2,
+        entry_ns: 120,
+        exit_ns: 300,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    counters[LT_CNT_EMITTED] = 3;
+    counters[LT_CNT_OVERFLOW] = 1u64 << LT_OVERFLOW_OVERLAP_BIT;
+    let mut lifetimes =
+        FixtureLifetimes::new_relative(vec![share_old, share_new, delayed], counters);
+    let (out, exit) = run_lifetimes_capture_with("f2-overlap", &mut lifetimes);
+    assert_eq!(exit, 0);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("lifetimes session parses");
+    assert_eq!(session.exposure.objects.len(), 2);
+    let old = session
+        .exposure
+        .objects
+        .iter()
+        .find(|o| o.generation == 1)
+        .expect("bound generation persists");
+    assert_eq!(old.lifecycle_status, "quarantined");
+    for object in &session.exposure.objects {
+        assert!(
+            object.uncertainty.loss_unknown,
+            "overlap folds into loss: {:?}",
+            object.uncertainty
+        );
+    }
+    assert!(
+        session.evidence.iter().any(|item| {
+            item.item_type == "provenance"
+                && item.source == "object-lineage"
+                && item.interpretation == "generation_overlap_fallback"
+        }),
+        "overlap fallback named: {:?}",
+        session
+            .evidence
+            .iter()
+            .map(|item| (&item.source, &item.interpretation))
+            .collect::<Vec<_>>()
+    );
     let report = report_text(&out);
     assert_eq!(
         report.status.code(),

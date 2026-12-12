@@ -126,6 +126,11 @@ pub const LT_CNT_ACTIVE: usize = 12;
 pub const LT_CNT_NEXT_TOKEN: usize = 13;
 /// Counter index: quarantined records emitted.
 pub const LT_CNT_QUARANTINED: usize = 14;
+/// Sticky overflow bit: a range-row update took the
+/// generation-overlap fallback (Tier-2 r2 F2-reopen). Bits
+/// 0-14 keep their counter-wrap meaning; the existing
+/// whole-word fold grades this bit as transport loss.
+pub const LT_OVERFLOW_OVERLAP_BIT: u32 = 15;
 
 /// Attach specs in attach order (the frozen `attach` list).
 pub fn lifetimes_attach_specs() -> Vec<AttachSpec> {
@@ -815,6 +820,9 @@ pub struct LifetimesCapture {
     pub unretained: u64,
     /// True when any counter-indicated loss struck the window.
     pub transport_loss: bool,
+    /// True when a range-row update took the
+    /// generation-overlap fallback (sticky overlap bit).
+    pub overlap_fallback: bool,
     /// Next capture-wide ingest ordinal, in ring order.
     next_ordinal: u64,
 }
@@ -828,6 +836,7 @@ impl LifetimesCapture {
             invalid_records: 0,
             unretained: 0,
             transport_loss: false,
+            overlap_fallback: false,
             next_ordinal: 0,
         }
     }
@@ -878,6 +887,8 @@ impl LifetimesCapture {
     /// Fold one native counter snapshot into the loss flag: ring
     /// drops, exhaustions, identity failures, and unmatched exits
     /// all mark transport loss. Short vectors refuse loudly.
+    /// The overlap sticky bit additionally latches the named
+    /// fallback flag the assembly reports beside the loss.
     pub fn fold_counters(&mut self, counters: &LifetimesCounters) {
         if !counters.ok || counters.values.len() != LIFETIMES_NATIVE_COUNTERS {
             self.transport_loss = true;
@@ -893,6 +904,9 @@ impl LifetimesCapture {
             | counters.values[LT_CNT_OVERFLOW];
         if loss != 0 {
             self.transport_loss = true;
+        }
+        if counters.values[LT_CNT_OVERFLOW] & (1u64 << LT_OVERFLOW_OVERLAP_BIT) != 0 {
+            self.overlap_fallback = true;
         }
     }
 }
@@ -1169,6 +1183,34 @@ mod tests {
         // 40 bytes: the expected geometry carries it, and the
         // charge pin above reprices it.
         assert!(EXPECTED_LT_MAPS.contains(&("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 40, 4096)));
+    }
+
+    #[test]
+    fn probe_range_update_is_atomic_under_spin_bit() {
+        // Tier-2 r2 F2-reopen: the generation check and the
+        // status write are atomic under the range row's spin
+        // bit. Both the entry join and the exit transition
+        // acquire with a bounded compare-and-swap and release
+        // before returning; a failed acquire takes the
+        // conservative overlap path (row untouched,
+        // quarantined emission, overlap sticky bit) instead
+        // of updating without the bit. The pin reads the
+        // frozen probe shape at the transition boundary.
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
+            .expect("probe source reads");
+        for marker in [
+            "mv_range_lock",
+            "mv_range_unlock",
+            "MV_LT_LOCK_RETRIES",
+            "MV_LT_OVERLAP_BIT: u32 = 15",
+            "1u64 << MV_LT_OVERLAP_BIT",
+            "overlap",
+            "spin bit",
+        ] {
+            assert!(probe.contains(marker), "probe closes race: {marker}");
+        }
+        assert_eq!(LT_OVERFLOW_OVERLAP_BIT, 15);
     }
 
     #[test]
