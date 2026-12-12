@@ -2170,9 +2170,21 @@ impl Collector {
         if !lifetimes.control(&control).ok {
             return "lifetimes readiness control failed".to_string();
         }
-        // Stamp the lifetime observation opening from the
-        // control transition the probe now enforces.
-        self.lifetimes_open_ns = start;
+        // Stamp the opening after the control write
+        // succeeds (confirmed by its readback), never
+        // before it: a lifecycle beginning and ending
+        // between a pre-write stamp and the write would sit
+        // inside a window later reported complete without
+        // ever being observable. The installed block keeps
+        // the pre-write start, so probe eligibility is
+        // unchanged and gap-window observations drop
+        // counted as edge effects. Coverage and resolution
+        // share this one confirmed boundary.
+        let confirmed = clock.now();
+        if confirmed == u64::MAX {
+            return "lifetimes readiness clock invalid".to_string();
+        }
+        self.lifetimes_open_ns = confirmed;
         String::new()
     }
 
