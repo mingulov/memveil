@@ -499,16 +499,20 @@ def test_journal_rows_pin_profile_selection_before_generic_arms():
 
 
 def test_lifetimes_rows_pin_selection_before_generic_arms():
-    # The four lifetimes rows match explicit arms ahead of
+    # The six lifetimes rows match explicit arms ahead of
     # the generic id rows: default rows omit --profile so
     # the reference scan refuses binding, SNP rows name the
     # staged lifetimes profile path so the runtime leg
-    # refuses without SNP evidence, and mixed rows pair
+    # refuses without SNP evidence, journal-mixed rows pair
     # the journal with lifetimes under a distinct
-    # --journal-profile selection.
+    # --journal-profile selection, and attempt-mixed rows
+    # pair attempt-trace with lifetimes so the lifetimes
+    # leg refuses with its own code beside a bound attempt
+    # leg.
     text = _script_text()
     explicit = "refuse-lifetimes-default|refuse-lifetimes-snp|" \
-        "refuse-mixed-lifetimes-default|refuse-mixed-lifetimes-snp"
+        "refuse-mixed-lifetimes-default|refuse-mixed-lifetimes-snp|" \
+        "refuse-mixed-attempt-lifetimes-default|refuse-mixed-attempt-lifetimes-snp"
     assert explicit in text, "lifetimes rows need explicit arms"
     generic = '        refuse-mixed-*)\n            SEL='
     assert text.index(explicit) < text.index(generic), \
@@ -518,6 +522,7 @@ def test_lifetimes_rows_pin_selection_before_generic_arms():
     assert '"--profile $SHARE/$LT_PROFILE_PATH"' in branch, branch
     assert '"--journal-profile $SNP_PROFILE_ID"' in branch, branch
     assert 'L_CAPS="conversion-journal,object-lifetimes"' in branch, branch
+    assert 'L_CAPS="attempt-trace,object-lifetimes"' in branch, branch
     assert 'L_CAPS="object-lifetimes"' in branch, branch
 
 

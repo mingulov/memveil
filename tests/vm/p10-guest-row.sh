@@ -1782,16 +1782,20 @@ else
             CODE=$?
             snap_mapping_inputs after
             ;;
-        refuse-lifetimes-default|refuse-lifetimes-snp|refuse-mixed-lifetimes-default|refuse-mixed-lifetimes-snp)
+        refuse-lifetimes-default|refuse-lifetimes-snp|refuse-mixed-lifetimes-default|refuse-mixed-lifetimes-snp|refuse-mixed-attempt-lifetimes-default|refuse-mixed-attempt-lifetimes-snp)
             # Pinned lifetimes refusals (explicit arms ahead of
             # the generic id rows): default rows omit
             # --profile so the reference scan refuses
             # binding, while SNP rows name the staged
             # lifetimes profile path so the runtime leg
             # refuses without SNP evidence on this
-            # ordinary host. Mixed rows pair the journal
-            # with lifetimes; the journal leg binds
-            # distinctly and refuses first.
+            # ordinary host. Journal-mixed rows pair the
+            # journal with lifetimes; the journal leg binds
+            # distinctly and refuses first. Attempt-mixed
+            # rows pair attempt-trace with lifetimes; the
+            # attempt leg binds (the diag-record-attempt
+            # row is its admitted control) while the
+            # lifetimes leg refuses with its own code.
             L_JPROFILE=""
             case "$ROW" in
                 *-default) L_PROFILE="" ; L_JPROFILE="" ;;
@@ -1799,7 +1803,8 @@ else
             esac
             case "$ROW" in
                 refuse-mixed-lifetimes-snp) L_JPROFILE="--journal-profile $SNP_PROFILE_ID" ; L_CAPS="conversion-journal,object-lifetimes" ;;
-                refuse-mixed-*) L_CAPS="conversion-journal,object-lifetimes" ;;
+                refuse-mixed-lifetimes-*) L_CAPS="conversion-journal,object-lifetimes" ;;
+                refuse-mixed-attempt-lifetimes-*) L_CAPS="attempt-trace,object-lifetimes" ;;
                 *) L_CAPS="object-lifetimes" ;;
             esac
             # shellcheck disable=SC2086

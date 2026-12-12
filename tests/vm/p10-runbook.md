@@ -137,7 +137,9 @@ vng --run --user root --memory 4G --cpus 2 \
 `refuse-mixed-journal-snp`,
 `refuse-lifetimes-default`,
 `refuse-mixed-lifetimes-default`, `refuse-lifetimes-snp`,
-`refuse-mixed-lifetimes-snp`, `harness-over-budget`,
+`refuse-mixed-lifetimes-snp`,
+`refuse-mixed-attempt-lifetimes-default`,
+`refuse-mixed-attempt-lifetimes-snp`, `harness-over-budget`,
 `harness-fit`, or `diag-record-attempt` (mixed selections
 join ids with `+`, translated to the comma list `record`
 parses). The `census-directmap` and
@@ -338,17 +340,24 @@ short pointer so the kernel command line never truncates.
   before ordinary admission runs).
 - Lifetimes refusal rows (`refuse-lifetimes-default`,
   `refuse-mixed-lifetimes-default`,
-  `refuse-lifetimes-snp`, `refuse-mixed-lifetimes-snp`):
+  `refuse-lifetimes-snp`, `refuse-mixed-lifetimes-snp`,
+  `refuse-mixed-attempt-lifetimes-default`,
+  `refuse-mixed-attempt-lifetimes-snp`):
   the same refusal exports, pinning the two
   ordinary-host lifetimes refusals separately, and
-  the journal-first order on mixes. Default rows
+  the journal-first order on journal mixes. Default rows
   omit `--profile` so the reference scan refuses
   binding; SNP rows pass the staged lifetimes
   profile path so the runtime leg refuses without
-  SNP evidence. Mixed rows pair the journal with
+  SNP evidence. Journal-mixed rows pair the journal with
   `object-lifetimes`; the mixed SNP row additionally
   passes `--journal-profile` with the staged journal
   production id, and the journal leg refuses first.
+  Attempt-mixed rows pair `attempt-trace` with
+  `object-lifetimes` instead, so each lifetimes code
+  also pins beside a bound attempt leg (the
+  `diag-record-attempt` row is the admitted attempt
+  control); the journal-first rows stay separate.
 - Budget rows (`harness-over-budget`, `harness-fit`,
   `diag-record-attempt`): no workload, no oracle, no
   strace; the stderr timelines are the evidence. The
