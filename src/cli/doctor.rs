@@ -26,8 +26,9 @@ use crate::capture::journal_admission::{
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
     CapsOut, ScanDecision, attempt_program_names, collection_selection, copy_program_names,
-    decide_record, lifecycle_program_names, lifetimes_pre_decision, loadcheck_bridge_sha,
-    parse_requested_caps, resolve_channel_object, resolve_journal_object, resolve_object,
+    decide_record, lifecycle_program_names, lifetimes_pre_decision, lifetimes_runtime_decision,
+    loadcheck_bridge_sha, parse_requested_caps, resolve_channel_object, resolve_journal_object,
+    resolve_object,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
@@ -964,6 +965,34 @@ fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
 /// selection without a decision refuses closed (unreachable:
 /// the helper always decides non-refused journal
 /// selections).
+/// Judge the lifetimes runtime leg after a successful
+/// whole-set decision, mirroring record: unbound SNP
+/// evidence demotes the verdict with case (ii). Selections
+/// without lifetimes, and decisions that already refused,
+/// pass through untouched.
+fn apply_lifetimes_runtime(
+    decision: ScanDecision,
+    caps: &[String],
+    guest: &GuestInfo,
+) -> ScanDecision {
+    if !decision.ok {
+        return decision;
+    }
+    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        return decision;
+    }
+    match lifetimes_runtime_decision(guest) {
+        Some(legs) => ScanDecision {
+            ok: false,
+            refusal: legs.diagnostic,
+            refusal_code: legs.code,
+            fix: legs.fix,
+            ..Default::default()
+        },
+        None => decision,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decide_doctor_whole(
     root: &str,
@@ -981,11 +1010,12 @@ fn decide_doctor_whole(
     journal: Option<&JournalDispatch>,
 ) -> ScanDecision {
     let ask = parse_requested_caps(want);
-    // Lifetimes legs first: the whole-set verdict matches
-    // record's privilege-independent legs exactly.
+    // Lifetimes static legs first, then the full decision,
+    // then the runtime leg: the whole-set verdict matches
+    // record's leg order exactly.
     if ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES)
         && let Some(legs) =
-            lifetimes_pre_decision(&ask.caps, kernel, profiles, profile, has_profile, guest)
+            lifetimes_pre_decision(&ask.caps, kernel, profiles, profile, has_profile)
     {
         return ScanDecision {
             ok: false,
@@ -999,18 +1029,22 @@ fn decide_doctor_whole(
         || !ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
         || !ask.unwired.is_empty()
     {
-        return decide_record(
-            root,
-            kernel,
-            profiles,
-            profile,
-            has_profile,
-            object_path,
-            lc_path,
-            cp_path,
-            want,
-            profiles_dir,
-            bridge_sha,
+        return apply_lifetimes_runtime(
+            decide_record(
+                root,
+                kernel,
+                profiles,
+                profile,
+                has_profile,
+                object_path,
+                lc_path,
+                cp_path,
+                want,
+                profiles_dir,
+                bridge_sha,
+            ),
+            &ask.caps,
+            guest,
         );
     }
     if ask
@@ -1049,18 +1083,22 @@ fn decide_doctor_whole(
                     ..Default::default()
                 };
             }
-            decide_record(
-                root,
-                kernel,
-                profiles,
-                profile,
-                has_profile,
-                object_path,
-                lc_path,
-                cp_path,
-                &stripped.join(","),
-                profiles_dir,
-                bridge_sha,
+            apply_lifetimes_runtime(
+                decide_record(
+                    root,
+                    kernel,
+                    profiles,
+                    profile,
+                    has_profile,
+                    object_path,
+                    lc_path,
+                    cp_path,
+                    &stripped.join(","),
+                    profiles_dir,
+                    bridge_sha,
+                ),
+                &stripped,
+                guest,
             )
         }
         // Unreachable: the helper always decides journal
@@ -1440,11 +1478,11 @@ fn assess_doctor_inner(
                 &profiles,
                 &opts.profile,
                 opts.has_profile,
-                &env.guest,
             ) {
-                // The same legs record reaches, privilege-
-                // independently: binding (i), then runtime
-                // (ii), each with its frozen code.
+                // The same static legs record reaches:
+                // binding (i) with its frozen code. The
+                // runtime leg judges after the row decision
+                // below, exactly like record.
                 entry.status = "unavailable".to_string();
                 entry.reason = clip_n(&legs.diagnostic, 512);
                 entry.reason_code = legs.code.clone();
@@ -1483,6 +1521,19 @@ fn assess_doctor_inner(
             } else {
                 entry.remedy = clip_n(&remedy_for(&entry.reason_code), 512);
             }
+            out.caps.push(entry);
+            continue;
+        }
+        if cap == CAP_OBJECT_LIFETIMES
+            && let Some(legs) = lifetimes_runtime_decision(&env.guest)
+        {
+            // The runtime leg judges after live binding
+            // clears, exactly like record: unbound SNP
+            // evidence demotes the row with case (ii).
+            entry.status = "unavailable".to_string();
+            entry.reason = clip_n(&legs.diagnostic, 512);
+            entry.reason_code = legs.code.clone();
+            entry.remedy = clip_n(&legs.fix, 512);
             out.caps.push(entry);
             continue;
         }

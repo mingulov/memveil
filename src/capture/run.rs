@@ -1191,13 +1191,18 @@ fn resolve_explicit_doc(
 /// (exit 3, no attach, no output); `None` proceeds to the
 /// full ordinary decision, whose live checks and bindings
 /// still gate recording.
+/// Lifetimes static pre-decision: kernel floor plus static
+/// profile declarations, refusing case (i). The live
+/// config/BTF/object legs run inside the full decision, and
+/// the runtime-technology leg runs after live binding
+/// clears ([`lifetimes_runtime_decision`]), so binding
+/// failures keep precedence over the runtime refusal.
 pub(crate) fn lifetimes_pre_decision(
     caps: &[String],
     kernel: &KernelInfo,
     profiles: &[Profile],
     explicit: &str,
     has_explicit: bool,
-    guest: &GuestInfo,
 ) -> Option<RunResult> {
     if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
         return None;
@@ -1256,12 +1261,25 @@ pub(crate) fn lifetimes_pre_decision(
             ));
         }
     }
+    None
+}
+
+/// Lifetimes runtime-technology decision, refusing case
+/// (ii). Runs after the full decision clears live binding,
+/// so a binding failure refuses case (i) before the runtime
+/// leg is ever judged.
+pub(crate) fn lifetimes_runtime_decision(guest: &GuestInfo) -> Option<RunResult> {
     if !super::lifetimes::lifetimes_runtime_ok(&guest.tech, &guest.conflict) {
-        return Some(refused(
-            "snp runtime evidence is not bound by the profile".to_string(),
-            "run inside an SNP guest with the SNP lifetimes profile".to_string(),
-            LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
-        ));
+        return Some(RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "snp runtime evidence is not bound by the profile".to_string(),
+            fix: "run inside an SNP guest with the SNP lifetimes profile".to_string(),
+            code: LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND.to_string(),
+            unknown: false,
+            trusted: true,
+        });
     }
     None
 }
@@ -1424,7 +1442,11 @@ pub fn decide_record(
             return refuse_scan(cap_floor_refusal(cap, &kernel.release));
         }
     }
-    let want_extra = want_lc || want_cp;
+    // Lifetimes selections refuse live-binding failures
+    // like the service channels: the legacy partial fallback
+    // never admits an unbound lifetimes leg.
+    let want_lifetimes = ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES);
+    let want_extra = want_lc || want_cp || want_lifetimes;
     let mut selected = ask.caps[0].clone();
     for cap in ask.caps.iter().skip(1) {
         selected = selected + "," + cap;
@@ -1451,6 +1473,15 @@ pub fn decide_record(
     }
     if want_cp && cp_object.is_empty() && embedded_object("copy").is_none() {
         return refuse_scan("no object: pass --cp-object PATH".to_string());
+    }
+    // The lifetimes object gates admission like the channel
+    // objects: a missing embedded object refuses binding
+    // case (i), never fails at load.
+    if want_lifetimes && embedded_object("lifetimes").is_none() {
+        return refuse_scan_code(
+            "no object: no lifetimes object available".to_string(),
+            LIFETIMES_PROFILE_NOT_ADMITTED,
+        );
     }
     let elf: Vec<u8> = match resolve_channel_object(object_path, "attempt") {
         Ok(elf) => elf,
@@ -1675,36 +1706,70 @@ pub fn decide_record(
             None
         };
         if order_live[oi] {
-            let live = verify_live_interfaces(root, &doc, &ask.caps);
-            if !live.ok {
-                if want_explicit {
-                    if want_extra {
+            // The lifetimes leg verifies first and alone, so
+            // its live failures refuse case (i) under the
+            // lifetimes code even inside mixed selections;
+            // the remaining legs keep their existing codes.
+            let mut lt_caps: Vec<String> = Vec::new();
+            let mut other_caps: Vec<String> = Vec::new();
+            for cap in &ask.caps {
+                if cap == CAP_OBJECT_LIFETIMES {
+                    lt_caps.push(cap.clone());
+                } else {
+                    other_caps.push(cap.clone());
+                }
+            }
+            let mut evidence: Vec<String> = Vec::new();
+            if !lt_caps.is_empty() {
+                let lt = verify_live_interfaces(root, &doc, &lt_caps);
+                if !lt.ok {
+                    if want_explicit {
                         return refuse_scan_live(
-                            format!("live check failed: {}", live.reason),
-                            &live.code,
-                            live.unknown,
+                            format!("live check failed: {}", lt.reason),
+                            LIFETIMES_PROFILE_NOT_ADMITTED,
+                            lt.unknown,
                         );
                     }
-                    out.ok = true;
-                    out.kind = "partial".to_string();
-                    out.reason = format!(
-                        "explicit {} (reference, live check failed: {})",
-                        doc.profile_id, live.reason
-                    );
-                    out.profile = doc;
-                    apply_hook(&mut out, &admitted);
-                    out.object_sha = sha.clone();
-                    out.ring_bytes = ring;
-                    out.elf = elf.clone();
-                    out.selected_caps = selected.clone();
-                    return out;
+                    skip_reason = format!("live check failed: {}", lt.reason);
+                    skip_code = LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
+                    skip_unknown = lt.unknown;
+                    continue;
                 }
-                skip_reason = format!("live check failed: {}", live.reason);
-                skip_code = live_skip_code(&live.code);
-                skip_unknown = live.unknown;
-                continue;
+                evidence.extend(lt.evidence);
             }
-            out.layout_evidence = live.evidence;
+            if !other_caps.is_empty() {
+                let live = verify_live_interfaces(root, &doc, &other_caps);
+                if !live.ok {
+                    if want_explicit {
+                        if want_extra {
+                            return refuse_scan_live(
+                                format!("live check failed: {}", live.reason),
+                                &live.code,
+                                live.unknown,
+                            );
+                        }
+                        out.ok = true;
+                        out.kind = "partial".to_string();
+                        out.reason = format!(
+                            "explicit {} (reference, live check failed: {})",
+                            doc.profile_id, live.reason
+                        );
+                        out.profile = doc;
+                        apply_hook(&mut out, &admitted);
+                        out.object_sha = sha.clone();
+                        out.ring_bytes = ring;
+                        out.elf = elf.clone();
+                        out.selected_caps = selected.clone();
+                        return out;
+                    }
+                    skip_reason = format!("live check failed: {}", live.reason);
+                    skip_code = live_skip_code(&live.code);
+                    skip_unknown = live.unknown;
+                    continue;
+                }
+                evidence.extend(live.evidence);
+            }
+            out.layout_evidence = evidence;
             let measured = measure_binding(
                 root,
                 &kernel.release,
@@ -2562,16 +2627,17 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
-    // Lifetimes legs run here, after the journal leg and
-    // before the privileged ordinary gates: binding (i) then
-    // runtime (ii), each atomic with no attach or output.
+    // The lifetimes static legs run here, after the journal
+    // leg and before the privileged ordinary gates, refusing
+    // case (i); the live binding legs run inside the full
+    // decision, and the runtime leg runs after live binding
+    // clears — each atomic with no attach or output.
     if let Some(refusal) = lifetimes_pre_decision(
         &precheck.caps,
         &env.kernel,
         &profiles,
         &opts.profile,
         opts.has_profile,
-        &env.guest,
     ) {
         return refusal;
     }
@@ -2601,6 +2667,15 @@ pub fn run_collector_with<W: WriterSource>(
             unknown: decision.refusal_unknown,
             trusted: true,
         };
+    }
+    // The lifetimes runtime leg judges only after live
+    // binding clears: a binding failure above already
+    // refused case (i), so reaching here with unbound SNP
+    // evidence refuses case (ii) before any loader call.
+    if precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES)
+        && let Some(refusal) = lifetimes_runtime_decision(&env.guest)
+    {
+        return refusal;
     }
     let timens = check_timens_live();
     if !timens.ok {
@@ -2788,8 +2863,20 @@ pub fn run_collector_with<W: WriterSource>(
         journal.setup(armed.elf.clone(), journal_owned_module_stable());
     }
     let mut lifetimes = NativeLifetimes::new();
-    if want_lifetimes {
-        lifetimes.setup_embedded();
+    // Admission already verified the embedded object, so a
+    // failed setup here fails closed before any loader call,
+    // under the same binding code.
+    if want_lifetimes && !lifetimes.setup_embedded() {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "no object: no lifetimes object available".to_string(),
+            fix: String::new(),
+            code: LIFETIMES_PROFILE_NOT_ADMITTED.to_string(),
+            unknown: false,
+            trusted: true,
+        };
     }
     let mut out = if journal_armed.is_some() || want_lifetimes {
         collector.run_with_journal(
@@ -2915,9 +3002,10 @@ mod tests {
     use super::{
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
         is_load_errno_failure, journal_owned_module_stable, journal_takes_ordinary_path,
-        load_fail_channel, loadcheck_bridge_sha, ownership_warning, parse_requested_caps,
-        refusal_fix, render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
-        resolve_object, run_collector_with, split_site, stamp_load_refusal_code,
+        lifetimes_runtime_decision, load_fail_channel, loadcheck_bridge_sha, ownership_warning,
+        parse_requested_caps, refusal_fix, render_provenance, repair_warning_for, resolve_bridge,
+        resolve_channel_object, resolve_object, run_collector_with, split_site,
+        stamp_load_refusal_code,
     };
     use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
     use crate::capture::collector::EXIT_REFUSAL;
@@ -2926,6 +3014,9 @@ mod tests {
     };
     use crate::capture::collector::{Collector, CollectorConfig, EXIT_OK, RunResult};
     use crate::capture::kernel::session_message;
+    use crate::capture::lifetimes::{
+        LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
+    };
     use crate::capture::live::WriterSource;
     use crate::capture::loadcheck::parse_load_refusal;
     use crate::cli::report::refusal_stderr_lines;
@@ -3062,6 +3153,65 @@ mod tests {
 
     fn scan_profiles() -> Vec<crate::platform::profiles::Profile> {
         load_profiles(&fixture("tests/fixtures/scan/profiles")).expect("load profiles")
+    }
+
+    #[test]
+    fn lifetimes_live_binding_failure_refuses_own_code() {
+        // Tier-2 F5: explicit lifetimes-only admission with a
+        // failing live binding (the fixture BTF carries no
+        // set_memory_* functions) refuses case (i) — never
+        // the legacy partial admission.
+        let profiles = scan_profiles();
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/ok"),
+            &scan_kernel(),
+            &profiles,
+            &fixture("profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json"),
+            true,
+            &fixture("tests/fixtures/elf/ok.o"),
+            &fixture("tests/fixtures/elf/lc-ok.o"),
+            &fixture("tests/fixtures/elf/cp-ok.o"),
+            "object-lifetimes",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok, "live failure must refuse");
+        assert_ne!(decision.kind, "partial", "live failure never partial");
+        assert_eq!(decision.refusal_code, LIFETIMES_PROFILE_NOT_ADMITTED);
+        assert!(
+            decision.refusal.contains("live check failed"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn lifetimes_runtime_leg_judges_guest_evidence() {
+        // Tier-2 F5: the runtime leg judges after live
+        // binding clears — direct pin of its guest table.
+        use crate::platform::evidence::GuestInfo;
+        let snp = GuestInfo {
+            tech: "snp".to_string(),
+            signals: Vec::new(),
+            asserted: false,
+            conflict: String::new(),
+        };
+        assert!(lifetimes_runtime_decision(&snp).is_none());
+        for (tech, conflict) in [
+            ("ordinary", ""),
+            ("unknown", ""),
+            ("snp", "sev-guest and tdx-guest nodes both present"),
+        ] {
+            let guest = GuestInfo {
+                tech: tech.to_string(),
+                signals: Vec::new(),
+                asserted: false,
+                conflict: conflict.to_string(),
+            };
+            let refusal = lifetimes_runtime_decision(&guest).expect("refuses");
+            assert_eq!(refusal.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+            assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+        }
     }
 
     #[test]
