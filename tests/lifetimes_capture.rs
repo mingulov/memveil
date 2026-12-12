@@ -18,8 +18,8 @@ use memveil::capture::collector::{
 };
 use memveil::capture::journal_capture::{JournalKernel, JournalPoll};
 use memveil::capture::lifetimes::{
-    FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_ACTIVE, LT_CNT_EMITTED, LT_CNT_OVERFLOW,
-    LT_OVERFLOW_OVERLAP_BIT, LifetimesCounters, LifetimesKernel, LifetimesPoll,
+    CONTROL_LEN, FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_ACTIVE, LT_CNT_EMITTED,
+    LT_CNT_OVERFLOW, LT_OVERFLOW_OVERLAP_BIT, LifetimesCounters, LifetimesKernel, LifetimesPoll,
 };
 use memveil::capture::live::LiveWriter;
 use memveil::model::encode::{canonical_commitment, encode_session};
@@ -30,7 +30,9 @@ use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
 use memveil_ebpf_common::{
-    Lifetime, MV_LT_CREATED, MV_LT_DIR_RESTORE, MV_LT_DIR_SHARE, MV_LT_LIVE, MV_LT_QUARANTINED,
+    Lifetime, MV_CP_FLAG_KNOWN, MV_CP_FLAG_TO_DEVICE, MV_CP_KIND_COPY, MV_CP_LEN, MV_CP_MAGIC,
+    MV_CP_VERSION, MV_LC_FLAG_OK, MV_LC_KIND_MAP, MV_LC_LEN, MV_LC_MAGIC, MV_LC_VERSION,
+    MV_LT_CREATED, MV_LT_DIR_RESTORE, MV_LT_DIR_SHARE, MV_LT_LIVE, MV_LT_QUARANTINED,
     MV_LT_RELEASED,
 };
 use std::path::PathBuf;
@@ -286,7 +288,33 @@ impl SignalSource for QuietSignal {
     }
 }
 
-/// Scripted journal: one matched share result, then idle.
+/// Scripted relative offsets clear the confirmed opening:
+/// the collector stamps the observation boundary after the
+/// control write (one scripted tick past the anchored
+/// control start), so relative fixtures start past that
+/// tick. A zero entry is the unmatched-exit marker, not
+/// offset zero: it survives the skew as unknown.
+const REL_SKEW_NS: u64 = 2_000_000;
+
+fn skew_one(record: Lifetime) -> Lifetime {
+    let mut out = record;
+    if out.entry_ns != 0 {
+        out.entry_ns += REL_SKEW_NS;
+    }
+    out.exit_ns += REL_SKEW_NS;
+    out
+}
+
+fn skew_all(records: Vec<Lifetime>) -> Vec<Lifetime> {
+    records.into_iter().map(skew_one).collect()
+}
+
+/// Scripted journal: one matched share result served
+/// from the close drain, then idle. The row overlaps the
+/// skewed lifetimes record past the confirmed opening, so
+/// it must arrive once the observation cut covers it;
+/// close-time rows tap corroboration exactly like
+/// run-phase rows, and the close-time join links them.
 struct OneJournal {
     sent: bool,
     control: Vec<u8>,
@@ -305,7 +333,10 @@ impl JournalKernel for OneJournal {
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64) -> JournalPoll {
-        if self.sent || self.control.len() != 48 || self.control[24] == 0 {
+        // Idle while admission is open; serve once the
+        // close control lands (the close drain consumes
+        // with a cut past the row).
+        if self.sent || self.control.len() != 48 || self.control[24] != 0 {
             return JournalPoll {
                 ok: true,
                 data: Vec::new(),
@@ -325,10 +356,10 @@ impl JournalKernel for OneJournal {
         raw[10..12].copy_from_slice(&1u16.to_le_bytes());
         raw[12..16].copy_from_slice(&0u32.to_le_bytes());
         raw[16..24].copy_from_slice(&0u64.to_le_bytes());
-        raw[24..32].copy_from_slice(&(start + 2_000_000).to_le_bytes());
+        raw[24..32].copy_from_slice(&(start + REL_SKEW_NS + 2_000_000).to_le_bytes());
         raw[32..40].copy_from_slice(&epoch.to_le_bytes());
         raw[40..48].copy_from_slice(&1u64.to_le_bytes());
-        raw[48..56].copy_from_slice(&(start + 10).to_le_bytes());
+        raw[48..56].copy_from_slice(&(start + REL_SKEW_NS + 10).to_le_bytes());
         raw[56..60].copy_from_slice(&3i32.to_le_bytes());
         raw[60..64].copy_from_slice(&0i32.to_le_bytes());
         self.sent = true;
@@ -439,16 +470,16 @@ fn run_mixed_capture_with<J: JournalKernel>(tag: &str, journal: &mut J) -> PathB
         result: 0,
     };
     // Control-relative offsets: the fixture journal emits
-    // one share of 3 pages at [start+10, start+20] on the
-    // installed control epoch, so the rebased lifetimes
-    // record overlaps it on (epoch, direction, pages)
-    // with agreeing results, and the close-time join
-    // links them under any scripted clock.
+    // one share of 3 pages overlapping the skewed
+    // lifetimes record on the installed control epoch, so
+    // the rebased record joins it on (epoch, direction,
+    // pages) with agreeing results, and the close-time
+    // join links them under any scripted clock.
     let mut collector = Collector::new(mixed_config(out.to_str().unwrap()));
     let mut kernel = IdleKernel;
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     counters[LT_CNT_EMITTED] = 1;
-    let mut lifetimes = FixtureLifetimes::new_relative(vec![record], counters);
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(record)], counters);
     let mut clock = ScriptClock { now_ns: 1_000_000 };
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
@@ -487,7 +518,7 @@ fn run_lifetimes_capture(tag: &str, records: Vec<Lifetime>) -> PathBuf {
     // fixture submits exactly the scripted records.
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     counters[LT_CNT_EMITTED] = records.len() as u64;
-    let mut lifetimes = FixtureLifetimes::new_relative(records, counters);
+    let mut lifetimes = FixtureLifetimes::new_relative(skew_all(records), counters);
     let (out, exit) = run_lifetimes_capture_with(tag, &mut lifetimes);
     assert_eq!(exit, 0);
     out
@@ -907,7 +938,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
     counters[LT_CNT_EMITTED] = 3;
     counters[LT_CNT_OVERFLOW] = 1u64 << LT_OVERFLOW_OVERLAP_BIT;
     let mut lifetimes =
-        FixtureLifetimes::new_relative(vec![share_old, share_new, delayed], counters);
+        FixtureLifetimes::new_relative(skew_all(vec![share_old, share_new, delayed]), counters);
     let (out, exit) = run_lifetimes_capture_with("f2-overlap", &mut lifetimes);
     assert_eq!(exit, 0);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
@@ -972,7 +1003,7 @@ impl FailLegLifetimes {
         let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
         counters[LT_CNT_EMITTED] = records.len() as u64;
         Self {
-            inner: FixtureLifetimes::new_relative(records, counters),
+            inner: FixtureLifetimes::new_relative(skew_all(records), counters),
             fail_control_from: usize::MAX,
             fail_poll_from: usize::MAX,
             fail_detach: false,
@@ -1164,7 +1195,7 @@ fn early_zero_then_nonzero_final_degrades_persisted_coverage() {
     // quarantines, and replay still verifies.
     let mut lifetimes = EarlyZeroLifetimes {
         inner: FixtureLifetimes::new_relative(
-            vec![one_share(0)],
+            vec![skew_one(one_share(0))],
             vec![0u64; LIFETIMES_NATIVE_COUNTERS],
         ),
         counters_calls: 0,
@@ -1194,7 +1225,7 @@ fn submitted_drain_mismatch_degrades_persisted_coverage() {
     // cutoff unsettled even with ACTIVE at zero.
     let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     counters[LT_CNT_EMITTED] = 2;
-    let mut lifetimes = FixtureLifetimes::new_relative(vec![one_share(0)], counters);
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(one_share(0))], counters);
     let (out, exit) = run_lifetimes_capture_with("f4-reconcile", &mut lifetimes);
     assert_eq!(exit, 0);
     assert_quarantined_row(&out, "reconcile");
@@ -1212,6 +1243,150 @@ fn submitted_drain_mismatch_degrades_persisted_coverage() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
+/// Shared (ACTIVE, EMITTED) counter-read log.
+type CounterLog = std::rc::Rc<std::cell::RefCell<Vec<(u64, u64)>>>;
+
+/// A lifetimes fixture whose counter reads agree until the
+/// final accounting snapshot: the drain settles and
+/// validates, then only the last read disagrees (a
+/// straggler submission landing after the validated
+/// sample). Every read is logged so the test proves the
+/// disagreement sits on the last read alone.
+struct FinalDisagreeLifetimes {
+    inner: FixtureLifetimes,
+    /// Reads served so far.
+    calls: usize,
+    /// First disagreeing read (1-based); earlier reads agree.
+    disagree_from: usize,
+    /// ACTIVE value on disagreeing reads.
+    late_active: u64,
+    /// EMITTED value on disagreeing reads.
+    late_emitted: u64,
+    /// (ACTIVE, EMITTED) per read, in order.
+    log: CounterLog,
+}
+
+impl LifetimesKernel for FinalDisagreeLifetimes {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+
+    fn attach(&mut self) -> OpOut {
+        self.inner.attach()
+    }
+
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        self.inner.control(value)
+    }
+
+    fn poll(&mut self, timeout_ms: i64) -> LifetimesPoll {
+        self.inner.poll(timeout_ms)
+    }
+
+    fn counters(&mut self) -> LifetimesCounters {
+        self.calls += 1;
+        let mut values = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+        values[LT_CNT_EMITTED] = 1;
+        if self.calls >= self.disagree_from {
+            values[LT_CNT_ACTIVE] = self.late_active;
+            values[LT_CNT_EMITTED] = self.late_emitted;
+        }
+        self.log
+            .borrow_mut()
+            .push((values[LT_CNT_ACTIVE], values[LT_CNT_EMITTED]));
+        LifetimesCounters { ok: true, values }
+    }
+
+    fn detach(&mut self) -> OpOut {
+        self.inner.detach()
+    }
+
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+fn run_final_disagree(
+    tag: &str,
+    leg: &str,
+    late_active: u64,
+    late_emitted: u64,
+) -> (CounterLog, PathBuf) {
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut lifetimes = FinalDisagreeLifetimes {
+        inner: FixtureLifetimes::new_relative(
+            vec![skew_one(one_share(0))],
+            vec![0u64; LIFETIMES_NATIVE_COUNTERS],
+        ),
+        calls: 0,
+        // Settle, validation, then the final accounting
+        // snapshot: only that last read disagrees.
+        disagree_from: 3,
+        late_active,
+        late_emitted,
+        log: log.clone(),
+    };
+    let (out, exit) = run_lifetimes_capture_with(tag, &mut lifetimes);
+    assert_eq!(exit, 0);
+    assert_quarantined_row(&out, leg);
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    (log, out)
+}
+
+fn assert_only_last_disagrees(log: &CounterLog, leg: &str, late_active: u64, late_emitted: u64) {
+    let reads = log.borrow();
+    assert!(
+        reads.len() >= 3,
+        "{leg}: settle, validation, and final reads ran: {reads:?}"
+    );
+    for (i, (active, emitted)) in reads.iter().enumerate() {
+        if i + 1 < reads.len() {
+            assert_eq!((*active, *emitted), (0, 1), "{leg}: read {} agrees", i + 1);
+        } else {
+            assert_eq!(
+                (*active, *emitted),
+                (late_active, late_emitted),
+                "{leg}: only the last read disagrees"
+            );
+        }
+    }
+}
+
+#[test]
+fn final_active_nonzero_degrades_persisted_coverage() {
+    // The final counter snapshot used for accounting
+    // validates like the drain sample: a nonzero ACTIVE on
+    // that last read alone (a straggler still outstanding
+    // after the validated sample) degrades the row instead
+    // of yielding complete terminal coverage.
+    let (log, out) = run_final_disagree("f4-finactive", "final-active", 1, 1);
+    assert_only_last_disagrees(&log, "final-active", 1, 1);
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn final_emitted_changed_degrades_persisted_coverage() {
+    // The final counter snapshot used for accounting
+    // validates like the drain sample: a changed EMITTED
+    // count on that last read alone (a straggler
+    // submission landing after the validated sample)
+    // degrades the row instead of yielding complete
+    // terminal coverage.
+    let (log, out) = run_final_disagree("f4-finemitted", "final-emitted", 0, 2);
+    assert_only_last_disagrees(&log, "final-emitted", 0, 2);
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
 #[test]
 fn close_drain_deadline_degrades_persisted_coverage() {
     // Tier-1 P2-1: an unsettled close drain (ACTIVE stuck
@@ -1221,7 +1396,7 @@ fn close_drain_deadline_degrades_persisted_coverage() {
     let mut stuck = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     stuck[LT_CNT_ACTIVE] = 1;
     stuck[LT_CNT_EMITTED] = 1;
-    let mut lifetimes = FixtureLifetimes::new_relative(vec![one_share(0)], stuck);
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(one_share(0))], stuck);
     let (out, exit) = run_lifetimes_capture_with("f4-deadline", &mut lifetimes);
     assert_eq!(exit, 0);
     assert_quarantined_row(&out, "deadline");
@@ -1409,7 +1584,7 @@ fn run_mixed_attempt_capture(tag: &str) -> PathBuf {
     };
     let mut submitted = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     submitted[LT_CNT_EMITTED] = 1;
-    let mut lifetimes = FixtureLifetimes::new_relative(vec![record], submitted);
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(record)], submitted);
     let mut clock = ScriptClock { now_ns: 1_000_000 };
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
@@ -1482,7 +1657,7 @@ fn run_mixed_attempt_capture_with<K: KernelSource>(tag: &str, kernel: &mut K) ->
     };
     let mut submitted = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     submitted[LT_CNT_EMITTED] = 1;
-    let mut lifetimes = FixtureLifetimes::new_relative(vec![record], submitted);
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(record)], submitted);
     let mut clock = ScriptClock { now_ns: 1_000_000 };
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
@@ -1534,6 +1709,337 @@ fn packaged_bindings_persist_nonidle_legacy_events_through_mixed_replay() {
     assert!(
         session_text.contains("\"name\":\"0000:00:0c.0\""),
         "legacy device cataloged"
+    );
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// One scripted lifecycle batch: a successful map of
+/// 4096 bytes on generation 41 (44-byte MVLC v2).
+fn lc_batch(seq: u64, ktime: u64) -> Vec<u8> {
+    let mut out = vec![0u8; MV_LC_LEN];
+    out[0..4].copy_from_slice(&MV_LC_MAGIC.to_le_bytes());
+    out[4..6].copy_from_slice(&MV_LC_VERSION.to_le_bytes());
+    out[6..8].copy_from_slice(&MV_LC_KIND_MAP.to_le_bytes());
+    out[8..10].copy_from_slice(&MV_LC_FLAG_OK.to_le_bytes());
+    out[10..12].copy_from_slice(&1u16.to_le_bytes());
+    out[12..20].copy_from_slice(&seq.to_le_bytes());
+    out[20..28].copy_from_slice(&ktime.to_le_bytes());
+    out[28..36].copy_from_slice(&4096u64.to_le_bytes());
+    out[36..44].copy_from_slice(&41u64.to_le_bytes());
+    out
+}
+
+/// One scripted copy batch: a known 4096-byte executed
+/// copy toward the device (48-byte MVCP v1).
+fn cp_batch(seq: u64, ktime: u64) -> Vec<u8> {
+    let mut out = vec![0u8; MV_CP_LEN];
+    out[0..4].copy_from_slice(&MV_CP_MAGIC.to_le_bytes());
+    out[4..6].copy_from_slice(&MV_CP_VERSION.to_le_bytes());
+    out[6..8].copy_from_slice(&MV_CP_KIND_COPY.to_le_bytes());
+    out[8..10].copy_from_slice(&(MV_CP_FLAG_TO_DEVICE | MV_CP_FLAG_KNOWN).to_le_bytes());
+    out[10..12].copy_from_slice(&1u16.to_le_bytes());
+    out[12..20].copy_from_slice(&seq.to_le_bytes());
+    out[20..28].copy_from_slice(&ktime.to_le_bytes());
+    out[28..36].copy_from_slice(&4096u64.to_le_bytes());
+    out[36..44].copy_from_slice(&4096u64.to_le_bytes());
+    out[44..46].copy_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+/// A non-idle legacy kernel for the lifecycle and copy
+/// legs: one map batch and one copy batch, then timeouts.
+/// The attempt leg stays idle (zeros). Per-channel stats
+/// and snapshots flip from zeros to the consistent
+/// one-delivery cut once each batch serves, so the
+/// close-out bridge identity holds exactly per channel.
+struct LcCpKernel {
+    served_lc: bool,
+    served_cp: bool,
+}
+
+impl LcCpKernel {
+    fn lc_stats(&self) -> StatsOut {
+        let delivered = u64::from(self.served_lc);
+        StatsOut {
+            ok: true,
+            received: delivered,
+            delivered,
+            staged: 0,
+            malformed: 0,
+            dropped: 0,
+            message: String::new(),
+        }
+    }
+
+    fn cp_stats(&self) -> StatsOut {
+        let delivered = u64::from(self.served_cp);
+        StatsOut {
+            ok: true,
+            received: delivered,
+            delivered,
+            staged: 0,
+            malformed: 0,
+            dropped: 0,
+            message: String::new(),
+        }
+    }
+
+    fn lc_snap(&self) -> SnapOut {
+        let vals = if self.served_lc {
+            vec![1, 4096, 1, 4096, 0, 0]
+        } else {
+            vec![0, 0, 0, 0, 0, 0]
+        };
+        SnapOut {
+            ok: true,
+            vals,
+            message: String::new(),
+        }
+    }
+
+    fn cp_snap(&self) -> SnapOut {
+        let vals = if self.served_cp {
+            vec![1, 4096, 1, 4096, 0, 0]
+        } else {
+            vec![0, 0, 0, 0, 0, 0]
+        };
+        SnapOut {
+            ok: true,
+            vals,
+            message: String::new(),
+        }
+    }
+}
+
+impl KernelSource for LcCpKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, channel: i64, name: &str) -> GeomOut {
+        let geom = match (channel, name) {
+            (1, "mv_counts") | (2, "mv_counts") => Some((MAP_TYPE_ARRAY, 4, 8, 6)),
+            (1, "mv_lifecycle") => Some((MAP_TYPE_RINGBUF, 0, 0, 8_388_608)),
+            (2, "mv_copies") => Some((MAP_TYPE_RINGBUF, 0, 0, 8_388_608)),
+            (2, "mv_copy_fb") => Some((MAP_TYPE_ARRAY, 4, 8, 4)),
+            (2, "mv_claims") => Some((MAP_TYPE_ARRAY, 4, 16, 4096)),
+            _ => None,
+        };
+        match geom {
+            Some((map_type, key_size, value_size, max_entries)) => GeomOut {
+                ok: true,
+                map_type,
+                key_size,
+                value_size,
+                max_entries,
+                message: String::new(),
+            },
+            None => GeomOut {
+                ok: false,
+                map_type: 0,
+                key_size: 0,
+                value_size: 0,
+                max_entries: 0,
+                message: "bad channel".to_string(),
+            },
+        }
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
+        let frame = if !self.served_lc {
+            self.served_lc = true;
+            lc_batch(1, 500_000_000)
+        } else if !self.served_cp {
+            self.served_cp = true;
+            cp_batch(1, 500_000_001)
+        } else {
+            return PollOut {
+                kind: "timeout".to_string(),
+                frame: Vec::new(),
+                required: 0,
+                message: String::new(),
+            };
+        };
+        let required = frame.len() as u32;
+        PollOut {
+            kind: "batch".to_string(),
+            frame,
+            required,
+            message: String::new(),
+        }
+    }
+    fn stats(&mut self) -> StatsOut {
+        // Pooled bridge stats cover every served batch on
+        // any channel (the delivery identity sums them).
+        let delivered = u64::from(self.served_lc) + u64::from(self.served_cp);
+        StatsOut {
+            ok: true,
+            received: delivered,
+            delivered,
+            staged: 0,
+            malformed: 0,
+            dropped: 0,
+            message: String::new(),
+        }
+    }
+    fn stats_at(&mut self, channel: i64) -> StatsOut {
+        match channel {
+            0 => IdleKernel.stats(),
+            1 => self.lc_stats(),
+            2 => self.cp_stats(),
+            _ => StatsOut {
+                ok: false,
+                received: 0,
+                delivered: 0,
+                staged: 0,
+                malformed: 0,
+                dropped: 0,
+                message: "bad channel".to_string(),
+            },
+        }
+    }
+    fn read_full(&mut self) -> SnapOut {
+        IdleKernel.read_full()
+    }
+    fn read_full_at(&mut self, channel: i64) -> SnapOut {
+        match channel {
+            0 => self.read_full(),
+            1 => self.lc_snap(),
+            2 => self.cp_snap(),
+            _ => SnapOut {
+                ok: false,
+                vals: Vec::new(),
+                message: "bad channel".to_string(),
+            },
+        }
+    }
+    fn channel_count(&self) -> i64 {
+        3
+    }
+    fn detach(&mut self) -> OpOut {
+        ok()
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        IdleKernel.recursion_misses()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+fn mixed_lccp_config(output: &str) -> CollectorConfig {
+    let mut cfg = mixed_attempt_config(output);
+    cfg.has_lifecycle = true;
+    cfg.has_copy = true;
+    cfg.lifecycle_ring_bytes = 8_388_608;
+    cfg.copy_ring_bytes = 8_388_608;
+    cfg
+}
+
+fn run_mixed_lccp_capture(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let record = Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq: 0,
+        entry_ns: 12,
+        exit_ns: 18,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let mut collector = Collector::new(mixed_lccp_config(out.to_str().unwrap()));
+    let mut kernel = LcCpKernel {
+        served_lc: false,
+        served_cp: false,
+    };
+    let mut journal = OneJournal {
+        sent: false,
+        control: Vec::new(),
+    };
+    let mut submitted = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    submitted[LT_CNT_EMITTED] = 1;
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![skew_one(record)], submitted);
+    let mut clock = ScriptClock { now_ns: 1_000_000 };
+    let mut signal = QuietSignal;
+    let mut writer = LiveWriter::new();
+    let result = collector.run_with_journal(
+        &mut kernel,
+        &mut journal,
+        &mut lifetimes,
+        &mut clock,
+        &mut signal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    assert!(out.join("session.json").is_file());
+    assert!(out.join("events.ndjson").is_file());
+    out
+}
+
+#[test]
+fn packaged_lifecycle_copy_events_persist_through_mixed_replay() {
+    // A mixed capture with non-idle lifecycle and copy
+    // legs persists one lifecycle event and one copy event
+    // through replay with a verified commitment: the
+    // packaged selections carry real legacy events, not
+    // just the attempt bounce.
+    let out = run_mixed_lccp_capture("f7-lccp");
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("mixed session parses");
+    assert!(session.has_journal);
+    assert!(session.has_exposure);
+    assert_eq!(session.exposure.objects.len(), 1);
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("\"kind\":\"map_result\""),
+        "lifecycle event persists"
+    );
+    assert!(events.contains("\"kind\":\"copy\""), "copy event persists");
+    assert!(
+        session
+            .cap_mapping_lifecycle
+            .hooks
+            .contains(&"fexit:swiotlb_tbl_map_single".to_string()),
+        "lifecycle leg admitted: {:?}",
+        session.cap_mapping_lifecycle.hooks
+    );
+    assert!(
+        session
+            .cap_copy_bytes
+            .hooks
+            .contains(&"fentry:swiotlb_bounce".to_string()),
+        "copy leg admitted: {:?}",
+        session.cap_copy_bytes.hooks
     );
     let report = report_text(&out);
     assert_eq!(
@@ -1703,6 +2209,232 @@ fn lifetime_bounds_exclude_blind_edges_in_mixed_capture() {
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// A scripted clock on shared state, so a kernel
+/// wrapper can model a slow control write by advancing
+/// time inside the call.
+struct SharedClock {
+    now_ns: std::rc::Rc<std::cell::Cell<u64>>,
+    step_ns: u64,
+}
+
+impl ClockSource for SharedClock {
+    fn now(&mut self) -> u64 {
+        let next = self.now_ns.get().saturating_add(self.step_ns);
+        self.now_ns.set(next);
+        next
+    }
+    fn sleep_ms(&mut self, _ms: i64) {}
+}
+
+/// A lifetimes fixture modelling a slow admission-open
+/// control write: the first open control advances the
+/// shared clock by the delay before delegating, and
+/// stashes the pre-write start the block carried.
+struct DelayControlLifetimes {
+    inner: FixtureLifetimes,
+    now_ns: std::rc::Rc<std::cell::Cell<u64>>,
+    delay_ns: u64,
+    delayed: bool,
+    pre_start: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+impl LifetimesKernel for DelayControlLifetimes {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+
+    fn attach(&mut self) -> OpOut {
+        self.inner.attach()
+    }
+
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        if !self.delayed && value.len() == CONTROL_LEN {
+            let mut open = [0u8; 8];
+            open.copy_from_slice(&value[24..32]);
+            if u64::from_le_bytes(open) != 0 {
+                let mut start = [0u8; 8];
+                start.copy_from_slice(&value[8..16]);
+                self.pre_start.set(u64::from_le_bytes(start));
+                self.now_ns
+                    .set(self.now_ns.get().saturating_add(self.delay_ns));
+                self.delayed = true;
+            }
+        }
+        self.inner.control(value)
+    }
+
+    fn poll(&mut self, timeout_ms: i64) -> LifetimesPoll {
+        self.inner.poll(timeout_ms)
+    }
+
+    fn counters(&mut self) -> LifetimesCounters {
+        self.inner.counters()
+    }
+
+    fn detach(&mut self) -> OpOut {
+        self.inner.detach()
+    }
+
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+#[test]
+fn delayed_control_opens_at_confirmed_boundary() {
+    // The admission-open boundary is stamped after the
+    // control write succeeds, never before it. A slow
+    // open (the clock jumps inside the control call)
+    // leaves a blind gap between the pre-write sample and
+    // the enabling write: scripted observations across
+    // that gap must drop counted, and the persisted row
+    // must open past the gap. Coverage and resolution
+    // share the one confirmed boundary: every resolved
+    // object sits inside the row, and the drop count is
+    // exact.
+    const DELAY_NS: u64 = 1_000_000_000_000;
+    const STEP_NS: u64 = 50_000_000_000;
+    const COUNT: u64 = 41;
+    let mut records = Vec::new();
+    for i in 0..COUNT {
+        let exit_ns = i * STEP_NS;
+        records.push(Lifetime {
+            transition: MV_LT_LIVE,
+            dir: MV_LT_DIR_SHARE,
+            seq: i,
+            entry_ns: exit_ns.saturating_sub(10),
+            exit_ns,
+            token: 2000 + i,
+            generation: 1,
+            epoch: 0,
+            pages: 3,
+            result: 0,
+        });
+    }
+    let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    counters[LT_CNT_EMITTED] = COUNT;
+    let now_ns = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
+    let pre_start = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let mut lifetimes = DelayControlLifetimes {
+        inner: FixtureLifetimes::new(records, counters),
+        now_ns: now_ns.clone(),
+        delay_ns: DELAY_NS,
+        delayed: false,
+        pre_start: pre_start.clone(),
+    };
+    let dir = std::env::temp_dir().join(format!("memveil-ltcap-r2f1delay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut collector = Collector::new(mixed_config(out.to_str().unwrap()));
+    let mut kernel = IdleKernel;
+    let mut journal = OneJournal {
+        sent: false,
+        control: Vec::new(),
+    };
+    let mut clock = SharedClock {
+        now_ns: now_ns.clone(),
+        step_ns: 1_000_000,
+    };
+    let mut signal = QuietSignal;
+    let mut writer = LiveWriter::new();
+    let result = collector.run_with_journal(
+        &mut kernel,
+        &mut journal,
+        &mut lifetimes,
+        &mut clock,
+        &mut signal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    assert!(lifetimes.delayed, "the open control delayed");
+    let pre = pre_start.get();
+    assert!(pre > 0, "the open block carried a start");
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("lifetimes session parses");
+    let row = session
+        .exposure
+        .sources
+        .iter()
+        .find(|row| row.source_id == "object-lineage")
+        .expect("lifetimes row persists");
+    assert!(
+        row.window_start_ns > pre.saturating_add(DELAY_NS / 2),
+        "confirmed opening past the blind gap: row {} vs pre-write {pre}",
+        row.window_start_ns,
+    );
+    assert!(
+        row.window_start_ns > session.window_start_ns,
+        "lead blind edge excluded: row {} vs session {}",
+        row.window_start_ns,
+        session.window_start_ns
+    );
+    // Every blind-gap observation drops: no object cites a
+    // gap exit.
+    for i in 0..COUNT {
+        let exit = i * STEP_NS;
+        if exit > pre && exit < pre.saturating_add(DELAY_NS) {
+            let token = format!("lt-{}", 2000 + i);
+            assert!(
+                session
+                    .exposure
+                    .objects
+                    .iter()
+                    .all(|object| object.object_token != token),
+                "gap exit {exit} resolves no object"
+            );
+        }
+    }
+    // Coverage and resolution share the boundary: objects
+    // sit inside the row and the drop count is exact.
+    let inside: Vec<u64> = (0..COUNT)
+        .filter(|i| {
+            let exit = i * STEP_NS;
+            exit >= row.window_start_ns && exit < row.window_end_ns
+        })
+        .collect();
+    for object in &session.exposure.objects {
+        assert!(
+            inside
+                .iter()
+                .any(|i| object.object_token == format!("lt-{}", 2000 + i)),
+            "object inside the row: {}",
+            object.object_token
+        );
+    }
+    let dropped = session
+        .evidence
+        .iter()
+        .find(|item| {
+            item.item_type == "provenance"
+                && item.source == "object-lineage"
+                && item.interpretation.starts_with("dropped_out_of_window=")
+        })
+        .expect("window drops persist");
+    assert_eq!(
+        dropped.interpretation,
+        format!("dropped_out_of_window={}", COUNT - inside.len() as u64),
+        "gap drops counted exactly"
+    );
+    assert_eq!(
+        session.exposure.objects.len(),
+        inside.len(),
+        "only in-window observations resolve"
+    );
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn seal_fixture(name: &str, tag: &str) -> PathBuf {

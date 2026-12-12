@@ -1344,21 +1344,40 @@ mod tests {
 
     #[test]
     fn probe_range_update_is_atomic_under_spin_bit() {
-        // Tier-2 r2 F2-reopen: the generation check and the
-        // status write are atomic under the range row's spin
-        // bit. Both the entry join and the exit transition
-        // acquire with a bounded compare-and-swap and release
-        // before returning; a failed acquire takes the
-        // conservative overlap path (row untouched,
-        // quarantined emission, overlap sticky bit) instead
-        // of updating without the bit. The pin reads the
-        // frozen probe shape at the transition boundary.
+        // The generation check and the status write are
+        // atomic under the range row's spin bit in BOTH
+        // critical sections: the entry join and the exit
+        // transition each acquire with a bounded
+        // compare-and-swap and release before returning; a
+        // failed acquire takes the conservative overlap
+        // path (row untouched, quarantined emission,
+        // overlap sticky bit) instead of updating without
+        // the bit. The pin scopes each section body
+        // separately, so bypassing either lock fails it.
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
             .expect("probe source reads");
+        let join_start = probe.find("unsafe fn mv_range_join(").expect("join body");
+        let join_end = probe[join_start..]
+            .find("\nfn mv_range_enter(")
+            .expect("join end");
+        let join = &probe[join_start..join_start + join_end];
+        let exit_start = probe.find("fn mv_transition(").expect("transition body");
+        let exit_end = probe[exit_start..]
+            .find("\nfn mv_submit(")
+            .expect("transition end");
+        let exit = &probe[exit_start..exit_start + exit_end];
+        for (section, body) in [("entry join", join), ("exit transition", exit)] {
+            assert!(
+                body.contains("mv_range_lock("),
+                "{section} acquires the spin bit"
+            );
+            assert!(
+                body.contains("mv_range_unlock("),
+                "{section} releases the spin bit"
+            );
+        }
         for marker in [
-            "mv_range_lock",
-            "mv_range_unlock",
             "MV_LT_LOCK_RETRIES",
             "MV_LT_OVERLAP_BIT: u32 = 15",
             "1u64 << MV_LT_OVERLAP_BIT",
@@ -1413,6 +1432,46 @@ mod tests {
         assert!(
             body.matches("mv_release()").count() >= 8,
             "every non-retain path releases"
+        );
+    }
+
+    #[test]
+    fn probe_exit_releases_active_after_submit() {
+        // A matched exit stays counted as active through
+        // submission: the exit path releases its ACTIVE ref
+        // only after the transition and the ring submission
+        // complete, so an ACTIVE==0 sample proves no matched
+        // exit is still between pairing and submission.
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
+            .expect("probe source reads");
+        let exit = probe.find("fn mv_exit(").expect("exit body");
+        let end = probe[exit..]
+            .find("/// fentry on `set_memory_decrypted`")
+            .expect("exit end");
+        let body = &probe[exit..exit + end];
+        let submit = body.find("mv_submit(&work)").expect("submission site");
+        let release = body.find("mv_release()").expect("release site");
+        assert!(submit < release, "the exit holds ACTIVE through submission");
+    }
+
+    #[test]
+    fn probe_and_preflight_share_offset_rule() {
+        // The birth-offset usability rule is one shared
+        // definition: the probe enforces the shared
+        // predicate on every pairing-key build instead of a
+        // private ceiling, so preflight and probe can never
+        // skew on which offsets are usable.
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
+            .expect("probe source reads");
+        assert!(
+            probe.contains("mv_lt_birth_offset_usable"),
+            "probe calls the shared predicate"
+        );
+        assert!(
+            !probe.contains("MV_LT_OFFS_MAX"),
+            "no private ceiling beside the shared one"
         );
     }
 
