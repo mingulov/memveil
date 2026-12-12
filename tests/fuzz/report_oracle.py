@@ -86,14 +86,97 @@ def canon_sample(sample):
                canon_quality(sample['quality'])))
 
 
+JOURNAL_COUNTER_ORDER = ('entries', 'exits', 'matched_results',
+                         'unmatched_exits', 'censored',
+                         'operation_exhaustion', 'nesting_exhaustion',
+                         'token_exhaustion', 'ring_drops',
+                         'invalid_records', 'missed_callbacks')
+
+
+def canon_opt_u64(value):
+    return 'null' if value is None else canon_u64(value)
+
+
+def canon_opt_str(value):
+    return 'null' if value is None else canon_str(value)
+
+
+def canon_object(object):
+    boundary = object.get('expected_boundary')
+    if boundary is None:
+        sealed_boundary = 'null'
+    else:
+        sealed_boundary = ('{"boundary_type":%s,"reference":%s}'
+                           % (canon_str(boundary['boundary_type']),
+                              canon_str(boundary['reference'])))
+    evidence = ','.join(canon_str(handle)
+                        for handle in object['state_evidence'])
+    uncertainty = object['uncertainty']
+    return ('{"object_token":%s,"generation":%s,"object_class":%s,'
+            '"namespace":%s,"origin_source":%s,"lifecycle_status":%s,'
+            '"state":%s,"state_evidence":[%s],"expected_boundary":%s,'
+            '"uncertainty":{"alias_unknown":%s,"reuse_unknown":%s,'
+            '"loss_unknown":%s,"events_missed":%s}}'
+            % (canon_str(object['object_token']),
+               canon_u64(object['generation']),
+               canon_str(object['object_class']),
+               canon_str(object['namespace']),
+               canon_str(object['origin_source']),
+               canon_str(object['lifecycle_status']),
+               canon_str(object['state']),
+               evidence,
+               sealed_boundary,
+               'true' if uncertainty['alias_unknown'] else 'false',
+               'true' if uncertainty['reuse_unknown'] else 'false',
+               'true' if uncertainty['loss_unknown'] else 'false',
+               'true' if uncertainty['events_missed'] else 'false'))
+
+
+def canon_channel(channel):
+    refs = ','.join(canon_str(ref) for ref in channel['evidence_refs'])
+    return ('{"status":%s,"loss_count":%s,"scope":%s,"reason":%s,'
+            '"evidence_refs":[%s]}'
+            % (canon_str(channel['status']),
+               canon_opt_u64(channel.get('loss_count')),
+               canon_str(channel['scope']),
+               canon_str(channel['reason']),
+               refs))
+
+
+def canon_journal(journal):
+    counters = ','.join('"%s":%s' % (name, canon_opt_u64(journal['counters'][name]))
+                        for name in JOURNAL_COUNTER_ORDER)
+    reasons = ','.join('"%s":%s' % (name, canon_opt_str(journal['counter_reasons'][name]))
+                       for name in JOURNAL_COUNTER_ORDER)
+    return ('{"profile_id":%s,"evidence_class":%s,"epoch":%s,'
+            '"admission_start_ns":%s,"admission_end_ns":%s,'
+            '"admission_start_reason":%s,"admission_end_reason":%s,'
+            '"observation_end_ns":%s,"callers":%s,"closure":%s,'
+            '"closure_evidence":%s,"counters":{%s},"counter_reasons":{%s}}'
+            % (canon_str(journal['profile_id']),
+               canon_str(journal['evidence_class']),
+               canon_u64(journal['epoch']),
+               canon_opt_u64(journal.get('admission_start_ns')),
+               canon_opt_u64(journal.get('admission_end_ns')),
+               canon_opt_str(journal.get('admission_start_reason')),
+               canon_opt_str(journal.get('admission_end_reason')),
+               canon_u64(journal['observation_end_ns']),
+               'true' if journal['callers'] else 'false',
+               canon_str(journal['closure']),
+               canon_opt_str(journal.get('closure_evidence')),
+               counters, reasons))
+
+
 def canonical_commitment(session):
     """Recompute the version-2 commitment bytes independently.
 
     Fixed key order, no whitespace, integers as quoted
     canonical decimals: finalization, terminal settlement,
-    the eight capability profile bindings, full coverage
-    rows and samples (explicit empty arrays when absent),
-    window bounds, and the v1 event digest.
+    the session terminal channel, the eight capability
+    profile bindings, full coverage rows, samples, and
+    objects (explicit empty arrays when absent), the mixed
+    journal block (explicit null when absent), window
+    bounds, and the v1 event digest.
     """
     capture = session['capture']
     caps = ','.join(canon_str(session['capabilities'][name].get('profile_id'))
@@ -105,18 +188,26 @@ def canonical_commitment(session):
                        for source in exposure.get('sources', []))
     samples = ','.join(canon_sample(sample)
                        for sample in exposure.get('baseline_samples', []))
+    objects = ','.join(canon_object(object)
+                       for object in exposure.get('objects', []))
+    journal = session.get('journal')
+    sealed_journal = 'null' if journal is None else canon_journal(journal)
     events = capture['integrity']['events_sha256'] if 'integrity' in capture else ''
     stop = session['stop']
+    terminal = canon_channel(session['quality']['terminal'])
     return ('{"v":"2","finalized":%s,'
             '"stop":{"outcome":%s,"admission_closed":%s,'
-            '"quiescence_observed":%s},'
+            '"quiescence_observed":%s},"terminal":%s,'
             '"caps":[%s],"sources":[%s],"samples":[%s],'
+            '"objects":[%s],"journal":%s,'
             '"window":[%s,%s],"events":%s}'
             % ('true' if capture['finalized'] else 'false',
                canon_str(stop['outcome']),
                'true' if stop['admission_closed'] else 'false',
                'true' if stop['quiescence_observed'] else 'false',
+               terminal,
                caps, sources, samples,
+               objects, sealed_journal,
                canon_u64(capture['window']['start_ns']),
                canon_u64(capture['window']['end_ns']),
                canon_str(events)))

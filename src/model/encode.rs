@@ -23,7 +23,7 @@ use super::exposure::{
 use super::integrity::{Commitment, Integrity, integrity_kind};
 use super::journal::JOURNAL_SCHEMA_VERSION;
 use super::journal_event::encode_journal_event;
-use super::journal_session::encode_journal_session;
+use super::journal_session::{JournalSession, encode_journal_session, journal_counter_name};
 use super::regions::RegionObservation;
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, SESSION_SCHEMA_VERSION,
@@ -883,6 +883,163 @@ fn put_canonical_cap_profile(buf: &mut Vec<u8>, cap: &Capability) -> Result<(), 
 /// and the verifier share this one function, so any
 /// committed-metadata change with fixed event bytes fails
 /// verification on both sides.
+fn put_canonical_object(buf: &mut Vec<u8>, object: &ExposureObject) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_key(buf, "object_token")?;
+    put_str(buf, &object.object_token)?;
+    buf.push(b',');
+    put_key(buf, "generation")?;
+    put_qu64(buf, object.generation);
+    buf.push(b',');
+    put_key(buf, "object_class")?;
+    put_str(buf, &object.object_class)?;
+    buf.push(b',');
+    put_key(buf, "namespace")?;
+    put_str(buf, &object.namespace)?;
+    buf.push(b',');
+    put_key(buf, "origin_source")?;
+    put_str(buf, &object.origin_source)?;
+    buf.push(b',');
+    put_key(buf, "lifecycle_status")?;
+    put_str(buf, &object.lifecycle_status)?;
+    buf.push(b',');
+    put_key(buf, "state")?;
+    put_str(buf, &object.state)?;
+    buf.push(b',');
+    put_key(buf, "state_evidence")?;
+    buf.push(b'[');
+    for (i, id) in object.state_evidence.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_str(buf, id)?;
+    }
+    buf.extend_from_slice(b"],");
+    // The document omits an absent boundary; the canonical
+    // form commits its absence explicitly, so present and
+    // absent never collide.
+    put_key(buf, "expected_boundary")?;
+    match &object.expected_boundary {
+        Some(boundary) => {
+            buf.push(b'{');
+            put_key(buf, "boundary_type")?;
+            put_str(buf, &boundary.boundary_type)?;
+            buf.push(b',');
+            put_key(buf, "reference")?;
+            put_str(buf, &boundary.reference)?;
+            buf.push(b'}');
+        }
+        None => buf.extend_from_slice(b"null"),
+    }
+    buf.push(b',');
+    put_key(buf, "uncertainty")?;
+    buf.push(b'{');
+    put_key(buf, "alias_unknown")?;
+    put_bool(buf, object.uncertainty.alias_unknown);
+    buf.push(b',');
+    put_key(buf, "reuse_unknown")?;
+    put_bool(buf, object.uncertainty.reuse_unknown);
+    buf.push(b',');
+    put_key(buf, "loss_unknown")?;
+    put_bool(buf, object.uncertainty.loss_unknown);
+    buf.push(b',');
+    put_key(buf, "events_missed")?;
+    put_bool(buf, object.uncertainty.events_missed);
+    buf.extend_from_slice(b"}}");
+    Ok(())
+}
+
+fn put_canonical_terminal(buf: &mut Vec<u8>, ch: &Channel) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_channel_body(buf, ch)?;
+    buf.push(b'}');
+    Ok(())
+}
+
+fn put_canonical_journal(buf: &mut Vec<u8>, journal: &JournalSession) -> Result<(), EncodeError> {
+    // The document encoder validates the same contract:
+    // a malformed block fails closed here too, so the
+    // counter loops below never run past eleven.
+    journal
+        .validate()
+        .map_err(|_| EncodeError::new("journal", "invalid window/counters"))?;
+    buf.push(b'{');
+    put_key(buf, "profile_id")?;
+    put_str(buf, &journal.profile_id)?;
+    buf.push(b',');
+    put_key(buf, "evidence_class")?;
+    put_str(buf, &journal.evidence_class)?;
+    buf.push(b',');
+    put_key(buf, "epoch")?;
+    put_qu64(buf, journal.epoch);
+    buf.push(b',');
+    put_key(buf, "admission_start_ns")?;
+    put_opt_u64(
+        buf,
+        journal.admission_start_ns.has,
+        journal.admission_start_ns.value,
+    );
+    buf.push(b',');
+    put_key(buf, "admission_end_ns")?;
+    put_opt_u64(
+        buf,
+        journal.admission_end_ns.has,
+        journal.admission_end_ns.value,
+    );
+    buf.push(b',');
+    put_key(buf, "admission_start_reason")?;
+    put_opt_str(
+        buf,
+        !journal.admission_start_reason.is_empty(),
+        &journal.admission_start_reason,
+    )?;
+    buf.push(b',');
+    put_key(buf, "admission_end_reason")?;
+    put_opt_str(
+        buf,
+        !journal.admission_end_reason.is_empty(),
+        &journal.admission_end_reason,
+    )?;
+    buf.push(b',');
+    put_key(buf, "observation_end_ns")?;
+    put_qu64(buf, journal.observation_end_ns);
+    buf.push(b',');
+    put_key(buf, "callers")?;
+    put_bool(buf, journal.callers);
+    buf.push(b',');
+    put_key(buf, "closure")?;
+    put_str(buf, &journal.closure)?;
+    buf.push(b',');
+    put_key(buf, "closure_evidence")?;
+    put_opt_str(
+        buf,
+        !journal.closure_evidence.is_empty(),
+        &journal.closure_evidence,
+    )?;
+    buf.push(b',');
+    put_key(buf, "counters")?;
+    buf.push(b'{');
+    for (i, counter) in journal.counters.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_key(buf, journal_counter_name(i))?;
+        put_opt_u64(buf, counter.has, counter.value);
+    }
+    buf.extend_from_slice(b"},");
+    put_key(buf, "counter_reasons")?;
+    buf.push(b'{');
+    for (i, reason) in journal.counter_reasons.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_key(buf, journal_counter_name(i))?;
+        put_opt_str(buf, !reason.is_empty(), reason)?;
+    }
+    buf.extend_from_slice(b"}}");
+    Ok(())
+}
+
 pub fn canonical_commitment(session: &Session) -> Result<String, EncodeError> {
     let mut buf = Vec::new();
     buf.extend_from_slice(b"{\"v\":\"2\",\"finalized\":");
@@ -893,7 +1050,9 @@ pub fn canonical_commitment(session: &Session) -> Result<String, EncodeError> {
     put_bool(&mut buf, session.stop.admission_closed);
     buf.extend_from_slice(b",\"quiescence_observed\":");
     put_bool(&mut buf, session.stop.quiescence_observed);
-    buf.extend_from_slice(b"},\"caps\":[");
+    buf.extend_from_slice(b"},\"terminal\":");
+    put_canonical_terminal(&mut buf, &session.q_terminal)?;
+    buf.extend_from_slice(b",\"caps\":[");
     let caps = [
         &session.cap_bounce_attempts,
         &session.cap_mapping_lifecycle,
@@ -924,7 +1083,20 @@ pub fn canonical_commitment(session: &Session) -> Result<String, EncodeError> {
         }
         put_canonical_sample(&mut buf, sample)?;
     }
-    buf.extend_from_slice(b"],\"window\":[");
+    buf.extend_from_slice(b"],\"objects\":[");
+    for (i, object) in session.exposure.objects.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_canonical_object(&mut buf, object)?;
+    }
+    buf.extend_from_slice(b"],\"journal\":");
+    if session.has_journal {
+        put_canonical_journal(&mut buf, &session.journal)?;
+    } else {
+        buf.extend_from_slice(b"null");
+    }
+    buf.extend_from_slice(b",\"window\":[");
     put_qu64(&mut buf, session.window_start_ns);
     buf.push(b',');
     put_qu64(&mut buf, session.window_end_ns);

@@ -23,7 +23,7 @@ use memveil::capture::lifetimes::{
 use memveil::capture::live::LiveWriter;
 use memveil::model::encode::{canonical_commitment, encode_session};
 use memveil::model::exposure::TERMINAL;
-use memveil::model::session::parse_session;
+use memveil::model::session::{Session, parse_session};
 use memveil::platform::hash::sha256_hex;
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
@@ -256,6 +256,49 @@ fn bin() -> PathBuf {
 }
 
 fn run_mixed_capture(tag: &str) -> PathBuf {
+    let mut journal = OneJournal {
+        sent: false,
+        control: Vec::new(),
+    };
+    run_mixed_capture_with(tag, &mut journal)
+}
+
+/// A journal leg that stays silent: the session still
+/// seals a journal block, but no journal event line
+/// exists for the per-event profile check.
+struct NeverJournal;
+
+impl JournalKernel for NeverJournal {
+    fn prepare(&mut self, _control: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn control(&mut self, _value: &[u8]) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, _timeout_ms: i64) -> JournalPoll {
+        JournalPoll {
+            ok: true,
+            data: Vec::new(),
+        }
+    }
+    fn counters(&mut self) -> memveil::capture::journal_capture::JournalCounters {
+        memveil::capture::journal_capture::JournalCounters {
+            ok: true,
+            values: vec![0u64; 15],
+        }
+    }
+    fn detach(&mut self) -> OpOut {
+        ok()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+fn run_mixed_capture_with<J: JournalKernel>(tag: &str, journal: &mut J) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -280,10 +323,6 @@ fn run_mixed_capture(tag: &str) -> PathBuf {
     // links them under any scripted clock.
     let mut collector = Collector::new(mixed_config(out.to_str().unwrap()));
     let mut kernel = IdleKernel;
-    let mut journal = OneJournal {
-        sent: false,
-        control: Vec::new(),
-    };
     let mut lifetimes =
         FixtureLifetimes::new_relative(vec![record], vec![0u64; LIFETIMES_NATIVE_COUNTERS]);
     let mut clock = ScriptClock { now_ns: 1_000_000 };
@@ -291,7 +330,7 @@ fn run_mixed_capture(tag: &str) -> PathBuf {
     let mut writer = LiveWriter::new();
     let result = collector.run_with_journal(
         &mut kernel,
-        &mut journal,
+        journal,
         &mut lifetimes,
         &mut clock,
         &mut signal,
@@ -844,6 +883,145 @@ fn close_detach_failure_degrades_persisted_coverage() {
     lifetimes.fail_detach = true;
     let (out, _) = run_lifetimes_capture_with("f4-detach", &mut lifetimes);
     assert_quarantined_row(&out, "detach");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+fn tamper_session_struct(out: &std::path::Path, mutate: impl FnOnce(&mut Session)) {
+    // Re-encode the parsed session with the sealed
+    // commitment untouched and event bytes fixed: any
+    // committed-field mutation must fail verification.
+    let raw = std::fs::read(out.join("session.json")).expect("session reads");
+    let mut session = parse_session(&raw).expect("parses");
+    mutate(&mut session);
+    let text = encode_session(&session).expect("re-encodes");
+    std::fs::write(out.join("session.json"), text).expect("session writes");
+}
+
+fn assert_commitment_mismatch(out: &std::path::Path, field: &str) {
+    let report = report_text(out);
+    assert_eq!(
+        report.status.code(),
+        Some(2),
+        "{field}: stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stderr).contains("commitment mismatch"),
+        "{field}: replay must reject"
+    );
+}
+
+#[test]
+fn commitment_binds_object_lifecycle_status() {
+    // Tier-2 F6: mutating a policy-consumed object field
+    // with event bytes fixed fails verification.
+    let out = run_mixed_capture("f6-status");
+    tamper_session_struct(&out, |session| {
+        assert_eq!(session.exposure.objects.len(), 1);
+        assert_eq!(session.exposure.objects[0].lifecycle_status, "live");
+        session.exposure.objects[0].lifecycle_status = "released".to_string();
+    });
+    assert_commitment_mismatch(&out, "lifecycle_status");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn commitment_binds_object_uncertainty() {
+    // Tier-2 F6: the uncertainty flags are committed
+    // independently of the status above.
+    let out = run_mixed_capture("f6-uncertainty");
+    tamper_session_struct(&out, |session| {
+        assert_eq!(session.exposure.objects.len(), 1);
+        session.exposure.objects[0].uncertainty.loss_unknown = true;
+    });
+    assert_commitment_mismatch(&out, "uncertainty.loss_unknown");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn commitment_binds_object_state() {
+    // Tier-2 F6: the object state label is committed
+    // independently of status and uncertainty.
+    let out = run_mixed_capture("f6-state");
+    tamper_session_struct(&out, |session| {
+        assert_eq!(session.exposure.objects.len(), 1);
+        assert_eq!(session.exposure.objects[0].state, "restore-pending");
+        session.exposure.objects[0].state = "steady".to_string();
+    });
+    assert_commitment_mismatch(&out, "state");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn commitment_binds_terminal_status() {
+    // Tier-2 F6: the session terminal channel is
+    // committed independently of the objects above.
+    let out = run_mixed_capture("f6-terminal");
+    tamper_session_struct(&out, |session| {
+        session.q_terminal.status = if session.q_terminal.status == "complete_for_scope" {
+            "partial".to_string()
+        } else {
+            "complete_for_scope".to_string()
+        };
+    });
+    assert_commitment_mismatch(&out, "q_terminal.status");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn commitment_binds_terminal_loss() {
+    // Tier-2 F6: the terminal loss count is committed
+    // independently of the terminal status above.
+    let out = run_mixed_capture("f6-tloss");
+    tamper_session_struct(&out, |session| {
+        session.q_terminal.has_loss_count = true;
+        session.q_terminal.loss_count = session.q_terminal.loss_count.wrapping_add(1);
+    });
+    assert_commitment_mismatch(&out, "q_terminal.loss_count");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn commitment_binds_journal_block_profile() {
+    // Tier-2 F6: the mixed journal block's own profile
+    // binding is committed, so an empty journal leg keeps
+    // its cross-check where the per-event check is vacuous.
+    // The caps keep the true profile: only the block copy
+    // mutates. (On a non-empty leg the per-event check
+    // already refuses first; the empty leg is the case the
+    // commitment closes.)
+    let mut journal = NeverJournal;
+    let out = run_mixed_capture_with("f6-jprofile", &mut journal);
+    let raw = std::fs::read(out.join("session.json")).expect("session reads");
+    let session = parse_session(&raw).expect("parses");
+    assert!(session.has_journal);
+    assert_eq!(session.journal.profile_id, "matrix-journal");
+    assert!(
+        !session.exposure.objects[0]
+            .state_evidence
+            .iter()
+            .any(|id| id.starts_with("jr-")),
+        "journal leg stays empty"
+    );
+    tamper_session_struct(&out, |session| {
+        session.journal.profile_id = "matrix-journal-tampered".to_string();
+    });
+    assert_commitment_mismatch(&out, "journal.profile_id");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn commitment_binds_journal_block_counter() {
+    // Tier-2 F6: journal block counters are committed
+    // independently of the profile binding above.
+    let out = run_mixed_capture("f6-jcounter");
+    tamper_session_struct(&out, |session| {
+        assert!(session.has_journal);
+        let first = &mut session.journal.counters[0];
+        first.has = true;
+        first.value = first.value.wrapping_add(1);
+    });
+    assert_commitment_mismatch(&out, "journal.counters");
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
