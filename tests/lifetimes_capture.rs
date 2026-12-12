@@ -334,8 +334,9 @@ fn run_mixed_capture_with<J: JournalKernel>(tag: &str, journal: &mut J) -> PathB
     // links them under any scripted clock.
     let mut collector = Collector::new(mixed_config(out.to_str().unwrap()));
     let mut kernel = IdleKernel;
-    let mut lifetimes =
-        FixtureLifetimes::new_relative(vec![record], vec![0u64; LIFETIMES_NATIVE_COUNTERS]);
+    let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    counters[LT_CNT_EMITTED] = 1;
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![record], counters);
     let mut clock = ScriptClock { now_ns: 1_000_000 };
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
@@ -370,8 +371,11 @@ fn lifetimes_only_config(output: &str) -> CollectorConfig {
 }
 
 fn run_lifetimes_capture(tag: &str, records: Vec<Lifetime>) -> PathBuf {
-    let mut lifetimes =
-        FixtureLifetimes::new_relative(records, vec![0u64; LIFETIMES_NATIVE_COUNTERS]);
+    // Scripted submissions reconcile with the drain: the
+    // fixture submits exactly the scripted records.
+    let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    counters[LT_CNT_EMITTED] = records.len() as u64;
+    let mut lifetimes = FixtureLifetimes::new_relative(records, counters);
     let (out, exit) = run_lifetimes_capture_with(tag, &mut lifetimes);
     assert_eq!(exit, 0);
     out
@@ -625,10 +629,9 @@ fn window_drops_persist_bounded_count() {
         sent: false,
         control: Vec::new(),
     };
-    let mut lifetimes = FixtureLifetimes::new(
-        vec![below(0), below(1)],
-        vec![0u64; LIFETIMES_NATIVE_COUNTERS],
-    );
+    let mut submitted = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    submitted[LT_CNT_EMITTED] = 2;
+    let mut lifetimes = FixtureLifetimes::new(vec![below(0), below(1)], submitted);
     let mut clock = ScriptClock { now_ns: 1_000_000 };
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
@@ -854,8 +857,10 @@ struct FailLegLifetimes {
 
 impl FailLegLifetimes {
     fn wrap(records: Vec<Lifetime>) -> Self {
+        let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+        counters[LT_CNT_EMITTED] = records.len() as u64;
         Self {
-            inner: FixtureLifetimes::new_relative(records, vec![0u64; LIFETIMES_NATIVE_COUNTERS]),
+            inner: FixtureLifetimes::new_relative(records, counters),
             fail_control_from: usize::MAX,
             fail_poll_from: usize::MAX,
             fail_detach: false,
@@ -993,6 +998,108 @@ fn close_detach_failure_degrades_persisted_coverage() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
+/// A lifetimes fixture whose counters show an early
+/// ACTIVE zero (the close drain settles on it) followed
+/// by a nonzero final count (a straggler entry admitted
+/// before close retains after the sample).
+struct EarlyZeroLifetimes {
+    inner: FixtureLifetimes,
+    counters_calls: usize,
+}
+
+impl LifetimesKernel for EarlyZeroLifetimes {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+
+    fn attach(&mut self) -> OpOut {
+        self.inner.attach()
+    }
+
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        self.inner.control(value)
+    }
+
+    fn poll(&mut self, timeout_ms: i64) -> LifetimesPoll {
+        self.inner.poll(timeout_ms)
+    }
+
+    fn counters(&mut self) -> LifetimesCounters {
+        self.counters_calls += 1;
+        let mut values = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+        values[LT_CNT_EMITTED] = 1;
+        if self.counters_calls >= 2 {
+            values[LT_CNT_ACTIVE] = 1;
+        }
+        LifetimesCounters { ok: true, values }
+    }
+
+    fn detach(&mut self) -> OpOut {
+        self.inner.detach()
+    }
+
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+#[test]
+fn early_zero_then_nonzero_final_degrades_persisted_coverage() {
+    // Tier-2 r2 F4-reopen: an early ACTIVE==0 sample
+    // followed by an empty poll must not claim terminal
+    // completeness when the final outstanding count is
+    // nonzero — the cutoff stays unsettled, the row
+    // quarantines, and replay still verifies.
+    let mut lifetimes = EarlyZeroLifetimes {
+        inner: FixtureLifetimes::new_relative(
+            vec![one_share(0)],
+            vec![0u64; LIFETIMES_NATIVE_COUNTERS],
+        ),
+        counters_calls: 0,
+    };
+    let (out, exit) = run_lifetimes_capture_with("f4-earlyzero", &mut lifetimes);
+    assert_eq!(exit, 0);
+    assert_quarantined_row(&out, "early-zero");
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn submitted_drain_mismatch_degrades_persisted_coverage() {
+    // Tier-2 r2 F4-reopen: submitted records (EMITTED) must
+    // reconcile with the drain before completeness is
+    // claimed. Two submitted with one drained leaves the
+    // cutoff unsettled even with ACTIVE at zero.
+    let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    counters[LT_CNT_EMITTED] = 2;
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![one_share(0)], counters);
+    let (out, exit) = run_lifetimes_capture_with("f4-reconcile", &mut lifetimes);
+    assert_eq!(exit, 0);
+    assert_quarantined_row(&out, "reconcile");
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
 #[test]
 fn close_drain_deadline_degrades_persisted_coverage() {
     // Tier-1 P2-1: an unsettled close drain (ACTIVE stuck
@@ -1001,6 +1108,7 @@ fn close_drain_deadline_degrades_persisted_coverage() {
     // run; replay still verifies the sealed commitment.
     let mut stuck = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
     stuck[LT_CNT_ACTIVE] = 1;
+    stuck[LT_CNT_EMITTED] = 1;
     let mut lifetimes = FixtureLifetimes::new_relative(vec![one_share(0)], stuck);
     let (out, exit) = run_lifetimes_capture_with("f4-deadline", &mut lifetimes);
     assert_eq!(exit, 0);
@@ -1187,8 +1295,9 @@ fn run_mixed_attempt_capture(tag: &str) -> PathBuf {
         sent: false,
         control: Vec::new(),
     };
-    let mut lifetimes =
-        FixtureLifetimes::new_relative(vec![record], vec![0u64; LIFETIMES_NATIVE_COUNTERS]);
+    let mut submitted = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    submitted[LT_CNT_EMITTED] = 1;
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![record], submitted);
     let mut clock = ScriptClock { now_ns: 1_000_000 };
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();

@@ -564,15 +564,28 @@ fn mv_range_enter(
 }
 
 /// Entry-side pairing: retain one operation.
+///
+/// The ACTIVE ref spans admission: the increment precedes
+/// the first admission read, so a close-time ACTIVE==0
+/// sample after the admission write proves no entry is in
+/// progress and none is retained. Every path below that
+/// does not retain an operation releases the ref; the
+/// retained operation keeps it until release.
 #[inline(never)]
 fn mv_enter(direction: u32, addr: u64, pages: i32) {
     let control = match MV_LT_CONTROL.get_ptr_mut(0) {
         Some(slot) => slot,
         None => return,
     };
+    let mut active = 0u64;
+    if mv_increment(MV_LT_ACTIVE, MV_LT_OPERATION_CAPACITY, &mut active) == 0 {
+        mv_count(MV_LT_OPERATION_EXHAUSTION);
+        return;
+    }
     let epoch = unsafe { (*control).epoch };
     let observe = unsafe { (*control).observe };
     if epoch == 0 || observe == 0 {
+        mv_release();
         return;
     }
     let now = unsafe { bpf_ktime_get_ns() };
@@ -590,9 +603,11 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
         reserved: 0,
     };
     if mv_key(epoch, &mut key) == 0 {
+        mv_release();
         return;
     }
     if !mv_identity_healthy() {
+        mv_release();
         return;
     }
     if MV_LT_TASKS.get_ptr_mut(&key).is_none() {
@@ -605,6 +620,7 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
             .is_err()
         {
             mv_count(MV_LT_OPERATION_EXHAUSTION);
+            mv_release();
             return;
         }
     }
@@ -612,6 +628,7 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
         Some(task) => task,
         None => {
             mv_count(MV_LT_OPERATION_EXHAUSTION);
+            mv_release();
             return;
         }
     };
@@ -619,15 +636,18 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
     if seen == u64::MAX {
         unsafe { mv_poison(&mut key, task) };
         mv_overflow(MV_LT_NESTING_EXHAUSTION);
+        mv_release();
         return;
     }
     unsafe { (*task).depth = seen + 1 };
     if seen + 1 > MV_LT_NESTING_CAPACITY {
         mv_count(MV_LT_NESTING_EXHAUSTION);
         unsafe { mv_poison(&mut key, task) };
+        mv_release();
         return;
     }
     if unsafe { (*task).poisoned } != 0 || !eligible {
+        mv_release();
         return;
     }
     // Identity before retention: a refused range refuses the
@@ -646,12 +666,7 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
     ) == 0
     {
         unsafe { mv_poison(&mut key, task) };
-        return;
-    }
-    let mut active = 0u64;
-    if mv_increment(MV_LT_ACTIVE, MV_LT_OPERATION_CAPACITY, &mut active) == 0 {
-        mv_count(MV_LT_OPERATION_EXHAUSTION);
-        unsafe { mv_poison(&mut key, task) };
+        mv_release();
         return;
     }
     key.depth = (seen + 1) as u32;

@@ -1214,6 +1214,36 @@ mod tests {
     }
 
     #[test]
+    fn probe_entry_holds_active_across_admission() {
+        // Tier-2 r2 F4-reopen: entry holds the ACTIVE ref
+        // across admission, so a close-time ACTIVE==0 sample
+        // after the admission write proves no entry is in
+        // progress. The increment precedes the first
+        // admission read, and every path that does not
+        // retain an operation releases it.
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
+            .expect("probe source reads");
+        let enter = probe.find("fn mv_enter").expect("entry body");
+        let end = probe[enter..]
+            .find("/// Little-endian field writers")
+            .expect("entry end");
+        let body = &probe[enter..enter + end];
+        let increment = body
+            .find("mv_increment(MV_LT_ACTIVE")
+            .expect("ACTIVE increment site");
+        let admission = body.find("(*control).epoch").expect("first admission read");
+        assert!(
+            increment < admission,
+            "increment precedes the admission read"
+        );
+        assert!(
+            body.matches("mv_release()").count() >= 8,
+            "every non-retain path releases"
+        );
+    }
+
+    #[test]
     fn attach_specs_exit_before_entry() {
         let specs = lifetimes_attach_specs();
         assert_eq!(specs.len(), 4);

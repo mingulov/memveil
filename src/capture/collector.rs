@@ -1892,7 +1892,15 @@ impl Collector {
         // An empty poll proves the queue drained; a
         // deadline break or iteration exhaustion without
         // that proof leaves the cutoff unsettled, so the
-        // drain leg fails.
+        // drain leg fails. The drain also validates before
+        // claiming completeness: the empty queue must pair
+        // with zero outstanding operations and submitted
+        // records reconciled with the drain — an early zero
+        // followed by a nonzero final count, or submitted
+        // records the drain never saw, keeps the cutoff
+        // unsettled. Disagreeing mid-drain reads retry
+        // inside the same bound; only the validated sample
+        // claims completeness.
         let mut queue_drained = false;
         for _ in 0..10000 {
             if clock.now() >= deadline {
@@ -1904,8 +1912,25 @@ impl Collector {
                 break;
             }
             if polled.data.is_empty() {
-                queue_drained = true;
-                break;
+                let counters = lifetimes.counters();
+                if !counters.ok
+                    || counters.values.len() != super::lifetimes::LIFETIMES_NATIVE_COUNTERS
+                {
+                    close.drain_ok = false;
+                    break;
+                }
+                let drained = self.lifetimes_data.invalid_records.saturating_add(
+                    self.lifetimes_data
+                        .unretained
+                        .saturating_add(self.lifetimes_data.observations.len() as u64),
+                );
+                if counters.values[super::lifetimes::LT_CNT_ACTIVE] == 0
+                    && counters.values[super::lifetimes::LT_CNT_EMITTED] == drained
+                {
+                    queue_drained = true;
+                    break;
+                }
+                continue;
             }
             if self.lifetimes_data.consume(&polled.data) == super::lifetimes::Consumed::Invalid {
                 close.drain_ok = false;
