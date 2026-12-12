@@ -6,7 +6,9 @@
 //! case (i) before startup, with zero loader calls and zero
 //! output.
 
-use memveil::capture::lifetimes::LIFETIMES_PROFILE_NOT_ADMITTED;
+use memveil::capture::lifetimes::{
+    LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
+};
 use memveil::capture::live::LiveWriter;
 use memveil::capture::run::{RecordOptions, run_collector_with};
 use memveil::platform::evidence::detect_environment;
@@ -216,6 +218,83 @@ fn passing_runtime_failing_binding_refuses_before_startup() {
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
 
+/// Ordinary guest root whose BTF carries good wrapper
+/// signatures with the `start_boottime` member: the live
+/// signature leg and the layout preflight both clear, so
+/// only the runtime leg stands between admission and
+/// startup.
+fn ordinary_good_binding_root(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-ltadm-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let guest = dir.join("guest");
+    std::fs::create_dir_all(&guest).expect("guest dir");
+    copy_tree(&repo_root().join("tests/fixtures/scan/ok"), &guest);
+    std::fs::create_dir_all(guest.join("proc/sys/kernel")).expect("proc fixture");
+    std::fs::write(guest.join("proc/sys/kernel/osrelease"), "7.0.0-test\n").expect("release");
+    std::fs::write(
+        guest.join("proc/cpuinfo"),
+        "processor\t: 0\nflags\t\t: fpu vme hypervisor\n",
+    )
+    .expect("cpuinfo");
+    std::fs::write(guest.join("sys/kernel/btf/vmlinux"), fixture_btf(true))
+        .expect("fixture BTF writes");
+    let tracing = guest.join("sys/kernel/tracing");
+    std::fs::create_dir_all(&tracing).expect("tracefs dir");
+    std::fs::write(
+        tracing.join("available_filter_functions"),
+        "set_memory_encrypted\nset_memory_decrypted\n",
+    )
+    .expect("filter functions write");
+    std::fs::write(guest.join("proc/sys/kernel/ftrace_enabled"), "1").expect("ftrace flag writes");
+    guest
+}
+
+/// Scratch profiles directory: the packaged set plus a
+/// validated clone of the SNP lifetimes document (same
+/// declarations, validated standing, unparseable note so
+/// it fails binding).
+fn validated_clone_profiles_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-ltadm-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let profiles = dir.join("profiles");
+    std::fs::create_dir_all(&profiles).expect("profiles dir");
+    copy_tree(&repo_root().join("profiles"), &profiles);
+    let snp = std::fs::read_to_string(profiles.join("linux-7.0.14-x86-lifetimes-snp.json"))
+        .expect("packaged SNP doc reads");
+    let clone = snp
+        .replacen(
+            "\"profile_id\": \"linux-7.0.14-x86-lifetimes-snp\"",
+            "\"profile_id\": \"linux-7.0.14-x86-lifetimes-validated\"",
+            1,
+        )
+        .replacen(
+            "\"status\": \"reference-unvalidated\"",
+            "\"status\": \"validated\"",
+            1,
+        );
+    assert!(
+        clone.contains("linux-7.0.14-x86-lifetimes-validated"),
+        "clone re-identified"
+    );
+    assert!(
+        clone.contains("\"status\": \"validated\""),
+        "clone validated"
+    );
+    std::fs::write(
+        profiles.join("linux-7.0.14-x86-lifetimes-validated.json"),
+        clone,
+    )
+    .expect("clone writes");
+    let manifest = std::fs::read_to_string(profiles.join("manifest.txt")).expect("manifest reads");
+    let sep = if manifest.ends_with('\n') { "" } else { "\n" };
+    std::fs::write(
+        profiles.join("manifest.txt"),
+        format!("{manifest}{sep}linux-7.0.14-x86-lifetimes-validated.json\n"),
+    )
+    .expect("manifest appends");
+    profiles
+}
+
 #[test]
 fn missing_task_member_refuses_binding_before_loader() {
     // Tier-2 r2 F5-reopen: wrapper signatures clear and the
@@ -261,4 +340,85 @@ fn missing_task_member_refuses_binding_before_loader() {
     );
     assert!(!out.exists(), "zero output");
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn default_lifetimes_skips_usable_candidate_after_validated_fails() {
+    // Tier-2 r2 R2-F2: the default lifetimes decision pool
+    // holds validated documents only. A validated document
+    // that declares the leg but fails binding refuses case
+    // (i) — selection never falls through to the usable
+    // explicit-only candidate beside it. The explicit ID
+    // and path legs on the same fixture still route to
+    // that candidate (case (ii) on this ordinary guest),
+    // proving explicit selection is preserved.
+    let guest = ordinary_good_binding_root("r2f2g");
+    let profiles = validated_clone_profiles_dir("r2f2p");
+    let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
+    let env = detect_environment(&reader);
+    assert_ne!(env.guest.tech, "snp", "fixture runtime ordinary");
+    let out = guest.parent().expect("scratch parent").join("cap");
+    let opts = RecordOptions {
+        output: out.to_str().expect("utf-8").to_string(),
+        capabilities: "object-lifetimes".to_string(),
+        ..Default::default()
+    };
+    let mut writer = LiveWriter::new();
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        profiles.to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
+    assert_eq!(
+        result.code, LIFETIMES_PROFILE_NOT_ADMITTED,
+        "{}",
+        result.diagnostic
+    );
+    assert!(
+        result.diagnostic.contains("binding failed"),
+        "validated failure refuses: {}",
+        result.diagnostic
+    );
+    assert!(!out.exists(), "zero output");
+    for (leg, profile) in [
+        ("id", "linux-7.0.14-x86-lifetimes-snp".to_string()),
+        (
+            "path",
+            profiles
+                .join("linux-7.0.14-x86-lifetimes-snp.json")
+                .to_str()
+                .expect("utf-8")
+                .to_string(),
+        ),
+    ] {
+        let out = guest
+            .parent()
+            .expect("scratch parent")
+            .join(format!("cap-{leg}"));
+        let opts = RecordOptions {
+            output: out.to_str().expect("utf-8").to_string(),
+            capabilities: "object-lifetimes".to_string(),
+            profile,
+            has_profile: true,
+            ..Default::default()
+        };
+        let mut writer = LiveWriter::new();
+        let result = run_collector_with(
+            guest.to_str().expect("utf-8"),
+            profiles.to_str().expect("utf-8"),
+            opts,
+            &mut writer,
+        );
+        assert_eq!(result.exit_code, 3, "{leg}: {}", result.diagnostic);
+        assert_eq!(
+            result.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
+            "{leg}: {}",
+            result.diagnostic
+        );
+        assert!(!out.exists(), "{leg}: zero output");
+    }
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+    let _ = std::fs::remove_dir_all(profiles.parent().expect("scratch parent"));
 }

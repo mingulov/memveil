@@ -1643,6 +1643,13 @@ pub fn decide_record(
         order_receipt.push(false);
         order_live.push(live_doc(&candidates[0]));
     } else {
+        // Default lifetimes binding needs validated
+        // standing: under default selection with the leg
+        // requested, receipt-backed and live-candidate
+        // documents never enter the binding order, so a
+        // validated failure cannot fall through to the
+        // explicit-only candidate.
+        let validated_only = want_lifetimes && !want_explicit;
         for (i, candidate) in candidates.iter().enumerate() {
             if candidate.status == "validated" {
                 order.push(i);
@@ -1650,40 +1657,45 @@ pub fn decide_record(
                 order_live.push(false);
             }
         }
-        for (i, candidate) in candidates.iter().enumerate() {
-            if candidate.status == "validated" {
-                continue;
-            }
-            let (covers, mism) = receipt_covers(
-                candidate,
-                kernel,
-                &ask.caps,
-                profiles_dir,
-                bridge_sha,
-                root,
-                &sha,
-                &lc.sha,
-                &cp.sha,
-            );
-            if covers {
-                order.push(i);
-                order_receipt.push(true);
-                order_live.push(false);
-            } else if mism {
-                saw_bridge_mismatch = true;
-                if !live_doc(candidate) {
-                    saw_noted_bridge_mismatch = true;
+        // Validated order only under default lifetimes;
+        // the loops below stay skipped and the fallthrough
+        // refuses case (i).
+        if !validated_only {
+            for (i, candidate) in candidates.iter().enumerate() {
+                if candidate.status == "validated" {
+                    continue;
+                }
+                let (covers, mism) = receipt_covers(
+                    candidate,
+                    kernel,
+                    &ask.caps,
+                    profiles_dir,
+                    bridge_sha,
+                    root,
+                    &sha,
+                    &lc.sha,
+                    &cp.sha,
+                );
+                if covers {
+                    order.push(i);
+                    order_receipt.push(true);
+                    order_live.push(false);
+                } else if mism {
+                    saw_bridge_mismatch = true;
+                    if !live_doc(candidate) {
+                        saw_noted_bridge_mismatch = true;
+                    }
                 }
             }
-        }
-        for (i, candidate) in candidates.iter().enumerate() {
-            if candidate.status == "validated" {
-                continue;
-            }
-            if live_doc(candidate) {
-                order.push(i);
-                order_receipt.push(false);
-                order_live.push(true);
+            for (i, candidate) in candidates.iter().enumerate() {
+                if candidate.status == "validated" {
+                    continue;
+                }
+                if live_doc(candidate) {
+                    order.push(i);
+                    order_receipt.push(false);
+                    order_live.push(true);
+                }
             }
         }
     }
@@ -1949,7 +1961,17 @@ pub fn decide_record(
         if skip_reason.is_empty() {
             return refuse_scan("no profile satisfies requested capabilities".to_string());
         }
-        return refuse_scan_live(skip_reason, &skip_code, skip_unknown);
+        // Default lifetimes binding needs validated
+        // standing: when nothing bound and the leg was
+        // requested by default, the lifetimes leg is
+        // determinative, so the refusal keeps case (i)
+        // with the underlying reason.
+        let code = if want_lifetimes && !want_explicit {
+            LIFETIMES_PROFILE_NOT_ADMITTED.to_string()
+        } else {
+            skip_code
+        };
+        return refuse_scan_live(skip_reason, &code, skip_unknown);
     }
     let first = candidates[0].clone();
     // The fallback admits the first doc without the
