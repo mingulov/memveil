@@ -562,7 +562,7 @@ fn report_text(dir: &std::path::Path) -> std::process::Output {
 
 #[test]
 fn cross_cpu_rewound_sequence_releases_through_replay() {
-    // Tier-2 F1: a share with wire sequence 10 on one CPU
+    // A share with wire sequence 10 on one CPU
     // followed by its restore with wire sequence 0 on
     // another. Exit times order the persisted line, so the
     // object releases (per-CPU order would strand it
@@ -627,7 +627,7 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
 
 #[test]
 fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
-    // Tier-2 F1: equal wire sequences on two CPUs share one
+    // Equal wire sequences on two CPUs share one
     // line but persist distinct ordinal fact handles, and
     // replay verifies clean.
     let first = Lifetime {
@@ -678,7 +678,7 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
 
 #[test]
 fn unmatched_exit_preserves_quarantine_through_replay() {
-    // Tier-2 F3: an unmatched restore exit (entry unknown)
+    // An unmatched restore exit (entry unknown)
     // against a previously observed range preserves the
     // observed quarantine with an explicitly unknown entry
     // boundary, and replay verifies clean.
@@ -745,7 +745,7 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
 
 #[test]
 fn window_drops_persist_bounded_count() {
-    // Tier-2 F3 (ex-P3-1): genuinely out-of-window
+    // Genuinely out-of-window
     // observations drop counted, and the bounded count
     // persists beside the invalid line.
     let dir = std::env::temp_dir().join(format!("memveil-ltcap-f3-drops-{}", std::process::id()));
@@ -815,7 +815,7 @@ fn window_drops_persist_bounded_count() {
 
 #[test]
 fn delayed_exit_quarantines_bound_generation_through_replay() {
-    // Tier-2 F2 interleaving, as the probe now emits it: a
+    // Delayed-share interleaving, as the probe emits it: a
     // restore exits after a share minted the next generation
     // on the same token. The delayed exit quarantines its
     // bound generation and leaves the new generation live.
@@ -891,7 +891,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
 
 #[test]
 fn generation_overlap_fallback_persists_uncertainty_through_replay() {
-    // Tier-2 r2 F2-reopen: when the probe takes the
+    // When the probe takes the
     // generation-overlap fallback (bounded lock acquire
     // failed), the session persists the uncertainty: the
     // bound generation quarantines, the overlap sticky bit
@@ -1108,7 +1108,7 @@ fn assert_quarantined_row(out: &std::path::Path, leg: &str) {
 
 #[test]
 fn close_control_failure_degrades_persisted_coverage() {
-    // Tier-2 F4: failed close-time control writes degrade
+    // Failed close-time control writes degrade
     // the persisted row and every resolved object.
     let mut lifetimes = FailLegLifetimes::wrap(vec![one_share(0)]);
     lifetimes.fail_control_from = 2;
@@ -1119,7 +1119,7 @@ fn close_control_failure_degrades_persisted_coverage() {
 
 #[test]
 fn close_drain_failure_degrades_persisted_coverage() {
-    // Tier-2 F4: a failed drain degrades the persisted row.
+    // A failed drain degrades the persisted row.
     // The first polls serve the scripted record, then the
     // drain fails; the retained record still resolves, with
     // loss unknown.
@@ -1132,7 +1132,7 @@ fn close_drain_failure_degrades_persisted_coverage() {
 
 #[test]
 fn close_detach_failure_degrades_persisted_coverage() {
-    // Tier-2 F4: a failed detach degrades the persisted row
+    // A failed detach degrades the persisted row
     // and every resolved object.
     let mut lifetimes = FailLegLifetimes::wrap(vec![one_share(0)]);
     lifetimes.fail_detach = true;
@@ -1188,7 +1188,7 @@ impl LifetimesKernel for EarlyZeroLifetimes {
 
 #[test]
 fn early_zero_then_nonzero_final_degrades_persisted_coverage() {
-    // Tier-2 r2 F4-reopen: an early ACTIVE==0 sample
+    // An early ACTIVE==0 sample
     // followed by an empty poll must not claim terminal
     // completeness when the final outstanding count is
     // nonzero — the cutoff stays unsettled, the row
@@ -1219,7 +1219,7 @@ fn early_zero_then_nonzero_final_degrades_persisted_coverage() {
 
 #[test]
 fn submitted_drain_mismatch_degrades_persisted_coverage() {
-    // Tier-2 r2 F4-reopen: submitted records (EMITTED) must
+    // Submitted records (EMITTED) must
     // reconcile with the drain before completeness is
     // claimed. Two submitted with one drained leaves the
     // cutoff unsettled even with ACTIVE at zero.
@@ -1389,7 +1389,7 @@ fn final_emitted_changed_degrades_persisted_coverage() {
 
 #[test]
 fn close_drain_deadline_degrades_persisted_coverage() {
-    // Tier-1 P2-1: an unsettled close drain (ACTIVE stuck
+    // An unsettled close drain (ACTIVE stuck
     // nonzero past the deadline) degrades the persisted
     // row and every resolved object, without failing the
     // run; replay still verifies the sealed commitment.
@@ -1441,7 +1441,7 @@ fn assert_commitment_mismatch(out: &std::path::Path, field: &str) {
 
 #[test]
 fn commitment_binds_object_lifecycle_status() {
-    // Tier-2 F6: mutating a policy-consumed object field
+    // Mutating a policy-consumed object field
     // with event bytes fixed fails verification.
     let out = run_mixed_capture("f6-status");
     tamper_session_struct(&out, |session| {
@@ -1455,7 +1455,7 @@ fn commitment_binds_object_lifecycle_status() {
 
 #[test]
 fn commitment_binds_object_uncertainty() {
-    // Tier-2 F6: the uncertainty flags are committed
+    // The uncertainty flags are committed
     // independently of the status above.
     let out = run_mixed_capture("f6-uncertainty");
     tamper_session_struct(&out, |session| {
@@ -1468,7 +1468,7 @@ fn commitment_binds_object_uncertainty() {
 
 #[test]
 fn commitment_binds_object_state() {
-    // Tier-2 F6: the object state label is committed
+    // The object state label is committed
     // independently of status and uncertainty.
     let out = run_mixed_capture("f6-state");
     tamper_session_struct(&out, |session| {
@@ -1482,7 +1482,7 @@ fn commitment_binds_object_state() {
 
 #[test]
 fn commitment_binds_terminal_status() {
-    // Tier-2 F6: the session terminal channel is
+    // The session terminal channel is
     // committed independently of the objects above.
     let out = run_mixed_capture("f6-terminal");
     tamper_session_struct(&out, |session| {
@@ -1498,7 +1498,7 @@ fn commitment_binds_terminal_status() {
 
 #[test]
 fn commitment_binds_terminal_loss() {
-    // Tier-2 F6: the terminal loss count is committed
+    // The terminal loss count is committed
     // independently of the terminal status above.
     let out = run_mixed_capture("f6-tloss");
     tamper_session_struct(&out, |session| {
@@ -1511,7 +1511,7 @@ fn commitment_binds_terminal_loss() {
 
 #[test]
 fn commitment_binds_journal_block_profile() {
-    // Tier-2 F6: the mixed journal block's own profile
+    // The mixed journal block's own profile
     // binding is committed, so an empty journal leg keeps
     // its cross-check where the per-event check is vacuous.
     // The caps keep the true profile: only the block copy
@@ -1540,7 +1540,7 @@ fn commitment_binds_journal_block_profile() {
 
 #[test]
 fn commitment_binds_journal_block_counter() {
-    // Tier-2 F6: journal block counters are committed
+    // Journal block counters are committed
     // independently of the profile binding above.
     let out = run_mixed_capture("f6-jcounter");
     tamper_session_struct(&out, |session| {
@@ -1604,7 +1604,7 @@ fn run_mixed_attempt_capture(tag: &str) -> PathBuf {
 
 #[test]
 fn mixed_attempt_capture_emits_031_with_verified_commitment() {
-    // Tier-2 F7: the with-legacy envelope variant
+    // The with-legacy envelope variant
     // (journal plus lifetimes plus attempts) captures to
     // session 0.3.1 with a verified commitment; the
     // attempt leg stays idle but bound.
@@ -1675,7 +1675,7 @@ fn run_mixed_attempt_capture_with<K: KernelSource>(tag: &str, kernel: &mut K) ->
 
 #[test]
 fn packaged_bindings_persist_nonidle_legacy_events_through_mixed_replay() {
-    // Tier-2 r2 F7-reopen: the packaged SNP document binds
+    // The packaged SNP document binds
     // the legacy selections, and a mixed capture with a
     // NON-idle legacy channel persists the legacy event
     // through replay with a verified commitment. The
@@ -2111,7 +2111,7 @@ fn run_mixed_capture_with_lt<J: JournalKernel, L: LifetimesKernel>(
 
 #[test]
 fn lifetime_bounds_exclude_blind_edges_in_mixed_capture() {
-    // Tier-2 r2 R2-F1: the lifetimes coverage row spans
+    // The lifetimes coverage row spans
     // lifetime observation, never the session. A mixed
     // capture resolving absolute observations across both
     // blind edges (attach-to-open, close-to-finalization)

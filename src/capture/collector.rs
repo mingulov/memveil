@@ -8874,7 +8874,7 @@ mod tests {
 
     #[test]
     fn startup_guarded_refuses_before_any_body() {
-        // Tier-2 F8: the one startup path decides the guard
+        // The one startup path decides the guard
         // first — over budget refuses with zero body runs,
         // so no caller can move the guard below a loader.
         use crate::capture::budget::BudgetLoader;
@@ -8906,7 +8906,7 @@ mod tests {
 
     #[test]
     fn startup_guarded_dispatches_fit_loaders_in_order() {
-        // Tier-2 F8: fit dispatches every listed loader in
+        // Fit dispatches every listed loader in
         // order through the marker wrapper, guard line
         // first; a body failure stops dispatch with its own
         // message and later bodies never run.
@@ -8952,7 +8952,7 @@ mod tests {
 
     #[test]
     fn startup_loaders_derive_from_config() {
-        // Tier-2 F8: the production dispatch list is the
+        // The production dispatch list is the
         // gate selection minus the lazy DirectMap entry,
         // and minus Ordinary under journal-only (the early
         // return never opens the ordinary session).
@@ -11083,7 +11083,7 @@ mod tests {
 
     #[test]
     fn checkpoint_carries_lifetimes_coverage_without_objects() {
-        // Tier-2 F4: checkpoint assembly publishes the
+        // Checkpoint assembly publishes the
         // lifetimes coverage row (re-graded like the sweep
         // row) but zero objects — lifetime facts commit
         // only in the closing group, so prefix objects

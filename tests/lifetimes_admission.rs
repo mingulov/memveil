@@ -532,7 +532,7 @@ fn snp_failing_binding_root(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn passing_runtime_failing_binding_refuses_before_startup() {
-    // Tier-2 F5: the guest verdict passes SNP while the live
+    // The guest verdict passes SNP while the live
     // BTF binding fails. Admission refuses case (i) before
     // startup: exit 3, the binding code, no output
     // directory, and zero loader calls. Loaders run only
@@ -657,7 +657,7 @@ fn validated_clone_profiles_dir(tag: &str) -> std::path::PathBuf {
 
 #[test]
 fn missing_task_member_refuses_binding_before_loader() {
-    // Tier-2 r2 F5-reopen: wrapper signatures clear and the
+    // Wrapper signatures clear and the
     // SNP runtime passes, but task_struct lacks
     // start_boottime. The passive layout preflight refuses
     // case (i) before runtime admission and startup: exit
@@ -758,7 +758,7 @@ fn unusable_task_member_refuses_binding_before_loader() {
 
 #[test]
 fn default_lifetimes_skips_usable_candidate_after_validated_fails() {
-    // Tier-2 r2 R2-F2: the default lifetimes decision pool
+    // The default lifetimes decision pool
     // holds validated documents only. A validated document
     // that declares the leg but fails binding refuses case
     // (i) — selection never falls through to the usable
@@ -839,7 +839,7 @@ fn default_lifetimes_skips_usable_candidate_after_validated_fails() {
 
 #[test]
 fn packaged_lifecycle_selection_routes_to_live_verdict() {
-    // Tier-2 r2 F7-reopen: the packaged SNP document binds
+    // The packaged SNP document binds
     // mapping-lifecycle, so an explicit mixed selection
     // routes past static selection into live verification
     // (which fails here: the fixture BTF carries no swiotlb
@@ -879,7 +879,7 @@ fn packaged_lifecycle_selection_routes_to_live_verdict() {
 
 #[test]
 fn packaged_copy_selection_routes_to_live_verdict() {
-    // Tier-2 r2 F7-reopen: the packaged SNP document binds
+    // The packaged SNP document binds
     // copy-actual, so an explicit mixed selection routes
     // past static selection into live verification (which
     // fails here: the fixture BTF carries no swiotlb

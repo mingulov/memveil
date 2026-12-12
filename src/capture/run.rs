@@ -3240,7 +3240,7 @@ mod tests {
 
     #[test]
     fn lifetimes_live_binding_failure_refuses_own_code() {
-        // Tier-2 F5: explicit lifetimes-only admission with a
+        // Explicit lifetimes-only admission with a
         // failing live binding (the fixture BTF carries no
         // set_memory_* functions) refuses case (i) — never
         // the legacy partial admission.
@@ -3276,7 +3276,7 @@ mod tests {
 
     #[test]
     fn packaged_snp_doc_routes_both_envelope_variants() {
-        // Tier-2 F7: one packaged document statically routes
+        // One packaged document statically routes
         // the journal-plus-lifetimes envelope with and
         // without legacy channels — the static pre-decision
         // clears for both selections under explicit choice.
@@ -3303,7 +3303,7 @@ mod tests {
 
     #[test]
     fn default_lifetimes_refuses_despite_manifest_listing() {
-        // Tier-2 F7: the manifest lists the packaged SNP
+        // The manifest lists the packaged SNP
         // document, but default selection still refuses case
         // (i) — lifetimes default-binding needs validated
         // standing, and no shipped document carries it.
@@ -3324,7 +3324,7 @@ mod tests {
 
     #[test]
     fn packaged_snp_doc_routes_lifecycle_and_copy_selections() {
-        // Tier-2 r2 F7-reopen: the packaged document binds
+        // The packaged document binds
         // the legacy mapping-lifecycle and copy-actual
         // selections from the frozen mixed envelope —
         // capabilities declared, hooks bound.
@@ -3353,7 +3353,7 @@ mod tests {
 
     #[test]
     fn default_lc_refusal_unchanged_by_packaged_declarations() {
-        // Tier-2 r2 F7-reopen characterization (green both
+        // Characterization (green both
         // sides by design, not a RED pin): ordinary
         // selections prepend the attempt leg, so hook
         // admission gates before live verification and all
@@ -3362,7 +3362,7 @@ mod tests {
         // declarations change no default-lifecycle outcome:
         // the refusal stays the shared admission failure
         // with the generic code, never a selection gap.
-        // (Reworks the fix-1 narrower-doc pin, whose omit
+        // (Reworks the narrower-doc pin, whose omit
         // premise the new declarations retire; omitter
         // precedence stays pinned below with a synthetic
         // doc, and the new declarations stay RED-pinned by
@@ -3399,7 +3399,7 @@ mod tests {
 
     #[test]
     fn pool_verdict_prefers_declaring_doc_over_narrower_doc() {
-        // Tier-2 F7, reworked for r2: pool verdicts are
+        // Pool verdicts are
         // last-wins; docs that declare the requested caps
         // judge after docs that omit them. The packaged SNP
         // doc now declares the legacy channels, so the
@@ -3442,7 +3442,7 @@ mod tests {
 
     #[test]
     fn manifest_id_selection_binds_snp_doc() {
-        // Tier-2 F7: explicit ID selection resolves the
+        // Explicit ID selection resolves the
         // packaged document through the manifest-backed
         // lookup, declaring both envelope variants.
         let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
@@ -3451,7 +3451,7 @@ mod tests {
         let caps: Vec<String> = doc.caps.iter().map(|cap| cap.id.clone()).collect();
         assert!(caps.iter().any(|cap| cap == "object-lifetimes"));
         assert!(caps.iter().any(|cap| cap == "attempt-trace"));
-        // Tier-2 r2 F7-reopen: the packaged ID also binds
+        // The packaged ID also binds
         // the legacy envelope selections.
         assert!(caps.iter().any(|cap| cap == "mapping-lifecycle"));
         assert!(caps.iter().any(|cap| cap == "copy-actual"));
@@ -3459,7 +3459,7 @@ mod tests {
 
     #[test]
     fn lifetimes_runtime_leg_judges_guest_evidence() {
-        // Tier-2 F5: the runtime leg judges after live
+        // The runtime leg judges after live
         // binding clears — direct pin of its guest table.
         use crate::platform::evidence::GuestInfo;
         let snp = GuestInfo {

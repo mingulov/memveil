@@ -128,7 +128,7 @@ pub const LT_CNT_NEXT_TOKEN: usize = 13;
 /// Counter index: quarantined records emitted.
 pub const LT_CNT_QUARANTINED: usize = 14;
 /// Sticky overflow bit: a range-row update took the
-/// generation-overlap fallback (Tier-2 r2 F2-reopen). Bits
+/// generation-overlap fallback. Bits
 /// 0-14 keep their counter-wrap meaning; the existing
 /// whole-word fold grades this bit as transport loss.
 pub const LT_OVERFLOW_OVERLAP_BIT: u32 = 15;
@@ -1328,7 +1328,7 @@ mod tests {
 
     #[test]
     fn probe_binds_generation_at_entry() {
-        // Tier-2 F2: the retained operation carries the joined
+        // The retained operation carries the joined
         // (token, generation), and an exit whose bound identity
         // no longer matches the range row refuses the update on
         // the bound identity. The probe verifies once per
@@ -1402,7 +1402,7 @@ mod tests {
 
     #[test]
     fn preflight_helpers_accept_embedded_reject_garbage() {
-        // Tier-2 r2 F5-reopen characterization: the passive
+        // Passive-helper characterization: the passive
         // helpers accept the embedded object and reject
         // garbage on both legs (geometry parse, member
         // resolution). The item pin above proves the
@@ -1433,7 +1433,7 @@ mod tests {
 
     #[test]
     fn probe_entry_holds_active_across_admission() {
-        // Tier-2 r2 F4-reopen: entry holds the ACTIVE ref
+        // Entry holds the ACTIVE ref
         // across admission, so a close-time ACTIVE==0 sample
         // after the admission write proves no entry is in
         // progress. The increment precedes the first
@@ -1685,7 +1685,7 @@ mod tests {
 
     #[test]
     fn close_health_grades_coverage_row() {
-        // Tier-2 F4: a failed close leg quarantines the row
+        // A failed close leg quarantines the row
         // and unproves the cutoff — terminal leaves
         // complete_for_scope with no zero-loss claim — while
         // a clean close keeps terminal complete.
