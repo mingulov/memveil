@@ -1826,6 +1826,24 @@
           "workload": "all-loader selection with declared over-budget charges",
           "oracle": "guard accounting record plus loader-marker timeline"
         }
+      },
+      {
+        "key": "object-lifetimes-object-lifetimes-ordinary-linux-7.2-refuse-atomic",
+        "revision": 2,
+        "id": "object-lifetimes-object-lifetimes-ordinary-linux-7.2-refuse-atomic-r2",
+        "supersedes": "object-lifetimes-object-lifetimes-ordinary-linux-7.2-refuse-atomic-r1",
+        "capability": "object-lifetimes",
+        "source": "object-lifetimes",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-atomic",
+        "expected": {
+          "verdict": "justified-inapplicable"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Superseded by the shipped object-lifetimes adapter: the capability now admits with test evidence, so the no-record-channel premise no longer holds; the refusal gate pins the remaining unwired ids plus the two lifetimes successor codes."
       }
     ],
     "reservations": {
