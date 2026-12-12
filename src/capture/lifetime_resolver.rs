@@ -91,8 +91,13 @@ pub struct LifetimeObservation {
     pub generation: u64,
     /// Transition: `LT_CREATED`..`LT_QUARANTINED`.
     pub transition: u16,
-    /// Per-CPU sequence number.
+    /// Per-CPU wire sequence number: a struct-side diagnostic
+    /// only, never identity or order (sequences repeat across
+    /// CPUs by construction).
     pub seq: u64,
+    /// Capture-wide ingest ordinal in ring order: the unique
+    /// observation identity and the order tiebreak.
+    pub ordinal: u64,
 }
 
 /// One journal result for corroboration.
@@ -173,9 +178,11 @@ fn render_token(token: u64) -> String {
     format!("lt-{token}")
 }
 
-/// Session-unique fact handle for one observation.
-fn fact_id(token: u64, generation: u64, seq: u64) -> String {
-    format!("lt-{token}-{generation}-{seq}")
+/// Session-unique fact handle for one observation: the
+/// capture-wide ordinal keeps cross-CPU observations
+/// distinct where the per-CPU wire sequence collides.
+fn fact_id(token: u64, generation: u64, ordinal: u64) -> String {
+    format!("lt-{token}-{generation}-{ordinal}")
 }
 
 /// Operation handle grouping one line's facts.
@@ -278,7 +285,7 @@ fn build_fact(
         LT_FACT_RESTORE
     };
     ExposureFact {
-        evidence_id: fact_id(obs.token, obs.generation, obs.seq),
+        evidence_id: fact_id(obs.token, obs.generation, obs.ordinal),
         source_id: "object-lineage".to_string(),
         epoch,
         operation_id: operation_id(obs.token, obs.generation),
@@ -329,7 +336,7 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
     let mut linked: BTreeMap<(u64, u64, u64), String> = BTreeMap::new();
     let mut contradicted: BTreeMap<(u64, u64, u64), bool> = BTreeMap::new();
     for obs in &kept {
-        let key = (obs.token, obs.generation, obs.seq);
+        let key = (obs.token, obs.generation, obs.ordinal);
         let cands = candidates(obs, &input.journal);
         if cands.len() != 1 {
             continue;
@@ -355,12 +362,16 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
     let mut objects = Vec::new();
     let mut facts = Vec::new();
     for ((token, generation), mut rows) in lines {
-        rows.sort_by_key(|obs| obs.seq);
+        // Chronology-preserving order: exit time first, the
+        // capture-wide ingest ordinal breaks exit ties
+        // deterministically. The per-CPU wire sequence never
+        // orders (it rewinds across CPUs by construction).
+        rows.sort_by_key(|obs| (obs.exit_ns, obs.ordinal));
         let failed = rows.iter().any(|obs| obs.native_result != 0);
         let wire_quarantine = rows.iter().any(|obs| obs.transition == LT_QUARANTINED);
         let contradicted = rows
             .iter()
-            .any(|obs| contradicted.contains_key(&(obs.token, obs.generation, obs.seq)));
+            .any(|obs| contradicted.contains_key(&(obs.token, obs.generation, obs.ordinal)));
         let quarantined = failed || wire_quarantine || contradicted;
         let status = if quarantined {
             "quarantined"
@@ -387,7 +398,7 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
             facts.push(fact);
         }
         for obs in &rows {
-            if let Some(id) = linked.get(&(obs.token, obs.generation, obs.seq)) {
+            if let Some(id) = linked.get(&(obs.token, obs.generation, obs.ordinal)) {
                 evidence.push(id.clone());
             }
         }
@@ -432,9 +443,9 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
         });
     }
     // Facts follow observation order (lines iterate sorted, rows
-    // per line iterate by seq); restore ring order for mixed
-    // lines by stable rules: the producer feeds ring order and
-    // tests pin per-line order only.
+    // per line iterate by exit time then ordinal); the
+    // producer feeds ring order and tests pin per-line order
+    // only.
     let crosscheck = crosscheck_verdict(&kept, input.enc_delta);
     ResolvedLifetimes {
         objects,
@@ -459,6 +470,8 @@ mod tests {
         exit_ns: u64,
         native_result: i32,
     ) -> LifetimeObservation {
+        // The default ordinal mirrors the wire sequence;
+        // cross-CPU tests override it explicitly.
         LifetimeObservation {
             epoch: 7,
             direction,
@@ -470,6 +483,7 @@ mod tests {
             generation,
             transition,
             seq,
+            ordinal: seq,
         }
     }
 
@@ -490,6 +504,74 @@ mod tests {
         assert_eq!(render_token(7), "lt-7");
         assert_eq!(fact_id(7, 2, 3), "lt-7-2-3");
         assert_eq!(operation_id(7, 2), "op-lt-7-2");
+    }
+
+    #[test]
+    fn cross_cpu_rewound_sequence_keeps_chronology() {
+        // A share with wire sequence 10 on one CPU followed
+        // by its restore with wire sequence 0 on another:
+        // exit times order the line, so the object releases
+        // instead of stranding restore-pending.
+        let share = LifetimeObservation {
+            seq: 10,
+            ordinal: 0,
+            ..obs(7, 1, 0, LT_LIVE, LT_DIR_SHARE, 100, 150, 0)
+        };
+        let restore = LifetimeObservation {
+            seq: 0,
+            ordinal: 1,
+            ..obs(7, 1, 0, LT_RELEASED, LT_DIR_RESTORE, 160, 200, 0)
+        };
+        let out = resolve_lifetimes(&input(vec![share, restore]));
+        assert_eq!(out.objects.len(), 1);
+        assert_eq!(out.objects[0].lifecycle_status, "released");
+        assert_eq!(out.objects[0].state, LT_STATE_STEADY);
+        assert_eq!(out.facts.len(), 2);
+        assert_eq!(out.facts[0].direction, LT_FACT_SHARE);
+        assert_eq!(out.facts[1].direction, LT_FACT_RESTORE);
+    }
+
+    #[test]
+    fn cross_cpu_equal_sequences_stay_distinct() {
+        // Equal wire sequences on two CPUs share one line
+        // but mint distinct fact handles via the ordinal,
+        // and exit times still order them.
+        let first = LifetimeObservation {
+            seq: 5,
+            ordinal: 0,
+            ..obs(7, 1, 0, LT_CREATED, LT_DIR_SHARE, 100, 150, 0)
+        };
+        let second = LifetimeObservation {
+            seq: 5,
+            ordinal: 1,
+            ..obs(7, 1, 0, LT_LIVE, LT_DIR_SHARE, 160, 200, 0)
+        };
+        let out = resolve_lifetimes(&input(vec![first, second]));
+        assert_eq!(out.objects.len(), 1);
+        assert_eq!(out.facts.len(), 2);
+        assert_eq!(out.facts[0].evidence_id, "lt-7-1-0");
+        assert_eq!(out.facts[1].evidence_id, "lt-7-1-1");
+        assert_eq!(out.objects[0].lifecycle_status, "live");
+    }
+
+    #[test]
+    fn exit_ties_break_by_ordinal() {
+        // Same exit timestamp on two CPUs: ring order
+        // (the ordinal) decides deterministically.
+        let first = LifetimeObservation {
+            seq: 9,
+            ordinal: 0,
+            ..obs(7, 1, 0, LT_CREATED, LT_DIR_SHARE, 100, 150, 0)
+        };
+        let second = LifetimeObservation {
+            seq: 1,
+            ordinal: 1,
+            ..obs(7, 1, 0, LT_LIVE, LT_DIR_SHARE, 100, 150, 0)
+        };
+        let out = resolve_lifetimes(&input(vec![second, first]));
+        assert_eq!(out.facts.len(), 2);
+        assert_eq!(out.facts[0].evidence_id, "lt-7-1-0");
+        assert_eq!(out.facts[1].evidence_id, "lt-7-1-1");
     }
 
     #[test]

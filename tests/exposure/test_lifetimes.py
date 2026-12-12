@@ -96,7 +96,8 @@ def derive(golden):
     dropped = len(golden["observations"]) - len(obs)
     links = linkJournal(obs, golden["journal"])
     lines = {}
-    for row in sorted(obs, key=lambda r: (r["token"], r["generation"], r["seq"])):
+    for row in sorted(obs, key=lambda r: (r["token"], r["generation"],
+                                          r["exit_ns"], r["ordinal"])):
         lines.setdefault((row["token"], row["generation"]), []).append(row)
     objects = []
     for (token, generation) in sorted(lines):
@@ -113,7 +114,7 @@ def derive(golden):
             state = "steady"
         else:
             state = "restore-pending"
-        evidence = ["lt-%d-%d-%d" % (token, generation, row["seq"])
+        evidence = ["lt-%d-%d-%d" % (token, generation, row["ordinal"])
                     for row in rows]
         for row in rows:
             if id(row) in links:

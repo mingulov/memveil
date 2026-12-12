@@ -198,8 +198,10 @@ pub trait LifetimesKernel {
 /// Normalize one decoded wire record into a resolver observation.
 /// The unattributable marker (token 0) normalizes to `None`: the
 /// caller counts it as transport loss evidence, never as an
-/// observation.
-pub fn normalize_lifetime(record: &Lifetime) -> Option<LifetimeObservation> {
+/// observation. The caller supplies the capture-wide ingest
+/// ordinal: ring order in production, scripted order in
+/// fixtures and tests.
+pub fn normalize_lifetime(record: &Lifetime, ordinal: u64) -> Option<LifetimeObservation> {
     if record.token == 0 {
         return None;
     }
@@ -221,14 +223,15 @@ pub fn normalize_lifetime(record: &Lifetime) -> Option<LifetimeObservation> {
         generation: record.generation,
         transition,
         seq: record.seq,
+        ordinal,
     })
 }
 
 /// Decode one raw ring record into a resolver observation.
 /// Returns `None` for undecodable bytes and for the
 /// unattributable marker; both count as transport loss.
-pub fn decode_observation(raw: &[u8]) -> Option<LifetimeObservation> {
-    normalize_lifetime(&decode_lifetime(raw).ok()?)
+pub fn decode_observation(raw: &[u8], ordinal: u64) -> Option<LifetimeObservation> {
+    normalize_lifetime(&decode_lifetime(raw).ok()?, ordinal)
 }
 
 /// One ingest outcome.
@@ -808,6 +811,8 @@ pub struct LifetimesCapture {
     pub unretained: u64,
     /// True when any counter-indicated loss struck the window.
     pub transport_loss: bool,
+    /// Next capture-wide ingest ordinal, in ring order.
+    next_ordinal: u64,
 }
 
 impl LifetimesCapture {
@@ -819,16 +824,22 @@ impl LifetimesCapture {
             invalid_records: 0,
             unretained: 0,
             transport_loss: false,
+            next_ordinal: 0,
         }
     }
 
     /// Ingest one raw wire record. Decodable attributed records
     /// resolve (bounded: overflow drops counted with transport
     /// loss); undecodable bytes and unattributable markers
-    /// count one invalid record and mark transport loss.
+    /// count one invalid record and mark transport loss. Every
+    /// retained observation stamps the next capture-wide
+    /// ordinal, so cross-CPU records stay distinct even when
+    /// their per-CPU wire sequences collide.
     pub fn consume(&mut self, raw: &[u8]) -> Consumed {
-        match decode_observation(raw) {
+        let ordinal = self.next_ordinal;
+        match decode_observation(raw, ordinal) {
             Some(obs) => {
+                self.next_ordinal = self.next_ordinal.saturating_add(1);
                 if self.observations.len() >= LIFETIMES_MAX_RETAINED {
                     self.unretained = self.unretained.saturating_add(1);
                     self.transport_loss = true;
@@ -1125,12 +1136,14 @@ mod tests {
 
     #[test]
     fn normalize_maps_record_fields() {
-        let obs = normalize_lifetime(&sample_record()).expect("normalizes");
+        let obs = normalize_lifetime(&sample_record(), 11).expect("normalizes");
         assert_eq!(obs.token, 7);
         assert_eq!(obs.generation, 2);
         assert_eq!(obs.transition, MV_LT_LIVE);
         assert_eq!(obs.direction, MV_LT_DIR_SHARE);
         assert_eq!((obs.entry_ns, obs.exit_ns), (100, 150));
+        assert_eq!(obs.seq, 3);
+        assert_eq!(obs.ordinal, 11);
     }
 
     #[test]
@@ -1141,17 +1154,17 @@ mod tests {
             transition: MV_LT_QUARANTINED,
             ..sample_record()
         };
-        assert!(normalize_lifetime(&marker).is_none());
+        assert!(normalize_lifetime(&marker, 0).is_none());
         let bad = Lifetime {
             transition: 9,
             ..sample_record()
         };
-        assert!(normalize_lifetime(&bad).is_none());
+        assert!(normalize_lifetime(&bad, 0).is_none());
         let bad_dir = Lifetime {
             dir: 3,
             ..sample_record()
         };
-        assert!(normalize_lifetime(&bad_dir).is_none());
+        assert!(normalize_lifetime(&bad_dir, 0).is_none());
     }
 
     #[test]
@@ -1163,15 +1176,54 @@ mod tests {
         let first = fixture.poll(0);
         assert!(first.ok);
         assert_eq!(first.data.len(), MV_LT_LEN);
-        assert_eq!(decode_observation(&first.data).expect("decodes").token, 7);
+        assert_eq!(
+            decode_observation(&first.data, 0).expect("decodes").token,
+            7
+        );
         let idle = fixture.poll(0);
         assert!(idle.ok);
         assert!(idle.data.is_empty());
+        assert_eq!(
+            decode_observation(&first.data, 4).expect("decodes").ordinal,
+            4
+        );
         let counters = fixture.counters();
         assert!(counters.ok);
         assert_eq!(counters.values.len(), LIFETIMES_NATIVE_COUNTERS);
         assert!(fixture.detach().ok);
         assert!(fixture.close().ok);
+    }
+
+    #[test]
+    fn ingest_stamps_capture_wide_ordinals() {
+        // Ring order stamps ordinals 0, 1 even when the
+        // per-CPU wire sequences rewind or collide: the
+        // ordinal is the capture-wide identity.
+        use super::Consumed;
+        let mut capture = LifetimesCapture::new();
+        let rewind = Lifetime {
+            seq: 10,
+            ..sample_record()
+        };
+        let collide = Lifetime {
+            seq: 10,
+            entry_ns: 200,
+            exit_ns: 250,
+            ..sample_record()
+        };
+        assert_eq!(
+            capture.consume(&encode_lifetime(&rewind)),
+            Consumed::Observation
+        );
+        assert_eq!(
+            capture.consume(&encode_lifetime(&collide)),
+            Consumed::Observation
+        );
+        assert_eq!(capture.observations.len(), 2);
+        assert_eq!(capture.observations[0].ordinal, 0);
+        assert_eq!(capture.observations[1].ordinal, 1);
+        assert_eq!(capture.observations[0].seq, 10);
+        assert_eq!(capture.observations[1].seq, 10);
     }
 
     #[test]

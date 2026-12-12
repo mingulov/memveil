@@ -34,6 +34,9 @@ fn obs(
         generation,
         transition,
         seq,
+        // The default ordinal mirrors the wire sequence;
+        // cross-CPU cases override it explicitly.
+        ordinal: seq,
     }
 }
 

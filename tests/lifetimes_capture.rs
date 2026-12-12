@@ -9,6 +9,8 @@
 //! committed field with fixed event bytes fails
 //! verification for ordinary and mixed captures alike,
 //! while legacy v1-only documents keep replaying.
+//! Lifetimes-only scripted runs pin the capture-wide
+//! ordinal identity and chronology order across CPUs.
 
 use memveil::capture::collector::{
     ClockSource, Collector, CollectorConfig, GeomOut, KernelSource, MissOut, PollOut, SignalSource,
@@ -22,7 +24,9 @@ use memveil::model::session::parse_session;
 use memveil::platform::hash::sha256_hex;
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
-use memveil_ebpf_common::{Lifetime, MV_LT_DIR_SHARE, MV_LT_LIVE};
+use memveil_ebpf_common::{
+    Lifetime, MV_LT_CREATED, MV_LT_DIR_RESTORE, MV_LT_DIR_SHARE, MV_LT_LIVE, MV_LT_RELEASED,
+};
 use std::path::PathBuf;
 
 fn ok() -> OpOut {
@@ -295,6 +299,52 @@ fn run_mixed_capture(tag: &str) -> PathBuf {
     out
 }
 
+fn lifetimes_only_config(output: &str) -> CollectorConfig {
+    CollectorConfig {
+        output: output.to_string(),
+        max_events_bytes: 1 << 27,
+        has_attempt: false,
+        has_journal: false,
+        journal_only: false,
+        profile_id: "matrix-lifetimes".to_string(),
+        has_lifetimes: true,
+        lifetimes_cell: "sev-snp".to_string(),
+        lifetimes_profile: "matrix-lifetimes".to_string(),
+        duration_s: 1,
+        ..Default::default()
+    }
+}
+
+fn run_lifetimes_capture(tag: &str, records: Vec<Lifetime>) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut collector = Collector::new(lifetimes_only_config(out.to_str().unwrap()));
+    let mut kernel = IdleKernel;
+    let mut journal = OneJournal {
+        sent: false,
+        control: Vec::new(),
+    };
+    let mut lifetimes =
+        FixtureLifetimes::new_relative(records, vec![0u64; LIFETIMES_NATIVE_COUNTERS]);
+    let mut clock = ScriptClock { now_ns: 1_000_000 };
+    let mut signal = QuietSignal;
+    let mut writer = LiveWriter::new();
+    let result = collector.run_with_journal(
+        &mut kernel,
+        &mut journal,
+        &mut lifetimes,
+        &mut clock,
+        &mut signal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    assert!(out.join("session.json").is_file());
+    assert!(out.join("events.ndjson").is_file());
+    out
+}
+
 fn report_text(dir: &std::path::Path) -> std::process::Output {
     std::process::Command::new(bin())
         .arg("report")
@@ -302,6 +352,122 @@ fn report_text(dir: &std::path::Path) -> std::process::Output {
         .current_dir(repo_root())
         .output()
         .expect("run report")
+}
+
+#[test]
+fn cross_cpu_rewound_sequence_releases_through_replay() {
+    // Tier-2 F1: a share with wire sequence 10 on one CPU
+    // followed by its restore with wire sequence 0 on
+    // another. Exit times order the persisted line, so the
+    // object releases (per-CPU order would strand it
+    // restore-pending), and replay verifies clean.
+    let share = Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq: 10,
+        entry_ns: 100,
+        exit_ns: 150,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let restore = Lifetime {
+        transition: MV_LT_RELEASED,
+        dir: MV_LT_DIR_RESTORE,
+        seq: 0,
+        entry_ns: 160,
+        exit_ns: 200,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let out = run_lifetimes_capture("f1-rewind", vec![share, restore]);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("lifetimes session parses");
+    assert_eq!(session.exposure.objects.len(), 1);
+    let only = &session.exposure.objects[0];
+    assert_eq!(only.lifecycle_status, "released");
+    assert_eq!(only.state, "steady");
+    assert!(
+        only.state_evidence.contains(&"lt-7-1-0".to_string()),
+        "share fact cited: {:?}",
+        only.state_evidence
+    );
+    assert!(
+        only.state_evidence.contains(&"lt-7-1-1".to_string()),
+        "restore fact cited: {:?}",
+        only.state_evidence
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(events.contains("lt-7-1-0"), "share fact persists");
+    assert!(events.contains("lt-7-1-1"), "restore fact persists");
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
+    // Tier-2 F1: equal wire sequences on two CPUs share one
+    // line but persist distinct ordinal fact handles, and
+    // replay verifies clean.
+    let first = Lifetime {
+        transition: MV_LT_CREATED,
+        dir: MV_LT_DIR_SHARE,
+        seq: 5,
+        entry_ns: 100,
+        exit_ns: 150,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let second = Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq: 5,
+        entry_ns: 160,
+        exit_ns: 200,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let out = run_lifetimes_capture("f1-collide", vec![first, second]);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("lifetimes session parses");
+    assert_eq!(session.exposure.objects.len(), 1);
+    assert_eq!(session.exposure.objects[0].lifecycle_status, "live");
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(events.contains("lt-7-1-0"), "first fact persists");
+    assert!(events.contains("lt-7-1-1"), "second fact persists");
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
 #[test]
