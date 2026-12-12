@@ -1246,14 +1246,19 @@ pub(crate) fn lifetimes_pre_decision(
             return Some(refused(gap, String::new(), LIFETIMES_PROFILE_NOT_ADMITTED));
         }
     } else {
+        // Default selection binds the lifetimes leg only
+        // through validated standing: candidate documents
+        // (including the packaged SNP document) bind by
+        // explicit selection only, so the default refusal
+        // keeps case (i) while the manifest lists them.
         let bound = profiles
             .iter()
-            .filter(|doc| covers(kernel, doc))
+            .filter(|doc| covers(kernel, doc) && doc.status == "validated")
             .any(|doc| !lifetimes_gap(doc, caps));
         if !bound {
             return Some(refused(
                 format!(
-                    "capability {} unsupported by reference profiles",
+                    "capability {} unsupported by validated profiles",
                     CAP_OBJECT_LIFETIMES
                 ),
                 String::new(),
@@ -1530,22 +1535,30 @@ pub fn decide_record(
     // kernel gate. Receipt checks against fresh live
     // measurements, hook format reads, live checks, and
     // bindings all run after it.
-    if ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES)
-        && candidates.iter().all(|doc| lifetimes_gap(doc, &ask.caps))
-    {
-        // No candidate binds the lifetimes leg: default
-        // selections (no reference profile declares it)
-        // and explicit docs that fail it refuse here with
-        // the binding code, whatever the privilege.
-        let reason = if want_explicit {
-            static_gap(&candidates[0], &ask.caps)
+    if ask.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        // Explicit docs bind the leg on their declarations;
+        // default scans bind it only through validated
+        // standing (candidate documents select explicitly).
+        // Either way the refusal keeps the binding code,
+        // whatever the privilege.
+        let bound = if want_explicit {
+            candidates.iter().any(|doc| !lifetimes_gap(doc, &ask.caps))
         } else {
-            format!(
-                "capability {} unsupported by reference profiles",
-                CAP_OBJECT_LIFETIMES
-            )
+            candidates
+                .iter()
+                .any(|doc| doc.status == "validated" && !lifetimes_gap(doc, &ask.caps))
         };
-        return refuse_scan_code(reason, LIFETIMES_PROFILE_NOT_ADMITTED);
+        if !bound {
+            let reason = if want_explicit {
+                static_gap(&candidates[0], &ask.caps)
+            } else {
+                format!(
+                    "capability {} unsupported by validated profiles",
+                    CAP_OBJECT_LIFETIMES
+                )
+            };
+            return refuse_scan_code(reason, LIFETIMES_PROFILE_NOT_ADMITTED);
+        }
     }
     if want_explicit {
         let egap = static_gap(&candidates[0], &ask.caps);
@@ -1573,6 +1586,14 @@ pub fn decide_record(
         }
         let bridge_open = bridge_drop && bridge_sha.is_empty();
         if !pool.is_empty() {
+            // Verdict precedence is last-wins: docs that
+            // declare the requested caps judge after docs
+            // that omit them, so a manifest-listed doc with
+            // a narrower declaration (the packaged SNP doc)
+            // never shadows the declaring docs' verdicts in
+            // default scans. Stable within each group, and a
+            // no-op when every pool doc declares the caps.
+            pool.sort_by_key(|r| selection_gap(&candidates[*r], &ask.caps).is_empty());
             let mut last_gap = String::new();
             let mut last_doc = 0usize;
             let mut all_gapped = true;
@@ -1664,6 +1685,17 @@ pub fn decide_record(
             }
         }
     }
+    // Skip verdicts are last-wins like the pool above:
+    // docs that declare the requested caps judge after
+    // docs that omit them, so the packaged SNP doc never
+    // shadows the declaring docs' verdicts. Stable within
+    // each group; success still binds the first doc that
+    // clears, and explicit selection is a single doc.
+    let mut slots: Vec<usize> = (0..order.len()).collect();
+    slots.sort_by_key(|oi| selection_gap(&candidates[order[*oi]], &ask.caps).is_empty());
+    let order: Vec<usize> = slots.iter().map(|oi| order[*oi]).collect();
+    let order_receipt: Vec<bool> = slots.iter().map(|oi| order_receipt[*oi]).collect();
+    let order_live: Vec<bool> = slots.iter().map(|oi| order_live[*oi]).collect();
     let mut skip_reason = String::new();
     let mut skip_code = "profile".to_string();
     let mut skip_unknown = false;
@@ -3002,9 +3034,10 @@ mod tests {
     use super::{
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
         is_load_errno_failure, journal_owned_module_stable, journal_takes_ordinary_path,
-        lifetimes_runtime_decision, load_fail_channel, loadcheck_bridge_sha, ownership_warning,
-        parse_requested_caps, refusal_fix, render_provenance, repair_warning_for, resolve_bridge,
-        resolve_channel_object, resolve_object, run_collector_with, split_site,
+        lifetimes_pre_decision, lifetimes_runtime_decision, load_fail_channel,
+        loadcheck_bridge_sha, ownership_warning, parse_requested_caps, refusal_fix,
+        render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
+        resolve_explicit_doc, resolve_object, run_collector_with, split_site,
         stamp_load_refusal_code,
     };
     use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
@@ -3166,7 +3199,7 @@ mod tests {
             &fixture("tests/fixtures/scan/ok"),
             &scan_kernel(),
             &profiles,
-            &fixture("profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json"),
+            &fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json"),
             true,
             &fixture("tests/fixtures/elf/ok.o"),
             &fixture("tests/fixtures/elf/lc-ok.o"),
@@ -3183,6 +3216,146 @@ mod tests {
             "{}",
             decision.refusal
         );
+    }
+
+    fn packaged_snp_doc() -> crate::platform::profiles::Profile {
+        let bytes = std::fs::read(fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json"))
+            .expect("packaged doc reads");
+        crate::platform::profiles::parse_profile_bytes(&bytes).expect("packaged doc parses")
+    }
+
+    #[test]
+    fn packaged_snp_doc_routes_both_envelope_variants() {
+        // Tier-2 F7: one packaged document statically routes
+        // the journal-plus-lifetimes envelope with and
+        // without legacy channels — the static pre-decision
+        // clears for both selections under explicit choice.
+        use crate::model::exposure::{CAP_ATTEMPT_TRACE, CAP_OBJECT_LIFETIMES};
+        let doc = packaged_snp_doc();
+        let path = fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json");
+        for caps in [
+            vec![CAP_OBJECT_LIFETIMES.to_string()],
+            vec![
+                CAP_ATTEMPT_TRACE.to_string(),
+                CAP_OBJECT_LIFETIMES.to_string(),
+            ],
+        ] {
+            let decision = lifetimes_pre_decision(
+                &caps,
+                &scan_kernel(),
+                std::slice::from_ref(&doc),
+                &path,
+                true,
+            );
+            assert!(decision.is_none(), "variant routes: {caps:?}");
+        }
+    }
+
+    #[test]
+    fn default_lifetimes_refuses_despite_manifest_listing() {
+        // Tier-2 F7: the manifest lists the packaged SNP
+        // document, but default selection still refuses case
+        // (i) — lifetimes default-binding needs validated
+        // standing, and no shipped document carries it.
+        use crate::model::exposure::CAP_OBJECT_LIFETIMES;
+        let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
+        assert!(
+            profiles
+                .iter()
+                .any(|doc| doc.profile_id == "linux-7.0.14-x86-lifetimes-snp"),
+            "manifest lists the packaged document"
+        );
+        let caps = vec![CAP_OBJECT_LIFETIMES.to_string()];
+        let refusal =
+            lifetimes_pre_decision(&caps, &scan_kernel(), &profiles, "", false).expect("refuses");
+        assert_eq!(refusal.code, LIFETIMES_PROFILE_NOT_ADMITTED);
+        assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+    }
+
+    #[test]
+    fn default_legacy_verdict_survives_narrower_manifest_doc() {
+        // Tier-2 F7: the manifest-listed SNP doc omits the
+        // legacy channels, but a default lifecycle
+        // selection still reports the declaring reference
+        // docs' verdict — never the SNP doc's selection
+        // gap — in both last-wins loops.
+        let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
+        assert!(
+            profiles
+                .iter()
+                .any(|doc| doc.profile_id == "linux-7.0.14-x86-lifetimes-snp"),
+            "manifest lists the packaged document"
+        );
+        let decision = decide_record(
+            &fixture("tests/fixtures/capabilities/ordinary-7.0"),
+            &scan_kernel(),
+            &profiles,
+            "",
+            false,
+            &fixture("tests/fixtures/elf/ok.o"),
+            &fixture("tests/fixtures/elf/lc-ok.o"),
+            &fixture("tests/fixtures/elf/cp-ok.o"),
+            "mapping-lifecycle",
+            &fixture("profiles"),
+            "",
+        );
+        assert!(!decision.ok, "reference verdicts refuse");
+        assert!(
+            !decision.refusal.contains("lifetimes-snp"),
+            "{}",
+            decision.refusal
+        );
+        assert!(decision.refusal.contains("layout:"), "{}", decision.refusal);
+    }
+
+    #[test]
+    fn pool_verdict_prefers_declaring_doc_over_narrower_doc() {
+        // Tier-2 F7: pool verdicts are last-wins; docs that
+        // declare the requested caps judge after docs that
+        // omit them, so the packaged SNP doc never shadows
+        // a declaring doc's verdict in the pool pre-check.
+        let bytes = std::fs::read(fixture("tests/fixtures/scan/profiles/lc-missing.json"))
+            .expect("partial doc reads");
+        let partial =
+            crate::platform::profiles::parse_profile_bytes(&bytes).expect("partial doc parses");
+        let profiles = vec![partial, packaged_snp_doc()];
+        let decision = decide_record(
+            &fixture("tests/fixtures/scan/ok"),
+            &scan_kernel(),
+            &profiles,
+            "",
+            false,
+            &fixture("tests/fixtures/elf/ok.o"),
+            &fixture("tests/fixtures/elf/lc-ok.o"),
+            &fixture("tests/fixtures/elf/cp-ok.o"),
+            "mapping-lifecycle",
+            &fixture("tests/fixtures/scan/profiles"),
+            "",
+        );
+        assert!(!decision.ok, "all pool docs gap");
+        assert!(
+            !decision.refusal.contains("lifetimes-snp"),
+            "{}",
+            decision.refusal
+        );
+        assert!(
+            decision.refusal.contains("missing frozen hook"),
+            "{}",
+            decision.refusal
+        );
+    }
+
+    #[test]
+    fn manifest_id_selection_binds_snp_doc() {
+        // Tier-2 F7: explicit ID selection resolves the
+        // packaged document through the manifest-backed
+        // lookup, declaring both envelope variants.
+        let profiles = load_profiles(&fixture("profiles")).expect("repo profiles load");
+        let doc = resolve_explicit_doc("linux-7.0.14-x86-lifetimes-snp", &profiles, &scan_kernel())
+            .expect("ID resolves");
+        let caps: Vec<String> = doc.caps.iter().map(|cap| cap.id.clone()).collect();
+        assert!(caps.iter().any(|cap| cap == "object-lifetimes"));
+        assert!(caps.iter().any(|cap| cap == "attempt-trace"));
     }
 
     #[test]

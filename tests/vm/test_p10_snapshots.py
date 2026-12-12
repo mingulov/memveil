@@ -539,7 +539,7 @@ def test_input_digests_cover_lifetimes_profile_and_harness():
     # the harness binary beside the ordinary inputs, so the
     # host comparison binds the exact bytes the rows used.
     text = _script_text()
-    assert "profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json" in text
+    assert "profiles/linux-7.0.14-x86-lifetimes-snp.json" in text
     assert "memveil-budget-harness" in text
 
 

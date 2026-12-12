@@ -27,7 +27,7 @@ RUST_MODULE = os.path.join(
     ROOT, "src", "capture", "lifetime_resolver.rs")
 CATALOG = os.path.join(ROOT, "profiles", "exposure", "catalog.json")
 PROFILE = os.path.join(
-    ROOT, "profiles", "lifetimes", "linux-7.0.14-x86-lifetimes-snp.json")
+    ROOT, "profiles", "linux-7.0.14-x86-lifetimes-snp.json")
 MANIFEST = os.path.join(ROOT, "profiles", "manifest.txt")
 
 GOLDENS = (
@@ -207,11 +207,21 @@ def test_snp_profile_declares_lifetimes():
         doc = json.load(handle)
     caps = {cap["id"] for cap in doc["capabilities"]}
     assert "object-lifetimes" in caps
-    # The SNP lifetimes profile stays out of the scanned
-    # manifest (explicit-path selection only): default scans
-    # must never bind it, so the binding refusal keeps its
-    # default-selection meaning.
+    # The packaged route covers both envelope variants: the
+    # document also declares attempt-trace on the frozen
+    # tracepoint site, so one ordinary profile satisfies a
+    # with-legacy non-journal selection.
+    assert "attempt-trace" in caps
+    hooks = {hook["name"] for hook in doc["hooks"]}
+    assert "swiotlb:swiotlb_bounced" in hooks
+    # The manifest lists the document last, so explicit ID
+    # selection binds it while reference order never shifts.
+    # Default scans still refuse: lifetimes default-binding
+    # needs validated standing (pinned Rust-side), and this
+    # candidate document carries reference-unvalidated.
+    assert doc["status"] == "reference-unvalidated"
     with open(MANIFEST, encoding="utf-8") as handle:
         lines = [line.strip() for line in handle if line.strip()]
-    assert "linux-7.0.14-x86-lifetimes-snp.json" not in lines
-    assert "lifetimes/linux-7.0.14-x86-lifetimes-snp.json" not in lines
+    assert lines[-1] == "linux-7.0.14-x86-lifetimes-snp.json"
+    assert lines[:2] == ["linux-x86_64-7.0-reference.json",
+                         "linux-x86_64-6plus-reference.json"]

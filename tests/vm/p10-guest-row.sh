@@ -540,12 +540,12 @@ mkdir -p "$WORK" "$OUT" || fail "cannot create $WORK"
     fail "staged journal candidate missing"
 [ -f "$SHARE/profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json" ] || \
     fail "staged journal production profile missing"
-[ -f "$SHARE/profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json" ] || \
+[ -f "$SHARE/profiles/linux-7.0.14-x86-lifetimes-snp.json" ] || \
     fail "staged lifetimes SNP profile missing"
 [ -f "$SHARE/memveil-budget-harness" ] || \
     fail "staged budget harness missing"
 SNP_PROFILE_ID="linux-7.0.14-x86-journal-snp"
-LT_PROFILE_PATH="profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json"
+LT_PROFILE_PATH="profiles/linux-7.0.14-x86-lifetimes-snp.json"
 
 # 1. Identity and input digests (recorded, judged host-side).
 uname -r > "$OUT/identity-release" || fail "uname failed"
@@ -578,7 +578,7 @@ fi
         profiles/battery-profile.json profiles/manifest.txt \
         profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json \
         profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json \
-        profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json \
+        profiles/linux-7.0.14-x86-lifetimes-snp.json \
         p10-guest-row.sh scratch-expect
 ) > "$OUT/input-digests" || fail "input digest failed"
 

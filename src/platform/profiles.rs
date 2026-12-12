@@ -4065,7 +4065,11 @@ mod tests {
     #[test]
     fn parse_reference_file() {
         let ps = load_profiles(&profiles_dir()).expect("loads");
-        assert_eq!(ps.len(), 2);
+        // Tier-2 F7: the manifest lists the packaged SNP
+        // document last, after the reference documents.
+        assert_eq!(ps.len(), 3);
+        assert_eq!(ps[2].profile_id, "linux-7.0.14-x86-lifetimes-snp");
+        assert_eq!(ps[2].status, "reference-unvalidated");
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
         assert_eq!(ps[0].hooks.len(), 9);
@@ -4727,9 +4731,16 @@ mod tests {
     fn load_profiles_named_aligns() {
         let named = load_profiles_named(&profiles_dir()).expect("loads");
         assert_eq!(named.names.len(), named.profiles.len());
-        assert_eq!(named.names.len(), 2);
+        // Tier-2 F7: the packaged SNP document is the
+        // manifest tail.
+        assert_eq!(named.names.len(), 3);
         assert_eq!(named.names[0], "linux-x86_64-7.0-reference.json");
         assert_eq!(named.profiles[0].profile_id, "linux-x86_64-7.0-reference");
+        assert_eq!(named.names[2], "linux-7.0.14-x86-lifetimes-snp.json");
+        assert_eq!(
+            named.profiles[2].profile_id,
+            "linux-7.0.14-x86-lifetimes-snp"
+        );
     }
 
     #[test]

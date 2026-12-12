@@ -65,7 +65,7 @@ share/
                               staged journal candidate copy
   profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json
                               staged journal production copy
-  profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json
+  profiles/linux-7.0.14-x86-lifetimes-snp.json
                               staged lifetimes SNP copy
   memveil-budget-harness      harness binary copy (executable)
   p10-guest-row.sh            guest row script copy

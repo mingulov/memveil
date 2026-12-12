@@ -13,8 +13,8 @@
 //! ordinal identity and chronology order across CPUs.
 
 use memveil::capture::collector::{
-    ClockSource, Collector, CollectorConfig, GeomOut, KernelSource, MissOut, PollOut, SignalSource,
-    SnapOut, StatsOut,
+    ClockSource, Collector, CollectorConfig, GeomOut, KernelSource, MAP_TYPE_ARRAY,
+    MAP_TYPE_RINGBUF, MissOut, PollOut, SignalSource, SnapOut, StatsOut,
 };
 use memveil::capture::journal_capture::{JournalKernel, JournalPoll};
 use memveil::capture::lifetimes::{
@@ -25,6 +25,7 @@ use memveil::model::encode::{canonical_commitment, encode_session};
 use memveil::model::exposure::TERMINAL;
 use memveil::model::session::{Session, parse_session};
 use memveil::platform::hash::sha256_hex;
+use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
 use memveil_ebpf_common::{
@@ -50,13 +51,22 @@ impl KernelSource for IdleKernel {
     fn load(&mut self) -> OpOut {
         ok()
     }
-    fn map_info(&mut self, _name: &str) -> GeomOut {
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        // Attempt-channel geometries, so attempts-enabled
+        // captures clear the load-time gate; the leg stays
+        // idle (polls time out, stats stay zero).
+        let (map_type, key_size, value_size, max_entries) = match name {
+            "mv_counts" => (MAP_TYPE_ARRAY, 4, 8, 6),
+            "mv_attempts" => (MAP_TYPE_RINGBUF, 0, 0, 8_388_608),
+            "mv_offsets" => (MAP_TYPE_ARRAY, 4, MV_OFFSETS_TABLE_LEN as u32, 1),
+            _ => (0, 0, 0, 0),
+        };
         GeomOut {
             ok: true,
-            map_type: 0,
-            key_size: 0,
-            value_size: 0,
-            max_entries: 0,
+            map_type,
+            key_size,
+            value_size,
+            max_entries,
             message: String::new(),
         }
     }
@@ -1022,6 +1032,85 @@ fn commitment_binds_journal_block_counter() {
         first.value = first.value.wrapping_add(1);
     });
     assert_commitment_mismatch(&out, "journal.counters");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+fn mixed_attempt_config(output: &str) -> CollectorConfig {
+    let mut cfg = mixed_config(output);
+    cfg.has_attempt = true;
+    cfg
+}
+
+fn run_mixed_attempt_capture(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let record = Lifetime {
+        transition: MV_LT_LIVE,
+        dir: MV_LT_DIR_SHARE,
+        seq: 0,
+        entry_ns: 12,
+        exit_ns: 18,
+        token: 7,
+        generation: 1,
+        epoch: 0,
+        pages: 3,
+        result: 0,
+    };
+    let mut collector = Collector::new(mixed_attempt_config(out.to_str().unwrap()));
+    let mut kernel = IdleKernel;
+    let mut journal = OneJournal {
+        sent: false,
+        control: Vec::new(),
+    };
+    let mut lifetimes =
+        FixtureLifetimes::new_relative(vec![record], vec![0u64; LIFETIMES_NATIVE_COUNTERS]);
+    let mut clock = ScriptClock { now_ns: 1_000_000 };
+    let mut signal = QuietSignal;
+    let mut writer = LiveWriter::new();
+    let result = collector.run_with_journal(
+        &mut kernel,
+        &mut journal,
+        &mut lifetimes,
+        &mut clock,
+        &mut signal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    assert!(out.join("session.json").is_file());
+    assert!(out.join("events.ndjson").is_file());
+    out
+}
+
+#[test]
+fn mixed_attempt_capture_emits_031_with_verified_commitment() {
+    // Tier-2 F7: the with-legacy envelope variant
+    // (journal plus lifetimes plus attempts) captures to
+    // session 0.3.1 with a verified commitment; the
+    // attempt leg stays idle but bound.
+    let out = run_mixed_attempt_capture("f7-attempt");
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("mixed session parses");
+    assert!(session.has_journal);
+    assert!(session.has_exposure);
+    assert_eq!(session.exposure.objects.len(), 1);
+    assert_eq!(session.cap_bounce_attempts.status, "partial");
+    assert_eq!(
+        session.cap_bounce_attempts.hooks,
+        vec!["swiotlb:swiotlb_bounced".to_string()]
+    );
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 

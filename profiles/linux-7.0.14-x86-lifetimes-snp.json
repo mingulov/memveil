@@ -44,6 +44,14 @@
       "name": "fexit:set_memory_encrypted",
       "note": "Frozen tracing hook; live verification decides under this profile.",
       "signature": "int set_memory_encrypted(unsigned long addr, int numpages)"
+    },
+    {
+      "name": "swiotlb:swiotlb_bounced",
+      "kind": "tracepoint",
+      "id_path": "/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/id",
+      "format_path": "/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format",
+      "format_text": null,
+      "note": "No recorded format signature yet, so layout conformity cannot be verified under this profile."
     }
   ],
   "capabilities": [
@@ -57,6 +65,14 @@
       "id": "object-lifetimes",
       "reason": "Candidate conversion-lifetime source; live interfaces are verified per host, SNP runtime evidence is required at admission, semantics are unproven under this profile.",
       "status": "candidate"
+    },
+    {
+      "id": "attempt-trace",
+      "status": "candidate",
+      "hooks": [
+        "swiotlb:swiotlb_bounced"
+      ],
+      "reason": "Candidate collection source; availability is checked passively, semantics are unproven under this profile."
     }
   ],
   "notes": [

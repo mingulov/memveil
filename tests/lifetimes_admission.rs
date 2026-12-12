@@ -68,7 +68,7 @@ fn passing_runtime_failing_binding_refuses_before_startup() {
     assert!(env.guest.conflict.is_empty(), "fixture runtime clean");
     let out = guest.parent().expect("scratch parent").join("cap");
     let doc = repo_root()
-        .join("profiles/lifetimes/linux-7.0.14-x86-lifetimes-snp.json")
+        .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
         .to_str()
         .expect("utf-8")
         .to_string();
