@@ -1927,13 +1927,9 @@ impl Collector {
                     close.drain_ok = false;
                     break;
                 }
-                let drained = self.lifetimes_data.invalid_records.saturating_add(
-                    self.lifetimes_data
-                        .unretained
-                        .saturating_add(self.lifetimes_data.observations.len() as u64),
-                );
                 if counters.values[super::lifetimes::LT_CNT_ACTIVE] == 0
-                    && counters.values[super::lifetimes::LT_CNT_EMITTED] == drained
+                    && counters.values[super::lifetimes::LT_CNT_EMITTED]
+                        == self.lifetimes_drained()
                 {
                     queue_drained = true;
                     break;
@@ -1949,8 +1945,18 @@ impl Collector {
         if !queue_drained {
             close.drain_ok = false;
         }
+        // The final snapshot used for accounting validates
+        // like the drain sample: a nonzero ACTIVE or a
+        // changed EMITTED on this last read alone (a
+        // straggler landing after the validated sample)
+        // fails the drain leg instead of yielding complete
+        // terminal coverage.
         let final_counters = lifetimes.counters();
-        if !final_counters.ok {
+        if !final_counters.ok
+            || final_counters.values.len() != super::lifetimes::LIFETIMES_NATIVE_COUNTERS
+            || final_counters.values[super::lifetimes::LT_CNT_ACTIVE] != 0
+            || final_counters.values[super::lifetimes::LT_CNT_EMITTED] != self.lifetimes_drained()
+        {
             close.drain_ok = false;
         }
         self.lifetimes_counts = final_counters.values.clone();
@@ -2094,6 +2100,18 @@ impl Collector {
             return "journal readiness clock invalid".to_string();
         }
         String::new()
+    }
+
+    /// Records drained so far: retained observations plus
+    /// invalid/marker plus retention-overflow consumptions.
+    /// Submitted records (EMITTED) reconcile against this
+    /// count before completeness is claimed.
+    fn lifetimes_drained(&self) -> u64 {
+        self.lifetimes_data.invalid_records.saturating_add(
+            self.lifetimes_data
+                .unretained
+                .saturating_add(self.lifetimes_data.observations.len() as u64),
+        )
     }
 
     /// Poll one lifetimes record into retention; "" continues.

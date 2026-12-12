@@ -934,6 +934,12 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
         depth: 0,
         reserved: 0,
     };
+    // A matched exit stays counted as active through
+    // submission: the release below runs only after the
+    // transition and the ring submission complete, so an
+    // ACTIVE==0 sample proves no matched exit is still
+    // between pairing and submission.
+    let mut held = false;
     if mv_key(epoch, &mut key) != 0 {
         if let Some(task) = MV_LT_TASKS.get_ptr_mut(&key) {
             if unsafe { (*task).depth } != 0 {
@@ -960,7 +966,7 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
                             work.bound_token = op_token;
                             work.bound_generation = op_generation;
                             if MV_LT_OPS.remove(&key).is_ok() {
-                                mv_release();
+                                held = true;
                                 work.matched = 1;
                             } else {
                                 unsafe { mv_poison(&mut key, task) };
@@ -985,6 +991,9 @@ fn mv_exit(direction: u32, addr: u64, pages: i32, result: i32) {
     });
     mv_transition(&mut work);
     mv_submit(&work);
+    if held {
+        mv_release();
+    }
 }
 
 /// fentry on `set_memory_decrypted`: retain one share operation.
