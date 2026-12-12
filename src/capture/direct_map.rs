@@ -501,6 +501,23 @@ pub fn reconcile_traversals(
         .collect()
 }
 
+/// Exact enc-marked-slot delta between two stored sides for the
+/// lifetimes directional cross-check: `Some` only when both sides
+/// are complete and gapless (the reconciler's exactness rule,
+/// reused rather than restated), else `None` (unknown, never
+/// netted partials).
+pub fn enc_marked_delta(baseline: &TraversalRecord, close: &TraversalRecord) -> Option<i64> {
+    reconcile_traversals(
+        &baseline.outcome,
+        &close.outcome,
+        &baseline.evidence_id,
+        &close.evidence_id,
+    )
+    .into_iter()
+    .find(|delta| delta.class_id == "direct-enc-marked-slots")
+    .and_then(|delta| delta.delta)
+}
+
 /// Match one traversal sample to its coverage row by window:
 /// coverages carry no sample handle, so the closed window
 /// bounds join the two (windows are the frozen join keys).
@@ -1306,7 +1323,11 @@ fn run_chunk(bpf: &mut aya::Ebpf, input: &[u8; 64]) -> Result<u32, ()> {
 /// Loader-event latch: set once the first sweep allocates.
 static DIRECT_MAP_MARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Emit the direct-map entry marker exactly once per flag.
+/// Emit the direct-map entry marker exactly once per flag,
+/// through the shared loader-entry wrapper: transient sweeps
+/// (baseline, then close) carry one per-process marker, and the
+/// once-latch keeps the wrapper's every-call emission to the
+/// first allocation.
 fn mark_direct_map_once(
     marked: &std::sync::atomic::AtomicBool,
     sink: &mut dyn std::io::Write,
@@ -1316,7 +1337,12 @@ fn mark_direct_map_once(
         return;
     }
     if !marked.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        super::budget::emit_marker(sink, super::budget::BudgetLoader::DirectMap);
+        super::budget::enter_loader(
+            super::budget::BudgetLoader::DirectMap,
+            sink,
+            diagnostic,
+            || {},
+        );
     }
 }
 

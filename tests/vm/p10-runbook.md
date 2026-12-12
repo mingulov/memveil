@@ -491,7 +491,7 @@ short pointer so the kernel command line never truncates.
   for classified refusals, so `profile`-coded and journal
   refusals show their diagnostic text with no `code:` line):
   unwired ids (`dma-paths`, `shared-buffers`,
-  `object-lifetimes`, `host-interfaces`) standalone and
+  `host-interfaces`) standalone and
   mixed refuse `code: no-record-channel`;
   `exposure-context` selects and records (the admitted
   `context` row doubles as its positive control);

@@ -2,16 +2,18 @@
 //! Object-lifetimes resolver: normalized transitions plus journal
 //! corroboration into qualified identity lines.
 //!
-//! The resolver is pure userspace over three inputs: normalized
-//! lifetime transitions (the `lifetimes` wire decode), journal
-//! result corroboration (epoch, direction, pages, interval, native
-//! result, evidence id), and the capture window. It emits
-//! [`ExposureObject`] lines keyed by `(token, generation)` plus one
-//! [`ExposureFact`] detail line per resolved transition. Offline
-//! replay stays in `analysis::exposure_lineage`; this module
-//! mirrors its contract (reuse ⇒ new generation, ambiguous joins
-//! fail, capture-end ≠ teardown, failed restore ⇒ quarantine)
-//! over live capture inputs instead of duplicating it.
+//! The resolver is pure userspace over normalized lifetime
+//! transitions (the `lifetimes` wire decode), journal result
+//! corroboration (epoch, direction, pages, interval, native
+//! result, evidence id), the capture window, and the census
+//! interval fallback (co-recorded sample windows plus the
+//! traversal enc-marked delta). It emits [`ExposureObject`]
+//! lines keyed by `(token, generation)` plus one [`ExposureFact`]
+//! detail line per resolved transition. Offline replay stays in
+//! `analysis::exposure_lineage`; this module mirrors its contract
+//! (reuse ⇒ new generation, ambiguous joins fail, capture-end ≠
+//! teardown, failed restore ⇒ quarantine) over live capture
+//! inputs instead of duplicating it.
 //!
 //! Join rule (exact, no tolerance): an observation links a journal
 //! row iff same `(epoch, direction, pages)`, overlapping
@@ -22,10 +24,17 @@
 //! wire-derived status and no journal citation. Journal-only input
 //! mints no line. Out-of-window observations drop counted, never
 //! silently.
+//!
+//! Census reconciliation (interval fallback): an object span
+//! inside a co-recorded sample window cites that sample's
+//! evidence id (temporal co-location only, never observation
+//! proof), and the directional cross-check (net shares against
+//! the enc-marked delta sign) reports `consistent`, `diverged`,
+//! or `unknown`. Diverged never forces either side.
 
 use crate::model::exposure::{
     ChannelQuality, ExpectedBoundary, ExposureFact, ExposureObject, Maybe, Quality, Uncertainty,
-    example_quality,
+    example_quality, is_opaque_id,
 };
 use std::collections::BTreeMap;
 
@@ -105,6 +114,17 @@ pub struct JournalCorroboration {
     pub evidence_id: String,
 }
 
+/// One co-recorded census sample window for containment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CensusWindow {
+    /// Sample start in nanoseconds (capture clock).
+    pub start_ns: u64,
+    /// Sample end in nanoseconds (capture clock).
+    pub end_ns: u64,
+    /// Session-unique sample handle cited on containment.
+    pub evidence_id: String,
+}
+
 /// Resolver input for one capture window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolverInput {
@@ -118,7 +138,22 @@ pub struct ResolverInput {
     pub window_end_ns: u64,
     /// True when any counter-indicated loss struck the window.
     pub transport_loss: bool,
+    /// Co-recorded census sample windows (empty when census did
+    /// not co-record or close ran before census completed).
+    pub census_windows: Vec<CensusWindow>,
+    /// Exact traversal enc-marked-slot delta over the capture;
+    /// `None` when either side is incomplete (unknown, never a
+    /// netted partial).
+    pub enc_delta: Option<i64>,
 }
+
+/// Directional cross-check verdict: both sides agree.
+pub const CROSSCHECK_CONSISTENT: &str = "consistent";
+/// Directional cross-check verdict: sides disagree (failure
+/// evidence, never a proved transition).
+pub const CROSSCHECK_DIVERGED: &str = "diverged";
+/// Directional cross-check verdict: no enc delta to judge by.
+pub const CROSSCHECK_UNKNOWN: &str = "unknown";
 
 /// Resolved identity lines plus detail facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +164,8 @@ pub struct ResolvedLifetimes {
     pub facts: Vec<ExposureFact>,
     /// Observations dropped outside the window.
     pub dropped_out_of_window: u64,
+    /// Directional cross-check verdict over kept observations.
+    pub crosscheck: String,
 }
 
 /// Session-opaque token rendering.
@@ -183,6 +220,31 @@ fn back_candidates<'a>(
                 && overlaps(obs.entry_ns, obs.exit_ns, row.entry_ns, row.exit_ns)
         })
         .collect()
+}
+
+/// Directional cross-check over kept observations: shares clear
+/// enc markings and restores set them, so net shares and the enc
+/// delta carry opposite signs when both sides agree. Unknown
+/// directions never move the net; a missing delta stays unknown.
+fn crosscheck_verdict(kept: &[&LifetimeObservation], enc_delta: Option<i64>) -> String {
+    let mut net: i64 = 0;
+    for obs in kept {
+        if obs.direction == LT_DIR_SHARE {
+            net = net.saturating_add(1);
+        } else if obs.direction == LT_DIR_RESTORE {
+            net = net.saturating_sub(1);
+        }
+    }
+    match enc_delta {
+        None => CROSSCHECK_UNKNOWN.to_string(),
+        Some(delta) => {
+            if net.signum() == -delta.signum() {
+                CROSSCHECK_CONSISTENT.to_string()
+            } else {
+                CROSSCHECK_DIVERGED.to_string()
+            }
+        }
+    }
 }
 
 /// Per-fact quality: clean windows measure zero loss; transport
@@ -329,6 +391,20 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
                 evidence.push(id.clone());
             }
         }
+        // Census containment: the line span inside a sample
+        // window cites that sample (temporal co-location only).
+        // Invalid handles never cite; each sample cites once.
+        let span_start = rows.iter().map(|obs| obs.entry_ns).min().unwrap_or(0);
+        let span_end = rows.iter().map(|obs| obs.exit_ns).max().unwrap_or(0);
+        for window in &input.census_windows {
+            if window.start_ns <= span_start
+                && span_end <= window.end_ns
+                && is_opaque_id(&window.evidence_id)
+                && !evidence.contains(&window.evidence_id)
+            {
+                evidence.push(window.evidence_id.clone());
+            }
+        }
         let expected_boundary = if state == LT_STATE_STEADY {
             None
         } else {
@@ -359,10 +435,12 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
     // per line iterate by seq); restore ring order for mixed
     // lines by stable rules: the producer feeds ring order and
     // tests pin per-line order only.
+    let crosscheck = crosscheck_verdict(&kept, input.enc_delta);
     ResolvedLifetimes {
         objects,
         facts,
         dropped_out_of_window: dropped,
+        crosscheck,
     }
 }
 
@@ -402,6 +480,8 @@ mod tests {
             window_start_ns: 50,
             window_end_ns: 1000,
             transport_loss: false,
+            census_windows: Vec::new(),
+            enc_delta: None,
         }
     }
 
@@ -453,5 +533,41 @@ mod tests {
         assert_eq!(out.facts[0].observed_uncertainty, 50);
         assert_eq!(out.facts[0].semantics, "lifecycle");
         assert_eq!(out.facts[0].caller_class, "unobserved");
+    }
+
+    #[test]
+    fn invalid_sample_handles_never_cite() {
+        let mut with_census = input(vec![obs(7, 1, 0, LT_LIVE, LT_DIR_SHARE, 100, 150, 0)]);
+        with_census.census_windows = vec![
+            CensusWindow {
+                start_ns: 50,
+                end_ns: 1000,
+                evidence_id: String::new(),
+            },
+            CensusWindow {
+                start_ns: 50,
+                end_ns: 1000,
+                evidence_id: "not an id!".to_string(),
+            },
+            CensusWindow {
+                start_ns: 50,
+                end_ns: 1000,
+                evidence_id: "census-sweep-bytes".to_string(),
+            },
+        ];
+        let out = resolve_lifetimes(&with_census);
+        assert_eq!(
+            out.objects[0].state_evidence,
+            vec!["lt-7-1-0".to_string(), "census-sweep-bytes".to_string()]
+        );
+    }
+
+    #[test]
+    fn unknown_directions_never_move_the_net() {
+        let mut input = input(vec![obs(7, 1, 0, LT_LIVE, 9, 100, 150, 0)]);
+        input.enc_delta = Some(0);
+        assert_eq!(resolve_lifetimes(&input).crosscheck, "consistent");
+        input.enc_delta = Some(3);
+        assert_eq!(resolve_lifetimes(&input).crosscheck, "diverged");
     }
 }

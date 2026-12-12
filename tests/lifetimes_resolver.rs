@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Object-lifetimes resolver tests: the Step-2 RED pins.
+//! Object-lifetimes resolver tests: identity-contract pins.
 //!
-//! Each test drives the real resolver over synthetic observations
-//! (no producer exists yet, so the suite fails to build until the
-//! resolver lands): reused address ⇒ new generation, aliased
+//! Each test drives the real resolver over synthetic observations:
+//! reused address ⇒ new generation, aliased
 //! re-store ⇒ one chain, capture-end ≠ teardown, failed restore
 //! ⇒ quarantined/unknown, journal-only ⇒ no private/shared state,
 //! plus the exact-join controls (singleton link, contradiction
@@ -248,7 +247,8 @@ fn census_containment_cites_sample_windows() {
     let out = resolve_lifetimes(&with_census);
     let wide = line(&out, "lt-7", 1);
     assert!(
-        wide.state_evidence.contains(&"census-sweep-bytes".to_string()),
+        wide.state_evidence
+            .contains(&"census-sweep-bytes".to_string()),
         "wide span cites the covering sweep: {:?}",
         wide.state_evidence
     );

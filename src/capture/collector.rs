@@ -36,7 +36,7 @@ use super::lifecycle::{
     normalize_copy_event, normalize_lifecycle_event,
 };
 use super::lifetime_resolver::{
-    JournalCorroboration, ResolvedLifetimes, ResolverInput, resolve_lifetimes,
+    CensusWindow, JournalCorroboration, ResolvedLifetimes, ResolverInput, resolve_lifetimes,
 };
 use super::lifetimes::{
     LifetimesCapture, LifetimesKernel, NativeLifetimes, build_lifetimes_coverage,
@@ -1831,7 +1831,9 @@ impl Collector {
     /// Resolve retained observations against tapped journal
     /// corroboration over the capture window. The end bound is
     /// open: close runs before the final window end exists,
-    /// and the reader enforces the true end on replay.
+    /// and the reader enforces the true end on replay. Census
+    /// inputs stay empty here (close runs before census
+    /// completes); assembly reconciles once samples exist.
     fn resolve_lifetimes(&mut self) {
         let input = ResolverInput {
             observations: self.lifetimes_data.observations.clone(),
@@ -1839,6 +1841,8 @@ impl Collector {
             window_start_ns: self.attach_ns,
             window_end_ns: u64::MAX,
             transport_loss: self.lifetimes_data.transport_loss,
+            census_windows: Vec::new(),
+            enc_delta: None,
         };
         self.lifetimes_resolved = Some(resolve_lifetimes(&input));
     }
@@ -1856,7 +1860,6 @@ impl Collector {
             return;
         }
         let begun = writer.group_begin();
-        eprintln!("DBG emit: begun={}", begun.ok);
         if !begun.ok {
             self.result_state = "unfinalizable".to_string();
             return;
@@ -6434,15 +6437,51 @@ impl Collector {
                 out.has_exposure = true;
                 out.exposure.sources.push(coverage);
             } else {
+                // Census reconciliation (interval fallback):
+                // census samples assemble before this block, so
+                // their windows read here; the enc delta needs
+                // both stored traversal sides. Without census the
+                // close-time resolution stands unchanged; with
+                // census the resolution re-runs deterministically
+                // (same observations, journal, window, and loss:
+                // only containment references and the verdict
+                // differ) and the verdict persists as one bounded
+                // evidence item. Diverged never forces either side.
+                let census_windows: Vec<CensusWindow> = out
+                    .exposure
+                    .samples
+                    .iter()
+                    .filter(|sample| {
+                        sample.source_id == SWEEP_SOURCE_ID
+                            || sample.source_id == direct_map::TRAVERSAL_SOURCE_ID
+                    })
+                    .map(|sample| CensusWindow {
+                        start_ns: sample.start_time,
+                        end_ns: sample.end_time,
+                        evidence_id: sample.sample_id.clone(),
+                    })
+                    .collect();
+                let enc_delta = match self.direct_map.as_ref() {
+                    Some(stored) => match (stored.baseline.as_ref(), stored.close.as_ref()) {
+                        (Some(baseline), Some(close)) => {
+                            direct_map::enc_marked_delta(baseline, close)
+                        }
+                        _ => None,
+                    },
+                    None => None,
+                };
+                let census_present = !census_windows.is_empty() || enc_delta.is_some();
                 let resolved = match self.lifetimes_resolved.clone() {
-                    Some(resolved) => resolved,
-                    None => {
+                    Some(resolved) if !census_present => resolved,
+                    _ => {
                         let input = ResolverInput {
                             observations: self.lifetimes_data.observations.clone(),
                             journal: self.lifetimes_data.journal.clone(),
                             window_start_ns: self.attach_ns,
                             window_end_ns: u64::MAX,
                             transport_loss: self.lifetimes_data.transport_loss,
+                            census_windows,
+                            enc_delta,
                         };
                         resolve_lifetimes(&input)
                     }
@@ -6456,7 +6495,15 @@ impl Collector {
                 );
                 out.has_exposure = true;
                 out.exposure.sources.push(coverage);
+                let verdict = resolved.crosscheck.clone();
                 out.exposure.objects.extend(resolved.objects);
+                if census_present {
+                    out.evidence.push(EvidenceItem {
+                        item_type: "lifetimes-census-crosscheck".to_string(),
+                        source: "object-lineage".to_string(),
+                        interpretation: truncate_text(&verdict, 512),
+                    });
+                }
                 let loss = self.lifetimes_data.invalid_records + self.lifetimes_data.unretained;
                 if loss > 0 {
                     Self::provenance(&mut out, "object-lineage", &format!("invalid={loss}"));

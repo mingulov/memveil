@@ -86,9 +86,9 @@ fn mixed_lifetimes_routes_to_journal_leg_first() {
     );
     assert_eq!(out.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    // The journal leg refuses diagnostic-only (B2-frozen shape: no
-    // `code:` line); the mixed-envelope refusal is retired for
-    // this selection only.
+    // The journal leg refuses diagnostic-only (frozen journal
+    // shape: no `code:` line); the mixed-envelope refusal is
+    // retired for this selection only.
     assert!(
         stderr.contains("memveil record: journal_profile_not_admitted"),
         "stderr: {stderr}"
