@@ -50,7 +50,9 @@ use aya_ebpf::{
 #[allow(dead_code)]
 mod common;
 
-use crate::common::{count_cas, count_fetch_add, count_or, func_arg_cnt};
+use crate::common::{
+    count_cas, count_fetch_add, count_or, func_arg_cnt, slot_load, slot_store,
+};
 
 /// MVLT wire magic (`MVLT` in ASCII).
 const MV_LT_MAGIC: u32 = 0x544C_564D;
@@ -343,7 +345,7 @@ fn mv_overlap() {
 unsafe fn mv_range_lock(row: *mut LtRange, out: *mut u32) -> u64 {
     let pair = unsafe { core::ptr::addr_of_mut!((*row).status) as *mut u64 };
     for _ in 0..MV_LT_LOCK_RETRIES {
-        let seen = unsafe { core::ptr::read_volatile(pair) };
+        let seen = unsafe { slot_load(pair) };
         if (seen >> 32) != 0 {
             continue;
         }
@@ -368,7 +370,7 @@ unsafe fn mv_range_lock(row: *mut LtRange, out: *mut u32) -> u64 {
 #[inline(never)]
 unsafe fn mv_range_unlock(row: *mut LtRange, status: u32) {
     let pair = unsafe { core::ptr::addr_of_mut!((*row).status) as *mut u64 };
-    let seen = unsafe { core::ptr::read_volatile(pair) };
+    let seen = unsafe { slot_load(pair) };
     let _ = unsafe { count_cas(pair, seen, u64::from(status)) };
 }
 
@@ -481,7 +483,7 @@ unsafe fn mv_range_join(
         return 0;
     }
     let token = unsafe { (*row).token };
-    let generation = unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*row).generation)) };
+    let generation = unsafe { slot_load(core::ptr::addr_of!((*row).generation)) };
     let terminal = status == MV_LT_RELEASED as u32 || status == MV_LT_QUARANTINED_OUT as u32;
     if direction == MV_LT_DIR_SHARE && terminal {
         if generation == u64::MAX {
@@ -490,7 +492,7 @@ unsafe fn mv_range_join(
             return 0;
         }
         unsafe {
-            core::ptr::write_volatile(
+            slot_store(
                 core::ptr::addr_of_mut!((*row).generation),
                 generation + 1,
             )
@@ -804,7 +806,7 @@ fn mv_transition(work: *mut LtExit) {
         return;
     }
     let token = unsafe { (*row).token };
-    let generation = unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*row).generation)) };
+    let generation = unsafe { slot_load(core::ptr::addr_of!((*row).generation)) };
     if matched != 0 && (bound_token != token || bound_generation != generation) {
         // The bound generation advanced after this entry:
         // refuse the update and quarantine the bound
