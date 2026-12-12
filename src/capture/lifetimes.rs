@@ -699,8 +699,8 @@ impl FixtureLifetimes {
     }
 
     /// Script records with entry/exit as offsets from the
-    /// installed control start (epochs rebase onto the
-    /// installed control epoch).
+    /// admission-open control start (epochs rebase onto
+    /// the admission-open control epoch).
     pub fn new_relative(records: Vec<Lifetime>, counters: Vec<u64>) -> Self {
         Self {
             records,
@@ -746,13 +746,21 @@ impl LifetimesKernel for FixtureLifetimes {
     }
 
     fn control(&mut self, value: &[u8]) -> OpOut {
+        // Relative fixtures anchor to the admission-open
+        // control block: records emit while admission is
+        // open, so close-time rewrites (which restate the
+        // attach frame) must not move the anchor.
         if self.open && value.len() == CONTROL_LEN {
-            let mut epoch = [0u8; 8];
-            let mut base = [0u8; 8];
-            epoch.copy_from_slice(&value[0..8]);
-            base.copy_from_slice(&value[8..16]);
-            self.epoch = u64::from_le_bytes(epoch);
-            self.base_ns = u64::from_le_bytes(base);
+            let mut open = [0u8; 8];
+            open.copy_from_slice(&value[24..32]);
+            if u64::from_le_bytes(open) != 0 {
+                let mut epoch = [0u8; 8];
+                let mut base = [0u8; 8];
+                epoch.copy_from_slice(&value[0..8]);
+                base.copy_from_slice(&value[8..16]);
+                self.epoch = u64::from_le_bytes(epoch);
+                self.base_ns = u64::from_le_bytes(base);
+            }
         }
         OpOut {
             ok: self.open && value.len() == CONTROL_LEN,

@@ -1374,6 +1374,134 @@ fn mixed_capture_emits_031_with_verified_commitment() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
+fn run_mixed_capture_with_lt<J: JournalKernel, L: LifetimesKernel>(
+    tag: &str,
+    journal: &mut J,
+    lifetimes: &mut L,
+) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-ltcap-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("run");
+    let mut collector = Collector::new(mixed_config(out.to_str().unwrap()));
+    let mut kernel = IdleKernel;
+    let mut clock = ScriptClock { now_ns: 1_000_000 };
+    let mut signal = QuietSignal;
+    let mut writer = LiveWriter::new();
+    let result = collector.run_with_journal(
+        &mut kernel,
+        journal,
+        lifetimes,
+        &mut clock,
+        &mut signal,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    out
+}
+
+#[test]
+fn lifetime_bounds_exclude_blind_edges_in_mixed_capture() {
+    // Tier-2 r2 R2-F1: the lifetimes coverage row spans
+    // lifetime observation, never the session. A mixed
+    // capture resolving absolute observations across both
+    // blind edges (attach-to-open, close-to-finalization)
+    // drops every observation outside the stamped control
+    // transitions and keeps the row strictly inside the
+    // session window.
+    let mut records = Vec::new();
+    for i in 0..101u64 {
+        let exit_ns = i * 100_000_000;
+        records.push(Lifetime {
+            transition: MV_LT_LIVE,
+            dir: MV_LT_DIR_SHARE,
+            seq: i,
+            entry_ns: exit_ns.saturating_sub(10),
+            exit_ns,
+            token: 1000 + i,
+            generation: 1,
+            epoch: 0,
+            pages: 3,
+            result: 0,
+        });
+    }
+    let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    counters[LT_CNT_EMITTED] = records.len() as u64;
+    let mut lifetimes = FixtureLifetimes::new(records, counters);
+    let mut journal = OneJournal {
+        sent: false,
+        control: Vec::new(),
+    };
+    let out = run_mixed_capture_with_lt("r2f1-bounds", &mut journal, &mut lifetimes);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("lifetimes session parses");
+    let row = session
+        .exposure
+        .sources
+        .iter()
+        .find(|row| row.source_id == "object-lineage")
+        .expect("lifetimes row persists");
+    assert!(
+        row.window_start_ns > session.window_start_ns,
+        "lead blind edge excluded: row {} vs session {}",
+        row.window_start_ns,
+        session.window_start_ns
+    );
+    assert!(
+        row.window_end_ns < session.window_end_ns,
+        "trail blind edge excluded: row {} vs session {}",
+        row.window_end_ns,
+        session.window_end_ns
+    );
+    let inside: Vec<u64> = (0..101u64)
+        .filter(|i| {
+            let exit = i * 100_000_000;
+            exit >= row.window_start_ns && exit < row.window_end_ns
+        })
+        .collect();
+    let dropped = session
+        .evidence
+        .iter()
+        .find(|item| {
+            item.item_type == "provenance"
+                && item.source == "object-lineage"
+                && item.interpretation.starts_with("dropped_out_of_window=")
+        })
+        .expect("window drops persist");
+    assert_eq!(
+        dropped.interpretation,
+        format!("dropped_out_of_window={}", 101 - inside.len()),
+        "both edges drop counted"
+    );
+    assert_eq!(
+        session.exposure.objects.len(),
+        inside.len(),
+        "only in-window observations resolve"
+    );
+    let mut want: Vec<String> = inside.iter().map(|i| format!("lt-{}", 1000 + i)).collect();
+    want.sort();
+    let mut got: Vec<String> = session
+        .exposure
+        .objects
+        .iter()
+        .map(|object| object.object_token.clone())
+        .collect();
+    got.sort();
+    assert_eq!(got, want, "no blind-edge object persists");
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
 fn seal_fixture(name: &str, tag: &str) -> PathBuf {
     // Seal a v1-only reader fixture with a valid commitment:
     // parse, canonically seal, re-encode, stage beside the

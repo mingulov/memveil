@@ -960,6 +960,8 @@ pub struct Collector {
     lifetimes_resolved: Option<ResolvedLifetimes>,
     lifetimes_emit_failed: bool,
     assembling_checkpoint: bool,
+    lifetimes_open_ns: u64,
+    lifetimes_close_ns: u64,
 }
 
 /// Bounded admission-close drain budget in nanoseconds.
@@ -1238,6 +1240,8 @@ impl Collector {
             lifetimes_resolved: None,
             lifetimes_emit_failed: false,
             assembling_checkpoint: false,
+            lifetimes_open_ns: 0,
+            lifetimes_close_ns: 0,
         }
     }
 
@@ -1835,6 +1839,10 @@ impl Collector {
             false,
             true,
         ));
+        // Stamp the lifetime observation close from the
+        // control transition: the boundary holds even when
+        // the write itself failed (health carries that).
+        self.lifetimes_close_ns = close_ns;
         let close_ns = clock.now();
         // Close health grades the persisted coverage: control
         // covers both control writes, drain covers record and
@@ -1965,17 +1973,18 @@ impl Collector {
     }
 
     /// Resolve retained observations against tapped journal
-    /// corroboration over the capture window. The end bound is
-    /// open: close runs before the final window end exists,
-    /// and the reader enforces the true end on replay. Census
-    /// inputs stay empty here (close runs before census
+    /// corroboration over the lifetime observation window.
+    /// Close runs before the final window end exists, but
+    /// the close stamp does exist, and the reader still
+    /// enforces the session window on replay. Census inputs
+    /// stay empty here (close runs before census
     /// completes); assembly reconciles once samples exist.
     fn resolve_lifetimes(&mut self) {
         let input = ResolverInput {
             observations: self.lifetimes_data.observations.clone(),
             journal: self.lifetimes_data.journal.clone(),
-            window_start_ns: self.attach_ns,
-            window_end_ns: u64::MAX,
+            window_start_ns: self.lifetimes_window_start(),
+            window_end_ns: self.lifetimes_window_end(u64::MAX),
             transport_loss: self.lifetimes_data.transport_loss,
             census_windows: Vec::new(),
             enc_delta: None,
@@ -2144,7 +2153,32 @@ impl Collector {
         if !lifetimes.control(&control).ok {
             return "lifetimes readiness control failed".to_string();
         }
+        // Stamp the lifetime observation opening from the
+        // control transition the probe now enforces.
+        self.lifetimes_open_ns = start;
         String::new()
+    }
+
+    /// Lifetime observation start: the stamped
+    /// admission-open, or the session attach while unstamped
+    /// (pre-open checkpoints).
+    fn lifetimes_window_start(&self) -> u64 {
+        if self.lifetimes_open_ns != 0 {
+            self.lifetimes_open_ns
+        } else {
+            self.attach_ns
+        }
+    }
+
+    /// Lifetime observation end: the stamped close, or the
+    /// caller fallback while unstamped (mid-run
+    /// checkpoints assemble before close exists).
+    fn lifetimes_window_end(&self, fallback: u64) -> u64 {
+        if self.lifetimes_close_ns != 0 {
+            self.lifetimes_close_ns
+        } else {
+            fallback
+        }
     }
 
     /// Clean rollback after a pre-readiness failure.
@@ -6625,14 +6659,16 @@ impl Collector {
                     None => None,
                 };
                 let census_present = !census_windows.is_empty() || enc_delta.is_some();
+                // Re-resolution reuses the lifetime observation
+                // window, never the session window.
                 let resolved = match self.lifetimes_resolved.clone() {
                     Some(resolved) if !census_present => resolved,
                     _ => {
                         let input = ResolverInput {
                             observations: self.lifetimes_data.observations.clone(),
                             journal: self.lifetimes_data.journal.clone(),
-                            window_start_ns: self.attach_ns,
-                            window_end_ns: u64::MAX,
+                            window_start_ns: self.lifetimes_window_start(),
+                            window_end_ns: self.lifetimes_window_end(u64::MAX),
                             transport_loss: self.lifetimes_data.transport_loss,
                             census_windows,
                             enc_delta,
@@ -6640,11 +6676,14 @@ impl Collector {
                         resolve_lifetimes(&input)
                     }
                 };
+                // The row spans lifetime observation, not the
+                // session: stamped control transitions while
+                // they exist, session frame only before.
                 let coverage = build_lifetimes_coverage(
                     &self.cfg.lifetimes_profile,
                     &self.cfg.lifetimes_cell,
-                    self.attach_ns,
-                    self.end_ns,
+                    self.lifetimes_window_start(),
+                    self.lifetimes_window_end(self.end_ns),
                     &self.lifetimes_data,
                     &self.lifetimes_close,
                 );
