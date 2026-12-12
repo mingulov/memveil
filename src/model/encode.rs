@@ -830,7 +830,12 @@ fn put_canonical_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<()
     buf.push(b',');
     put_key(buf, "counts")?;
     buf.push(b'[');
-    for (i, (name, value)) in sample.counts.iter().enumerate() {
+    // Canonical order sorts by counter name, mirroring the
+    // document encoder: the verifier recomputes over parsed
+    // (sorted) order, so the seal must sort too.
+    let mut counts = sample.counts.clone();
+    counts.sort_by(|left, right| left.0.cmp(&right.0));
+    for (i, (name, value)) in counts.iter().enumerate() {
         if i > 0 {
             buf.push(b',');
         }
