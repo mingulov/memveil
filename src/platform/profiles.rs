@@ -2039,7 +2039,7 @@ fn live_unknown_code(reason: String, code: &str) -> LiveVerdict {
 /// kernel cannot serve tracing), denial reports unknown,
 /// and bytes failing the health check report unknown
 /// with the health code.
-fn read_live_btf(reader: &EvidenceReader, btf: &mut Vec<u8>) -> LiveVerdict {
+pub(crate) fn read_live_btf(reader: &EvidenceReader, btf: &mut Vec<u8>) -> LiveVerdict {
     let st = file_state(reader, "/sys/kernel/btf/vmlinux");
     if st == EVIDENCE_ABSENT {
         return live_refuse_code(

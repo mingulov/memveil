@@ -33,6 +33,125 @@ fn copy_tree(src: &std::path::Path, dest: &std::path::Path) {
 /// lifetimes binding: the proven scan layout (kernel gate
 /// passes, fixture BTF carries no set_memory_* functions)
 /// plus release, SNP cpu flags, and the SEV guest node.
+/// Minimal synthetic BTF: both `set_memory_*` frozen
+/// signatures plus `task_struct`, with or without the
+/// `start_boottime` member. Enough for the live
+/// signature leg to clear while the layout leg pivots on
+/// the member knob.
+fn fixture_btf(start_boottime: bool) -> Vec<u8> {
+    fn u16(v: u16, out: &mut Vec<u8>) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32(v: u32, out: &mut Vec<u8>) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    // String section: NUL-prefixed, health-checked.
+    let strings: &[&str] = &[
+        "int",
+        "unsigned long",
+        "unsigned long long",
+        "addr",
+        "numpages",
+        "set_memory_encrypted",
+        "set_memory_decrypted",
+        "task_struct",
+        "start_boottime",
+    ];
+    let mut str_offs = Vec::new();
+    let mut strtab = vec![0u8];
+    for word in strings {
+        str_offs.push(strtab.len() as u32);
+        strtab.extend_from_slice(word.as_bytes());
+        strtab.push(0);
+    }
+    // Type section: two wrapper FUNCs over one shared
+    // prototype, plus the task struct with or without the
+    // birth member.
+    let mut types = Vec::new();
+    // 1: INT int.
+    u32(str_offs[0], &mut types);
+    u32(0x0100_0000, &mut types);
+    u32(4, &mut types);
+    u32(0x0100_0020, &mut types);
+    // 2: INT unsigned long.
+    u32(str_offs[1], &mut types);
+    u32(0x0100_0000, &mut types);
+    u32(8, &mut types);
+    u32(0x40, &mut types);
+    // 3: INT unsigned long long.
+    u32(str_offs[2], &mut types);
+    u32(0x0100_0000, &mut types);
+    u32(8, &mut types);
+    u32(0x40, &mut types);
+    // 4: PROTO int (unsigned long, int).
+    u32(0, &mut types);
+    u32(0x0d00_0002, &mut types);
+    u32(1, &mut types);
+    u32(str_offs[3], &mut types);
+    u32(2, &mut types);
+    u32(str_offs[4], &mut types);
+    u32(1, &mut types);
+    // 5: FUNC set_memory_encrypted.
+    u32(str_offs[5], &mut types);
+    u32(0x0c00_0000, &mut types);
+    u32(4, &mut types);
+    // 6: FUNC set_memory_decrypted.
+    u32(str_offs[6], &mut types);
+    u32(0x0c00_0000, &mut types);
+    u32(4, &mut types);
+    // 7: STRUCT task_struct.
+    u32(str_offs[7], &mut types);
+    u32(
+        if start_boottime {
+            0x0400_0001
+        } else {
+            0x0400_0000
+        },
+        &mut types,
+    );
+    u32(512, &mut types);
+    if start_boottime {
+        u32(str_offs[8], &mut types);
+        u32(3, &mut types);
+        u32(3200, &mut types);
+    }
+    let mut out = Vec::new();
+    u16(0xeb9f, &mut out);
+    out.push(1);
+    out.push(0);
+    u32(24, &mut out);
+    u32(0, &mut out);
+    u32(types.len() as u32, &mut out);
+    u32(types.len() as u32, &mut out);
+    u32(strtab.len() as u32, &mut out);
+    out.extend_from_slice(&types);
+    out.extend_from_slice(&strtab);
+    out
+}
+
+/// SNP guest root whose BTF carries good wrapper
+/// signatures (the live signature leg clears) with the
+/// `start_boottime` member present or not.
+fn snp_good_binding_root(tag: &str, start_boottime: bool) -> std::path::PathBuf {
+    let root = snp_failing_binding_root(tag);
+    std::fs::write(
+        root.join("sys/kernel/btf/vmlinux"),
+        fixture_btf(start_boottime),
+    )
+    .expect("fixture BTF writes");
+    let tracing = root.join("sys/kernel/tracing");
+    std::fs::create_dir_all(&tracing).expect("tracefs dir");
+    std::fs::write(
+        tracing.join("available_filter_functions"),
+        "set_memory_encrypted\nset_memory_decrypted\n",
+    )
+    .expect("filter functions write");
+    let sys = root.join("proc/sys/kernel");
+    std::fs::create_dir_all(&sys).expect("sys dir");
+    std::fs::write(sys.join("ftrace_enabled"), "1").expect("ftrace flag writes");
+    root
+}
+
 fn snp_failing_binding_root(tag: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!("memveil-ltadm-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -91,6 +210,53 @@ fn passing_runtime_failing_binding_refuses_before_startup() {
     assert!(
         result.diagnostic.contains("live check failed"),
         "binding leg refuses: {}",
+        result.diagnostic
+    );
+    assert!(!out.exists(), "zero output");
+    let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
+}
+
+#[test]
+fn missing_task_member_refuses_binding_before_loader() {
+    // Tier-2 r2 F5-reopen: wrapper signatures clear and the
+    // SNP runtime passes, but task_struct lacks
+    // start_boottime. The passive layout preflight refuses
+    // case (i) before runtime admission and startup: exit
+    // 3, the binding code, no output, and zero loader
+    // calls. Loaders run only inside startup after
+    // admission, so an exit-3 refusal proves no loader
+    // entry; any loader attempt would fail loudly
+    // unprivileged with a different exit.
+    let guest = snp_good_binding_root("f5r2", false);
+    let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
+    let env = detect_environment(&reader);
+    assert_eq!(env.guest.tech, "snp", "fixture runtime passes");
+    assert!(env.guest.conflict.is_empty(), "fixture runtime clean");
+    let out = guest.parent().expect("scratch parent").join("cap");
+    let doc = repo_root()
+        .join("profiles/linux-7.0.14-x86-lifetimes-snp.json")
+        .to_str()
+        .expect("utf-8")
+        .to_string();
+    let opts = RecordOptions {
+        output: out.to_str().expect("utf-8").to_string(),
+        capabilities: "object-lifetimes".to_string(),
+        profile: doc,
+        has_profile: true,
+        ..Default::default()
+    };
+    let mut writer = LiveWriter::new();
+    let result = run_collector_with(
+        guest.to_str().expect("utf-8"),
+        repo_root().join("profiles").to_str().expect("utf-8"),
+        opts,
+        &mut writer,
+    );
+    assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
+    assert_eq!(result.code, LIFETIMES_PROFILE_NOT_ADMITTED);
+    assert!(
+        result.diagnostic.contains("lifetimes offsets unavailable"),
+        "layout leg refuses: {}",
         result.diagnostic
     );
     assert!(!out.exists(), "zero output");

@@ -22,7 +22,8 @@ use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::resolve_btf_member;
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
-use crate::platform::reader::read_host_file;
+use crate::platform::profiles::read_live_btf;
+use crate::platform::reader::{open_evidence_reader, read_host_file};
 use crate::platform::runtime::embedded_object;
 use aya::maps::{Array, Map, MapData, RingBuf};
 use aya::programs::fentry::FEntryLinkId;
@@ -339,6 +340,148 @@ struct NativeSession {
     links: Vec<LifetimesLink>,
 }
 
+/// Passive preflight verdict: the layout and object checks
+/// admission runs before the runtime leg and any loader call.
+/// No load, no attach, no allocation — BTF bytes and an
+/// object parse only.
+pub struct PreflightVerdict {
+    /// True when the layout resolved and the object parses.
+    pub ok: bool,
+    /// True when the evidence was unreadable (unknown), as
+    /// opposed to resolved-and-wrong (refused).
+    pub unknown: bool,
+    /// Checked birth offset, carried into the loader on success.
+    pub birth_offset: u64,
+    /// Refusal diagnostic on failure.
+    pub reason: String,
+}
+
+/// Resolve the `task_struct.start_boottime` byte offset from
+/// caller-supplied BTF bytes: an unambiguous non-bitfield
+/// 64-bit member at a byte offset, or nothing.
+pub fn resolve_birth_offset(btf: &[u8]) -> Option<u64> {
+    let resolved = resolve_btf_member(btf, "task_struct", "start_boottime");
+    if !resolved.ok || !resolved.found || resolved.ambiguous || resolved.bitfield {
+        return None;
+    }
+    if resolved.bit_size != 64 || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0 {
+        return None;
+    }
+    u64::try_from(resolved.bit_offset / 8).ok()
+}
+
+/// Parse-check the lifetimes object geometry without
+/// loading: the four frozen programs plus the eight frozen
+/// maps at their exact geometry, nothing more.
+pub fn check_lifetimes_object_geometry(elf: &[u8]) -> bool {
+    let object = match aya_obj::Object::parse(elf) {
+        Ok(object) => object,
+        Err(_) => return false,
+    };
+    let specs = lifetimes_attach_specs();
+    if object.programs.len() != specs.len() {
+        return false;
+    }
+    for spec in &specs {
+        if !object.programs.contains_key(spec.program.as_str()) {
+            return false;
+        }
+    }
+    if object.maps.len() != EXPECTED_LT_MAPS.len() {
+        return false;
+    }
+    for (name, want_type, want_key, want_value, want_max) in EXPECTED_LT_MAPS {
+        let Some(map) = object.maps.get(name) else {
+            return false;
+        };
+        if map.map_type() != want_type
+            || map.key_size() != want_key
+            || map.value_size() != want_value
+            || map.max_entries() != want_max
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Passive preflight under one evidence root: the embedded
+/// object must be present and parse at the frozen
+/// geometry, and `task_struct.start_boottime` must resolve
+/// from the root BTF. Admission refuses case (i) on any
+/// failure; the resolved offset carries into the loader.
+pub fn lifetimes_preflight(root: &str) -> PreflightVerdict {
+    let refused = |reason: String| PreflightVerdict {
+        ok: false,
+        unknown: false,
+        birth_offset: 0,
+        reason,
+    };
+    let unknown = |reason: String| PreflightVerdict {
+        ok: false,
+        unknown: true,
+        birth_offset: 0,
+        reason,
+    };
+    let Some(elf) = embedded_object("lifetimes") else {
+        return refused("no object: no lifetimes object available".to_string());
+    };
+    if !check_lifetimes_object_geometry(elf) {
+        return refused("lifetimes map geometry".to_string());
+    }
+    let reader = match open_evidence_reader(root) {
+        Ok(reader) => reader,
+        Err(e) => return unknown(format!("lifetimes offsets unavailable: {e}")),
+    };
+    let mut btf = Vec::new();
+    let bread = read_live_btf(&reader, &mut btf);
+    if !bread.ok {
+        if bread.unknown {
+            return unknown(format!("lifetimes offsets unavailable: {}", bread.reason));
+        }
+        return refused(format!("lifetimes offsets unavailable: {}", bread.reason));
+    }
+    let resolved = resolve_btf_member(&btf, "task_struct", "start_boottime");
+    if !resolved.ok {
+        return unknown(format!(
+            "lifetimes offsets unavailable: {}",
+            resolved.message
+        ));
+    }
+    if resolved.ambiguous {
+        return refused(
+            "lifetimes offsets unavailable: task_struct.start_boottime ambiguous".to_string(),
+        );
+    }
+    if resolved.bitfield {
+        return refused(
+            "lifetimes offsets unavailable: task_struct.start_boottime is a bitfield".to_string(),
+        );
+    }
+    if !resolved.found {
+        return refused(
+            "lifetimes offsets unavailable: task_struct.start_boottime not found".to_string(),
+        );
+    }
+    if resolved.bit_size != 64 || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0 {
+        return refused(format!(
+            "lifetimes offsets unavailable: task_struct.start_boottime size {}",
+            resolved.bit_size
+        ));
+    }
+    match u64::try_from(resolved.bit_offset / 8) {
+        Ok(birth_offset) => PreflightVerdict {
+            ok: true,
+            unknown: false,
+            birth_offset,
+            reason: String::new(),
+        },
+        Err(_) => {
+            refused("lifetimes offsets unavailable: task_struct.start_boottime size 64".to_string())
+        }
+    }
+}
+
 /// Native lifetimes source: explicit ELF bytes plus one owned session.
 ///
 /// Native diagnostics never export verifier contents: every failure
@@ -349,6 +492,8 @@ struct NativeSession {
 pub struct NativeLifetimes {
     /// Object bytes to load at prepare.
     elf: Vec<u8>,
+    /// Checked birth offset carried from admission preflight.
+    preflighted_offset: Option<u64>,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -358,6 +503,7 @@ impl NativeLifetimes {
     pub fn new() -> Self {
         Self {
             elf: Vec::new(),
+            preflighted_offset: None,
             session: None,
         }
     }
@@ -365,6 +511,13 @@ impl NativeLifetimes {
     /// Stage the object bytes.
     pub fn setup(&mut self, elf: Vec<u8>) {
         self.elf = elf;
+    }
+
+    /// Carry the admission-preflighted birth offset into the
+    /// loader: prepare writes it verbatim instead of
+    /// re-resolving.
+    pub fn set_preflighted_offset(&mut self, offset: u64) {
+        self.preflighted_offset = Some(offset);
     }
 
     /// Stage the embedded lifetimes object bytes, when present.
@@ -379,18 +532,14 @@ impl NativeLifetimes {
     }
 
     /// Resolve the `task_struct.start_boottime` byte offset from live
-    /// BTF: an unambiguous non-bitfield 64-bit member at a byte
-    /// offset, or nothing.
-    fn birth_offset() -> Option<u64> {
+    /// BTF: the carried preflight value when admission set
+    /// one, else a live re-resolution.
+    fn birth_offset(&self) -> Option<u64> {
+        if let Some(offset) = self.preflighted_offset {
+            return Some(offset);
+        }
         let data = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).ok()?;
-        let resolved = resolve_btf_member(&data, "task_struct", "start_boottime");
-        if !resolved.ok || !resolved.found || resolved.ambiguous || resolved.bitfield {
-            return None;
-        }
-        if resolved.bit_size != 64 || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0 {
-            return None;
-        }
-        u64::try_from(resolved.bit_offset / 8).ok()
+        resolve_birth_offset(&data)
     }
 
     /// Detach every live link in reverse order.
@@ -451,7 +600,7 @@ impl LifetimesKernel for NativeLifetimes {
                 return refused("lifetimes map geometry");
             }
         }
-        let Some(offset) = Self::birth_offset() else {
+        let Some(offset) = self.birth_offset() else {
             return refused("lifetimes offsets unavailable");
         };
         if !write_array_u64(&mut bpf, "mv_lt_offs", 0, offset)
@@ -1219,6 +1368,22 @@ mod tests {
             assert!(probe.contains(marker), "probe closes race: {marker}");
         }
         assert_eq!(LT_OVERFLOW_OVERLAP_BIT, 15);
+    }
+
+    #[test]
+    fn preflight_helpers_accept_embedded_reject_garbage() {
+        // Tier-2 r2 F5-reopen characterization: the passive
+        // helpers accept the embedded object and reject
+        // garbage on both legs (geometry parse, member
+        // resolution). The item pin above proves the
+        // admission refusal end to end.
+        let elf = crate::platform::runtime::embedded_object("lifetimes")
+            .expect("lifetimes object embeds");
+        assert!(check_lifetimes_object_geometry(elf));
+        assert!(!check_lifetimes_object_geometry(&[]));
+        assert!(!check_lifetimes_object_geometry(&elf[..elf.len() / 2]));
+        assert!(resolve_birth_offset(&[]).is_none());
+        assert!(resolve_birth_offset(&[0u8; 64]).is_none());
     }
 
     #[test]

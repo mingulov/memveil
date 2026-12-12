@@ -28,7 +28,9 @@ use super::journal_admission::{
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::kernel::AyaKernel;
 use super::lifetimes::NativeLifetimes;
-use super::lifetimes::{LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND};
+use super::lifetimes::{
+    LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_preflight,
+};
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
@@ -2700,6 +2702,28 @@ pub fn run_collector_with<W: WriterSource>(
             trusted: true,
         };
     }
+    // The lifetimes layout/object preflight runs after live
+    // binding clears and before the runtime leg and any
+    // loader call: the passive checks move ahead of
+    // admission and startup, and the checked offset carries
+    // into the loader. Any failure refuses case (i).
+    let mut lifetimes_preflight_offset: Option<u64> = None;
+    if precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        let preflight = lifetimes_preflight(root);
+        if !preflight.ok {
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: String::new(),
+                outcome: String::new(),
+                diagnostic: preflight.reason.clone(),
+                fix: String::new(),
+                code: LIFETIMES_PROFILE_NOT_ADMITTED.to_string(),
+                unknown: preflight.unknown,
+                trusted: true,
+            };
+        }
+        lifetimes_preflight_offset = Some(preflight.birth_offset);
+    }
     // The lifetimes runtime leg judges only after live
     // binding clears: a binding failure above already
     // refused case (i), so reaching here with unbound SNP
@@ -2897,7 +2921,8 @@ pub fn run_collector_with<W: WriterSource>(
     let mut lifetimes = NativeLifetimes::new();
     // Admission already verified the embedded object, so a
     // failed setup here fails closed before any loader call,
-    // under the same binding code.
+    // under the same binding code. The preflighted offset
+    // carries into the loader, which writes it verbatim.
     if want_lifetimes && !lifetimes.setup_embedded() {
         return RunResult {
             exit_code: EXIT_REFUSAL,
@@ -2909,6 +2934,9 @@ pub fn run_collector_with<W: WriterSource>(
             unknown: false,
             trusted: true,
         };
+    }
+    if want_lifetimes && let Some(offset) = lifetimes_preflight_offset {
+        lifetimes.set_preflighted_offset(offset);
     }
     let mut out = if journal_armed.is_some() || want_lifetimes {
         collector.run_with_journal(
