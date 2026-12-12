@@ -1848,6 +1848,12 @@ impl Collector {
             self.fail("error".to_string());
         }
         let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
+        // Settle proves the cutoff: ACTIVE at zero means no
+        // operation is still outstanding. A deadline break
+        // or iteration exhaustion without settle leaves the
+        // cutoff unproved, so the drain leg fails (the
+        // error-path break is already graded sticky).
+        let mut drain_settled = false;
         for _ in 0..10000 {
             if clock.now() >= deadline {
                 break;
@@ -1861,8 +1867,12 @@ impl Collector {
                 && counters.values.len() == super::lifetimes::LIFETIMES_NATIVE_COUNTERS
                 && counters.values[super::lifetimes::LT_CNT_ACTIVE] == 0
             {
+                drain_settled = true;
                 break;
             }
+        }
+        if !drain_settled {
+            close.drain_ok = false;
         }
         let disabled = lifetimes.control(&encode_lifetimes_control(
             epoch,
@@ -1879,6 +1889,11 @@ impl Collector {
             close.detach_ok = false;
         }
         // Detached/quiet is only a bounded observation cut, never closure proof.
+        // An empty poll proves the queue drained; a
+        // deadline break or iteration exhaustion without
+        // that proof leaves the cutoff unsettled, so the
+        // drain leg fails.
+        let mut queue_drained = false;
         for _ in 0..10000 {
             if clock.now() >= deadline {
                 break;
@@ -1889,6 +1904,7 @@ impl Collector {
                 break;
             }
             if polled.data.is_empty() {
+                queue_drained = true;
                 break;
             }
             if self.lifetimes_data.consume(&polled.data) == super::lifetimes::Consumed::Invalid {
@@ -1896,6 +1912,9 @@ impl Collector {
                 self.fail("error".to_string());
                 break;
             }
+        }
+        if !queue_drained {
+            close.drain_ok = false;
         }
         let final_counters = lifetimes.counters();
         if !final_counters.ok {

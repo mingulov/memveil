@@ -18,7 +18,8 @@ use memveil::capture::collector::{
 };
 use memveil::capture::journal_capture::{JournalKernel, JournalPoll};
 use memveil::capture::lifetimes::{
-    FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LifetimesCounters, LifetimesKernel, LifetimesPoll,
+    FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_ACTIVE, LifetimesCounters, LifetimesKernel,
+    LifetimesPoll,
 };
 use memveil::capture::live::LiveWriter;
 use memveil::model::encode::{canonical_commitment, encode_session};
@@ -893,6 +894,32 @@ fn close_detach_failure_degrades_persisted_coverage() {
     lifetimes.fail_detach = true;
     let (out, _) = run_lifetimes_capture_with("f4-detach", &mut lifetimes);
     assert_quarantined_row(&out, "detach");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn close_drain_deadline_degrades_persisted_coverage() {
+    // Tier-1 P2-1: an unsettled close drain (ACTIVE stuck
+    // nonzero past the deadline) degrades the persisted
+    // row and every resolved object, without failing the
+    // run; replay still verifies the sealed commitment.
+    let mut stuck = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    stuck[LT_CNT_ACTIVE] = 1;
+    let mut lifetimes = FixtureLifetimes::new_relative(vec![one_share(0)], stuck);
+    let (out, exit) = run_lifetimes_capture_with("f4-deadline", &mut lifetimes);
+    assert_eq!(exit, 0);
+    assert_quarantined_row(&out, "deadline");
+    let report = report_text(&out);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        "replay verifies"
+    );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
