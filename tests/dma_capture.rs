@@ -14,7 +14,8 @@ use memveil::capture::collector::{
     MAP_TYPE_RINGBUF, MissOut, PollOut, SignalSource, SnapOut, StatsOut,
 };
 use memveil::capture::dma::{
-    DM_CNT_ACTIVE, DM_CNT_EMITTED, DMA_NATIVE_COUNTERS, DmaCounters, DmaKernel, DmaPoll, FixtureDma,
+    DM_CNT_ACTIVE, DM_CNT_EMITTED, DM_CNT_RING_DROPS, DMA_NATIVE_COUNTERS, DmaCounters, DmaKernel,
+    DmaPoll, FixtureDma,
 };
 use memveil::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
 use memveil::capture::lifetimes::FixtureLifetimes;
@@ -29,6 +30,7 @@ use memveil_ebpf_common::{
     MV_DMA_QUEUE_RETIRE, MV_DMA_QUEUE_USE, MV_DMA_USE_ADD,
 };
 use std::path::PathBuf;
+use std::process::Command;
 
 fn ok() -> OpOut {
     OpOut {
@@ -1017,6 +1019,42 @@ fn dma_copy_then_outer_failure_retains_without_mapping() {
     let parsed = parse_event(fact.as_bytes()).expect("fact parses");
     assert_eq!(parsed.fact.direction, "map-to-device-bounced");
     assert_eq!(parsed.fact.native_result, Some(-1));
+    // Fix-7 replay proof (Tier-2 r2 F3o): the same
+    // capture replays through the ordinary reader
+    // (`memveil report`), which must show the copy's
+    // effective bytes and its unpaired attribution
+    // beside the failed outer result and the absent
+    // mapping — not just the persisted lines above.
+    let text = run_report(&out, &[]);
+    assert!(
+        text.contains("copy_original_to_bounce_bytes = 4096 bytes"),
+        "replay measures the copy's effective bytes: {text}"
+    );
+    assert!(
+        text.contains("1 unpaired copy events excluded from copy attribution"),
+        "replay leaves the record-local copy unattributed: {text}"
+    );
+    assert!(
+        text.contains("dmo-9-0 [dma-virtio-paths] dma-operation result peer=device result=-1"),
+        "replay shows the failed outer result: {text}"
+    );
+    assert!(
+        text.contains("No completed lifetimes."),
+        "replay completes the lifetime section: {text}"
+    );
+    assert!(
+        !text.contains("mappings still open"),
+        "replay mints no mapping for the failed outer: {text}"
+    );
+    let json = run_report(&out, &["--format", "json"]);
+    assert!(
+        json.contains("\"name\": \"copy_original_to_bounce_bytes\", \"value\": \"4096\""),
+        "replay JSON carries the exact effective bytes: {json}"
+    );
+    assert!(
+        json.contains("\"copy_attribution\""),
+        "replay JSON carries copy attribution: {json}"
+    );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
@@ -1060,6 +1098,46 @@ fn dma_gap_record_drops_counted_at_confirmed_open() {
                 && item.interpretation == "dropped_out_of_window=1"),
         "gap record drops counted"
     );
+    // Fix-7 replay proof (Tier-2 r2 F6o): the same
+    // capture replays through the normal reader,
+    // which must show the confirmed boundary, the
+    // one retained operation, and the counted gap.
+    // The confirmed stamp sits exactly one scripted
+    // tick past the control anchor, and the anchor
+    // falls out of the retained op's own start
+    // minus its known 1.5 ms relative entry — no
+    // self-read of the persisted window start.
+    let fact = event_line(&events, "exposure_fact");
+    let parsed = parse_event(fact.as_bytes()).expect("retained fact parses");
+    assert_eq!(parsed.fact.direction, "map-to-device-unknown");
+    let anchor = parsed
+        .fact
+        .observed_start
+        .checked_sub(1_500_000)
+        .expect("anchor inside the observed start");
+    let confirmed = anchor.checked_add(1_000_000).expect("confirmed stamp");
+    let coverage = dma_coverage(&session);
+    assert_eq!(
+        coverage.window_start_ns, confirmed,
+        "the persisted boundary is the confirmed stamp"
+    );
+    let text = run_report(&out, &[]);
+    assert!(
+        text.contains(&format!("window=[{confirmed},")),
+        "replay shows the confirmed boundary: {text}"
+    );
+    assert!(
+        text.contains("exposure facts (1):"),
+        "replay retains exactly one operation: {text}"
+    );
+    assert!(
+        text.contains("dmo-10-1 [dma-virtio-paths] dma-operation"),
+        "replay retains the post-boundary op: {text}"
+    );
+    assert!(
+        !text.contains("dmo-9-"),
+        "replay drops the gap record: {text}"
+    );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
@@ -1088,8 +1166,12 @@ impl ClockSource for JumpClock {
 /// post-counter deadline re-check can refuse the
 /// terminal claim. The wait-cap pin instead holds the
 /// first loop unsettled with no jump, so scripted ticks
-/// burn the bound while the loop keeps polling. Every
-/// poll records its granted timeout for the cap pin.
+/// burn the bound while the loop keeps polling. The
+/// per-poll pin withholds records until close, jumps
+/// near the deadline on the first post-close poll, and
+/// advances the shared tick on every data poll, so one
+/// call spans several polls with a moving clock. Every
+/// poll records its granted timeout for the cap pins.
 struct DeadlineDma {
     records: Vec<Dma>,
     counters: Vec<u64>,
@@ -1105,12 +1187,27 @@ struct DeadlineDma {
     /// Holds ACTIVE nonzero once closed, so the first
     /// close loop keeps polling until the bound burns.
     hold_active_after_close: bool,
+    /// Withholds scripted records until the close
+    /// write, so the close drain (not the ticks)
+    /// consumes them.
+    hold_until_close: bool,
+    /// Fires this jump on the first post-close poll
+    /// (None disables it), before recording it.
+    jump_on_first_post_close: Option<u64>,
+    /// Advances the shared tick by this many ns on
+    /// every data poll (0 disables it).
+    advance_per_data_poll_ns: u64,
+    /// True once the first-post-close jump fired.
+    jump_fired: bool,
     /// The shared scripted tick: a poll-time read (plus
     /// the jump) equals the caller's last `now`, since
     /// neither advances between the two.
     tick: std::rc::Rc<std::cell::Cell<u64>>,
     /// Every poll's (timeout_ms, now_ns, closed).
     waits: std::rc::Rc<std::cell::RefCell<Vec<(i64, u64, bool)>>>,
+    /// True per poll that served a record, in lockstep
+    /// with `waits`.
+    data_flags: std::rc::Rc<std::cell::RefCell<Vec<bool>>>,
     /// The close-epoch end carried by the disable
     /// control: the same shadowed close read the
     /// deadline adds the bound to.
@@ -1156,26 +1253,37 @@ impl DmaKernel for DeadlineDma {
         }
     }
     fn poll(&mut self, timeout_ms: i64) -> DmaPoll {
+        if self.closed && !self.jump_fired {
+            self.jump_fired = true;
+            if let Some(amount) = self.jump_on_first_post_close {
+                self.jump.set(self.jump.get() + amount);
+            }
+        }
         self.waits
             .borrow_mut()
             .push((timeout_ms, self.tick.get() + self.jump.get(), self.closed));
         if !self.open {
+            self.data_flags.borrow_mut().push(false);
             return DmaPoll {
                 ok: false,
                 data: Vec::new(),
             };
         }
-        if !self.records.is_empty() {
+        if !self.records.is_empty() && (!self.hold_until_close || self.closed) {
             let mut record = self.records.remove(0);
             if record.entry_ns != 0 {
                 record.entry_ns = self.base_ns.saturating_add(record.entry_ns);
             }
             record.exit_ns = self.base_ns.saturating_add(record.exit_ns);
+            let advance = self.advance_per_data_poll_ns;
+            self.tick.set(self.tick.get() + advance);
+            self.data_flags.borrow_mut().push(true);
             return DmaPoll {
                 ok: true,
                 data: memveil_ebpf_common::encode_dma(&record).to_vec(),
             };
         }
+        self.data_flags.borrow_mut().push(false);
         if self.closed {
             self.post_close_empties += 1;
             if Some(self.post_close_empties) == self.jump_on_empty {
@@ -1223,6 +1331,7 @@ fn dma_close_deadline_exhaustion_refuses_terminal() {
     let jump = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let tick = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
     let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let data_flags = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let close_end_ns = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let mut dma = DeadlineDma {
         records: vec![
@@ -1238,8 +1347,13 @@ fn dma_close_deadline_exhaustion_refuses_terminal() {
         jump: jump.clone(),
         jump_on_empty: Some(2),
         hold_active_after_close: false,
+        hold_until_close: false,
+        jump_on_first_post_close: None,
+        advance_per_data_poll_ns: 0,
+        jump_fired: false,
         tick: tick.clone(),
         waits: waits.clone(),
+        data_flags: data_flags.clone(),
         close_end_ns: close_end_ns.clone(),
     };
     let mut clock = JumpClock { now_ns: tick, jump };
@@ -1272,14 +1386,14 @@ const CLOSE_BOUND_NS: u64 = 5_000_000_000;
 /// remaining bound.
 const CLOSE_WAIT_MS: i64 = 10;
 
-/// Pin the per-call wait cap: every recorded
+/// Pin the per-poll wait cap: every recorded
 /// post-close wait must sit at or under the remaining
 /// bound computed from its own poll time. Pre-close
 /// polls carry no deadline and are skipped. Returns
 /// the smallest post-close cap observed, so the
-/// wait-cap pin can prove the capping regime actually
-/// engaged (a pin that never sees remaining < 10 ms
-/// proves nothing about the cap).
+/// wait-cap pins can prove the capping regime
+/// actually engaged (a pin that never sees remaining
+/// < 10 ms proves nothing about the cap).
 fn assert_deadline_waits_capped(waits: &[(i64, u64, bool)], close_end_ns: u64) -> i64 {
     assert_ne!(
         close_end_ns, 0,
@@ -1306,22 +1420,25 @@ fn assert_deadline_waits_capped(waits: &[(i64, u64, bool)], close_end_ns: u64) -
     min_cap
 }
 
-/// The close-drain wait cap (Tier-1 r6 R6-1): with the
-/// first close loop held unsettled and no jump, the 1
-/// ms scripted ticks burn the 5 s bound while the loop
-/// keeps polling, so late polls must carry waits below
-/// the 10 ms request. Every recorded post-close wait is
-/// judged against the remaining bound at its own poll
-/// time, and the pin fails unless the capping regime
-/// actually engaged.
+/// The close-drain wait cap (Tier-1 r6 R6-1, Tier-2 r2
+/// F7o per-poll repair): with the first close loop held
+/// unsettled and no jump, the 1 ms scripted ticks burn
+/// the 5 s bound while the loop keeps polling, so late
+/// polls must carry waits below the 10 ms request.
+/// Every recorded post-close wait is judged against
+/// the remaining bound at its own poll time, and the
+/// pin fails unless the capping regime actually
+/// engaged.
 ///
-/// The cap is per `dma_poll_deadline` CALL: remaining
-/// is computed once per call and every poll inside
-/// that call shares it (no per-poll recomputation).
-/// The loop-1 post-counter re-check is
-/// defense-in-depth — outcome-redundant given the
-/// second loop's own top-check — while the wait cap is
-/// the load-bearing half: it bounds real close
+/// The cap is per POLL: `dma_poll_deadline` re-reads
+/// the clock and re-caps the wait inside its drain
+/// loop, so each blocking poll carries its own
+/// remaining bound (the fix-6 per-call sharing is
+/// superseded; the multi-poll pin below proves the
+/// recomputation). The loop-1 post-counter re-check
+/// stays defense-in-depth — outcome-redundant given
+/// the second loop's own top-check — while the wait
+/// cap is the load-bearing half: it bounds real close
 /// latency, and an uncapped-wait regression fails this
 /// pin while passing the exhaustion pin above.
 #[test]
@@ -1340,6 +1457,7 @@ fn dma_close_waits_cap_to_remaining_bound() {
     let tick = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
     let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let close_end_ns = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let data_flags = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let mut dma = DeadlineDma {
         records: Vec::new(),
         counters: dma_counters(0),
@@ -1350,8 +1468,13 @@ fn dma_close_waits_cap_to_remaining_bound() {
         jump: jump.clone(),
         jump_on_empty: None,
         hold_active_after_close: true,
+        hold_until_close: false,
+        jump_on_first_post_close: None,
+        advance_per_data_poll_ns: 0,
+        jump_fired: false,
         tick: tick.clone(),
         waits: waits.clone(),
+        data_flags: data_flags.clone(),
         close_end_ns: close_end_ns.clone(),
     };
     let mut clock = JumpClock { now_ns: tick, jump };
@@ -1368,6 +1491,605 @@ fn dma_close_waits_cap_to_remaining_bound() {
         min_cap < CLOSE_WAIT_MS,
         "the capping regime must engage (min cap {min_cap} ms over {} polls)",
         waits.borrow().len()
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// Run the ordinary capture reader (`memveil report`)
+/// over one fixture capture; the replay must exit 0.
+fn run_report(out: &std::path::Path, extra: &[&str]) -> String {
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_memveil"));
+    let output = Command::new(bin)
+        .arg("report")
+        .args(extra)
+        .arg(out)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("run memveil report");
+    assert!(
+        output.status.success(),
+        "report exits 0: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
+/// A kernel serving one attempt batch only after
+/// detach: the close drain consumes it (counted) but
+/// never persists or taps it — the late attempt.
+struct LateAttemptKernel {
+    detached: bool,
+    served: bool,
+    ktime: u64,
+}
+
+impl KernelSource for LateAttemptKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, _channel: i64, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
+        if !self.detached || self.served {
+            return PollOut {
+                kind: "timeout".to_string(),
+                frame: Vec::new(),
+                required: 0,
+                message: String::new(),
+            };
+        }
+        self.served = true;
+        let payload = attempt_batch(1, self.ktime, 4096, "0000:00:0c.0");
+        let required = payload.len() as u32;
+        PollOut {
+            kind: "batch".to_string(),
+            frame: payload,
+            required,
+            message: String::new(),
+        }
+    }
+    fn stats(&mut self) -> StatsOut {
+        let delivered = u64::from(self.served);
+        StatsOut {
+            ok: true,
+            received: delivered,
+            delivered,
+            staged: 0,
+            malformed: 0,
+            dropped: 0,
+            message: String::new(),
+        }
+    }
+    fn stats_at(&mut self, _channel: i64) -> StatsOut {
+        self.stats()
+    }
+    fn read_full(&mut self) -> SnapOut {
+        let vals = if self.served {
+            vec![1, 64, 1, 64, 0, 0]
+        } else {
+            vec![0, 0, 0, 0, 0, 0]
+        };
+        SnapOut {
+            ok: true,
+            vals,
+            message: String::new(),
+        }
+    }
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
+        self.read_full()
+    }
+    fn channel_count(&self) -> i64 {
+        0
+    }
+    fn detach(&mut self) -> OpOut {
+        self.detached = true;
+        ok()
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        IdleKernel.recursion_misses()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+#[test]
+fn dma_late_attempt_resolves_unknown_not_direct() {
+    // Tier-2 r2 F1o: the attempt source is selected
+    // and one overlapping attempt exists, but it
+    // arrives after detach — the close drain consumes
+    // it without persisting or tapping it. The
+    // attempt stream never settles over the operation
+    // interval, so the outer result persists with an
+    // unknown path, never a false direct. The control
+    // run serves the same overlapping geometry
+    // in-loop and links bounced, proving the attempt
+    // would have linked had the stream settled.
+    // The wide op window covers any startup-tick
+    // anchor; the attempt lands mid-window.
+    let ktime = 500_000_000;
+    let mut kernel = LateAttemptKernel {
+        detached: false,
+        served: false,
+        ktime,
+    };
+    let out = run_dma_capture(
+        "late-attempt",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 800_000_000)],
+    );
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    assert!(
+        session.q_detail.has_loss_count && session.q_detail.loss_count == 1,
+        "the late batch drops counted: {}",
+        session.q_detail.reason
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "the late attempt voids direct: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never false direct on an unsettled stream: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+    let mut kernel = AttemptKernel {
+        served: false,
+        ktime,
+        size: 4096,
+    };
+    let out = run_dma_capture(
+        "late-control",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 800_000_000)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-bounced"),
+        "the same geometry links in-loop: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn dma_transport_loss_blocks_direct() {
+    // Tier-2 r2 F1o: a clean settled attempt stream
+    // with zero attempts, but the dma ring dropped a
+    // record — transport loss voids the coverage even
+    // so, and the outer result persists unknown. The
+    // row quarantines while the data persists.
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-tloss-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut kernel = IdleKernel;
+    let cfg = dma_config(out.to_str().unwrap(), true);
+    let mut counters = dma_counters(1);
+    counters[DM_CNT_RING_DROPS] = 1;
+    let mut dma = FixtureDma::new_relative(skew_all(vec![op_map(9, 4096, 1, 100, 150)]), counters);
+    let out = run_dma_capture_core(&out, &mut kernel, cfg, &mut dma);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    assert_eq!(dma_coverage(&session).status, "partial");
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "transport loss voids direct: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never direct on a lossy stream: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// A kernel with one channel-pure attempt loss leg
+/// nonzero (stable, so the drain still exits clean):
+/// malformed/dropped deltas, submit failures, or
+/// skipped attempt programs.
+struct LossyKernel {
+    malformed: u64,
+    dropped: u64,
+    submit_fail: u64,
+    attempt_missed: u64,
+}
+
+impl KernelSource for LossyKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, _channel: i64, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
+        PollOut {
+            kind: "timeout".to_string(),
+            frame: Vec::new(),
+            required: 0,
+            message: String::new(),
+        }
+    }
+    fn stats(&mut self) -> StatsOut {
+        StatsOut {
+            ok: true,
+            received: 0,
+            delivered: 0,
+            staged: 0,
+            malformed: self.malformed,
+            dropped: self.dropped,
+            message: String::new(),
+        }
+    }
+    fn stats_at(&mut self, _channel: i64) -> StatsOut {
+        self.stats()
+    }
+    fn read_full(&mut self) -> SnapOut {
+        SnapOut {
+            ok: true,
+            vals: vec![0, 0, 0, 0, self.submit_fail, 0],
+            message: String::new(),
+        }
+    }
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
+        self.read_full()
+    }
+    fn channel_count(&self) -> i64 {
+        0
+    }
+    fn detach(&mut self) -> OpOut {
+        ok()
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        MissOut {
+            ok: true,
+            count: self.attempt_missed,
+            message: String::new(),
+            attempt: self.attempt_missed,
+            ..IdleKernel.recursion_misses()
+        }
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+#[test]
+fn dma_attempt_loss_legs_void_coverage() {
+    // Tier-2 r2 F1o: each channel-pure attempt loss
+    // leg — a malformed record, a dropped record, a
+    // failed ring submission, a skipped attempt
+    // program — voids the settled stream even though
+    // the drain exits clean: the outer result
+    // persists unknown, never direct.
+    let legs = [
+        (
+            "malformed",
+            LossyKernel {
+                malformed: 1,
+                dropped: 0,
+                submit_fail: 0,
+                attempt_missed: 0,
+            },
+        ),
+        (
+            "dropped",
+            LossyKernel {
+                malformed: 0,
+                dropped: 1,
+                submit_fail: 0,
+                attempt_missed: 0,
+            },
+        ),
+        (
+            "submit-fail",
+            LossyKernel {
+                malformed: 0,
+                dropped: 0,
+                submit_fail: 1,
+                attempt_missed: 0,
+            },
+        ),
+        (
+            "missed",
+            LossyKernel {
+                malformed: 0,
+                dropped: 0,
+                submit_fail: 0,
+                attempt_missed: 1,
+            },
+        ),
+    ];
+    for (tag, mut kernel) in legs {
+        let out = run_dma_capture(
+            &format!("lossleg-{tag}"),
+            &mut kernel,
+            true,
+            vec![op_map(9, 4096, 1, 100, 150)],
+        );
+        let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+        assert!(
+            events.contains("map-to-device-unknown"),
+            "{tag}: the loss leg voids direct: {events}"
+        );
+        assert!(
+            !events.contains("map-to-device-direct"),
+            "{tag}: never direct on a lossy stream: {events}"
+        );
+        let _ = std::fs::remove_dir_all(out.parent().unwrap());
+    }
+}
+
+#[test]
+fn dma_join_exhaustion_degrades_operation_fact_quality() {
+    // Tier-2 r2 R2-F1: 1001 disjoint ops against 1001
+    // non-overlapping attempts exhaust the join's
+    // million-pair budget, so the candidate relation
+    // is unprovable: every op resolves unknown AND
+    // the persisted operation facts carry partial
+    // detail and identity quality (not the complete
+    // block the pre-fix resolver stamped before the
+    // collector marked the truncation).
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-trunc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut frames = Vec::new();
+    for seq in 1..=1001u64 {
+        frames.push(attempt_batch(seq, 1000 + seq, 4096, "0000:00:0c.0"));
+    }
+    let mut kernel = ScriptedKernel { frames, served: 0 };
+    let mut cfg = dma_config(out.to_str().unwrap(), true);
+    cfg.duration_s = 30;
+    let mut records = Vec::new();
+    for i in 0..1001u64 {
+        let at = 100 + i * 10;
+        records.push(op_map(1000 + i, 4096, 1, at, at + 5));
+    }
+    let mut dma = FixtureDma::new_relative(skew_all(records), dma_counters(1001));
+    let out = run_dma_capture_core(&out, &mut kernel, cfg, &mut dma);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    assert_eq!(
+        dma_coverage(&session).status,
+        "partial",
+        "truncation quarantines the row"
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    let mut op_facts = 0u32;
+    for line in events.lines() {
+        if !line.contains("\"kind\":\"exposure_fact\"") {
+            continue;
+        }
+        let parsed = parse_event(line.as_bytes()).expect("fact parses");
+        if parsed.fact.kind != "dma-operation" {
+            continue;
+        }
+        op_facts += 1;
+        assert!(
+            parsed.fact.direction.ends_with("-unknown"),
+            "truncated ops resolve unknown: {}",
+            parsed.fact.direction
+        );
+        assert_eq!(
+            parsed.fact.quality[0].status, "partial",
+            "truncation degrades detail quality"
+        );
+        assert_eq!(
+            parsed.fact.quality[2].status, "partial",
+            "truncation degrades identity quality"
+        );
+    }
+    assert_eq!(op_facts, 1001, "every op persists its fact");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn dma_failed_close_degrades_fact_terminal_quality() {
+    // Tier-2 r2 R2-F1: the close drain exhausts its
+    // deadline with clean counters, so the row
+    // quarantines — and the persisted facts carry
+    // partial terminal quality beside it (not the
+    // complete terminal block the pre-fix helper
+    // stamped while the source row read partial).
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-termq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut kernel = IdleKernel;
+    let cfg = dma_config(out.to_str().unwrap(), false);
+    let jump = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let tick = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
+    let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let data_flags = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let close_end_ns = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let mut dma = DeadlineDma {
+        records: vec![
+            op_map(9, 4096, 1, 2_000_000, 2_000_005),
+            op_map(10, 4096, 1, 2_000_010, 2_000_015),
+            op_map(11, 4096, 1, 2_000_020, 2_000_025),
+        ],
+        counters: dma_counters(3),
+        open: false,
+        base_ns: 0,
+        closed: false,
+        post_close_empties: 0,
+        jump: jump.clone(),
+        jump_on_empty: Some(2),
+        hold_active_after_close: false,
+        hold_until_close: false,
+        jump_on_first_post_close: None,
+        advance_per_data_poll_ns: 0,
+        jump_fired: false,
+        tick: tick.clone(),
+        waits: waits.clone(),
+        data_flags: data_flags.clone(),
+        close_end_ns: close_end_ns.clone(),
+    };
+    let mut clock = JumpClock { now_ns: tick, jump };
+    let out = run_dma_capture_clocked(&out, &mut kernel, cfg, &mut dma, &mut clock);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    assert_eq!(
+        dma_coverage(&session).status,
+        "partial",
+        "deadline exhaustion quarantines the row"
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    let mut op_facts = 0u32;
+    for line in events.lines() {
+        if !line.contains("\"kind\":\"exposure_fact\"") {
+            continue;
+        }
+        let parsed = parse_event(line.as_bytes()).expect("fact parses");
+        if parsed.fact.kind != "dma-operation" {
+            continue;
+        }
+        op_facts += 1;
+        assert_eq!(
+            parsed.fact.quality[4].status, "partial",
+            "a failed close degrades terminal quality"
+        );
+    }
+    assert_eq!(op_facts, 3, "drained data still persists");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// The close-drain per-poll cap (Tier-2 r2 F7o): one
+/// `dma_poll_deadline` call spans five polls while the
+/// shared clock advances 3 ms between polls, starting
+/// 12 ms from the deadline. Every granted wait must
+/// cap to the remaining bound at its own poll time —
+/// a per-call computation grants all five the opening
+/// 10 ms and overruns the bound mid-call. Five
+/// consecutive data polls prove one call (a call ends
+/// only on empty, error, or the 10k poll limit, and
+/// this run polls dozens of times with no errors).
+#[test]
+fn dma_close_per_poll_cap_binds_mid_call_clock() {
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-perpoll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut kernel = IdleKernel;
+    let cfg = dma_config(out.to_str().unwrap(), false);
+    let jump = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let tick = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
+    let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let data_flags = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let close_end_ns = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let mut records = Vec::new();
+    for i in 0..5u64 {
+        let at = 2_000_000 + i * 10;
+        records.push(op_map(100 + i, 4096, 1, at, at + 5));
+    }
+    let mut dma = DeadlineDma {
+        records,
+        counters: dma_counters(5),
+        open: false,
+        base_ns: 0,
+        closed: false,
+        post_close_empties: 0,
+        jump: jump.clone(),
+        jump_on_empty: None,
+        hold_active_after_close: false,
+        hold_until_close: true,
+        // The close read precedes the first post-close
+        // poll by exactly two scripted ticks (the
+        // loop-1 top-check plus the call's own read),
+        // so this jump lands 12 ms from the deadline.
+        jump_on_first_post_close: Some(CLOSE_BOUND_NS - 14_000_000),
+        advance_per_data_poll_ns: 3_000_000,
+        jump_fired: false,
+        tick: tick.clone(),
+        waits: waits.clone(),
+        data_flags: data_flags.clone(),
+        close_end_ns: close_end_ns.clone(),
+    };
+    let mut clock = JumpClock { now_ns: tick, jump };
+    let out = run_dma_capture_clocked(&out, &mut kernel, cfg, &mut dma, &mut clock);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    // The advancing clock legitimately burns the
+    // bound mid-drain (15 ms past a 12 ms remainder),
+    // so the row quarantines while the drained data
+    // persists — the pin is about the wait caps, not
+    // the settlement outcome.
+    assert_eq!(
+        dma_coverage(&session).status,
+        "partial",
+        "the burned bound quarantines the row"
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert_eq!(
+        events.matches("\"dma-operation\"").count(),
+        5,
+        "every record persists"
+    );
+    let min_cap = assert_deadline_waits_capped(&waits.borrow(), close_end_ns.get());
+    assert!(
+        min_cap < CLOSE_WAIT_MS,
+        "the capping regime must engage (min cap {min_cap} ms)"
+    );
+    let waits = waits.borrow();
+    let data_flags = data_flags.borrow();
+    assert_eq!(waits.len(), data_flags.len());
+    assert!(
+        waits.len() < 10_000,
+        "the run stays far below the per-call poll limit"
+    );
+    let run = (0..waits.len().saturating_sub(4))
+        .find(|&i| data_flags[i..i + 5].iter().all(|flag| *flag))
+        .expect("five consecutive data polls share one call");
+    assert!(
+        waits[run].2,
+        "the shared call runs post-close under a deadline"
+    );
+    for k in 0..4 {
+        assert!(
+            waits[run + k + 1].1 > waits[run + k].1,
+            "the clock advances between polls in one call"
+        );
+    }
+    assert!(
+        waits[run + 4].0 < waits[run].0,
+        "the per-poll cap bites mid-call ({} ms to {} ms)",
+        waits[run].0,
+        waits[run + 4].0
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
