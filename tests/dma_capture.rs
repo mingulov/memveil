@@ -17,6 +17,7 @@ use memveil::capture::dma::{DM_CNT_ACTIVE, DM_CNT_EMITTED, DMA_NATIVE_COUNTERS, 
 use memveil::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
 use memveil::capture::lifetimes::FixtureLifetimes;
 use memveil::capture::live::LiveWriter;
+use memveil::model::event::parse_event;
 use memveil::model::session::parse_session;
 use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
 use memveil::platform::outcome::OpOut;
@@ -717,5 +718,33 @@ fn dma_tick_drain_clears_backlog_past_close_budget() {
         300,
         "every oracle unmap persists"
     );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn dma_outer_events_carry_readable_backends() {
+    // Report reads every persisted line strictly: dma
+    // outer map/unmap lines must carry a valid backend
+    // (the tracing vocabulary, like the lifecycle
+    // channel's identical hooks), or report rejects the
+    // whole capture.
+    let mut kernel = IdleKernel;
+    let out = run_dma_capture(
+        "readable-backend",
+        &mut kernel,
+        false,
+        vec![op_map(9, 4096, 1, 100, 150), op_unmap(4096, 1, 200)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    for (index, line) in events.lines().enumerate() {
+        parse_event(line.as_bytes()).unwrap_or_else(|err| panic!("line {index} parses: {err:?}"));
+    }
+    for kind in ["map_result", "unmap"] {
+        let line = event_line(&events, kind);
+        assert!(
+            line.contains("\"backend\":\"tracing\""),
+            "{kind} carries the tracing backend: {line}"
+        );
+    }
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }

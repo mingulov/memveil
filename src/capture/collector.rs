@@ -2650,6 +2650,11 @@ impl Collector {
                         "fexit:dma_map_page_attrs"
                     }
                     .to_string();
+                    // The strict event reader rejects an
+                    // empty backend: tracing names the
+                    // fentry/fexit mechanism, like the
+                    // lifecycle channel's identical hooks.
+                    ev.source_backend = "tracing".to_string();
                     ev.ts_ns = completion.exit_ns.max(1);
                     ev.map_result.operation_id = operation.operation_id.clone();
                     ev.map_result.success = completion.result == 0;
@@ -2700,6 +2705,7 @@ impl Collector {
                         "fentry:dma_unmap_page_attrs"
                     }
                     .to_string();
+                    ev.source_backend = "tracing".to_string();
                     ev.ts_ns = completion.exit_ns.max(1);
                     match operation.mapping_token {
                         Some(token) => {
