@@ -1297,7 +1297,8 @@ suite_exposure_lineage() {
 
 suite_exposure_dma() {
     python3 -m pytest "$ROOT/tests/exposure/test_dma.py" -q || return 1
-    fast_cargo test --locked --test dma_ledger
+    fast_cargo test --locked --test dma_ledger || return 1
+    fast_cargo test --locked --test dma_capture
 }
 
 suite_exposure_buffers() {

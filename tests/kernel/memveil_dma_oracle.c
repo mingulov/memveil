@@ -17,7 +17,10 @@
  * Scenario 0 runs the standard ops loop (unchanged since
  * 0.3.1); scenarios 1..5 run fixed canonical scripts
  * (nested, noop-sync, clamp, early-return, reuse) with
- * readback witnesses for every executed-copy claim.
+ * readback witnesses for every executed-copy claim;
+ * scenarios 6..7 run counted sg-cycle and coherent-cycle
+ * scripts (D11 shape, N>=50 in Step-4 W4) with 1:1
+ * pairing ground truth.
  */
 
 #include <linux/delay.h>
@@ -28,6 +31,7 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/scatterlist.h>
 #include <linux/slab.h>
 
 #define MV_ORACLE_OPS 4
@@ -77,8 +81,9 @@ MODULE_PARM_DESC(mv_oracle_inner_probe,
 static unsigned int mv_oracle_scenario;
 module_param(mv_oracle_scenario, uint, 0444);
 MODULE_PARM_DESC(mv_oracle_scenario,
-		 "Fixed canonical script 0..5 (default 0: standard ops loop;"
-		 " 1 nested, 2 noop-sync, 3 clamp, 4 early-return, 5 reuse)");
+		 "Fixed canonical script 0..7 (default 0: standard ops loop;"
+		 " 1 nested, 2 noop-sync, 3 clamp, 4 early-return, 5 reuse,"
+		 " 6 sg-cycles, 7 coherent-cycles)");
 
 static struct platform_device *mv_pdev;
 static dma_addr_t mv_handle[MV_ORACLE_MAX_OPS];
@@ -535,6 +540,123 @@ static void mv_run_reuse(struct device *dev)
 	}
 }
 
+/* Scatter-gather entries per scenario-6 cycle (the D11 spike
+ * shape): three PAGE_SIZE segments, one map/sync/unmap cycle
+ * each. */
+#define MV_ORACLE_SG_NENTS 3
+
+/* Canonical scenario 6 (sg-cycles): mv_oracle_ops sg
+ * map/sync/unmap cycles in the D11 spike shape (3 x
+ * PAGE_SIZE, DMA_BIDIRECTIONAL, for-device and for-cpu
+ * syncs). Cycles carry no witness: the ground truth is the
+ * 1:1 map/unmap pairing per cycle beside the dma_map_sg /
+ * dma_unmap_sg tracepoints. Step-4 W4 runs N>=50. */
+static void mv_run_sg_cycles(struct device *dev)
+{
+	unsigned int i;
+
+	for (i = 0; i < mv_nops; i++) {
+		struct sg_table sgt;
+		struct page *pages[MV_ORACLE_SG_NENTS];
+		size_t total = MV_ORACLE_SG_NENTS * PAGE_SIZE;
+		unsigned int mapped;
+		unsigned int p;
+		int rc;
+		u64 start;
+
+		if (mv_oracle_delay_ms && i > 0)
+			msleep(mv_oracle_delay_ms);
+		for (p = 0; p < MV_ORACLE_SG_NENTS; p++) {
+			pages[p] = alloc_page(GFP_KERNEL);
+			if (!pages[p])
+				break;
+		}
+		if (p < MV_ORACLE_SG_NENTS) {
+			while (p > 0)
+				__free_page(pages[--p]);
+			mv_log("op=%u outcome=failure rc=-ENOMEM", i);
+			continue;
+		}
+		rc = sg_alloc_table(&sgt, MV_ORACLE_SG_NENTS,
+				    GFP_KERNEL);
+		if (rc) {
+			for (p = 0; p < MV_ORACLE_SG_NENTS; p++)
+				__free_page(pages[p]);
+			mv_log("op=%u outcome=failure rc=%d", i, rc);
+			continue;
+		}
+		for (p = 0; p < MV_ORACLE_SG_NENTS; p++)
+			sg_set_page(sgt.sgl + p, pages[p], PAGE_SIZE, 0);
+		mv_log("op=%u attempt requested=%zu forced=0", i,
+		       total);
+		start = ktime_get_ns();
+		mapped = dma_map_sg(dev, sgt.sgl, MV_ORACLE_SG_NENTS,
+				    DMA_BIDIRECTIONAL);
+		if (mapped == 0) {
+			mv_log("op=%u outcome=failure rc=-EIO", i);
+			sg_free_table(&sgt);
+			for (p = 0; p < MV_ORACLE_SG_NENTS; p++)
+				__free_page(pages[p]);
+			continue;
+		}
+		mv_log("op=%u outcome=success mapping=%u mapped=%zu nents=%u",
+		       i, i, total, mapped);
+		dma_sync_sg_for_device(dev, sgt.sgl, MV_ORACLE_SG_NENTS,
+				       DMA_BIDIRECTIONAL);
+		mv_log("op=%u mapping=%u sync dir=%d len=%zu for=device sg=1",
+		       i, i, (int)DMA_BIDIRECTIONAL, total);
+		dma_sync_sg_for_cpu(dev, sgt.sgl, MV_ORACLE_SG_NENTS,
+				    DMA_BIDIRECTIONAL);
+		mv_log("op=%u mapping=%u sync dir=%d len=%zu for=cpu sg=1",
+		       i, i, (int)DMA_BIDIRECTIONAL, total);
+		dma_unmap_sg(dev, sgt.sgl, MV_ORACLE_SG_NENTS,
+			     DMA_BIDIRECTIONAL);
+		mv_log("mapping=%u release lifetime_ns=%llu", i,
+		       ktime_get_ns() - start);
+		sg_free_table(&sgt);
+		for (p = 0; p < MV_ORACLE_SG_NENTS; p++)
+			__free_page(pages[p]);
+	}
+}
+
+/* Coherent bytes per scenario-7 cycle (the D11 spike shape). */
+#define MV_ORACLE_COHERENT_SIZE 8192u
+
+/* Canonical scenario 7 (coherent-cycles): mv_oracle_ops
+ * coherent alloc/free cycles in the D11 spike shape (8192
+ * bytes). The ground truth is the 1:1 alloc/free pairing
+ * per cycle beside the dma_alloc / dma_free tracepoints;
+ * coherent cycles alone carry no sharing claim. Step-4 W4
+ * runs N>=50. */
+static void mv_run_coherent_cycles(struct device *dev)
+{
+	unsigned int i;
+
+	for (i = 0; i < mv_nops; i++) {
+		dma_addr_t handle;
+		void *cpu;
+		u64 start;
+
+		if (mv_oracle_delay_ms && i > 0)
+			msleep(mv_oracle_delay_ms);
+		mv_log("op=%u attempt requested=%u forced=0", i,
+		       MV_ORACLE_COHERENT_SIZE);
+		start = ktime_get_ns();
+		cpu = dma_alloc_coherent(dev, MV_ORACLE_COHERENT_SIZE,
+					 &handle, GFP_KERNEL);
+		if (!cpu) {
+			mv_log("op=%u outcome=failure rc=-ENOMEM", i);
+			continue;
+		}
+		mv_log("op=%u outcome=success mapping=%u mapped=%u coherent=1",
+		       i, i, MV_ORACLE_COHERENT_SIZE);
+		dma_free_coherent(dev, MV_ORACLE_COHERENT_SIZE, cpu,
+				  handle);
+		mv_log("mapping=%u release lifetime_ns=%llu", i,
+		       ktime_get_ns() - start);
+	}
+}
+
 static int __init mv_oracle_init(void)
 {
 	struct device *dev;
@@ -545,15 +667,20 @@ static int __init mv_oracle_init(void)
 		pr_err("mv-oracle: refusing to load without mv_oracle_arm=1\n");
 		return -EPERM;
 	}
-	if (mv_oracle_scenario > 5) {
+	if (mv_oracle_scenario > 7) {
 		pr_err("mv-oracle: bad mv_oracle_scenario=%u\n",
 		       mv_oracle_scenario);
 		return -EINVAL;
 	}
-	if (mv_oracle_scenario > 0 &&
+	if (mv_oracle_scenario >= 1 && mv_oracle_scenario <= 5 &&
 	    (mv_oracle_ops != MV_ORACLE_OPS || mv_oracle_fail_op >= 0 ||
 	     mv_oracle_inner_probe)) {
 		pr_err("mv-oracle: scenario scripts take no ops/fail/inner options\n");
+		return -EINVAL;
+	}
+	if ((mv_oracle_scenario == 6 || mv_oracle_scenario == 7) &&
+	    (mv_oracle_fail_op >= 0 || mv_oracle_inner_probe)) {
+		pr_err("mv-oracle: cycle scenarios take no fail/inner options\n");
 		return -EINVAL;
 	}
 	if (mv_oracle_ops < 1 || mv_oracle_ops > MV_ORACLE_MAX_OPS) {
@@ -608,6 +735,12 @@ static int __init mv_oracle_init(void)
 		break;
 	case 5:
 		mv_run_reuse(dev);
+		break;
+	case 6:
+		mv_run_sg_cycles(dev);
+		break;
+	case 7:
+		mv_run_coherent_cycles(dev);
 		break;
 	default:
 		mv_run_standard(dev);

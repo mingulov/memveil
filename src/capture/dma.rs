@@ -1,0 +1,1575 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! DMA producer: outer completions plus virtio queue-use observations.
+//!
+//! The dma tracing transport mirrors the lifetimes one: sixteen
+//! programs over twelve kernel functions emit MVDM v1 records on
+//! the `mv_dma` ring, and this module loads, attaches, polls,
+//! decodes, and closes that source. Queue identity reads through
+//! three host-resolved member offsets; outer completions resolve
+//! through the [`crate::capture::dma_ledger`] pre-pass join with
+//! bounce-attempt evidence. Emission bans hold end to end:
+//! NO_ADDRESSES (tokens, counts, and sizes only), NO_FRAMES,
+//! NO_TASK_NAMES, NO_DEVICE_NAMES.
+
+use super::dma_ledger::{OpCompletion, QueueObservation};
+use crate::bpf::attach::{AttachKind, AttachSpec};
+use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
+use crate::bpf::poll::open_consumer;
+use crate::model::exposure::{ChannelQuality, CoverageSource};
+use crate::platform::btf::resolve_btf_member;
+use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
+use crate::platform::outcome::OpOut;
+use crate::platform::profiles::read_live_btf;
+use crate::platform::reader::{open_evidence_reader, read_host_file};
+use crate::platform::runtime::embedded_object;
+use aya::maps::{Array, Map, MapData, RingBuf};
+use aya::programs::fentry::FEntryLinkId;
+use aya::programs::fexit::FExitLinkId;
+use aya::programs::{FEntry, FExit};
+use aya::{Btf, Ebpf, EbpfLoader};
+use memveil_ebpf_common::{
+    Dma, MV_DMA_FLAG_NUM_SATURATED, MV_DMA_OP_ALLOC, MV_DMA_OP_FREE, MV_DMA_OP_MAP,
+    MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE, MV_DMA_QUEUE_RETIRE, MV_DMA_QUEUE_USE, MV_DMA_USE_ADD,
+    MV_DMA_USE_COMPLETE, MV_DMA_USE_KICK, MV_DMA_USE_NOTIFY, decode_dma, mv_dm_offset_usable,
+};
+use std::time::{Duration, Instant};
+
+/// Per-CPU array map type id (absent from the shared map table).
+const BPF_MAP_TYPE_PERCPU_ARRAY: u32 = 6;
+
+/// Coverage source id.
+pub const DMA_SOURCE_ID: &str = "dma-virtio-paths";
+/// Coverage capability id.
+pub const DMA_CAPABILITY: &str = "dma-paths";
+/// Coverage subject id.
+pub const DMA_SUBJECT_ID: &str = "guest-driver-virtio";
+/// Coverage address namespace.
+pub const DMA_NAMESPACE: &str = "guest_physical";
+/// Coverage phase.
+pub const DMA_PHASE: &str = "observed";
+
+/// Admission refusal: no bound dma profile.
+pub const DMA_PROFILE_NOT_ADMITTED: &str = "dma_profile_not_admitted";
+
+/// Admission control block length in bytes.
+pub const CONTROL_LEN: usize = 48;
+
+/// Live BTF path for offset resolution.
+const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
+
+/// Declared non-per-CPU charge in bytes: control 52,
+/// counts 240, sequence key 4, tasks 196608, ops 294912,
+/// queues 40960, devs 24576, ring 8388608, offsets 36.
+pub const DMA_MAPS_NONPERCPU: u64 = 8945996;
+/// Declared per-CPU charge in bytes per CPU: one u64 sequence slot.
+pub const DMA_PERCPU_BYTES_PER_CPU: u64 = 8;
+/// Most observations retained per capture.
+pub const DMA_MAX_RETAINED: usize = 65536;
+/// Native counter count.
+pub const DMA_NATIVE_COUNTERS: usize = 20;
+/// DMA ring capacity in bytes.
+pub const DMA_RING_BYTES: u32 = 8388608;
+
+/// Expected live map geometry: (name, type, key, value, max).
+pub const EXPECTED_DM_MAPS: [(&str, u32, u32, u32, u32); 9] = [
+    ("mv_dm_tasks", BPF_MAP_TYPE_HASH, 32, 16, 4096),
+    ("mv_dm_ops", BPF_MAP_TYPE_HASH, 32, 40, 4096),
+    ("mv_dm_control", BPF_MAP_TYPE_ARRAY, 4, 48, 1),
+    ("mv_dm_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 20),
+    ("mv_dm_sequence", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1),
+    ("mv_dm_queues", BPF_MAP_TYPE_HASH, 8, 32, 1024),
+    ("mv_dm_devs", BPF_MAP_TYPE_HASH, 8, 16, 1024),
+    ("mv_dma", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
+    ("mv_dm_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 3),
+];
+
+/// Counter indices in probe order.
+pub const DM_CNT_ENTRIES: usize = 0;
+/// Exit observations.
+pub const DM_CNT_EXITS: usize = 1;
+/// Matched exits.
+pub const DM_CNT_MATCHED: usize = 2;
+/// Unmatched exits.
+pub const DM_CNT_UNMATCHED: usize = 3;
+/// Emitted records.
+pub const DM_CNT_EMITTED: usize = 4;
+/// Ring reserve failures.
+pub const DM_CNT_RING_DROPS: usize = 5;
+/// Operation budget exhaustion.
+pub const DM_CNT_OPERATION_EXHAUSTION: usize = 6;
+/// Queue-table budget exhaustion.
+pub const DM_CNT_QUEUE_EXHAUSTION: usize = 7;
+/// Token space exhaustion.
+pub const DM_CNT_TOKEN_EXHAUSTION: usize = 8;
+/// Task identity read failures.
+pub const DM_CNT_IDENTITY_FAILURE: usize = 9;
+/// Nesting budget exhaustion.
+pub const DM_CNT_NESTING_EXHAUSTION: usize = 10;
+/// Sticky overflow bits.
+pub const DM_CNT_OVERFLOW: usize = 11;
+/// Currently retained operations.
+pub const DM_CNT_ACTIVE: usize = 12;
+/// Last assigned token.
+pub const DM_CNT_NEXT_TOKEN: usize = 13;
+/// Quarantined records emitted.
+pub const DM_CNT_QUARANTINED: usize = 14;
+/// Filtered NULL get_buf completions.
+pub const DM_CNT_NULL_COMPLETION: usize = 15;
+/// Unattributable queue-use observations.
+pub const DM_CNT_UNLINKED_USE: usize = 16;
+/// Device-table budget exhaustion.
+pub const DM_CNT_DEV_EXHAUSTION: usize = 17;
+/// Saturated queue nums emitted.
+pub const DM_CNT_SATURATED_NUM: usize = 18;
+/// Reserved counter.
+pub const DM_CNT_RESERVED: usize = 19;
+
+/// Sticky overflow bit: a queue-row update took the
+/// generation-overlap fallback. Bits 0-14 keep their
+/// counter-wrap meaning; the existing whole-word fold
+/// grades this bit as transport loss.
+pub const DM_OVERFLOW_OVERLAP_BIT: u32 = 15;
+
+/// Attach specs in attach order (the frozen `attach` list).
+pub fn dma_attach_specs() -> Vec<AttachSpec> {
+    crate::bpf::attach::dma_specs()
+}
+
+/// Encode one 48-byte admission control block.
+pub fn encode_dma_control(
+    epoch: u64,
+    start_ns: u64,
+    end_ns: u64,
+    open: bool,
+    observe: bool,
+) -> [u8; CONTROL_LEN] {
+    let mut out = [0u8; CONTROL_LEN];
+    out[0..8].copy_from_slice(&epoch.to_le_bytes());
+    out[8..16].copy_from_slice(&start_ns.to_le_bytes());
+    out[16..24].copy_from_slice(&end_ns.to_le_bytes());
+    out[24..32].copy_from_slice(&(open as u64).to_le_bytes());
+    out[32..40].copy_from_slice(&(observe as u64).to_le_bytes());
+    out
+}
+
+/// One ring poll outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DmaPoll {
+    /// False on transport failure; true with empty data on timeout.
+    pub ok: bool,
+    /// One raw wire record, or empty on timeout.
+    pub data: Vec<u8>,
+}
+
+/// One native counter snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DmaCounters {
+    /// False when the counters are unreadable.
+    pub ok: bool,
+    /// Twenty native counters in `DM_CNT_*` order.
+    pub values: Vec<u64>,
+}
+
+/// Owned dma tracing transport contract.
+///
+/// Method signatures only: prepare opens the object, attach
+/// enables the hooks, control writes the admission window,
+/// poll/counters read records and counters, detach/close
+/// release. Mirrors the lifetimes transport one channel over.
+pub trait DmaKernel {
+    /// Open the dma object and check it into a readable state.
+    fn prepare(&mut self, control: &[u8]) -> OpOut;
+    /// Attach the dma hooks.
+    fn attach(&mut self) -> OpOut;
+    /// Write the admission control block with readback.
+    fn control(&mut self, value: &[u8]) -> OpOut;
+    /// Poll one ring record, waiting at most `timeout_ms`.
+    fn poll(&mut self, timeout_ms: i64) -> DmaPoll;
+    /// Read back the native counters.
+    fn counters(&mut self) -> DmaCounters;
+    /// Detach the dma hooks.
+    fn detach(&mut self) -> OpOut;
+    /// Close the dma object.
+    fn close(&mut self) -> OpOut;
+}
+
+/// One normalized dma observation: either a queue event or
+/// an outer op completion.
+#[derive(Debug, Clone)]
+pub enum DmaObservation {
+    /// Queue event for the queue ledger.
+    Queue(QueueObservation),
+    /// Outer completion for the operation ledger.
+    Op(OpCompletion),
+}
+
+/// Normalize one decoded wire record into a resolver
+/// observation. Undecodable kinds, directions, and
+/// use-site codes normalize to `None`: the caller counts
+/// them as transport loss evidence, never as observations.
+/// The caller supplies the capture-wide ingest ordinal:
+/// ring order in production, scripted order in fixtures
+/// and tests.
+pub fn normalize_dma(record: &Dma, ordinal: u64) -> Option<DmaObservation> {
+    match record.kind {
+        MV_DMA_QUEUE_CREATE | MV_DMA_QUEUE_USE | MV_DMA_QUEUE_RETIRE => {
+            if record.dir != 0 || record.token == 0 || record.idem == 0 {
+                return None;
+            }
+            if record.kind == MV_DMA_QUEUE_USE
+                && !matches!(
+                    record.num_or_nents,
+                    MV_DMA_USE_ADD | MV_DMA_USE_COMPLETE | MV_DMA_USE_KICK | MV_DMA_USE_NOTIFY
+                )
+            {
+                return None;
+            }
+            Some(DmaObservation::Queue(QueueObservation {
+                epoch: 0,
+                token: record.token,
+                generation: record.idem,
+                vdev_index: record.vdev_index,
+                queue_index: record.queue_index,
+                num: record.num_or_nents,
+                num_saturated: record.flags & MV_DMA_FLAG_NUM_SATURATED != 0,
+                kind: record.kind,
+                site: if record.kind == MV_DMA_QUEUE_USE {
+                    record.num_or_nents
+                } else {
+                    0
+                },
+                entry_ns: record.entry_ns,
+                exit_ns: record.exit_ns,
+                result: record.result,
+                seq: record.seq,
+                ordinal,
+            }))
+        }
+        MV_DMA_OP_MAP | MV_DMA_OP_UNMAP | MV_DMA_OP_ALLOC | MV_DMA_OP_FREE => {
+            if record.dir > 3 {
+                return None;
+            }
+            Some(DmaObservation::Op(OpCompletion {
+                epoch: 0,
+                token: record.token,
+                dev_token: 0,
+                kind: record.kind,
+                size_bytes: record.idem,
+                dir: record.dir,
+                nents: if record.kind == MV_DMA_OP_MAP || record.kind == MV_DMA_OP_UNMAP {
+                    record.num_or_nents
+                } else {
+                    0
+                },
+                entry_ns: record.entry_ns,
+                exit_ns: record.exit_ns,
+                result: record.result,
+                seq: record.seq,
+                ordinal,
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// Decode one raw ring record into a resolver observation.
+/// Returns `None` for undecodable bytes; those count as
+/// transport loss.
+pub fn decode_observation(raw: &[u8], ordinal: u64) -> Option<DmaObservation> {
+    normalize_dma(&decode_dma(raw).ok()?, ordinal)
+}
+
+/// One ingest outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consumed {
+    /// A resolved observation retained.
+    Observation,
+    /// A valid observation dropped past the retention bound.
+    Capped,
+    /// Undecodable bytes counted.
+    Invalid,
+}
+
+fn refused(message: &str) -> OpOut {
+    OpOut {
+        ok: false,
+        message: message.to_string(),
+    }
+}
+
+fn map_data(map: &Map) -> Option<&MapData> {
+    match map {
+        Map::Array(data) | Map::HashMap(data) | Map::PerCpuArray(data) | Map::RingBuf(data) => {
+            Some(data)
+        }
+        _ => None,
+    }
+}
+
+/// Live geometry of one loaded map.
+fn live_geometry(bpf: &Ebpf, name: &str) -> Option<(u32, u32, u32, u32)> {
+    let map = bpf.map(name)?;
+    let data = map_data(map)?;
+    let info = data.info().ok()?;
+    let map_type = info.map_type().ok()? as u32;
+    Some((
+        map_type,
+        info.key_size(),
+        info.value_size(),
+        info.max_entries(),
+    ))
+}
+
+/// Read one u64 array slot.
+fn read_array_u64(bpf: &Ebpf, name: &str, key: u32) -> Option<u64> {
+    let map = bpf.map(name)?;
+    let array = Array::<_, u64>::try_from(map).ok()?;
+    array.get(&key, 0).ok()
+}
+
+/// Read one fixed byte block from an array slot.
+fn read_array_bytes<const N: usize>(bpf: &Ebpf, name: &str, key: u32) -> Option<[u8; N]> {
+    let map = bpf.map(name)?;
+    let array = Array::<_, [u8; N]>::try_from(map).ok()?;
+    array.get(&key, 0).ok()
+}
+
+/// Write one u64 array slot.
+fn write_array_u64(bpf: &mut Ebpf, name: &str, key: u32, value: u64) -> bool {
+    let Some(map) = bpf.map_mut(name) else {
+        return false;
+    };
+    let Ok(mut array) = Array::<_, u64>::try_from(map) else {
+        return false;
+    };
+    array.set(key, value, 0).is_ok()
+}
+
+/// Write one fixed byte block to an array slot.
+fn write_array_bytes<const N: usize>(bpf: &mut Ebpf, name: &str, key: u32, value: [u8; N]) -> bool {
+    let Some(map) = bpf.map_mut(name) else {
+        return false;
+    };
+    let Ok(mut array) = Array::<_, [u8; N]>::try_from(map) else {
+        return false;
+    };
+    array.set(key, value, 0).is_ok()
+}
+
+/// One live attach link.
+enum DmaLink {
+    /// Entry program with its link id.
+    Enter { program: String, id: FEntryLinkId },
+    /// Exit program with its link id.
+    Exit { program: String, id: FExitLinkId },
+}
+
+/// One owned native dma session.
+struct NativeSession {
+    /// Loaded object; dropped on close.
+    bpf: Ebpf,
+    /// Pinned ring consumer for the session's life.
+    consumer: RingBuf<MapData>,
+    /// Live attach links in attach order.
+    links: Vec<DmaLink>,
+}
+
+/// One member-offset requirement: the BTF struct, member,
+/// and expected bit size for one queue-identity offset.
+struct MemberNeed {
+    /// BTF struct name.
+    aggregate: &'static str,
+    /// Member name.
+    member: &'static str,
+    /// Expected member bit size.
+    bits: i64,
+}
+
+/// The three frozen queue-identity resolution legs, in
+/// `mv_dm_offs` slot order.
+const MEMBER_NEEDS: [MemberNeed; 3] = [
+    MemberNeed {
+        aggregate: "virtqueue",
+        member: "index",
+        bits: 32,
+    },
+    MemberNeed {
+        aggregate: "virtqueue",
+        member: "vdev",
+        bits: 64,
+    },
+    MemberNeed {
+        aggregate: "virtio_device",
+        member: "index",
+        bits: 32,
+    },
+];
+
+/// Resolve the three queue-identity byte offsets from BTF data.
+/// Each member must exist with the frozen bit size at a
+/// byte-aligned bit offset, and each byte offset must pass
+/// the shared usability rule (`mv_dm_offset_usable`: below
+/// 4096 and 4-aligned, byte 0 usable).
+pub fn resolve_dma_offsets(data: &[u8]) -> Option<[u64; 3]> {
+    let mut out = [0u64; 3];
+    for (i, need) in MEMBER_NEEDS.iter().enumerate() {
+        let resolved = resolve_btf_member(data, need.aggregate, need.member);
+        if !resolved.ok {
+            return None;
+        }
+        if resolved.bit_size != need.bits || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0
+        {
+            return None;
+        }
+        let offset = (resolved.bit_offset / 8) as u64;
+        if !mv_dm_offset_usable(offset) {
+            return None;
+        }
+        out[i] = offset;
+    }
+    Some(out)
+}
+
+/// One preflight verdict: the three offsets or a typed refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreflightVerdict {
+    /// True when the offsets resolved and bind.
+    pub ok: bool,
+    /// Always false: dma preflight never reports unknown.
+    pub unknown: bool,
+    /// Resolved offsets in slot order.
+    pub offsets: [u64; 3],
+    /// Refusal reason when not ok.
+    pub reason: String,
+}
+
+/// True when the embedded-style object bytes parse with the
+/// sixteen dma programs and the nine frozen maps.
+pub fn check_dma_object_geometry(elf: &[u8]) -> bool {
+    let object = match aya_obj::Object::parse(elf) {
+        Ok(object) => object,
+        Err(_) => return false,
+    };
+    let specs = dma_attach_specs();
+    if object.programs.len() != specs.len() {
+        return false;
+    }
+    for spec in &specs {
+        if !object.programs.contains_key(spec.program.as_str()) {
+            return false;
+        }
+    }
+    if object.maps.len() != EXPECTED_DM_MAPS.len() {
+        return false;
+    }
+    for (name, want_type, want_key, want_value, want_max) in EXPECTED_DM_MAPS {
+        let Some(map) = object.maps.get(name) else {
+            return false;
+        };
+        if map.map_type() != want_type
+            || map.key_size() != want_key
+            || map.value_size() != want_value
+            || map.max_entries() != want_max
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Passive preflight under one evidence root: the embedded
+/// object must be present and parse at the frozen
+/// geometry, and the three queue-identity members must
+/// resolve from the root BTF. Admission refuses case (i)
+/// on any failure; the resolved offsets carry into the loader.
+pub fn dma_preflight(root: &str) -> PreflightVerdict {
+    let refused_verdict = |reason: String| PreflightVerdict {
+        ok: false,
+        unknown: false,
+        offsets: [0; 3],
+        reason,
+    };
+    let unknown_verdict = |reason: String| PreflightVerdict {
+        ok: false,
+        unknown: true,
+        offsets: [0; 3],
+        reason,
+    };
+    let Some(elf) = embedded_object("dma") else {
+        return refused_verdict("no object: no dma object available".to_string());
+    };
+    if !check_dma_object_geometry(elf) {
+        return refused_verdict("dma map geometry".to_string());
+    }
+    let reader = match open_evidence_reader(root) {
+        Ok(reader) => reader,
+        Err(e) => return unknown_verdict(format!("dma offsets unavailable: {e}")),
+    };
+    let mut btf = Vec::new();
+    let bread = read_live_btf(&reader, &mut btf);
+    if !bread.ok {
+        if bread.unknown {
+            return unknown_verdict(format!("dma offsets unavailable: {}", bread.reason));
+        }
+        return refused_verdict(format!("dma offsets unavailable: {}", bread.reason));
+    }
+    for need in MEMBER_NEEDS {
+        let resolved = resolve_btf_member(&btf, need.aggregate, need.member);
+        if !resolved.ok {
+            return unknown_verdict(format!("dma offsets unavailable: {}", resolved.message));
+        }
+        if resolved.ambiguous {
+            return refused_verdict(format!(
+                "dma offsets unavailable: {}.{} ambiguous",
+                need.aggregate, need.member
+            ));
+        }
+        if resolved.bitfield {
+            return refused_verdict(format!(
+                "dma offsets unavailable: {}.{} is a bitfield",
+                need.aggregate, need.member
+            ));
+        }
+        if !resolved.found {
+            return refused_verdict(format!(
+                "dma offsets unavailable: {}.{} not found",
+                need.aggregate, need.member
+            ));
+        }
+        if resolved.bit_size != need.bits || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0
+        {
+            return refused_verdict(format!(
+                "dma offsets unavailable: {}.{} size {}",
+                need.aggregate, need.member, resolved.bit_size
+            ));
+        }
+    }
+    // The checks above leave only the usability rule:
+    // resolve_dma_offsets enforces the same shared
+    // definition the probe enforces, so a present but
+    // unusable member refuses here before loading.
+    match resolve_dma_offsets(&btf) {
+        Some(offsets) => PreflightVerdict {
+            ok: true,
+            unknown: false,
+            offsets,
+            reason: String::new(),
+        },
+        None => refused_verdict("dma offsets unavailable: member unusable".to_string()),
+    }
+}
+
+/// Native dma source: explicit ELF bytes plus one owned session.
+///
+/// Native diagnostics never export verifier contents: every failure
+/// below reports a fixed dma message, never loader, BTF, or
+/// verifier text. Geometry is verified live after load and any gate
+/// failure unloads again, so a refused session is never left
+/// half-loaded.
+pub struct NativeDma {
+    /// Object bytes to load at prepare.
+    elf: Vec<u8>,
+    /// Checked offsets carried from admission preflight.
+    preflighted_offsets: Option<[u64; 3]>,
+    /// Owned session while open.
+    session: Option<NativeSession>,
+}
+
+impl NativeDma {
+    /// A closed source; call [`NativeDma::setup`] next.
+    pub fn new() -> Self {
+        Self {
+            elf: Vec::new(),
+            preflighted_offsets: None,
+            session: None,
+        }
+    }
+
+    /// Stage the object bytes.
+    pub fn setup(&mut self, elf: Vec<u8>) {
+        self.elf = elf;
+    }
+
+    /// Carry the admission-preflighted offsets into the
+    /// loader: prepare writes them verbatim instead of
+    /// re-resolving.
+    pub fn set_preflighted_offsets(&mut self, offsets: [u64; 3]) {
+        self.preflighted_offsets = Some(offsets);
+    }
+
+    /// Stage the embedded dma object bytes, when present.
+    pub fn setup_embedded(&mut self) -> bool {
+        match embedded_object("dma") {
+            Some(bytes) => {
+                self.setup(bytes.to_vec());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Resolve the queue-identity byte offsets from live
+    /// BTF: the carried preflight values when admission
+    /// set them, else a live re-resolution.
+    fn member_offsets(&self) -> Option<[u64; 3]> {
+        if let Some(offsets) = self.preflighted_offsets {
+            return Some(offsets);
+        }
+        let data = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).ok()?;
+        resolve_dma_offsets(&data)
+    }
+
+    /// Detach every live link in reverse order.
+    fn detach_links(session: &mut NativeSession) -> bool {
+        let links = std::mem::take(&mut session.links);
+        let mut ok = true;
+        for link in links.into_iter().rev() {
+            let detached = match link {
+                DmaLink::Enter { program, id } => session
+                    .bpf
+                    .program_mut(&program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FEntry, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .is_some_and(|typed| typed.detach(id).is_ok()),
+                DmaLink::Exit { program, id } => session
+                    .bpf
+                    .program_mut(&program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FExit, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .is_some_and(|typed| typed.detach(id).is_ok()),
+            };
+            if !detached {
+                ok = false;
+            }
+        }
+        ok
+    }
+}
+
+impl Default for NativeDma {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DmaKernel for NativeDma {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        if self.session.is_some() {
+            return refused("dma already open");
+        }
+        if self.elf.len() < 64 || self.elf[0..4] != [0x7f, b'E', b'L', b'F'] {
+            return refused("dma open/load unavailable");
+        }
+        let mut loader = EbpfLoader::new();
+        let live_btf = Btf::from_sys_fs().ok();
+        loader.btf(live_btf.as_ref());
+        let mut bpf = match loader.load(&self.elf) {
+            Ok(bpf) => bpf,
+            Err(_) => return refused("dma open/load unavailable"),
+        };
+        for (name, want_type, want_key, want_value, want_max) in EXPECTED_DM_MAPS {
+            let geometry = live_geometry(&bpf, name);
+            if geometry != Some((want_type, want_key, want_value, want_max)) {
+                return refused("dma map geometry");
+            }
+        }
+        let Some(offsets) = self.member_offsets() else {
+            return refused("dma offsets unavailable");
+        };
+        for (slot, offset) in offsets.iter().enumerate() {
+            if !write_array_u64(&mut bpf, "mv_dm_offs", slot as u32, *offset)
+                || read_array_u64(&bpf, "mv_dm_offs", slot as u32) != Some(*offset)
+            {
+                return refused("dma offsets unavailable");
+            }
+        }
+        let consumer = match bpf.map("mv_dma") {
+            Some(map) => match open_consumer(map, "mv_dma") {
+                Ok(consumer) => consumer,
+                Err(_) => return refused("dma open/load unavailable"),
+            },
+            None => return refused("dma open/load unavailable"),
+        };
+        let session = NativeSession {
+            bpf,
+            consumer,
+            links: Vec::new(),
+        };
+        for index in 0..DMA_NATIVE_COUNTERS {
+            match read_array_u64(&session.bpf, "mv_dm_counts", index as u32) {
+                Some(0) => {}
+                _ => return refused("dma initial counters unavailable"),
+            }
+        }
+        self.session = Some(session);
+        self.control(control)
+    }
+
+    fn attach(&mut self) -> OpOut {
+        let Some(session) = self.session.as_mut() else {
+            return refused("dma not open");
+        };
+        if !session.links.is_empty() {
+            return refused("dma attach failed");
+        }
+        let live_btf = match Btf::from_sys_fs() {
+            Ok(btf) => btf,
+            Err(_) => return refused("dma attach failed"),
+        };
+        for spec in dma_attach_specs() {
+            let loaded = match spec.kind {
+                AttachKind::FEntry => session
+                    .bpf
+                    .program_mut(&spec.program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FEntry, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .is_some_and(|typed| typed.load(&spec.target_a, &live_btf).is_ok()),
+                AttachKind::FExit => session
+                    .bpf
+                    .program_mut(&spec.program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FExit, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .is_some_and(|typed| typed.load(&spec.target_a, &live_btf).is_ok()),
+                AttachKind::Tracepoint => false,
+            };
+            if !loaded {
+                Self::detach_links(session);
+                return refused("dma attach failed");
+            }
+            let link = match spec.kind {
+                AttachKind::FEntry => session
+                    .bpf
+                    .program_mut(&spec.program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FEntry, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .and_then(|typed| typed.attach().ok())
+                    .map(|id| DmaLink::Enter {
+                        program: spec.program.clone(),
+                        id,
+                    }),
+                AttachKind::FExit => session
+                    .bpf
+                    .program_mut(&spec.program)
+                    .and_then(|raw| {
+                        let typed: Result<&mut FExit, _> = raw.try_into();
+                        typed.ok()
+                    })
+                    .and_then(|typed| typed.attach().ok())
+                    .map(|id| DmaLink::Exit {
+                        program: spec.program.clone(),
+                        id,
+                    }),
+                AttachKind::Tracepoint => None,
+            };
+            match link {
+                Some(link) => session.links.push(link),
+                None => {
+                    Self::detach_links(session);
+                    return refused("dma attach failed");
+                }
+            }
+        }
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        let Some(session) = self.session.as_mut() else {
+            return refused("dma control unavailable");
+        };
+        if value.len() != CONTROL_LEN {
+            return refused("dma control unavailable");
+        }
+        let mut block = [0u8; CONTROL_LEN];
+        block.copy_from_slice(value);
+        if !write_array_bytes(&mut session.bpf, "mv_dm_control", 0, block) {
+            return refused("dma control write/readback failed");
+        }
+        match read_array_bytes::<CONTROL_LEN>(&session.bpf, "mv_dm_control", 0) {
+            Some(actual) if actual == block => OpOut {
+                ok: true,
+                message: String::new(),
+            },
+            _ => refused("dma control write/readback failed"),
+        }
+    }
+
+    fn poll(&mut self, timeout_ms: i64) -> DmaPoll {
+        let Some(session) = self.session.as_mut() else {
+            return DmaPoll {
+                ok: false,
+                data: Vec::new(),
+            };
+        };
+        let wait = u64::from(timeout_ms.clamp(0, u32::MAX as i64) as u32);
+        let deadline = Instant::now() + Duration::from_millis(wait);
+        loop {
+            if let Some(item) = session.consumer.next() {
+                return DmaPoll {
+                    ok: true,
+                    data: item.to_vec(),
+                };
+            }
+            if Instant::now() >= deadline {
+                return DmaPoll {
+                    ok: true,
+                    data: Vec::new(),
+                };
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn counters(&mut self) -> DmaCounters {
+        let Some(session) = self.session.as_mut() else {
+            return DmaCounters {
+                ok: false,
+                values: Vec::new(),
+            };
+        };
+        let mut values = Vec::with_capacity(DMA_NATIVE_COUNTERS);
+        for index in 0..DMA_NATIVE_COUNTERS {
+            match read_array_u64(&session.bpf, "mv_dm_counts", index as u32) {
+                Some(value) => values.push(value),
+                None => {
+                    return DmaCounters {
+                        ok: false,
+                        values: Vec::new(),
+                    };
+                }
+            }
+        }
+        DmaCounters { ok: true, values }
+    }
+
+    fn detach(&mut self) -> OpOut {
+        let Some(session) = self.session.as_mut() else {
+            return refused("dma not open");
+        };
+        if Self::detach_links(session) {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        } else {
+            refused("dma detach failed")
+        }
+    }
+
+    fn close(&mut self) -> OpOut {
+        if self.session.take().is_none() {
+            return refused("dma not open");
+        }
+        self.elf.clear();
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+}
+
+/// Most bounce attempts tapped per capture for the
+/// pre-pass join. Past the bound the tap stops and marks
+/// transport loss instead of growing.
+pub const DMA_MAX_ATTEMPTS: usize = 65536;
+
+/// Fixture dma source: scripted records and counters.
+///
+/// `poll` serves each scripted record once (in order) as wire
+/// bytes, then idles; `counters` serves the scripted vector.
+/// Control writes validate the length only. Relative
+/// fixtures rebase scripted timestamps onto the installed
+/// control block, so scripted joins stay exact under any
+/// scripted clock. Mirrors the lifetimes fixture one
+/// channel over.
+pub struct FixtureDma {
+    /// Scripted records in serve order.
+    records: Vec<Dma>,
+    /// Scripted counters.
+    counters: Vec<u64>,
+    /// True once prepared.
+    open: bool,
+    /// True when records carry control-relative times.
+    relative: bool,
+    /// Installed control start.
+    base_ns: u64,
+}
+
+impl FixtureDma {
+    /// Script one record/counter outcome.
+    pub fn new(records: Vec<Dma>, counters: Vec<u64>) -> Self {
+        Self {
+            records,
+            counters,
+            open: false,
+            relative: false,
+            base_ns: 0,
+        }
+    }
+
+    /// Script records with entry/exit as offsets from the
+    /// admission-open control start.
+    pub fn new_relative(records: Vec<Dma>, counters: Vec<u64>) -> Self {
+        Self {
+            records,
+            counters,
+            open: false,
+            relative: true,
+            base_ns: 0,
+        }
+    }
+
+    /// Rebase one scripted record onto the installed control.
+    /// A scripted entry of zero is the unknown-entry marker,
+    /// not offset zero: it survives rebasing as unknown.
+    fn rebase(&self, record: &Dma) -> Dma {
+        if !self.relative {
+            return *record;
+        }
+        let mut rebased = *record;
+        if record.entry_ns != 0 {
+            rebased.entry_ns = self.base_ns.saturating_add(record.entry_ns);
+        }
+        rebased.exit_ns = self.base_ns.saturating_add(record.exit_ns);
+        rebased
+    }
+}
+
+impl DmaKernel for FixtureDma {
+    fn prepare(&mut self, _control: &[u8]) -> OpOut {
+        self.open = true;
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+
+    fn attach(&mut self) -> OpOut {
+        OpOut {
+            ok: self.open,
+            message: String::new(),
+        }
+    }
+
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        // Relative fixtures anchor to the admission-open
+        // control block: records emit while admission is
+        // open, so close-time rewrites (which restate the
+        // attach frame) must not move the anchor.
+        if self.open && value.len() == CONTROL_LEN {
+            let mut open = [0u8; 8];
+            open.copy_from_slice(&value[24..32]);
+            if u64::from_le_bytes(open) != 0 {
+                let mut base = [0u8; 8];
+                base.copy_from_slice(&value[8..16]);
+                self.base_ns = u64::from_le_bytes(base);
+            }
+        }
+        OpOut {
+            ok: self.open && value.len() == CONTROL_LEN,
+            message: String::new(),
+        }
+    }
+
+    fn poll(&mut self, _timeout_ms: i64) -> DmaPoll {
+        if !self.open {
+            return DmaPoll {
+                ok: false,
+                data: Vec::new(),
+            };
+        }
+        match self.records.first().copied() {
+            Some(record) => {
+                self.records.remove(0);
+                let record = self.rebase(&record);
+                DmaPoll {
+                    ok: true,
+                    data: memveil_ebpf_common::encode_dma(&record).to_vec(),
+                }
+            }
+            None => DmaPoll {
+                ok: true,
+                data: Vec::new(),
+            },
+        }
+    }
+
+    fn counters(&mut self) -> DmaCounters {
+        DmaCounters {
+            ok: self.open,
+            values: self.counters.clone(),
+        }
+    }
+
+    fn detach(&mut self) -> OpOut {
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+
+    fn close(&mut self) -> OpOut {
+        self.open = false;
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+}
+
+/// One retained dma capture: queue events plus outer
+/// completions with loss evidence.
+#[derive(Debug, Clone, Default)]
+pub struct DmaCapture {
+    /// Retained queue events in ring order.
+    pub queues: Vec<QueueObservation>,
+    /// Retained outer completions in ring order.
+    pub ops: Vec<OpCompletion>,
+    /// Tapped bounce attempts for the pre-pass join.
+    pub attempts: Vec<super::dma_ledger::BounceAttempt>,
+    /// Device per tapped attempt, in lockstep with
+    /// `attempts`: the (operation id, device id) pairs
+    /// the close path opens in the registry ahead of the
+    /// outer completions, so linked maps pair through
+    /// the existing pending store.
+    pub attempt_devices: Vec<(String, String)>,
+    /// Ingest ordinals consumed so far.
+    pub drained: u64,
+    /// Undecodable or over-retention records counted, never silent.
+    pub invalid_records: u64,
+    /// True once any loss is evidenced.
+    pub transport_loss: bool,
+}
+
+impl DmaCapture {
+    /// An empty capture.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Tap one persisted bounce attempt for the pre-pass
+    /// join (bounded, overflow marks transport loss). The
+    /// device rides alongside in lockstep: one entry per
+    /// attempt, recorded or dropped together.
+    pub fn push_attempt(&mut self, attempt: super::dma_ledger::BounceAttempt, device_id: &str) {
+        if self.attempts.len() >= DMA_MAX_ATTEMPTS {
+            self.transport_loss = true;
+            return;
+        }
+        self.attempt_devices
+            .push((attempt.operation_id.clone(), device_id.to_string()));
+        self.attempts.push(attempt);
+    }
+
+    /// Ingest one raw ring record: decode, stamp the
+    /// capture epoch, and retain, or count the loss.
+    pub fn consume(&mut self, raw: &[u8], epoch: u64) -> Consumed {
+        let ordinal = self.drained;
+        let Some(observation) = decode_observation(raw, ordinal) else {
+            self.invalid_records += 1;
+            self.transport_loss = true;
+            return Consumed::Invalid;
+        };
+        self.drained += 1;
+        if self.queues.len() + self.ops.len() >= DMA_MAX_RETAINED {
+            self.invalid_records += 1;
+            self.transport_loss = true;
+            return Consumed::Capped;
+        }
+        match observation {
+            DmaObservation::Queue(mut obs) => {
+                obs.epoch = epoch;
+                self.queues.push(obs);
+            }
+            DmaObservation::Op(mut completion) => {
+                completion.epoch = epoch;
+                self.ops.push(completion);
+            }
+        }
+        Consumed::Observation
+    }
+
+    /// Fold one counter snapshot into loss evidence: any
+    /// drop, exhaustion, identity failure, or overflow bit
+    /// (including the overlap bit) is transport loss.
+    pub fn fold_counters(&mut self, counters: &DmaCounters) {
+        if !counters.ok || counters.values.len() != DMA_NATIVE_COUNTERS {
+            self.transport_loss = true;
+            return;
+        }
+        let v = &counters.values;
+        if v[DM_CNT_RING_DROPS] != 0
+            || v[DM_CNT_OPERATION_EXHAUSTION] != 0
+            || v[DM_CNT_QUEUE_EXHAUSTION] != 0
+            || v[DM_CNT_TOKEN_EXHAUSTION] != 0
+            || v[DM_CNT_IDENTITY_FAILURE] != 0
+            || v[DM_CNT_NESTING_EXHAUSTION] != 0
+            || v[DM_CNT_OVERFLOW] != 0
+            || v[DM_CNT_DEV_EXHAUSTION] != 0
+        {
+            self.transport_loss = true;
+        }
+    }
+}
+
+/// One dma close health grade.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DmaCloseHealth {
+    /// Both control writes verified.
+    pub control_ok: bool,
+    /// Drain settled with reconciled counts.
+    pub drain_ok: bool,
+    /// Detach and close verified.
+    pub detach_ok: bool,
+}
+
+impl DmaCloseHealth {
+    /// A clean close grade.
+    pub fn clean() -> Self {
+        Self {
+            control_ok: true,
+            drain_ok: true,
+            detach_ok: true,
+        }
+    }
+
+    /// True when every leg is clean.
+    pub fn ok(&self) -> bool {
+        self.control_ok && self.drain_ok && self.detach_ok
+    }
+}
+
+/// Build one `dma-virtio-paths` coverage row over the dma
+/// observation window.
+pub fn build_dma_coverage(
+    profile_id: &str,
+    platform_cell: &str,
+    window_start_ns: u64,
+    window_end_ns: u64,
+    capture: &DmaCapture,
+    close: &DmaCloseHealth,
+) -> CoverageSource {
+    // Frozen source reasons only (the traversal
+    // coarsening rule): transport loss or a failed close
+    // leg quarantines the row; specifics ride the bounded
+    // evidence line the collector assembles beside.
+    // Detail degrades on any loss; aggregate and terminal
+    // additionally require a clean close (an unsettled
+    // cutoff proves no counts and no terminal evidence);
+    // identity and baseline stay complete (each published
+    // identity is proved, and no baseline is claimed).
+    let lossy = capture.transport_loss || !close.ok();
+    let (status, reason) = if lossy {
+        ("partial", "quarantined")
+    } else {
+        ("available", "none")
+    };
+    let detail = if lossy {
+        "partial"
+    } else {
+        "complete_for_scope"
+    };
+    let settled = if close.ok() {
+        "complete_for_scope"
+    } else {
+        "partial"
+    };
+    let settled_loss = if close.ok() { Some(0) } else { None };
+    CoverageSource {
+        source_id: DMA_SOURCE_ID.to_string(),
+        capability: DMA_CAPABILITY.to_string(),
+        profile_id: profile_id.to_string(),
+        subject_id: DMA_SUBJECT_ID.to_string(),
+        platform_cell: platform_cell.to_string(),
+        address_namespace: DMA_NAMESPACE.to_string(),
+        phase: DMA_PHASE.to_string(),
+        status: status.to_string(),
+        reason: reason.to_string(),
+        window_start_ns,
+        window_end_ns,
+        quality: [
+            ChannelQuality {
+                status: detail.to_string(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: settled.to_string(),
+                loss: settled_loss,
+            },
+            ChannelQuality {
+                status: "complete_for_scope".to_string(),
+                loss: Some(0),
+            },
+            ChannelQuality {
+                status: "complete_for_scope".to_string(),
+                loss: Some(0),
+            },
+            ChannelQuality {
+                status: settled.to_string(),
+                loss: settled_loss,
+            },
+        ],
+    }
+}
+
+/// Build an unavailable `dma-virtio-paths` coverage row: unwritten
+/// facts stay visible as quarantined, never a silent skip.
+pub fn build_unavailable_dma_coverage(
+    profile_id: &str,
+    platform_cell: &str,
+    window_start_ns: u64,
+    window_end_ns: u64,
+) -> CoverageSource {
+    CoverageSource {
+        source_id: DMA_SOURCE_ID.to_string(),
+        capability: DMA_CAPABILITY.to_string(),
+        profile_id: profile_id.to_string(),
+        subject_id: DMA_SUBJECT_ID.to_string(),
+        platform_cell: platform_cell.to_string(),
+        address_namespace: DMA_NAMESPACE.to_string(),
+        phase: DMA_PHASE.to_string(),
+        status: "unavailable".to_string(),
+        reason: "quarantined".to_string(),
+        window_start_ns,
+        window_end_ns,
+        quality: [
+            ChannelQuality {
+                status: "unavailable".to_string(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: "unavailable".to_string(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: "unavailable".to_string(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: "unavailable".to_string(),
+                loss: None,
+            },
+            ChannelQuality {
+                status: "unavailable".to_string(),
+                loss: None,
+            },
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use memveil_ebpf_common::encode_dma;
+
+    fn sample_queue() -> Dma {
+        Dma {
+            kind: MV_DMA_QUEUE_CREATE,
+            flags: 0,
+            dir: 0,
+            seq: 3,
+            entry_ns: 100,
+            exit_ns: 150,
+            token: 7,
+            idem: 2,
+            vdev_index: 0,
+            queue_index: 1,
+            num_or_nents: 256,
+            result: 0,
+        }
+    }
+
+    fn sample_op() -> Dma {
+        Dma {
+            kind: MV_DMA_OP_MAP,
+            flags: 0,
+            dir: 1,
+            seq: 4,
+            entry_ns: 200,
+            exit_ns: 260,
+            token: 9,
+            idem: 4096,
+            vdev_index: 0,
+            queue_index: 0,
+            num_or_nents: 0,
+            result: 0,
+        }
+    }
+
+    #[test]
+    fn declared_charge_matches_frozen_formula() {
+        // The map-set aggregate accounting rule applied to the
+        // dma map set: the per-CPU sequence contributes its
+        // key bytes to the shared charge and its value bytes
+        // per CPU; every other entry charges key+value, and
+        // the ring charges its capacity.
+        let mut nonpercpu: u64 = 0;
+        let mut percpu_per_cpu: u64 = 0;
+        for (name, map_type, key, value, max) in EXPECTED_DM_MAPS {
+            let (key, value, max) = (u64::from(key), u64::from(value), u64::from(max));
+            if map_type == BPF_MAP_TYPE_RINGBUF {
+                assert_eq!((key, value), (0, 0), "{name} ring geometry");
+                nonpercpu += max;
+            } else if map_type == BPF_MAP_TYPE_PERCPU_ARRAY {
+                nonpercpu += max * key;
+                percpu_per_cpu += max * value;
+            } else if map_type == BPF_MAP_TYPE_ARRAY || map_type == BPF_MAP_TYPE_HASH {
+                nonpercpu += max * (key + value);
+            } else {
+                panic!("{name} has an unchargeable map type {map_type}");
+            }
+        }
+        assert_eq!(EXPECTED_DM_MAPS.len(), 9);
+        assert_eq!(nonpercpu, DMA_MAPS_NONPERCPU);
+        assert_eq!(nonpercpu, 8945996);
+        assert_eq!(percpu_per_cpu, DMA_PERCPU_BYTES_PER_CPU);
+        assert_eq!(percpu_per_cpu, 8);
+    }
+
+    #[test]
+    fn probe_source_agrees_with_geometry() {
+        // The producer's expected maps, programs, and counter
+        // indices name the probe's own tables: drift fails here.
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/dma.rs"))
+            .expect("probe source reads");
+        for (name, _, _, _, _) in EXPECTED_DM_MAPS {
+            assert!(probe.contains(&format!("\"{name}\"")), "probe names {name}");
+        }
+        for spec in dma_attach_specs() {
+            assert!(
+                probe.contains(&format!("pub fn {}", spec.program)),
+                "probe defines {}",
+                spec.program
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_object_parses_with_frozen_inventory() {
+        // Offline loadable-shape proof (no kernel needed):
+        // the embedded object parses, carries the sixteen
+        // frozen programs and nine frozen maps, and keeps
+        // BTF for the verifier.
+        let bytes = crate::platform::runtime::embedded_object("dma").expect("dma object embedded");
+        assert!(check_dma_object_geometry(bytes), "dma geometry gates");
+        let object = aya_obj::Object::parse(bytes).expect("object parses");
+        assert_eq!(object.programs.len(), 16);
+        assert_eq!(object.maps.len(), EXPECTED_DM_MAPS.len());
+        assert!(object.btf.is_some(), "object keeps BTF");
+    }
+
+    #[test]
+    fn attach_order_exits_first() {
+        // Exits attach before entries globally: no entry
+        // can strand an operation its exit never sees.
+        let specs = dma_attach_specs();
+        assert_eq!(specs.len(), 16);
+        let programs: Vec<&str> = specs.iter().map(|spec| spec.program.as_str()).collect();
+        assert_eq!(
+            programs,
+            vec![
+                "mv_dm_create_exit",
+                "mv_dm_map_page_exit",
+                "mv_dm_map_sg_exit",
+                "mv_dm_alloc_exit",
+                "mv_dm_get_buf",
+                "mv_dm_create_enter",
+                "mv_dm_del",
+                "mv_dm_add",
+                "mv_dm_kick",
+                "mv_dm_notify",
+                "mv_dm_map_page_enter",
+                "mv_dm_unmap_page",
+                "mv_dm_map_sg_enter",
+                "mv_dm_unmap_sg",
+                "mv_dm_alloc_enter",
+                "mv_dm_free",
+            ]
+        );
+        let kinds: Vec<AttachKind> = specs.iter().map(|spec| spec.kind).collect();
+        assert!(kinds.iter().take(5).all(|kind| *kind == AttachKind::FExit));
+        assert!(kinds.iter().skip(5).all(|kind| *kind == AttachKind::FEntry));
+    }
+
+    #[test]
+    fn probe_source_pins() {
+        // The loader contract pins probe source markers:
+        // the channel marker, the counter order, the
+        // stale-bound refusal, and the ACTIVE hold rule.
+        let root = env!("CARGO_MANIFEST_DIR");
+        let path = format!("{root}/crates/ebpf/src/bin/dma.rs");
+        let probe = std::fs::read_to_string(&path).expect("probe source reads");
+        assert!(probe.contains("memveil-channel:dma"));
+        for (name, index) in [
+            ("MV_DM_ENTRIES", 0),
+            ("MV_DM_EXITS", 1),
+            ("MV_DM_MATCHED", 2),
+            ("MV_DM_UNMATCHED", 3),
+            ("MV_DM_EMITTED", 4),
+            ("MV_DM_RING_DROPS", 5),
+            ("MV_DM_OPERATION_EXHAUSTION", 6),
+            ("MV_DM_QUEUE_EXHAUSTION", 7),
+            ("MV_DM_TOKEN_EXHAUSTION", 8),
+            ("MV_DM_IDENTITY_FAILURE", 9),
+            ("MV_DM_NESTING_EXHAUSTION", 10),
+            ("MV_DM_OVERFLOW", 11),
+            ("MV_DM_ACTIVE", 12),
+            ("MV_DM_NEXT_TOKEN", 13),
+            ("MV_DM_QUARANTINED", 14),
+            ("MV_DM_NULL_COMPLETION", 15),
+            ("MV_DM_UNLINKED_USE", 16),
+            ("MV_DM_DEV_EXHAUSTION", 17),
+            ("MV_DM_SATURATED_NUM", 18),
+            ("MV_DM_RESERVED", 19),
+        ] {
+            assert!(
+                probe.contains(&format!("{name}: u32 = {index}")),
+                "probe pins {name} at {index}"
+            );
+        }
+        // The stale-bound refusal: a bound identity that no
+        // longer matches quarantines without touching the row.
+        assert!(probe.contains("bound_token != token || bound_generation != generation"));
+        assert!(probe.contains("quarantined-on-bound"));
+        // ACTIVE spans pairing through submission: entries
+        // hold it, matched exits release after submit.
+        assert!(probe.contains("fn mv_enter_frame"));
+        assert!(probe.contains("MV_DM_ACTIVE"));
+        assert!(probe.contains("stays counted as active through"));
+        // Single-timestamp sites emit with entry == exit at
+        // the call site, never through the pairing frame.
+        assert!(probe.contains("entry_ns: now"));
+        assert!(probe.contains("exit_ns: now"));
+        // Queue identity reads through the shared usability
+        // predicate on every build.
+        assert!(probe.contains("mv_dm_offset_usable"));
+        assert!(probe.contains("mv_member_off"));
+    }
+
+    #[test]
+    fn decode_splits_queues_and_ops() {
+        let queue = decode_observation(&encode_dma(&sample_queue()), 0).expect("queue decodes");
+        match queue {
+            DmaObservation::Queue(obs) => {
+                assert_eq!((obs.token, obs.generation), (7, 2));
+                assert_eq!((obs.vdev_index, obs.queue_index), (0, 1));
+                assert_eq!(obs.num, 256);
+                assert!(!obs.num_saturated);
+            }
+            DmaObservation::Op(_) => panic!("queue kind decodes as op"),
+        }
+        let op = decode_observation(&encode_dma(&sample_op()), 1).expect("op decodes");
+        match op {
+            DmaObservation::Op(completion) => {
+                assert_eq!(completion.token, 9);
+                assert_eq!(completion.size_bytes, 4096);
+                assert_eq!(completion.dir, 1);
+            }
+            DmaObservation::Queue(_) => panic!("op kind decodes as queue"),
+        }
+        // Short bytes and undecodable kinds normalize to
+        // None: the caller counts them as loss.
+        assert!(decode_observation(&[0u8; 10], 2).is_none());
+        let mut bad = sample_queue();
+        bad.kind = MV_DMA_QUEUE_USE;
+        bad.num_or_nents = 9;
+        assert!(decode_observation(&encode_dma(&bad), 3).is_none());
+    }
+
+    #[test]
+    fn capture_consumes_and_folds() {
+        let mut capture = DmaCapture::new();
+        assert_eq!(
+            capture.consume(&encode_dma(&sample_queue()), 7),
+            Consumed::Observation
+        );
+        assert_eq!(
+            capture.consume(&encode_dma(&sample_op()), 7),
+            Consumed::Observation
+        );
+        assert_eq!(capture.queues.len(), 1);
+        assert_eq!(capture.ops.len(), 1);
+        assert_eq!(capture.drained, 2);
+        assert_eq!(capture.queues[0].epoch, 7);
+        assert!(!capture.transport_loss);
+        assert_eq!(capture.consume(&[0u8; 10], 7), Consumed::Invalid);
+        assert!(capture.transport_loss);
+        // Counter folds: drops, exhaustion, identity
+        // failure, and overflow (including the overlap
+        // bit) are all transport loss.
+        let mut clean = DmaCapture::new();
+        clean.fold_counters(&DmaCounters {
+            ok: true,
+            values: vec![0u64; DMA_NATIVE_COUNTERS],
+        });
+        assert!(!clean.transport_loss);
+        for index in [
+            DM_CNT_RING_DROPS,
+            DM_CNT_OPERATION_EXHAUSTION,
+            DM_CNT_QUEUE_EXHAUSTION,
+            DM_CNT_TOKEN_EXHAUSTION,
+            DM_CNT_IDENTITY_FAILURE,
+            DM_CNT_NESTING_EXHAUSTION,
+            DM_CNT_OVERFLOW,
+            DM_CNT_DEV_EXHAUSTION,
+        ] {
+            let mut lossy = DmaCapture::new();
+            let mut values = vec![0u64; DMA_NATIVE_COUNTERS];
+            values[index] = 1;
+            lossy.fold_counters(&DmaCounters { ok: true, values });
+            assert!(lossy.transport_loss, "counter {index} folds to loss");
+        }
+        // Quarantined emissions and filtered NULL
+        // completions are accounted outcomes, not loss.
+        for index in [
+            DM_CNT_QUARANTINED,
+            DM_CNT_NULL_COMPLETION,
+            DM_CNT_SATURATED_NUM,
+        ] {
+            let mut accounted = DmaCapture::new();
+            let mut values = vec![0u64; DMA_NATIVE_COUNTERS];
+            values[index] = 1;
+            accounted.fold_counters(&DmaCounters { ok: true, values });
+            assert!(!accounted.transport_loss, "counter {index} is not loss");
+        }
+    }
+
+    #[test]
+    fn coverage_grades_close_and_loss() {
+        let capture = DmaCapture::new();
+        let clean = build_dma_coverage("p", "cell", 1, 2, &capture, &DmaCloseHealth::clean());
+        assert_eq!(clean.status, "available");
+        assert_eq!(clean.reason, "none");
+        assert_eq!(clean.source_id, "dma-virtio-paths");
+        assert_eq!(clean.capability, "dma-paths");
+        assert_eq!(clean.subject_id, "guest-driver-virtio");
+        let mut lossy_capture = DmaCapture::new();
+        lossy_capture.transport_loss = true;
+        let partial =
+            build_dma_coverage("p", "cell", 1, 2, &lossy_capture, &DmaCloseHealth::clean());
+        assert_eq!(partial.status, "partial");
+        assert_eq!(partial.reason, "quarantined");
+        let failed = DmaCloseHealth {
+            control_ok: true,
+            drain_ok: false,
+            detach_ok: true,
+        };
+        let unsettled = build_dma_coverage("p", "cell", 1, 2, &capture, &failed);
+        assert_eq!(unsettled.status, "partial");
+        let unavailable = build_unavailable_dma_coverage("p", "cell", 1, 2);
+        assert_eq!(unavailable.status, "unavailable");
+    }
+}

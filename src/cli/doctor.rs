@@ -23,6 +23,7 @@ use crate::capture::journal_admission::{
     JournalDispatch, JournalRefusal, admit_journal, fix_for_discovery, gather_journal_evidence,
 };
 
+use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, dma_preflight};
 use crate::capture::lifetimes::{LIFETIMES_PROFILE_NOT_ADMITTED, lifetimes_preflight};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
@@ -38,8 +39,8 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
-    is_adapter_shipped, is_planned_capability,
+    CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES, is_adapter_shipped, is_planned_capability,
 };
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
@@ -930,7 +931,10 @@ fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
     }
     if ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
         && ask.caps.iter().any(|cap| {
-            cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT
+            cap == CAP_CENSUS
+                || cap == CAP_MAPPING_INVENTORY
+                || cap == CAP_EXPOSURE_CONTEXT
+                || cap == CAP_DMA_PATHS
         })
     {
         return Some(ScanDecision {
@@ -1020,6 +1024,32 @@ fn apply_lifetimes_preflight(decision: ScanDecision, root: &str, caps: &[String]
     }
 }
 
+/// Judge the dma geometry/offset preflight after a
+/// successful whole-set decision, mirroring record: the
+/// passive checks run after live binding clears, after
+/// the lifetimes preflight, and before any loader call.
+/// Selections without dma, and decisions that already
+/// refused, pass through untouched.
+fn apply_dma_preflight(decision: ScanDecision, root: &str, caps: &[String]) -> ScanDecision {
+    if !decision.ok {
+        return decision;
+    }
+    if !caps.iter().any(|cap| cap == CAP_DMA_PATHS) {
+        return decision;
+    }
+    let preflight = dma_preflight(root);
+    if preflight.ok {
+        return decision;
+    }
+    ScanDecision {
+        ok: false,
+        refusal: preflight.reason,
+        refusal_code: DMA_PROFILE_NOT_ADMITTED.to_string(),
+        refusal_unknown: preflight.unknown,
+        ..Default::default()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decide_doctor_whole(
     root: &str,
@@ -1057,19 +1087,23 @@ fn decide_doctor_whole(
         || !ask.unwired.is_empty()
     {
         return apply_lifetimes_runtime(
-            apply_lifetimes_preflight(
-                decide_record(
+            apply_dma_preflight(
+                apply_lifetimes_preflight(
+                    decide_record(
+                        root,
+                        kernel,
+                        profiles,
+                        profile,
+                        has_profile,
+                        object_path,
+                        lc_path,
+                        cp_path,
+                        want,
+                        profiles_dir,
+                        bridge_sha,
+                    ),
                     root,
-                    kernel,
-                    profiles,
-                    profile,
-                    has_profile,
-                    object_path,
-                    lc_path,
-                    cp_path,
-                    want,
-                    profiles_dir,
-                    bridge_sha,
+                    &ask.caps,
                 ),
                 root,
                 &ask.caps,
@@ -1078,11 +1112,12 @@ fn decide_doctor_whole(
             guest,
         );
     }
-    if ask
-        .caps
-        .iter()
-        .any(|cap| cap == CAP_CENSUS || cap == CAP_MAPPING_INVENTORY || cap == CAP_EXPOSURE_CONTEXT)
-    {
+    if ask.caps.iter().any(|cap| {
+        cap == CAP_CENSUS
+            || cap == CAP_MAPPING_INVENTORY
+            || cap == CAP_EXPOSURE_CONTEXT
+            || cap == CAP_DMA_PATHS
+    }) {
         return ScanDecision {
             ok: false,
             refusal:
@@ -1115,19 +1150,23 @@ fn decide_doctor_whole(
                 };
             }
             apply_lifetimes_runtime(
-                apply_lifetimes_preflight(
-                    decide_record(
+                apply_dma_preflight(
+                    apply_lifetimes_preflight(
+                        decide_record(
+                            root,
+                            kernel,
+                            profiles,
+                            profile,
+                            has_profile,
+                            object_path,
+                            lc_path,
+                            cp_path,
+                            &stripped.join(","),
+                            profiles_dir,
+                            bridge_sha,
+                        ),
                         root,
-                        kernel,
-                        profiles,
-                        profile,
-                        has_profile,
-                        object_path,
-                        lc_path,
-                        cp_path,
-                        &stripped.join(","),
-                        profiles_dir,
-                        bridge_sha,
+                        &stripped,
                     ),
                     root,
                     &stripped,
@@ -1497,6 +1536,8 @@ fn assess_doctor_inner(
             CAP_EXPOSURE_CONTEXT.to_string()
         } else if cap == CAP_OBJECT_LIFETIMES {
             CAP_OBJECT_LIFETIMES.to_string()
+        } else if cap == CAP_DMA_PATHS {
+            CAP_DMA_PATHS.to_string()
         } else {
             format!("attempt-trace,{cap}")
         };
@@ -1574,6 +1615,25 @@ fn assess_doctor_inner(
                 entry.reason = clip_n(&preflight.reason, 512);
                 entry.reason_code = LIFETIMES_PROFILE_NOT_ADMITTED.to_string();
                 entry.remedy = clip_n(&remedy_for(LIFETIMES_PROFILE_NOT_ADMITTED), 512);
+                out.caps.push(entry);
+                continue;
+            }
+        }
+        if cap == CAP_DMA_PATHS {
+            // The geometry/offset preflight judges after
+            // live binding clears, exactly like record:
+            // any failure demotes the row under the dma
+            // code.
+            let preflight = dma_preflight(&opts.root);
+            if !preflight.ok {
+                if preflight.unknown {
+                    entry.status = "unknown".to_string();
+                } else {
+                    entry.status = "unavailable".to_string();
+                }
+                entry.reason = clip_n(&preflight.reason, 512);
+                entry.reason_code = DMA_PROFILE_NOT_ADMITTED.to_string();
+                entry.remedy = clip_n(&remedy_for(DMA_PROFILE_NOT_ADMITTED), 512);
                 out.caps.push(entry);
                 continue;
             }
@@ -3440,8 +3500,8 @@ mod tests {
                 "unsupported",
             ),
             (
-                "dma-paths",
-                "capability dma-paths has no record channel",
+                "shared-buffers",
+                "capability shared-buffers has no record channel",
                 "unsupported",
             ),
         ] {
@@ -4097,7 +4157,7 @@ mod tests {
         // Mixed journal-plus-unwired refuses before dispatch.
         reset_journal_dispatch_evals();
         reset_ordinary_manifest_loads();
-        let unwired = admitting("conversion-journal,dma-paths");
+        let unwired = admitting("conversion-journal,shared-buffers");
         let rep = assess_doctor(&unwired);
         assert_eq!(rep.verdict, "unavailable");
         assert!(
@@ -6354,7 +6414,7 @@ mod tests {
         // evaluations and zero manifest reads; the channel-less
         // row still renders exactly as before while wired rows
         // stay unjudged (no manifest was read to judge them).
-        for caps in ["dma-paths", "attempt-trace,dma-paths"] {
+        for caps in ["shared-buffers", "attempt-trace,shared-buffers"] {
             let opts = doctor2_opts(
                 fx("ordinary-7.0"),
                 profiles_dir(),
@@ -6388,10 +6448,10 @@ mod tests {
                 "standalone unwired refusal must skip manifest access: {caps}"
             );
             assert_eq!(rep.caps.len(), 1, "{caps}");
-            assert_eq!(rep.caps[0].id, "dma-paths", "{caps}");
+            assert_eq!(rep.caps[0].id, "shared-buffers", "{caps}");
             assert_eq!(rep.caps[0].status, "unsupported", "{caps}");
             assert_eq!(
-                rep.caps[0].reason, "capability dma-paths has no record channel",
+                rep.caps[0].reason, "capability shared-buffers has no record channel",
                 "{caps}"
             );
             assert_eq!(rep.caps[0].reason_code, "unsupported", "{caps}");
@@ -6405,7 +6465,7 @@ mod tests {
         let opts = doctor2_opts(
             fx("ordinary-7.0"),
             "no-such-profiles-dir".to_string(),
-            "dma-paths",
+            "shared-buffers",
             &elf("ok.o"),
             &elf("lc-ok.o"),
             &elf("cp-ok.o"),
@@ -6436,7 +6496,7 @@ mod tests {
         // zero manifest loads, and zero journal evaluations.
         // The verdict is environment-independent (exit 3 with
         // the selection diagnostic) on any host.
-        for caps in ["dma-paths", "conversion-journal,exposure-context"] {
+        for caps in ["shared-buffers", "conversion-journal,exposure-context"] {
             reset_journal_dispatch_evals();
             reset_ordinary_manifest_loads();
             reset_manifest_probe_reads();
@@ -6463,7 +6523,7 @@ mod tests {
         }
         // Raw-argv path: refused selections skip discovery, so
         // no profiles dir is resolved either.
-        for caps in ["dma-paths", "conversion-journal,exposure-context"] {
+        for caps in ["shared-buffers", "conversion-journal,exposure-context"] {
             let argv = vec![OsString::from("--capability"), OsString::from(caps)];
             reset_manifest_probe_reads();
             let opts = parse_doctor_args_os(&argv).expect("refused selection parses");
@@ -6501,7 +6561,7 @@ mod tests {
                 "conversion-journal,exposure-context",
                 "mixed-envelope-unsupported",
             ),
-            ("conversion-journal,dma-paths", "no-record-channel"),
+            ("conversion-journal,dma-paths", "mixed-envelope-unsupported"),
         ] {
             let mut opts = doctor2_opts(
                 root.clone(),

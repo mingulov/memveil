@@ -85,6 +85,17 @@ MALFORMED = {
         "bad-u64",
     "malformed_pre_attach_bad_label.json":
         "bad-label",
+    # B5 resolver families rotate the same defects:
+    # each mate clones its family's valid shape with
+    # exactly one injected violation.
+    "malformed_sg_bounced_missing_key.json":
+        "missing-required-key",
+    "malformed_coherent_cycle_bad_enum.json":
+        "closed-enum-violation",
+    "malformed_noforce_direct_bare_null.json":
+        "bare-null-without-reason",
+    "malformed_bind_teardown_bad_u64.json":
+        "bad-u64",
 }
 
 ENVELOPE_REQUIRED = (
@@ -134,17 +145,36 @@ LANE_KINDS = (
     "segment-bounced", "segment-direct",
     "operation-outer", "allocation-internal",
     "reset-reuse", "pre-attach-inventory",
+    # B5 frozen resolver labels: dma-operation facts
+    # pack "{op}-{dir}-{path}", queue-transition facts
+    # carry create/retire, queue-use-window facts carry
+    # uses-unknown.
+    "dma-operation", "queue-transition", "queue-use-window",
 )
 LANE_DIRECTIONS = (
     "to-device", "from-device", "bidirectional", "none",
+    # B5 frozen op directions observed across the four
+    # resolver families: every entry is an exact
+    # "{op}-{dir}-{path}" the ledger emits.
+    "map-to-device-bounced", "unmap-to-device-bounced",
+    "alloc-to-device-direct", "free-to-device-direct",
+    "map-from-device-direct", "unmap-from-device-direct",
+    # B5 frozen queue directions: transition verbs plus
+    # the path-unknown use window.
+    "create", "retire", "uses-unknown",
 )
 LANE_CALLERS = (
     "virtio-driver", "dma-api", "block-layer",
     "net-layer", "unknown-caller",
+    # B5 frozen: queues and outer ops carry no caller.
+    "unobserved",
 )
 LANE_STATES = (
     "steady", "nested", "failed", "reset",
     "pre-attach",
+    # B5 frozen resolver line states observed in the
+    # bind-teardown fixture.
+    "active", "retired",
 )
 LANE_NULL_REASONS = (
     "unknown", "unobserved", "not-applicable",

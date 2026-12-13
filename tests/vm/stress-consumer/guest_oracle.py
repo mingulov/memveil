@@ -51,9 +51,9 @@ HEADER_BASE_URL = "https://kernel.ubuntu.com/mainline/v7.0.14/amd64/"
 SIGNING_FINGERPRINT = "60AA7B6F30434AE68E569963E50C6A0917C622B0"
 
 # The reviewed fixture this module binds.
-KO_SHA256 = "923c708278a8dc0ad96a897bb2d3ed75ef35a521428a87fdb07" \
-    "d58d30cd58cfc"
-KO_SIZE = 50448
+KO_SHA256 = "b46f8b886f1e9f8dee0a4be84de32368844256b568f2ceee69ba0cd62" \
+    "8fb619a"
+KO_SIZE = 57272
 
 # Live-measured /sys/kernel/btf/vmlinux bytes on the pinned
 # guest build during matrix qualification: the guest identity

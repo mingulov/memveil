@@ -21,8 +21,8 @@ use memveil::capture::dma_ledger::{
     DM_OUTCOME_RELEASED, DM_OUTCOME_UNMAPPED, DM_PATH_BOUNCED, DM_PATH_DIRECT, DM_PATH_UNKNOWN,
     DM_QUEUE_CREATE, DM_QUEUE_RETIRE, DM_QUEUE_USE, DM_STATE_ACTIVE, DM_STATE_IDLE,
     DM_STATE_PRE_EXISTING, DM_STATE_RETIRED, DM_USE_ADD, DM_USE_COMPLETE, DM_USE_KICK,
-    DM_USE_NOTIFY, OpCompletion, OpInput, QueueInput, QueueObservation, admit_dma_hooks,
-    link_attempts, resolve_dma_operations, resolve_dma_queues,
+    DM_USE_NOTIFY, DMA_MAX_LINES, OpCompletion, OpInput, QueueInput, QueueObservation,
+    admit_dma_hooks, link_attempts, resolve_dma_operations, resolve_dma_queues,
 };
 use memveil::model::event::Event;
 
@@ -492,9 +492,9 @@ fn dma_created_idle_without_use() {
 
 #[test]
 fn dma_unlinked_use_never_mints() {
-    // A use event whose token no line owns stays an
-    // unlinked unknown sample with alias_unknown: it
-    // never mints, never merges, never borrows.
+    // A use event whose token no line owns mints its own
+    // pre-existing line: use-before-create is not
+    // unlinked, and it never merges or borrows.
     let input = queue_input(vec![
         queue(5, 1, DM_QUEUE_CREATE, 0, 100, 120, 0),
         queue(9, 1, DM_QUEUE_USE, DM_USE_ADD, 200, 200, 1),
@@ -508,9 +508,11 @@ fn dma_unlinked_use_never_mints() {
         .expect("stray token keeps its own pre-existing line");
     assert_eq!(stray.state, DM_STATE_PRE_EXISTING);
     assert!(out.unlinked.is_empty(), "use-before-create is not unlinked");
-    // A use that names a retired generation while a
-    // newer generation lives is unlinked: the token
-    // resolves, the generation does not.
+    // A use that names a retired generation joins the
+    // retired line exactly: the token resolves, so the
+    // event is attributed, and a use never unretires —
+    // post-del traffic stays visible as counts on the
+    // retired line (the teardown anomaly signal).
     let input = queue_input(vec![
         queue(5, 1, DM_QUEUE_CREATE, 0, 100, 120, 0),
         queue(5, 1, DM_QUEUE_RETIRE, 0, 200, 200, 1),
@@ -518,11 +520,40 @@ fn dma_unlinked_use_never_mints() {
         queue(5, 1, DM_QUEUE_USE, DM_USE_ADD, 400, 400, 3),
     ]);
     let out = resolve_dma_queues(&input);
+    assert!(out.unlinked.is_empty(), "a resolved token joins");
+    assert_eq!(out.objects.len(), 2);
+    let retired = out
+        .objects
+        .iter()
+        .find(|object| object.generation == 1)
+        .expect("retired line persists");
+    assert_eq!(retired.state, DM_STATE_RETIRED);
+    let retired_line = out
+        .lines
+        .iter()
+        .find(|line| line.generation == 1)
+        .expect("retired line detail persists");
+    assert_eq!(retired_line.adds, 1);
+    // Retention overflow stays unlinked unknown: past the
+    // line cap no line can mint, so the sample keeps
+    // alias_unknown and never borrows a sibling line.
+    let mut observations = Vec::new();
+    for token in 0..=(DMA_MAX_LINES as u64) {
+        observations.push(queue(
+            1000 + token,
+            1,
+            DM_QUEUE_USE,
+            DM_USE_ADD,
+            100,
+            100,
+            token,
+        ));
+    }
+    let out = resolve_dma_queues(&queue_input(observations));
+    assert_eq!(out.objects.len(), DMA_MAX_LINES);
     assert_eq!(out.unlinked.len(), 1);
     assert!(out.unlinked[0].alias_unknown);
-    assert_eq!(out.unlinked[0].token, 5);
-    assert_eq!(out.unlinked[0].generation, 1);
-    assert_eq!(out.objects.len(), 2);
+    assert_eq!(out.unlinked[0].token, 1000 + DMA_MAX_LINES as u64);
 }
 
 #[test]

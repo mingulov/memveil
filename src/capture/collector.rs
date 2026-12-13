@@ -24,6 +24,15 @@
 use super::budget::{BudgetLoader, BudgetVerdict, enter_loader};
 use super::correlation::CorrelationRegistry;
 use super::direct_map;
+use super::dma::{
+    DMA_NATIVE_COUNTERS, DmaCapture, DmaCloseHealth, DmaKernel, NativeDma, build_dma_coverage,
+    build_unavailable_dma_coverage, encode_dma_control,
+};
+use super::dma_ledger::{
+    BounceAttempt as DmaBounceAttempt, OpInput as DmaOpInput, QueueInput as DmaQueueInput,
+    ResolvedOperations as DmaResolvedOperations, ResolvedQueues as DmaResolvedQueues,
+    admit_dma_hooks, resolve_dma_operations, resolve_dma_queues,
+};
 use super::exposure_census::{SWEEP_SOURCE_ID, SweepInput, sweep_census};
 use super::exposure_context_scan as context_scan;
 use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
@@ -469,6 +478,16 @@ pub struct CollectorConfig {
     pub lifetimes_cell: String,
     /// Lifetimes source profile identity.
     pub lifetimes_profile: String,
+    /// True when the dma channel runs.
+    pub has_dma: bool,
+    /// Admitted dma cell; empty disables the channel.
+    ///
+    /// Same admission-token contract as the lifetimes
+    /// cell: prepare, attach, poll, and assembly run if
+    /// and only if it is set.
+    pub dma_cell: String,
+    /// Dma source profile identity.
+    pub dma_profile: String,
 }
 
 impl Default for CollectorConfig {
@@ -520,6 +539,9 @@ impl Default for CollectorConfig {
             has_lifetimes: false,
             lifetimes_cell: String::new(),
             lifetimes_profile: String::new(),
+            has_dma: false,
+            dma_cell: String::new(),
+            dma_profile: String::new(),
         }
     }
 }
@@ -959,9 +981,18 @@ pub struct Collector {
     lifetimes_done: bool,
     lifetimes_resolved: Option<ResolvedLifetimes>,
     lifetimes_emit_failed: bool,
+    dma_data: DmaCapture,
+    dma_counts: Vec<u64>,
+    dma_close: DmaCloseHealth,
+    dma_done: bool,
+    dma_queues_resolved: Option<DmaResolvedQueues>,
+    dma_ops_resolved: Option<DmaResolvedOperations>,
+    dma_emit_failed: bool,
     assembling_checkpoint: bool,
     lifetimes_open_ns: u64,
     lifetimes_close_ns: u64,
+    dma_open_ns: u64,
+    dma_close_ns: u64,
 }
 
 /// Bounded admission-close drain budget in nanoseconds.
@@ -1002,6 +1033,9 @@ pub fn select_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
     }
     if cfg.has_lifetimes && !cfg.lifetimes_cell.is_empty() {
         selected.push(BudgetLoader::Lifetimes);
+    }
+    if cfg.has_dma && !cfg.dma_cell.is_empty() {
+        selected.push(BudgetLoader::Dma);
     }
     if !cfg.census_cell.is_empty() && !cfg.journal_only {
         selected.push(BudgetLoader::DirectMap);
@@ -1239,9 +1273,18 @@ impl Collector {
             lifetimes_done: false,
             lifetimes_resolved: None,
             lifetimes_emit_failed: false,
+            dma_data: DmaCapture::new(),
+            dma_counts: Vec::new(),
+            dma_close: DmaCloseHealth::clean(),
+            dma_done: false,
+            dma_queues_resolved: None,
+            dma_ops_resolved: None,
+            dma_emit_failed: false,
             assembling_checkpoint: false,
             lifetimes_open_ns: 0,
             lifetimes_close_ns: 0,
+            dma_open_ns: 0,
+            dma_close_ns: 0,
         }
     }
 
@@ -1538,10 +1581,20 @@ impl Collector {
     ) -> RunResult {
         let mut journal = NativeJournalKernel::new();
         let mut lifetimes = NativeLifetimes::new();
-        self.run_with_journal(kernel, &mut journal, &mut lifetimes, clock, signal, writer)
+        let mut dma = NativeDma::new();
+        self.run_with_journal(
+            kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            clock,
+            signal,
+            writer,
+        )
     }
 
     /// Full run with explicit journal and lifetimes sources.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_with_journal<
         K: KernelSource,
         J: JournalKernel,
@@ -1553,11 +1606,13 @@ impl Collector {
         kernel: &mut K,
         journal: &mut J,
         lifetimes: &mut dyn LifetimesKernel,
+        dma: &mut dyn DmaKernel,
         clock: &mut C,
         signal: &mut G,
         writer: &mut W,
     ) -> RunResult {
-        let refusal = self.startup_with_journal(kernel, journal, lifetimes, clock, signal, writer);
+        let refusal =
+            self.startup_with_journal(kernel, journal, lifetimes, dma, clock, signal, writer);
         if !refusal.is_empty() {
             if self.cfg.journal_only {
                 // Journal-only rollback mirrors the ordinary
@@ -1610,14 +1665,21 @@ impl Collector {
             if self.cfg.has_lifetimes {
                 let _ = lifetimes.close();
             }
+            if self.cfg.has_dma {
+                let _ = dma.close();
+            }
             return self.refuse(kernel, writer, refusal);
         }
-        let stop = self.poll_loop_with_journal(kernel, journal, lifetimes, clock, signal, writer);
+        let stop =
+            self.poll_loop_with_journal(kernel, journal, lifetimes, dma, clock, signal, writer);
         if self.cfg.has_journal {
             self.close_journal(journal, clock, writer);
         }
         if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
             self.close_lifetimes(lifetimes, clock, writer);
+        }
+        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+            self.close_dma(dma, clock, writer);
         }
         if stop == "unfinalizable"
             || (self.cfg.journal_only && self.result_state == "unfinalizable")
@@ -2210,6 +2272,589 @@ impl Collector {
         }
     }
 
+    /// Bounded admission close: close admission, drain, detach, snapshot,
+    /// then resolve and persist fact lines plus outer events.
+    /// Mirrors the lifetimes close one channel over.
+    fn close_dma<C: ClockSource, W: WriterSource>(
+        &mut self,
+        dma: &mut dyn DmaKernel,
+        clock: &mut C,
+        writer: &mut W,
+    ) {
+        let close_ns = clock.now();
+        let epoch = self.start_ns.max(1);
+        let closed = dma.control(&encode_dma_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            true,
+        ));
+        // Stamp the dma observation close from the control
+        // transition: the boundary holds even when the
+        // write itself failed (health carries that).
+        self.dma_close_ns = close_ns;
+        let close_ns = clock.now();
+        // Close health grades the persisted coverage: control
+        // covers both control writes, drain covers record and
+        // counter collection, detach covers the detach and
+        // close.
+        let mut close = DmaCloseHealth::clean();
+        if !closed.ok {
+            close.control_ok = false;
+            self.fail("error".to_string());
+        }
+        let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
+        // Settle proves the cutoff: ACTIVE at zero means no
+        // operation is still outstanding. A deadline break
+        // or iteration exhaustion without settle leaves the
+        // cutoff unproved, so the drain leg fails.
+        let mut drain_settled = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let result = self.dma_poll(dma, clock, 10);
+            if !result.is_empty() {
+                break;
+            }
+            let counters = dma.counters();
+            if counters.ok
+                && counters.values.len() == DMA_NATIVE_COUNTERS
+                && counters.values[super::dma::DM_CNT_ACTIVE] == 0
+            {
+                drain_settled = true;
+                break;
+            }
+        }
+        if !drain_settled {
+            close.drain_ok = false;
+        }
+        let disabled = dma.control(&encode_dma_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            false,
+        ));
+        if !disabled.ok {
+            close.control_ok = false;
+        }
+        let detached = dma.detach();
+        if !detached.ok {
+            close.detach_ok = false;
+        }
+        // Detached/quiet is only a bounded observation cut, never closure proof.
+        // An empty poll proves the queue drained; the empty
+        // queue must pair with zero outstanding operations
+        // and submitted records reconciled with the drain.
+        let mut queue_drained = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let polled = dma.poll(0);
+            if !polled.ok {
+                close.drain_ok = false;
+                break;
+            }
+            if polled.data.is_empty() {
+                let counters = dma.counters();
+                if !counters.ok || counters.values.len() != DMA_NATIVE_COUNTERS {
+                    close.drain_ok = false;
+                    break;
+                }
+                if counters.values[super::dma::DM_CNT_ACTIVE] == 0
+                    && counters.values[super::dma::DM_CNT_EMITTED] == self.dma_data.drained
+                {
+                    queue_drained = true;
+                    break;
+                }
+                continue;
+            }
+            match self.dma_data.consume(&polled.data, epoch) {
+                super::dma::Consumed::Observation => {}
+                _ => {
+                    close.drain_ok = false;
+                    self.fail("error".to_string());
+                    break;
+                }
+            }
+        }
+        if !queue_drained {
+            close.drain_ok = false;
+        }
+        // The final snapshot used for accounting validates
+        // like the drain sample: a nonzero ACTIVE or a
+        // changed EMITTED on this last read alone fails the
+        // drain leg instead of yielding complete terminal
+        // coverage.
+        let final_counters = dma.counters();
+        if !final_counters.ok
+            || final_counters.values.len() != DMA_NATIVE_COUNTERS
+            || final_counters.values[super::dma::DM_CNT_ACTIVE] != 0
+            || final_counters.values[super::dma::DM_CNT_EMITTED] != self.dma_data.drained
+        {
+            close.drain_ok = false;
+        }
+        self.dma_counts = final_counters.values.clone();
+        self.dma_data.fold_counters(&super::dma::DmaCounters {
+            ok: final_counters.ok,
+            values: final_counters.values.clone(),
+        });
+        close.drain_ok = close.drain_ok && self.dma_close.drain_ok;
+        self.dma_close = close;
+        self.dma_done = true;
+        if !dma.close().ok {
+            self.dma_close.detach_ok = false;
+            self.fail("error".to_string());
+        }
+        // A failed close leg degrades uncertainty exactly
+        // like transport loss: the window and cutoff are
+        // unproved, so loss is unknown on every object.
+        if !self.dma_close.ok() {
+            self.dma_data.transport_loss = true;
+        }
+        self.resolve_dma();
+        self.emit_dma_facts(writer);
+        self.emit_dma_outer_events(writer);
+    }
+
+    /// Resolve the retained dma capture over the
+    /// observation window: queue lines plus outer
+    /// operations with the tapped attempts joined.
+    fn resolve_dma(&mut self) {
+        if self.dma_queues_resolved.is_some() {
+            return;
+        }
+        let (queues, ops) = self.dma_resolve_inputs();
+        self.dma_queues_resolved = Some(resolve_dma_queues(&queues));
+        self.dma_ops_resolved = Some(resolve_dma_operations(&ops));
+    }
+
+    /// One resolver input pair over the current
+    /// observation window. Assembly resolves the
+    /// checkpoint prefix through this without storing,
+    /// so the close-time resolution still runs fresh.
+    fn dma_resolve_inputs(&self) -> (DmaQueueInput, DmaOpInput) {
+        let start = self.dma_window_start();
+        let end = self.dma_window_end(u64::MAX);
+        (
+            DmaQueueInput {
+                observations: self.dma_data.queues.clone(),
+                window_start_ns: start,
+                window_end_ns: end,
+                transport_loss: self.dma_data.transport_loss,
+            },
+            DmaOpInput {
+                completions: self.dma_data.ops.clone(),
+                attempts: self.dma_data.attempts.clone(),
+                queue_use_observed: !self.dma_data.queues.is_empty(),
+                window_start_ns: start,
+                window_end_ns: end,
+                transport_loss: self.dma_data.transport_loss,
+            },
+        )
+    }
+
+    /// Emit resolved dma facts into one closing group.
+    /// Mirrors the lifetimes fact emit one channel over:
+    /// encode all, append all, or abort atomically with
+    /// the seq, stream, and ts marks rolled back.
+    fn emit_dma_facts<W: WriterSource>(&mut self, writer: &mut W) {
+        let mut facts: Vec<crate::model::exposure::ExposureFact> = Vec::new();
+        if let Some(ops) = self.dma_ops_resolved.as_ref() {
+            facts.extend(ops.facts.iter().cloned());
+        }
+        if let Some(queues) = self.dma_queues_resolved.as_ref() {
+            facts.extend(queues.facts.iter().cloned());
+        }
+        if facts.is_empty() {
+            return;
+        }
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return;
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let mut failed = false;
+        // Fact lines order by observation exit inside the
+        // window; the persisted-ts maximum tracks the
+        // group's latest end.
+        facts.sort_by_key(|fact| fact.observed_end);
+        let group_end = facts.last().map(|fact| fact.observed_end).unwrap_or(0);
+        for fact in &facts {
+            let ts = fact.observed_end.max(1);
+            match self.fact_event(fact, ts, "dma:paths", "fentry_fexit") {
+                Ok(line) => lines.push(line),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if !failed {
+            for line in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return;
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, "exposure_fact");
+                if group_end > self.max_persisted_ts {
+                    self.max_persisted_ts = group_end;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return;
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            self.dma_data.transport_loss = true;
+            self.dma_ops_resolved = None;
+            self.dma_queues_resolved = None;
+            self.dma_emit_failed = true;
+            return;
+        }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
+        }
+    }
+
+    /// Wire generation for one dma mapping token: the
+    /// probe token partitioned above the lifecycle
+    /// generation space, so the shared gphys wire-id
+    /// space never collides across channels.
+    fn dma_wire_generation(token: u64) -> u64 {
+        token | (1u64 << 63)
+    }
+
+    /// Emit outer map/unmap completions as
+    /// registry-normalized lifecycle events in one closing
+    /// group, under the frozen attempt-gated precedence: a
+    /// linked outer map takes the pending path (its
+    /// operation id is the attempt's op id, so the
+    /// registry pairs it through the existing pending
+    /// store with the carried mapping), while an unlinked
+    /// outer map pairs wire-style with a minted mapping
+    /// and is never dropped for lacking an attempt.
+    /// Linked failures resolve the pending op with no
+    /// mapping minted; unlinked failures travel the wire
+    /// failure arm; dangling releases carry the miss
+    /// identity with the frozen cause. Any failure rolls
+    /// the group back; admitted completions pair and none
+    /// drop silently.
+    ///
+    /// Full-channel mixes (lifecycle co-recorded) resolve
+    /// the pending op through the inner completion first,
+    /// so the later outer completion reads `duplicate
+    /// result`: the op genuinely completed twice, once
+    /// per channel, and the registry's single-result model
+    /// names the second observation. The dma fact lines
+    /// still persist with full evidence either way.
+    fn emit_dma_outer_events<W: WriterSource>(&mut self, writer: &mut W) {
+        let ops = match self.dma_ops_resolved.clone() {
+            Some(ops) => ops,
+            None => return,
+        };
+        // Hook admission is the only registry change dma
+        // needs; admit once before normalizing.
+        if admit_dma_hooks(&mut self.registry).is_err() {
+            self.dma_emit_failed = true;
+            return;
+        }
+        // Open the tapped attempts in the registry ahead
+        // of the outer completions, in tap order: the
+        // pending store is capture-quiet (attempts persist
+        // without normalizing live), so the close path
+        // opens them for the linked maps to pair against.
+        // Registry-only: the persisted twins went out
+        // during the run, so nothing here double-persists.
+        // The hook mirrors the pin shape (any admitted dma
+        // hook opens; the attempt arm ignores namespace).
+        let devices = self.dma_data.attempt_devices.clone();
+        let attempts = self.dma_data.attempts.clone();
+        for ((operation_id, device_id), attempt) in devices.iter().zip(attempts.iter()) {
+            let ev = Event {
+                session_id: self.session_id.clone(),
+                seq: self.next_seq,
+                ts_ns: attempt.exit_ns.max(1),
+                kind: "bounce_attempt".to_string(),
+                source_hook: "fentry:dma_map_page_attrs".to_string(),
+                source_backend: "tracepoint".to_string(),
+                source_profile_id: self.cfg.profile_id.clone(),
+                source_measurement: "observed".to_string(),
+                bounce: crate::model::event::BounceAttempt {
+                    device_id: device_id.clone(),
+                    requested_bytes: attempt.requested_bytes,
+                    forced: false,
+                    operation_id: operation_id.clone(),
+                },
+                ..Default::default()
+            };
+            if self.registry.normalize(ev, "capture").is_err() {
+                self.dma_emit_failed = true;
+                return;
+            }
+        }
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return;
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let mut lines: Vec<(Vec<u8>, String, u64)> = Vec::new();
+        let mut failed = false;
+        for operation in &ops.operations {
+            let completion = match self
+                .dma_data
+                .ops
+                .iter()
+                .find(|completion| completion.ordinal == operation.ordinal)
+            {
+                Some(completion) => completion.clone(),
+                None => {
+                    failed = true;
+                    break;
+                }
+            };
+            let sg = operation.nents > 0;
+            let event = match operation.kind {
+                super::dma_ledger::DM_OP_MAP => {
+                    let mut ev = Event::default();
+                    self.fill_source_hook(&mut ev);
+                    ev.kind = "map_result".to_string();
+                    ev.source_hook = if sg {
+                        "fexit:dma_map_sg_attrs"
+                    } else {
+                        "fexit:dma_map_page_attrs"
+                    }
+                    .to_string();
+                    ev.ts_ns = completion.exit_ns.max(1);
+                    ev.map_result.operation_id = operation.operation_id.clone();
+                    ev.map_result.success = completion.result == 0;
+                    if completion.result == 0 {
+                        if let Some(token) = operation.mapping_token {
+                            let generation = Self::dma_wire_generation(token);
+                            ev.map_result.has_mapping_id = true;
+                            ev.map_result.mapping_id = format!("gen-{generation}");
+                            ev.map_result.has_mapped_bytes = true;
+                            ev.map_result.mapped_bytes = completion.size_bytes;
+                            if operation.attempt.is_none() {
+                                // Unlinked success: the wire
+                                // path mints the mapping.
+                                ev.map_result.has_wire_generation = true;
+                                ev.map_result.wire_generation = generation;
+                                ev.map_result.has_wire_identity = true;
+                                ev.map_result.wire_identity = "known".to_string();
+                            }
+                            // Linked success: the pending
+                            // path pairs the attempt's op
+                            // id with the carried mapping;
+                            // no wire fields.
+                        }
+                    } else if operation.attempt.is_none() {
+                        // Unlinked failure: the wire
+                        // failure arm (generation 0, no
+                        // identity); never a mapping.
+                        ev.map_result.has_return_code = true;
+                        ev.map_result.return_code = completion.result as i64;
+                        ev.map_result.has_wire_generation = true;
+                        ev.map_result.wire_generation = 0;
+                    } else {
+                        // Linked failure: the pending
+                        // failure arm resolves the op
+                        // with no mapping minted.
+                        ev.map_result.has_return_code = true;
+                        ev.map_result.return_code = completion.result as i64;
+                    }
+                    ev
+                }
+                super::dma_ledger::DM_OP_UNMAP => {
+                    let mut ev = Event::default();
+                    self.fill_source_hook(&mut ev);
+                    ev.kind = "unmap".to_string();
+                    ev.source_hook = if sg {
+                        "fentry:dma_unmap_sg_attrs"
+                    } else {
+                        "fentry:dma_unmap_page_attrs"
+                    }
+                    .to_string();
+                    ev.ts_ns = completion.exit_ns.max(1);
+                    match operation.mapping_token {
+                        Some(token) => {
+                            let generation = Self::dma_wire_generation(token);
+                            ev.unmap.has_mapping_id = true;
+                            ev.unmap.mapping_id = format!("gen-{generation}");
+                            ev.unmap.has_wire_generation = true;
+                            ev.unmap.wire_generation = generation;
+                            ev.unmap.has_wire_identity = true;
+                            ev.unmap.wire_identity = "known".to_string();
+                        }
+                        None => {
+                            // Dangling release: the miss
+                            // identity carries no mapping
+                            // and resolves unknown with
+                            // the frozen cause.
+                            ev.unmap.has_wire_generation = true;
+                            ev.unmap.wire_generation = 0;
+                            ev.unmap.has_wire_identity = true;
+                            ev.unmap.wire_identity = "miss".to_string();
+                        }
+                    }
+                    ev
+                }
+                // Coherent alloc/free persist as facts only:
+                // no lifecycle event kind names them, so no
+                // registry path applies.
+                _ => continue,
+            };
+            let normalized = match self.registry.normalize(event, "capture") {
+                Ok(normalized) => normalized,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            };
+            let kind = normalized.kind.clone();
+            let ts = normalized.ts_ns;
+            match encode_event_line(&normalized) {
+                Ok(line) => lines.push((line, kind, ts)),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if !failed {
+            for (line, kind, ts) in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return;
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, kind);
+                // Dma completions mint real operation and
+                // mapping identities, so the reader-budget
+                // estimate counts them with the ordinary
+                // channel's.
+                if kind == "map_result" {
+                    self.persisted_map += 1;
+                } else if kind == "unmap" {
+                    self.persisted_unmap += 1;
+                }
+                if *ts > self.max_persisted_ts {
+                    self.max_persisted_ts = *ts;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return;
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            self.dma_data.transport_loss = true;
+            self.dma_ops_resolved = None;
+            self.dma_emit_failed = true;
+            return;
+        }
+        let ended = writer.group_end();
+        if !ended.ok {
+            self.result_state = "unfinalizable".to_string();
+        }
+        self.dma_ops_resolved = None;
+    }
+
+    /// Poll one dma record into the capture; "closed" ends the drain.
+    fn dma_poll<C: ClockSource>(
+        &mut self,
+        dma: &mut dyn DmaKernel,
+        clock: &mut C,
+        wait_ms: i64,
+    ) -> String {
+        let polled = dma.poll(wait_ms);
+        if !polled.ok {
+            self.dma_data.transport_loss = true;
+            return "closed".to_string();
+        }
+        if polled.data.is_empty() {
+            return String::new();
+        }
+        if clock.now() == u64::MAX {
+            self.dma_data.transport_loss = true;
+            return "closed".to_string();
+        }
+        match self.dma_data.consume(&polled.data, self.start_ns.max(1)) {
+            super::dma::Consumed::Observation => String::new(),
+            super::dma::Consumed::Capped | super::dma::Consumed::Invalid => String::new(),
+        }
+    }
+
+    /// Open dma admission over the capture window.
+    fn open_dma<C: ClockSource>(&mut self, dma: &mut dyn DmaKernel, clock: &mut C) -> String {
+        self.dma_open_ns = clock.now();
+        if self.dma_open_ns == u64::MAX {
+            return "clock unavailable".to_string();
+        }
+        if !dma
+            .control(&encode_dma_control(
+                self.start_ns.max(1),
+                self.dma_open_ns,
+                0,
+                true,
+                true,
+            ))
+            .ok
+        {
+            return "dma control write failed".to_string();
+        }
+        String::new()
+    }
+
+    /// Dma observation window start.
+    fn dma_window_start(&self) -> u64 {
+        self.dma_open_ns
+    }
+
+    /// Dma observation window end.
+    fn dma_window_end(&self, fallback: u64) -> u64 {
+        if self.dma_close_ns != 0 {
+            self.dma_close_ns
+        } else {
+            fallback
+        }
+    }
+
     /// Clean rollback after a pre-readiness failure.
     fn refuse<K: KernelSource, W: WriterSource>(
         &mut self,
@@ -2258,7 +2903,7 @@ impl Collector {
     }
 
     fn extra_channels(&self) -> bool {
-        self.cfg.has_lifecycle || self.cfg.has_copy
+        self.cfg.has_lifecycle || self.cfg.has_copy || self.cfg.has_dma
     }
 
     /// Verify one extra channel's mv_counts + ring; "" ok.
@@ -2333,7 +2978,16 @@ impl Collector {
     ) -> String {
         let mut journal = NativeJournalKernel::new();
         let mut lifetimes = NativeLifetimes::new();
-        self.startup_with_journal(kernel, &mut journal, &mut lifetimes, clock, signal, writer)
+        let mut dma = NativeDma::new();
+        self.startup_with_journal(
+            kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            clock,
+            signal,
+            writer,
+        )
     }
 
     /// Ordinary startup phase: open, load, map geometries,
@@ -2543,7 +3197,18 @@ impl Collector {
         Ok(())
     }
 
+    fn startup_dma_prepare(&mut self, dma: &mut dyn DmaKernel) -> Result<(), String> {
+        self.dma_data = DmaCapture::new();
+        let epoch = self.start_ns.max(1);
+        let prepared = dma.prepare(&encode_dma_control(epoch, 0, 0, false, false));
+        if !prepared.ok {
+            return Err(prepared.message);
+        }
+        Ok(())
+    }
+
     /// Transactional start with an explicit journal source.
+    #[allow(clippy::too_many_arguments)]
     pub fn startup_with_journal<
         K: KernelSource,
         J: JournalKernel,
@@ -2555,6 +3220,7 @@ impl Collector {
         kernel: &mut K,
         journal: &mut J,
         lifetimes: &mut dyn LifetimesKernel,
+        dma: &mut dyn DmaKernel,
         clock: &mut C,
         signal: &mut G,
         writer: &mut W,
@@ -2585,6 +3251,7 @@ impl Collector {
                 BudgetLoader::Ordinary => self.startup_ordinary_phase(kernel, clock),
                 BudgetLoader::Journal => self.startup_journal_prepare(journal),
                 BudgetLoader::Lifetimes => self.startup_lifetimes_prepare(lifetimes),
+                BudgetLoader::Dma => self.startup_dma_prepare(dma),
                 // Never dispatched: the lazy DirectMap entry
                 // runs at the first sweep, not at startup.
                 BudgetLoader::DirectMap => Ok(()),
@@ -2661,6 +3328,9 @@ impl Collector {
         if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() && !lifetimes.attach().ok {
             return "lifetimes attach failed".to_string();
         }
+        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() && !dma.attach().ok {
+            return "dma attach failed".to_string();
+        }
         // The attach baseline anchors the late-attach census
         // before readiness is declared: no workload precedes
         // it, and the readiness checkpoint already carries it.
@@ -2683,6 +3353,12 @@ impl Collector {
         }
         if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
             let note = self.open_lifetimes(lifetimes, clock);
+            if !note.is_empty() {
+                return note;
+            }
+        }
+        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+            let note = self.open_dma(dma, clock);
             if !note.is_empty() {
                 return note;
             }
@@ -2932,10 +3608,20 @@ impl Collector {
     ) -> String {
         let mut journal = NativeJournalKernel::new();
         let mut lifetimes = NativeLifetimes::new();
-        self.poll_loop_with_journal(kernel, &mut journal, &mut lifetimes, clock, signal, writer)
+        let mut dma = NativeDma::new();
+        self.poll_loop_with_journal(
+            kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            clock,
+            signal,
+            writer,
+        )
     }
 
     /// Collect with an explicit journal source.
+    #[allow(clippy::too_many_arguments)]
     pub fn poll_loop_with_journal<
         K: KernelSource,
         J: JournalKernel,
@@ -2947,6 +3633,7 @@ impl Collector {
         kernel: &mut K,
         journal: &mut J,
         lifetimes: &mut dyn LifetimesKernel,
+        dma: &mut dyn DmaKernel,
         clock: &mut C,
         signal: &mut G,
         writer: &mut W,
@@ -3001,6 +3688,12 @@ impl Collector {
                 let lifetimes_tick = self.lifetimes_poll(lifetimes, clock, 0);
                 if !lifetimes_tick.is_empty() {
                     return lifetimes_tick;
+                }
+            }
+            if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+                let dma_tick = self.dma_poll(dma, clock, 0);
+                if !dma_tick.is_empty() {
+                    return dma_tick;
                 }
             }
             let ptick = self.maybe_sample_pool(clock, writer, now);
@@ -3228,7 +3921,33 @@ impl Collector {
         };
         let requested = normalized.requested_bytes;
         let ts = normalized.ts_ns;
-        self.persist_line(writer, line, requested, ts, "bounce_attempt")
+        let res = self.persist_line(writer, line, requested, ts, "bounce_attempt");
+        if res.is_empty() {
+            self.tap_dma_attempt(&normalized);
+        }
+        res
+    }
+
+    /// Retain the latest persisted bounce attempt for the
+    /// dma pre-pass join (bounded, overflow marks
+    /// transport loss). Runs after every persisted attempt
+    /// line. The tap transcribes the instantaneous attempt
+    /// as the tick-wide window [ts, ts+1): the same-tick
+    /// entry edge links, while point completions (unmaps)
+    /// still never overlap, so releases stay inherited-only.
+    fn tap_dma_attempt(&mut self, normalized: &NormalizedAttempt) {
+        if !self.cfg.has_dma || self.cfg.dma_cell.is_empty() {
+            return;
+        }
+        self.dma_data.push_attempt(
+            DmaBounceAttempt {
+                operation_id: normalized.operation_id.clone(),
+                requested_bytes: normalized.requested_bytes,
+                entry_ns: normalized.ts_ns,
+                exit_ns: normalized.ts_ns.saturating_add(1),
+            },
+            &normalized.device_id,
+        );
     }
 
     fn admit_lifecycle<C: ClockSource, G: SignalSource, W: WriterSource>(
@@ -6754,6 +7473,92 @@ impl Collector {
                 // one fixed token, never a count.
                 if self.lifetimes_data.overlap_fallback {
                     Self::provenance(&mut out, "object-lineage", "generation_overlap_fallback");
+                }
+            }
+        }
+        // Dma resolves at close and persists facts plus
+        // outer events in the closing groups; checkpoints
+        // assemble the prefix resolution with no lines yet.
+        // An emit failure quarantines the row with no
+        // objects, so no dangling evidence cites unpersisted
+        // lines. The two ledgers reconcile independently:
+        // no queue/op join runs here.
+        if !self.cfg.dma_cell.is_empty()
+            && self.end_ns >= self.attach_ns
+            && (self.cfg.has_dma || self.dma_done)
+        {
+            if self.dma_emit_failed {
+                let coverage = build_unavailable_dma_coverage(
+                    &self.cfg.dma_profile,
+                    &self.cfg.dma_cell,
+                    self.attach_ns,
+                    self.end_ns,
+                );
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+            } else {
+                let (queue_input, op_input) = self.dma_resolve_inputs();
+                let queues = match self.dma_queues_resolved.clone() {
+                    Some(resolved) => resolved,
+                    None => resolve_dma_queues(&queue_input),
+                };
+                let ops = match self.dma_ops_resolved.clone() {
+                    Some(resolved) => resolved,
+                    None => resolve_dma_operations(&op_input),
+                };
+                // The row spans dma observation, not the
+                // session: stamped control transitions while
+                // they exist, session frame only before.
+                let coverage = build_dma_coverage(
+                    &self.cfg.dma_profile,
+                    &self.cfg.dma_cell,
+                    self.dma_window_start(),
+                    self.dma_window_end(self.end_ns),
+                    &self.dma_data,
+                    &self.dma_close,
+                );
+                out.has_exposure = true;
+                out.exposure.sources.push(coverage);
+                // Checkpoint objects build only from committed
+                // evidence: dma facts persist in the closing
+                // groups, so a checkpoint snapshot carries the
+                // coverage row but zero objects.
+                if !self.assembling_checkpoint {
+                    out.exposure.objects.extend(queues.objects.clone());
+                }
+                if self.dma_data.invalid_records > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "dma-virtio-paths",
+                        &format!("invalid={}", self.dma_data.invalid_records),
+                    );
+                }
+                // Both ledgers' window-drop counts persist as
+                // one bounded provenance item each, never
+                // silently: drops are edge effects, not loss,
+                // so they ride their own items beside the
+                // invalid count.
+                let dropped = queues.dropped_out_of_window + ops.dropped_out_of_window;
+                if dropped > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "dma-virtio-paths",
+                        &format!("dropped_out_of_window={dropped}"),
+                    );
+                }
+                // Probe-quarantined exits (mismatched exits
+                // refused at the bound) persist as one bounded
+                // item from the final counter snapshot: they
+                // are refused observations, never silent.
+                if self.dma_counts.len() == DMA_NATIVE_COUNTERS {
+                    let quarantined = self.dma_counts[super::dma::DM_CNT_QUARANTINED];
+                    if quarantined > 0 {
+                        Self::provenance(
+                            &mut out,
+                            "dma-virtio-paths",
+                            &format!("quarantined_on_bound={quarantined}"),
+                        );
+                    }
                 }
             }
         }

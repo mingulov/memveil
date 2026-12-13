@@ -2,21 +2,21 @@
 //! Kernel-floor helpers shared by admission and reporting.
 //!
 //! Capability floors (6.0 for attempt-trace, 6.11 for the
-//! tracing capabilities) and the 6.7 attempt-loss exactness
+//! tracing capabilities, dma-paths included) and the 6.7 attempt-loss exactness
 //! cutover live here so every verb judges them identically.
 
 use super::evidence::{parse_kernel_triple, triple_ge};
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_EXPOSURE_CONTEXT,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
+    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
 };
 
 /// Lowest `major.minor` serving one capability id.
 ///
 /// Attempt-trace rides the tracepoint that is stable from
-/// 6.0 on; lifecycle, copy, the conversion journal, and
-/// object-lifetimes need the tracing interfaces verified
-/// from 6.11 on. Census,
+/// 6.0 on; lifecycle, copy, the conversion journal,
+/// object-lifetimes, and dma-paths need the tracing
+/// interfaces verified from 6.11 on. Census,
 /// mapping-inventory, and exposure-context need no hooks
 /// and ride the record floor; per-half degradation
 /// handles absent pool files. Unknown ids need nothing
@@ -38,6 +38,9 @@ pub fn cap_floor_need(cap_id: &str) -> String {
         return "6.11".to_string();
     }
     if cap_id == CAP_OBJECT_LIFETIMES {
+        return "6.11".to_string();
+    }
+    if cap_id == CAP_DMA_PATHS {
         return "6.11".to_string();
     }
     String::new()
@@ -168,6 +171,24 @@ mod tests {
         );
         assert_eq!(
             cap_floor_refusal("object-lifetimes", "bogus"),
+            "release bogus is unparseable; floor unknown"
+        );
+    }
+
+    #[test]
+    fn cap_floor_dma_611() {
+        assert_eq!(cap_floor_need("dma-paths"), "6.11");
+        assert!(cap_floor_ok("dma-paths", "6.11.0"));
+        assert!(cap_floor_ok("dma-paths", "7.0.0-43-generic"));
+        assert!(!cap_floor_ok("dma-paths", "6.10.14"));
+        assert!(!cap_floor_ok("dma-paths", "6.8.0-147-generic"));
+        assert!(!cap_floor_ok("dma-paths", "bogus"));
+        assert_eq!(
+            cap_floor_refusal("dma-paths", "6.8.0-147-generic"),
+            "capability dma-paths needs kernel 6.11+ (this kernel: 6.8.0-147-generic)"
+        );
+        assert_eq!(
+            cap_floor_refusal("dma-paths", "bogus"),
             "release bogus is unparseable; floor unknown"
         );
     }

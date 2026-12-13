@@ -1,0 +1,889 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! DMA ledger: queue lines plus outer-operation facts from
+//! normalized completions (no byte parsing, no I/O).
+//!
+//! Two ledgers reconcile independently over one capture
+//! window and never join each other. The queue ledger
+//! keeps one line per wire `(token, generation)` in
+//! namespace `session_token`: create/use/retire events
+//! join their line exactly, use-before-create mints a
+//! pre-existing line (the create is never invented), and
+//! create-after-retire advances the generation on the
+//! same token. The operation ledger pairs outer
+//! completions (map/unmap/alloc/free) with bounce
+//! attempts through the exact pre-pass join (equal size,
+//! overlapping window, bidirectional singleton):
+//! attempt-linked completions resolve bounced, admitted
+//! completions without an attempt resolve direct and are
+//! never dropped, and releases (wire token 0) pair
+//! userside to a live mapping by `(size, dir)` live-set
+//! singleton. Device tokens never cross the wire, so the
+//! userside key omits the device leg and cross-device
+//! ambiguity fails safe to unlinked-unknown; the design's
+//! `(dev_token, size, dir)` key holds in the singleton
+//! case the owned workloads exercise.
+//!
+//! Sharing is attributed, never assumed: an operation
+//! shares only with bounce or queue-use evidence beside
+//! it, and a queue shares via observed descriptors. The
+//! persisted facts carry path and outcome; the resolver
+//! structs carry the sharing claim for later batches.
+
+use crate::capture::correlation::{CorrelationError, CorrelationRegistry};
+use crate::model::exposure::{
+    ChannelQuality, ExposureFact, ExposureObject, Maybe, Quality, Uncertainty, example_quality,
+};
+use std::collections::{BTreeMap, HashMap};
+
+/// Live holders by (size, dir, nents): one (operation id,
+/// path, mapping token) per outstanding mapping.
+type LiveHolders = HashMap<(u64, u16, u16), Vec<(String, String, u64)>>;
+
+/// Queue-create wire kind.
+pub const DM_QUEUE_CREATE: u16 = 1;
+/// Queue-use wire kind.
+pub const DM_QUEUE_USE: u16 = 2;
+/// Queue-retire wire kind.
+pub const DM_QUEUE_RETIRE: u16 = 3;
+/// Operation-map wire kind.
+pub const DM_OP_MAP: u16 = 4;
+/// Operation-unmap wire kind.
+pub const DM_OP_UNMAP: u16 = 5;
+/// Operation-alloc wire kind.
+pub const DM_OP_ALLOC: u16 = 6;
+/// Operation-free wire kind.
+pub const DM_OP_FREE: u16 = 7;
+
+/// Queue-use site: add.
+pub const DM_USE_ADD: u16 = 1;
+/// Queue-use site: get_buf completion.
+pub const DM_USE_COMPLETE: u16 = 2;
+/// Queue-use site: kick.
+pub const DM_USE_KICK: u16 = 3;
+/// Queue-use site: notify.
+pub const DM_USE_NOTIFY: u16 = 4;
+
+/// Path: attempt-linked.
+pub const DM_PATH_BOUNCED: &str = "bounced";
+/// Path: admitted without an attempt.
+pub const DM_PATH_DIRECT: &str = "direct";
+/// Path: unlinked or ambiguous.
+pub const DM_PATH_UNKNOWN: &str = "unknown";
+
+/// Outcome: map completed.
+pub const DM_OUTCOME_MAPPED: &str = "mapped";
+/// Outcome: unmap completed.
+pub const DM_OUTCOME_UNMAPPED: &str = "unmapped";
+/// Outcome: alloc completed.
+pub const DM_OUTCOME_ALLOCATED: &str = "allocated";
+/// Outcome: release completed.
+pub const DM_OUTCOME_RELEASED: &str = "released";
+/// Outcome: outer failed.
+pub const DM_OUTCOME_FAILED: &str = "failed";
+
+/// Fact kind: one per queue create/retire transition.
+pub const DM_FACT_QUEUE_TRANSITION: &str = "queue-transition";
+/// Fact kind: one windowed use aggregate per queue.
+pub const DM_FACT_QUEUE_USE_WINDOW: &str = "queue-use-window";
+/// Fact kind: one per outer op completion.
+pub const DM_FACT_DMA_OPERATION: &str = "dma-operation";
+
+/// Queue state: created, use observed.
+pub const DM_STATE_ACTIVE: &str = "active";
+/// Queue state: created, no use in window.
+pub const DM_STATE_IDLE: &str = "idle";
+/// Queue state: del observed.
+pub const DM_STATE_RETIRED: &str = "retired";
+/// Queue state: use seen, create never seen.
+pub const DM_STATE_PRE_EXISTING: &str = "pre-existing";
+
+/// Caller class: queues and outer ops carry no caller.
+pub const DM_CALLER_UNOBSERVED: &str = "unobserved";
+/// Registry namespace for dma hooks.
+pub const DM_NAMESPACE_GPHYS: &str = "gphys";
+/// Object namespace for queue lines.
+pub const DM_NAMESPACE_SESSION: &str = "session_token";
+/// Exposure source for dma facts and objects.
+pub const DM_SOURCE: &str = "dma-virtio-paths";
+
+/// The sixteen dma hook names admitted under gphys.
+pub const DM_HOOK_NAMES: [&str; 16] = [
+    "fentry:vring_create_virtqueue",
+    "fexit:vring_create_virtqueue",
+    "fentry:vring_del_virtqueue",
+    "fentry:virtqueue_add_sgs",
+    "fexit:virtqueue_get_buf",
+    "fentry:virtqueue_kick",
+    "fentry:virtqueue_notify",
+    "fentry:dma_map_page_attrs",
+    "fexit:dma_map_page_attrs",
+    "fentry:dma_unmap_page_attrs",
+    "fentry:dma_map_sg_attrs",
+    "fexit:dma_map_sg_attrs",
+    "fentry:dma_unmap_sg_attrs",
+    "fentry:dma_alloc_attrs",
+    "fexit:dma_alloc_attrs",
+    "fentry:dma_free_attrs",
+];
+
+/// Most queue lines retained per window: the in-probe
+/// table size. Events for further identities stay
+/// unlinked unknown samples with alias_unknown instead
+/// of minting.
+pub const DMA_MAX_LINES: usize = 1024;
+
+/// Admit the sixteen dma hooks under gphys: the only
+/// registry change dma needs, since linked completions
+/// pair through the existing pending store and unlinked
+/// completions through the existing wire path.
+pub fn admit_dma_hooks(registry: &mut CorrelationRegistry) -> Result<(), CorrelationError> {
+    for hook in DM_HOOK_NAMES {
+        registry.admit_hook(hook, DM_NAMESPACE_GPHYS)?;
+    }
+    Ok(())
+}
+
+/// One normalized outer op completion.
+#[derive(Debug, Clone)]
+pub struct OpCompletion {
+    /// Capture epoch.
+    pub epoch: u64,
+    /// Op token (0 on unmap/free: paired userside).
+    pub token: u64,
+    /// Device token (probe-side; never on the wire).
+    pub dev_token: u64,
+    /// Wire kind: map/unmap/alloc/free.
+    pub kind: u16,
+    /// Requested size in bytes.
+    pub size_bytes: u64,
+    /// Raw dma_data_direction 0..3.
+    pub dir: u16,
+    /// Mapped nents for op-map, else 0.
+    pub nents: u16,
+    /// Entry nanoseconds (0 when the entry is unknown).
+    pub entry_ns: u64,
+    /// Exit nanoseconds.
+    pub exit_ns: u64,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+    /// Wire sequence (diagnostic only).
+    pub seq: u64,
+    /// Capture ordinal; ties break stably.
+    pub ordinal: u64,
+}
+
+/// One bounce attempt (existing channel evidence).
+#[derive(Debug, Clone)]
+pub struct BounceAttempt {
+    /// Attempt operation id.
+    pub operation_id: String,
+    /// Requested bytes.
+    pub requested_bytes: u64,
+    /// Attempt entry nanoseconds.
+    pub entry_ns: u64,
+    /// Attempt exit nanoseconds.
+    pub exit_ns: u64,
+}
+
+/// Operation ledger input: one window of completions.
+#[derive(Debug, Clone)]
+pub struct OpInput {
+    /// Normalized completions.
+    pub completions: Vec<OpCompletion>,
+    /// Bounce attempts for the pre-pass join.
+    pub attempts: Vec<BounceAttempt>,
+    /// True when queue-use evidence sits beside the ops.
+    pub queue_use_observed: bool,
+    /// Window start, inclusive.
+    pub window_start_ns: u64,
+    /// Window end, exclusive.
+    pub window_end_ns: u64,
+    /// Transport loss anywhere upstream.
+    pub transport_loss: bool,
+}
+
+/// One resolved outer operation.
+#[derive(Debug, Clone)]
+pub struct DmaOperation {
+    /// Operation handle: the attempt's id when linked, a
+    /// minted direct id otherwise.
+    pub operation_id: String,
+    /// Wire kind: map/unmap/alloc/free.
+    pub kind: u16,
+    /// Wire token (0 on releases).
+    pub token: u64,
+    /// Mapped nents for op-map, released nents for
+    /// op-unmap, else 0.
+    pub nents: u16,
+    /// Mapping token for registry pairing: the own token
+    /// for successful maps, the paired mapping's token
+    /// for paired releases, else None.
+    pub mapping_token: Option<u64>,
+    /// Requested size in bytes.
+    pub size_bytes: u64,
+    /// Resolved path: bounced, direct, or unknown.
+    pub path: String,
+    /// Resolved outcome.
+    pub outcome: String,
+    /// True only with bounce or queue-use evidence
+    /// beside the operation.
+    pub shared: bool,
+    /// Cited attempt id when linked.
+    pub attempt: Option<String>,
+    /// Capture ordinal.
+    pub ordinal: u64,
+}
+
+/// Operation ledger output.
+#[derive(Debug, Clone)]
+pub struct ResolvedOperations {
+    /// Resolved operations in ordinal order.
+    pub operations: Vec<DmaOperation>,
+    /// Persisted dma-operation facts.
+    pub facts: Vec<ExposureFact>,
+    /// Completions outside the window (or undecodable),
+    /// counted, never silent.
+    pub dropped_out_of_window: u64,
+}
+
+/// One normalized queue event.
+#[derive(Debug, Clone)]
+pub struct QueueObservation {
+    /// Capture epoch.
+    pub epoch: u64,
+    /// Queue token.
+    pub token: u64,
+    /// Queue generation, 1-based.
+    pub generation: u64,
+    /// Virtio device index.
+    pub vdev_index: u32,
+    /// Queue index.
+    pub queue_index: u16,
+    /// Queue num (create/retire) or 0.
+    pub num: u16,
+    /// True when the num saturated on the wire.
+    pub num_saturated: bool,
+    /// Wire kind: create/use/retire.
+    pub kind: u16,
+    /// Use-site code for kind use, else 0.
+    pub site: u16,
+    /// Entry nanoseconds.
+    pub entry_ns: u64,
+    /// Exit nanoseconds.
+    pub exit_ns: u64,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+    /// Wire sequence (diagnostic only).
+    pub seq: u64,
+    /// Capture ordinal; ties break stably.
+    pub ordinal: u64,
+}
+
+/// Queue ledger input: one window of events.
+#[derive(Debug, Clone)]
+pub struct QueueInput {
+    /// Normalized queue events.
+    pub observations: Vec<QueueObservation>,
+    /// Window start, inclusive.
+    pub window_start_ns: u64,
+    /// Window end, exclusive.
+    pub window_end_ns: u64,
+    /// Transport loss anywhere upstream.
+    pub transport_loss: bool,
+}
+
+/// One resolved queue line (ledger-level detail).
+#[derive(Debug, Clone)]
+pub struct QueueLine {
+    /// Queue token.
+    pub token: u64,
+    /// Queue generation.
+    pub generation: u64,
+    /// Resolved state.
+    pub state: String,
+    /// Adds observed.
+    pub adds: u64,
+    /// Completions observed.
+    pub completions: u64,
+    /// Kicks observed.
+    pub kicks: u64,
+    /// Notifies observed.
+    pub notifies: u64,
+}
+
+/// One event that names no line and cannot mint one:
+/// retention overflow. It never mints, never merges, and
+/// never borrows a sibling line's identity.
+#[derive(Debug, Clone)]
+pub struct UnlinkedUse {
+    /// Queue token.
+    pub token: u64,
+    /// Queue generation.
+    pub generation: u64,
+    /// Capture ordinal.
+    pub ordinal: u64,
+    /// Always true: the sample is unattributed.
+    pub alias_unknown: bool,
+}
+
+/// Queue ledger output.
+#[derive(Debug, Clone)]
+pub struct ResolvedQueues {
+    /// Persisted queue objects.
+    pub objects: Vec<ExposureObject>,
+    /// Persisted queue facts.
+    pub facts: Vec<ExposureFact>,
+    /// Resolved line detail.
+    pub lines: Vec<QueueLine>,
+    /// Unlinked unknown samples.
+    pub unlinked: Vec<UnlinkedUse>,
+    /// Events outside the window (or undecodable),
+    /// counted, never silent.
+    pub dropped_out_of_window: u64,
+}
+
+/// Pre-pass join: the linked attempt index per completion.
+///
+/// A completion links an attempt exactly when sizes agree
+/// and the half-open windows overlap, and the link holds
+/// only as a bidirectional singleton: one candidate each
+/// way, or no link. Directions never join (attempts carry
+/// none). Non-singleton candidates stay unlinked with
+/// wire-derived status.
+pub fn link_attempts(
+    completions: &[OpCompletion],
+    attempts: &[BounceAttempt],
+) -> Vec<Option<usize>> {
+    let mut linked = vec![None; completions.len()];
+    let mut attempt_use: Vec<Vec<usize>> = vec![Vec::new(); attempts.len()];
+    for (i, completion) in completions.iter().enumerate() {
+        for (j, attempt) in attempts.iter().enumerate() {
+            if attempt.requested_bytes != completion.size_bytes {
+                continue;
+            }
+            let overlap =
+                attempt.entry_ns < completion.exit_ns && completion.entry_ns < attempt.exit_ns;
+            if !overlap {
+                continue;
+            }
+            attempt_use[j].push(i);
+        }
+    }
+    for (i, completion) in completions.iter().enumerate() {
+        let mut candidate = None;
+        let mut count = 0;
+        for (j, attempt) in attempts.iter().enumerate() {
+            if attempt.requested_bytes != completion.size_bytes {
+                continue;
+            }
+            let overlap =
+                attempt.entry_ns < completion.exit_ns && completion.entry_ns < attempt.exit_ns;
+            if !overlap {
+                continue;
+            }
+            // Bidirectional singleton: the attempt must
+            // name this completion alone, and this
+            // completion must name one attempt alone.
+            if attempt_use[j].len() == 1 {
+                candidate = Some(j);
+                count += 1;
+            }
+        }
+        if count == 1 {
+            linked[i] = candidate;
+        }
+    }
+    linked
+}
+
+/// True inside the half-open capture window.
+fn in_window(entry_ns: u64, exit_ns: u64, start_ns: u64, end_ns: u64) -> bool {
+    entry_ns >= start_ns && exit_ns < end_ns
+}
+
+/// True when any attempt could have bounced one
+/// completion (size agrees, windows overlap), ignoring
+/// singleton: an unlinked completion with candidates is
+/// ambiguous (unknown), while one with none is direct.
+fn has_candidate(completion: &OpCompletion, attempts: &[BounceAttempt]) -> bool {
+    attempts.iter().any(|attempt| {
+        attempt.requested_bytes == completion.size_bytes
+            && attempt.entry_ns < completion.exit_ns
+            && completion.entry_ns < attempt.exit_ns
+    })
+}
+
+/// Op label for one wire kind, or None when undecodable.
+fn op_label(kind: u16) -> Option<&'static str> {
+    match kind {
+        DM_OP_MAP => Some("map"),
+        DM_OP_UNMAP => Some("unmap"),
+        DM_OP_ALLOC => Some("alloc"),
+        DM_OP_FREE => Some("free"),
+        _ => None,
+    }
+}
+
+/// Direction label for one raw direction, or None when undecodable.
+fn dir_label(dir: u16) -> Option<&'static str> {
+    match dir {
+        0 => Some("bidirectional"),
+        1 => Some("to-device"),
+        2 => Some("from-device"),
+        3 => Some("none"),
+        _ => None,
+    }
+}
+
+/// Outcome for one (kind, result) pair.
+fn outcome_label(kind: u16, result: i32) -> &'static str {
+    if result != 0 {
+        return DM_OUTCOME_FAILED;
+    }
+    match kind {
+        DM_OP_MAP => DM_OUTCOME_MAPPED,
+        DM_OP_UNMAP => DM_OUTCOME_UNMAPPED,
+        DM_OP_ALLOC => DM_OUTCOME_ALLOCATED,
+        _ => DM_OUTCOME_RELEASED,
+    }
+}
+
+/// Per-fact quality: the settled block, degraded on
+/// transport loss (detail and identity partial, unknown
+/// counts), mirroring the lifetimes resolver.
+fn fact_quality(transport_loss: bool) -> Quality {
+    if !transport_loss {
+        return example_quality();
+    }
+    let mut quality = example_quality();
+    quality[0] = ChannelQuality {
+        status: "partial".to_string(),
+        loss: None,
+    };
+    quality[2] = ChannelQuality {
+        status: "partial".to_string(),
+        loss: None,
+    };
+    quality
+}
+
+/// Absent optional token.
+fn absent_token() -> Maybe<String> {
+    Maybe {
+        present: false,
+        value: None,
+        reason: String::new(),
+    }
+}
+
+/// Present optional token.
+fn present_token(token: String) -> Maybe<String> {
+    Maybe {
+        present: true,
+        value: Some(token),
+        reason: String::new(),
+    }
+}
+
+/// Resolve one window of outer completions into operations
+/// plus their persisted facts.
+pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
+    let links = link_attempts(&input.completions, &input.attempts);
+    let mut order: Vec<usize> = (0..input.completions.len()).collect();
+    order.sort_by_key(|&i| input.completions[i].ordinal);
+    let mut operations = Vec::new();
+    let mut facts = Vec::new();
+    let mut dropped = 0u64;
+    // Live mappings by (size, dir, nents): releases pair
+    // to the singleton holder and inherit its path. The
+    // nents leg keeps page and sg releases from joining
+    // the wrong mapping kind; successful maps and allocs
+    // enter, paired releases leave.
+    let mut live: LiveHolders = HashMap::new();
+    for &i in &order {
+        let completion = &input.completions[i];
+        let Some(op) = op_label(completion.kind) else {
+            dropped += 1;
+            continue;
+        };
+        let Some(dir) = dir_label(completion.dir) else {
+            dropped += 1;
+            continue;
+        };
+        if !in_window(
+            completion.entry_ns,
+            completion.exit_ns,
+            input.window_start_ns,
+            input.window_end_ns,
+        ) {
+            dropped += 1;
+            continue;
+        }
+        let release = completion.kind == DM_OP_UNMAP || completion.kind == DM_OP_FREE;
+        // Releases never attempt-link: the bounce question
+        // belongs to the mapping, whose path the paired
+        // release inherits.
+        let linked = if release {
+            None
+        } else {
+            links[i].map(|j| input.attempts[j].operation_id.clone())
+        };
+        let live_key = (completion.size_bytes, completion.dir, completion.nents);
+        let (operation_id, path, mapping_token) = if release {
+            let holders = live.get(&live_key);
+            let singleton = holders
+                .filter(|list| list.len() == 1)
+                .map(|list| list[0].clone());
+            match singleton {
+                Some((id, path, token)) => {
+                    live.remove(&live_key);
+                    (id, path, Some(token))
+                }
+                None => (
+                    format!("op-dm-{}", completion.ordinal),
+                    DM_PATH_UNKNOWN.to_string(),
+                    None,
+                ),
+            }
+        } else if let Some(attempt) = linked.clone() {
+            (attempt, DM_PATH_BOUNCED.to_string(), None)
+        } else if has_candidate(completion, &input.attempts) {
+            (
+                format!("op-dm-{}", completion.ordinal),
+                DM_PATH_UNKNOWN.to_string(),
+                None,
+            )
+        } else {
+            (
+                format!("op-dm-{}", completion.ordinal),
+                DM_PATH_DIRECT.to_string(),
+                None,
+            )
+        };
+        let mapping_token = if !release && completion.result == 0 && completion.kind == DM_OP_MAP {
+            Some(completion.token)
+        } else {
+            mapping_token
+        };
+        if !release && completion.result == 0 {
+            live.entry(live_key).or_default().push((
+                operation_id.clone(),
+                path.clone(),
+                completion.token,
+            ));
+        }
+        let outcome = outcome_label(completion.kind, completion.result);
+        let shared = path == DM_PATH_BOUNCED || input.queue_use_observed;
+        facts.push(ExposureFact {
+            evidence_id: format!("dmo-{}-{}", completion.token, completion.ordinal),
+            source_id: DM_SOURCE.to_string(),
+            epoch: completion.epoch,
+            operation_id: operation_id.clone(),
+            parent_operation_id: absent_token(),
+            kind: DM_FACT_DMA_OPERATION.to_string(),
+            direction: format!("{op}-{dir}-{path}"),
+            object_token: absent_token(),
+            generation: 0,
+            offset: if completion.kind == DM_OP_MAP || completion.kind == DM_OP_UNMAP {
+                u64::from(completion.nents)
+            } else {
+                0
+            },
+            length_bytes: completion.size_bytes,
+            native_result: Some(i64::from(completion.result)),
+            native_result_reason: String::new(),
+            caller_class: DM_CALLER_UNOBSERVED.to_string(),
+            peer_class: if shared { "device" } else { "none-observed" }.to_string(),
+            clock_domain: "guest_monotonic_active".to_string(),
+            observed_start: completion.entry_ns,
+            observed_end: completion.exit_ns,
+            observed_uncertainty: completion.exit_ns.saturating_sub(completion.entry_ns),
+            semantics: "result".to_string(),
+            quality: fact_quality(input.transport_loss),
+        });
+        operations.push(DmaOperation {
+            operation_id,
+            kind: completion.kind,
+            token: completion.token,
+            nents: completion.nents,
+            mapping_token,
+            size_bytes: completion.size_bytes,
+            path,
+            outcome: outcome.to_string(),
+            shared,
+            attempt: linked,
+            ordinal: completion.ordinal,
+        });
+    }
+    ResolvedOperations {
+        operations,
+        facts,
+        dropped_out_of_window: dropped,
+    }
+}
+
+/// One accumulating queue line.
+struct LineAccum {
+    vdev_index: u32,
+    queue_index: u16,
+    num: u16,
+    num_saturated: bool,
+    created: bool,
+    create_failed: bool,
+    retired: bool,
+    epoch: u64,
+    adds: u64,
+    completions: u64,
+    kicks: u64,
+    notifies: u64,
+    use_epochs: Vec<u64>,
+    use_start_ns: u64,
+    use_end_ns: u64,
+    transitions: Vec<usize>,
+}
+
+/// Resolve one window of queue events into lines plus
+/// their persisted objects and facts.
+///
+/// Events join their line by wire `(token, generation)`
+/// exactly. Use-before-create mints a pre-existing line;
+/// an event past the retention cap stays an unlinked
+/// unknown sample. Line state derives from transitions:
+/// retire wins (a use never unretires, so post-del
+/// traffic stays visible as counts on a retired line),
+/// then create (active with uses, idle without), else
+/// pre-existing. One windowed use fact persists per line
+/// with uses; transitions persist one fact each.
+pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
+    let mut order: Vec<usize> = (0..input.observations.len()).collect();
+    order.sort_by_key(|&i| input.observations[i].ordinal);
+    let mut lines: BTreeMap<(u64, u64), LineAccum> = BTreeMap::new();
+    let mut unlinked = Vec::new();
+    let mut dropped = 0u64;
+    // First pass: group events onto lines, minting
+    // pre-existing lines for use-before-create.
+    for &i in &order {
+        let obs = &input.observations[i];
+        let usable = matches!(obs.kind, DM_QUEUE_CREATE | DM_QUEUE_USE | DM_QUEUE_RETIRE)
+            && (obs.kind != DM_QUEUE_USE
+                || matches!(
+                    obs.site,
+                    DM_USE_ADD | DM_USE_COMPLETE | DM_USE_KICK | DM_USE_NOTIFY
+                ));
+        if !usable {
+            dropped += 1;
+            continue;
+        }
+        if !in_window(
+            obs.entry_ns,
+            obs.exit_ns,
+            input.window_start_ns,
+            input.window_end_ns,
+        ) {
+            dropped += 1;
+            continue;
+        }
+        let key = (obs.token, obs.generation);
+        if !lines.contains_key(&key) && lines.len() >= DMA_MAX_LINES {
+            // Retention overflow: the event names no line
+            // and no line can mint, so it stays an
+            // unlinked unknown sample.
+            unlinked.push(UnlinkedUse {
+                token: obs.token,
+                generation: obs.generation,
+                ordinal: obs.ordinal,
+                alias_unknown: true,
+            });
+            continue;
+        }
+        let line = lines.entry(key).or_insert_with(|| LineAccum {
+            vdev_index: obs.vdev_index,
+            queue_index: obs.queue_index,
+            num: 0,
+            num_saturated: false,
+            created: false,
+            create_failed: false,
+            retired: false,
+            epoch: obs.epoch,
+            adds: 0,
+            completions: 0,
+            kicks: 0,
+            notifies: 0,
+            use_epochs: Vec::new(),
+            use_start_ns: u64::MAX,
+            use_end_ns: 0,
+            transitions: Vec::new(),
+        });
+        match obs.kind {
+            DM_QUEUE_CREATE => {
+                line.created = true;
+                line.num = obs.num;
+                line.num_saturated = obs.num_saturated;
+                if obs.result != 0 {
+                    line.create_failed = true;
+                }
+                line.transitions.push(i);
+            }
+            DM_QUEUE_RETIRE => {
+                line.retired = true;
+                line.transitions.push(i);
+            }
+            _ => {
+                match obs.site {
+                    DM_USE_ADD => line.adds += 1,
+                    DM_USE_COMPLETE => line.completions += 1,
+                    DM_USE_KICK => line.kicks += 1,
+                    _ => line.notifies += 1,
+                }
+                line.use_epochs.push(obs.epoch);
+                line.use_start_ns = line.use_start_ns.min(obs.entry_ns);
+                line.use_end_ns = line.use_end_ns.max(obs.exit_ns);
+            }
+        }
+    }
+    // Second pass: persist objects and facts in line order.
+    let mut objects = Vec::new();
+    let mut facts = Vec::new();
+    let mut detail = Vec::new();
+    for ((token, generation), line) in &lines {
+        let uses = line.adds + line.completions + line.kicks + line.notifies;
+        let state = if line.retired {
+            DM_STATE_RETIRED
+        } else if line.created {
+            if uses > 0 {
+                DM_STATE_ACTIVE
+            } else {
+                DM_STATE_IDLE
+            }
+        } else {
+            DM_STATE_PRE_EXISTING
+        };
+        let lifecycle = if line.create_failed && !line.retired {
+            "quarantined"
+        } else if line.retired {
+            "released"
+        } else if line.created {
+            if uses > 0 { "live" } else { "created" }
+        } else {
+            "live"
+        };
+        let object_token = format!("q-{token}");
+        let mut evidence = Vec::new();
+        for &i in &line.transitions {
+            let obs = &input.observations[i];
+            let direction = if obs.kind == DM_QUEUE_CREATE {
+                "create"
+            } else {
+                "retire"
+            };
+            let evidence_id = format!(
+                "dmq-{token}-{generation}-{}-{}",
+                obs_kind(obs.kind),
+                obs.ordinal
+            );
+            evidence.push(evidence_id.clone());
+            let mut quality = fact_quality(input.transport_loss);
+            if line.num_saturated {
+                // Saturation degrades identity precision:
+                // the persisted num is the saturated
+                // spelling, never the true count.
+                quality[2] = ChannelQuality {
+                    status: "partial".to_string(),
+                    loss: None,
+                };
+            }
+            facts.push(ExposureFact {
+                evidence_id,
+                source_id: DM_SOURCE.to_string(),
+                epoch: obs.epoch,
+                operation_id: format!("op-dm-q-{token}-{generation}"),
+                parent_operation_id: absent_token(),
+                kind: DM_FACT_QUEUE_TRANSITION.to_string(),
+                direction: direction.to_string(),
+                object_token: present_token(object_token.clone()),
+                generation: *generation,
+                offset: (u64::from(line.vdev_index) << 32) | u64::from(line.queue_index),
+                length_bytes: u64::from(line.num),
+                native_result: Some(i64::from(obs.result)),
+                native_result_reason: String::new(),
+                caller_class: DM_CALLER_UNOBSERVED.to_string(),
+                peer_class: "none-observed".to_string(),
+                clock_domain: "guest_monotonic_active".to_string(),
+                observed_start: obs.entry_ns,
+                observed_end: obs.exit_ns,
+                observed_uncertainty: obs.exit_ns.saturating_sub(obs.entry_ns),
+                semantics: "lifecycle".to_string(),
+                quality,
+            });
+        }
+        if uses > 0 {
+            let evidence_id = format!("dmq-{token}-{generation}-use");
+            evidence.push(evidence_id.clone());
+            facts.push(ExposureFact {
+                evidence_id,
+                source_id: DM_SOURCE.to_string(),
+                epoch: line.use_epochs.iter().copied().min().unwrap_or(line.epoch),
+                operation_id: format!("op-dm-q-{token}-{generation}"),
+                parent_operation_id: absent_token(),
+                kind: DM_FACT_QUEUE_USE_WINDOW.to_string(),
+                direction: "uses-unknown".to_string(),
+                object_token: present_token(object_token.clone()),
+                generation: *generation,
+                offset: 0,
+                length_bytes: uses,
+                native_result: None,
+                native_result_reason: "not-applicable".to_string(),
+                caller_class: DM_CALLER_UNOBSERVED.to_string(),
+                peer_class: "device".to_string(),
+                clock_domain: "guest_monotonic_active".to_string(),
+                observed_start: line.use_start_ns,
+                observed_end: line.use_end_ns,
+                observed_uncertainty: line.use_end_ns.saturating_sub(line.use_start_ns),
+                semantics: "state".to_string(),
+                quality: fact_quality(input.transport_loss),
+            });
+        }
+        objects.push(ExposureObject {
+            object_token: object_token.clone(),
+            generation: *generation,
+            object_class: "queue".to_string(),
+            namespace: DM_NAMESPACE_SESSION.to_string(),
+            origin_source: DM_SOURCE.to_string(),
+            lifecycle_status: lifecycle.to_string(),
+            state: state.to_string(),
+            state_evidence: evidence,
+            expected_boundary: None,
+            uncertainty: Uncertainty {
+                alias_unknown: false,
+                reuse_unknown: false,
+                loss_unknown: input.transport_loss,
+                events_missed: input.transport_loss,
+            },
+        });
+        detail.push(QueueLine {
+            token: *token,
+            generation: *generation,
+            state: state.to_string(),
+            adds: line.adds,
+            completions: line.completions,
+            kicks: line.kicks,
+            notifies: line.notifies,
+        });
+    }
+    ResolvedQueues {
+        objects,
+        facts,
+        lines: detail,
+        unlinked,
+        dropped_out_of_window: dropped,
+    }
+}
+
+/// Short transition label for evidence ids.
+fn obs_kind(kind: u16) -> &'static str {
+    if kind == DM_QUEUE_CREATE {
+        "create"
+    } else {
+        "retire"
+    }
+}

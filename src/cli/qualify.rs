@@ -1579,13 +1579,13 @@ mod tests {
 
     #[test]
     fn plan_unwired_refuses() {
-        for want in ["dma-paths", "attempt-trace,dma-paths"] {
+        for want in ["shared-buffers", "attempt-trace,shared-buffers"] {
             let mut opts = base_opts();
             opts.capabilities = want.to_string();
             let plan = plan_qualification(&host(), &pdir(), &opts);
             assert!(!plan.ok, "want {want}");
             assert_eq!(
-                plan.refusal, "capability dma-paths has no record channel",
+                plan.refusal, "capability shared-buffers has no record channel",
                 "want {want}"
             );
         }

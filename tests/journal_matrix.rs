@@ -1410,10 +1410,15 @@ fn matrix_mixed_collection_uses_both_sources() {
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
+        &mut dma_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1470,10 +1475,15 @@ fn matrix_attach_failure_refuses_cleanly() {
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
+        &mut dma_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1507,10 +1517,15 @@ fn matrix_journal_only_refusal_carries_rollback_detail() {
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
+        &mut dma_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1538,10 +1553,15 @@ fn matrix_control_write_failure_refuses() {
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
+        &mut dma_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1567,10 +1587,15 @@ fn matrix_read_failure_goes_error_path() {
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
+        &mut dma_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1599,10 +1624,15 @@ fn matrix_write_failure_marks_unfinalizable() {
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
+        &mut dma_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1627,10 +1657,15 @@ fn matrix_stop_signal_closes_journal_run() {
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
+        &mut dma_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1664,10 +1699,15 @@ fn matrix_duration_timeout_closes_journal_run() {
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
+        &mut dma_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1701,10 +1741,15 @@ fn matrix_initial_and_open_checkpoints() {
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
+        &mut dma_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1751,10 +1796,15 @@ fn matrix_writer_reader_roundtrip() {
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
+    let mut dma_idle = memveil::capture::dma::FixtureDma::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
+        &mut dma_idle,
         &mut clock,
         &mut signal,
         &mut writer,

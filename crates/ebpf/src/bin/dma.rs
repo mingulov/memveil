@@ -1723,9 +1723,11 @@ fn mv_del(vq: u64) {
 /// Single-timestamp release observation: emit one unmap or free
 /// with token 0 (userspace pairs it to a live mapping).
 /// Releases cannot fail (void sites); the device leg joins its
-/// opaque token to keep the device table populated.
+/// opaque token to keep the device table populated. Sg unmaps
+/// carry their nents so userspace pairs page and sg releases
+/// to the right mapping kind; page and free releases carry 0.
 #[inline(never)]
-fn mv_release_op(kind: u16, dev: u64, size: u64, dir: u16) {
+fn mv_release_op(kind: u16, dev: u64, size: u64, dir: u16, nents: u16) {
     let control = match MV_DM_CONTROL.get_ptr_mut(0) {
         Some(slot) => slot,
         None => return,
@@ -1756,7 +1758,7 @@ fn mv_release_op(kind: u16, dev: u64, size: u64, dir: u16) {
         token: 0,
         idem: size,
         vdev: 0,
-        num: 0,
+        num: nents,
         result: 0,
         quarantine: 0,
     };
@@ -1919,7 +1921,7 @@ pub fn mv_dm_unmap_page(ctx: FEntryContext) -> i32 {
     let dev: u64 = ctx.arg(0);
     let size: u64 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
-    mv_release_op(MV_DM_OP_UNMAP, dev, size, dir);
+    mv_release_op(MV_DM_OP_UNMAP, dev, size, dir, 0);
     0
 }
 
@@ -1979,7 +1981,7 @@ pub fn mv_dm_unmap_sg(ctx: FEntryContext) -> i32 {
     let sg: u64 = ctx.arg(1);
     let nents: i32 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
-    mv_release_op(MV_DM_OP_UNMAP, dev, mv_sg_size(sg, nents), dir);
+    mv_release_op(MV_DM_OP_UNMAP, dev, mv_sg_size(sg, nents), dir, nents.clamp(0, u16::MAX as i32) as u16);
     0
 }
 
@@ -2026,7 +2028,7 @@ pub fn mv_dm_free(ctx: FEntryContext) -> i32 {
     }
     let dev: u64 = ctx.arg(0);
     let size: u64 = ctx.arg(1);
-    mv_release_op(MV_DM_OP_FREE, dev, size, MV_DM_DIR_NONE);
+    mv_release_op(MV_DM_OP_FREE, dev, size, MV_DM_DIR_NONE, 0);
     0
 }
 

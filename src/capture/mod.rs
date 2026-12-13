@@ -5,6 +5,8 @@ pub mod budget;
 pub mod collector;
 pub mod correlation;
 pub mod direct_map;
+pub mod dma;
+pub mod dma_ledger;
 pub mod exposure_census;
 pub mod exposure_context_scan;
 pub mod exposure_records;
