@@ -913,6 +913,13 @@ pub struct Collector {
     attempt_known: bool,
     attempt_post_snapshot: bool,
     attempt_void_cause: String,
+    /// An attempt-arm frame dropped before
+    /// persist+tap (bad-UTF8 name, non-fatal
+    /// normalize rejection). Copy and lifecycle
+    /// drops never set it: only the attempt arm
+    /// feeds the dma join, so only its drops void
+    /// the settled stream.
+    attempt_dropped: bool,
     has_recursion: bool,
     rec_has_detail: bool,
     rec_has_lc_detail: bool,
@@ -1190,6 +1197,7 @@ impl Collector {
             attempt_known: false,
             attempt_post_snapshot: false,
             attempt_void_cause: String::new(),
+            attempt_dropped: false,
             has_recursion: false,
             rec_has_detail: false,
             rec_has_lc_detail: false,
@@ -2492,11 +2500,14 @@ impl Collector {
     /// True when the tapped attempt stream settled
     /// over the dma window: the source was selected,
     /// the normal close drained and reconciled the
-    /// attempt channel (detach verified, drain clean
-    /// with nothing omitted, end cut present with a
-    /// readable zero-failure submit count, staged
-    /// empty, final stats stable), no confirm-phase
-    /// batch arrived post-cut, and every
+    /// attempt channel (detach verified, no
+    /// attempt-arm userspace drop, drain clean with
+    /// nothing omitted, end cut present with valid
+    /// counters and count identity plus a readable
+    /// zero-failure submit count, staged empty,
+    /// final stats stable), no confirm-phase batch
+    /// arrived post-cut, the miss re-read never
+    /// moved past the first read, and every
     /// channel-pure attempt loss leg reads zero. The
     /// dma window nests inside the attempt
     /// observation span (open past startup, close
@@ -2504,6 +2515,19 @@ impl Collector {
     /// a settled stream covers every in-window
     /// operation interval without timestamp
     /// comparisons across clock domains.
+    ///
+    /// Leg coupling (each removal's backstop; the
+    /// receipt carries the full matrix): no source
+    /// never reconciles; the error close never sets
+    /// reconciled and never reads drain stats; no
+    /// end cut leaves the cut vector empty; drain
+    /// and confirm batches always pass through the
+    /// omit hook; a confirm stats failure also
+    /// voids the aggregate, so the final-stats leg
+    /// guards its pair with the re-read leg. The
+    /// shared rejected counter is deliberately NOT
+    /// read here: copy and lifecycle drops share
+    /// it, so only the attempt-arm flag voids.
     fn dma_attempt_stream_settled(&self) -> bool {
         if !self.cfg.has_attempt {
             return false;
@@ -2512,6 +2536,9 @@ impl Collector {
             return false;
         }
         if !self.attempt_detach_ok {
+            return false;
+        }
+        if self.attempt_dropped {
             return false;
         }
         if self.stop_drain_busy {
@@ -2529,6 +2556,8 @@ impl Collector {
         if self.end_vals.len() != 6
             || !submit_valid(&self.end_vals)
             || self.end_vals[CNT_SUBMIT_FAIL] != 0
+            || !counters_valid(&self.end_vals)
+            || !count_identity(&self.end_vals)
         {
             return false;
         }
@@ -2549,6 +2578,9 @@ impl Collector {
             return false;
         }
         if !self.attempt_known || self.attempt_missed != 0 {
+            return false;
+        }
+        if self.attempt_post_snapshot {
             return false;
         }
         if self.size_omitted != 0 || self.duration_omitted != 0 || self.signal_omitted != 0 {
@@ -4046,6 +4078,7 @@ impl Collector {
         // dropped devices consume no catalog ids.
         if !is_valid_utf8(&attempt.name) {
             self.rejected += 1;
+            self.attempt_dropped = true;
             return String::new();
         }
         if self.cfg.has_device_filter && !selection_matches(&attempt.name, &self.cfg.device_filter)
@@ -4061,6 +4094,7 @@ impl Collector {
             Err(e) => {
                 if !e.fatal {
                     self.rejected += 1;
+                    self.attempt_dropped = true;
                     return String::new();
                 }
                 self.rejected += 1;
