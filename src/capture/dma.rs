@@ -1563,22 +1563,27 @@ mod tests {
             0xFFFF_0000_0000_FFFF,
             "KEEP preserves num (0-15) and tail (48-63)"
         );
-        // Plain releases publish through KEEP without a
-        // suspect clear, so a mark seen in the re-read
-        // word survives the retry; only the fresh unlock
-        // clears the pad explicitly (a new generation
-        // starts clean).
+        // Plain releases publish through the exact KEEP
+        // shape: `(seen & MV_DM_LOCK_KEEP)` is the
+        // complete mask term of the want expression —
+        // no further `&` mask, no `!(`, and no hex
+        // literal anywhere in the plain bodies — so a
+        // mark seen in the re-read word survives the
+        // retry. Only the fresh unlock clears the pad
+        // explicitly (a new generation starts clean).
         for name in ["fn mv_queue_unlock(", "fn mv_queue_unlock_suspect("] {
             let body = probe.split(name).nth(1).expect("unlock reads");
             let body = body.split("\n}\n").next().expect("unlock ends");
             assert!(
-                body.contains("MV_DM_LOCK_KEEP"),
-                "{name} publishes through KEEP"
+                body.contains("(seen & MV_DM_LOCK_KEEP)"),
+                "{name} publishes through the complete KEEP mask term"
             );
-            assert!(
-                !body.contains("!(0xFF"),
-                "{name} never clears the suspect pad"
-            );
+            let want = body.split("let want =").nth(1).expect("want reads");
+            let want = want.split(';').next().expect("want ends");
+            assert!(!want.contains("!("), "{name} want clears nothing");
+            let masked = want.replacen("(seen & MV_DM_LOCK_KEEP)", "", 1);
+            assert!(!masked.contains('&'), "{name} want carries no further mask");
+            assert!(!body.contains("0x"), "{name} carries no hex mask literal");
         }
         let fresh = probe
             .split("fn mv_queue_unlock_fresh(")
