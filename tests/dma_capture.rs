@@ -683,3 +683,39 @@ fn dma_queue_use_window_aggregates_counts() {
     assert!(events.contains("uses-unknown"), "use window persists");
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
+
+#[test]
+fn dma_tick_drain_clears_backlog_past_close_budget() {
+    // A chatty channel (10.6k queue uses, then 300 oracle
+    // map/unmap pairs) exceeds what one-record ticks plus
+    // the 10k close drain can absorb: the tick must clear
+    // the backlog itself, or the close reconciliation
+    // fails and the tail — every oracle map here — never
+    // persists.
+    let mut kernel = IdleKernel;
+    let mut records = Vec::new();
+    for i in 0..10_600u64 {
+        records.push(queue_use(7, 1, 40 + i));
+    }
+    for i in 0..300u64 {
+        let at = 20_000 + i * 10;
+        records.push(op_map(1000 + i, 4096, 1, at, at + 5));
+        records.push(op_unmap(4096, 1, at + 6));
+    }
+    let out = run_dma_capture("drain-backlog", &mut kernel, false, records);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    assert_eq!(dma_coverage(&session).status, "available");
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert_eq!(
+        events.matches("\"kind\":\"map_result\"").count(),
+        300,
+        "every oracle map persists"
+    );
+    assert_eq!(
+        events.matches("\"kind\":\"unmap\"").count(),
+        300,
+        "every oracle unmap persists"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}

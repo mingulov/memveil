@@ -65,6 +65,13 @@ pub const DMA_MAPS_NONPERCPU: u64 = 8945996;
 pub const DMA_PERCPU_BYTES_PER_CPU: u64 = 8;
 /// Most observations retained per capture.
 pub const DMA_MAX_RETAINED: usize = 65536;
+/// Most ring records one poll tick drains: a chatty
+/// channel (queue uses alone pass 10k per capture)
+/// overruns one-record ticks, so the tick clears the
+/// backlog and the close drain only reconciles the
+/// tail. Mirrors the close-drain iteration bound: one
+/// tick absorbs what one close drain can.
+pub const DMA_DRAIN_PER_TICK: usize = 10_000;
 /// Native counter count.
 pub const DMA_NATIVE_COUNTERS: usize = 20;
 /// DMA ring capacity in bytes.

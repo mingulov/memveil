@@ -2802,22 +2802,27 @@ impl Collector {
         clock: &mut C,
         wait_ms: i64,
     ) -> String {
-        let polled = dma.poll(wait_ms);
-        if !polled.ok {
-            self.dma_data.transport_loss = true;
-            return "closed".to_string();
-        }
-        if polled.data.is_empty() {
-            return String::new();
-        }
+        // One clock read per tick: the health check must
+        // not burn scripted time per record.
         if clock.now() == u64::MAX {
             self.dma_data.transport_loss = true;
             return "closed".to_string();
         }
-        match self.dma_data.consume(&polled.data, self.start_ns.max(1)) {
-            super::dma::Consumed::Observation => String::new(),
-            super::dma::Consumed::Capped | super::dma::Consumed::Invalid => String::new(),
+        for _ in 0..super::dma::DMA_DRAIN_PER_TICK {
+            let polled = dma.poll(wait_ms);
+            if !polled.ok {
+                self.dma_data.transport_loss = true;
+                return "closed".to_string();
+            }
+            if polled.data.is_empty() {
+                return String::new();
+            }
+            match self.dma_data.consume(&polled.data, self.start_ns.max(1)) {
+                super::dma::Consumed::Observation => {}
+                super::dma::Consumed::Capped | super::dma::Consumed::Invalid => {}
+            }
         }
+        String::new()
     }
 
     /// Open dma admission over the capture window.
