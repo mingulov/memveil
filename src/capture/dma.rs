@@ -1467,6 +1467,60 @@ mod tests {
     }
 
     #[test]
+    fn probe_overlap_paths_mark_suspect() {
+        // Frozen rule: create-after-overlap-fallback mints
+        // (token, gen+1). Every overlap path marks the row
+        // suspect (lock-free compare-and-swap where the
+        // lock fails), so the next create mints anew
+        // instead of joining the unproved generation.
+        // Structural pin: the probe runs in-kernel only,
+        // so the test pins the marking call at each of
+        // the five overlap sites plus the mint branch that
+        // consumes the flag and the retrying releases that
+        // keep a concurrent mark from wedging the row.
+        let root = env!("CARGO_MANIFEST_DIR");
+        let path = format!("{root}/crates/ebpf/src/bin/dma.rs");
+        let probe = std::fs::read_to_string(&path).expect("probe source reads");
+        assert!(
+            probe.contains("fn mv_queue_mark_suspect"),
+            "probe defines the lock-free suspect mark"
+        );
+        // Join, exit-create (arg-mismatch plus lock-fail),
+        // use, and del: five sites mark the row they leave
+        // otherwise untouched.
+        assert_eq!(
+            probe.matches("mv_queue_mark_suspect(row)").count(),
+            5,
+            "five overlap sites mark suspect"
+        );
+        // The join mints the next generation on a suspect row.
+        let join = probe
+            .split("unsafe fn mv_queue_join")
+            .nth(1)
+            .expect("join reads");
+        let join = join.split("\n}\n").next().expect("join ends");
+        assert!(join.contains("suspect != 0"), "join reads the suspect flag");
+        assert!(
+            join.contains("generation + 1"),
+            "suspect join mints gen+1"
+        );
+        // Every release retries its compare-and-swap, so a
+        // concurrent mark fails the swap at most once.
+        for name in [
+            "fn mv_queue_unlock(",
+            "fn mv_queue_unlock_fresh(",
+            "fn mv_queue_unlock_suspect(",
+        ] {
+            let body = probe.split(name).nth(1).expect("unlock reads");
+            let body = body.split("\n}\n").next().expect("unlock ends");
+            assert!(
+                body.contains("MV_DM_LOCK_RETRIES"),
+                "{name} retries its release"
+            );
+        }
+    }
+
+    #[test]
     fn decode_splits_queues_and_ops() {
         let queue = decode_observation(&encode_dma(&sample_queue()), 0).expect("queue decodes");
         match queue {
