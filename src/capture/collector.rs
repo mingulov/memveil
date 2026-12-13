@@ -2308,13 +2308,17 @@ impl Collector {
         // Settle proves the cutoff: ACTIVE at zero means no
         // operation is still outstanding. A deadline break
         // or iteration exhaustion without settle leaves the
-        // cutoff unproved, so the drain leg fails.
+        // cutoff unproved, so the drain leg fails. The
+        // settle claim re-checks the deadline after the
+        // counters: a poll batch that consumed the bound
+        // proves nothing, and terminal completeness is
+        // refused on exhaustion.
         let mut drain_settled = false;
         for _ in 0..10000 {
             if clock.now() >= deadline {
                 break;
             }
-            let result = self.dma_poll(dma, clock, 10);
+            let result = self.dma_poll_deadline(dma, clock, 10, deadline);
             if !result.is_empty() {
                 break;
             }
@@ -2322,6 +2326,7 @@ impl Collector {
             if counters.ok
                 && counters.values.len() == DMA_NATIVE_COUNTERS
                 && counters.values[super::dma::DM_CNT_ACTIVE] == 0
+                && clock.now() < deadline
             {
                 drain_settled = true;
                 break;
@@ -2364,8 +2369,14 @@ impl Collector {
                     close.drain_ok = false;
                     break;
                 }
+                // The drain claim re-checks the deadline
+                // after the counters (the poll above may
+                // have consumed it): exhaustion refuses
+                // terminal completeness at the next
+                // top-check instead of claiming it here.
                 if counters.values[super::dma::DM_CNT_ACTIVE] == 0
                     && counters.values[super::dma::DM_CNT_EMITTED] == self.dma_data.drained
+                    && clock.now() < deadline
                 {
                     queue_drained = true;
                     break;
@@ -2422,14 +2433,21 @@ impl Collector {
 
     /// Resolve the retained dma capture over the
     /// observation window: queue lines plus outer
-    /// operations with the tapped attempts joined.
+    /// operations with the tapped attempts joined. A
+    /// truncated join leaves the candidate relation
+    /// unproven, so it marks transport loss beside the
+    /// unknown paths.
     fn resolve_dma(&mut self) {
         if self.dma_queues_resolved.is_some() {
             return;
         }
         let (queues, ops) = self.dma_resolve_inputs();
         self.dma_queues_resolved = Some(resolve_dma_queues(&queues));
-        self.dma_ops_resolved = Some(resolve_dma_operations(&ops));
+        let resolved = resolve_dma_operations(&ops);
+        if resolved.join_truncated {
+            self.dma_data.transport_loss = true;
+        }
+        self.dma_ops_resolved = Some(resolved);
     }
 
     /// One resolver input pair over the current
@@ -2449,7 +2467,11 @@ impl Collector {
             DmaOpInput {
                 completions: self.dma_data.ops.clone(),
                 attempts: self.dma_data.attempts.clone(),
-                queue_use_observed: !self.dma_data.queues.is_empty(),
+                // Attempt coverage is authoritative only
+                // when the attempt source was selected:
+                // a standalone dma capture cannot rule
+                // out unobserved bounces.
+                attempt_coverage: self.cfg.has_attempt,
                 window_start_ns: start,
                 window_end_ns: end,
                 transport_loss: self.dma_data.transport_loss,
@@ -2575,45 +2597,19 @@ impl Collector {
             None => return,
         };
         // Hook admission is the only registry change dma
-        // needs; admit once before normalizing.
+        // needs; admit once before normalizing (idempotent
+        // backstop: startup already admitted when dma was
+        // selected).
         if admit_dma_hooks(&mut self.registry).is_err() {
             self.dma_emit_failed = true;
             return;
         }
-        // Open the tapped attempts in the registry ahead
-        // of the outer completions, in tap order: the
-        // pending store is capture-quiet (attempts persist
-        // without normalizing live), so the close path
-        // opens them for the linked maps to pair against.
-        // Registry-only: the persisted twins went out
-        // during the run, so nothing here double-persists.
-        // The hook mirrors the pin shape (any admitted dma
-        // hook opens; the attempt arm ignores namespace).
-        let devices = self.dma_data.attempt_devices.clone();
-        let attempts = self.dma_data.attempts.clone();
-        for ((operation_id, device_id), attempt) in devices.iter().zip(attempts.iter()) {
-            let ev = Event {
-                session_id: self.session_id.clone(),
-                seq: self.next_seq,
-                ts_ns: attempt.exit_ns.max(1),
-                kind: "bounce_attempt".to_string(),
-                source_hook: "fentry:dma_map_page_attrs".to_string(),
-                source_backend: "tracepoint".to_string(),
-                source_profile_id: self.cfg.profile_id.clone(),
-                source_measurement: "observed".to_string(),
-                bounce: crate::model::event::BounceAttempt {
-                    device_id: device_id.clone(),
-                    requested_bytes: attempt.requested_bytes,
-                    forced: false,
-                    operation_id: operation_id.clone(),
-                },
-                ..Default::default()
-            };
-            if self.registry.normalize(ev, "capture").is_err() {
-                self.dma_emit_failed = true;
-                return;
-            }
-        }
+        // The tapped attempts already opened their pending
+        // ops in the live registry at tap time, in tap
+        // order, before any later live event normalized:
+        // the linked completions below pair against that
+        // live pending store. Nothing re-opens here (a
+        // second open would read `duplicate operation`).
         let begun = writer.group_begin();
         if !begun.ok {
             self.result_state = "unfinalizable".to_string();
@@ -2808,14 +2804,37 @@ impl Collector {
         clock: &mut C,
         wait_ms: i64,
     ) -> String {
+        self.dma_poll_deadline(dma, clock, wait_ms, u64::MAX)
+    }
+
+    /// Poll one dma record with the remaining close
+    /// deadline threaded through: the per-poll wait caps
+    /// to the remaining bound, so a waiting poll never
+    /// overruns it. "closed" ends the drain.
+    fn dma_poll_deadline<C: ClockSource>(
+        &mut self,
+        dma: &mut dyn DmaKernel,
+        clock: &mut C,
+        wait_ms: i64,
+        deadline: u64,
+    ) -> String {
         // One clock read per tick: the health check must
-        // not burn scripted time per record.
-        if clock.now() == u64::MAX {
+        // not burn scripted time per record. The same read
+        // caps the wait to the remaining deadline.
+        let now = clock.now();
+        if now == u64::MAX {
             self.dma_data.transport_loss = true;
             return "closed".to_string();
         }
+        let wait = if deadline == u64::MAX {
+            wait_ms
+        } else {
+            let remaining_ms =
+                (deadline.saturating_sub(now) / 1_000_000).min(i64::MAX as u64) as i64;
+            wait_ms.min(remaining_ms.max(0))
+        };
         for _ in 0..super::dma::DMA_DRAIN_PER_TICK {
-            let polled = dma.poll(wait_ms);
+            let polled = dma.poll(wait);
             if !polled.ok {
                 self.dma_data.transport_loss = true;
                 return "closed".to_string();
@@ -2833,14 +2852,14 @@ impl Collector {
 
     /// Open dma admission over the capture window.
     fn open_dma<C: ClockSource>(&mut self, dma: &mut dyn DmaKernel, clock: &mut C) -> String {
-        self.dma_open_ns = clock.now();
-        if self.dma_open_ns == u64::MAX {
+        let start = clock.now();
+        if start == u64::MAX {
             return "clock unavailable".to_string();
         }
         if !dma
             .control(&encode_dma_control(
                 self.start_ns.max(1),
-                self.dma_open_ns,
+                start,
                 0,
                 true,
                 true,
@@ -2849,6 +2868,22 @@ impl Collector {
         {
             return "dma control write failed".to_string();
         }
+        // Stamp the opening after the control write
+        // succeeds (confirmed by its readback), never
+        // before it: an operation beginning and ending
+        // between a pre-write stamp and the write would sit
+        // inside a window later reported complete without
+        // ever being observable. The installed block keeps
+        // the pre-write start, so probe eligibility is
+        // unchanged and gap-window observations drop
+        // counted as edge effects. Coverage and resolution
+        // share this one confirmed boundary (the lifetimes
+        // precedent one channel over).
+        let confirmed = clock.now();
+        if confirmed == u64::MAX {
+            return "clock unavailable".to_string();
+        }
+        self.dma_open_ns = confirmed;
         String::new()
     }
 
@@ -2972,6 +3007,12 @@ impl Collector {
                 .admit_hook(HOOK_SYNC_DEVICE, "tlb-phys")
                 .and_then(|()| self.registry.admit_hook(HOOK_SYNC_CPU, "tlb-phys"))
                 .and_then(|()| self.registry.admit_hook(HOOK_BOUNCE, "tlb-phys"));
+        }
+        if res.is_ok() && self.cfg.has_dma {
+            // The live attempt tap opens pending ops
+            // through an admitted dma hook, so dma hooks
+            // admit at startup beside the channel hooks.
+            res = admit_dma_hooks(&mut self.registry);
         }
         if res.is_err() {
             return "hook admission failed".to_string();
@@ -3941,11 +3982,21 @@ impl Collector {
 
     /// Retain the latest persisted bounce attempt for the
     /// dma pre-pass join (bounded, overflow marks
-    /// transport loss). Runs after every persisted attempt
-    /// line. The tap transcribes the instantaneous attempt
-    /// as the tick-wide window [ts, ts+1): the same-tick
-    /// entry edge links, while point completions (unmaps)
-    /// still never overlap, so releases stay inherited-only.
+    /// transport loss) and open its pending op in the
+    /// LIVE registry. Runs after every persisted attempt
+    /// line, so the pending store reflects live evidence
+    /// arrival order: any later live event naming the op
+    /// pairs immediately, and the close path resolves
+    /// against already-open pending ops instead of
+    /// reconstructing them after copy processing. The tap
+    /// transcribes the instantaneous attempt as the
+    /// tick-wide window [ts, ts+1): the same-tick entry
+    /// edge links, while point completions (unmaps)
+    /// still never overlap. Registry-only: the persisted
+    /// attempt line already went out, so nothing here
+    /// double-persists. The hook mirrors the pin shape
+    /// (any admitted dma hook opens; the attempt arm
+    /// ignores namespace).
     fn tap_dma_attempt(&mut self, normalized: &NormalizedAttempt) {
         if !self.cfg.has_dma || self.cfg.dma_cell.is_empty() {
             return;
@@ -3959,6 +4010,29 @@ impl Collector {
             },
             &normalized.device_id,
         );
+        let ev = Event {
+            session_id: self.session_id.clone(),
+            seq: self.next_seq,
+            ts_ns: normalized.ts_ns.max(1),
+            kind: "bounce_attempt".to_string(),
+            source_hook: "fentry:dma_map_page_attrs".to_string(),
+            source_backend: "tracepoint".to_string(),
+            source_profile_id: self.cfg.profile_id.clone(),
+            source_measurement: "observed".to_string(),
+            bounce: crate::model::event::BounceAttempt {
+                device_id: normalized.device_id.clone(),
+                requested_bytes: normalized.requested_bytes,
+                forced: normalized.forced,
+                operation_id: normalized.operation_id.clone(),
+            },
+            ..Default::default()
+        };
+        if self.registry.normalize(ev, "capture").is_err() {
+            // Malformed tap ids (empty op or device) leave
+            // the pending op unproven: the loss marks, the
+            // run continues — the persisted line stands.
+            self.dma_data.transport_loss = true;
+        }
     }
 
     fn admit_lifecycle<C: ClockSource, G: SignalSource, W: WriterSource>(
@@ -7556,6 +7630,13 @@ impl Collector {
                         "dma-virtio-paths",
                         &format!("dropped_out_of_window={dropped}"),
                     );
+                }
+                // A truncated join names its cause beside
+                // the loss it folds into: the candidate
+                // relation is unproven, so every unlinked
+                // completion resolved unknown.
+                if ops.join_truncated {
+                    Self::provenance(&mut out, "dma-virtio-paths", "join_truncated");
                 }
                 // Probe-quarantined exits (mismatched exits
                 // refused at the bound) persist as one bounded

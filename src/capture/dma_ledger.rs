@@ -12,32 +12,30 @@
 //! same token. The operation ledger pairs outer
 //! completions (map/unmap/alloc/free) with bounce
 //! attempts through the exact pre-pass join (equal size,
-//! overlapping window, bidirectional singleton):
-//! attempt-linked completions resolve bounced, admitted
-//! completions without an attempt resolve direct and are
-//! never dropped, and releases (wire token 0) pair
-//! userside to a live mapping by `(size, dir)` live-set
-//! singleton. Device tokens never cross the wire, so the
-//! userside key omits the device leg and cross-device
-//! ambiguity fails safe to unlinked-unknown; the design's
-//! `(dev_token, size, dir)` key holds in the singleton
-//! case the owned workloads exercise.
+//! overlapping window, bidirectional singleton over the
+//! FULL eligible relation, pair-budgeted):
+//! attempt-linked completions resolve bounced; unlinked
+//! completions resolve direct only with attempt coverage
+//! (an authoritative, selected attempt stream) and no
+//! overlapping attempt of any size, else unknown —
+//! admitted completions are never dropped. Releases
+//! (wire token 0) carry no opaque mapping identity, so
+//! they always persist unlinked-unknown and never
+//! inherit or consume an observed mapping.
 //!
 //! Sharing is attributed, never assumed: an operation
-//! shares only with bounce or queue-use evidence beside
-//! it, and a queue shares via observed descriptors. The
-//! persisted facts carry path and outcome; the resolver
-//! structs carry the sharing claim for later batches.
+//! shares only with operation-specific bounce evidence
+//! (its linked attempt), queue observations persist
+//! separately as unattributed co-occurrence, and a queue
+//! shares via observed descriptors. The persisted facts
+//! carry path and outcome; the resolver structs carry
+//! the sharing claim for later batches.
 
 use crate::capture::correlation::{CorrelationError, CorrelationRegistry};
 use crate::model::exposure::{
     ChannelQuality, ExposureFact, ExposureObject, Maybe, Quality, Uncertainty, example_quality,
 };
-use std::collections::{BTreeMap, HashMap};
-
-/// Live holders by (size, dir, nents): one (operation id,
-/// path, mapping token) per outstanding mapping.
-type LiveHolders = HashMap<(u64, u16, u16), Vec<(String, String, u64)>>;
+use std::collections::BTreeMap;
 
 /// Queue-create wire kind.
 pub const DM_QUEUE_CREATE: u16 = 1;
@@ -192,8 +190,11 @@ pub struct OpInput {
     pub completions: Vec<OpCompletion>,
     /// Bounce attempts for the pre-pass join.
     pub attempts: Vec<BounceAttempt>,
-    /// True when queue-use evidence sits beside the ops.
-    pub queue_use_observed: bool,
+    /// True when the attempt stream is authoritative for
+    /// this window (the attempt source was selected, so
+    /// zero attempts means zero bounces). Without
+    /// coverage no unlinked completion resolves direct.
+    pub attempt_coverage: bool,
     /// Window start, inclusive.
     pub window_start_ns: u64,
     /// Window end, exclusive.
@@ -225,8 +226,8 @@ pub struct DmaOperation {
     pub path: String,
     /// Resolved outcome.
     pub outcome: String,
-    /// True only with bounce or queue-use evidence
-    /// beside the operation.
+    /// True only with operation-specific bounce
+    /// evidence (the linked attempt).
     pub shared: bool,
     /// Cited attempt id when linked.
     pub attempt: Option<String>,
@@ -244,6 +245,10 @@ pub struct ResolvedOperations {
     /// Completions outside the window (or undecodable),
     /// counted, never silent.
     pub dropped_out_of_window: u64,
+    /// True when the join's pair budget exhausted: the
+    /// candidate relation is unproven, so every unlinked
+    /// completion resolved unknown.
+    pub join_truncated: bool,
 }
 
 /// One normalized queue event.
@@ -342,75 +347,153 @@ pub struct ResolvedQueues {
     pub dropped_out_of_window: u64,
 }
 
+/// Most (completion, attempt) pairs the pre-pass
+/// join evaluates per window. Work and storage stay
+/// bounded (per-side counts only, never a materialized
+/// relation): past the budget the relation is
+/// unprovable, so nothing links and every unlinked
+/// completion resolves unknown with the truncation
+/// flagged. Owned workloads stay far below (hundreds
+/// of pairs per side).
+pub const DMA_JOIN_MAX_PAIRS: usize = 1_000_000;
+
+/// One bounded pre-pass join outcome.
+#[derive(Debug, Clone)]
+pub struct JoinOutcome {
+    /// Linked attempt index per completion (all None
+    /// when truncated).
+    pub links: Vec<Option<usize>>,
+    /// True per completion when any attempt window
+    /// overlaps it (any size): unattributed bounce
+    /// evidence, so the completion cannot resolve
+    /// direct. All true when truncated.
+    pub any_overlap: Vec<bool>,
+    /// True when the pair budget exhausted before the
+    /// relation proved.
+    pub truncated: bool,
+}
+
+/// True when two half-open windows overlap.
+fn windows_overlap(a_entry: u64, a_exit: u64, b_entry: u64, b_exit: u64) -> bool {
+    a_entry < b_exit && b_entry < a_exit
+}
+
 /// Pre-pass join: the linked attempt index per completion.
 ///
 /// A completion links an attempt exactly when sizes agree
 /// and the half-open windows overlap, and the link holds
-/// only as a bidirectional singleton: one candidate each
-/// way, or no link. Directions never join (attempts carry
+/// only as a bidirectional singleton over the FULL
+/// eligible candidate relation: the completion names one
+/// attempt alone AND that attempt names this completion
+/// alone, or no link. Filtering either side before
+/// counting (a reverse-degree pass) mis-links asymmetric
+/// overlaps, so both degrees count over the unfiltered
+/// relation. Directions never join (attempts carry
 /// none). Non-singleton candidates stay unlinked with
-/// wire-derived status.
+/// wire-derived status. At most `max_pairs` pairs are
+/// evaluated; past the budget the outcome truncates
+/// (nothing links, every overlap reads true).
+pub fn link_attempts_bounded(
+    completions: &[OpCompletion],
+    attempts: &[BounceAttempt],
+    max_pairs: usize,
+) -> JoinOutcome {
+    let truncated = || JoinOutcome {
+        links: vec![None; completions.len()],
+        any_overlap: vec![true; completions.len()],
+        truncated: true,
+    };
+    // Pass 1: per-completion equal-size candidate count
+    // (capped at 2 — none, one, or many is all the
+    // singleton needs) plus any-size overlap, over the
+    // full attempt stream with no reverse filtering.
+    let mut counts = vec![0u8; completions.len()];
+    let mut first = vec![None; completions.len()];
+    let mut any_overlap = vec![false; completions.len()];
+    let mut pairs: usize = 0;
+    for (i, completion) in completions.iter().enumerate() {
+        for (j, attempt) in attempts.iter().enumerate() {
+            if pairs >= max_pairs {
+                return truncated();
+            }
+            pairs += 1;
+            if !windows_overlap(
+                completion.entry_ns,
+                completion.exit_ns,
+                attempt.entry_ns,
+                attempt.exit_ns,
+            ) {
+                continue;
+            }
+            any_overlap[i] = true;
+            if attempt.requested_bytes != completion.size_bytes {
+                continue;
+            }
+            if counts[i] == 0 {
+                first[i] = Some(j);
+            }
+            counts[i] += 1;
+            if counts[i] == 2 {
+                // Any overlap is already true (both
+                // equal-size matches overlap), so the
+                // count cap loses nothing.
+                break;
+            }
+        }
+    }
+    // Pass 2: each singleton candidate's attempt degree,
+    // over the full completion stream, capped at 2.
+    let mut links = vec![None; completions.len()];
+    for i in 0..completions.len() {
+        let Some(j) = first[i] else { continue };
+        if counts[i] != 1 {
+            continue;
+        }
+        let attempt = &attempts[j];
+        let mut degree = 0u8;
+        for other in completions.iter() {
+            if pairs >= max_pairs {
+                return truncated();
+            }
+            pairs += 1;
+            if attempt.requested_bytes == other.size_bytes
+                && windows_overlap(
+                    other.entry_ns,
+                    other.exit_ns,
+                    attempt.entry_ns,
+                    attempt.exit_ns,
+                )
+            {
+                degree += 1;
+                if degree == 2 {
+                    break;
+                }
+            }
+        }
+        if degree == 1 {
+            links[i] = Some(j);
+        }
+    }
+    JoinOutcome {
+        links,
+        any_overlap,
+        truncated: false,
+    }
+}
+
+/// Pre-pass join over small inputs: exact, unbounded.
+/// Production resolution uses [`link_attempts_bounded`]
+/// with [`DMA_JOIN_MAX_PAIRS`].
 pub fn link_attempts(
     completions: &[OpCompletion],
     attempts: &[BounceAttempt],
 ) -> Vec<Option<usize>> {
-    let mut linked = vec![None; completions.len()];
-    let mut attempt_use: Vec<Vec<usize>> = vec![Vec::new(); attempts.len()];
-    for (i, completion) in completions.iter().enumerate() {
-        for (j, attempt) in attempts.iter().enumerate() {
-            if attempt.requested_bytes != completion.size_bytes {
-                continue;
-            }
-            let overlap =
-                attempt.entry_ns < completion.exit_ns && completion.entry_ns < attempt.exit_ns;
-            if !overlap {
-                continue;
-            }
-            attempt_use[j].push(i);
-        }
-    }
-    for (i, completion) in completions.iter().enumerate() {
-        let mut candidate = None;
-        let mut count = 0;
-        for (j, attempt) in attempts.iter().enumerate() {
-            if attempt.requested_bytes != completion.size_bytes {
-                continue;
-            }
-            let overlap =
-                attempt.entry_ns < completion.exit_ns && completion.entry_ns < attempt.exit_ns;
-            if !overlap {
-                continue;
-            }
-            // Bidirectional singleton: the attempt must
-            // name this completion alone, and this
-            // completion must name one attempt alone.
-            if attempt_use[j].len() == 1 {
-                candidate = Some(j);
-                count += 1;
-            }
-        }
-        if count == 1 {
-            linked[i] = candidate;
-        }
-    }
-    linked
+    link_attempts_bounded(completions, attempts, usize::MAX).links
 }
 
 /// True inside the half-open capture window.
 fn in_window(entry_ns: u64, exit_ns: u64, start_ns: u64, end_ns: u64) -> bool {
     entry_ns >= start_ns && exit_ns < end_ns
-}
-
-/// True when any attempt could have bounced one
-/// completion (size agrees, windows overlap), ignoring
-/// singleton: an unlinked completion with candidates is
-/// ambiguous (unknown), while one with none is direct.
-fn has_candidate(completion: &OpCompletion, attempts: &[BounceAttempt]) -> bool {
-    attempts.iter().any(|attempt| {
-        attempt.requested_bytes == completion.size_bytes
-            && attempt.entry_ns < completion.exit_ns
-            && completion.entry_ns < attempt.exit_ns
-    })
 }
 
 /// Op label for one wire kind, or None when undecodable.
@@ -487,19 +570,22 @@ fn present_token(token: String) -> Maybe<String> {
 
 /// Resolve one window of outer completions into operations
 /// plus their persisted facts.
+///
+/// Path rule: a linked completion resolves bounced; an
+/// unlinked completion resolves direct only with attempt
+/// coverage and no overlapping attempt of any size —
+/// otherwise unknown. Releases always resolve
+/// unlinked-unknown: no opaque mapping identity crosses
+/// the wire, so no release inherits or consumes an
+/// observed mapping. Outcome always follows the wire
+/// result, never the path.
 pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
-    let links = link_attempts(&input.completions, &input.attempts);
+    let join = link_attempts_bounded(&input.completions, &input.attempts, DMA_JOIN_MAX_PAIRS);
     let mut order: Vec<usize> = (0..input.completions.len()).collect();
     order.sort_by_key(|&i| input.completions[i].ordinal);
     let mut operations = Vec::new();
     let mut facts = Vec::new();
     let mut dropped = 0u64;
-    // Live mappings by (size, dir, nents): releases pair
-    // to the singleton holder and inherit its path. The
-    // nents leg keeps page and sg releases from joining
-    // the wrong mapping kind; successful maps and allocs
-    // enter, paired releases leave.
-    let mut live: LiveHolders = HashMap::new();
     for &i in &order {
         let completion = &input.completions[i];
         let Some(op) = op_label(completion.kind) else {
@@ -521,33 +607,35 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
         }
         let release = completion.kind == DM_OP_UNMAP || completion.kind == DM_OP_FREE;
         // Releases never attempt-link: the bounce question
-        // belongs to the mapping, whose path the paired
-        // release inherits.
+        // belongs to a mapping the release cannot name.
         let linked = if release {
             None
         } else {
-            links[i].map(|j| input.attempts[j].operation_id.clone())
+            join.links[i].map(|j| input.attempts[j].operation_id.clone())
         };
-        let live_key = (completion.size_bytes, completion.dir, completion.nents);
         let (operation_id, path, mapping_token) = if release {
-            let holders = live.get(&live_key);
-            let singleton = holders
-                .filter(|list| list.len() == 1)
-                .map(|list| list[0].clone());
-            match singleton {
-                Some((id, path, token)) => {
-                    live.remove(&live_key);
-                    (id, path, Some(token))
-                }
-                None => (
-                    format!("op-dm-{}", completion.ordinal),
-                    DM_PATH_UNKNOWN.to_string(),
-                    None,
-                ),
-            }
+            (
+                format!("op-dm-{}", completion.ordinal),
+                DM_PATH_UNKNOWN.to_string(),
+                None,
+            )
         } else if let Some(attempt) = linked.clone() {
             (attempt, DM_PATH_BOUNCED.to_string(), None)
-        } else if has_candidate(completion, &input.attempts) {
+        } else if !input.attempt_coverage {
+            // No authoritative attempt stream (the source
+            // was never selected): a bounce could have
+            // happened unobserved, so direct is unproven.
+            (
+                format!("op-dm-{}", completion.ordinal),
+                DM_PATH_UNKNOWN.to_string(),
+                None,
+            )
+        } else if join.any_overlap[i] {
+            // An overlapping attempt of any size is
+            // unattributed bounce evidence (a sub-size
+            // overlap is an unattributed segment); only a
+            // linked singleton resolves bounced and only
+            // a clean window resolves direct.
             (
                 format!("op-dm-{}", completion.ordinal),
                 DM_PATH_UNKNOWN.to_string(),
@@ -565,15 +653,8 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
         } else {
             mapping_token
         };
-        if !release && completion.result == 0 {
-            live.entry(live_key).or_default().push((
-                operation_id.clone(),
-                path.clone(),
-                completion.token,
-            ));
-        }
         let outcome = outcome_label(completion.kind, completion.result);
-        let shared = path == DM_PATH_BOUNCED || input.queue_use_observed;
+        let shared = path == DM_PATH_BOUNCED;
         facts.push(ExposureFact {
             evidence_id: format!("dmo-{}-{}", completion.token, completion.ordinal),
             source_id: DM_SOURCE.to_string(),
@@ -619,6 +700,7 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
         operations,
         facts,
         dropped_out_of_window: dropped,
+        join_truncated: join.truncated,
     }
 }
 

@@ -64,7 +64,10 @@ fn op_input(completions: Vec<OpCompletion>, attempts: Vec<BounceAttempt>) -> OpI
     OpInput {
         completions,
         attempts,
-        queue_use_observed: false,
+        // Ledger pins assume an authoritative attempt
+        // stream (the W3 shape); the standalone shape
+        // opts out per test.
+        attempt_coverage: true,
         window_start_ns: 50,
         window_end_ns: 1000,
         transport_loss: false,
@@ -369,12 +372,13 @@ fn dma_coherent_never_auto_shared() {
     }
     assert_eq!(out.facts[0].direction, "alloc-to-device-direct");
     assert_eq!(out.facts[1].direction, "free-to-device-direct");
-    // The same cycles beside queue-use evidence still
-    // carry no sharing claim: queue observations are
-    // unattributed co-occurrence, and only
-    // operation-specific (bounce) evidence attributes.
-    let mut beside = op_input(vec![op(11, DM_OP_ALLOC, 8192, 100, 150, 0, 0)], Vec::new());
-    beside.queue_use_observed = true;
+    // No queue-side input exists anymore: sharing is
+    // purely operation-specific (bounce-derived), so
+    // queue observations beside these cycles — recorded
+    // separately as unattributed co-occurrence — cannot
+    // promote them. The resolver input carries no queue
+    // leg at all.
+    let beside = op_input(vec![op(11, DM_OP_ALLOC, 8192, 100, 150, 0, 0)], Vec::new());
     let out = resolve_dma_operations(&beside);
     assert!(!out.operations[0].shared);
     assert_eq!(out.facts[0].peer_class, "none-observed");
@@ -585,6 +589,21 @@ fn dma_sg_with_subsize_attempts_resolves_unknown() {
 }
 
 #[test]
+fn dma_unselected_attempt_source_resolves_unknown() {
+    // Zero attempts with the attempt source unselected
+    // (standalone dma): no coverage, so unknown — only
+    // an authoritative empty attempt stream (the W3
+    // shape) resolves direct.
+    let mut input = op_input(vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)], Vec::new());
+    input.attempt_coverage = false;
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 1);
+    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
+    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(out.facts[0].direction, "map-to-device-unknown");
+}
+
+#[test]
 fn dma_size_mismatched_overlap_resolves_unknown() {
     // An overlapping attempt of a different size is
     // unattributed bounce evidence, not proof of direct.
@@ -645,10 +664,14 @@ fn dma_join_truncation_forces_unknown() {
     input.window_end_ns = 100_000;
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1100);
+    assert!(out.join_truncated, "the budget exhaustion flags");
     for operation in &out.operations {
         assert_eq!(operation.path, DM_PATH_UNKNOWN);
         assert_eq!(operation.attempt, None);
     }
+    // Small inputs never truncate: the exact join still
+    // links a clean singleton through the bounded path.
+    assert!(!resolve_dma_operations(&op_input(vec![], vec![])).join_truncated);
 }
 
 #[test]
