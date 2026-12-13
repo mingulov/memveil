@@ -1051,9 +1051,26 @@ fn dma_copy_then_outer_failure_retains_without_mapping() {
         json.contains("\"name\": \"copy_original_to_bounce_bytes\", \"value\": \"4096\""),
         "replay JSON carries the exact effective bytes: {json}"
     );
+    // Tier-1 r8 R8-4: assert the unpaired count VALUE
+    // inside the copy_attribution relation — the key
+    // alone renders with no copies present, so only
+    // the status and loss count prove the pairing
+    // outcome reached JSON.
+    let attr = json
+        .split("\"copy_attribution\"")
+        .nth(1)
+        .expect("replay JSON carries copy attribution");
+    let attr = attr
+        .split("\"sync_attribution\"")
+        .next()
+        .expect("relations render in order");
     assert!(
-        json.contains("\"copy_attribution\""),
-        "replay JSON carries copy attribution: {json}"
+        attr.contains("\"status\": \"partial\""),
+        "replay JSON marks the unpaired copy partial: {json}"
+    );
+    assert!(
+        attr.contains("\"loss_count\": \"1\""),
+        "replay JSON counts one unpaired copy: {json}"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -1137,6 +1154,15 @@ fn dma_gap_record_drops_counted_at_confirmed_open() {
     assert!(
         !text.contains("dmo-9-"),
         "replay drops the gap record: {text}"
+    );
+    // Tier-1 r8 R8-5: the reader surfaces the counted
+    // gap in JSON too — assert the surfaced gap
+    // count, not just the persisted session evidence
+    // and the replay absence-effect.
+    let json = run_report(&out, &["--format", "json"]);
+    assert!(
+        json.contains("dropped_out_of_window=1"),
+        "replay JSON surfaces the gap count: {json}"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -1888,6 +1914,550 @@ fn dma_attempt_loss_legs_void_coverage() {
     }
 }
 
+/// A kernel whose miss count moves after the first
+/// close read: the first read reports zero skips and
+/// the settle re-read reports one — post-snapshot
+/// activity the collector itself voids.
+struct MissMoveKernel {
+    miss_calls: u64,
+}
+
+impl KernelSource for MissMoveKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, _channel: i64, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
+        IdleKernel.poll(timeout_ms, capacity)
+    }
+    fn stats(&mut self) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn stats_at(&mut self, _channel: i64) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn read_full(&mut self) -> SnapOut {
+        IdleKernel.read_full()
+    }
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
+        IdleKernel.read_full()
+    }
+    fn channel_count(&self) -> i64 {
+        0
+    }
+    fn detach(&mut self) -> OpOut {
+        ok()
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        self.miss_calls += 1;
+        let moved = if self.miss_calls == 1 { 0 } else { 1 };
+        MissOut {
+            ok: true,
+            count: moved,
+            attempt: moved,
+            message: String::new(),
+            ..IdleKernel.recursion_misses()
+        }
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+#[test]
+fn dma_miss_move_voids_coverage() {
+    // Tier-1 r8 R8-1(a): the first close miss read
+    // reports zero skips but the settle re-read
+    // moves to one — the collector's own void
+    // signal fires, so the settled predicate must
+    // honor it: the outer result persists unknown,
+    // never direct.
+    let mut kernel = MissMoveKernel { miss_calls: 0 };
+    let out = run_dma_capture(
+        "missmove",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 150)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "the miss move voids direct: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never direct past a moved miss read: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// A kernel with a broken end-cut count identity:
+/// seven observed attempts against zero emitted
+/// and zero submit failures — readable, zero
+/// failures, but violating observed == emitted +
+/// failed.
+struct BadIdentityKernel {
+    detached: bool,
+}
+
+impl KernelSource for BadIdentityKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, _channel: i64, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
+        IdleKernel.poll(timeout_ms, capacity)
+    }
+    fn stats(&mut self) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn stats_at(&mut self, _channel: i64) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn read_full(&mut self) -> SnapOut {
+        let vals = if self.detached {
+            vec![7, 448, 0, 0, 0, 0]
+        } else {
+            vec![0, 0, 0, 0, 0, 0]
+        };
+        SnapOut {
+            ok: true,
+            vals,
+            message: String::new(),
+        }
+    }
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
+        self.read_full()
+    }
+    fn channel_count(&self) -> i64 {
+        0
+    }
+    fn detach(&mut self) -> OpOut {
+        self.detached = true;
+        ok()
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        IdleKernel.recursion_misses()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+#[test]
+fn dma_broken_count_identity_voids_coverage() {
+    // Tier-1 r8 R8-1(b): the end cut reads clean
+    // (no wrap flags, zero submit failures) but
+    // violates the count identity — seven observed
+    // against zero emitted. Submit readability
+    // alone cannot settle the stream: the outer
+    // result persists unknown, never direct.
+    let mut kernel = BadIdentityKernel { detached: false };
+    let out = run_dma_capture(
+        "badident",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 150)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "the broken identity voids direct: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never direct on unproved counts: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// One scripted attempt batch with a non-UTF8
+/// device name: decodes, then drops at the
+/// attempt arm pre-check (rejected, continue).
+fn bad_utf8_attempt_batch(seq: u64, ktime: u64, size: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x3741564Du32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(&ktime.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&3u16.to_le_bytes());
+    out.extend_from_slice(&[0xff, 0xfe, 0xfd]);
+    while out.len() < 98 {
+        out.push(0);
+    }
+    out
+}
+
+#[test]
+fn dma_dropped_attempt_voids_coverage() {
+    // Tier-1 r8 R8-1(c): a decodable attempt frame
+    // with a non-UTF8 name drops at the attempt
+    // arm before persist+tap — the stream never
+    // settles over the operation interval, so the
+    // outer result persists unknown, never direct.
+    // The control run serves the same geometry
+    // valid-named in-loop and links bounced,
+    // proving the drop is what voids.
+    let mut kernel = ScriptedKernel {
+        frames: vec![bad_utf8_attempt_batch(1, 500_000_000, 4096)],
+        served: 0,
+    };
+    let out = run_dma_capture(
+        "dropattempt",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 800_000_000)],
+    );
+    let session_raw = std::fs::read_to_string(out.join("session.json")).expect("session reads");
+    assert!(
+        session_raw.contains("rejected=(1)"),
+        "the bad-name attempt drops counted: {session_raw}"
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "the dropped attempt voids direct: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never direct past a dropped attempt: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+    let mut kernel = ScriptedKernel {
+        frames: vec![attempt_batch(1, 500_000_000, 4096, "0000:00:0c.0")],
+        served: 0,
+    };
+    let out = run_dma_capture(
+        "dropattempt-control",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 800_000_000)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-bounced"),
+        "the same geometry links in-loop: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// One scripted copy frame with unknown effective
+/// length (KNOWN clear, SLOT_READ reason): decodes,
+/// then drops at the copy arm (rejected, continue).
+fn unknown_copy_frame(seq: u64, ktime: u64, requested: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x5043_564Du32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&0x1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(&ktime.to_le_bytes());
+    out.extend_from_slice(&requested.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn dma_copy_channel_drop_keeps_direct() {
+    // Tier-1 r8 R8-1 no-over-void: a copy-channel
+    // drop (unknown effective length) counts in
+    // rejected but must NOT void dma coverage —
+    // copies are not join inputs, so only the
+    // attempt arm's flag settles. The unlinked op
+    // still resolves direct.
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-cpdrop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut kernel = ScriptedKernel {
+        frames: vec![unknown_copy_frame(7, 501_000_000, 4096)],
+        served: 0,
+    };
+    let mut cfg = dma_config(out.to_str().unwrap(), true);
+    cfg.has_copy = true;
+    cfg.copy_ring_bytes = 8_388_608;
+    let mut dma = FixtureDma::new_relative(
+        skew_all(vec![op_map(9, 4096, 1, 100, 150)]),
+        dma_counters(1),
+    );
+    let out = run_dma_capture_core(&out, &mut kernel, cfg, &mut dma);
+    let session_raw = std::fs::read_to_string(out.join("session.json")).expect("session reads");
+    assert!(
+        session_raw.contains("rejected=(1)"),
+        "the unknown copy drops counted: {session_raw}"
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-direct"),
+        "a copy-channel drop never voids dma: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// A kernel identical to IdleKernel except
+/// detach fails (probes possibly live).
+struct DetachFailKernel;
+
+impl KernelSource for DetachFailKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, _channel: i64, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
+        IdleKernel.poll(timeout_ms, capacity)
+    }
+    fn stats(&mut self) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn stats_at(&mut self, _channel: i64) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn read_full(&mut self) -> SnapOut {
+        IdleKernel.read_full()
+    }
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
+        IdleKernel.read_full()
+    }
+    fn channel_count(&self) -> i64 {
+        0
+    }
+    fn detach(&mut self) -> OpOut {
+        OpOut {
+            ok: false,
+            message: "detach refused".to_string(),
+        }
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        IdleKernel.recursion_misses()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+#[test]
+fn dma_detach_failure_voids_coverage() {
+    // Tier-1 r8 R8-2 detach leg: a failed detach
+    // with an otherwise clean stream voids coverage — the
+    // shutdown evidence is unresolved, so the
+    // outer result persists unknown, never direct.
+    let mut kernel = DetachFailKernel;
+    let out = run_dma_capture(
+        "detachfail",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 150)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "detach failure voids direct: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never direct on unverified detach: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// A kernel failing stats reads in a scripted
+/// post-detach window (1-based call numbers):
+/// the drain, drain-cut, and confirm reads land
+/// on calls 1-2, 3, and 4.
+struct FlakyStatsKernel {
+    detached: bool,
+    post_detach_stats: u64,
+    fail_from: u64,
+    fail_to: u64,
+}
+
+impl KernelSource for FlakyStatsKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, _channel: i64, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
+        IdleKernel.poll(timeout_ms, capacity)
+    }
+    fn stats(&mut self) -> StatsOut {
+        if !self.detached {
+            return IdleKernel.stats();
+        }
+        self.post_detach_stats += 1;
+        if self.post_detach_stats >= self.fail_from && self.post_detach_stats < self.fail_to {
+            return StatsOut {
+                ok: false,
+                received: 0,
+                delivered: 0,
+                staged: 0,
+                malformed: 0,
+                dropped: 0,
+                message: "scripted stats failure".to_string(),
+            };
+        }
+        IdleKernel.stats()
+    }
+    fn stats_at(&mut self, _channel: i64) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn read_full(&mut self) -> SnapOut {
+        IdleKernel.read_full()
+    }
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
+        IdleKernel.read_full()
+    }
+    fn channel_count(&self) -> i64 {
+        0
+    }
+    fn detach(&mut self) -> OpOut {
+        self.detached = true;
+        ok()
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        IdleKernel.recursion_misses()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+#[test]
+fn dma_drain_stats_failure_voids_coverage() {
+    // Tier-1 r8 R8-2 drain-busy leg: the drain's
+    // first stats read fails (the later drain-cut and confirm
+    // reads recover), so the drain stays busy with
+    // every other leg clean — the outer result
+    // persists unknown, never direct.
+    let mut kernel = FlakyStatsKernel {
+        detached: false,
+        post_detach_stats: 0,
+        fail_from: 1,
+        fail_to: 2,
+    };
+    let out = run_dma_capture(
+        "drainstatfail",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 150)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "drain stats failure voids direct: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never direct on a busy drain: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn dma_confirm_stats_failure_voids_coverage() {
+    // Tier-1 r8 R8-2 final-stats leg: the drain
+    // and drain-cut reads succeed but the confirm re-read fails,
+    // so no final stats anchor the stream — the
+    // outer result persists unknown, never direct.
+    // The failure also voids the attempt aggregate
+    // (R8-1(a)), so this pin guards the pair: only
+    // the double removal resolves direct.
+    let mut kernel = FlakyStatsKernel {
+        detached: false,
+        post_detach_stats: 0,
+        fail_from: 4,
+        fail_to: u64::MAX,
+    };
+    let out = run_dma_capture(
+        "confirmstatfail",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 150)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "confirm stats failure voids direct: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never direct without final stats: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
 #[test]
 fn dma_join_exhaustion_degrades_operation_fact_quality() {
     // Tier-2 r2 R2-F1: 1001 disjoint ops against 1001
@@ -1960,6 +2530,10 @@ fn dma_failed_close_degrades_fact_terminal_quality() {
     // partial terminal quality beside it (not the
     // complete terminal block the pre-fix helper
     // stamped while the source row read partial).
+    // Tier-1 r8 R8-3 extends the pin to the queue
+    // leg: queue facts share the helper, so the
+    // transition and use-window facts persist
+    // partial terminal quality beside the ops.
     let dir = std::env::temp_dir().join(format!("memveil-dmcap-termq-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -1976,8 +2550,10 @@ fn dma_failed_close_degrades_fact_terminal_quality() {
             op_map(9, 4096, 1, 2_000_000, 2_000_005),
             op_map(10, 4096, 1, 2_000_010, 2_000_015),
             op_map(11, 4096, 1, 2_000_020, 2_000_025),
+            queue_create(3, 1, 2_000_030),
+            queue_use(3, 1, 2_000_035),
         ],
-        counters: dma_counters(3),
+        counters: dma_counters(5),
         open: false,
         base_ns: 0,
         closed: false,
@@ -2005,21 +2581,28 @@ fn dma_failed_close_degrades_fact_terminal_quality() {
     );
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     let mut op_facts = 0u32;
+    let mut queue_facts = 0u32;
     for line in events.lines() {
         if !line.contains("\"kind\":\"exposure_fact\"") {
             continue;
         }
         let parsed = parse_event(line.as_bytes()).expect("fact parses");
-        if parsed.fact.kind != "dma-operation" {
-            continue;
+        if parsed.fact.kind == "dma-operation" {
+            op_facts += 1;
+            assert_eq!(
+                parsed.fact.quality[4].status, "partial",
+                "a failed close degrades terminal quality"
+            );
+        } else if parsed.fact.kind == "queue-transition" || parsed.fact.kind == "queue-use-window" {
+            queue_facts += 1;
+            assert_eq!(
+                parsed.fact.quality[4].status, "partial",
+                "a failed close degrades queue terminal quality"
+            );
         }
-        op_facts += 1;
-        assert_eq!(
-            parsed.fact.quality[4].status, "partial",
-            "a failed close degrades terminal quality"
-        );
     }
     assert_eq!(op_facts, 3, "drained data still persists");
+    assert_eq!(queue_facts, 2, "the queue leg persists its facts");
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
