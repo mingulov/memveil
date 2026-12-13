@@ -513,7 +513,12 @@ def main():
     # host-resolved tabled offset) through one checked
     # width reader; pairing and range keys stay in kernel
     # maps and only tokens, generations, counts,
-    # timestamps, and results cross the ring.
+    # timestamps, and results cross the ring. The dma
+    # bin reads queue-identity words (vdev/queue
+    # indices at host-resolved tabled offsets) through
+    # five checked width reads; pairing keys stay in
+    # kernel maps and only tokens, generations, counts,
+    # timestamps, sizes, and results cross the ring.
     read_sites = {
         "attempt.rs": (1, 0, 0),
         "copy.rs": (0, 4, 0),
@@ -525,6 +530,7 @@ def main():
         "bin/conversion_journal.rs": (0, 1, 0),
         "bin/direct_map.rs": (0, 1, 0),
         "bin/lifetimes.rs": (0, 1, 0),
+        "bin/dma.rs": (0, 5, 0),
     }
     got_files = sorted(
         os.path.relpath(p, os.path.join(RUST, "crates", "ebpf", "src"))
