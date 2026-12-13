@@ -1515,6 +1515,80 @@ mod tests {
                 "{name} retries its release"
             );
         }
+        // Preservation pin (the load-bearing property — call
+        // presence alone cannot prove it): a suspect mark
+        // must survive a plain release. Parse the KEEP
+        // literal from the probe source and require the
+        // whole suspect pad (bits 40-47) kept, state
+        // (16-31) plus spin (32-39) cleared, num (0-15)
+        // plus tail (48-63) kept.
+        let suspect_line = probe
+            .lines()
+            .find(|line| line.contains("const MV_DM_SUSPECT_BIT"))
+            .expect("suspect-bit const present");
+        let suspect_bit: u32 = suspect_line
+            .split('=')
+            .nth(1)
+            .expect("suspect-bit value present")
+            .trim()
+            .trim_end_matches(';')
+            .trim()
+            .parse()
+            .expect("suspect-bit parses");
+        assert_eq!(suspect_bit, 40, "suspect flag lives at bit 40");
+        let keep_line = probe
+            .lines()
+            .find(|line| line.contains("const MV_DM_LOCK_KEEP"))
+            .expect("KEEP const present");
+        let hex_start = keep_line.find("0x").expect("KEEP hex present");
+        let hex_len = keep_line[hex_start..].find(';').expect("KEEP literal ends");
+        let hex: String = keep_line[hex_start..hex_start + hex_len]
+            .chars()
+            .filter(|c| *c != '_')
+            .collect();
+        let keep =
+            u64::from_str_radix(hex.trim_start_matches("0x"), 16).expect("KEEP parses as hex");
+        assert_eq!(
+            (keep >> suspect_bit) & 0xFF,
+            0xFF,
+            "KEEP preserves the whole suspect pad (bits 40-47)"
+        );
+        assert_eq!(
+            keep & 0x0000_00FF_FFFF_0000,
+            0,
+            "KEEP clears state (16-31) and spin (32-39)"
+        );
+        assert_eq!(
+            keep & 0xFFFF_0000_0000_FFFF,
+            0xFFFF_0000_0000_FFFF,
+            "KEEP preserves num (0-15) and tail (48-63)"
+        );
+        // Plain releases publish through KEEP without a
+        // suspect clear, so a mark seen in the re-read
+        // word survives the retry; only the fresh unlock
+        // clears the pad explicitly (a new generation
+        // starts clean).
+        for name in ["fn mv_queue_unlock(", "fn mv_queue_unlock_suspect("] {
+            let body = probe.split(name).nth(1).expect("unlock reads");
+            let body = body.split("\n}\n").next().expect("unlock ends");
+            assert!(
+                body.contains("MV_DM_LOCK_KEEP"),
+                "{name} publishes through KEEP"
+            );
+            assert!(
+                !body.contains("!(0xFF"),
+                "{name} never clears the suspect pad"
+            );
+        }
+        let fresh = probe
+            .split("fn mv_queue_unlock_fresh(")
+            .nth(1)
+            .expect("fresh unlock reads");
+        let fresh = fresh.split("\n}\n").next().expect("fresh unlock ends");
+        assert!(
+            fresh.contains("!(0xFFu64 << MV_DM_SUSPECT_BIT)"),
+            "fresh unlock clears the suspect pad explicitly"
+        );
     }
 
     #[test]
