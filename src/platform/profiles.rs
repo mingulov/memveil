@@ -970,10 +970,16 @@ fn prescan_schema_version(data: &[u8]) -> String {
     found.unwrap_or_default()
 }
 
+// 0.1.3 adds hookless capabilities, not a new layout format.
+// Parsing and live verification must select the same layout rules.
+fn uses_core_layouts(version: &str) -> bool {
+    matches!(version, "0.1.2" | "0.1.3")
+}
+
 /// Parse and validate one profile JSON document.
 pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
     let prescanned = prescan_schema_version(data);
-    let is_v012 = prescanned == "0.1.2" || prescanned == "0.1.3";
+    let is_v012 = uses_core_layouts(&prescanned);
     let is_v013 = prescanned == "0.1.3";
     let mut scan = Scanner::new(data);
     scan.skip_ws();
@@ -997,7 +1003,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                     return Err(ValidationError::new("schema_version", "duplicate"));
                 }
                 let v = scan.parse_string("schema_version")?;
-                if v != PROFILE_SCHEMA_VERSION && v != "0.1.2" && v != "0.1.3" {
+                if v != PROFILE_SCHEMA_VERSION && !uses_core_layouts(&v) {
                     return Err(ValidationError::new("schema_version", "bad const"));
                 }
                 out.schema_version = v;
@@ -2327,7 +2333,7 @@ pub fn verify_core_layouts(
 /// frozen signature (or any recorded alternate) must
 /// spell exactly the live BTF prototype, copy-actual
 /// also checks every recorded member layout against the
-/// same BTF bytes (a 0.1.2 doc instead checks kind and
+/// same BTF bytes (0.1.2 and 0.1.3 check kind and
 /// size for the items naming this capability, except a
 /// struct or union type size, which CO-RE relocates), a present
 /// kernel.ftrace_enabled
@@ -2339,7 +2345,7 @@ pub fn verify_core_layouts(
 /// the doc's first tracepoint site only for
 /// attempt-trace, one with no tracing hooks skips the
 /// filter list, and only copy-actual checks member
-/// layouts, so tracing-only caps never depend on
+/// layouts under 0.1.1. Tracing-only caps never depend on
 /// tracefs layout and tracepoint-only caps never depend
 /// on ftrace. Never fails: unreadable evidence reports
 /// unknown, everything else reports its own refusal.
@@ -2522,7 +2528,7 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
         want_fns.push(&hook.function);
     }
     let mut layout_lines: Vec<String> = Vec::new();
-    if profile.schema_version == "0.1.2" {
+    if uses_core_layouts(&profile.schema_version) {
         let mut core = verify_core_layouts(&btf, &profile.layouts, cap_id, &mut layout_lines);
         if !core.ok {
             core.evidence = layout_lines;
@@ -5981,6 +5987,52 @@ mod tests {
             67_108_864,
         )
         .expect("btf reads")
+    }
+
+    #[test]
+    fn typed_profile_live_copy_uses_its_own_layouts() {
+        // Exposure capabilities in 0.1.3 do not change the 0.1.2 layout
+        // contract. The pointer has a nonzero offset in this fixture.
+        let text = v012_doc(&format!(
+            "{},{}",
+            v012_field("copy-actual", "io_tlb_pool", "slots", "ptr", 64, false),
+            v012_field(
+                "mapping-lifecycle",
+                "io_tlb_pool",
+                "absent",
+                "int",
+                8,
+                false
+            ),
+        ));
+        for schema in ["0.1.2", "0.1.3"] {
+            let doc =
+                parse_profile_bytes(text.replace("0.1.2", schema).as_bytes()).expect("parses");
+            let copy = verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["copy-actual"]));
+            assert!(copy.ok, "{schema}: {}", copy.reason);
+            assert_eq!(copy.evidence.len(), 1);
+            assert!(copy.evidence[0].starts_with("io_tlb_pool.slots: offset "));
+        }
+    }
+
+    #[test]
+    fn typed_profile_live_lifecycle_rejects_missing_field() {
+        let text = v012_doc(&v012_field(
+            "mapping-lifecycle",
+            "io_tlb_pool",
+            "absent",
+            "int",
+            8,
+            false,
+        ));
+        for schema in ["0.1.2", "0.1.3"] {
+            let doc =
+                parse_profile_bytes(text.replace("0.1.2", schema).as_bytes()).expect("parses");
+            let v =
+                verify_live_interfaces(&fx("kernel-38"), &doc, &caps_of(&["mapping-lifecycle"]));
+            assert!(!v.ok, "{schema}: missing lifecycle field admitted");
+            assert_eq!(v.code, "layout-missing");
+        }
     }
 
     #[test]
