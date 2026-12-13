@@ -2963,16 +2963,22 @@ impl Collector {
         wait_ms: i64,
         deadline: u64,
     ) -> String {
-        // The deadline re-checks inside the drain loop:
-        // each blocking poll caps to the remaining
-        // bound at its own poll time, so successive
-        // records can never extend the call past it.
+        // The finite-deadline drain stops at expiry
+        // with zero further polls: each blocking poll
+        // caps to the remaining bound at its own poll
+        // time, and once the clock reaches the deadline
+        // the call returns with the records drained so
+        // far (the caller grades the cutoff). The
+        // unbounded wrapper above never expires.
         // Scripted clocks burn a tick per poll here.
         for _ in 0..super::dma::DMA_DRAIN_PER_TICK {
             let now = clock.now();
             if now == u64::MAX {
                 self.dma_data.transport_loss = true;
                 return "closed".to_string();
+            }
+            if deadline != u64::MAX && now >= deadline {
+                return String::new();
             }
             let wait = if deadline == u64::MAX {
                 wait_ms

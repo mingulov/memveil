@@ -14,8 +14,11 @@
 //! attempts through the exact pre-pass join (equal size,
 //! overlapping window, bidirectional singleton over the
 //! FULL eligible relation, pair-budgeted):
-//! attempt-linked completions resolve bounced; unlinked
-//! completions resolve direct only with attempt coverage
+//! attempt-linked completions resolve bounced only
+//! with settled coverage over a complete relation
+//! (a lost competing completion can leave a survivor
+//! falsely unique); unlinked completions resolve
+//! direct only with attempt coverage
 //! (a settled attempt stream over the window) and no
 //! overlapping attempt of any size, else unknown —
 //! admitted completions are never dropped. Releases
@@ -583,12 +586,17 @@ fn present_token(token: String) -> Maybe<String> {
 /// Resolve one window of outer completions into operations
 /// plus their persisted facts.
 ///
-/// Path rule: a linked completion resolves bounced; an
-/// unlinked completion resolves direct only with attempt
-/// coverage and no overlapping attempt of any size —
-/// otherwise unknown. Transport loss voids coverage at
-/// the classifier, so a lossy stream never resolves
-/// direct. Releases always resolve unlinked-unknown: no
+/// Path rule: a linked completion resolves bounced
+/// only with settled coverage over a complete join
+/// relation (a lost competing completion can leave
+/// a surviving attempt falsely unique, so the link
+/// alone never mints); an unlinked completion
+/// resolves direct only with attempt coverage and
+/// no overlapping attempt of any size — otherwise
+/// unknown. Transport loss voids coverage at the
+/// classifier, so a lossy stream never resolves
+/// direct or bounced. Releases always resolve
+/// unlinked-unknown: no
 /// opaque mapping identity crosses the wire, so no
 /// release inherits or consumes an observed mapping.
 /// Outcome always follows the wire result, never the
@@ -597,6 +605,11 @@ fn present_token(token: String) -> Maybe<String> {
 pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
     let join = link_attempts_bounded(&input.completions, &input.attempts, DMA_JOIN_MAX_PAIRS);
     let covered = input.attempt_coverage && !input.transport_loss;
+    // A singleton mints a positive association only
+    // over a settled stream and a complete relation:
+    // under a lossy candidate relation a surviving
+    // attempt can look unique against the wrong map.
+    let settled = covered && !join.truncated;
     let loss = input.transport_loss || join.truncated;
     let mut order: Vec<usize> = (0..input.completions.len()).collect();
     order.sort_by_key(|&i| input.completions[i].ordinal);
@@ -625,7 +638,10 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
         let release = completion.kind == DM_OP_UNMAP || completion.kind == DM_OP_FREE;
         // Releases never attempt-link: the bounce question
         // belongs to a mapping the release cannot name.
-        let linked = if release {
+        // An unsettled or truncated relation likewise
+        // refuses the link: the attempt and the outer
+        // result persist with unknown association.
+        let linked = if release || !settled {
             None
         } else {
             join.links[i].map(|j| input.attempts[j].operation_id.clone())
