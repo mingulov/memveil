@@ -167,10 +167,12 @@ case "$ROW" in
             >> "$OUT/input-digests" || fail "input digest failed"
         ;;
     dma-w5)
-        (cd "$SHARE" && sha256sum profiles/linux-7.0.14-x86-lifetimes-snp.json) \
+        # W5 stages both extras: one arm records both,
+        # since bash takes only the first matching arm.
+        (cd "$SHARE" && sha256sum profiles/linux-7.0.14-x86-lifetimes-snp.json scratch-expect) \
             >> "$OUT/input-digests" || fail "input digest failed"
         ;;
-    dma-w1|dma-w5|dma-w6)
+    dma-w1|dma-w6)
         (cd "$SHARE" && sha256sum scratch-expect) \
             >> "$OUT/input-digests" || fail "input digest failed"
         ;;
