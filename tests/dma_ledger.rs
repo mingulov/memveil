@@ -64,13 +64,14 @@ fn op_input(completions: Vec<OpCompletion>, attempts: Vec<BounceAttempt>) -> OpI
     OpInput {
         completions,
         attempts,
-        // Ledger pins assume an authoritative attempt
-        // stream (the W3 shape); the standalone shape
-        // opts out per test.
+        // Ledger pins assume a settled attempt stream
+        // (the W3 shape); the standalone shape opts
+        // out per test.
         attempt_coverage: true,
         window_start_ns: 50,
         window_end_ns: 1000,
         transport_loss: false,
+        close_ok: true,
     }
 }
 
@@ -107,6 +108,7 @@ fn queue_input(observations: Vec<QueueObservation>) -> QueueInput {
         window_start_ns: 50,
         window_end_ns: 1000,
         transport_loss: false,
+        close_ok: true,
     }
 }
 
@@ -674,6 +676,15 @@ fn dma_join_truncation_forces_unknown() {
         assert_eq!(operation.path, DM_PATH_UNKNOWN);
         assert_eq!(operation.attempt, None);
     }
+    // Join exhaustion degrades fact quality like
+    // transport loss (Tier-2 r2 R2-F1): the relation
+    // is unproven, so detail and identity read
+    // partial on every fact.
+    assert_eq!(out.facts.len(), 1100);
+    for fact in &out.facts {
+        assert_eq!(fact.quality[0].status, "partial");
+        assert_eq!(fact.quality[2].status, "partial");
+    }
     // Small inputs never truncate: the exact join still
     // links a clean singleton through the bounded path.
     assert!(!resolve_dma_operations(&op_input(vec![], vec![])).join_truncated);
@@ -759,6 +770,56 @@ fn dma_release_never_inherits_mapping() {
     assert_eq!(out.operations.len(), 1);
     assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
     assert_eq!(out.operations[0].outcome, DM_OUTCOME_UNMAPPED);
+}
+
+#[test]
+fn dma_transport_loss_voids_direct() {
+    // A settled attempt stream with zero attempts and
+    // zero overlaps still resolves unknown when the
+    // input carries transport loss (Tier-2 r2 F1o):
+    // the classifier voids coverage on loss, so a
+    // lossy stream never resolves direct.
+    let mut input = op_input(vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)], Vec::new());
+    input.transport_loss = true;
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 1);
+    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
+    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(out.facts[0].direction, "map-to-device-unknown");
+}
+
+#[test]
+fn dma_failed_close_degrades_fact_terminal_quality() {
+    // A failed close degrades terminal quality on
+    // every fact, ops and queues alike (Tier-2 r2
+    // R2-F1): an unsettled cutoff proves no terminal
+    // evidence, mirroring the source coverage row. A
+    // settled close keeps the complete block.
+    let mut ops = op_input(vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)], Vec::new());
+    ops.close_ok = false;
+    let out = resolve_dma_operations(&ops);
+    assert_eq!(out.facts.len(), 1);
+    assert_eq!(out.facts[0].quality[4].status, "partial");
+    let mut queues = queue_input(vec![queue(5, 1, DM_QUEUE_CREATE, 0, 100, 120, 0)]);
+    queues.close_ok = false;
+    let out = resolve_dma_queues(&queues);
+    assert_eq!(out.facts.len(), 1);
+    assert_eq!(out.facts[0].quality[4].status, "partial");
+    let out = resolve_dma_operations(&op_input(
+        vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
+        Vec::new(),
+    ));
+    assert_eq!(out.facts[0].quality[4].status, "complete_for_scope");
+    let out = resolve_dma_queues(&queue_input(vec![queue(
+        5,
+        1,
+        DM_QUEUE_CREATE,
+        0,
+        100,
+        120,
+        0,
+    )]));
+    assert_eq!(out.facts[0].quality[4].status, "complete_for_scope");
 }
 
 #[test]

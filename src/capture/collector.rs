@@ -967,6 +967,15 @@ pub struct Collector {
     stop_ctl: StopController,
     stop_drained: i64,
     stop_drain_busy: bool,
+    /// Attempt detach verified ok during close.
+    attempt_detach_ok: bool,
+    /// The attempt close block (detach, misses, drain,
+    /// end cuts, stats, confirm) completed. Only the
+    /// normal close sets it, never the error close.
+    attempt_close_reconciled: bool,
+    /// Confirm-phase batches observed: post-cut
+    /// activity, omitted from the stream.
+    confirm_batches: u64,
     stop_misuse: bool,
     stop_evidence: StopEvidence,
     has_stop_evidence: bool,
@@ -1235,6 +1244,9 @@ impl Collector {
             stop_ctl: StopController::new(),
             stop_drained: 0,
             stop_drain_busy: false,
+            attempt_detach_ok: false,
+            attempt_close_reconciled: false,
+            confirm_batches: 0,
             stop_misuse: false,
             stop_evidence: StopEvidence {
                 outcome: "partial".to_string(),
@@ -1686,13 +1698,29 @@ impl Collector {
         {
             return self.drop_unfinalizable(writer);
         }
+        // Dma resolves after the attempt channel
+        // drains and reconciles, never at device
+        // close: attempt coverage means a settled
+        // stream, which only the close below proves.
+        // The error and journal-only paths resolve
+        // with that coverage unproved (unknown paths,
+        // outer results preserved).
         if self.cfg.journal_only {
+            if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+                self.resolve_emit_dma(writer);
+            }
             return self.finish(clock, writer);
         }
         if stop == "error-path" {
+            if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+                self.resolve_emit_dma(writer);
+            }
             return self.error_close(kernel, clock, writer);
         }
         self.normal_close(kernel, clock, writer);
+        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+            self.resolve_emit_dma(writer);
+        }
         if self.result_state == "unfinalizable" {
             return self.drop_unfinalizable(writer);
         }
@@ -2272,14 +2300,16 @@ impl Collector {
         }
     }
 
-    /// Bounded admission close: close admission, drain, detach, snapshot,
-    /// then resolve and persist fact lines plus outer events.
+    /// Bounded admission close: close admission, drain, detach, snapshot.
+    /// Resolution and emission run later (after the
+    /// attempt channel drains and reconciles), never
+    /// here: coverage means a settled attempt stream.
     /// Mirrors the lifetimes close one channel over.
     fn close_dma<C: ClockSource, W: WriterSource>(
         &mut self,
         dma: &mut dyn DmaKernel,
         clock: &mut C,
-        writer: &mut W,
+        _writer: &mut W,
     ) {
         let close_ns = clock.now();
         let epoch = self.start_ns.max(1);
@@ -2426,6 +2456,15 @@ impl Collector {
         if !self.dma_close.ok() {
             self.dma_data.transport_loss = true;
         }
+    }
+
+    /// Resolve the retained dma capture against the
+    /// settled attempt stream and persist fact lines
+    /// plus outer events. Runs after the attempt
+    /// channel drains and reconciles (or, on the error
+    /// and journal-only paths, with that coverage
+    /// unproved). Idempotent through `resolve_dma`.
+    fn resolve_emit_dma<W: WriterSource>(&mut self, writer: &mut W) {
         self.resolve_dma();
         self.emit_dma_facts(writer);
         self.emit_dma_outer_events(writer);
@@ -2450,6 +2489,74 @@ impl Collector {
         self.dma_ops_resolved = Some(resolved);
     }
 
+    /// True when the tapped attempt stream settled
+    /// over the dma window: the source was selected,
+    /// the normal close drained and reconciled the
+    /// attempt channel (detach verified, drain clean
+    /// with nothing omitted, end cut present with a
+    /// readable zero-failure submit count, staged
+    /// empty, final stats stable), no confirm-phase
+    /// batch arrived post-cut, and every
+    /// channel-pure attempt loss leg reads zero. The
+    /// dma window nests inside the attempt
+    /// observation span (open past startup, close
+    /// before detach, all ops complete at close), so
+    /// a settled stream covers every in-window
+    /// operation interval without timestamp
+    /// comparisons across clock domains.
+    fn dma_attempt_stream_settled(&self) -> bool {
+        if !self.cfg.has_attempt {
+            return false;
+        }
+        if !self.attempt_close_reconciled {
+            return false;
+        }
+        if !self.attempt_detach_ok {
+            return false;
+        }
+        if self.stop_drain_busy {
+            return false;
+        }
+        if self.stop_drained != 0 {
+            return false;
+        }
+        if self.confirm_batches != 0 {
+            return false;
+        }
+        if !self.has_end_cut {
+            return false;
+        }
+        if self.end_vals.len() != 6
+            || !submit_valid(&self.end_vals)
+            || self.end_vals[CNT_SUBMIT_FAIL] != 0
+        {
+            return false;
+        }
+        if !self.stats_drain.ok || self.stats_drain.staged != 0 {
+            return false;
+        }
+        if !self.has_final_stats {
+            return false;
+        }
+        if self.stats_final.received != self.stats_drain.received
+            || self.stats_final.malformed != self.stats_drain.malformed
+        {
+            return false;
+        }
+        if self.stats_final.malformed != self.stats_start.malformed
+            || self.stats_final.dropped != self.stats_start.dropped
+        {
+            return false;
+        }
+        if !self.attempt_known || self.attempt_missed != 0 {
+            return false;
+        }
+        if self.size_omitted != 0 || self.duration_omitted != 0 || self.signal_omitted != 0 {
+            return false;
+        }
+        true
+    }
+
     /// One resolver input pair over the current
     /// observation window. Assembly resolves the
     /// checkpoint prefix through this without storing,
@@ -2457,24 +2564,30 @@ impl Collector {
     fn dma_resolve_inputs(&self) -> (DmaQueueInput, DmaOpInput) {
         let start = self.dma_window_start();
         let end = self.dma_window_end(u64::MAX);
+        // Attempt coverage means a settled stream, not
+        // a selected source: a standalone dma capture
+        // cannot rule out unobserved bounces, and
+        // neither can an undrained or lossy stream.
+        // Terminal quality needs the settled close
+        // itself, not just the transport flags.
+        let settled = self.dma_attempt_stream_settled();
+        let close_ok = self.dma_done && self.dma_close.ok();
         (
             DmaQueueInput {
                 observations: self.dma_data.queues.clone(),
                 window_start_ns: start,
                 window_end_ns: end,
                 transport_loss: self.dma_data.transport_loss,
+                close_ok,
             },
             DmaOpInput {
                 completions: self.dma_data.ops.clone(),
                 attempts: self.dma_data.attempts.clone(),
-                // Attempt coverage is authoritative only
-                // when the attempt source was selected:
-                // a standalone dma capture cannot rule
-                // out unobserved bounces.
-                attempt_coverage: self.cfg.has_attempt,
+                attempt_coverage: settled,
                 window_start_ns: start,
                 window_end_ns: end,
                 transport_loss: self.dma_data.transport_loss,
+                close_ok,
             },
         )
     }
@@ -2807,10 +2920,10 @@ impl Collector {
         self.dma_poll_deadline(dma, clock, wait_ms, u64::MAX)
     }
 
-    /// Poll one dma record with the remaining close
-    /// deadline threaded through: the per-poll wait caps
-    /// to the remaining bound, so a waiting poll never
-    /// overruns it. "closed" ends the drain.
+    /// Poll one dma record against the close
+    /// deadline: the call takes the deadline and each
+    /// blocking poll caps to the remaining bound,
+    /// rechecked per poll. "closed" ends the drain.
     fn dma_poll_deadline<C: ClockSource>(
         &mut self,
         dma: &mut dyn DmaKernel,
@@ -2818,22 +2931,24 @@ impl Collector {
         wait_ms: i64,
         deadline: u64,
     ) -> String {
-        // One clock read per tick: the health check must
-        // not burn scripted time per record. The same read
-        // caps the wait to the remaining deadline.
-        let now = clock.now();
-        if now == u64::MAX {
-            self.dma_data.transport_loss = true;
-            return "closed".to_string();
-        }
-        let wait = if deadline == u64::MAX {
-            wait_ms
-        } else {
-            let remaining_ms =
-                (deadline.saturating_sub(now) / 1_000_000).min(i64::MAX as u64) as i64;
-            wait_ms.min(remaining_ms.max(0))
-        };
+        // The deadline re-checks inside the drain loop:
+        // each blocking poll caps to the remaining
+        // bound at its own poll time, so successive
+        // records can never extend the call past it.
+        // Scripted clocks burn a tick per poll here.
         for _ in 0..super::dma::DMA_DRAIN_PER_TICK {
+            let now = clock.now();
+            if now == u64::MAX {
+                self.dma_data.transport_loss = true;
+                return "closed".to_string();
+            }
+            let wait = if deadline == u64::MAX {
+                wait_ms
+            } else {
+                let remaining_ms =
+                    (deadline.saturating_sub(now) / 1_000_000).min(i64::MAX as u64) as i64;
+                wait_ms.min(remaining_ms.max(0))
+            };
             let polled = dma.poll(wait);
             if !polled.ok {
                 self.dma_data.transport_loss = true;
@@ -4229,6 +4344,7 @@ impl Collector {
             let detached = kernel.detach();
             self.detach_ns = clock.now();
             self.stop_close(detached.ok);
+            self.attempt_detach_ok = detached.ok;
             if !detached.ok {
                 self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
             }
@@ -4261,6 +4377,7 @@ impl Collector {
                 self.note_unknown("error shutdown".to_string());
             }
             self.confirm(kernel);
+            self.attempt_close_reconciled = true;
             self.stop_drain_busy || !self.stats_drain.ok || self.stats_drain.staged != 0
         } else {
             self.detach_ns = clock.now();
@@ -4600,6 +4717,7 @@ impl Collector {
             let out = self.poll_one(kernel, 0);
             if out.kind == "batch" {
                 self.omit_for_latch();
+                self.confirm_batches += 1;
                 self.note_unknown("post-snapshot activity".to_string());
             } else if out.kind != "timeout" {
                 self.note_unknown("error shutdown".to_string());
@@ -4685,6 +4803,7 @@ impl Collector {
             let detached = kernel.detach();
             self.detach_ns = clock.now();
             self.stop_close(detached.ok);
+            self.attempt_detach_ok = detached.ok;
             if !detached.ok {
                 self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
             }

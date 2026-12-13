@@ -16,7 +16,7 @@
 //! FULL eligible relation, pair-budgeted):
 //! attempt-linked completions resolve bounced; unlinked
 //! completions resolve direct only with attempt coverage
-//! (an authoritative, selected attempt stream) and no
+//! (a settled attempt stream over the window) and no
 //! overlapping attempt of any size, else unknown —
 //! admitted completions are never dropped. Releases
 //! (wire token 0) carry no opaque mapping identity, so
@@ -190,9 +190,9 @@ pub struct OpInput {
     pub completions: Vec<OpCompletion>,
     /// Bounce attempts for the pre-pass join.
     pub attempts: Vec<BounceAttempt>,
-    /// True when the attempt stream is authoritative for
-    /// this window (the attempt source was selected, so
-    /// zero attempts means zero bounces). Without
+    /// True when the attempt stream settled over this
+    /// window (drained and reconciled with zero loss),
+    /// so zero attempts means zero bounces. Without
     /// coverage no unlinked completion resolves direct.
     pub attempt_coverage: bool,
     /// Window start, inclusive.
@@ -201,6 +201,8 @@ pub struct OpInput {
     pub window_end_ns: u64,
     /// Transport loss anywhere upstream.
     pub transport_loss: bool,
+    /// True when the dma close settled every leg.
+    pub close_ok: bool,
 }
 
 /// One resolved outer operation.
@@ -295,6 +297,8 @@ pub struct QueueInput {
     pub window_end_ns: u64,
     /// Transport loss anywhere upstream.
     pub transport_loss: bool,
+    /// True when the dma close settled every leg.
+    pub close_ok: bool,
 }
 
 /// One resolved queue line (ledger-level detail).
@@ -533,20 +537,28 @@ fn outcome_label(kind: u16, result: i32) -> &'static str {
 
 /// Per-fact quality: the settled block, degraded on
 /// transport loss (detail and identity partial, unknown
-/// counts), mirroring the lifetimes resolver.
-fn fact_quality(transport_loss: bool) -> Quality {
-    if !transport_loss {
-        return example_quality();
-    }
+/// counts), mirroring the lifetimes resolver. A failed
+/// close additionally degrades terminal quality (an
+/// unsettled cutoff proves no terminal evidence),
+/// mirroring the source coverage row.
+fn fact_quality(transport_loss: bool, close_ok: bool) -> Quality {
     let mut quality = example_quality();
-    quality[0] = ChannelQuality {
-        status: "partial".to_string(),
-        loss: None,
-    };
-    quality[2] = ChannelQuality {
-        status: "partial".to_string(),
-        loss: None,
-    };
+    if transport_loss {
+        quality[0] = ChannelQuality {
+            status: "partial".to_string(),
+            loss: None,
+        };
+        quality[2] = ChannelQuality {
+            status: "partial".to_string(),
+            loss: None,
+        };
+    }
+    if !close_ok {
+        quality[4] = ChannelQuality {
+            status: "partial".to_string(),
+            loss: None,
+        };
+    }
     quality
 }
 
@@ -574,13 +586,18 @@ fn present_token(token: String) -> Maybe<String> {
 /// Path rule: a linked completion resolves bounced; an
 /// unlinked completion resolves direct only with attempt
 /// coverage and no overlapping attempt of any size —
-/// otherwise unknown. Releases always resolve
-/// unlinked-unknown: no opaque mapping identity crosses
-/// the wire, so no release inherits or consumes an
-/// observed mapping. Outcome always follows the wire
-/// result, never the path.
+/// otherwise unknown. Transport loss voids coverage at
+/// the classifier, so a lossy stream never resolves
+/// direct. Releases always resolve unlinked-unknown: no
+/// opaque mapping identity crosses the wire, so no
+/// release inherits or consumes an observed mapping.
+/// Outcome always follows the wire result, never the
+/// path. Join exhaustion degrades fact quality like
+/// transport loss (the relation is unproven).
 pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
     let join = link_attempts_bounded(&input.completions, &input.attempts, DMA_JOIN_MAX_PAIRS);
+    let covered = input.attempt_coverage && !input.transport_loss;
+    let loss = input.transport_loss || join.truncated;
     let mut order: Vec<usize> = (0..input.completions.len()).collect();
     order.sort_by_key(|&i| input.completions[i].ordinal);
     let mut operations = Vec::new();
@@ -621,10 +638,12 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
             )
         } else if let Some(attempt) = linked.clone() {
             (attempt, DM_PATH_BOUNCED.to_string(), None)
-        } else if !input.attempt_coverage {
-            // No authoritative attempt stream (the source
-            // was never selected): a bounce could have
-            // happened unobserved, so direct is unproven.
+        } else if !covered {
+            // No settled attempt stream (the source was
+            // never selected, the stream never settled,
+            // or transport loss voids it): a bounce
+            // could have happened unobserved, so direct
+            // is unproven.
             (
                 format!("op-dm-{}", completion.ordinal),
                 DM_PATH_UNKNOWN.to_string(),
@@ -680,7 +699,7 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
             observed_end: completion.exit_ns,
             observed_uncertainty: completion.exit_ns.saturating_sub(completion.entry_ns),
             semantics: "result".to_string(),
-            quality: fact_quality(input.transport_loss),
+            quality: fact_quality(loss, input.close_ok),
         });
         operations.push(DmaOperation {
             operation_id,
@@ -864,7 +883,7 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 obs.ordinal
             );
             evidence.push(evidence_id.clone());
-            let mut quality = fact_quality(input.transport_loss);
+            let mut quality = fact_quality(input.transport_loss, input.close_ok);
             if line.num_saturated {
                 // Saturation degrades identity precision:
                 // the persisted num is the saturated
@@ -922,7 +941,7 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 observed_end: line.use_end_ns,
                 observed_uncertainty: line.use_end_ns.saturating_sub(line.use_start_ns),
                 semantics: "state".to_string(),
-                quality: fact_quality(input.transport_loss),
+                quality: fact_quality(input.transport_loss, input.close_ok),
             });
         }
         objects.push(ExposureObject {

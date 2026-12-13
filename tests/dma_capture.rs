@@ -1706,8 +1706,11 @@ fn dma_transport_loss_blocks_direct() {
 /// A kernel with one channel-pure attempt loss leg
 /// nonzero (stable, so the drain still exits clean):
 /// malformed/dropped deltas, submit failures, or
-/// skipped attempt programs.
+/// skipped attempt programs. Stats legs read zero
+/// until detach (no loss predates the capture) and
+/// the loss value after, so the close delta is exact.
 struct LossyKernel {
+    detached: bool,
     malformed: u64,
     dropped: u64,
     submit_fail: u64,
@@ -1745,13 +1748,22 @@ impl KernelSource for LossyKernel {
         }
     }
     fn stats(&mut self) -> StatsOut {
+        // Balanced books: every received record is
+        // delivered, staged, malformed, or dropped, so
+        // the collector's accounting identity holds and
+        // only the loss leg under test voids coverage.
+        let (malformed, dropped) = if self.detached {
+            (self.malformed, self.dropped)
+        } else {
+            (0, 0)
+        };
         StatsOut {
             ok: true,
-            received: 0,
+            received: malformed + dropped,
             delivered: 0,
             staged: 0,
-            malformed: self.malformed,
-            dropped: self.dropped,
+            malformed,
+            dropped,
             message: String::new(),
         }
     }
@@ -1759,9 +1771,26 @@ impl KernelSource for LossyKernel {
         self.stats()
     }
     fn read_full(&mut self) -> SnapOut {
+        // The end cut balances too: observed equals
+        // emitted plus submit failures, and emitted
+        // equals the received delta. Start snapshots
+        // read zero (no loss predates the capture).
+        let (received, submit_fail) = if self.detached {
+            (self.malformed + self.dropped, self.submit_fail)
+        } else {
+            (0, 0)
+        };
+        let observed = received + submit_fail;
         SnapOut {
             ok: true,
-            vals: vec![0, 0, 0, 0, self.submit_fail, 0],
+            vals: vec![
+                observed,
+                observed * 64,
+                received,
+                received * 64,
+                submit_fail,
+                0,
+            ],
             message: String::new(),
         }
     }
@@ -1772,6 +1801,7 @@ impl KernelSource for LossyKernel {
         0
     }
     fn detach(&mut self) -> OpOut {
+        self.detached = true;
         ok()
     }
     fn recursion_misses(&mut self) -> MissOut {
@@ -1800,6 +1830,7 @@ fn dma_attempt_loss_legs_void_coverage() {
         (
             "malformed",
             LossyKernel {
+                detached: false,
                 malformed: 1,
                 dropped: 0,
                 submit_fail: 0,
@@ -1809,6 +1840,7 @@ fn dma_attempt_loss_legs_void_coverage() {
         (
             "dropped",
             LossyKernel {
+                detached: false,
                 malformed: 0,
                 dropped: 1,
                 submit_fail: 0,
@@ -1818,6 +1850,7 @@ fn dma_attempt_loss_legs_void_coverage() {
         (
             "submit-fail",
             LossyKernel {
+                detached: false,
                 malformed: 0,
                 dropped: 0,
                 submit_fail: 1,
@@ -1827,6 +1860,7 @@ fn dma_attempt_loss_legs_void_coverage() {
         (
             "missed",
             LossyKernel {
+                detached: false,
                 malformed: 0,
                 dropped: 0,
                 submit_fail: 0,
