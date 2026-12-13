@@ -380,7 +380,7 @@ copy_out_capture() {
 # 3. Workload rows.
 case "$ROW" in
     dma-w1)
-        # W1 queue lifecycle (SC33-04): dd traffic, then
+        # W1 queue lifecycle (persistent-queue ledger): dd traffic, then
         # unbind/bind the scratch virtio-blk driver, then
         # dd traffic again. Accept (host-side): create/del
         # 1:1 with the bind cycle, use counts > 0 on both
@@ -418,7 +418,7 @@ case "$ROW" in
         copy_out_capture
         ;;
     dma-w2)
-        # W2 bounced ops (SC33-10): force-boot, oracle
+        # W2 bounced ops (operation-path ledger): force-boot, oracle
         # scenario 0, ops=300, delay 20 ms. Accept:
         # 300 outer map + 300 unmap, 300 attempts, all
         # linked bounced, inner 300, tp 300, oracle 300.
@@ -439,7 +439,7 @@ case "$ROW" in
         copy_out_capture
         ;;
     dma-w3)
-        # W3 direct ops (SC33-10): NO-force boot, oracle
+        # W3 direct ops (operation-path ledger): NO-force boot, oracle
         # scenario 0, ops=300. Accept: 300 outer
         # completions, 0 attempts, all paired direct,
         # tp_map_phys 300, oracle 300.
@@ -460,7 +460,7 @@ case "$ROW" in
         copy_out_capture
         ;;
     dma-w4)
-        # W4 sg + coherent (SC33-10): force-boot, oracle
+        # W4 sg + coherent (operation-path ledger): force-boot, oracle
         # scenarios 6/7 x N=50 each. Accept: sg map/unmap
         # 1:1 per cycle with tp agreement, alloc/free 1:1
         # with tp agreement, no auto-sharing on coherent.
@@ -484,7 +484,7 @@ case "$ROW" in
         copy_out_capture
         ;;
     dma-w5)
-        # W5 steady traffic (SC33-04): force-boot, dd
+        # W5 steady traffic (persistent-queue ledger): force-boot, dd
         # >=128 MB with the lifetimes leg co-recorded
         # (probed separately: ordinary refuses case ii,
         # the standing sensor dependency). Accept: use

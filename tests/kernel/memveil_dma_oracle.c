@@ -19,7 +19,7 @@
  * (nested, noop-sync, clamp, early-return, reuse) with
  * readback witnesses for every executed-copy claim;
  * scenarios 6..7 run counted sg-cycle and coherent-cycle
- * scripts (D11 shape, N>=50 in Step-4 W4) with 1:1
+ * scripts (counted-cycle shape, N>=50 in the W4 row) with 1:1
  * pairing ground truth.
  */
 
@@ -540,13 +540,13 @@ static void mv_run_reuse(struct device *dev)
 	}
 }
 
-/* Scatter-gather entries per scenario-6 cycle (the D11 spike
+/* Scatter-gather entries per scenario-6 cycle (the counted-cycle
  * shape): three PAGE_SIZE segments, one map/sync/unmap cycle
  * each. */
 #define MV_ORACLE_SG_NENTS 3
 
 /* Canonical scenario 6 (sg-cycles): mv_oracle_ops sg
- * map/sync/unmap cycles in the D11 spike shape (3 x
+ * map/sync/unmap cycles in the counted-cycle shape (3 x
  * PAGE_SIZE, DMA_BIDIRECTIONAL, for-device and for-cpu
  * syncs). Cycles carry no witness: the ground truth is the
  * 1:1 map/unmap pairing per cycle beside the dma_map_sg /
@@ -619,11 +619,11 @@ static void mv_run_sg_cycles(struct device *dev)
 	}
 }
 
-/* Coherent bytes per scenario-7 cycle (the D11 spike shape). */
+/* Coherent bytes per scenario-7 cycle (the counted-cycle shape). */
 #define MV_ORACLE_COHERENT_SIZE 8192u
 
 /* Canonical scenario 7 (coherent-cycles): mv_oracle_ops
- * coherent alloc/free cycles in the D11 spike shape (8192
+ * coherent alloc/free cycles in the counted-cycle shape (8192
  * bytes). The ground truth is the 1:1 alloc/free pairing
  * per cycle beside the dma_alloc / dma_free tracepoints;
  * coherent cycles alone carry no sharing claim. Step-4 W4
