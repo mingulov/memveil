@@ -13,7 +13,9 @@ use memveil::capture::collector::{
     ClockSource, Collector, CollectorConfig, GeomOut, KernelSource, MAP_TYPE_ARRAY,
     MAP_TYPE_RINGBUF, MissOut, PollOut, SignalSource, SnapOut, StatsOut,
 };
-use memveil::capture::dma::{DM_CNT_ACTIVE, DM_CNT_EMITTED, DMA_NATIVE_COUNTERS, FixtureDma};
+use memveil::capture::dma::{
+    DM_CNT_ACTIVE, DM_CNT_EMITTED, DMA_NATIVE_COUNTERS, DmaCounters, DmaKernel, DmaPoll, FixtureDma,
+};
 use memveil::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
 use memveil::capture::lifetimes::FixtureLifetimes;
 use memveil::capture::live::LiveWriter;
@@ -447,32 +449,52 @@ fn run_dma_capture<K: KernelSource>(
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let out = dir.join("cap");
-    let mut collector = Collector::new(dma_config(out.to_str().unwrap(), attempts));
+    // The scripted submissions reconcile with the drain:
+    // EMITTED counts exactly the scripted records.
+    let emitted = records.len() as u64;
+    let mut dma = FixtureDma::new_relative(skew_all(records), dma_counters(emitted));
+    let cfg = dma_config(out.to_str().unwrap(), attempts);
+    run_dma_capture_core(&out, kernel, cfg, &mut dma)
+}
+
+fn run_dma_capture_core<K: KernelSource>(
+    out: &std::path::Path,
+    kernel: &mut K,
+    cfg: CollectorConfig,
+    dma: &mut dyn memveil::capture::dma::DmaKernel,
+) -> PathBuf {
+    let mut clock = ScriptClock { now_ns: 1_000_000 };
+    run_dma_capture_clocked(out, kernel, cfg, dma, &mut clock)
+}
+
+fn run_dma_capture_clocked<K: KernelSource, C: ClockSource>(
+    out: &std::path::Path,
+    kernel: &mut K,
+    cfg: CollectorConfig,
+    dma: &mut dyn memveil::capture::dma::DmaKernel,
+    clock: &mut C,
+) -> PathBuf {
+    let mut collector = Collector::new(cfg);
     let mut journal = IdleJournal;
     let mut lifetimes = FixtureLifetimes::new(
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
-    // The scripted submissions reconcile with the drain:
-    // EMITTED counts exactly the scripted records.
-    let emitted = records.len() as u64;
-    let mut dma = FixtureDma::new_relative(skew_all(records), dma_counters(emitted));
-    let mut clock = ScriptClock { now_ns: 1_000_000 };
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
     let result = collector.run_with_journal(
         kernel,
         &mut journal,
         &mut lifetimes,
-        &mut dma,
-        &mut clock,
+        dma,
+        &mut *clock,
         &mut signal,
         &mut writer,
     );
     assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
     assert!(out.join("session.json").is_file());
     assert!(out.join("events.ndjson").is_file());
-    out
+    out.to_path_buf()
 }
 
 /// The one event line of a kind, else panic.
@@ -501,9 +523,13 @@ fn dma_coverage(
 
 #[test]
 fn dma_only_capture_pairs_unlinked_wire() {
-    // No attempts: the outer map pairs wire-style with a
-    // minted mapping, the unmap retires it, and the queue
-    // create persists its transition fact plus object.
+    // No attempt source selected: the outer map still
+    // pairs wire-style with a minted mapping (the outer
+    // result is preserved), but its path resolves
+    // unknown — attempt coverage is insufficient to
+    // claim direct. The release stays unlinked-unknown
+    // with the miss identity, and the queue create
+    // persists its transition fact plus object.
     let mut kernel = IdleKernel;
     let out = run_dma_capture(
         "unlinked-wire",
@@ -530,12 +556,17 @@ fn dma_only_capture_pairs_unlinked_wire() {
         "unlinked map mints wire-style"
     );
     assert!(
-        events.contains("map-to-device-direct"),
-        "direct fact persists: {events}"
+        events.contains("map-to-device-unknown"),
+        "unknown fact persists without attempt coverage: {events}"
     );
     assert!(
-        events.contains("unmap-to-device-direct"),
-        "release fact persists"
+        events.contains("unmap-to-device-unknown"),
+        "release fact persists unlinked"
+    );
+    let unmap = event_line(&events, "unmap");
+    assert!(
+        unmap.contains("\"wire_identity\":\"miss\""),
+        "release without identity carries miss: {unmap}"
     );
     assert!(
         events.contains("\"kind\":\"exposure_fact\""),
@@ -651,10 +682,13 @@ fn dma_coherent_cycle_persists_facts_only() {
     assert!(!events.contains("\"kind\":\"map_result\""), "no map event");
     assert!(!events.contains("\"kind\":\"unmap\""), "no unmap event");
     assert!(
-        events.contains("alloc-none-direct"),
-        "alloc fact persists: {events}"
+        events.contains("alloc-none-unknown"),
+        "alloc fact persists without attempt coverage: {events}"
     );
-    assert!(events.contains("free-none-direct"), "free fact persists");
+    assert!(
+        events.contains("free-none-unknown"),
+        "free fact persists unlinked"
+    );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
@@ -746,5 +780,435 @@ fn dma_outer_events_carry_readable_backends() {
             "{kind} carries the tracing backend: {line}"
         );
     }
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn dma_unrelated_queue_use_never_attributes_ops() {
+    // Attempt source selected, zero attempts: ops resolve
+    // direct, but queue observations beside them stay
+    // unattributed co-occurrence — the op facts carry no
+    // device-sharing claim. The transition-only shape
+    // (create/retire with no use at all) attributes
+    // nothing either.
+    let shapes = [
+        (
+            "unrelated-use",
+            vec![queue_use(5, 1, 100), op_map(9, 4096, 1, 200, 250)],
+            true,
+        ),
+        (
+            "transitions-only",
+            vec![
+                queue_create(5, 1, 40),
+                op_map(9, 4096, 1, 200, 250),
+                queue_retire(5, 1, 300),
+            ],
+            false,
+        ),
+    ];
+    for (tag, records, uses) in shapes {
+        let mut kernel = IdleKernel;
+        let out = run_dma_capture(tag, &mut kernel, true, records);
+        let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+        let mut op_facts = 0;
+        for line in events.lines() {
+            if line.contains("\"kind\":\"exposure_fact\"")
+                && line.contains("\"direction\":\"map-to-device-direct\"")
+            {
+                op_facts += 1;
+                assert!(
+                    line.contains("\"peer_class\":\"none-observed\""),
+                    "{tag}: direct op beside queue records claims no sharing: {line}"
+                );
+            }
+        }
+        assert_eq!(op_facts, 1, "{tag}: one direct op fact persists");
+        assert_eq!(
+            events.contains("uses-unknown"),
+            uses,
+            "{tag}: use-window co-occurrence recorded separately"
+        );
+        let _ = std::fs::remove_dir_all(out.parent().unwrap());
+    }
+}
+
+/// One MVCP v1 known copy frame (48 bytes): kind copy,
+/// to-device + known flags, reason none.
+fn copy_frame(seq: u64, ktime: u64, requested: u64, effective: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x5043_564Du32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&0x3u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(&ktime.to_le_bytes());
+    out.extend_from_slice(&requested.to_le_bytes());
+    out.extend_from_slice(&effective.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn op_map_failed(token: u64, size: u64, dir: u16, entry_ns: u64, exit_ns: u64) -> Dma {
+    Dma {
+        result: -1,
+        ..op_map(token, size, dir, entry_ns, exit_ns)
+    }
+}
+
+/// A kernel serving scripted attempt/copy frames in
+/// order (copy channel maps included), then timeouts.
+struct ScriptedKernel {
+    frames: Vec<Vec<u8>>,
+    served: usize,
+}
+
+impl KernelSource for ScriptedKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, channel: i64, name: &str) -> GeomOut {
+        if channel == 2 {
+            let geom = match name {
+                "mv_copies" => (MAP_TYPE_RINGBUF, 0, 0, 8_388_608),
+                "mv_copy_fb" => (MAP_TYPE_ARRAY, 4, 8, 4),
+                "mv_claims" => (MAP_TYPE_ARRAY, 4, 16, 4096),
+                _ => (0, 0, 0, 0),
+            };
+            return GeomOut {
+                ok: true,
+                map_type: geom.0,
+                key_size: geom.1,
+                value_size: geom.2,
+                max_entries: geom.3,
+                message: String::new(),
+            };
+        }
+        IdleKernel.map_info(name)
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
+        if self.served >= self.frames.len() {
+            return PollOut {
+                kind: "timeout".to_string(),
+                frame: Vec::new(),
+                required: 0,
+                message: String::new(),
+            };
+        }
+        let frame = self.frames[self.served].clone();
+        self.served += 1;
+        let required = frame.len() as u32;
+        PollOut {
+            kind: "batch".to_string(),
+            frame,
+            required,
+            message: String::new(),
+        }
+    }
+    fn stats(&mut self) -> StatsOut {
+        let delivered = self.served as u64;
+        StatsOut {
+            ok: true,
+            received: delivered,
+            delivered,
+            staged: 0,
+            malformed: 0,
+            dropped: 0,
+            message: String::new(),
+        }
+    }
+    fn stats_at(&mut self, _channel: i64) -> StatsOut {
+        self.stats()
+    }
+    fn read_full(&mut self) -> SnapOut {
+        let served = self.served as u64;
+        SnapOut {
+            ok: true,
+            vals: vec![served, served * 64, served, served * 64, 0, 0],
+            message: String::new(),
+        }
+    }
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
+        self.read_full()
+    }
+    fn channel_count(&self) -> i64 {
+        0
+    }
+    fn detach(&mut self) -> OpOut {
+        ok()
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        IdleKernel.recursion_misses()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+#[test]
+fn dma_copy_then_outer_failure_retains_without_mapping() {
+    // A copy followed by outer failure, end to end: the
+    // copy persists, the failure resolves the linked op
+    // with no mapping minted, and the whole capture
+    // replays. No outer success is claimed anywhere.
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-copyfail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut kernel = ScriptedKernel {
+        frames: vec![
+            attempt_batch(1, 500_000_000, 4096, "0000:00:0c.0"),
+            copy_frame(7, 501_000_000, 4096, 4096),
+        ],
+        served: 0,
+    };
+    let mut cfg = dma_config(out.to_str().unwrap(), true);
+    cfg.has_copy = true;
+    cfg.copy_ring_bytes = 8_388_608;
+    let mut dma = FixtureDma::new_relative(
+        skew_all(vec![op_map_failed(9, 4096, 1, 100, 800_000_000)]),
+        dma_counters(1),
+    );
+    let out = run_dma_capture_core(&out, &mut kernel, cfg, &mut dma);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    assert_eq!(dma_coverage(&session).status, "available");
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    for (index, line) in events.lines().enumerate() {
+        parse_event(line.as_bytes()).unwrap_or_else(|err| panic!("line {index} parses: {err:?}"));
+    }
+    assert!(events.contains("\"kind\":\"copy\""), "copy retained");
+    let map = event_line(&events, "map_result");
+    let parsed = parse_event(map.as_bytes()).expect("failure parses");
+    assert!(!parsed.map_result.success, "outer failure recorded");
+    assert_eq!(
+        parsed.map_result.operation_id, "op1",
+        "failure cites the attempt op"
+    );
+    assert!(
+        !parsed.map_result.has_mapping_id,
+        "a failed outer mints no mapping"
+    );
+    assert_eq!(
+        parsed.source_correlation, "direct",
+        "failure resolves pending"
+    );
+    let fact = event_line(&events, "exposure_fact");
+    let parsed = parse_event(fact.as_bytes()).expect("fact parses");
+    assert_eq!(parsed.fact.direction, "map-to-device-bounced");
+    assert_eq!(parsed.fact.native_result, Some(-1));
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+#[test]
+fn dma_gap_record_drops_counted_at_confirmed_open() {
+    // The observation boundary is the confirmed
+    // post-write readback: a record between the control
+    // start and the confirmed stamp drops counted as an
+    // edge effect, while a record past the stamp
+    // resolves.
+    let mut kernel = IdleKernel;
+    // Unskewed offsets: the gap record sits between the
+    // control start and the confirmed stamp, the edge
+    // record past the stamp.
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-gap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let cfg = dma_config(out.to_str().unwrap(), false);
+    let mut dma = FixtureDma::new_relative(
+        vec![
+            op_map(9, 4096, 1, 400_000, 500_000),
+            op_map(10, 4096, 1, 1_500_000, 1_600_000),
+        ],
+        dma_counters(2),
+    );
+    let out = run_dma_capture_core(&out, &mut kernel, cfg, &mut dma);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert_eq!(
+        events.matches("\"dma-operation\"").count(),
+        1,
+        "only the post-boundary op resolves: {events}"
+    );
+    assert!(
+        session
+            .evidence
+            .iter()
+            .any(|item| item.source == "dma-virtio-paths"
+                && item.interpretation == "dropped_out_of_window=1"),
+        "gap record drops counted"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// A scripted clock with a fixture-shared jump: polls can
+/// move time past the close deadline mid-drain.
+struct JumpClock {
+    now_ns: u64,
+    jump: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+impl ClockSource for JumpClock {
+    fn now(&mut self) -> u64 {
+        self.now_ns += 1_000_000;
+        self.now_ns + self.jump.get()
+    }
+    fn sleep_ms(&mut self, _ms: i64) {}
+}
+
+/// A dma fixture whose second post-close empty poll jumps
+/// the shared clock past the close deadline: the first
+/// close loop settles before the jump, the second loop's
+/// top-check passes before it, and only a post-counter
+/// deadline re-check can refuse the terminal claim.
+struct DeadlineDma {
+    records: Vec<Dma>,
+    counters: Vec<u64>,
+    open: bool,
+    base_ns: u64,
+    closed: bool,
+    post_close_empties: u32,
+    jump: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+impl DmaKernel for DeadlineDma {
+    fn prepare(&mut self, _control: &[u8]) -> OpOut {
+        self.open = true;
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        OpOut {
+            ok: self.open,
+            message: String::new(),
+        }
+    }
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        if self.open && value.len() == memveil::capture::dma::CONTROL_LEN {
+            let mut start = [0u8; 8];
+            let mut end = [0u8; 8];
+            let mut flag = [0u8; 8];
+            start.copy_from_slice(&value[8..16]);
+            end.copy_from_slice(&value[16..24]);
+            flag.copy_from_slice(&value[24..32]);
+            if u64::from_le_bytes(flag) != 0 {
+                self.base_ns = u64::from_le_bytes(start);
+            } else if u64::from_le_bytes(end) != 0 {
+                self.closed = true;
+            }
+        }
+        OpOut {
+            ok: self.open && value.len() == memveil::capture::dma::CONTROL_LEN,
+            message: String::new(),
+        }
+    }
+    fn poll(&mut self, _timeout_ms: i64) -> DmaPoll {
+        if !self.open {
+            return DmaPoll {
+                ok: false,
+                data: Vec::new(),
+            };
+        }
+        if !self.records.is_empty() {
+            let mut record = self.records.remove(0);
+            if record.entry_ns != 0 {
+                record.entry_ns = self.base_ns.saturating_add(record.entry_ns);
+            }
+            record.exit_ns = self.base_ns.saturating_add(record.exit_ns);
+            return DmaPoll {
+                ok: true,
+                data: memveil_ebpf_common::encode_dma(&record).to_vec(),
+            };
+        }
+        if self.closed {
+            self.post_close_empties += 1;
+            if self.post_close_empties == 2 {
+                self.jump.set(self.jump.get() + 10_000_000_000);
+            }
+        }
+        DmaPoll {
+            ok: true,
+            data: Vec::new(),
+        }
+    }
+    fn counters(&mut self) -> DmaCounters {
+        DmaCounters {
+            ok: self.open,
+            values: self.counters.clone(),
+        }
+    }
+    fn detach(&mut self) -> OpOut {
+        ok()
+    }
+    fn close(&mut self) -> OpOut {
+        self.open = false;
+        ok()
+    }
+}
+
+#[test]
+fn dma_close_deadline_exhaustion_refuses_terminal() {
+    // The deadline exhausts inside the close drain (past
+    // the first loop's settle, inside the second loop's
+    // poll): the counters still read clean, but terminal
+    // completeness is refused — the row quarantines
+    // instead of claiming complete. Drained data still
+    // persists; only the completeness claim is refused.
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-deadline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut kernel = IdleKernel;
+    let cfg = dma_config(out.to_str().unwrap(), false);
+    let jump = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let mut dma = DeadlineDma {
+        records: vec![
+            op_map(9, 4096, 1, 2_000_000, 2_000_005),
+            op_map(10, 4096, 1, 2_000_010, 2_000_015),
+            op_map(11, 4096, 1, 2_000_020, 2_000_025),
+        ],
+        counters: dma_counters(3),
+        open: false,
+        base_ns: 0,
+        closed: false,
+        post_close_empties: 0,
+        jump: jump.clone(),
+    };
+    let mut clock = JumpClock {
+        now_ns: 1_000_000,
+        jump,
+    };
+    let out = run_dma_capture_clocked(&out, &mut kernel, cfg, &mut dma, &mut clock);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    let coverage = dma_coverage(&session);
+    assert_eq!(
+        coverage.status, "partial",
+        "deadline exhaustion refuses terminal completeness"
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert_eq!(
+        events.matches("\"dma-operation\"").count(),
+        3,
+        "drained data still persists"
+    );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }

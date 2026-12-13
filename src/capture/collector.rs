@@ -9689,6 +9689,50 @@ mod tests {
     }
 
     #[test]
+    fn dma_tap_opens_pending_live_for_later_copies() {
+        // The attempt tap opens the pending op in the
+        // LIVE registry at persist time — before any
+        // later live copy normalizes — never
+        // reconstructed at close after copy processing.
+        // A live copy naming the tapped op therefore
+        // pairs through the pending store immediately.
+        use super::lifecycle::HOOK_BOUNCE;
+        use super::normalize::NormalizedAttempt;
+        use crate::capture::dma_ledger::admit_dma_hooks;
+        use crate::model::event::Event;
+        let cfg = CollectorConfig {
+            has_dma: true,
+            dma_cell: "ordinary-linux".to_string(),
+            ..Default::default()
+        };
+        let mut collector = Collector::new(cfg);
+        admit_dma_hooks(&mut collector.registry).expect("dma hooks admit");
+        collector
+            .registry
+            .admit_hook(HOOK_BOUNCE, "tlb-phys")
+            .expect("copy hook admits");
+        collector.tap_dma_attempt(&NormalizedAttempt {
+            device_id: "d000001".to_string(),
+            requested_bytes: 4096,
+            forced: true,
+            operation_id: "op9".to_string(),
+            ts_ns: 100,
+        });
+        let mut ev = Event::default();
+        ev.kind = "copy".to_string();
+        ev.source_hook = HOOK_BOUNCE.to_string();
+        ev.copy.operation_id = "op9".to_string();
+        let out = collector
+            .registry
+            .normalize(ev, "capture")
+            .expect("copy normalizes");
+        assert_eq!(
+            out.source_correlation, "direct",
+            "a live copy under the tapped op pairs live"
+        );
+    }
+
+    #[test]
     fn startup_guarded_refuses_before_any_body() {
         // The one startup path decides the guard
         // first — over budget refuses with zero body runs,

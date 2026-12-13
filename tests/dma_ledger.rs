@@ -369,13 +369,15 @@ fn dma_coherent_never_auto_shared() {
     }
     assert_eq!(out.facts[0].direction, "alloc-to-device-direct");
     assert_eq!(out.facts[1].direction, "free-to-device-direct");
-    // The same cycles beside queue-use evidence do
-    // share: the claim needs the beside-evidence.
+    // The same cycles beside queue-use evidence still
+    // carry no sharing claim: queue observations are
+    // unattributed co-occurrence, and only
+    // operation-specific (bounce) evidence attributes.
     let mut beside = op_input(vec![op(11, DM_OP_ALLOC, 8192, 100, 150, 0, 0)], Vec::new());
     beside.queue_use_observed = true;
     let out = resolve_dma_operations(&beside);
-    assert!(out.operations[0].shared);
-    assert_eq!(out.facts[0].peer_class, "device");
+    assert!(!out.operations[0].shared);
+    assert_eq!(out.facts[0].peer_class, "none-observed");
 }
 
 #[test]
@@ -557,6 +559,99 @@ fn dma_unlinked_use_never_mints() {
 }
 
 #[test]
+fn dma_sg_with_subsize_attempts_resolves_unknown() {
+    // W4 shape: a 12,288-byte sg op with three forced
+    // 4,096-byte attempts inside its window. Segment
+    // attribution is insufficient (no equal-size
+    // singleton), so the op resolves unknown — the
+    // absence of an equal-size attempt is never proof
+    // of direct.
+    let mut completion = op(9, DM_OP_MAP, 12288, 100, 150, 0, 0);
+    completion.nents = 3;
+    let input = op_input(
+        vec![completion],
+        vec![
+            attempt("op-sg-a", 4096, 105, 120),
+            attempt("op-sg-b", 4096, 121, 135),
+            attempt("op-sg-c", 4096, 136, 145),
+        ],
+    );
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 1);
+    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
+    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(out.operations[0].attempt, None);
+    assert_eq!(out.facts[0].direction, "map-to-device-unknown");
+}
+
+#[test]
+fn dma_size_mismatched_overlap_resolves_unknown() {
+    // An overlapping attempt of a different size is
+    // unattributed bounce evidence, not proof of direct.
+    let input = op_input(
+        vec![op(9, DM_OP_MAP, 8192, 100, 150, 0, 0)],
+        vec![attempt("op-x", 4096, 105, 145)],
+    );
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 1);
+    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
+    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(out.operations[0].attempt, None);
+}
+
+#[test]
+fn dma_join_asymmetric_overlap_stays_unlinked() {
+    // A overlaps X and Y while B overlaps only Y: a
+    // reverse-degree filter must not discard Y and link
+    // A-X. The bidirectional singleton runs over the
+    // FULL eligible relation (A has two candidates, Y
+    // has two completions), so nothing links and both
+    // stay unknown.
+    let completions = vec![
+        op(9, DM_OP_MAP, 4096, 100, 150, 0, 0),
+        op(10, DM_OP_MAP, 4096, 135, 160, 0, 1),
+    ];
+    let attempts = vec![
+        attempt("op-x", 4096, 105, 120),
+        attempt("op-y", 4096, 130, 145),
+    ];
+    assert_eq!(
+        link_attempts(&completions, &attempts),
+        vec![None, None],
+        "asymmetric overlap links nothing"
+    );
+    let out = resolve_dma_operations(&op_input(completions, attempts));
+    assert_eq!(out.operations.len(), 2);
+    for operation in &out.operations {
+        assert_eq!(operation.path, DM_PATH_UNKNOWN);
+        assert_eq!(operation.attempt, None);
+    }
+}
+
+#[test]
+fn dma_join_truncation_forces_unknown() {
+    // 1,100 disjoint same-size pairs exceed the join's
+    // pair budget: the candidate relation is unprovable,
+    // so every op resolves unknown instead of linking.
+    let mut completions = Vec::new();
+    let mut attempts = Vec::new();
+    for i in 0..1100u64 {
+        let at = 100 + i * 10;
+        completions.push(op(1000 + i, DM_OP_MAP, 4096, at, at + 5, 0, i));
+        attempts.push(attempt(&format!("op-t{i}"), 4096, at + 1, at + 4));
+    }
+    let mut input = op_input(completions, attempts);
+    input.window_start_ns = 50;
+    input.window_end_ns = 100_000;
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 1100);
+    for operation in &out.operations {
+        assert_eq!(operation.path, DM_PATH_UNKNOWN);
+        assert_eq!(operation.attempt, None);
+    }
+}
+
+#[test]
 fn dma_ambiguous_outer_stays_unlinked() {
     // Concurrent identical ops (non-singleton candidate
     // set) stay unlinked with wire-derived status:
@@ -577,10 +672,13 @@ fn dma_ambiguous_outer_stays_unlinked() {
 }
 
 #[test]
-fn dma_unmap_pairs_userside_by_live_singleton() {
-    // Wire token 0 releases pair userside to a live
-    // mapping by (dev_token, size, dir) singleton;
-    // dangling releases stay unlinked-unknown.
+fn dma_release_never_inherits_mapping() {
+    // Releases carry no opaque mapping identity on the
+    // wire, so even a same-shape release stays
+    // unlinked-unknown: it never inherits (or consumes)
+    // an observed mapping. A second same-shape release
+    // (the unrelated pre-existing mapping's unmap) is
+    // equally unlinked — no pairing, no consumption.
     let input = op_input(
         vec![
             op(9, DM_OP_MAP, 4096, 100, 150, 0, 0),
@@ -593,17 +691,32 @@ fn dma_unmap_pairs_userside_by_live_singleton() {
                 seq: 1,
                 ..op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)
             },
+            OpCompletion {
+                token: 0,
+                kind: DM_OP_UNMAP,
+                entry_ns: 220,
+                exit_ns: 230,
+                ordinal: 2,
+                seq: 2,
+                ..op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)
+            },
         ],
         Vec::new(),
     );
     let out = resolve_dma_operations(&input);
-    assert_eq!(out.operations.len(), 2);
-    assert_eq!(out.operations[1].outcome, DM_OUTCOME_UNMAPPED);
-    assert_eq!(
-        out.operations[1].operation_id, out.operations[0].operation_id,
-        "the release joins its mapping's operation"
-    );
-    assert_eq!(out.facts[1].direction, "unmap-to-device-direct");
+    assert_eq!(out.operations.len(), 3);
+    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    for release in &out.operations[1..] {
+        assert_eq!(release.path, DM_PATH_UNKNOWN);
+        assert_eq!(release.outcome, DM_OUTCOME_UNMAPPED);
+        assert_eq!(release.mapping_token, None);
+        assert_ne!(
+            release.operation_id, out.operations[0].operation_id,
+            "a release never joins a mapping's operation"
+        );
+    }
+    assert_eq!(out.facts[1].direction, "unmap-to-device-unknown");
+    assert_eq!(out.facts[2].direction, "unmap-to-device-unknown");
     // A dangling release (no live mapping) stays
     // unlinked-unknown, never erasure or reprivatization.
     let input = op_input(
