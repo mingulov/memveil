@@ -211,7 +211,9 @@ const MV_DM_LOCK_RETRIES: u32 = 16;
 /// row (the explicit pad), bit 40 of the u64 lock word.
 /// A suspect row mints the next generation on its next
 /// create; failed and stale-bound create exits set it
-/// under the held lock.
+/// under the held lock, and every overlap path sets it
+/// (under the lock when obtainable, lock-free
+/// otherwise).
 const MV_DM_SUSPECT_BIT: u64 = 40;
 /// Lock-word preserve mask for state publish: num,
 /// suspect pad, and tail survive; state and spin clear.
@@ -463,7 +465,14 @@ unsafe fn mv_queue_lock(row: *mut DmQueue, out: *mut u64) -> u64 {
 /// Publish `state` and release one queue row's spin bit
 /// in one compare-and-swap, preserving the num, the
 /// suspect flag, and the tail. The caller holds the bit,
-/// so no contender can fail the swap.
+/// so lock acquirers can never fail the swap; a
+/// concurrent lock-free suspect mark can fail it once
+/// (its bit lands between the read and the swap), so the
+/// release re-reads and retries, bounded like the
+/// acquire. The retry converges: each mark succeeds at
+/// most once per set bit (later marks read the set bit
+/// and stop), so the release fails at most once per
+/// held span.
 ///
 /// # Safety
 ///
@@ -472,14 +481,22 @@ unsafe fn mv_queue_lock(row: *mut DmQueue, out: *mut u64) -> u64 {
 #[inline(never)]
 unsafe fn mv_queue_unlock(row: *mut DmQueue, state: u16) {
     let word = unsafe { core::ptr::addr_of_mut!((*row).num) as *mut u64 };
-    let seen = unsafe { slot_load(word) };
-    let want = (seen & MV_DM_LOCK_KEEP) | ((state as u64) << 16);
-    let _ = unsafe { count_cas(word, seen, want) };
+    for _ in 0..MV_DM_LOCK_RETRIES {
+        let seen = unsafe { slot_load(word) };
+        let want = (seen & MV_DM_LOCK_KEEP) | ((state as u64) << 16);
+        if unsafe { count_cas(word, seen, want) } == seen {
+            return;
+        }
+    }
 }
 
 /// Publish `state` on a freshly minted generation and
 /// release the spin bit, clearing the suspect flag: a new
-/// generation starts clean.
+/// generation starts clean. The release retries like
+/// [`mv_queue_unlock`]: a concurrent lock-free mark can
+/// fail one swap. A mark that lands after this release
+/// flags the fresh generation, which only mints one
+/// further generation — conservative, never merged.
 ///
 /// # Safety
 ///
@@ -487,15 +504,20 @@ unsafe fn mv_queue_unlock(row: *mut DmQueue, state: u16) {
 #[inline(never)]
 unsafe fn mv_queue_unlock_fresh(row: *mut DmQueue, state: u16) {
     let word = unsafe { core::ptr::addr_of_mut!((*row).num) as *mut u64 };
-    let seen = unsafe { slot_load(word) };
-    let want = (seen & MV_DM_LOCK_KEEP & !(0xFFu64 << MV_DM_SUSPECT_BIT))
-        | ((state as u64) << 16);
-    let _ = unsafe { count_cas(word, seen, want) };
+    for _ in 0..MV_DM_LOCK_RETRIES {
+        let seen = unsafe { slot_load(word) };
+        let want = (seen & MV_DM_LOCK_KEEP & !(0xFFu64 << MV_DM_SUSPECT_BIT))
+            | ((state as u64) << 16);
+        if unsafe { count_cas(word, seen, want) } == seen {
+            return;
+        }
+    }
 }
 
 /// Publish `state` and release the spin bit, setting the
 /// suspect flag: the row's current generation is
-/// unproved, so its next create mints anew.
+/// unproved, so its next create mints anew. The release
+/// retries like [`mv_queue_unlock`].
 ///
 /// # Safety
 ///
@@ -503,9 +525,45 @@ unsafe fn mv_queue_unlock_fresh(row: *mut DmQueue, state: u16) {
 #[inline(never)]
 unsafe fn mv_queue_unlock_suspect(row: *mut DmQueue, state: u16) {
     let word = unsafe { core::ptr::addr_of_mut!((*row).num) as *mut u64 };
-    let seen = unsafe { slot_load(word) };
-    let want = (seen & MV_DM_LOCK_KEEP) | ((state as u64) << 16) | (1u64 << MV_DM_SUSPECT_BIT);
-    let _ = unsafe { count_cas(word, seen, want) };
+    for _ in 0..MV_DM_LOCK_RETRIES {
+        let seen = unsafe { slot_load(word) };
+        let want =
+            (seen & MV_DM_LOCK_KEEP) | ((state as u64) << 16) | (1u64 << MV_DM_SUSPECT_BIT);
+        if unsafe { count_cas(word, seen, want) } == seen {
+            return;
+        }
+    }
+}
+
+/// Set one queue row's suspect flag without holding the
+/// spin bit, in a bounded compare-and-swap loop: 1 when
+/// the flag reads set afterwards, 0 when contention
+/// outlasts the bound. The flag is idempotent and every
+/// release preserves it, so a landed mark survives the
+/// holder's release; the releases retry, so the mark can
+/// never wedge the row. State, num, and tail stay
+/// untouched: the mark only forces the next create to
+/// mint anew. A 0 return keeps the overlap emission as
+/// the visible record (the fallback already counted it).
+///
+/// # Safety
+///
+/// `row` must be a live map-value pointer from
+/// `get_ptr_mut`.
+#[inline(never)]
+unsafe fn mv_queue_mark_suspect(row: *mut DmQueue) -> u64 {
+    let word = unsafe { core::ptr::addr_of_mut!((*row).num) as *mut u64 };
+    for _ in 0..MV_DM_LOCK_RETRIES {
+        let seen = unsafe { slot_load(word) };
+        if (seen >> MV_DM_SUSPECT_BIT) & 1 != 0 {
+            return 1;
+        }
+        let want = seen | (1u64 << MV_DM_SUSPECT_BIT);
+        if unsafe { count_cas(word, seen, want) } == seen {
+            return 1;
+        }
+    }
+    0
 }
 
 /// Build the pairing key for the current task into `out` (1), or
@@ -738,10 +796,12 @@ unsafe fn mv_queue_join(
 ) -> u64 {
     let mut word = 0u64;
     if unsafe { mv_queue_lock(row, &mut word) } == 0 {
-        // Contended: refuse the retain without touching
-        // the row; the exit arrives unmatched, the
-        // exhaustion shape.
+        // Contended: refuse the retain and mark the row
+        // suspect lock-free (its state stays untouched
+        // but its next create mints anew); the exit
+        // arrives unmatched, the exhaustion shape.
         mv_overlap();
+        unsafe { mv_queue_mark_suspect(row) };
         return 0;
     }
     let token = unsafe { (*row).token };
@@ -1338,8 +1398,21 @@ fn mv_exit_create(index: u32, num: u32, vdev_ptr: u64, ret: u64) {
     if mismatched != 0 {
         // Arguments disagreed with the retained entry: the
         // task already poisoned (releasing the op), so the
-        // exit quarantines the bound identity without
-        // touching any row.
+        // exit quarantines the bound identity. The live
+        // arguments still name the queue the kernel acted
+        // on: mark that row suspect where present (under
+        // the lock when obtainable, lock-free otherwise),
+        // so its next create mints anew; its state stays
+        // untouched either way.
+        if let Some(row) = MV_DM_QUEUES.get_ptr_mut(&key) {
+            let mut mark = 0u64;
+            if unsafe { mv_queue_lock(row, &mut mark) } != 0 {
+                let marked = ((mark >> 16) & 0xFFFF) as u16;
+                unsafe { mv_queue_unlock_suspect(row, marked) };
+            } else {
+                unsafe { mv_queue_mark_suspect(row) };
+            }
+        }
         let emit = DmEmit {
             kind: MV_DM_QUEUE_CREATE,
             flags: wire_flags,
@@ -1371,10 +1444,13 @@ fn mv_exit_create(index: u32, num: u32, vdev_ptr: u64, ret: u64) {
     };
     let mut word = 0u64;
     if unsafe { mv_queue_lock(row, &mut word) } == 0 {
-        // Overlap fallback: the row stays untouched and the
-        // exit quarantines its bound identity (matched) or
-        // best-effort row identity (unmatched).
+        // Overlap fallback: the row keeps its state but
+        // marks suspect lock-free (its next create mints
+        // anew), and the exit quarantines its bound
+        // identity (matched) or best-effort row identity
+        // (unmatched).
         mv_overlap();
+        unsafe { mv_queue_mark_suspect(row) };
         let (token, generation) = if held {
             (bound_token, bound_generation)
         } else {
@@ -1624,9 +1700,12 @@ fn mv_use(site: u16, vq: u64) {
     };
     let mut word = 0u64;
     if unsafe { mv_queue_lock(row, &mut word) } == 0 {
-        // Overlap fallback: the row stays untouched and the
-        // use emits on the best-effort row identity.
+        // Overlap fallback: the row keeps its state but
+        // marks suspect lock-free (its next create mints
+        // anew), and the use emits on the best-effort row
+        // identity.
         mv_overlap();
+        unsafe { mv_queue_mark_suspect(row) };
         let (token, generation) = unsafe { ((*row).token, (*row).generation) };
         let emit = DmEmit {
             kind: MV_DM_QUEUE_USE,
@@ -1710,9 +1789,12 @@ fn mv_del(vq: u64) {
     };
     let mut word = 0u64;
     if unsafe { mv_queue_lock(row, &mut word) } == 0 {
-        // Overlap fallback: the row stays untouched and the
-        // del emits on the best-effort row identity.
+        // Overlap fallback: the row keeps its state but
+        // marks suspect lock-free (its next create mints
+        // anew), and the del emits on the best-effort row
+        // identity.
         mv_overlap();
+        unsafe { mv_queue_mark_suspect(row) };
         let (token, generation) = unsafe { ((*row).token, (*row).generation) };
         let emit = DmEmit {
             kind: MV_DM_QUEUE_RETIRE,

@@ -1500,10 +1500,7 @@ mod tests {
             .expect("join reads");
         let join = join.split("\n}\n").next().expect("join ends");
         assert!(join.contains("suspect != 0"), "join reads the suspect flag");
-        assert!(
-            join.contains("generation + 1"),
-            "suspect join mints gen+1"
-        );
+        assert!(join.contains("generation + 1"), "suspect join mints gen+1");
         // Every release retries its compare-and-swap, so a
         // concurrent mark fails the swap at most once.
         for name in [
