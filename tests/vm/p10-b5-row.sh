@@ -539,6 +539,13 @@ case "$ROW" in
         OWNED_TRACEES="$REC"
         await_ready "$OUT/record.stdout" "$REC" || row_fail "record exited pre-readiness"
         BT_PID=$(start_bpftrace "$W6_BT" "$OUT/w6.bt") || row_fail "bpftrace w6 attach failed"
+        # W1's unbind half starts with the minting traffic:
+        # without a use the deleted queue was never rowed
+        # and the del lands unmatched (vacuous row).
+        sync
+        echo 1 > /proc/sys/vm/drop_caches
+        dd if="$IO_DISK" of=/dev/null bs=1M count=128 iflag=direct \
+            > "$OUT/dd-before.log" 2>&1 || row_fail "dd before failed"
         echo "$VDEV" > /sys/bus/virtio/drivers/virtio_blk/unbind \
             || row_fail "unbind $VDEV failed"
         echo "unbind uptime=$(guest_uptime)" > "$OUT/unbind.log"
