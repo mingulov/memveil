@@ -2586,13 +2586,10 @@ impl Collector {
     ///
     /// Full-channel mixes (lifecycle co-recorded) keep
     /// both completions on separate paths: the inner
-    /// completion carries wire identity and normalizes
-    /// live through the wire path, never touching
-    /// pending, while the linked outer completion
-    /// resolves the live-opened pending op at close —
-    /// no `duplicate result`, no inner-wins (F3 design
-    /// erratum). The inner (tlb-phys) and outer (gphys)
-    /// mappings live in distinct namespaces, so both
+    /// takes the wire path live, never touching
+    /// pending, while the linked outer resolves the
+    /// live-opened pending op at close — no `duplicate
+    /// result`, no inner-wins (F3 erratum); facts
     /// persist with full evidence either way.
     fn emit_dma_outer_events<W: WriterSource>(&mut self, writer: &mut W) {
         let ops = match self.dma_ops_resolved.clone() {
