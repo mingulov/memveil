@@ -1528,11 +1528,13 @@ pub fn lt_trace() -> Vec<TraceWant> {
 /// single-timestamp releases). Signatures are the
 /// BTF-verified canonical spellings, byte-equal to the
 /// checker's canonical rendering: `unsigned long` for BTF
-/// `long unsigned int` (and `unsigned long long` for BTF
-/// `long long unsigned int`), `fn(...) *` with the
-/// transcript space for callback parameters (pointee
-/// signatures never compare), and spaced stars for the
-/// double pointer (`struct scatterlist * *sgs`).
+/// `long unsigned int`, the `dma_addr_t` typedef kept
+/// verbatim wherever BTF names it (the renderer preserves
+/// typedef spellings; only word order normalizes),
+/// `fn(...) *` with the transcript space for callback
+/// parameters (pointee signatures never compare), and
+/// spaced stars for the double pointer
+/// (`struct scatterlist * *sgs`).
 pub fn dm_trace() -> Vec<TraceWant> {
     vec![
         TraceWant::of(
@@ -1617,13 +1619,13 @@ pub fn dm_trace() -> Vec<TraceWant> {
             "fentry:dma_alloc_attrs",
             "dma_alloc_attrs",
             "fentry",
-            "void *dma_alloc_attrs(struct device *dev, size_t size, unsigned long long *dma_handle, gfp_t flag, unsigned long attrs)",
+            "void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag, unsigned long attrs)",
         ),
         TraceWant::of(
             "fexit:dma_alloc_attrs",
             "dma_alloc_attrs",
             "fexit",
-            "void *dma_alloc_attrs(struct device *dev, size_t size, unsigned long long *dma_handle, gfp_t flag, unsigned long attrs)",
+            "void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag, unsigned long attrs)",
         ),
         TraceWant::of(
             "fentry:dma_free_attrs",
@@ -7287,13 +7289,15 @@ mod tests {
         let sig = frozen_sig_types(&add.signature, &add.function);
         assert!(sig.has);
         assert_eq!(sig.params[1], "struct scatterlist * *");
-        // The alloc handle normalizes BTF `long long
-        // unsigned int` to `unsigned long long`.
+        // The alloc handle keeps the BTF `dma_addr_t`
+        // typedef verbatim: the canonical renderer
+        // preserves typedef spellings (Step-4 live
+        // falsified the resolving assumption on 7.2.13).
         let alloc = &wants[13];
         let sig = frozen_sig_types(&alloc.signature, &alloc.function);
         assert!(sig.has);
         assert_eq!(sig.ret, "void *");
-        assert_eq!(sig.params[2], "unsigned long long *");
+        assert_eq!(sig.params[2], "dma_addr_t *");
         // Directions spell the enum; attrs spells the
         // normalized unsigned long.
         let map = &wants[7];

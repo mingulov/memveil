@@ -123,7 +123,7 @@
       "kind": "tracing",
       "name": "fentry:dma_alloc_attrs",
       "note": "Frozen tracing hook; live verification decides under this profile.",
-      "signature": "void *dma_alloc_attrs(struct device *dev, size_t size, unsigned long long *dma_handle, gfp_t flag, unsigned long attrs)"
+      "signature": "void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag, unsigned long attrs)"
     },
     {
       "attach": "fexit",
@@ -131,7 +131,7 @@
       "kind": "tracing",
       "name": "fexit:dma_alloc_attrs",
       "note": "Frozen tracing hook; live verification decides under this profile.",
-      "signature": "void *dma_alloc_attrs(struct device *dev, size_t size, unsigned long long *dma_handle, gfp_t flag, unsigned long attrs)"
+      "signature": "void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag, unsigned long attrs)"
     },
     {
       "attach": "fentry",
