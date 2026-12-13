@@ -877,6 +877,9 @@ impl KernelSource for ScriptedKernel {
     }
     fn map_info_at(&mut self, channel: i64, name: &str) -> GeomOut {
         if channel == 2 {
+            if name == "mv_counts" {
+                return IdleKernel.map_info(name);
+            }
             let geom = match name {
                 "mv_copies" => (MAP_TYPE_RINGBUF, 0, 0, 8_388_608),
                 "mv_copy_fb" => (MAP_TYPE_ARRAY, 4, 8, 4),

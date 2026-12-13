@@ -9696,9 +9696,9 @@ mod tests {
         // reconstructed at close after copy processing.
         // A live copy naming the tapped op therefore
         // pairs through the pending store immediately.
-        use super::lifecycle::HOOK_BOUNCE;
-        use super::normalize::NormalizedAttempt;
         use crate::capture::dma_ledger::admit_dma_hooks;
+        use crate::capture::lifecycle::HOOK_BOUNCE;
+        use crate::capture::normalize::NormalizedAttempt;
         use crate::model::event::Event;
         let cfg = CollectorConfig {
             has_dma: true,
