@@ -2560,6 +2560,24 @@
           "workload": "all-loader selection with declared over-budget charges",
           "oracle": "guard accounting record plus loader-marker timeline"
         }
+      },
+      {
+        "key": "dma-paths-dma-paths-ordinary-linux-7.2-refuse-atomic",
+        "revision": 2,
+        "id": "dma-paths-dma-paths-ordinary-linux-7.2-refuse-atomic-r2",
+        "supersedes": "dma-paths-dma-paths-ordinary-linux-7.2-refuse-atomic-r1",
+        "capability": "dma-paths",
+        "source": "dma-paths",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-atomic",
+        "expected": {
+          "verdict": "justified-inapplicable"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Superseded by the shipped dma-paths adapter: the capability now admits with test evidence, so the no-record-channel premise no longer holds; the refusal gate pins the remaining unwired ids plus the dma successor code."
       }
     ],
     "reservations": {

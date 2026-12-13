@@ -461,3 +461,28 @@ def test_lifetimes_refuse_atomic_superseded():
     assert retired[0]["revision"] == 1, retired[0]
     assert retired[0]["expected"]["verdict"] == "refusal", retired[0]
     assert retired[0]["expected"]["code"] == "no-record-channel", retired[0]
+
+
+def test_dma_refuse_atomic_superseded():
+    # The shipped dma-paths adapter retires the
+    # no-record-channel premise: the refuse-atomic key resolves
+    # to a revision-2 justified-inapplicable row superseding
+    # the revision-1 refusal, while the retired revision keeps
+    # its original code untouched (immutable-row rule).
+    section = execution()
+    key = ("dma-paths-dma-paths-"
+           "ordinary-linux-7.2-refuse-atomic")
+    active = active_revisions(section["rows"])
+    assert key in active, active
+    row = active[key]
+    assert row["revision"] == 2, row
+    assert row["id"] == key + "-r2", row
+    assert row["supersedes"] == key + "-r1", row
+    assert row["expected"]["verdict"] == "justified-inapplicable", row
+    assert "code" not in row["expected"], row
+    retired = [entry for entry in section["rows"]
+               if entry["id"] == row["supersedes"]]
+    assert len(retired) == 1, retired
+    assert retired[0]["revision"] == 1, retired[0]
+    assert retired[0]["expected"]["verdict"] == "refusal", retired[0]
+    assert retired[0]["expected"]["code"] == "no-record-channel", retired[0]
