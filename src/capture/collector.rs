@@ -9799,9 +9799,11 @@ mod tests {
             operation_id: "op9".to_string(),
             ts_ns: 100,
         });
-        let mut ev = Event::default();
-        ev.kind = "copy".to_string();
-        ev.source_hook = HOOK_BOUNCE.to_string();
+        let mut ev = Event {
+            kind: "copy".to_string(),
+            source_hook: HOOK_BOUNCE.to_string(),
+            ..Default::default()
+        };
         ev.copy.operation_id = "op9".to_string();
         let out = collector
             .registry
