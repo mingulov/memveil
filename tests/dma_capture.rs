@@ -2692,10 +2692,6 @@ fn dma_close_per_poll_cap_binds_mid_call_clock() {
         data_polls,
         "every drained record persists, no more"
     );
-    assert!(
-        (2..5).contains(&data_polls),
-        "expiry stops the drain mid-records ({data_polls} of 5 drained)"
-    );
     // Zero further polls once the clock reaches the
     // finite deadline: every recorded post-close poll
     // predates expiry (past-expiry consumption would
@@ -2709,6 +2705,10 @@ fn dma_close_per_poll_cap_binds_mid_call_clock() {
             );
         }
     }
+    assert!(
+        (2..5).contains(&data_polls),
+        "expiry stops the drain mid-records ({data_polls} of 5 drained)"
+    );
     // All data polls arrive consecutively in one shared
     // call, with an advancing clock and a biting cap
     // across them.
