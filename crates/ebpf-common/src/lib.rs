@@ -1237,6 +1237,266 @@ pub fn decode_lifetime(buf: &[u8]) -> Result<Lifetime, DecodeError> {
     })
 }
 
+/* DMA v1 wire format: 72 bytes, little-endian, packed. */
+/// DMA record length in bytes.
+pub const MV_DMA_LEN: usize = 72;
+/// DMA magic (`"MVDM"`).
+pub const MV_DMA_MAGIC: u32 = 0x4D44_564D;
+/// DMA version.
+pub const MV_DMA_VERSION: u16 = 1;
+/// DMA kinds: queue-create, queue-use, queue-retire,
+/// op-map, op-unmap, op-alloc, op-free.
+pub const MV_DMA_QUEUE_CREATE: u16 = 1;
+pub const MV_DMA_QUEUE_USE: u16 = 2;
+pub const MV_DMA_QUEUE_RETIRE: u16 = 3;
+pub const MV_DMA_OP_MAP: u16 = 4;
+pub const MV_DMA_OP_UNMAP: u16 = 5;
+pub const MV_DMA_OP_ALLOC: u16 = 6;
+pub const MV_DMA_OP_FREE: u16 = 7;
+/// Queue-use site codes carried in `num_or_nents` on
+/// kind-2 records: add, get_buf completion, kick,
+/// notify. Create/retire records carry the queue num
+/// in the same field; the per-site aggregation the
+/// ledger owes is otherwise unobservable on the wire.
+pub const MV_DMA_USE_ADD: u16 = 1;
+pub const MV_DMA_USE_COMPLETE: u16 = 2;
+pub const MV_DMA_USE_KICK: u16 = 3;
+pub const MV_DMA_USE_NOTIFY: u16 = 4;
+/// DMA directions: raw `dma_data_direction` 0..3 on op
+/// kinds, 0 on queue kinds.
+pub const MV_DMA_DIR_BIDIRECTIONAL: u16 = 0;
+pub const MV_DMA_DIR_TO_DEVICE: u16 = 1;
+pub const MV_DMA_DIR_FROM_DEVICE: u16 = 2;
+pub const MV_DMA_DIR_NONE: u16 = 3;
+/// DMA flags bit: queue num saturated at 0xFFFF. The
+/// only flag bit the wire admits; every other bit
+/// rejects.
+pub const MV_DMA_FLAG_NUM_SATURATED: u16 = 1 << 1;
+/// Saturated queue num spelling.
+pub const MV_DMA_NUM_SATURATED: u16 = 0xFFFF;
+/// In-probe queue row states: active, idle, retired,
+/// pre-existing.
+pub const MV_DMA_STATE_ACTIVE: u16 = 1;
+pub const MV_DMA_STATE_IDLE: u16 = 2;
+pub const MV_DMA_STATE_RETIRED: u16 = 3;
+pub const MV_DMA_STATE_PRE_EXISTING: u16 = 4;
+/// Largest assignable token and generation.
+pub const MV_DMA_ID_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFE;
+/// DMA field offsets.
+pub const MV_DMA_OFF_MAGIC: usize = 0;
+pub const MV_DMA_OFF_VERSION: usize = 4;
+pub const MV_DMA_OFF_KIND: usize = 6;
+pub const MV_DMA_OFF_FLAGS: usize = 8;
+pub const MV_DMA_OFF_DIR: usize = 10;
+pub const MV_DMA_OFF_SEQ: usize = 12;
+pub const MV_DMA_OFF_ENTRY_NS: usize = 20;
+pub const MV_DMA_OFF_EXIT_NS: usize = 28;
+pub const MV_DMA_OFF_TOKEN: usize = 36;
+pub const MV_DMA_OFF_IDEM: usize = 44;
+pub const MV_DMA_OFF_VDEV: usize = 52;
+pub const MV_DMA_OFF_QUEUE: usize = 56;
+pub const MV_DMA_OFF_NUM: usize = 58;
+pub const MV_DMA_OFF_RESULT: usize = 60;
+pub const MV_DMA_OFF_RESERVED0: usize = 64;
+pub const MV_DMA_OFF_RESERVED1: usize = 68;
+pub const MV_DMA_OFF_RESERVED2: usize = 70;
+/// Ceiling for a usable member byte offset: the probe
+/// reads queue identity through 4-byte loads, so the
+/// offset must sit below this bound.
+pub const MV_DMA_OFF_MAX: u64 = 4096;
+
+/// True when a member byte offset is usable: the one
+/// shared definition admission preflight and the probe
+/// both enforce, so no accepted offset is one the probe
+/// rejects. Byte 0 is usable here (`virtio_device.index`
+/// sits at byte 0 by BTF citation), so the rule is
+/// below-ceiling plus 4-aligned, with no nonzero leg.
+#[inline(always)]
+pub const fn mv_dm_offset_usable(off: u64) -> bool {
+    off < MV_DMA_OFF_MAX && off & 3 == 0
+}
+
+/// Wire DMA record: exactly 72 bytes, packed. Fields are
+/// unaligned; read them with `addr_of!` plus `read_unaligned`.
+#[repr(C, packed)]
+pub struct DmaRecord {
+    /// Magic, must equal [`MV_DMA_MAGIC`].
+    pub magic: u32,
+    /// Version, must equal [`MV_DMA_VERSION`].
+    pub version: u16,
+    /// Kind, one of `MV_DM_*`.
+    pub kind: u16,
+    /// Flags, 0 except [`MV_DMA_FLAG_NUM_SATURATED`].
+    pub flags: u16,
+    /// Direction, raw 0..3 on op kinds, 0 on queue kinds.
+    pub dir: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp.
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Queue/op token (0 on op-unmap/op-free: paired userside).
+    pub token: u64,
+    /// Generation, 1-based, on queue kinds; size bytes on op kinds.
+    pub idem: u64,
+    /// Queue vdev index (0 on op kinds).
+    pub vdev_index: u32,
+    /// Queue index (0 on op kinds).
+    pub queue_index: u16,
+    /// Queue num on create/retire, use-site code on queue-use,
+    /// mapped nents on op-map.
+    pub num_or_nents: u16,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+    /// Reserved, must be zero.
+    pub reserved0: u32,
+    /// Reserved, must be zero.
+    pub reserved1: u16,
+    /// Reserved, must be zero.
+    pub reserved2: u16,
+}
+
+impl DmaRecord {
+    /// Wire length in bytes.
+    pub const LEN: usize = MV_DMA_LEN;
+}
+
+/// Decoded DMA fields (host struct, not wire layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dma {
+    /// Kind, one of `MV_DM_*`.
+    pub kind: u16,
+    /// Flags, 0 except [`MV_DMA_FLAG_NUM_SATURATED`].
+    pub flags: u16,
+    /// Direction, raw 0..3 on op kinds, 0 on queue kinds.
+    pub dir: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp.
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Queue/op token (0 on op-unmap/op-free: paired userside).
+    pub token: u64,
+    /// Generation, 1-based, on queue kinds; size bytes on op kinds.
+    pub idem: u64,
+    /// Queue vdev index (0 on op kinds).
+    pub vdev_index: u32,
+    /// Queue index (0 on op kinds).
+    pub queue_index: u16,
+    /// Queue num on create/retire, use-site code on queue-use,
+    /// mapped nents on op-map.
+    pub num_or_nents: u16,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+}
+
+/// Encode one DMA record to wire bytes.
+pub fn encode_dma(dm: &Dma) -> [u8; MV_DMA_LEN] {
+    let mut out = [0u8; MV_DMA_LEN];
+    out[MV_DMA_OFF_MAGIC..MV_DMA_OFF_MAGIC + 4].copy_from_slice(&MV_DMA_MAGIC.to_le_bytes());
+    out[MV_DMA_OFF_VERSION..MV_DMA_OFF_VERSION + 2].copy_from_slice(&MV_DMA_VERSION.to_le_bytes());
+    out[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2].copy_from_slice(&dm.kind.to_le_bytes());
+    out[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2].copy_from_slice(&dm.flags.to_le_bytes());
+    out[MV_DMA_OFF_DIR..MV_DMA_OFF_DIR + 2].copy_from_slice(&dm.dir.to_le_bytes());
+    out[MV_DMA_OFF_SEQ..MV_DMA_OFF_SEQ + 8].copy_from_slice(&dm.seq.to_le_bytes());
+    out[MV_DMA_OFF_ENTRY_NS..MV_DMA_OFF_ENTRY_NS + 8].copy_from_slice(&dm.entry_ns.to_le_bytes());
+    out[MV_DMA_OFF_EXIT_NS..MV_DMA_OFF_EXIT_NS + 8].copy_from_slice(&dm.exit_ns.to_le_bytes());
+    out[MV_DMA_OFF_TOKEN..MV_DMA_OFF_TOKEN + 8].copy_from_slice(&dm.token.to_le_bytes());
+    out[MV_DMA_OFF_IDEM..MV_DMA_OFF_IDEM + 8].copy_from_slice(&dm.idem.to_le_bytes());
+    out[MV_DMA_OFF_VDEV..MV_DMA_OFF_VDEV + 4].copy_from_slice(&dm.vdev_index.to_le_bytes());
+    out[MV_DMA_OFF_QUEUE..MV_DMA_OFF_QUEUE + 2].copy_from_slice(&dm.queue_index.to_le_bytes());
+    out[MV_DMA_OFF_NUM..MV_DMA_OFF_NUM + 2].copy_from_slice(&dm.num_or_nents.to_le_bytes());
+    out[MV_DMA_OFF_RESULT..MV_DMA_OFF_RESULT + 4].copy_from_slice(&dm.result.to_le_bytes());
+    out
+}
+
+/// True for a queue-kind record.
+fn dma_is_queue(kind: u16) -> bool {
+    kind == MV_DMA_QUEUE_CREATE || kind == MV_DMA_QUEUE_USE || kind == MV_DMA_QUEUE_RETIRE
+}
+
+/// Decode and strictly validate one 72-byte DMA record.
+pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
+    if buf.len() < MV_DMA_OFF_VERSION + 2 {
+        return Err(DecodeError::Short);
+    }
+    if read_le32(buf, MV_DMA_OFF_MAGIC) != MV_DMA_MAGIC {
+        return Err(DecodeError::Magic);
+    }
+    if read_le16(buf, MV_DMA_OFF_VERSION) != MV_DMA_VERSION {
+        return Err(DecodeError::Version);
+    }
+    if buf.len() < MV_DMA_LEN {
+        return Err(DecodeError::Short);
+    }
+    if buf.len() > MV_DMA_LEN {
+        return Err(DecodeError::Long);
+    }
+    let kind = read_le16(buf, MV_DMA_OFF_KIND);
+    if !(MV_DMA_QUEUE_CREATE..=MV_DMA_OP_FREE).contains(&kind) {
+        return Err(DecodeError::Kind);
+    }
+    let flags = read_le16(buf, MV_DMA_OFF_FLAGS);
+    if flags & !MV_DMA_FLAG_NUM_SATURATED != 0 {
+        return Err(DecodeError::Flags);
+    }
+    if flags != 0 && !dma_is_queue(kind) {
+        return Err(DecodeError::Flags);
+    }
+    let dir = read_le16(buf, MV_DMA_OFF_DIR);
+    if dma_is_queue(kind) {
+        if dir != 0 {
+            return Err(DecodeError::Dir);
+        }
+    } else if dir > MV_DMA_DIR_NONE {
+        return Err(DecodeError::Dir);
+    }
+    if read_le32(buf, MV_DMA_OFF_RESERVED0) != 0
+        || read_le16(buf, MV_DMA_OFF_RESERVED1) != 0
+        || read_le16(buf, MV_DMA_OFF_RESERVED2) != 0
+    {
+        return Err(DecodeError::Pad);
+    }
+    let token = read_le64(buf, MV_DMA_OFF_TOKEN);
+    let idem = read_le64(buf, MV_DMA_OFF_IDEM);
+    if dma_is_queue(kind) {
+        if token == 0 || token > MV_DMA_ID_MAX {
+            return Err(DecodeError::Range);
+        }
+        if idem == 0 || idem > MV_DMA_ID_MAX {
+            return Err(DecodeError::Range);
+        }
+    } else if kind == MV_DMA_OP_UNMAP || kind == MV_DMA_OP_FREE {
+        // Releases carry token 0: userspace pairs them to
+        // a live mapping; any token here is misattribution.
+        if token != 0 {
+            return Err(DecodeError::Range);
+        }
+    } else if token == 0 || token > MV_DMA_ID_MAX {
+        return Err(DecodeError::Range);
+    }
+    let result = read_le_i32(buf, MV_DMA_OFF_RESULT);
+    if result != 0 && result != -1 {
+        return Err(DecodeError::Range);
+    }
+    Ok(Dma {
+        kind,
+        flags,
+        dir,
+        seq: read_le64(buf, MV_DMA_OFF_SEQ),
+        entry_ns: read_le64(buf, MV_DMA_OFF_ENTRY_NS),
+        exit_ns: read_le64(buf, MV_DMA_OFF_EXIT_NS),
+        token,
+        idem,
+        vdev_index: read_le32(buf, MV_DMA_OFF_VDEV),
+        queue_index: read_le16(buf, MV_DMA_OFF_QUEUE),
+        num_or_nents: read_le16(buf, MV_DMA_OFF_NUM),
+        result,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1278,6 +1538,147 @@ mod tests {
         assert_eq!(core::mem::offset_of!(CopyRecord, requested), 28);
         assert_eq!(core::mem::offset_of!(CopyRecord, effective), 36);
         assert_eq!(core::mem::offset_of!(CopyRecord, reason), 44);
+    }
+
+    #[test]
+    fn dma_size_and_offsets() {
+        assert_eq!(core::mem::size_of::<DmaRecord>(), 72);
+        assert_eq!(core::mem::offset_of!(DmaRecord, magic), 0);
+        assert_eq!(core::mem::offset_of!(DmaRecord, version), 4);
+        assert_eq!(core::mem::offset_of!(DmaRecord, kind), 6);
+        assert_eq!(core::mem::offset_of!(DmaRecord, flags), 8);
+        assert_eq!(core::mem::offset_of!(DmaRecord, dir), 10);
+        assert_eq!(core::mem::offset_of!(DmaRecord, seq), 12);
+        assert_eq!(core::mem::offset_of!(DmaRecord, entry_ns), 20);
+        assert_eq!(core::mem::offset_of!(DmaRecord, exit_ns), 28);
+        assert_eq!(core::mem::offset_of!(DmaRecord, token), 36);
+        assert_eq!(core::mem::offset_of!(DmaRecord, idem), 44);
+        assert_eq!(core::mem::offset_of!(DmaRecord, vdev_index), 52);
+        assert_eq!(core::mem::offset_of!(DmaRecord, queue_index), 56);
+        assert_eq!(core::mem::offset_of!(DmaRecord, num_or_nents), 58);
+        assert_eq!(core::mem::offset_of!(DmaRecord, result), 60);
+        assert_eq!(core::mem::offset_of!(DmaRecord, reserved0), 64);
+        assert_eq!(core::mem::offset_of!(DmaRecord, reserved1), 68);
+        assert_eq!(core::mem::offset_of!(DmaRecord, reserved2), 70);
+        assert_eq!(DmaRecord::LEN, MV_DMA_LEN);
+        assert_eq!(MV_DMA_MAGIC, 0x4D44_564D);
+        assert_eq!(&MV_DMA_MAGIC.to_le_bytes(), b"MVDM");
+    }
+
+    #[test]
+    fn dma_offset_usability_pins_values() {
+        // Usable iff below 4096 and 4-aligned; byte 0 is
+        // usable (virtio_device.index sits at byte 0).
+        assert_eq!(MV_DMA_OFF_MAX, 4096);
+        for off in [1, 2, 3, 5, 7, 4096, 4100, u64::MAX] {
+            assert!(!mv_dm_offset_usable(off), "{off} unusable");
+        }
+        for off in [0, 4, 32, 40, 4092] {
+            assert!(mv_dm_offset_usable(off), "{off} usable");
+        }
+    }
+
+    fn dma_queue_bytes() -> [u8; MV_DMA_LEN] {
+        let dm = Dma {
+            kind: MV_DMA_QUEUE_CREATE,
+            flags: 0,
+            dir: 0,
+            seq: 3,
+            entry_ns: 100,
+            exit_ns: 150,
+            token: 7,
+            idem: 2,
+            vdev_index: 0,
+            queue_index: 1,
+            num_or_nents: 256,
+            result: 0,
+        };
+        encode_dma(&dm)
+    }
+
+    fn dma_op_bytes() -> [u8; MV_DMA_LEN] {
+        let dm = Dma {
+            kind: MV_DMA_OP_MAP,
+            flags: 0,
+            dir: MV_DMA_DIR_TO_DEVICE,
+            seq: 4,
+            entry_ns: 200,
+            exit_ns: 260,
+            token: 9,
+            idem: 4096,
+            vdev_index: 0,
+            queue_index: 0,
+            num_or_nents: 0,
+            result: 0,
+        };
+        encode_dma(&dm)
+    }
+
+    #[test]
+    fn dma_roundtrip_decodes() {
+        let queue = decode_dma(&dma_queue_bytes()).expect("valid queue record");
+        assert_eq!(queue.kind, MV_DMA_QUEUE_CREATE);
+        assert_eq!((queue.token, queue.idem), (7, 2));
+        assert_eq!((queue.vdev_index, queue.queue_index), (0, 1));
+        assert_eq!(queue.num_or_nents, 256);
+        let op = decode_dma(&dma_op_bytes()).expect("valid op record");
+        assert_eq!(op.kind, MV_DMA_OP_MAP);
+        assert_eq!(op.dir, MV_DMA_DIR_TO_DEVICE);
+        assert_eq!((op.token, op.idem), (9, 4096));
+        // Releases carry token 0; saturation flags a
+        // queue record only.
+        let mut release = dma_op_bytes();
+        release[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2]
+            .copy_from_slice(&MV_DMA_OP_UNMAP.to_le_bytes());
+        release[MV_DMA_OFF_TOKEN..MV_DMA_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
+        decode_dma(&release).expect("token-0 release decodes");
+        let mut saturated = dma_queue_bytes();
+        saturated[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2]
+            .copy_from_slice(&MV_DMA_FLAG_NUM_SATURATED.to_le_bytes());
+        saturated[MV_DMA_OFF_NUM..MV_DMA_OFF_NUM + 2]
+            .copy_from_slice(&MV_DMA_NUM_SATURATED.to_le_bytes());
+        let record = decode_dma(&saturated).expect("saturated queue decodes");
+        assert_eq!(record.flags, MV_DMA_FLAG_NUM_SATURATED);
+        assert_eq!(record.num_or_nents, MV_DMA_NUM_SATURATED);
+    }
+
+    #[test]
+    fn dma_decode_rejects_misuse() {
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2].copy_from_slice(&8u16.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Kind));
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Flags));
+        let mut bad = dma_op_bytes();
+        bad[MV_DMA_OFF_FLAGS..MV_DMA_OFF_FLAGS + 2]
+            .copy_from_slice(&MV_DMA_FLAG_NUM_SATURATED.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Flags));
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_DIR..MV_DMA_OFF_DIR + 2].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Dir));
+        let mut bad = dma_op_bytes();
+        bad[MV_DMA_OFF_DIR..MV_DMA_OFF_DIR + 2].copy_from_slice(&4u16.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Dir));
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_TOKEN..MV_DMA_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Range));
+        let mut bad = dma_op_bytes();
+        bad[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2].copy_from_slice(&MV_DMA_OP_FREE.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Range));
+        let mut bad = dma_op_bytes();
+        bad[MV_DMA_OFF_RESULT..MV_DMA_OFF_RESULT + 4].copy_from_slice(&1i32.to_le_bytes());
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Range));
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_RESERVED1] = 1;
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Pad));
+        assert_eq!(
+            decode_dma(&dma_queue_bytes()[..71]),
+            Err(DecodeError::Short)
+        );
+        let mut long = [0u8; MV_DMA_LEN + 1];
+        long[..MV_DMA_LEN].copy_from_slice(&dma_queue_bytes());
+        assert_eq!(decode_dma(&long), Err(DecodeError::Long));
     }
 
     #[test]

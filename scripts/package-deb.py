@@ -96,6 +96,7 @@ BPF_OBJECTS = (
     "conversion_journal.bpf.o",
     "direct_map.bpf.o",
     "lifetimes.bpf.o",
+    "dma.bpf.o",
 )
 
 CLOSURE_LIB = "libgcc_s.so.1"

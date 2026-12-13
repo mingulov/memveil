@@ -1,3 +1,4 @@
 linux-x86_64-7.0-reference.json
 linux-x86_64-6plus-reference.json
 linux-7.0.14-x86-lifetimes-snp.json
+linux-7.0.14-x86-dma-ordinary.json

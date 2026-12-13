@@ -112,37 +112,85 @@
     "device_filter": "Device filtering cannot hide global conversion or policy evidence; invalid combinations refuse with reason."
   },
   "request_refusals": {
-    "conversion-journal": {"exit": 3, "reason": "Parses; refuses as having no record channel."},
-    "conversion-observe": {"exit": 3, "reason": "Parses; refuses as having no record channel."},
-    "planned-exposure": {"exit": 3, "reason": "Parses; refuses as having no record channel until the adapter ships.", "applies_to": ["object-lifetimes", "dma-paths", "shared-buffers", "host-interfaces"]}
+    "conversion-journal": {
+      "exit": 3,
+      "reason": "Parses; refuses as having no record channel."
+    },
+    "conversion-observe": {
+      "exit": 3,
+      "reason": "Parses; refuses as having no record channel."
+    },
+    "planned-exposure": {
+      "exit": 3,
+      "reason": "Parses; refuses as having no record channel until the adapter ships.",
+      "applies_to": [
+        "object-lifetimes",
+        "dma-paths",
+        "shared-buffers",
+        "host-interfaces"
+      ]
+    }
   },
   "platforms": [
     {
       "cell": "ordinary-linux",
       "class": "ordinary",
       "status": "available",
-      "for_capabilities": ["attempt-trace", "mapping-lifecycle", "copy-actual", "census", "mapping-inventory"],
+      "for_capabilities": [
+        "attempt-trace",
+        "mapping-lifecycle",
+        "copy-actual",
+        "census",
+        "mapping-inventory"
+      ],
       "note": "Hardened ordinary preview only; ordinary evidence never qualifies confidential-guest claims."
     },
     {
       "cell": "sev-snp",
       "class": "confidential",
       "status": "required-unproven",
-      "for_capabilities": ["conversion-journal", "census", "object-lifetimes", "dma-paths", "shared-buffers", "host-interfaces", "mapping-inventory", "exposure-context"],
+      "for_capabilities": [
+        "conversion-journal",
+        "census",
+        "object-lifetimes",
+        "dma-paths",
+        "shared-buffers",
+        "host-interfaces",
+        "mapping-inventory",
+        "exposure-context"
+      ],
       "note": "No admitted cell selected; needs exact image/config/BTF identity plus safe-attachment proof before any live claim."
     },
     {
       "cell": "tdx-standalone",
       "class": "confidential",
       "status": "required-unproven",
-      "for_capabilities": ["conversion-journal", "census", "object-lifetimes", "dma-paths", "shared-buffers", "host-interfaces", "mapping-inventory", "exposure-context"],
+      "for_capabilities": [
+        "conversion-journal",
+        "census",
+        "object-lifetimes",
+        "dma-paths",
+        "shared-buffers",
+        "host-interfaces",
+        "mapping-inventory",
+        "exposure-context"
+      ],
       "note": "Distinct TDX semantics; one SNP run cannot qualify TDX. No admitted cell selected."
     },
     {
       "cell": "hyper-v",
       "class": "confidential",
       "status": "required-unproven",
-      "for_capabilities": ["conversion-journal", "census", "object-lifetimes", "dma-paths", "shared-buffers", "host-interfaces", "mapping-inventory", "exposure-context"],
+      "for_capabilities": [
+        "conversion-journal",
+        "census",
+        "object-lifetimes",
+        "dma-paths",
+        "shared-buffers",
+        "host-interfaces",
+        "mapping-inventory",
+        "exposure-context"
+      ],
       "note": "Includes the relevant paravisor topology; host-facing and paravisor peers stay distinct. No admitted cell selected."
     }
   ],
@@ -269,41 +317,161 @@
     }
   ],
   "source_reasons": [
-    {"code": "none", "meaning": "No residual reason; the source is available."},
-    {"code": "channel-not-recorded", "meaning": "A channel the sweep counts did not run in this capture."},
-    {"code": "adapter-unimplemented", "meaning": "No adapter exists yet; the capability is planned or reserved and refuses when requested."},
-    {"code": "no-safe-source", "meaning": "Reviewed kernel sources expose no safe observation point for this entry."},
-    {"code": "lease-pending", "meaning": "Proof needs a real-cell lease that is not assigned; planning grants no lease."},
-    {"code": "access-denied", "meaning": "Attachment or readout was refused by the platform (lockdown, permissions, hardening)."},
-    {"code": "hook-absent", "meaning": "The expected hook or tracepoint does not exist on this kernel."},
-    {"code": "cell-unselected", "meaning": "No exact platform cell is admitted for this entry yet."},
-    {"code": "quarantined", "meaning": "Evidence exists but is held out of findings pending safety review."},
-    {"code": "not-applicable-platform", "meaning": "A catalog reason explains why this platform cannot produce the entry; absence of events alone never qualifies."}
+    {
+      "code": "none",
+      "meaning": "No residual reason; the source is available."
+    },
+    {
+      "code": "channel-not-recorded",
+      "meaning": "A channel the sweep counts did not run in this capture."
+    },
+    {
+      "code": "adapter-unimplemented",
+      "meaning": "No adapter exists yet; the capability is planned or reserved and refuses when requested."
+    },
+    {
+      "code": "no-safe-source",
+      "meaning": "Reviewed kernel sources expose no safe observation point for this entry."
+    },
+    {
+      "code": "lease-pending",
+      "meaning": "Proof needs a real-cell lease that is not assigned; planning grants no lease."
+    },
+    {
+      "code": "access-denied",
+      "meaning": "Attachment or readout was refused by the platform (lockdown, permissions, hardening)."
+    },
+    {
+      "code": "hook-absent",
+      "meaning": "The expected hook or tracepoint does not exist on this kernel."
+    },
+    {
+      "code": "cell-unselected",
+      "meaning": "No exact platform cell is admitted for this entry yet."
+    },
+    {
+      "code": "quarantined",
+      "meaning": "Evidence exists but is held out of findings pending safety review."
+    },
+    {
+      "code": "not-applicable-platform",
+      "meaning": "A catalog reason explains why this platform cannot produce the entry; absence of events alone never qualifies."
+    }
   ],
   "vocabularies": {
     "frozen": {
-      "semantics": ["request", "result", "inventory", "lifecycle", "state", "native_rejection"],
-      "phase": ["boot", "pre_attach", "observed"],
-      "source_status": ["available", "partial", "unavailable", "not_applicable", "disabled"],
-      "policy_result": ["conforms", "deviates_known", "violates", "inconclusive", "unavailable"],
-      "compatibility": ["compatible", "incompatible", "unavailable"],
-      "atomicity": ["atomic", "interval", "unknown"],
-      "clock_domains": ["guest_monotonic_active", "guest_boottime_elapsed", "external_trusted_interval"],
-      "address_namespaces": ["guest_virtual", "guest_physical", "session_token", "interface_register", "channel_relid", "not_applicable"],
-      "object_classes": ["queue", "buffer", "channel", "mapping", "heap_object"],
-      "lifecycle_statuses": ["created", "live", "released", "quarantined", "unknown"],
-      "subject_classes": ["guest-kernel-memory-management", "guest-direct-map", "guest-kernel-allocator", "guest-driver-virtio", "guest-driver-dma", "guest-kernel-cc-platform", "guest-kernel-vmbus", "guest-configuration", "capture-evidence"],
-      "peer_classes": ["none-observed", "host-device", "device-or-subsystem", "device", "host-hypervisor", "host-tdx-module", "host-or-paravisor"],
-      "units": ["bytes", "count", "unknown"]
+      "semantics": [
+        "request",
+        "result",
+        "inventory",
+        "lifecycle",
+        "state",
+        "native_rejection"
+      ],
+      "phase": [
+        "boot",
+        "pre_attach",
+        "observed"
+      ],
+      "source_status": [
+        "available",
+        "partial",
+        "unavailable",
+        "not_applicable",
+        "disabled"
+      ],
+      "policy_result": [
+        "conforms",
+        "deviates_known",
+        "violates",
+        "inconclusive",
+        "unavailable"
+      ],
+      "compatibility": [
+        "compatible",
+        "incompatible",
+        "unavailable"
+      ],
+      "atomicity": [
+        "atomic",
+        "interval",
+        "unknown"
+      ],
+      "clock_domains": [
+        "guest_monotonic_active",
+        "guest_boottime_elapsed",
+        "external_trusted_interval"
+      ],
+      "address_namespaces": [
+        "guest_virtual",
+        "guest_physical",
+        "session_token",
+        "interface_register",
+        "channel_relid",
+        "not_applicable"
+      ],
+      "object_classes": [
+        "queue",
+        "buffer",
+        "channel",
+        "mapping",
+        "heap_object"
+      ],
+      "lifecycle_statuses": [
+        "created",
+        "live",
+        "released",
+        "quarantined",
+        "unknown"
+      ],
+      "subject_classes": [
+        "guest-kernel-memory-management",
+        "guest-direct-map",
+        "guest-kernel-allocator",
+        "guest-driver-virtio",
+        "guest-driver-dma",
+        "guest-kernel-cc-platform",
+        "guest-kernel-vmbus",
+        "guest-configuration",
+        "capture-evidence"
+      ],
+      "peer_classes": [
+        "none-observed",
+        "host-device",
+        "device-or-subsystem",
+        "device",
+        "host-hypervisor",
+        "host-tdx-module",
+        "host-or-paravisor"
+      ],
+      "units": [
+        "bytes",
+        "count",
+        "unknown"
+      ]
     },
     "deferred": {
-      "kinds": {"rule": "Freezes from admitted sources during adapter implementation; unknown kinds refuse. Never invented by adapters."},
-      "object_states": {"rule": "Freezes from admitted sources during adapter implementation; the identity producer owns the values."},
-      "scopes": {"rule": "Freezes from admitted sources during adapter implementation; scan and comparison scopes stay distinct."},
-      "null_reasons": {"rule": "Freezes with the 0.3.0 schemas; reason codes are a closed slug set."},
-      "directions": {"rule": "Freezes from admitted sources during adapter implementation; CPU-copy direction stays a separate dimension."},
-      "caller_classes": {"rule": "Freezes from admitted sources during adapter implementation; sanitized classes only, never raw addresses."},
-      "counters": {"rule": "Freezes from admitted sources during adapter implementation; each counter names its scope and epoch."}
+      "kinds": {
+        "rule": "Freezes from admitted sources during adapter implementation; unknown kinds refuse. Never invented by adapters."
+      },
+      "object_states": {
+        "rule": "Freezes from admitted sources during adapter implementation; the identity producer owns the values."
+      },
+      "scopes": {
+        "rule": "Freezes from admitted sources during adapter implementation; scan and comparison scopes stay distinct."
+      },
+      "null_reasons": {
+        "rule": "Freezes with the 0.3.0 schemas; reason codes are a closed slug set."
+      },
+      "directions": {
+        "rule": "Freezes from admitted sources during adapter implementation; CPU-copy direction stays a separate dimension."
+      },
+      "caller_classes": {
+        "rule": "Freezes from admitted sources during adapter implementation; sanitized classes only, never raw addresses."
+      },
+      "counters": {
+        "rule": "Freezes from admitted sources during adapter implementation; each counter names its scope and epoch."
+      }
     },
     "revision_rule": "Frozen lists change only by catalog revision with a version bump; adapters select from frozen lists or wait for the deferred freeze."
   },
@@ -317,114 +485,594 @@
   "records": {
     "CoverageSource": {
       "fields": [
-        {"name": "source_id", "optional": false, "nullable": false, "type": "label", "notes": "Catalog source entry this record describes."},
-        {"name": "capability", "optional": false, "nullable": false, "type": "label", "notes": "Owning capability id."},
-        {"name": "profile_id", "optional": false, "nullable": false, "type": "string", "notes": "Semantic profile that admitted the source."},
-        {"name": "subject_id", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies frozen subject classes."},
-        {"name": "platform_cell", "optional": false, "nullable": false, "type": "label", "notes": "Exact admitted cell; never a bare release string."},
-        {"name": "address_namespace", "optional": false, "nullable": false, "type": "label", "notes": "Namespace of every address-like field from this source."},
-        {"name": "phase", "optional": false, "nullable": false, "type": "enum", "notes": "One of boot, pre_attach, observed."},
-        {"name": "status", "optional": false, "nullable": false, "type": "enum", "notes": "One of available, partial, unavailable, not_applicable, disabled."},
-        {"name": "reason", "optional": false, "nullable": false, "type": "label", "notes": "Source-reason code; required even when available."},
-        {"name": "window", "optional": false, "nullable": false, "type": "object", "notes": "Observed interval this status covers."},
-        {"name": "quality", "optional": false, "nullable": false, "type": "object", "notes": "Independent detail, aggregate, identity, baseline and terminal quality."}
+        {
+          "name": "source_id",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Catalog source entry this record describes."
+        },
+        {
+          "name": "capability",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Owning capability id."
+        },
+        {
+          "name": "profile_id",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Semantic profile that admitted the source."
+        },
+        {
+          "name": "subject_id",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies frozen subject classes."
+        },
+        {
+          "name": "platform_cell",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Exact admitted cell; never a bare release string."
+        },
+        {
+          "name": "address_namespace",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Namespace of every address-like field from this source."
+        },
+        {
+          "name": "phase",
+          "optional": false,
+          "nullable": false,
+          "type": "enum",
+          "notes": "One of boot, pre_attach, observed."
+        },
+        {
+          "name": "status",
+          "optional": false,
+          "nullable": false,
+          "type": "enum",
+          "notes": "One of available, partial, unavailable, not_applicable, disabled."
+        },
+        {
+          "name": "reason",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Source-reason code; required even when available."
+        },
+        {
+          "name": "window",
+          "optional": false,
+          "nullable": false,
+          "type": "object",
+          "notes": "Observed interval this status covers."
+        },
+        {
+          "name": "quality",
+          "optional": false,
+          "nullable": false,
+          "type": "object",
+          "notes": "Independent detail, aggregate, identity, baseline and terminal quality."
+        }
       ]
     },
     "ExposureFact": {
       "fields": [
-        {"name": "evidence_id", "optional": false, "nullable": false, "type": "string", "notes": "Session-unique evidence handle."},
-        {"name": "source_id", "optional": false, "nullable": false, "type": "label", "notes": "Catalog source entry."},
-        {"name": "epoch", "optional": false, "nullable": false, "type": "u64", "notes": "Measurement epoch; resets break comparability."},
-        {"name": "operation_id", "optional": false, "nullable": false, "type": "string", "notes": "Operation handle; exists before any object token."},
-        {"name": "parent_operation_id", "optional": true, "nullable": true, "type": "string", "notes": "Absent for top-level operations; null with reason when the parent is unknown."},
-        {"name": "kind", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies deferred kinds; unknown kinds refuse."},
-        {"name": "direction", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies deferred directions; CPU-copy direction stays separate."},
-        {"name": "object_token", "optional": true, "nullable": true, "type": "string", "notes": "Absent when no object is involved; null with reason when the token is unknown. Never a physical address."},
-        {"name": "generation", "optional": false, "nullable": false, "type": "u64", "notes": "Token generation; reuse starts a new lineage."},
-        {"name": "offset", "optional": false, "nullable": false, "type": "u64", "notes": "Byte offset in the source namespace."},
-        {"name": "length_bytes", "optional": false, "nullable": false, "type": "u64", "notes": "Requested length; effective length stays separate."},
-        {"name": "native_result", "optional": false, "nullable": true, "type": "s64", "notes": "Always present; null with reason when unobservable."},
-        {"name": "caller_class", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies deferred caller classes; never a raw address."},
-        {"name": "peer_class", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies frozen peer classes."},
-        {"name": "clock_domain", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies clock_domains; no clock silently replaces another."},
-        {"name": "observed_interval", "optional": false, "nullable": false, "type": "object", "notes": "Start/end in the stated clock domain with uncertainty."},
-        {"name": "semantics", "optional": false, "nullable": false, "type": "enum", "notes": "One of request, result, inventory, lifecycle, state, native_rejection; absent capability never promotes a record to a stronger class."},
-        {"name": "quality", "optional": false, "nullable": false, "type": "object", "notes": "Per-record quality; loss stays visible."}
+        {
+          "name": "evidence_id",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Session-unique evidence handle."
+        },
+        {
+          "name": "source_id",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Catalog source entry."
+        },
+        {
+          "name": "epoch",
+          "optional": false,
+          "nullable": false,
+          "type": "u64",
+          "notes": "Measurement epoch; resets break comparability."
+        },
+        {
+          "name": "operation_id",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Operation handle; exists before any object token."
+        },
+        {
+          "name": "parent_operation_id",
+          "optional": true,
+          "nullable": true,
+          "type": "string",
+          "notes": "Absent for top-level operations; null with reason when the parent is unknown."
+        },
+        {
+          "name": "kind",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies deferred kinds; unknown kinds refuse."
+        },
+        {
+          "name": "direction",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies deferred directions; CPU-copy direction stays separate."
+        },
+        {
+          "name": "object_token",
+          "optional": true,
+          "nullable": true,
+          "type": "string",
+          "notes": "Absent when no object is involved; null with reason when the token is unknown. Never a physical address."
+        },
+        {
+          "name": "generation",
+          "optional": false,
+          "nullable": false,
+          "type": "u64",
+          "notes": "Token generation; reuse starts a new lineage."
+        },
+        {
+          "name": "offset",
+          "optional": false,
+          "nullable": false,
+          "type": "u64",
+          "notes": "Byte offset in the source namespace."
+        },
+        {
+          "name": "length_bytes",
+          "optional": false,
+          "nullable": false,
+          "type": "u64",
+          "notes": "Requested length; effective length stays separate."
+        },
+        {
+          "name": "native_result",
+          "optional": false,
+          "nullable": true,
+          "type": "s64",
+          "notes": "Always present; null with reason when unobservable."
+        },
+        {
+          "name": "caller_class",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies deferred caller classes; never a raw address."
+        },
+        {
+          "name": "peer_class",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies frozen peer classes."
+        },
+        {
+          "name": "clock_domain",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies clock_domains; no clock silently replaces another."
+        },
+        {
+          "name": "observed_interval",
+          "optional": false,
+          "nullable": false,
+          "type": "object",
+          "notes": "Start/end in the stated clock domain with uncertainty."
+        },
+        {
+          "name": "semantics",
+          "optional": false,
+          "nullable": false,
+          "type": "enum",
+          "notes": "One of request, result, inventory, lifecycle, state, native_rejection; absent capability never promotes a record to a stronger class."
+        },
+        {
+          "name": "quality",
+          "optional": false,
+          "nullable": false,
+          "type": "object",
+          "notes": "Per-record quality; loss stays visible."
+        }
       ]
     },
     "ExposureObject": {
       "fields": [
-        {"name": "object_token", "optional": false, "nullable": false, "type": "string", "notes": "Session-local token; never a physical address."},
-        {"name": "generation", "optional": false, "nullable": false, "type": "u64", "notes": "Lineage generation; intervals split and merge only within one lineage."},
-        {"name": "object_class", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies frozen object classes."},
-        {"name": "namespace", "optional": false, "nullable": false, "type": "label", "notes": "Address namespace of the token."},
-        {"name": "origin_source", "optional": false, "nullable": false, "type": "label", "notes": "Catalog source that first observed the object."},
-        {"name": "lifecycle_status", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies frozen lifecycle statuses."},
-        {"name": "state", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies deferred object states; unresolved stays explicit with evidence."},
-        {"name": "state_evidence", "optional": false, "nullable": false, "type": "array", "notes": "Evidence ids supporting the state claim."},
-        {"name": "expected_boundary", "optional": true, "nullable": false, "type": "object", "notes": "Admitted revert boundary or declared duration. Absent when no obligation applies; never null."},
-        {"name": "uncertainty", "optional": false, "nullable": false, "type": "object", "notes": "Explicit gaps: alias, reuse, loss, missed events."}
+        {
+          "name": "object_token",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Session-local token; never a physical address."
+        },
+        {
+          "name": "generation",
+          "optional": false,
+          "nullable": false,
+          "type": "u64",
+          "notes": "Lineage generation; intervals split and merge only within one lineage."
+        },
+        {
+          "name": "object_class",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies frozen object classes."
+        },
+        {
+          "name": "namespace",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Address namespace of the token."
+        },
+        {
+          "name": "origin_source",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Catalog source that first observed the object."
+        },
+        {
+          "name": "lifecycle_status",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies frozen lifecycle statuses."
+        },
+        {
+          "name": "state",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies deferred object states; unresolved stays explicit with evidence."
+        },
+        {
+          "name": "state_evidence",
+          "optional": false,
+          "nullable": false,
+          "type": "array",
+          "notes": "Evidence ids supporting the state claim."
+        },
+        {
+          "name": "expected_boundary",
+          "optional": true,
+          "nullable": false,
+          "type": "object",
+          "notes": "Admitted revert boundary or declared duration. Absent when no obligation applies; never null."
+        },
+        {
+          "name": "uncertainty",
+          "optional": false,
+          "nullable": false,
+          "type": "object",
+          "notes": "Explicit gaps: alias, reuse, loss, missed events."
+        }
       ]
     },
     "BaselineSample": {
       "fields": [
-        {"name": "sample_id", "optional": false, "nullable": false, "type": "string", "notes": "Session-unique sample handle."},
-        {"name": "source_id", "optional": false, "nullable": false, "type": "label", "notes": "Catalog source entry."},
-        {"name": "start_time", "optional": false, "nullable": false, "type": "u64", "notes": "Sample start in the stated clock domain."},
-        {"name": "end_time", "optional": false, "nullable": false, "type": "u64", "notes": "Sample end; samples are interval-valued, never atomic graphs by totals alone."},
-        {"name": "scope", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies deferred scopes; names the scanned scope."},
-        {"name": "counts", "optional": false, "nullable": false, "type": "object", "notes": "Observed counts keyed by vocabularies deferred counter name."},
-        {"name": "units", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies frozen units; unknown units disable ratio rules."},
-        {"name": "visited", "optional": false, "nullable": false, "type": "u64", "notes": "Entries visited by the scan."},
-        {"name": "returned", "optional": false, "nullable": false, "type": "u64", "notes": "Records returned; bounded separately from visited."},
-        {"name": "bounded", "optional": false, "nullable": false, "type": "boolean", "notes": "True when the scan hit a bound and the result is explicitly partial."},
-        {"name": "atomicity", "optional": false, "nullable": false, "type": "label", "notes": "Atomic, interval or unknown; unproved atomicity stays interval."},
-        {"name": "quality", "optional": false, "nullable": false, "type": "object", "notes": "Per-sample quality."}
+        {
+          "name": "sample_id",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Session-unique sample handle."
+        },
+        {
+          "name": "source_id",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Catalog source entry."
+        },
+        {
+          "name": "start_time",
+          "optional": false,
+          "nullable": false,
+          "type": "u64",
+          "notes": "Sample start in the stated clock domain."
+        },
+        {
+          "name": "end_time",
+          "optional": false,
+          "nullable": false,
+          "type": "u64",
+          "notes": "Sample end; samples are interval-valued, never atomic graphs by totals alone."
+        },
+        {
+          "name": "scope",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies deferred scopes; names the scanned scope."
+        },
+        {
+          "name": "counts",
+          "optional": false,
+          "nullable": false,
+          "type": "object",
+          "notes": "Observed counts keyed by vocabularies deferred counter name."
+        },
+        {
+          "name": "units",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies frozen units; unknown units disable ratio rules."
+        },
+        {
+          "name": "visited",
+          "optional": false,
+          "nullable": false,
+          "type": "u64",
+          "notes": "Entries visited by the scan."
+        },
+        {
+          "name": "returned",
+          "optional": false,
+          "nullable": false,
+          "type": "u64",
+          "notes": "Records returned; bounded separately from visited."
+        },
+        {
+          "name": "bounded",
+          "optional": false,
+          "nullable": false,
+          "type": "boolean",
+          "notes": "True when the scan hit a bound and the result is explicitly partial."
+        },
+        {
+          "name": "atomicity",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Atomic, interval or unknown; unproved atomicity stays interval."
+        },
+        {
+          "name": "quality",
+          "optional": false,
+          "nullable": false,
+          "type": "object",
+          "notes": "Per-sample quality."
+        }
       ]
     },
     "PolicyResult": {
       "fields": [
-        {"name": "rule_id", "optional": false, "nullable": false, "type": "string", "notes": "Stable authored rule id."},
-        {"name": "scope_id", "optional": false, "nullable": false, "type": "string", "notes": "Scope the rule was evaluated against."},
-        {"name": "result", "optional": false, "nullable": false, "type": "enum", "notes": "One of conforms, deviates_known, violates, inconclusive, unavailable."},
-        {"name": "evidence_ids", "optional": false, "nullable": false, "type": "array", "notes": "Evidence supporting this result."},
-        {"name": "missing_sources", "optional": false, "nullable": false, "type": "array", "notes": "Required sources without usable evidence (absent or unusable)."},
-        {"name": "detail_gaps", "optional": false, "nullable": false, "type": "array", "notes": "Sources the rule reasons over that lack complete detail evidence."},
-        {"name": "exceptions_applied", "optional": false, "nullable": false, "type": "array", "notes": "Bounded exceptions that applied, each naming its rule."},
-        {"name": "clock_domain", "optional": false, "nullable": false, "type": "label", "notes": "Clock domain of the temporal evaluation."},
-        {"name": "reason", "optional": false, "nullable": false, "type": "string", "notes": "Human-readable rule/outcome explanation with a next investigation."}
+        {
+          "name": "rule_id",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Stable authored rule id."
+        },
+        {
+          "name": "scope_id",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Scope the rule was evaluated against."
+        },
+        {
+          "name": "result",
+          "optional": false,
+          "nullable": false,
+          "type": "enum",
+          "notes": "One of conforms, deviates_known, violates, inconclusive, unavailable."
+        },
+        {
+          "name": "evidence_ids",
+          "optional": false,
+          "nullable": false,
+          "type": "array",
+          "notes": "Evidence supporting this result."
+        },
+        {
+          "name": "missing_sources",
+          "optional": false,
+          "nullable": false,
+          "type": "array",
+          "notes": "Required sources without usable evidence (absent or unusable)."
+        },
+        {
+          "name": "detail_gaps",
+          "optional": false,
+          "nullable": false,
+          "type": "array",
+          "notes": "Sources the rule reasons over that lack complete detail evidence."
+        },
+        {
+          "name": "exceptions_applied",
+          "optional": false,
+          "nullable": false,
+          "type": "array",
+          "notes": "Bounded exceptions that applied, each naming its rule."
+        },
+        {
+          "name": "clock_domain",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Clock domain of the temporal evaluation."
+        },
+        {
+          "name": "reason",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Human-readable rule/outcome explanation with a next investigation."
+        }
       ]
     },
     "ComparisonResult": {
       "fields": [
-        {"name": "metric_id", "optional": false, "nullable": false, "type": "string", "notes": "Compared metric."},
-        {"name": "compatibility", "optional": false, "nullable": false, "type": "enum", "notes": "One of compatible, incompatible, unavailable."},
-        {"name": "reason", "optional": false, "nullable": false, "type": "string", "notes": "Per-metric compatibility reason; no numeric delta for incompatible metrics."},
-        {"name": "left_evidence", "optional": false, "nullable": false, "type": "string", "notes": "Left-capture evidence handle."},
-        {"name": "right_evidence", "optional": false, "nullable": false, "type": "string", "notes": "Right-capture evidence handle."},
-        {"name": "delta", "optional": true, "nullable": true, "type": "s64", "notes": "Absent for incompatible metrics; null with reason when compatible but uncomputable."},
-        {"name": "unit", "optional": false, "nullable": false, "type": "label", "notes": "Delta unit."},
-        {"name": "scope", "optional": false, "nullable": false, "type": "label", "notes": "Vocabularies deferred scopes; compatibility-checked before use."},
-        {"name": "quality", "optional": false, "nullable": false, "type": "object", "notes": "Per-comparison quality."}
+        {
+          "name": "metric_id",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Compared metric."
+        },
+        {
+          "name": "compatibility",
+          "optional": false,
+          "nullable": false,
+          "type": "enum",
+          "notes": "One of compatible, incompatible, unavailable."
+        },
+        {
+          "name": "reason",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Per-metric compatibility reason; no numeric delta for incompatible metrics."
+        },
+        {
+          "name": "left_evidence",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Left-capture evidence handle."
+        },
+        {
+          "name": "right_evidence",
+          "optional": false,
+          "nullable": false,
+          "type": "string",
+          "notes": "Right-capture evidence handle."
+        },
+        {
+          "name": "delta",
+          "optional": true,
+          "nullable": true,
+          "type": "s64",
+          "notes": "Absent for incompatible metrics; null with reason when compatible but uncomputable."
+        },
+        {
+          "name": "unit",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Delta unit."
+        },
+        {
+          "name": "scope",
+          "optional": false,
+          "nullable": false,
+          "type": "label",
+          "notes": "Vocabularies deferred scopes; compatibility-checked before use."
+        },
+        {
+          "name": "quality",
+          "optional": false,
+          "nullable": false,
+          "type": "object",
+          "notes": "Per-comparison quality."
+        }
       ]
     }
   },
-  "quality_dimensions": ["detail", "aggregate", "identity", "baseline", "terminal"],
+  "quality_dimensions": [
+    "detail",
+    "aggregate",
+    "identity",
+    "baseline",
+    "terminal"
+  ],
   "schema_reservations": [
-    {"family": "session", "version": "0.3.0", "carries": "exposure records", "schema_file": true, "accepted": false, "produced": false},
-    {"family": "event", "version": "0.3.0", "carries": "exposure records", "schema_file": true, "accepted": false, "produced": false},
-    {"family": "report", "version": "0.3.0", "carries": "exposure records", "schema_file": true, "accepted": false, "produced": false},
-    {"family": "policy", "version": "0.1.0", "carries": "authored policy files (standalone)", "schema_file": true, "accepted": false, "produced": false}
+    {
+      "family": "session",
+      "version": "0.3.0",
+      "carries": "exposure records",
+      "schema_file": true,
+      "accepted": false,
+      "produced": false
+    },
+    {
+      "family": "event",
+      "version": "0.3.0",
+      "carries": "exposure records",
+      "schema_file": true,
+      "accepted": false,
+      "produced": false
+    },
+    {
+      "family": "report",
+      "version": "0.3.0",
+      "carries": "exposure records",
+      "schema_file": true,
+      "accepted": false,
+      "produced": false
+    },
+    {
+      "family": "policy",
+      "version": "0.1.0",
+      "carries": "authored policy files (standalone)",
+      "schema_file": true,
+      "accepted": false,
+      "produced": false
+    }
   ],
   "exit_table": [
-    {"condition": "Invalid capture, invalid policy/schema, unsafe output or comparison inputs", "exit": 2, "result": "No repaired or guessed result."},
-    {"condition": "Explicit required collection unavailable", "exit": 3, "result": "Explain the missing capability."},
-    {"condition": "Recovered unfinalized capture", "exit": 4, "result": "Findings may be shown but recovery stays partial regardless of policy flags."},
-    {"condition": "Valid finalized ordinary report, including with policy and no strict flag", "exit": 0, "result": "Show independent quality and policy fields."},
-    {"condition": "Valid finalized strict policy result, a proved policy violation", "exit": 5, "result": "Retain gaps and known findings."},
-    {"condition": "Valid finalized strict result without violation but required evidence incomplete", "exit": 4, "result": "Never conforms."},
-    {"condition": "Valid finalized strict result, required scope complete and no violation", "exit": 0, "result": "Conforms or explicitly permitted deviates_known."},
-    {"condition": "Comparison with incompatible requested metrics", "exit": 4, "result": "Per-metric reasons; no numeric delta for those metrics."}
+    {
+      "condition": "Invalid capture, invalid policy/schema, unsafe output or comparison inputs",
+      "exit": 2,
+      "result": "No repaired or guessed result."
+    },
+    {
+      "condition": "Explicit required collection unavailable",
+      "exit": 3,
+      "result": "Explain the missing capability."
+    },
+    {
+      "condition": "Recovered unfinalized capture",
+      "exit": 4,
+      "result": "Findings may be shown but recovery stays partial regardless of policy flags."
+    },
+    {
+      "condition": "Valid finalized ordinary report, including with policy and no strict flag",
+      "exit": 0,
+      "result": "Show independent quality and policy fields."
+    },
+    {
+      "condition": "Valid finalized strict policy result, a proved policy violation",
+      "exit": 5,
+      "result": "Retain gaps and known findings."
+    },
+    {
+      "condition": "Valid finalized strict result without violation but required evidence incomplete",
+      "exit": 4,
+      "result": "Never conforms."
+    },
+    {
+      "condition": "Valid finalized strict result, required scope complete and no violation",
+      "exit": 0,
+      "result": "Conforms or explicitly permitted deviates_known."
+    },
+    {
+      "condition": "Comparison with incompatible requested metrics",
+      "exit": 4,
+      "result": "Per-metric reasons; no numeric delta for those metrics."
+    }
   ],
   "scenarios": [
     {
@@ -1844,6 +2492,75 @@
           "p10-host"
         ],
         "note": "Superseded by the shipped object-lifetimes adapter: the capability now admits with test evidence, so the no-record-channel premise no longer holds; the refusal gate pins the remaining unwired ids plus the two lifetimes successor codes."
+      },
+      {
+        "key": "dma-paths-dma-virtio-paths-ordinary-linux-7.2-pos",
+        "revision": 1,
+        "id": "dma-paths-dma-virtio-paths-ordinary-linux-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "dma-paths",
+        "source": "dma-virtio-paths",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Admitted ordinary positive: owned queue bind/teardown, bounced and direct outer completions, coherent cycles, and a silent-device window vs the oracle ledger; every outer op pairs with its attempt or mints direct, never dropped, and failures resolve without a live mapping.",
+        "evidence": {
+          "workload": "owned virtio bind/unbind, oracle-driven outer completions (bounced, direct, coherent), and a quiesced-window silent-device case inside the admitted ordinary guest with the exposure oracle modules armed",
+          "oracle": "oracle sysfs ledgers plus the native guest ledger, never the collector"
+        }
+      },
+      {
+        "key": "dma-paths-dma-virtio-paths-ordinary-linux-7.2-refuse-binding",
+        "revision": 1,
+        "id": "dma-paths-dma-virtio-paths-ordinary-linux-7.2-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "dma-paths",
+        "source": "dma-virtio-paths",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "dma_profile_not_admitted"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Default selection refuses at the binding leg: no reference profile declares the capability. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "record --capability dma-paths with default profiles, standalone and mixed with conversion-journal on the ordinary host",
+          "oracle": "typed exit-3 judge with the binding code, no output, no attach, beside the attempt positive control"
+        }
+      },
+      {
+        "key": "dma-paths-dma-virtio-paths-ordinary-linux-7.2-over-budget",
+        "revision": 1,
+        "id": "dma-paths-dma-virtio-paths-ordinary-linux-7.2-over-budget-r1",
+        "supersedes": null,
+        "capability": "dma-paths",
+        "source": "dma-virtio-paths",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "over-budget",
+        "expected": {
+          "verdict": "refusal",
+          "code": "aggregate-over-budget"
+        },
+        "runner": [
+          "p10-host",
+          "offline"
+        ],
+        "note": "The harness enters shared collector startup below admission with ordinary, journal, lifetimes, and dma selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
+        "evidence": {
+          "workload": "all-loader selection with declared over-budget charges",
+          "oracle": "guard accounting record plus loader-marker timeline"
+        }
       }
     ],
     "reservations": {
@@ -1888,7 +2605,9 @@
           "directmap_percpu_bytes_per_cpu": 0,
           "lifetimes_maps_nonpercpu": 9044216,
           "lifetimes_percpu_bytes_per_cpu": 8,
-          "note": "Near 89.9 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one."
+          "dma_maps_nonpercpu": 8945996,
+          "dma_percpu_bytes_per_cpu": 8,
+          "note": "Near 98.5 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one."
         }
       }
     },

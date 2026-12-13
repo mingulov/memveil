@@ -450,6 +450,7 @@ fn mismatched_bpf_inputs_refuse() {
         "journal",
         "direct-map",
         "lifetimes",
+        "dma",
     ] {
         let name = format!("memveil-ebpf-{channel}");
         let mut bytes = fs::read(out.join(&name)).unwrap();
@@ -524,7 +525,14 @@ fn appended_bpf_overlay_refuses() {
 
     let doctored_dir = tmp.join("bpf");
     fs::create_dir_all(&doctored_dir).unwrap();
-    for channel in ["attempt", "lifecycle", "journal", "direct-map", "lifetimes"] {
+    for channel in [
+        "attempt",
+        "lifecycle",
+        "journal",
+        "direct-map",
+        "lifetimes",
+        "dma",
+    ] {
         let name = format!("memveil-ebpf-{channel}");
         fs::copy(out.join(&name), doctored_dir.join(&name)).unwrap();
     }
@@ -744,7 +752,14 @@ fn planted_loadable_section_refuses() {
 
     let doctored_dir = tmp.join("bpf");
     fs::create_dir_all(&doctored_dir).unwrap();
-    for channel in ["attempt", "lifecycle", "journal", "direct-map", "lifetimes"] {
+    for channel in [
+        "attempt",
+        "lifecycle",
+        "journal",
+        "direct-map",
+        "lifetimes",
+        "dma",
+    ] {
         let name = format!("memveil-ebpf-{channel}");
         fs::copy(out.join(&name), doctored_dir.join(&name)).unwrap();
     }
@@ -827,7 +842,7 @@ fn planted_loadable_section_refuses() {
     );
     let dumped_text = String::from_utf8_lossy(&dumped.stdout).into_owned();
     let rows: Vec<&str> = dumped_text.lines().collect();
-    assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 7, "manifest rows: {rows:?}");
     for (row, channel) in rows.iter().zip([
         "attempt",
         "lifecycle",
@@ -835,6 +850,7 @@ fn planted_loadable_section_refuses() {
         "journal",
         "direct-map",
         "lifetimes",
+        "dma",
     ]) {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
         assert_eq!(name, channel);
@@ -894,7 +910,7 @@ fn embedded_manifest_matches_bpf_dir() {
     );
     let text = String::from_utf8(proc.stdout).expect("manifest is UTF-8");
     let rows: Vec<&str> = text.lines().collect();
-    assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 7, "manifest rows: {rows:?}");
     for (row, channel) in rows.iter().zip([
         "attempt",
         "lifecycle",
@@ -902,6 +918,7 @@ fn embedded_manifest_matches_bpf_dir() {
         "journal",
         "direct-map",
         "lifetimes",
+        "dma",
     ]) {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
         assert_eq!(name, channel);
@@ -972,13 +989,14 @@ fn embedded_manifest_parser_rejects_malformed() {
     let script = h::scripts_dir().join("package-tarball.py");
     let digest = |byte: &str| byte.repeat(32);
     let good = format!(
-        "attempt {}\\nlifecycle {}\\ncopy {}\\njournal {}\\ndirect-map {}\\nlifetimes {}\\n",
+        "attempt {}\\nlifecycle {}\\ncopy {}\\njournal {}\\ndirect-map {}\\nlifetimes {}\\ndma {}\\n",
         digest("aa"),
         digest("bb"),
         digest("cc"),
         digest("dd"),
         digest("ee"),
-        digest("ff")
+        digest("ff"),
+        digest("11")
     );
     // Dumps travel as Python `\n` escapes (Rust Debug would
     // double-escape the newlines into literal backslashes).
@@ -988,7 +1006,7 @@ fn embedded_manifest_parser_rejects_malformed() {
          l = importlib.util.spec_from_file_location('m', {script:?}); \
          m = importlib.util.module_from_spec(l); l.loader.exec_module(m); \
          got = m.parse_embedded_manifest('{good}', 'fake-binary'); \
-         assert got == {{'attempt': '{a}', 'lifecycle': '{b}', 'copy': '{c}', 'journal': '{d}', 'direct-map': '{e}', 'lifetimes': '{f}'}}, got; \
+         assert got == {{'attempt': '{a}', 'lifecycle': '{b}', 'copy': '{c}', 'journal': '{d}', 'direct-map': '{e}', 'lifetimes': '{f}', 'dma': '{g}'}}, got; \
          print('manifest-ok')",
         good = py(&good),
         a = digest("aa"),
@@ -997,6 +1015,7 @@ fn embedded_manifest_parser_rejects_malformed() {
         d = digest("dd"),
         e = digest("ee"),
         f = digest("ff"),
+        g = digest("11"),
     );
     let text = h::run_ok("python3", &["-B", "-c", &probe], None);
     assert!(text.contains("manifest-ok"), "{text}");
@@ -1009,18 +1028,19 @@ fn embedded_manifest_parser_rejects_malformed() {
         (
             "extra-row",
             format!("{good}spare {}\n", digest("00")),
-            "dumps 7 manifest rows",
+            "dumps 8 manifest rows",
         ),
         (
             "swapped-order",
             format!(
-                "lifecycle {}\nattempt {}\ncopy {}\njournal {}\ndirect-map {}\nlifetimes {}\n",
+                "lifecycle {}\nattempt {}\ncopy {}\njournal {}\ndirect-map {}\nlifetimes {}\ndma {}\n",
                 digest("bb"),
                 digest("aa"),
                 digest("cc"),
                 digest("dd"),
                 digest("ee"),
-                digest("ff")
+                digest("ff"),
+                digest("11")
             ),
             "bad manifest row",
         ),
@@ -1448,7 +1468,14 @@ fn staged_bpf_swap_refuses() {
 
     let bpf_dir = tmp.join("bpf");
     fs::create_dir_all(&bpf_dir).unwrap();
-    for channel in ["attempt", "lifecycle", "journal", "direct-map", "lifetimes"] {
+    for channel in [
+        "attempt",
+        "lifecycle",
+        "journal",
+        "direct-map",
+        "lifetimes",
+        "dma",
+    ] {
         let name = format!("memveil-ebpf-{channel}");
         fs::copy(out.join(&name), bpf_dir.join(&name)).unwrap();
     }
@@ -1630,7 +1657,7 @@ fn staged_binary_exec_split_refuses() {
     );
     let dumped_text = String::from_utf8_lossy(&dumped.stdout).into_owned();
     let rows: Vec<&str> = dumped_text.lines().collect();
-    assert_eq!(rows.len(), 6, "manifest rows: {rows:?}");
+    assert_eq!(rows.len(), 7, "manifest rows: {rows:?}");
     for (row, channel) in rows.iter().zip([
         "attempt",
         "lifecycle",
@@ -1638,6 +1665,7 @@ fn staged_binary_exec_split_refuses() {
         "journal",
         "direct-map",
         "lifetimes",
+        "dma",
     ]) {
         let (name, digest) = row.split_once(' ').expect("channel digest row");
         assert_eq!(name, channel);
@@ -1654,7 +1682,14 @@ fn staged_binary_exec_split_refuses() {
     // passes: only the exec/read split may refuse this run).
     let bpf_dir = tmp.join("bpf");
     fs::create_dir_all(&bpf_dir).unwrap();
-    for channel in ["attempt", "lifecycle", "journal", "direct-map", "lifetimes"] {
+    for channel in [
+        "attempt",
+        "lifecycle",
+        "journal",
+        "direct-map",
+        "lifetimes",
+        "dma",
+    ] {
         let name = format!("memveil-ebpf-{channel}");
         fs::copy(out.join(&name), bpf_dir.join(&name)).unwrap();
     }

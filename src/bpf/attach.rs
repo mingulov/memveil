@@ -134,6 +134,75 @@ pub fn lifetimes_specs() -> Vec<AttachSpec> {
     ]
 }
 
+/// DMA-channel specs: exits before entries globally, so no entry
+/// can strand an operation its exit never sees. The fexit-only
+/// queue-completion program rides with the exits.
+pub fn dma_specs() -> Vec<AttachSpec> {
+    vec![
+        AttachSpec::new(
+            "mv_dm_create_exit",
+            AttachKind::FExit,
+            "vring_create_virtqueue",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_map_page_exit",
+            AttachKind::FExit,
+            "dma_map_page_attrs",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_map_sg_exit",
+            AttachKind::FExit,
+            "dma_map_sg_attrs",
+            "",
+        ),
+        AttachSpec::new("mv_dm_alloc_exit", AttachKind::FExit, "dma_alloc_attrs", ""),
+        AttachSpec::new("mv_dm_get_buf", AttachKind::FExit, "virtqueue_get_buf", ""),
+        AttachSpec::new(
+            "mv_dm_create_enter",
+            AttachKind::FEntry,
+            "vring_create_virtqueue",
+            "",
+        ),
+        AttachSpec::new("mv_dm_del", AttachKind::FEntry, "vring_del_virtqueue", ""),
+        AttachSpec::new("mv_dm_add", AttachKind::FEntry, "virtqueue_add_sgs", ""),
+        AttachSpec::new("mv_dm_kick", AttachKind::FEntry, "virtqueue_kick", ""),
+        AttachSpec::new("mv_dm_notify", AttachKind::FEntry, "virtqueue_notify", ""),
+        AttachSpec::new(
+            "mv_dm_map_page_enter",
+            AttachKind::FEntry,
+            "dma_map_page_attrs",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_unmap_page",
+            AttachKind::FEntry,
+            "dma_unmap_page_attrs",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_map_sg_enter",
+            AttachKind::FEntry,
+            "dma_map_sg_attrs",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_unmap_sg",
+            AttachKind::FEntry,
+            "dma_unmap_sg_attrs",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_dm_alloc_enter",
+            AttachKind::FEntry,
+            "dma_alloc_attrs",
+            "",
+        ),
+        AttachSpec::new("mv_dm_free", AttachKind::FEntry, "dma_free_attrs", ""),
+    ]
+}
+
 /// Multi-channel attach order, inner channels first: copies execute inside
 /// map, sync, and unmap, so the copy hooks are live before any outer hook
 /// can fire.

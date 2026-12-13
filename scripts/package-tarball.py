@@ -148,6 +148,7 @@ CHANNELS = (
     ("journal", "conversion_journal.bpf.o"),
     ("direct-map", "direct_map.bpf.o"),
     ("lifetimes", "lifetimes.bpf.o"),
+    ("dma", "dma.bpf.o"),
 )
 
 # Channel identity marker: each Aya channel object carries a
@@ -162,7 +163,7 @@ BPF_MARKER_PREFIX = b"memveil-channel:"
 
 # Channels the `--embedded-manifest` probe must report, in
 # dump order.
-MANIFEST_CHANNELS = ("attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes")
+MANIFEST_CHANNELS = ("attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes", "dma")
 
 # Host license texts for the shipped libgcc, as (staged rel,
 # candidate host paths): the first readable candidate wins.
@@ -2744,6 +2745,7 @@ def main(argv):
                     "bpf/conversion_journal.bpf.o": "GPL-2.0-only",
                     "bpf/direct_map.bpf.o": "GPL-2.0-only",
                     "bpf/lifetimes.bpf.o": "GPL-2.0-only",
+                    "bpf/dma.bpf.o": "GPL-2.0-only",
                 },
             },
             # Inspection-copy digests the binary itself dumps

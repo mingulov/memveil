@@ -1943,7 +1943,17 @@ fn spell_btf_type(walk: &BtfWalk, data: &[u8], tid: i64, budget: i64) -> TypeSpe
         } else if kind == 8 {
             base = name.clone();
         } else if kind == 13 {
-            out.message = "function pointer in prototype".to_string();
+            // Function pointers spell `fn(...)`: the pointee
+            // signature never compares (only the
+            // pointer-ness), and FUNC_PROTO is anonymous by
+            // construction, so the name check below is
+            // skipped for this kind.
+            out.ok = true;
+            out.text = "fn(...)".to_string();
+            out.stars = stars;
+            for _ in 0..stars {
+                out.text += " *";
+            }
             return out;
         } else {
             out.message = format!("unsupported type kind {kind}");
@@ -2040,7 +2050,11 @@ pub fn read_btf_func_proto(data: &[u8], name: &str) -> BtfFuncProto {
             canon += ", ";
         }
         canon += &ps.text;
-        if ps.stars == 0 {
+        // Function-pointer params keep the spike-transcript
+        // spelling (`fn(...) * name`, with the space): the
+        // frozen text carries the same bytes, so canonical
+        // byte-equality holds for them too.
+        if ps.stars == 0 || ps.text.starts_with("fn(") {
             canon += " ";
         }
         canon += &pname;
@@ -3183,10 +3197,20 @@ mod tests {
 
     #[test]
     fn func_proto_fnptr() {
+        // Contract change (B5 frozen §1): function pointers
+        // spell `fn(...)` instead of refusing, so hooks
+        // with callback parameters compare. The pointee
+        // signature never compares; the transcript keeps
+        // the space before the parameter name.
         let raw = btf("fnptr.bin");
         let v = read_btf_func_proto(&raw, "cb");
-        assert!(!v.ok);
-        assert_eq!(v.message, "function pointer in prototype");
+        assert!(v.ok);
+        assert_eq!(v.message, "");
+        assert_eq!(v.canonical, "void (fn(...) * cb)");
+        let sig = read_btf_func_sig(&raw, "cb");
+        assert!(sig.ok);
+        assert_eq!(sig.ret, "void");
+        assert_eq!(sig.params, vec!["fn(...) *".to_string()]);
     }
 
     #[test]

@@ -15,14 +15,14 @@
 
 use memveil::capture::correlation::CorrelationRegistry;
 use memveil::capture::dma_ledger::{
-    BounceAttempt, OpCompletion, OpInput, QueueInput, QueueObservation, admit_dma_hooks,
-    link_attempts, resolve_dma_operations, resolve_dma_queues, DM_CALLER_UNOBSERVED,
-    DM_FACT_DMA_OPERATION, DM_FACT_QUEUE_TRANSITION, DM_FACT_QUEUE_USE_WINDOW, DM_HOOK_NAMES,
-    DM_NAMESPACE_GPHYS, DM_OP_ALLOC, DM_OP_FREE, DM_OP_MAP, DM_OP_UNMAP, DM_OUTCOME_ALLOCATED,
-    DM_OUTCOME_FAILED, DM_OUTCOME_MAPPED, DM_OUTCOME_RELEASED, DM_OUTCOME_UNMAPPED,
-    DM_PATH_BOUNCED, DM_PATH_DIRECT, DM_PATH_UNKNOWN, DM_QUEUE_CREATE, DM_QUEUE_RETIRE,
-    DM_QUEUE_USE, DM_STATE_ACTIVE, DM_STATE_IDLE, DM_STATE_PRE_EXISTING, DM_STATE_RETIRED,
-    DM_USE_ADD, DM_USE_COMPLETE, DM_USE_KICK, DM_USE_NOTIFY,
+    BounceAttempt, DM_CALLER_UNOBSERVED, DM_FACT_DMA_OPERATION, DM_FACT_QUEUE_TRANSITION,
+    DM_FACT_QUEUE_USE_WINDOW, DM_HOOK_NAMES, DM_NAMESPACE_GPHYS, DM_OP_ALLOC, DM_OP_FREE,
+    DM_OP_MAP, DM_OP_UNMAP, DM_OUTCOME_ALLOCATED, DM_OUTCOME_FAILED, DM_OUTCOME_MAPPED,
+    DM_OUTCOME_RELEASED, DM_OUTCOME_UNMAPPED, DM_PATH_BOUNCED, DM_PATH_DIRECT, DM_PATH_UNKNOWN,
+    DM_QUEUE_CREATE, DM_QUEUE_RETIRE, DM_QUEUE_USE, DM_STATE_ACTIVE, DM_STATE_IDLE,
+    DM_STATE_PRE_EXISTING, DM_STATE_RETIRED, DM_USE_ADD, DM_USE_COMPLETE, DM_USE_KICK,
+    DM_USE_NOTIFY, OpCompletion, OpInput, QueueInput, QueueObservation, admit_dma_hooks,
+    link_attempts, resolve_dma_operations, resolve_dma_queues,
 };
 use memveil::model::event::Event;
 
@@ -371,10 +371,7 @@ fn dma_coherent_never_auto_shared() {
     assert_eq!(out.facts[1].direction, "free-to-device-direct");
     // The same cycles beside queue-use evidence do
     // share: the claim needs the beside-evidence.
-    let mut beside = op_input(
-        vec![op(11, DM_OP_ALLOC, 8192, 100, 150, 0, 0)],
-        Vec::new(),
-    );
+    let mut beside = op_input(vec![op(11, DM_OP_ALLOC, 8192, 100, 150, 0, 0)], Vec::new());
     beside.queue_use_observed = true;
     let out = resolve_dma_operations(&beside);
     assert!(out.operations[0].shared);
@@ -405,7 +402,10 @@ fn dma_silent_device_never_private() {
     object.validate().expect("queue object validates");
     assert_eq!(out.lines.len(), 1);
     let line = &out.lines[0];
-    assert_eq!((line.adds, line.completions, line.kicks, line.notifies), (1, 1, 1, 1));
+    assert_eq!(
+        (line.adds, line.completions, line.kicks, line.notifies),
+        (1, 1, 1, 1)
+    );
     // One windowed use fact per (queue, window): counts
     // only, path-unknown, shared-via-descriptors.
     assert_eq!(out.facts.len(), 1);

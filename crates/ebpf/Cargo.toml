@@ -48,6 +48,10 @@ path = "src/bin/direct_map.rs"
 name = "memveil-ebpf-lifetimes"
 path = "src/bin/lifetimes.rs"
 
+[[bin]]
+name = "memveil-ebpf-dma"
+path = "src/bin/dma.rs"
+
 [profile.release]
 panic = "abort"
 lto = true

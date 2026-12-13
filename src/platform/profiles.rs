@@ -18,8 +18,8 @@
 //! release covers nothing.
 
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_EXPOSURE_CONTEXT,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
+    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
 };
 use crate::model::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -879,6 +879,7 @@ fn parse_capability(
                     && !(allow_exposure && v == CAP_MAPPING_INVENTORY)
                     && !(allow_exposure && v == CAP_EXPOSURE_CONTEXT)
                     && !(allow_exposure && v == CAP_OBJECT_LIFETIMES)
+                    && !(allow_exposure && v == CAP_DMA_PATHS)
                 {
                     return Err(ValidationError::new("capability.id", "bad enum"));
                 }
@@ -1518,6 +1519,121 @@ pub fn lt_trace() -> Vec<TraceWant> {
     ]
 }
 
+/// Frozen dma-paths tracing hooks; mirrors the hook freeze.
+///
+/// Sixteen rows over twelve kernel functions: create
+/// fentry/fexit, the single del/add/kick/notify entries,
+/// the fexit-only queue completion, and the map/unmap/
+/// alloc/free family (entries, exits, and the
+/// single-timestamp releases). Signatures are the
+/// BTF-verified canonical spellings, byte-equal to the
+/// checker's canonical rendering: `unsigned long` for BTF
+/// `long unsigned int` (and `unsigned long long` for BTF
+/// `long long unsigned int`), `fn(...) *` with the
+/// transcript space for callback parameters (pointee
+/// signatures never compare), and spaced stars for the
+/// double pointer (`struct scatterlist * *sgs`).
+pub fn dm_trace() -> Vec<TraceWant> {
+    vec![
+        TraceWant::of(
+            "fentry:vring_create_virtqueue",
+            "vring_create_virtqueue",
+            "fentry",
+            "struct virtqueue *vring_create_virtqueue(unsigned int index, unsigned int num, unsigned int vring_align, struct virtio_device *vdev, bool weak_barriers, bool may_reduce_num, bool context, fn(...) * notify, fn(...) * callback, char *name)",
+        ),
+        TraceWant::of(
+            "fexit:vring_create_virtqueue",
+            "vring_create_virtqueue",
+            "fexit",
+            "struct virtqueue *vring_create_virtqueue(unsigned int index, unsigned int num, unsigned int vring_align, struct virtio_device *vdev, bool weak_barriers, bool may_reduce_num, bool context, fn(...) * notify, fn(...) * callback, char *name)",
+        ),
+        TraceWant::of(
+            "fentry:vring_del_virtqueue",
+            "vring_del_virtqueue",
+            "fentry",
+            "void vring_del_virtqueue(struct virtqueue *_vq)",
+        ),
+        TraceWant::of(
+            "fentry:virtqueue_add_sgs",
+            "virtqueue_add_sgs",
+            "fentry",
+            "int virtqueue_add_sgs(struct virtqueue *_vq, struct scatterlist * *sgs, unsigned int out_sgs, unsigned int in_sgs, void *data, gfp_t gfp)",
+        ),
+        TraceWant::of(
+            "fexit:virtqueue_get_buf",
+            "virtqueue_get_buf",
+            "fexit",
+            "void *virtqueue_get_buf(struct virtqueue *_vq, unsigned int *len)",
+        ),
+        TraceWant::of(
+            "fentry:virtqueue_kick",
+            "virtqueue_kick",
+            "fentry",
+            "bool virtqueue_kick(struct virtqueue *vq)",
+        ),
+        TraceWant::of(
+            "fentry:virtqueue_notify",
+            "virtqueue_notify",
+            "fentry",
+            "bool virtqueue_notify(struct virtqueue *_vq)",
+        ),
+        TraceWant::of(
+            "fentry:dma_map_page_attrs",
+            "dma_map_page_attrs",
+            "fentry",
+            "dma_addr_t dma_map_page_attrs(struct device *dev, struct page *page, size_t offset, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fexit:dma_map_page_attrs",
+            "dma_map_page_attrs",
+            "fexit",
+            "dma_addr_t dma_map_page_attrs(struct device *dev, struct page *page, size_t offset, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fentry:dma_unmap_page_attrs",
+            "dma_unmap_page_attrs",
+            "fentry",
+            "void dma_unmap_page_attrs(struct device *dev, dma_addr_t addr, size_t size, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fentry:dma_map_sg_attrs",
+            "dma_map_sg_attrs",
+            "fentry",
+            "unsigned int dma_map_sg_attrs(struct device *dev, struct scatterlist *sg, int nents, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fexit:dma_map_sg_attrs",
+            "dma_map_sg_attrs",
+            "fexit",
+            "unsigned int dma_map_sg_attrs(struct device *dev, struct scatterlist *sg, int nents, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fentry:dma_unmap_sg_attrs",
+            "dma_unmap_sg_attrs",
+            "fentry",
+            "void dma_unmap_sg_attrs(struct device *dev, struct scatterlist *sg, int nents, enum dma_data_direction dir, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fentry:dma_alloc_attrs",
+            "dma_alloc_attrs",
+            "fentry",
+            "void *dma_alloc_attrs(struct device *dev, size_t size, unsigned long long *dma_handle, gfp_t flag, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fexit:dma_alloc_attrs",
+            "dma_alloc_attrs",
+            "fexit",
+            "void *dma_alloc_attrs(struct device *dev, size_t size, unsigned long long *dma_handle, gfp_t flag, unsigned long attrs)",
+        ),
+        TraceWant::of(
+            "fentry:dma_free_attrs",
+            "dma_free_attrs",
+            "fentry",
+            "void dma_free_attrs(struct device *dev, size_t size, void *cpu_addr, dma_addr_t dma_handle, unsigned long attrs)",
+        ),
+    ]
+}
+
 /// First reason the doc's tracing bindings fail, else "".
 ///
 /// Every hook named by a requested extra capability must
@@ -1546,6 +1662,8 @@ pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
             Vec::new()
         } else if cap == CAP_OBJECT_LIFETIMES {
             lt_trace()
+        } else if cap == CAP_DMA_PATHS {
+            dm_trace()
         } else {
             cp_trace()
         };
@@ -1680,13 +1798,20 @@ fn normalize_frozen_signature(frozen: &str, function: &str) -> Option<String> {
     if open < need + 1 {
         return None;
     }
-    if fb[open - need] != 0x20 {
+    // Pointer returns spell `*fn(` (no space, the pinned
+    // pointer convention); plain returns spell ` fn(`.
+    if fb[open - need] != 0x20 && fb[open - need] != 0x2A {
         return None;
     }
     if fb[open - nb.len()..open] != nb[..] {
         return None;
     }
-    let ret = core::str::from_utf8(&fb[0..open - need]).ok()?;
+    let cut = if fb[open - need] == 0x2A {
+        open - need + 1
+    } else {
+        open - need
+    };
+    let ret = core::str::from_utf8(&fb[0..cut]).ok()?;
     let tail = core::str::from_utf8(&fb[open + 1..]).ok()?;
     Some(format!("{ret} ({tail}"))
 }
@@ -1751,6 +1876,9 @@ fn is_identifier(word: &str) -> bool {
 /// word, a keyword run, or tag plus name. Unnamed
 /// multi-word types keep every word, and malformed
 /// trailing words stay whole and mismatch loudly.
+/// Function-pointer spellings (`fn(...) * name`, with the
+/// transcript space) cut after the star: the name never
+/// compares, only the pointer-ness.
 fn strip_param_name(p: &str) -> String {
     let b = p.as_bytes();
     let mut star: Option<usize> = None;
@@ -1769,6 +1897,16 @@ fn strip_param_name(p: &str) -> String {
         }
         if clean && let Ok(s) = core::str::from_utf8(&b[0..star + 1]) {
             return s.to_string();
+        }
+        let mut pre_end = star;
+        while pre_end > 0 && b[pre_end - 1] == 0x20 {
+            pre_end -= 1;
+        }
+        if pre_end > 0
+            && b[pre_end - 1] == 0x29
+            && let Ok(pre) = core::str::from_utf8(&b[0..pre_end])
+        {
+            return format!("{pre} *");
         }
         return p.to_string();
     }
@@ -4065,10 +4203,13 @@ mod tests {
     #[test]
     fn parse_reference_file() {
         let ps = load_profiles(&profiles_dir()).expect("loads");
-        // The manifest lists the packaged SNP
-        // document last, after the reference documents.
-        assert_eq!(ps.len(), 3);
+        // The manifest lists packaged documents last,
+        // after the reference documents: the SNP
+        // document holds its slot and the dma ordinary
+        // document is the tail.
+        assert_eq!(ps.len(), 4);
         assert_eq!(ps[2].profile_id, "linux-7.0.14-x86-lifetimes-snp");
+        assert_eq!(ps[3].profile_id, "linux-7.0.14-x86-dma-ordinary");
         assert_eq!(ps[2].status, "reference-unvalidated");
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
@@ -4731,9 +4872,10 @@ mod tests {
     fn load_profiles_named_aligns() {
         let named = load_profiles_named(&profiles_dir()).expect("loads");
         assert_eq!(named.names.len(), named.profiles.len());
-        // The packaged SNP document is the
-        // manifest tail.
-        assert_eq!(named.names.len(), 3);
+        // Packaged documents append last: the lifetimes
+        // SNP document holds its slot and the dma
+        // ordinary document is the manifest tail.
+        assert_eq!(named.names.len(), 4);
         assert_eq!(named.names[0], "linux-x86_64-7.0-reference.json");
         assert_eq!(named.profiles[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(named.names[2], "linux-7.0.14-x86-lifetimes-snp.json");
@@ -4741,6 +4883,45 @@ mod tests {
             named.profiles[2].profile_id,
             "linux-7.0.14-x86-lifetimes-snp"
         );
+        assert_eq!(named.names[3], "linux-7.0.14-x86-dma-ordinary.json");
+        assert_eq!(
+            named.profiles[3].profile_id,
+            "linux-7.0.14-x86-dma-ordinary"
+        );
+    }
+
+    #[test]
+    fn dma_doc_transcribes_dm_trace_byte_equal() {
+        // The packaged dma document's dma-paths hooks
+        // transcribe the frozen TraceWant rows byte for
+        // byte: names, functions, attaches, signatures.
+        let named = load_profiles_named(&profiles_dir()).expect("loads");
+        let doc = named
+            .profiles
+            .iter()
+            .find(|doc| doc.profile_id == "linux-7.0.14-x86-dma-ordinary")
+            .expect("dma doc packaged");
+        assert_eq!(doc.status, "reference-unvalidated");
+        let cap = doc
+            .caps
+            .iter()
+            .find(|cap| cap.id == "dma-paths")
+            .expect("dma-paths declared");
+        let wants = dm_trace();
+        assert_eq!(cap.hooks.len(), wants.len());
+        for (i, want) in wants.iter().enumerate() {
+            assert_eq!(cap.hooks[i], want.name, "hook order pins");
+            let hook = doc
+                .hooks
+                .iter()
+                .find(|hook| hook.name == want.name)
+                .expect("hook packaged");
+            assert_eq!(hook.kind, "tracing");
+            assert_eq!(hook.function, want.function);
+            assert_eq!(hook.attach, want.attach);
+            assert_eq!(hook.signature, want.signature, "hook {}", want.name);
+        }
+        assert_eq!(tracing_gap(doc, &caps_of(&["dma-paths"])), "");
     }
 
     #[test]
@@ -7035,6 +7216,175 @@ mod tests {
         assert!(
             gap_context.contains("binds no frozen exposure-context hook"),
             "names the bind failure: {gap_context}"
+        );
+    }
+
+    #[test]
+    fn dm_trace_freeze() {
+        // Sixteen rows over twelve functions; exits ride
+        // first inside the attach order the producer pins.
+        let wants = dm_trace();
+        assert_eq!(wants.len(), 16);
+        let names: Vec<&str> = wants.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "fentry:vring_create_virtqueue",
+                "fexit:vring_create_virtqueue",
+                "fentry:vring_del_virtqueue",
+                "fentry:virtqueue_add_sgs",
+                "fexit:virtqueue_get_buf",
+                "fentry:virtqueue_kick",
+                "fentry:virtqueue_notify",
+                "fentry:dma_map_page_attrs",
+                "fexit:dma_map_page_attrs",
+                "fentry:dma_unmap_page_attrs",
+                "fentry:dma_map_sg_attrs",
+                "fexit:dma_map_sg_attrs",
+                "fentry:dma_unmap_sg_attrs",
+                "fentry:dma_alloc_attrs",
+                "fexit:dma_alloc_attrs",
+                "fentry:dma_free_attrs",
+            ]
+        );
+        // Every frozen signature normalizes: byte-equality
+        // against the checker's canonical rendering starts
+        // here, with pointer returns accepted.
+        for w in &wants {
+            let sig = frozen_sig_types(&w.signature, &w.function);
+            assert!(sig.has, "hook {} normalizes", w.name);
+        }
+    }
+
+    #[test]
+    fn dm_trace_signature_types() {
+        // The create row splits into the exact canonical
+        // types: pointer return, bool legs, two elided
+        // callback pointers, and the trailing name.
+        let wants = dm_trace();
+        let create = &wants[0];
+        let sig = frozen_sig_types(&create.signature, &create.function);
+        assert!(sig.has);
+        assert_eq!(sig.ret, "struct virtqueue *");
+        assert_eq!(
+            sig.params,
+            vec![
+                "unsigned int".to_string(),
+                "unsigned int".to_string(),
+                "unsigned int".to_string(),
+                "struct virtio_device *".to_string(),
+                "bool".to_string(),
+                "bool".to_string(),
+                "bool".to_string(),
+                "fn(...) *".to_string(),
+                "fn(...) *".to_string(),
+                "char *".to_string(),
+            ]
+        );
+        // The double pointer spells spaced stars, exactly
+        // as the canonical renderer spells two levels.
+        let add = &wants[3];
+        let sig = frozen_sig_types(&add.signature, &add.function);
+        assert!(sig.has);
+        assert_eq!(sig.params[1], "struct scatterlist * *");
+        // The alloc handle normalizes BTF `long long
+        // unsigned int` to `unsigned long long`.
+        let alloc = &wants[13];
+        let sig = frozen_sig_types(&alloc.signature, &alloc.function);
+        assert!(sig.has);
+        assert_eq!(sig.ret, "void *");
+        assert_eq!(sig.params[2], "unsigned long long *");
+        // Directions spell the enum; attrs spells the
+        // normalized unsigned long.
+        let map = &wants[7];
+        let sig = frozen_sig_types(&map.signature, &map.function);
+        assert!(sig.has);
+        assert_eq!(sig.ret, "dma_addr_t");
+        assert_eq!(sig.params[4], "enum dma_data_direction");
+        assert_eq!(sig.params[5], "unsigned long");
+    }
+
+    #[test]
+    fn strip_param_name_fnptr() {
+        // Function-pointer names cut after the star; plain
+        // pointers keep their cut; malformed spellings
+        // stay whole and mismatch loudly.
+        assert_eq!(strip_param_name("fn(...) * notify"), "fn(...) *");
+        assert_eq!(strip_param_name("fn(...) *notify"), "fn(...) *");
+        assert_eq!(strip_param_name("struct device *dev"), "struct device *");
+        assert_eq!(
+            strip_param_name("struct device * dev"),
+            "struct device * dev"
+        );
+    }
+
+    fn dma_gap_doc() -> Profile {
+        // A parsed doc binding exactly the frozen dma set.
+        let mut doc = parse_profile_bytes(live_ref_doc().as_bytes()).expect("parses");
+        for w in dm_trace() {
+            doc.hooks.push(ProfileHook {
+                name: w.name.clone(),
+                kind: "tracing".to_string(),
+                id_path: String::new(),
+                format_path: String::new(),
+                format_has: false,
+                format_text: String::new(),
+                function: w.function.clone(),
+                attach: w.attach.clone(),
+                signature: w.signature.clone(),
+                signature_alt: Vec::new(),
+                has_note: false,
+                note: String::new(),
+            });
+        }
+        doc.caps.push(ProfileCapability {
+            id: "dma-paths".to_string(),
+            status: "candidate".to_string(),
+            hooks: dm_trace().iter().map(|w| w.name.clone()).collect(),
+            reason: "dma leg".to_string(),
+        });
+        doc
+    }
+
+    #[test]
+    fn tracing_gap_dma() {
+        // The exact frozen set binds with no gap.
+        let doc = dma_gap_doc();
+        assert_eq!(tracing_gap(&doc, &caps_of(&["dma-paths"])), "");
+        // A missing frozen hook names itself.
+        let mut thin = dma_gap_doc();
+        thin.caps
+            .last_mut()
+            .expect("dma cap")
+            .hooks
+            .retain(|name| name != "fexit:virtqueue_get_buf");
+        let gap = tracing_gap(&thin, &caps_of(&["dma-paths"]));
+        assert!(
+            gap.contains("missing frozen hook fexit:virtqueue_get_buf"),
+            "names the missing hook: {gap}"
+        );
+        // A drifted signature names the mismatch.
+        let mut drift = dma_gap_doc();
+        for hook in drift.hooks.iter_mut() {
+            if hook.name == "fentry:virtqueue_kick" {
+                hook.signature = hook
+                    .signature
+                    .replace("struct virtqueue *vq", "struct virtqueue *qq");
+            }
+        }
+        // A renamed parameter still binds: names never compare.
+        assert_eq!(tracing_gap(&drift, &caps_of(&["dma-paths"])), "");
+        for hook in drift.hooks.iter_mut() {
+            if hook.name == "fentry:virtqueue_kick" {
+                hook.signature = hook
+                    .signature
+                    .replace("struct virtqueue *qq", "unsigned long qq");
+            }
+        }
+        let gap_drift = tracing_gap(&drift, &caps_of(&["dma-paths"]));
+        assert!(
+            gap_drift.contains("signature mismatch"),
+            "names the mismatch: {gap_drift}"
         );
     }
 
