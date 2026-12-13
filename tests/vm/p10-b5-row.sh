@@ -217,11 +217,41 @@ start_bpftrace() {
 }
 
 stop_bpftrace() {
+    # The tracer pid comes from command substitution, so it
+    # is not this shell's child and `wait` cannot reap it:
+    # poll for death instead, or the counts grep races the
+    # map dump and lands empty.
     BT_PID=$1
     BT_OUT=$2
     kill -INT "$BT_PID" 2> /dev/null || true
-    wait "$BT_PID" 2> /dev/null || true
+    for _ in $(seq 1 30); do
+        kill -0 "$BT_PID" 2> /dev/null || break
+        sleep 1
+    done
+    sleep 2
     grep -E "^@[a-z_]+:" "$BT_OUT" > "$BT_OUT.counts" 2> /dev/null || true
+}
+
+dump_dma_counters() {
+    # Snapshot the dma probe counters while record still
+    # runs (after the workload, before close): binds
+    # probe-side emission to userspace persistence. Call
+    # only on rows that attached the dma channel. Indices:
+    # 0 entries, 1 exits, 2 matched, 3 unmatched,
+    # 4 emitted, 5 ring drops, 6 op exhaustion,
+    # 7 queue exhaustion, 8 token exhaustion,
+    # 9 identity failure, 10 nesting exhaustion,
+    # 11 overflow, 12 active, 13 next token,
+    # 14 quarantined, 15 null completion, 16 unlinked use,
+    # 17 dev exhaustion, 18 saturated num, 19 reserved.
+    command -v bpftool >/dev/null 2>&1 \
+        || row_fail "bpftool missing: counters unobservable"
+    CNT_ID=$(bpftool map list 2>/dev/null | grep "name mv_dm_counts" \
+        | head -1 | sed 's/^ *//;s/:.*//')
+    [ -n "$CNT_ID" ] \
+        || row_fail "mv_dm_counts missing while record runs"
+    bpftool map dump id "$CNT_ID" > "$OUT/$1" 2>&1 \
+        || row_fail "counter dump failed"
 }
 
 oracle_snapshot() {
@@ -382,6 +412,7 @@ case "$ROW" in
             > "$OUT/dd-after.log" 2>&1 || row_fail "dd after failed"
         snapshot_sysfs_virtio sysfs-virtio-after
         stop_bpftrace "$BT_PID" "$OUT/w1.bt"
+        dump_dma_counters dma-counters.dump
         copy_out_capture
         ;;
     dma-w2)
@@ -402,6 +433,7 @@ case "$ROW" in
         rmmod_oracle
         oracle_snapshot oracle-exit.log
         stop_bpftrace "$BT_PID" "$OUT/w2.bt"
+        dump_dma_counters dma-counters.dump
         copy_out_capture
         ;;
     dma-w3)
@@ -422,6 +454,7 @@ case "$ROW" in
         rmmod_oracle
         oracle_snapshot oracle-exit.log
         stop_bpftrace "$BT_PID" "$OUT/w3.bt"
+        dump_dma_counters dma-counters.dump
         copy_out_capture
         ;;
     dma-w4)
@@ -445,6 +478,7 @@ case "$ROW" in
         rmmod_oracle
         oracle_snapshot oracle-exit.log
         stop_bpftrace "$BT_PID" "$OUT/w4.bt"
+        dump_dma_counters dma-counters.dump
         copy_out_capture
         ;;
     dma-w5)
@@ -468,6 +502,7 @@ case "$ROW" in
         dd if="$IO_DISK" of=/dev/null bs=1M count=128 iflag=direct \
             > "$OUT/dd.log" 2>&1 || row_fail "dd failed"
         stop_bpftrace "$BT_PID" "$OUT/w5.bt"
+        dump_dma_counters dma-counters.dump
         copy_out_capture
         # Lifetimes-leg probe: the ordinary host refuses
         # case (ii); the refusal is the standing sensor
@@ -509,6 +544,7 @@ case "$ROW" in
         echo "quiet-end uptime=$(guest_uptime)" >> "$OUT/unbind.log"
         snapshot_sysfs_virtio sysfs-virtio-after
         stop_bpftrace "$BT_PID" "$OUT/w6.bt"
+        dump_dma_counters dma-counters.dump
         copy_out_capture
         ;;
     refuse-dma-binding)
