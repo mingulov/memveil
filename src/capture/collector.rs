@@ -2516,18 +2516,18 @@ impl Collector {
     /// operation interval without timestamp
     /// comparisons across clock domains.
     ///
-    /// Leg coupling (each removal's backstop; the
-    /// receipt carries the full matrix): no source
-    /// never reconciles; the error close never sets
-    /// reconciled and never reads drain stats; no
-    /// end cut leaves the cut vector empty; drain
-    /// and confirm batches always pass through the
-    /// omit hook; a confirm stats failure also
-    /// voids the aggregate, so the final-stats leg
-    /// guards its pair with the re-read leg. The
-    /// shared rejected counter is deliberately NOT
-    /// read here: copy and lifecycle drops share
-    /// it, so only the attempt-arm flag voids.
+    /// Leg coupling (receipt carries the matrix):
+    /// no source never reconciles; the error close
+    /// never sets reconciled nor reads drain stats;
+    /// a failed end snapshot leaves the stale
+    /// all-zero start vector in the cut store
+    /// (stored at start, never cleared — only the
+    /// flag clears), which passes the content leg,
+    /// so the end-cut flag sole-guards; drain and
+    /// confirm batches pass the omit hook; a
+    /// confirm failure also voids the aggregate
+    /// (pair-guard with the re-read leg); rejected
+    /// stays unread (shared): only the attempt-arm flag voids.
     fn dma_attempt_stream_settled(&self) -> bool {
         if !self.cfg.has_attempt {
             return false;
@@ -4094,7 +4094,7 @@ impl Collector {
             Err(e) => {
                 if !e.fatal {
                     self.rejected += 1;
-                    self.attempt_dropped = true;
+                    self.attempt_dropped = true; // unreachable-defensive: non-fatal UTF8-only, pre-empted at :4079
                     return String::new();
                 }
                 self.rejected += 1;

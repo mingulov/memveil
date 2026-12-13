@@ -19,7 +19,7 @@ use memveil::capture::dma::{
 };
 use memveil::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
 use memveil::capture::lifetimes::FixtureLifetimes;
-use memveil::capture::live::LiveWriter;
+use memveil::capture::live::{AppendOut, CreateOut, FinalOut, GroupOut, LiveWriter, WriterSource};
 use memveil::model::event::parse_event;
 use memveil::model::session::parse_session;
 use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
@@ -2707,6 +2707,372 @@ fn dma_close_per_poll_cap_binds_mid_call_clock() {
         "the per-poll cap bites mid-call ({} ms to {} ms)",
         waits[run].0,
         waits[run + 4].0
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// End cut with a set OBSERVED_WRAP flag but
+/// holding count identity: [observed=5, bytes,
+/// emitted=5, bytes, fail=0, flags=1].
+/// Submit-valid, zero failures, identity holds —
+/// only the counters_valid sub-line voids.
+struct BadFlagsKernel {
+    detached: bool,
+}
+
+impl KernelSource for BadFlagsKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, _channel: i64, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
+        IdleKernel.poll(timeout_ms, capacity)
+    }
+    fn stats(&mut self) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn stats_at(&mut self, _channel: i64) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn read_full(&mut self) -> SnapOut {
+        let vals = if self.detached {
+            vec![5, 320, 5, 320, 0, 1]
+        } else {
+            vec![0, 0, 0, 0, 0, 0]
+        };
+        SnapOut {
+            ok: true,
+            vals,
+            message: String::new(),
+        }
+    }
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
+        self.read_full()
+    }
+    fn channel_count(&self) -> i64 {
+        0
+    }
+    fn detach(&mut self) -> OpOut {
+        self.detached = true;
+        ok()
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        IdleKernel.recursion_misses()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+#[test]
+fn dma_wrap_flags_only_voids_coverage() {
+    // Tier-1 r9 R9-1: the end cut reads submit-valid
+    // with zero failures and a holding count
+    // identity (5 observed == 5 emitted + 0), but
+    // the OBSERVED_WRAP flag is set — wrapped
+    // counters alone void the stream. The outer
+    // result persists unknown, never direct; the
+    // pin fails if the counters_valid sub-line is
+    // removed (sole-guard).
+    let mut kernel = BadFlagsKernel { detached: false };
+    let out = run_dma_capture(
+        "wrapflags",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 150)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "wrap flags alone void direct: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never direct on wrapped counters: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// Kernel whose full-counter reads fail after
+/// detach: no stable end pair ever agrees, so no
+/// end cut stores. Pre-detach reads are clean
+/// zeros (the start snapshot requires it).
+struct FailEndKernel {
+    detached: bool,
+}
+
+impl KernelSource for FailEndKernel {
+    fn open_session(&mut self) -> OpOut {
+        ok()
+    }
+    fn load(&mut self) -> OpOut {
+        ok()
+    }
+    fn map_info(&mut self, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn map_info_at(&mut self, _channel: i64, name: &str) -> GeomOut {
+        IdleKernel.map_info(name)
+    }
+    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
+        ok()
+    }
+    fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+        ok()
+    }
+    fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
+        IdleKernel.poll(timeout_ms, capacity)
+    }
+    fn stats(&mut self) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn stats_at(&mut self, _channel: i64) -> StatsOut {
+        IdleKernel.stats()
+    }
+    fn read_full(&mut self) -> SnapOut {
+        if self.detached {
+            return SnapOut {
+                ok: false,
+                vals: Vec::new(),
+                message: "end cut unreadable".to_string(),
+            };
+        }
+        IdleKernel.read_full()
+    }
+    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
+        self.read_full()
+    }
+    fn channel_count(&self) -> i64 {
+        0
+    }
+    fn detach(&mut self) -> OpOut {
+        self.detached = true;
+        ok()
+    }
+    fn recursion_misses(&mut self) -> MissOut {
+        IdleKernel.recursion_misses()
+    }
+    fn close(&mut self) -> OpOut {
+        ok()
+    }
+}
+
+#[test]
+fn dma_unresolved_end_snapshot_voids_coverage() {
+    // Tier-1 r9 R9-5: post-detach counter reads fail,
+    // so no end cut stores — yet the cut store still
+    // holds the stale all-zero start vector, which
+    // passes the content leg (valid, identity,
+    // submit-clean). Only the end-cut flag voids:
+    // the outer result persists unknown, never
+    // direct; the pin fails if the flag leg is
+    // removed (sole-guard).
+    let mut kernel = FailEndKernel { detached: false };
+    let out = run_dma_capture(
+        "noendcut",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 150)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "the unresolved end cut voids: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never direct without an end cut: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// WriterSource over LiveWriter that refuses the
+/// first plain append with kind "refused" (the
+/// size-gate shape) and delegates everything else —
+/// closing lines still persist through the closing
+/// reserve, so the latched run finalizes.
+struct RefuseOnceWriter {
+    inner: LiveWriter,
+    appends: usize,
+    refused: usize,
+}
+
+impl WriterSource for RefuseOnceWriter {
+    fn create(&mut self, path: &str, budget: u64) -> CreateOut {
+        self.inner.create(path, budget)
+    }
+    fn append(&mut self, line: &[u8]) -> AppendOut {
+        self.appends += 1;
+        if self.refused == 0 {
+            self.refused += 1;
+            return AppendOut {
+                ok: false,
+                kind: "refused".to_string(),
+                message: "size gate (fix-9 pin)".to_string(),
+            };
+        }
+        self.inner.append(line)
+    }
+    fn append_closing(&mut self, line: &[u8]) -> AppendOut {
+        self.inner.append_closing(line)
+    }
+    fn group_begin(&mut self) -> GroupOut {
+        self.inner.group_begin()
+    }
+    fn group_end(&mut self) -> AppendOut {
+        self.inner.group_end()
+    }
+    fn group_abort(&mut self, mark: u64) -> AppendOut {
+        self.inner.group_abort(mark)
+    }
+    fn checkpoint(&mut self, session: &[u8]) -> AppendOut {
+        self.inner.checkpoint(session)
+    }
+    fn finalize(&mut self, session: &[u8]) -> FinalOut {
+        self.inner.finalize(session)
+    }
+    fn abandon(&mut self) -> String {
+        self.inner.abandon()
+    }
+    fn discard(&mut self) {
+        self.inner.discard()
+    }
+    fn committed_len(&self) -> u64 {
+        self.inner.committed_len()
+    }
+    fn finalized_identity(&self) -> Vec<u64> {
+        self.inner.finalized_identity()
+    }
+}
+
+/// Run helper with an injected writer: identical to
+/// run_dma_capture_clocked except the caller owns
+/// the WriterSource, so a scripted size-gate refusal
+/// latches the run without touching shipped code.
+fn run_dma_capture_with_writer<K: KernelSource, C: ClockSource, W: WriterSource>(
+    out: &std::path::Path,
+    kernel: &mut K,
+    cfg: CollectorConfig,
+    dma: &mut dyn memveil::capture::dma::DmaKernel,
+    clock: &mut C,
+    writer: &mut W,
+) -> PathBuf {
+    let mut collector = Collector::new(cfg);
+    let mut journal = IdleJournal;
+    let mut lifetimes = FixtureLifetimes::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
+    );
+    let mut signal = QuietSignal;
+    let result = collector.run_with_journal(
+        kernel,
+        &mut journal,
+        &mut lifetimes,
+        dma,
+        &mut *clock,
+        &mut signal,
+        writer,
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    assert!(out.join("session.json").is_file());
+    assert!(out.join("events.ndjson").is_file());
+    out.to_path_buf()
+}
+
+#[test]
+fn dma_size_limit_latch_voids_coverage() {
+    // Tier-1 r9 R9-2: the writer refuses the in-loop
+    // attempt line (size gate), so the run latches
+    // size_limit with one size omission — and the
+    // refused line never taps the join, so the outer
+    // op stays unlinked even though the attempt lands
+    // mid-window. The op window ends milliseconds in,
+    // so it completes before the refusal closes the
+    // run (the rebased op sits ~10-12 ms inside
+    // the 9-14 ms window; the attempt lands
+    // mid-window with ms margins);
+    // the dma record is already consumed (dma polls
+    // before the attempt arm each tick), the close is
+    // quiet (nothing drain-consumed, no confirm
+    // batches), and the closing facts persist through
+    // the closing reserve. Only the omit-trio leg
+    // voids: the outer result persists unknown, never
+    // direct; the pin fails if the trio leg is removed
+    // (sole-guard). The control run persists the same
+    // geometry through a plain writer and links
+    // bounced, proving the refusal is what voids.
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-sizelatch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut kernel = ScriptedKernel {
+        frames: vec![attempt_batch(1, 11_000_000, 4096, "0000:00:0c.0")],
+        served: 0,
+    };
+    let cfg = dma_config(out.to_str().unwrap(), true);
+    let mut dma = FixtureDma::new_relative(
+        skew_all(vec![op_map(9, 4096, 1, 100, 2_000_000)]),
+        dma_counters(1),
+    );
+    let mut clock = ScriptClock { now_ns: 1_000_000 };
+    let mut writer = RefuseOnceWriter {
+        inner: LiveWriter::new(),
+        appends: 0,
+        refused: 0,
+    };
+    let out =
+        run_dma_capture_with_writer(&out, &mut kernel, cfg, &mut dma, &mut clock, &mut writer);
+    assert_eq!(writer.appends, 1, "exactly one plain append fires");
+    assert_eq!(writer.refused, 1, "the attempt line hits the size gate");
+    let session_raw = std::fs::read_to_string(out.join("session.json")).expect("session reads");
+    assert!(
+        session_raw.contains("size_omitted=(1)"),
+        "the refusal latches one size omission: {session_raw}"
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-unknown"),
+        "the latched run voids direct: {events}"
+    );
+    assert!(
+        !events.contains("map-to-device-direct"),
+        "never direct past a size latch: {events}"
+    );
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+    let mut kernel = ScriptedKernel {
+        frames: vec![attempt_batch(1, 11_000_000, 4096, "0000:00:0c.0")],
+        served: 0,
+    };
+    let out = run_dma_capture(
+        "sizelatch-control",
+        &mut kernel,
+        true,
+        vec![op_map(9, 4096, 1, 100, 2_000_000)],
+    );
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert!(
+        events.contains("map-to-device-bounced"),
+        "the same geometry links past a plain writer: {events}"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
