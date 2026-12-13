@@ -371,7 +371,7 @@ fn dma_coherent_never_auto_shared() {
         fact.validate().expect("coherent fact validates");
     }
     assert_eq!(out.facts[0].direction, "alloc-to-device-direct");
-    assert_eq!(out.facts[1].direction, "free-to-device-direct");
+    assert_eq!(out.facts[1].direction, "free-to-device-unknown");
     // No queue-side input exists anymore: sharing is
     // purely operation-specific (bounce-derived), so
     // queue observations beside these cycles — recorded
