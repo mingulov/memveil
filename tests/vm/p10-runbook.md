@@ -67,8 +67,11 @@ share/
                               staged journal production copy
   profiles/linux-7.0.14-x86-lifetimes-snp.json
                               staged lifetimes SNP copy
+  profiles/linux-7.0.14-x86-dma-ordinary.json
+                              staged dma ordinary copy (B5 rows)
   memveil-budget-harness      harness binary copy (executable)
   p10-guest-row.sh            guest row script copy
+  p10-b5-row.sh               B5 guest row script copy (B5 rows)
   scratch-expect              staged scratch identity: `size=<bytes>`
                               plus `token=<label>` (short hyphenated
                               label, at most 64 chars)
@@ -150,6 +153,17 @@ at `/tmp/export`;
 captures record guest-local under `/tmp/work` and copy
 out to `/tmp/export/out`. The `--exec` payload stays a
 short pointer so the kernel command line never truncates.
+
+B5 rows boot the same launcher with
+`--exec "bash /tmp/export/p10-b5-row.sh <row>"` where
+`<row>` is `dma-w1` … `dma-w6`, `refuse-dma-binding`,
+`refuse-matrix`, or `dma-over-budget`. The
+`dma-w1`/`dma-w3`/`dma-w6`, `refuse-*`, and
+`dma-over-budget` rows boot with no `--append`
+(the no-force shape is part of their recipe);
+`dma-w2`/`dma-w4`/`dma-w5` append `swiotlb=force`.
+The `dma-w1`/`dma-w5`/`dma-w6` rows take the scratch
+disk; the rest boot without `--disk`.
 
 ## Guest workload commands (in the row script)
 
@@ -325,6 +339,10 @@ short pointer so the kernel command line never truncates.
   script exports the raw `strace.log` plus
   `attach-watch` (`bpf_lines=`, zero expected) and
   `output-watch` (`cap_refs=`, zero expected).
+  Post-B5 the inherited matrix also runs consolidated
+  as the B5 `refuse-matrix` row (18 cells plus 2
+  admitted controls, one boot); see the B5 rows
+  section.
 - Journal refusal rows (`refuse-journal-default`,
   `refuse-mixed-journal-default`, `refuse-journal-snp`,
   `refuse-mixed-journal-snp`): the same refusal
@@ -371,6 +389,38 @@ short pointer so the kernel command line never truncates.
   records attempts with `MEMVEIL_BUDGET_DIAG=1` and
   must show the guard line ahead of the ordinary
   marker beside a normal capture.
+- B5 DMA rows (`dma-w1` … `dma-w6`,
+  `refuse-dma-binding`, `refuse-matrix`,
+  `dma-over-budget`, via `p10-b5-row.sh`): the
+  `dma-paths` route. W1 (queue lifecycle: dd, then
+  scratch unbind/bind, then dd), W2 (bounced ops:
+  force-boot, oracle scenario 0 × 300), W3 (direct
+  ops: no-force boot, scenario 0 × 300), W4 (sg +
+  coherent: force-boot, oracle scenarios 6/7 × 50),
+  W5 (steady traffic: force-boot, dd ≥ 128 MB; the
+  zero-conversion leg stays BLOCKED — no conversion
+  sensor covers the interval on an ordinary host),
+  W6 (teardown: unbind then ≥ 10 s quiet). The
+  `refuse-dma-binding` row pins the dma battery
+  pair (standalone + mixed, `dma_profile_not_admitted`,
+  no output, no attach) beside an admitted attempt
+  control. The `refuse-matrix` row reruns the full
+  inherited standalone/mixed matrix in one boot (18
+  cells: unwired ids, scan-stage observe, both
+  journal cases, both lifetimes cases solo +
+  attempt-mixed + journal-mixed, the dma battery
+  pair — each with per-selection exit, stderr,
+  output-state, attach-state, attach-watch, and
+  output-watch) beside two admitted controls
+  (attempt-trace and dma-paths). The
+  `dma-over-budget` row runs the harness
+  ordinary+dma and full-set variants (both refuse
+  with the guard record and zero markers) plus the
+  fit control. W1/W3/W6 boot without
+  `swiotlb=force`; W2/W4/W5 append it; W1/W5/W6
+  take the scratch disk. Workload rows run record
+  under strace with attach-watch/output-watch
+  exports like the DMA rows above.
 
 ## Oracle commands
 
@@ -472,7 +522,15 @@ short pointer so the kernel command line never truncates.
   (hammer row),
   `oracle-kptr` + `oracle-kallsyms-hidden` (denied
   traversal row), `session.json` +
-  `events.ndjson` when produced.
+  `events.ndjson` when produced. B5 rows add
+  bpftrace `wN.bt.counts`, `dma-counters.dump`,
+  oracle `oracle*.log` ledgers (W2/W3/W4), `dd`
+  logs (W1/W5/W6), `unbind.log` + sysfs virtio
+  brackets (W1/W6), the W5 `lt-probe.*` leg, and
+  the refusal rows' per-selection `matrix-*` /
+  `refuse-*` exports (argv, stdio, exit,
+  output-state, attach-state, attach-watch,
+  output-watch) beside the control sessions.
 - Host verifies: staged-vs-guest input digests equal;
   oracle op count is 300 with zero failures; memveil
   counts equal the oracle counts exactly (attempt:
@@ -499,9 +557,15 @@ short pointer so the kernel command line never truncates.
 - Refusal stderr contracts (the `code:` line prints only
   for classified refusals, so `profile`-coded and journal
   refusals show their diagnostic text with no `code:` line):
-  unwired ids (`dma-paths`, `shared-buffers`,
-  `host-interfaces`) standalone and
-  mixed refuse `code: no-record-channel`;
+  unwired ids (`shared-buffers`, `host-interfaces`)
+  standalone and mixed refuse
+  `code: no-record-channel` (`dma-paths` left this set
+  in B5: it is wired now, and asserting
+  `no-record-channel` for it fails);
+  `dma-paths` against a non-declaring profile
+  standalone and mixed refuses
+  `code: dma_profile_not_admitted` (no attachment, no
+  output, beside an admitted control);
   `exposure-context` selects and records (the admitted
   `context` row doubles as its positive control);
   `conversion-observe` refuses with the
@@ -518,9 +582,16 @@ short pointer so the kernel command line never truncates.
   refuse `journal_runtime_technology_not_bound`. The
   lifetimes rows pin their two cases the same way:
   default rows refuse `lifetimes_profile_not_admitted`
-  (with the `code:` line), SNP rows refuse
-  `lifetimes_runtime_technology_not_bound`; mixed
-  rows refuse through the journal leg first. The
+  (with the `code:` line), SNP rows refuse with
+  `code: lifetimes_runtime_technology_not_bound`;
+  journal-mixed rows refuse through the journal leg
+  first, and attempt-mixed rows pin each lifetimes
+  code beside a bound attempt leg. The B5
+  `refuse-matrix` row reruns this whole matrix in one
+  boot with per-selection no-attach (`ready_lines=0`,
+  `bpf_lines=0`) and no-create (`absent`, `cap_refs=0`)
+  observations beside the attempt and dma admitted
+  controls. The
   harness rows judge stderr timelines only: refusal
   record plus zero markers on over-budget, guard
   line ahead of ordered per-loader markers on fit

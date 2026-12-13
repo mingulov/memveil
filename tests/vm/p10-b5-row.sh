@@ -8,8 +8,8 @@
 #   bash /tmp/export/p10-b5-row.sh <row>
 #
 # <row> is dma-w1, dma-w2, dma-w3, dma-w4, dma-w5, dma-w6,
-# refuse-dma-binding, or dma-over-budget. Captures record
-# guest-local under /tmp/work and copy out to
+# refuse-dma-binding, refuse-matrix, or dma-over-budget.
+# Captures record guest-local under /tmp/work and copy out to
 # /tmp/export/out with oracle logs and input digests.
 # The dma rows stage the dma ordinary profile plus the
 # battery profile (refusal rows need a non-declaring doc
@@ -89,7 +89,7 @@ check_digest() {
 [ -n "$ROW" ] || fail "usage: p10-b5-row.sh <row>"
 
 case "$ROW" in
-    dma-w1|dma-w2|dma-w3|dma-w4|dma-w5|dma-w6|refuse-dma-binding|dma-over-budget) ;;
+    dma-w1|dma-w2|dma-w3|dma-w4|dma-w5|dma-w6|refuse-dma-binding|refuse-matrix|dma-over-budget) ;;
     *) fail "unknown row $ROW" ;;
 esac
 
@@ -104,6 +104,16 @@ case "$ROW" in
     refuse-dma-binding)
         [ -f "$SHARE/profiles/linux-x86_64-7.0-reference.json" ] \
             || fail "staged battery profile missing"
+        ;;
+    refuse-matrix)
+        [ -f "$SHARE/profiles/linux-x86_64-7.0-reference.json" ] \
+            || fail "staged battery profile missing"
+        [ -f "$SHARE/profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json" ] \
+            || fail "staged journal provisional missing"
+        [ -f "$SHARE/profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json" ] \
+            || fail "staged journal snp missing"
+        [ -f "$SHARE/profiles/linux-7.0.14-x86-lifetimes-snp.json" ] \
+            || fail "staged lifetimes profile missing"
         ;;
     dma-over-budget)
         [ -x "$SHARE/memveil-budget-harness" ] \
@@ -160,6 +170,13 @@ fi
 case "$ROW" in
     refuse-dma-binding)
         (cd "$SHARE" && sha256sum profiles/linux-x86_64-7.0-reference.json) \
+            >> "$OUT/input-digests" || fail "input digest failed"
+        ;;
+    refuse-matrix)
+        (cd "$SHARE" && sha256sum profiles/linux-x86_64-7.0-reference.json \
+            profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json \
+            profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json \
+            profiles/linux-7.0.14-x86-lifetimes-snp.json) \
             >> "$OUT/input-digests" || fail "input digest failed"
         ;;
     dma-over-budget)
@@ -362,6 +379,42 @@ export_strace_watches() {
         || fail "output-watch failed"
 }
 
+matrix_probe() {
+    # One refusal-matrix cell: run the given record argv
+    # under strace and bank per-selection exit, stdio,
+    # output-state, attach-state, and strace watches under
+    # the tag. The argv after the tag runs verbatim, so
+    # profile legs vary per cell.
+    TAG=$1
+    CAP_TAG=$WORK/cap-matrix-$TAG
+    shift
+    echo "$*" > "$OUT/matrix-$TAG.argv"
+    strace -f -o "$OUT/strace-matrix-$TAG.log" -e "trace=$STRACE_CLASSES" \
+        "$@" > "$OUT/matrix-$TAG.stdout" 2> "$OUT/matrix-$TAG.stderr"
+    echo "$?" > "$OUT/matrix-$TAG.exit"
+    if [ -e "$CAP_TAG" ]; then
+        {
+            echo PRESENT
+            find "$CAP_TAG" -mindepth 1 | sort
+            if [ -f "$CAP_TAG/session.json" ]; then
+                echo "session.json: present"
+            else
+                echo "session.json: absent"
+            fi
+        } > "$OUT/matrix-$TAG.output-state"
+    else
+        echo absent > "$OUT/matrix-$TAG.output-state"
+    fi
+    READY_LINES=$(grep -c "ready session=" "$OUT/matrix-$TAG.stdout" 2> /dev/null || true)
+    echo "ready_lines=$READY_LINES" > "$OUT/matrix-$TAG.attach-state"
+    BPF_LINES=$(grep -cE "^[0-9]+ +(bpf|perf_event_open)\(" \
+        "$OUT/strace-matrix-$TAG.log" 2> /dev/null || true)
+    echo "bpf_lines=$BPF_LINES" > "$OUT/matrix-$TAG.attach-watch"
+    CAP_REFS=$(grep -cE "(mkdir|mkdirat|openat)\([^)]*cap-matrix-$TAG" \
+        "$OUT/strace-matrix-$TAG.log" 2> /dev/null || true)
+    echo "cap_refs=$CAP_REFS" > "$OUT/matrix-$TAG.output-watch"
+}
+
 copy_out_capture() {
     # Bank the recorder exit, then copy the capture plus
     # row exports to the share. A present capture dir with
@@ -485,11 +538,13 @@ case "$ROW" in
         ;;
     dma-w5)
         # W5 steady traffic (persistent-queue ledger): force-boot, dd
-        # >=128 MB with the lifetimes leg co-recorded
-        # (probed separately: ordinary refuses case ii,
-        # the standing sensor dependency). Accept: use
-        # counts > 0, zero creates, zero outer dma/tp
-        # activity, zero lifetime transitions.
+        # >=128 MB with the lifetimes leg probed separately
+        # (ordinary refuses case ii, so no conversion
+        # sensor covers the interval: the zero-conversion
+        # leg stays BLOCKED). Accept: use counts > 0,
+        # zero creates, zero outer dma/tp activity on the
+        # queue-use legs; the conversion leg is BLOCKED,
+        # never PASS-by-refusal.
         acquire_scratch_disk
         W5_BT='fentry:virtqueue_add_sgs { @add_sgs = count(); } fentry:virtqueue_get_buf { @get_buf = count(); } fentry:virtqueue_kick { @kick = count(); } fentry:virtqueue_notify { @notify = count(); } fentry:vring_create_virtqueue { @create = count(); } fentry:vring_del_virtqueue { @del = count(); } tracepoint:dma:dma_map_phys { @tp_map_phys = count(); } tracepoint:dma:dma_unmap_phys { @tp_unmap_phys = count(); } tracepoint:dma:dma_map_sg { @tp_map_sg = count(); } tracepoint:dma:dma_unmap_sg { @tp_unmap_sg = count(); } tracepoint:dma:dma_alloc { @tp_alloc = count(); } tracepoint:dma:dma_free { @tp_free = count(); }'
         strace -f -o "$OUT/strace.log" -e "trace=$STRACE_CLASSES" \
@@ -507,8 +562,11 @@ case "$ROW" in
         dump_dma_counters dma-counters.dump
         copy_out_capture
         # Lifetimes-leg probe: the ordinary host refuses
-        # case (ii); the refusal is the standing sensor
-        # dependency evidence (never a capture).
+        # case (ii), so no conversion sensor covers the
+        # traffic interval and the zero-conversion leg
+        # stays BLOCKED (the queue-use legs judge on
+        # their own evidence). The refusal below is the
+        # sensor-absence evidence (never a capture).
         $SHARE/memveil record --profile "$SHARE/profiles/linux-7.0.14-x86-lifetimes-snp.json" \
             --profiles-dir "$SHARE/profiles" --capability object-lifetimes \
             --duration 5 --output "$WORK/lt-probe" \
@@ -596,6 +654,114 @@ case "$ROW" in
                 "$OUT/strace-$tag.log" 2> /dev/null || true)
             echo "bpf_lines=$BPF_LINES" > "$OUT/refuse-$tag.attach-watch"
         done
+        export_strace_watches
+        mkdir -p "$SHARE/out/$ROW" || row_fail "share out failed"
+        cp -r "$OUT/." "$SHARE/out/$ROW/" || row_fail "copy-out failed"
+        ;;
+    refuse-matrix)
+        # Full standalone/mixed refusal matrix on the
+        # ordinary host: every selection that must refuse
+        # — still-unwired ids, the scan-stage observe
+        # leg, both journal cases, both lifetimes cases
+        # (solo, attempt-mixed, journal-mixed), and the
+        # dma battery pair — each standalone and mixed
+        # with per-selection no-attach + no-create
+        # observations, beside two admitted controls
+        # (attempt-trace and dma-paths) on the same
+        # staged inputs. The host judges exit 3, the
+        # selection-specific code, output absence, and
+        # attach absence per cell.
+        BAT_ARGV="$SHARE/memveil record --profile $SHARE/profiles/linux-x86_64-7.0-reference.json --profiles-dir $SHARE/profiles"
+        SCAN_ARGV="$SHARE/memveil record --profiles-dir $SHARE/profiles"
+        LT_PATH="$SHARE/profiles/linux-7.0.14-x86-lifetimes-snp.json"
+        J_SNP_ID="linux-7.0.14-x86-journal-snp"
+        matrix_probe unwired-shared-solo \
+            $BAT_ARGV --capability shared-buffers --duration 5 \
+            --output "$WORK/cap-matrix-unwired-shared-solo"
+        matrix_probe unwired-shared-mixed \
+            $BAT_ARGV --capability attempt-trace,shared-buffers --duration 5 \
+            --output "$WORK/cap-matrix-unwired-shared-mixed"
+        matrix_probe unwired-hostif-solo \
+            $BAT_ARGV --capability host-interfaces --duration 5 \
+            --output "$WORK/cap-matrix-unwired-hostif-solo"
+        matrix_probe unwired-hostif-mixed \
+            $BAT_ARGV --capability attempt-trace,host-interfaces --duration 5 \
+            --output "$WORK/cap-matrix-unwired-hostif-mixed"
+        matrix_probe observe-solo \
+            $BAT_ARGV --capability conversion-observe --duration 5 \
+            --output "$WORK/cap-matrix-observe-solo"
+        matrix_probe observe-mixed \
+            $BAT_ARGV --capability attempt-trace,conversion-observe --duration 5 \
+            --output "$WORK/cap-matrix-observe-mixed"
+        matrix_probe journal-default-solo \
+            $SCAN_ARGV --capability conversion-journal --duration 5 \
+            --output "$WORK/cap-matrix-journal-default-solo"
+        matrix_probe journal-default-mixed \
+            $SCAN_ARGV --capability attempt-trace,conversion-journal --duration 5 \
+            --output "$WORK/cap-matrix-journal-default-mixed"
+        matrix_probe journal-snp-solo \
+            $SCAN_ARGV --profile $J_SNP_ID --capability conversion-journal --duration 5 \
+            --output "$WORK/cap-matrix-journal-snp-solo"
+        matrix_probe journal-snp-mixed \
+            $SCAN_ARGV --profile $J_SNP_ID --capability attempt-trace,conversion-journal \
+            --duration 5 --output "$WORK/cap-matrix-journal-snp-mixed"
+        matrix_probe lifetimes-default-solo \
+            $SCAN_ARGV --capability object-lifetimes --duration 5 \
+            --output "$WORK/cap-matrix-lifetimes-default-solo"
+        matrix_probe lifetimes-default-attempt \
+            $SCAN_ARGV --capability attempt-trace,object-lifetimes --duration 5 \
+            --output "$WORK/cap-matrix-lifetimes-default-attempt"
+        matrix_probe lifetimes-snp-solo \
+            $SCAN_ARGV --profile $LT_PATH --capability object-lifetimes --duration 5 \
+            --output "$WORK/cap-matrix-lifetimes-snp-solo"
+        matrix_probe lifetimes-snp-attempt \
+            $SCAN_ARGV --profile $LT_PATH --capability attempt-trace,object-lifetimes \
+            --duration 5 --output "$WORK/cap-matrix-lifetimes-snp-attempt"
+        matrix_probe lifetimes-default-journal \
+            $SCAN_ARGV --capability conversion-journal,object-lifetimes --duration 5 \
+            --output "$WORK/cap-matrix-lifetimes-default-journal"
+        matrix_probe lifetimes-snp-journal \
+            $SCAN_ARGV --profile $LT_PATH --journal-profile $J_SNP_ID \
+            --capability conversion-journal,object-lifetimes --duration 5 \
+            --output "$WORK/cap-matrix-lifetimes-snp-journal"
+        matrix_probe dma-solo \
+            $BAT_ARGV --capability dma-paths --duration 5 \
+            --output "$WORK/cap-matrix-dma-solo"
+        matrix_probe dma-mixed \
+            $BAT_ARGV --capability attempt-trace,dma-paths --duration 5 \
+            --output "$WORK/cap-matrix-dma-mixed"
+        # Admitted control 1: attempt-trace under the
+        # battery profile must attach and capture.
+        strace -f -o "$OUT/strace.log" -e "trace=$STRACE_CLASSES" \
+            $BAT_ARGV --duration 8 --output "$CAP" \
+            > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
+        REC=$!
+        OWNED_TRACEES="$REC"
+        await_ready "$OUT/record.stdout" "$REC" || row_fail "attempt control exited pre-readiness"
+        wait "$REC"
+        echo "$?" > "$OUT/record.exit"
+        [ -f "$CAP/session.json" ] || row_fail "attempt control produced no session"
+        cp "$CAP/session.json" "$OUT/control-attempt-session.json" \
+            || row_fail "attempt control copy failed"
+        # Admitted control 2: dma-paths under the dma
+        # profile must attach and capture (no workload:
+        # attach + clean window is the control).
+        DMA_CAP=$WORK/cap-dma-control
+        strace -f -o "$OUT/strace-dma-control.log" -e "trace=$STRACE_CLASSES" \
+            $RECORD_ARGV --capability dma-paths --duration 8 --output "$DMA_CAP" \
+            > "$OUT/dma-control.stdout" 2> "$OUT/dma-control.stderr" &
+        REC=$!
+        OWNED_TRACEES="$REC"
+        await_ready "$OUT/dma-control.stdout" "$REC" || row_fail "dma control exited pre-readiness"
+        wait "$REC"
+        echo "$?" > "$OUT/dma-control.exit"
+        [ -f "$DMA_CAP/session.json" ] || row_fail "dma control produced no session"
+        cp "$DMA_CAP/session.json" "$OUT/control-dma-session.json" \
+            || row_fail "dma control copy failed"
+        READY_LINES=$(grep -c "ready session=" "$OUT/record.stdout" 2> /dev/null || true)
+        echo "ready_lines=$READY_LINES" > "$OUT/attach-state"
+        READY_LINES=$(grep -c "ready session=" "$OUT/dma-control.stdout" 2> /dev/null || true)
+        echo "ready_lines=$READY_LINES" > "$OUT/dma-control.attach-state"
         export_strace_watches
         mkdir -p "$SHARE/out/$ROW" || row_fail "share out failed"
         cp -r "$OUT/." "$SHARE/out/$ROW/" || row_fail "copy-out failed"
