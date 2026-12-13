@@ -605,15 +605,18 @@ case "$ROW" in
         # full-set variant with substituted charges.
         # Both refuse the guard record with zero loader
         # markers; the fit control shows ordered markers.
-        $SHARE/memveil-budget-harness --loaders ordinary,dma \
+        # The diag env arms the stderr timeline (guard
+        # line plus markers); without it the evidence
+        # is exit codes alone.
+        MEMVEIL_BUDGET_DIAG=1 $SHARE/memveil-budget-harness --loaders ordinary,dma \
             --override-charge ordinary=1073741824 \
             > "$OUT/harness-dma.stdout" 2> "$OUT/harness-dma.stderr"
         echo "$?" > "$OUT/harness-dma.exit"
-        $SHARE/memveil-budget-harness --loaders ordinary,journal,lifetimes,dma \
+        MEMVEIL_BUDGET_DIAG=1 $SHARE/memveil-budget-harness --loaders ordinary,journal,lifetimes,dma \
             --override-charge ordinary=1073741824 \
             > "$OUT/harness-full.stdout" 2> "$OUT/harness-full.stderr"
         echo "$?" > "$OUT/harness-full.exit"
-        $SHARE/memveil-budget-harness --loaders ordinary,dma \
+        MEMVEIL_BUDGET_DIAG=1 $SHARE/memveil-budget-harness --loaders ordinary,dma \
             > "$OUT/harness-fit.stdout" 2> "$OUT/harness-fit.stderr"
         echo "$?" > "$OUT/harness-fit.exit"
         mkdir -p "$SHARE/out/$ROW" || row_fail "share out failed"
