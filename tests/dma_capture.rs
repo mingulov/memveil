@@ -1064,25 +1064,32 @@ fn dma_gap_record_drops_counted_at_confirmed_open() {
 }
 
 /// A scripted clock with a fixture-shared jump: polls can
-/// move time past the close deadline mid-drain.
+/// move time past the close deadline mid-drain. The tick
+/// is shared with the fixture so recorded polls read the
+/// same scripted time without advancing it.
 struct JumpClock {
-    now_ns: u64,
+    now_ns: std::rc::Rc<std::cell::Cell<u64>>,
     jump: std::rc::Rc<std::cell::Cell<u64>>,
 }
 
 impl ClockSource for JumpClock {
     fn now(&mut self) -> u64 {
-        self.now_ns += 1_000_000;
-        self.now_ns + self.jump.get()
+        self.now_ns.set(self.now_ns.get() + 1_000_000);
+        self.now_ns.get() + self.jump.get()
     }
     fn sleep_ms(&mut self, _ms: i64) {}
 }
 
-/// A dma fixture whose second post-close empty poll jumps
-/// the shared clock past the close deadline: the first
-/// close loop settles before the jump, the second loop's
-/// top-check passes before it, and only a post-counter
-/// deadline re-check can refuse the terminal claim.
+/// A dma fixture for the close-deadline pins. The
+/// exhaustion pin jumps the shared clock past the close
+/// deadline on a scripted post-close empty poll: the
+/// first close loop settles before the jump, the second
+/// loop's top-check passes before it, and only a
+/// post-counter deadline re-check can refuse the
+/// terminal claim. The wait-cap pin instead holds the
+/// first loop unsettled with no jump, so scripted ticks
+/// burn the bound while the loop keeps polling. Every
+/// poll records its granted timeout for the cap pin.
 struct DeadlineDma {
     records: Vec<Dma>,
     counters: Vec<u64>,
@@ -1091,6 +1098,23 @@ struct DeadlineDma {
     closed: bool,
     post_close_empties: u32,
     jump: std::rc::Rc<std::cell::Cell<u64>>,
+    /// Fires the jump on this post-close empty poll
+    /// (None disables it: the deadline then exhausts
+    /// by scripted ticks alone).
+    jump_on_empty: Option<u32>,
+    /// Holds ACTIVE nonzero once closed, so the first
+    /// close loop keeps polling until the bound burns.
+    hold_active_after_close: bool,
+    /// The shared scripted tick: a poll-time read (plus
+    /// the jump) equals the caller's last `now`, since
+    /// neither advances between the two.
+    tick: std::rc::Rc<std::cell::Cell<u64>>,
+    /// Every poll's (timeout_ms, now_ns, closed).
+    waits: std::rc::Rc<std::cell::RefCell<Vec<(i64, u64, bool)>>>,
+    /// The close-epoch end carried by the disable
+    /// control: the same shadowed close read the
+    /// deadline adds the bound to.
+    close_end_ns: std::rc::Rc<std::cell::Cell<u64>>,
 }
 
 impl DmaKernel for DeadlineDma {
@@ -1109,13 +1133,21 @@ impl DmaKernel for DeadlineDma {
             let mut start = [0u8; 8];
             let mut end = [0u8; 8];
             let mut flag = [0u8; 8];
+            let mut observe = [0u8; 8];
             start.copy_from_slice(&value[8..16]);
             end.copy_from_slice(&value[16..24]);
             flag.copy_from_slice(&value[24..32]);
+            observe.copy_from_slice(&value[32..40]);
             if u64::from_le_bytes(flag) != 0 {
                 self.base_ns = u64::from_le_bytes(start);
             } else if u64::from_le_bytes(end) != 0 {
                 self.closed = true;
+                if u64::from_le_bytes(observe) == 0 {
+                    // The disable write carries the
+                    // shadowed close read the deadline
+                    // is computed from.
+                    self.close_end_ns.set(u64::from_le_bytes(end));
+                }
             }
         }
         OpOut {
@@ -1123,7 +1155,10 @@ impl DmaKernel for DeadlineDma {
             message: String::new(),
         }
     }
-    fn poll(&mut self, _timeout_ms: i64) -> DmaPoll {
+    fn poll(&mut self, timeout_ms: i64) -> DmaPoll {
+        self.waits
+            .borrow_mut()
+            .push((timeout_ms, self.tick.get() + self.jump.get(), self.closed));
         if !self.open {
             return DmaPoll {
                 ok: false,
@@ -1143,7 +1178,7 @@ impl DmaKernel for DeadlineDma {
         }
         if self.closed {
             self.post_close_empties += 1;
-            if self.post_close_empties == 2 {
+            if Some(self.post_close_empties) == self.jump_on_empty {
                 self.jump.set(self.jump.get() + 10_000_000_000);
             }
         }
@@ -1153,9 +1188,13 @@ impl DmaKernel for DeadlineDma {
         }
     }
     fn counters(&mut self) -> DmaCounters {
+        let mut values = self.counters.clone();
+        if self.closed && self.hold_active_after_close {
+            values[DM_CNT_ACTIVE] = 1;
+        }
         DmaCounters {
             ok: self.open,
-            values: self.counters.clone(),
+            values,
         }
     }
     fn detach(&mut self) -> OpOut {
@@ -1182,6 +1221,9 @@ fn dma_close_deadline_exhaustion_refuses_terminal() {
     let mut kernel = IdleKernel;
     let cfg = dma_config(out.to_str().unwrap(), false);
     let jump = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let tick = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
+    let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let close_end_ns = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let mut dma = DeadlineDma {
         records: vec![
             op_map(9, 4096, 1, 2_000_000, 2_000_005),
@@ -1194,11 +1236,13 @@ fn dma_close_deadline_exhaustion_refuses_terminal() {
         closed: false,
         post_close_empties: 0,
         jump: jump.clone(),
+        jump_on_empty: Some(2),
+        hold_active_after_close: false,
+        tick: tick.clone(),
+        waits: waits.clone(),
+        close_end_ns: close_end_ns.clone(),
     };
-    let mut clock = JumpClock {
-        now_ns: 1_000_000,
-        jump,
-    };
+    let mut clock = JumpClock { now_ns: tick, jump };
     let out = run_dma_capture_clocked(&out, &mut kernel, cfg, &mut dma, &mut clock);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("dma session parses");
@@ -1212,6 +1256,118 @@ fn dma_close_deadline_exhaustion_refuses_terminal() {
         events.matches("\"dma-operation\"").count(),
         3,
         "drained data still persists"
+    );
+    assert_deadline_waits_capped(&waits.borrow(), close_end_ns.get());
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// The close-drain bound both close loops share
+/// (`JOURNAL_STOP_NS` in `src/capture/collector.rs`):
+/// the deadline is the close read plus this bound.
+const CLOSE_BOUND_NS: u64 = 5_000_000_000;
+
+/// The per-call wait the first close loop requests
+/// (`dma_poll_deadline(dma, clock, 10, deadline)`):
+/// the cap under test is this request cut to the
+/// remaining bound.
+const CLOSE_WAIT_MS: i64 = 10;
+
+/// Pin the per-call wait cap: every recorded
+/// post-close wait must sit at or under the remaining
+/// bound computed from its own poll time. Pre-close
+/// polls carry no deadline and are skipped. Returns
+/// the smallest post-close cap observed, so the
+/// wait-cap pin can prove the capping regime actually
+/// engaged (a pin that never sees remaining < 10 ms
+/// proves nothing about the cap).
+fn assert_deadline_waits_capped(waits: &[(i64, u64, bool)], close_end_ns: u64) -> i64 {
+    assert_ne!(
+        close_end_ns, 0,
+        "the close path must reach the disable write"
+    );
+    let deadline = close_end_ns.saturating_add(CLOSE_BOUND_NS);
+    let mut post_close = 0u32;
+    let mut min_cap = CLOSE_WAIT_MS;
+    for (timeout_ms, now_ns, closed) in waits {
+        if !closed {
+            continue;
+        }
+        post_close += 1;
+        let remaining_ms =
+            (deadline.saturating_sub(*now_ns) / 1_000_000).min(i64::MAX as u64) as i64;
+        let cap = CLOSE_WAIT_MS.min(remaining_ms.max(0));
+        min_cap = min_cap.min(cap);
+        assert!(
+            *timeout_ms <= cap,
+            "post-close wait {timeout_ms} ms exceeds the remaining cap {cap} ms at {now_ns} ns"
+        );
+    }
+    assert!(post_close > 0, "the close drain must poll at least once");
+    min_cap
+}
+
+/// The close-drain wait cap (Tier-1 r6 R6-1): with the
+/// first close loop held unsettled and no jump, the 1
+/// ms scripted ticks burn the 5 s bound while the loop
+/// keeps polling, so late polls must carry waits below
+/// the 10 ms request. Every recorded post-close wait is
+/// judged against the remaining bound at its own poll
+/// time, and the pin fails unless the capping regime
+/// actually engaged.
+///
+/// The cap is per `dma_poll_deadline` CALL: remaining
+/// is computed once per call and every poll inside
+/// that call shares it (no per-poll recomputation).
+/// The loop-1 post-counter re-check is
+/// defense-in-depth — outcome-redundant given the
+/// second loop's own top-check — while the wait cap is
+/// the load-bearing half: it bounds real close
+/// latency, and an uncapped-wait regression fails this
+/// pin while passing the exhaustion pin above.
+#[test]
+fn dma_close_waits_cap_to_remaining_bound() {
+    // Held unsettled, the first close loop polls until
+    // the bound burns: terminal completeness is refused
+    // (partial) and every granted wait stays capped to
+    // the remaining bound at its poll time.
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-waitcap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = dir.join("cap");
+    let mut kernel = IdleKernel;
+    let cfg = dma_config(out.to_str().unwrap(), false);
+    let jump = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let tick = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
+    let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let close_end_ns = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let mut dma = DeadlineDma {
+        records: Vec::new(),
+        counters: dma_counters(0),
+        open: false,
+        base_ns: 0,
+        closed: false,
+        post_close_empties: 0,
+        jump: jump.clone(),
+        jump_on_empty: None,
+        hold_active_after_close: true,
+        tick: tick.clone(),
+        waits: waits.clone(),
+        close_end_ns: close_end_ns.clone(),
+    };
+    let mut clock = JumpClock { now_ns: tick, jump };
+    let out = run_dma_capture_clocked(&out, &mut kernel, cfg, &mut dma, &mut clock);
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("dma session parses");
+    let coverage = dma_coverage(&session);
+    assert_eq!(
+        coverage.status, "partial",
+        "an unsettled close drain refuses terminal completeness"
+    );
+    let min_cap = assert_deadline_waits_capped(&waits.borrow(), close_end_ns.get());
+    assert!(
+        min_cap < CLOSE_WAIT_MS,
+        "the capping regime must engage (min cap {min_cap} ms over {} polls)",
+        waits.borrow().len()
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }

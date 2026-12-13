@@ -293,10 +293,15 @@ fn dma_direct_op_pairs_without_attempt() {
 
 #[test]
 fn dma_failed_outer_keeps_copy_without_mapping() {
-    // A copy observed under a pending outer op keeps its
-    // evidence through outer failure: the copy stays
-    // paired to the failed op and no live mapping is
-    // minted (never a DMA-success claim).
+    // Registry semantics only: this hand-built copy
+    // NAMES the pending op, so it pairs under the op
+    // and keeps its evidence through outer failure
+    // with no live mapping minted (never a
+    // DMA-success claim). Shipping copies carry
+    // record-local lc-{seq} ids and pair only by
+    // identity when named — the v1 copy wire carries
+    // no operation identity, so live copies never
+    // take this arm (F3 design erratum, Tier-2 r1).
     let input = op_input(
         vec![op(9, DM_OP_MAP, 4096, 100, 150, -1, 0)],
         vec![attempt("op-fail-1", 4096, 105, 145)],

@@ -2584,13 +2584,16 @@ impl Collector {
     /// the group back; admitted completions pair and none
     /// drop silently.
     ///
-    /// Full-channel mixes (lifecycle co-recorded) resolve
-    /// the pending op through the inner completion first,
-    /// so the later outer completion reads `duplicate
-    /// result`: the op genuinely completed twice, once
-    /// per channel, and the registry's single-result model
-    /// names the second observation. The dma fact lines
-    /// still persist with full evidence either way.
+    /// Full-channel mixes (lifecycle co-recorded) keep
+    /// both completions on separate paths: the inner
+    /// completion carries wire identity and normalizes
+    /// live through the wire path, never touching
+    /// pending, while the linked outer completion
+    /// resolves the live-opened pending op at close —
+    /// no `duplicate result`, no inner-wins (F3 design
+    /// erratum). The inner (tlb-phys) and outer (gphys)
+    /// mappings live in distinct namespaces, so both
+    /// persist with full evidence either way.
     fn emit_dma_outer_events<W: WriterSource>(&mut self, writer: &mut W) {
         let ops = match self.dma_ops_resolved.clone() {
             Some(ops) => ops,
