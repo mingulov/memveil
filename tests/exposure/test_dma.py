@@ -14,7 +14,13 @@ mapped error code.
 
 Covered families: persistent-queue steady I/O, nested
 mixed scatter-gather, failure after internal allocation,
-device reset/reuse, and pre-attach inventory.
+device reset/reuse, and pre-attach inventory, plus the
+B5 Step-2 pins: sg-bounced, coherent-cycle,
+noforce-direct, and bind-teardown.
+
+Also pins the B5 batch contract surface: the dma
+ledger/producer module paths, the admitted ordinary
+profile document, and the catalog execution rows.
 
 Run directly: `python3 -m pytest tests/exposure/test_dma.py -q`.
 """
@@ -50,6 +56,18 @@ FAMILIES = {
     ],
     "pre-attach": [
         "pre_attach.json",
+    ],
+    "sg-bounced": [
+        "sg_bounced.json",
+    ],
+    "coherent-cycle": [
+        "coherent_cycle.json",
+    ],
+    "noforce-direct": [
+        "noforce_direct.json",
+    ],
+    "bind-teardown": [
+        "bind_teardown.json",
     ],
 }
 
@@ -218,6 +236,18 @@ EXPECTED_FAMILY_KEYS = {
         "lineages",
     ),
     "pre-attach": (),
+    "sg-bounced": (
+        "sg_cycles", "nents_total", "all_bounced",
+    ),
+    "coherent-cycle": (
+        "coherent_cycles", "shared_claims",
+    ),
+    "noforce-direct": (
+        "direct_operations", "attempt_linked",
+    ),
+    "bind-teardown": (
+        "lineages", "use_totals",
+    ),
 }
 
 # Integer counters among the family-specific
@@ -1244,3 +1274,288 @@ def test_pre_attach_inventory_only():
                  for fact in doc["facts"]}
     assert semantics == {"inventory"}, semantics
     assert doc["conversions_observed"] == "0"
+
+
+def split_operation_direction(direction):
+    """Split an op fact direction into (op, dma_dir, path).
+
+    Directions pack "{op}-{dir}-{path}"; the op is the
+    longest known prefix and the path the known suffix,
+    so "unmap-from-device-direct" splits exactly.
+    """
+    for op in ("unmap", "alloc", "free", "map"):
+        if direction.startswith(op + "-"):
+            rest = direction[len(op) + 1:]
+            break
+    else:
+        raise AssertionError(
+            "unknown op in %r" % (direction,))
+    for path in ("bounced", "direct", "unknown"):
+        if rest.endswith("-" + path):
+            dma_dir = rest[:-(len(path) + 1)]
+            return op, dma_dir, path
+    raise AssertionError(
+        "unknown path in %r" % (direction,))
+
+
+def test_sg_bounced_cover():
+    doc = load_fixture("sg_bounced.json")
+    assert doc["family"] == "sg-bounced"
+    assert doc["objects"] == [], \
+        "transient ops never mint objects"
+    by_operation = {}
+    for fact in doc["facts"]:
+        by_operation.setdefault(
+            fact["operation_id"], []).append(fact)
+    assert doc["expected"]["sg_cycles"] == \
+        len(by_operation)
+    nents = 0
+    for operation, group in by_operation.items():
+        ops = [split_operation_direction(
+            fact["direction"])[0] for fact in group]
+        assert sorted(ops) == ["map", "unmap"], \
+            "sg cycle %r pairs map/unmap 1:1: %r" % (
+                operation, sorted(ops))
+        lengths = {fact["length_bytes"]
+                   for fact in group}
+        assert len(lengths) == 1, \
+            "sg cycle %r length mismatch: %r" % (
+                operation, sorted(lengths))
+        for fact in group:
+            op, dma_dir, path = \
+                split_operation_direction(
+                    fact["direction"])
+            assert path == "bounced", \
+                "sg cycle %r is not bounced: %r" % (
+                    operation, fact["direction"])
+            assert dma_dir in ("to-device",
+                               "from-device",
+                               "bidirectional",
+                               "none"), dma_dir
+            assert fact["peer_class"] == "device"
+            assert fact["native_result"] == 0
+            if op == "map":
+                nents += int(fact["offset"])
+    assert doc["expected"]["nents_total"] == nents
+    assert doc["expected"]["all_bounced"] is True
+    total = sum(int(fact["length_bytes"])
+                for fact in doc["facts"]
+                if split_operation_direction(
+                    fact["direction"])[0] == "map")
+    assert doc["bytes_transferred"] == str(total)
+
+
+def test_coherent_cycle_unshared():
+    doc = load_fixture("coherent_cycle.json")
+    assert doc["family"] == "coherent-cycle"
+    assert doc["objects"] == [], \
+        "transient ops never mint objects"
+    by_operation = {}
+    for fact in doc["facts"]:
+        by_operation.setdefault(
+            fact["operation_id"], []).append(fact)
+    assert doc["expected"]["coherent_cycles"] == \
+        len(by_operation)
+    for operation, group in by_operation.items():
+        ops = [split_operation_direction(
+            fact["direction"])[0] for fact in group]
+        assert sorted(ops) == ["alloc", "free"], \
+            "coherent cycle %r pairs alloc/free " \
+            "1:1: %r" % (operation, sorted(ops))
+    # No host-sharing claim without use/bounce
+    # evidence beside the cycles: no fact names a
+    # device peer.
+    shared = sorted(
+        fact["evidence_id"] for fact in doc["facts"]
+        if fact["peer_class"] == "device")
+    assert doc["expected"]["shared_claims"] == shared
+    assert shared == []
+    assert doc["bytes_transferred"] == "0"
+
+
+def test_noforce_direct_unlinked():
+    doc = load_fixture("noforce_direct.json")
+    assert doc["family"] == "noforce-direct"
+    by_operation = {}
+    for fact in doc["facts"]:
+        by_operation.setdefault(
+            fact["operation_id"], []).append(fact)
+    assert doc["expected"]["direct_operations"] == \
+        sorted(by_operation)
+    for operation, group in by_operation.items():
+        ops = [split_operation_direction(
+            fact["direction"])[0] for fact in group]
+        assert sorted(ops) == ["map", "unmap"], \
+            "direct op %r pairs map/unmap 1:1" % (
+                operation,)
+        for fact in group:
+            op, dma_dir, path = \
+                split_operation_direction(
+                    fact["direction"])
+            assert path == "direct", \
+                "no-force op %r is not direct: %r" % (
+                    operation, fact["direction"])
+            assert fact["peer_class"] == \
+                "none-observed"
+    linked = sorted(
+        fact["evidence_id"] for fact in doc["facts"]
+        if split_operation_direction(
+            fact["direction"])[2] == "bounced")
+    assert doc["expected"]["attempt_linked"] == linked
+    assert linked == []
+    assert doc["bytes_transferred"] == "0"
+
+
+def test_bind_teardown_lineages():
+    doc = load_fixture("bind_teardown.json")
+    assert doc["family"] == "bind-teardown"
+    lineages = {}
+    for obj in doc["objects"]:
+        lineages.setdefault(
+            obj["object_token"], []).append(
+                obj["generation"])
+    for token in lineages:
+        lineages[token] = sorted(lineages[token],
+                                 key=int)
+    assert doc["expected"]["lineages"] == lineages
+    assert any(len(gens) > 1
+               for gens in lineages.values()), \
+        "rebind needs a second generation"
+    by_lineage = {(obj["object_token"],
+                   obj["generation"]): obj
+                  for obj in doc["objects"]}
+    first = sorted(by_lineage,
+                   key=lambda pair: int(pair[1]))[0]
+    assert by_lineage[first][
+        "lifecycle_status"] == "released"
+    assert by_lineage[first]["state"] == "retired"
+    last = sorted(by_lineage,
+                  key=lambda pair: int(pair[1]))[-1]
+    assert by_lineage[last][
+        "lifecycle_status"] == "live"
+    assert by_lineage[last]["state"] == "active"
+    # Windowed use facts carry counts only, never
+    # bytes: the envelope transfer total stays zero
+    # while per-line use totals re-derive exactly.
+    totals = {}
+    for fact in doc["facts"]:
+        if fact["kind"] != "queue-use-window":
+            continue
+        key = "%s-%s" % (fact["object_token"],
+                         fact["generation"])
+        totals[key] = totals.get(key, 0) + int(
+            fact["length_bytes"])
+        assert fact["direction"] == "uses-unknown"
+        assert fact["peer_class"] == "device"
+        assert fact["native_result"] is None
+    assert doc["expected"]["use_totals"] == totals
+    assert all(value > 0 for value in totals.values())
+    assert doc["bytes_transferred"] == "0"
+    assert doc["conversions_observed"] == "0"
+    # A retire ends its line: the retire fact starts
+    # no earlier than the line's create starts.
+    for obj in doc["objects"]:
+        line = [fact for fact in doc["facts"]
+                if fact.get("object_token") ==
+                obj["object_token"]
+                and fact["generation"] ==
+                obj["generation"]]
+        starts = {fact["direction"]: int(
+            fact["observed_interval"]["start"])
+            for fact in line
+            if fact["direction"] in (
+                "create", "retire")}
+        if "retire" in starts:
+            assert starts["retire"] >= starts["create"]
+
+
+DMA_RUST_MODULE = os.path.join(
+    ROOT, "src", "capture", "dma_ledger.rs")
+DMA_RUST_PRODUCER = os.path.join(
+    ROOT, "src", "capture", "dma.rs")
+DMA_RUST_TEST = os.path.join(
+    ROOT, "tests", "dma_ledger.rs")
+DMA_PROFILE = os.path.join(
+    ROOT, "profiles",
+    "linux-7.0.14-x86-dma-ordinary.json")
+DMA_MANIFEST = os.path.join(ROOT, "profiles", "manifest.txt")
+DMA_PROBE = os.path.join(
+    ROOT, "crates", "ebpf", "src", "bin", "dma.rs")
+
+DMA_EXPECTED_ROWS = {
+    "dma-paths-dma-virtio-paths-ordinary-linux-7.2-pos":
+        None,
+    "dma-paths-dma-virtio-paths-ordinary-linux-7.2-refuse-binding":
+        "dma_profile_not_admitted",
+    "dma-paths-dma-virtio-paths-ordinary-linux-7.2-over-budget":
+        "aggregate-over-budget",
+}
+
+
+def test_dma_ledger_module_and_suite_exist():
+    assert os.path.isfile(DMA_RUST_MODULE)
+    assert os.path.isfile(DMA_RUST_PRODUCER)
+    assert os.path.isfile(DMA_RUST_TEST)
+
+
+def test_dma_catalog_rows_present():
+    rows = {row["key"]: row
+            for row in catalog()["execution_rows"]["rows"]}
+    for key, code in DMA_EXPECTED_ROWS.items():
+        assert key in rows, key
+        if code is not None:
+            assert rows[key]["expected"]["verdict"] == \
+                "refusal", key
+            assert rows[key]["expected"]["code"] == code, key
+
+
+def test_dma_rust_suite_covers_pins():
+    with open(DMA_RUST_TEST, encoding="utf-8") as handle:
+        suite = handle.read()
+    for name in ("dma_bounced_op_pairs_with_attempt",
+                 "dma_direct_op_pairs_without_attempt",
+                 "dma_failed_outer_keeps_copy_without_mapping",
+                 "dma_coherent_never_auto_shared",
+                 "dma_silent_device_never_private"):
+        assert name in suite, \
+            "rust suite never covers %s" % name
+
+
+def test_dma_probe_tracks_queues_not_addresses():
+    with open(DMA_PROBE, encoding="utf-8") as handle:
+        probe = handle.read()
+    for token in ("MV_DM_QUEUES", "MV_DM_NEXT_TOKEN"):
+        assert token in probe, \
+            "probe never tracks %s" % token
+
+
+def test_dma_profile_declares_dma_paths():
+    assert os.path.isfile(DMA_PROFILE)
+    with open(DMA_PROFILE, encoding="utf-8") as handle:
+        doc = json.load(handle)
+    caps = {cap["id"] for cap in doc["capabilities"]}
+    for want in ("dma-paths", "attempt-trace",
+                 "mapping-lifecycle", "copy-actual"):
+        assert want in caps, want
+    hooks = {hook["name"] for hook in doc["hooks"]}
+    assert "swiotlb:swiotlb_bounced" in hooks
+    dma_hooks = [hook for hook in doc["hooks"]
+                 if hook["name"].startswith("fentry:dma_")
+                 or hook["name"].startswith("fexit:dma_")
+                 or "virtqueue" in hook["name"]
+                 or "vring_" in hook["name"]]
+    assert len(dma_hooks) == 16, \
+        "dma leg needs its 16 tracing hooks, has %d" % \
+        len(dma_hooks)
+    # Candidate standing only: default scans still
+    # refuse (pinned Rust-side); explicit selection
+    # binds the document.
+    assert doc["status"] == "reference-unvalidated"
+    with open(DMA_MANIFEST, encoding="utf-8") as handle:
+        lines = [line.strip() for line in handle
+                 if line.strip()]
+    assert lines[-1] == \
+        "linux-7.0.14-x86-dma-ordinary.json"
+    assert lines[:3] == ["linux-x86_64-7.0-reference.json",
+                         "linux-x86_64-6plus-reference.json",
+                         "linux-7.0.14-x86-lifetimes-snp.json"]

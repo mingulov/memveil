@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! DMA ledger tests: the Step-2 RED pins.
+//!
+//! Each test drives the real dma ledger over synthetic
+//! completions (no producer exists yet, so the suite fails
+//! to build until the ledger lands): a bounced outer map
+//! links its attempt with the attempt cited, a direct
+//! outer map pairs without an attempt and is never
+//! dropped, a failed outer keeps its copy paired with no
+//! mapping minted, coherent cycles alone carry no
+//! host-sharing claim, and a silent device reads
+//! path-unknown with the queue shared-via-descriptors,
+//! plus the exact-join controls (singleton link,
+//! ambiguous unlink, queue reuse, window drop, validity).
+
+use memveil::capture::correlation::CorrelationRegistry;
+use memveil::capture::dma_ledger::{
+    BounceAttempt, OpCompletion, OpInput, QueueInput, QueueObservation, admit_dma_hooks,
+    link_attempts, resolve_dma_operations, resolve_dma_queues, DM_CALLER_UNOBSERVED,
+    DM_FACT_DMA_OPERATION, DM_FACT_QUEUE_TRANSITION, DM_FACT_QUEUE_USE_WINDOW, DM_HOOK_NAMES,
+    DM_NAMESPACE_GPHYS, DM_OP_ALLOC, DM_OP_FREE, DM_OP_MAP, DM_OP_UNMAP, DM_OUTCOME_ALLOCATED,
+    DM_OUTCOME_FAILED, DM_OUTCOME_MAPPED, DM_OUTCOME_RELEASED, DM_OUTCOME_UNMAPPED,
+    DM_PATH_BOUNCED, DM_PATH_DIRECT, DM_PATH_UNKNOWN, DM_QUEUE_CREATE, DM_QUEUE_RETIRE,
+    DM_QUEUE_USE, DM_STATE_ACTIVE, DM_STATE_IDLE, DM_STATE_PRE_EXISTING, DM_STATE_RETIRED,
+    DM_USE_ADD, DM_USE_COMPLETE, DM_USE_KICK, DM_USE_NOTIFY,
+};
+use memveil::model::event::Event;
+
+fn op(
+    token: u64,
+    kind: u16,
+    size_bytes: u64,
+    entry_ns: u64,
+    exit_ns: u64,
+    result: i32,
+    ordinal: u64,
+) -> OpCompletion {
+    OpCompletion {
+        epoch: 7,
+        token,
+        dev_token: 3,
+        kind,
+        size_bytes,
+        dir: 1,
+        nents: 0,
+        entry_ns,
+        exit_ns,
+        result,
+        seq: ordinal,
+        ordinal,
+    }
+}
+
+fn attempt(operation_id: &str, requested_bytes: u64, entry_ns: u64, exit_ns: u64) -> BounceAttempt {
+    BounceAttempt {
+        operation_id: operation_id.to_string(),
+        requested_bytes,
+        entry_ns,
+        exit_ns,
+    }
+}
+
+fn op_input(completions: Vec<OpCompletion>, attempts: Vec<BounceAttempt>) -> OpInput {
+    OpInput {
+        completions,
+        attempts,
+        queue_use_observed: false,
+        window_start_ns: 50,
+        window_end_ns: 1000,
+        transport_loss: false,
+    }
+}
+
+fn queue(
+    token: u64,
+    generation: u64,
+    kind: u16,
+    site: u16,
+    entry_ns: u64,
+    exit_ns: u64,
+    ordinal: u64,
+) -> QueueObservation {
+    QueueObservation {
+        epoch: 7,
+        token,
+        generation,
+        vdev_index: 0,
+        queue_index: 1,
+        num: 256,
+        num_saturated: false,
+        kind,
+        site,
+        entry_ns,
+        exit_ns,
+        result: 0,
+        seq: ordinal,
+        ordinal,
+    }
+}
+
+fn queue_input(observations: Vec<QueueObservation>) -> QueueInput {
+    QueueInput {
+        observations,
+        window_start_ns: 50,
+        window_end_ns: 1000,
+        transport_loss: false,
+    }
+}
+
+fn base(kind: &str, hook: &str, seq: u64) -> Event {
+    Event {
+        session_id: "s1".to_string(),
+        seq,
+        ts_ns: 1000 + seq,
+        kind: kind.to_string(),
+        source_hook: hook.to_string(),
+        source_backend: "test".to_string(),
+        source_profile_id: "p1".to_string(),
+        source_measurement: "observed".to_string(),
+        source_correlation: "direct".to_string(),
+        ..Default::default()
+    }
+}
+
+fn bounce(op: &str, device: &str, seq: u64) -> Event {
+    let mut ev = base("bounce_attempt", "fentry:dma_map_page_attrs", seq);
+    ev.bounce.device_id = device.to_string();
+    ev.bounce.requested_bytes = 4096;
+    ev.bounce.operation_id = op.to_string();
+    ev
+}
+
+fn outer_map(op: &str, ok: bool, mapping: &str, seq: u64) -> Event {
+    let mut ev = base("map_result", "fexit:dma_map_page_attrs", seq);
+    ev.map_result.operation_id = op.to_string();
+    ev.map_result.success = ok;
+    if !mapping.is_empty() {
+        ev.map_result.has_mapping_id = true;
+        ev.map_result.mapping_id = mapping.to_string();
+    }
+    if ok {
+        ev.map_result.has_mapped_bytes = true;
+        ev.map_result.mapped_bytes = 4096;
+    } else {
+        ev.map_result.has_return_code = true;
+        ev.map_result.return_code = -1;
+    }
+    ev
+}
+
+fn outer_copy(op: &str, seq: u64) -> Event {
+    let mut ev = base("copy", "fentry:dma_map_page_attrs", seq);
+    ev.copy.operation_id = op.to_string();
+    ev.copy.direction = "original_to_bounce".to_string();
+    ev.copy.bytes = 4096;
+    ev
+}
+
+fn paired(ev: &Event) -> bool {
+    ev.source_correlation == "direct"
+}
+
+#[test]
+fn dma_namespace_and_hooks_are_frozen() {
+    assert_eq!(DM_NAMESPACE_GPHYS, "gphys");
+    assert_eq!(DM_HOOK_NAMES.len(), 16);
+    for want in [
+        "fentry:vring_create_virtqueue",
+        "fexit:vring_create_virtqueue",
+        "fentry:vring_del_virtqueue",
+        "fentry:virtqueue_add_sgs",
+        "fexit:virtqueue_get_buf",
+        "fentry:virtqueue_kick",
+        "fentry:virtqueue_notify",
+        "fentry:dma_map_page_attrs",
+        "fexit:dma_map_page_attrs",
+        "fentry:dma_unmap_page_attrs",
+        "fentry:dma_map_sg_attrs",
+        "fexit:dma_map_sg_attrs",
+        "fentry:dma_unmap_sg_attrs",
+        "fentry:dma_alloc_attrs",
+        "fexit:dma_alloc_attrs",
+        "fentry:dma_free_attrs",
+    ] {
+        assert!(DM_HOOK_NAMES.contains(&want), "hook {want} admitted");
+    }
+    let mut registry = CorrelationRegistry::new();
+    admit_dma_hooks(&mut registry).expect("dma hooks admit under gphys");
+    let out = registry
+        .normalize(bounce("op-1", "d000001", 1), "ring")
+        .expect("attempt normalizes");
+    assert!(paired(&out));
+}
+
+#[test]
+fn dma_bounced_op_pairs_with_attempt() {
+    // Outer map + attempt (equal size, overlapping
+    // window, bidirectional singleton) links bounced
+    // with the attempt cited; no link, no bounced
+    // claim.
+    let input = op_input(
+        vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
+        vec![attempt("op-bounce-1", 4096, 105, 145)],
+    );
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 1);
+    let operation = &out.operations[0];
+    assert_eq!(operation.path, DM_PATH_BOUNCED);
+    assert_eq!(operation.outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(operation.operation_id, "op-bounce-1");
+    assert_eq!(operation.attempt.as_deref(), Some("op-bounce-1"));
+    assert!(operation.shared);
+    assert_eq!(out.facts.len(), 1);
+    let fact = &out.facts[0];
+    assert_eq!(fact.kind, DM_FACT_DMA_OPERATION);
+    assert_eq!(fact.direction, "map-to-device-bounced");
+    assert_eq!(fact.native_result, Some(0));
+    assert_eq!(fact.length_bytes, 4096);
+    assert_eq!(fact.caller_class, DM_CALLER_UNOBSERVED);
+    assert_eq!(fact.peer_class, "device");
+    fact.validate().expect("bounced fact validates");
+    // The pre-pass join itself is exact: size, window,
+    // and singleton all gate the link.
+    let completions = vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)];
+    assert_eq!(
+        link_attempts(&completions, &[attempt("op-a", 4096, 105, 145)]),
+        vec![Some(0)]
+    );
+    assert_eq!(
+        link_attempts(&completions, &[attempt("op-a", 2048, 105, 145)]),
+        vec![None],
+        "size mismatch never links"
+    );
+    assert_eq!(
+        link_attempts(&completions, &[attempt("op-a", 4096, 160, 200)]),
+        vec![None],
+        "disjoint window never links"
+    );
+    assert_eq!(
+        link_attempts(
+            &completions,
+            &[
+                attempt("op-a", 4096, 105, 145),
+                attempt("op-b", 4096, 110, 140)
+            ]
+        ),
+        vec![None],
+        "non-singleton candidates never link"
+    );
+}
+
+#[test]
+fn dma_direct_op_pairs_without_attempt() {
+    // Outer map with zero attempts pairs direct with a
+    // minted mapping: admitted, never dropped.
+    let input = op_input(vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)], Vec::new());
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 1);
+    let operation = &out.operations[0];
+    assert_eq!(operation.path, DM_PATH_DIRECT);
+    assert_eq!(operation.outcome, DM_OUTCOME_MAPPED);
+    assert!(!operation.operation_id.is_empty());
+    assert_eq!(operation.attempt, None);
+    assert!(!operation.shared);
+    assert_eq!(out.facts.len(), 1);
+    assert_eq!(out.facts[0].direction, "map-to-device-direct");
+    assert_eq!(out.facts[0].peer_class, "none-observed");
+    out.facts[0].validate().expect("direct fact validates");
+    // The registry mints the direct mapping through the
+    // wire path: the completion is admitted, never
+    // dropped for lacking an attempt.
+    let mut registry = CorrelationRegistry::new();
+    admit_dma_hooks(&mut registry).expect("dma hooks admit");
+    let mut ev = base("map_result", "fexit:dma_map_page_attrs", 1);
+    ev.map_result.operation_id = operation.operation_id.clone();
+    ev.map_result.success = true;
+    ev.map_result.has_mapping_id = true;
+    ev.map_result.mapping_id = "gen-1".to_string();
+    ev.map_result.has_mapped_bytes = true;
+    ev.map_result.mapped_bytes = 4096;
+    ev.map_result.has_wire_generation = true;
+    ev.map_result.wire_generation = 1;
+    ev.map_result.has_wire_identity = true;
+    ev.map_result.wire_identity = "known".to_string();
+    let out = registry.normalize(ev, "ring").expect("direct normalizes");
+    assert!(paired(&out));
+    assert_eq!(registry.active_count(), 1);
+    assert_eq!(registry.generation_of("d", "gphys", "gen-1").unwrap(), 1);
+}
+
+#[test]
+fn dma_failed_outer_keeps_copy_without_mapping() {
+    // A copy observed under a pending outer op keeps its
+    // evidence through outer failure: the copy stays
+    // paired to the failed op and no live mapping is
+    // minted (never a DMA-success claim).
+    let input = op_input(
+        vec![op(9, DM_OP_MAP, 4096, 100, 150, -1, 0)],
+        vec![attempt("op-fail-1", 4096, 105, 145)],
+    );
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 1);
+    let operation = &out.operations[0];
+    assert_eq!(operation.path, DM_PATH_BOUNCED);
+    assert_eq!(operation.outcome, DM_OUTCOME_FAILED);
+    assert_eq!(operation.operation_id, "op-fail-1");
+    assert_eq!(out.facts.len(), 1);
+    assert_eq!(out.facts[0].direction, "map-to-device-bounced");
+    assert_eq!(out.facts[0].native_result, Some(-1));
+    let mut registry = CorrelationRegistry::new();
+    admit_dma_hooks(&mut registry).expect("dma hooks admit");
+    let opened = registry
+        .normalize(bounce("op-fail-1", "d000001", 1), "ring")
+        .expect("attempt opens pending");
+    assert!(paired(&opened));
+    let copied = registry
+        .normalize(outer_copy("op-fail-1", 2), "ring")
+        .expect("copy normalizes under pending");
+    assert!(paired(&copied), "copy pairs under the pending op");
+    let failed = registry
+        .normalize(outer_map("op-fail-1", false, "", 3), "ring")
+        .expect("failure normalizes");
+    assert!(paired(&failed));
+    assert_eq!(
+        registry.active_count(),
+        0,
+        "a failed outer mints no mapping"
+    );
+    assert!(
+        paired(&copied),
+        "the copy keeps its pairing through the failure"
+    );
+}
+
+#[test]
+fn dma_coherent_never_auto_shared() {
+    // Alloc/free cycles alone (the W4 shape) carry no
+    // host-sharing claim: sharing needs queue-use or
+    // bounce evidence beside them.
+    let input = op_input(
+        vec![
+            op(11, DM_OP_ALLOC, 8192, 100, 150, 0, 0),
+            OpCompletion {
+                token: 0,
+                kind: DM_OP_FREE,
+                entry_ns: 200,
+                exit_ns: 250,
+                ordinal: 1,
+                seq: 1,
+                ..op(11, DM_OP_ALLOC, 8192, 100, 150, 0, 0)
+            },
+        ],
+        Vec::new(),
+    );
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 2);
+    assert_eq!(out.operations[0].outcome, DM_OUTCOME_ALLOCATED);
+    assert_eq!(out.operations[1].outcome, DM_OUTCOME_RELEASED);
+    for operation in &out.operations {
+        assert!(
+            !operation.shared,
+            "coherent alone claims no sharing: {operation:?}"
+        );
+    }
+    assert_eq!(out.facts.len(), 2);
+    for fact in &out.facts {
+        assert_eq!(fact.peer_class, "none-observed");
+        fact.validate().expect("coherent fact validates");
+    }
+    assert_eq!(out.facts[0].direction, "alloc-to-device-direct");
+    assert_eq!(out.facts[1].direction, "free-to-device-direct");
+    // The same cycles beside queue-use evidence do
+    // share: the claim needs the beside-evidence.
+    let mut beside = op_input(
+        vec![op(11, DM_OP_ALLOC, 8192, 100, 150, 0, 0)],
+        Vec::new(),
+    );
+    beside.queue_use_observed = true;
+    let out = resolve_dma_operations(&beside);
+    assert!(out.operations[0].shared);
+    assert_eq!(out.facts[0].peer_class, "device");
+}
+
+#[test]
+fn dma_silent_device_never_private() {
+    // Queue-use with zero dma/tp activity (the W5 shape)
+    // reads path-unknown with the queue
+    // shared-via-descriptors; silence is never private.
+    let input = queue_input(vec![
+        queue(5, 1, DM_QUEUE_USE, DM_USE_ADD, 100, 100, 0),
+        queue(5, 1, DM_QUEUE_USE, DM_USE_COMPLETE, 110, 110, 1),
+        queue(5, 1, DM_QUEUE_USE, DM_USE_KICK, 120, 120, 2),
+        queue(5, 1, DM_QUEUE_USE, DM_USE_NOTIFY, 130, 130, 3),
+    ]);
+    let out = resolve_dma_queues(&input);
+    assert_eq!(out.objects.len(), 1);
+    let object = &out.objects[0];
+    assert_eq!(object.object_class, "queue");
+    assert_eq!(object.namespace, "session_token");
+    assert_eq!(object.generation, 1);
+    // Use-before-create mints the pre-existing line; the
+    // create is never invented.
+    assert_eq!(object.state, DM_STATE_PRE_EXISTING);
+    assert_eq!(object.lifecycle_status, "live");
+    object.validate().expect("queue object validates");
+    assert_eq!(out.lines.len(), 1);
+    let line = &out.lines[0];
+    assert_eq!((line.adds, line.completions, line.kicks, line.notifies), (1, 1, 1, 1));
+    // One windowed use fact per (queue, window): counts
+    // only, path-unknown, shared-via-descriptors.
+    assert_eq!(out.facts.len(), 1);
+    let fact = &out.facts[0];
+    assert_eq!(fact.kind, DM_FACT_QUEUE_USE_WINDOW);
+    assert_eq!(fact.direction, "uses-unknown");
+    assert_eq!(fact.length_bytes, 4);
+    assert_eq!(fact.peer_class, "device");
+    assert_eq!(fact.native_result, None);
+    assert!(!fact.native_result_reason.is_empty());
+    fact.validate().expect("use-window fact validates");
+    assert!(
+        !format!("{fact:?}").contains("private"),
+        "silence is never private"
+    );
+}
+
+#[test]
+fn dma_queue_create_use_retire_lifecycle() {
+    // Create/use/retire transitions resolve onto one line
+    // with per-transition facts and a windowed use fact.
+    let input = queue_input(vec![
+        queue(5, 1, DM_QUEUE_CREATE, 0, 100, 120, 0),
+        queue(5, 1, DM_QUEUE_USE, DM_USE_ADD, 200, 200, 1),
+        queue(5, 1, DM_QUEUE_USE, DM_USE_COMPLETE, 210, 210, 2),
+        queue(5, 1, DM_QUEUE_RETIRE, 0, 300, 300, 3),
+    ]);
+    let out = resolve_dma_queues(&input);
+    assert_eq!(out.objects.len(), 1);
+    assert_eq!(out.objects[0].state, DM_STATE_RETIRED);
+    assert_eq!(out.objects[0].lifecycle_status, "released");
+    assert_eq!(out.lines.len(), 1);
+    assert_eq!(out.lines[0].adds, 1);
+    assert_eq!(out.lines[0].completions, 1);
+    let kinds: Vec<&str> = out.facts.iter().map(|fact| fact.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            DM_FACT_QUEUE_TRANSITION,
+            DM_FACT_QUEUE_TRANSITION,
+            DM_FACT_QUEUE_USE_WINDOW
+        ]
+    );
+    assert_eq!(out.facts[0].direction, "create");
+    assert_eq!(out.facts[1].direction, "retire");
+    for fact in &out.facts {
+        fact.validate().expect("queue fact validates");
+    }
+}
+
+#[test]
+fn dma_queue_reuse_mints_new_generation() {
+    // Create-after-retire of the same pair mints
+    // (token, gen+1) on the same token; the older
+    // generation keeps its terminal state.
+    let input = queue_input(vec![
+        queue(5, 1, DM_QUEUE_CREATE, 0, 100, 120, 0),
+        queue(5, 1, DM_QUEUE_RETIRE, 0, 200, 200, 1),
+        queue(5, 2, DM_QUEUE_CREATE, 0, 300, 320, 2),
+        queue(5, 2, DM_QUEUE_USE, DM_USE_ADD, 400, 400, 3),
+    ]);
+    let out = resolve_dma_queues(&input);
+    assert_eq!(out.objects.len(), 2);
+    assert_eq!(out.objects[0].generation, 1);
+    assert_eq!(out.objects[0].state, DM_STATE_RETIRED);
+    assert_eq!(out.objects[1].generation, 2);
+    assert_eq!(out.objects[1].state, DM_STATE_ACTIVE);
+    assert_eq!(out.objects[0].object_token, out.objects[1].object_token);
+}
+
+#[test]
+fn dma_created_idle_without_use() {
+    // Created with no use in the window stays idle: no
+    // use observed, no sharing evidenced.
+    let input = queue_input(vec![queue(5, 1, DM_QUEUE_CREATE, 0, 100, 120, 0)]);
+    let out = resolve_dma_queues(&input);
+    assert_eq!(out.objects.len(), 1);
+    assert_eq!(out.objects[0].state, DM_STATE_IDLE);
+    assert_eq!(out.objects[0].lifecycle_status, "created");
+    assert_eq!(out.facts.len(), 1);
+    assert_eq!(out.facts[0].kind, DM_FACT_QUEUE_TRANSITION);
+    assert_eq!(out.facts[0].peer_class, "none-observed");
+}
+
+#[test]
+fn dma_unlinked_use_never_mints() {
+    // A use event whose token no line owns stays an
+    // unlinked unknown sample with alias_unknown: it
+    // never mints, never merges, never borrows.
+    let input = queue_input(vec![
+        queue(5, 1, DM_QUEUE_CREATE, 0, 100, 120, 0),
+        queue(9, 1, DM_QUEUE_USE, DM_USE_ADD, 200, 200, 1),
+    ]);
+    let out = resolve_dma_queues(&input);
+    assert_eq!(out.objects.len(), 2);
+    let stray = out
+        .objects
+        .iter()
+        .find(|object| object.object_token == "q-9")
+        .expect("stray token keeps its own pre-existing line");
+    assert_eq!(stray.state, DM_STATE_PRE_EXISTING);
+    assert!(out.unlinked.is_empty(), "use-before-create is not unlinked");
+    // A use that names a retired generation while a
+    // newer generation lives is unlinked: the token
+    // resolves, the generation does not.
+    let input = queue_input(vec![
+        queue(5, 1, DM_QUEUE_CREATE, 0, 100, 120, 0),
+        queue(5, 1, DM_QUEUE_RETIRE, 0, 200, 200, 1),
+        queue(5, 2, DM_QUEUE_CREATE, 0, 300, 320, 2),
+        queue(5, 1, DM_QUEUE_USE, DM_USE_ADD, 400, 400, 3),
+    ]);
+    let out = resolve_dma_queues(&input);
+    assert_eq!(out.unlinked.len(), 1);
+    assert!(out.unlinked[0].alias_unknown);
+    assert_eq!(out.unlinked[0].token, 5);
+    assert_eq!(out.unlinked[0].generation, 1);
+    assert_eq!(out.objects.len(), 2);
+}
+
+#[test]
+fn dma_ambiguous_outer_stays_unlinked() {
+    // Concurrent identical ops (non-singleton candidate
+    // set) stay unlinked with wire-derived status:
+    // ambiguous joins fail, exactly like B4.
+    let input = op_input(
+        vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
+        vec![
+            attempt("op-a", 4096, 105, 145),
+            attempt("op-b", 4096, 110, 140),
+        ],
+    );
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 1);
+    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
+    assert_eq!(out.operations[0].outcome, DM_OUTCOME_MAPPED);
+    assert_eq!(out.operations[0].attempt, None);
+    assert_eq!(out.facts[0].direction, "map-to-device-unknown");
+}
+
+#[test]
+fn dma_unmap_pairs_userside_by_live_singleton() {
+    // Wire token 0 releases pair userside to a live
+    // mapping by (dev_token, size, dir) singleton;
+    // dangling releases stay unlinked-unknown.
+    let input = op_input(
+        vec![
+            op(9, DM_OP_MAP, 4096, 100, 150, 0, 0),
+            OpCompletion {
+                token: 0,
+                kind: DM_OP_UNMAP,
+                entry_ns: 200,
+                exit_ns: 210,
+                ordinal: 1,
+                seq: 1,
+                ..op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)
+            },
+        ],
+        Vec::new(),
+    );
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 2);
+    assert_eq!(out.operations[1].outcome, DM_OUTCOME_UNMAPPED);
+    assert_eq!(
+        out.operations[1].operation_id, out.operations[0].operation_id,
+        "the release joins its mapping's operation"
+    );
+    assert_eq!(out.facts[1].direction, "unmap-to-device-direct");
+    // A dangling release (no live mapping) stays
+    // unlinked-unknown, never erasure or reprivatization.
+    let input = op_input(
+        vec![OpCompletion {
+            token: 0,
+            kind: DM_OP_UNMAP,
+            ..op(0, DM_OP_MAP, 4096, 200, 210, 0, 0)
+        }],
+        Vec::new(),
+    );
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.operations.len(), 1);
+    assert_eq!(out.operations[0].path, DM_PATH_UNKNOWN);
+    assert_eq!(out.operations[0].outcome, DM_OUTCOME_UNMAPPED);
+}
+
+#[test]
+fn dma_window_edges_drop_counted() {
+    let mut input = op_input(
+        vec![
+            op(9, DM_OP_MAP, 4096, 49, 60, 0, 0),
+            op(9, DM_OP_MAP, 4096, 60, 1000, 0, 1),
+            op(9, DM_OP_MAP, 4096, 60, 999, 0, 2),
+        ],
+        Vec::new(),
+    );
+    input.window_start_ns = 50;
+    input.window_end_ns = 1000;
+    let out = resolve_dma_operations(&input);
+    assert_eq!(out.dropped_out_of_window, 2);
+    assert_eq!(out.operations.len(), 1);
+    let input = queue_input(vec![
+        queue(5, 1, DM_QUEUE_CREATE, 0, 49, 60, 0),
+        queue(5, 1, DM_QUEUE_CREATE, 0, 60, 999, 1),
+    ]);
+    let out = resolve_dma_queues(&input);
+    assert_eq!(out.dropped_out_of_window, 1);
+    assert_eq!(out.objects.len(), 1);
+}
