@@ -216,8 +216,13 @@ const MV_DM_LOCK_RETRIES: u32 = 16;
 /// otherwise).
 const MV_DM_SUSPECT_BIT: u64 = 40;
 /// Lock-word preserve mask for state publish: num,
-/// suspect pad, and tail survive; state and spin clear.
-const MV_DM_LOCK_KEEP: u64 = 0xFFFF_0000_0000_FFFF;
+/// the suspect pad (bits 40-47), and tail survive;
+/// state and spin clear. Plain releases publish
+/// through this mask, so a concurrent mark seen in the
+/// re-read word survives the retry; the fresh unlock
+/// clears the pad explicitly (its own mask arm), since
+/// a new generation starts clean.
+const MV_DM_LOCK_KEEP: u64 = 0xFFFF_FF00_0000_FFFF;
 /// Expected traced-function argument counts, verified live
 /// per firing.
 const MV_DM_ARGC_CREATE: i64 = 10;
@@ -494,9 +499,12 @@ unsafe fn mv_queue_unlock(row: *mut DmQueue, state: u16) {
 /// release the spin bit, clearing the suspect flag: a new
 /// generation starts clean. The release retries like
 /// [`mv_queue_unlock`]: a concurrent lock-free mark can
-/// fail one swap. A mark that lands after this release
-/// flags the fresh generation, which only mints one
-/// further generation — conservative, never merged.
+/// fail one swap. A mark that lands during this held
+/// span is cleared with the release (the overlap
+/// emission stays the visible record); a mark that lands
+/// after this release flags the fresh generation, which
+/// only mints one further generation — conservative,
+/// never merged.
 ///
 /// # Safety
 ///
@@ -539,9 +547,11 @@ unsafe fn mv_queue_unlock_suspect(row: *mut DmQueue, state: u16) {
 /// spin bit, in a bounded compare-and-swap loop: 1 when
 /// the flag reads set afterwards, 0 when contention
 /// outlasts the bound. The flag is idempotent and every
-/// release preserves it, so a landed mark survives the
-/// holder's release; the releases retry, so the mark can
-/// never wedge the row. State, num, and tail stay
+/// plain release preserves it, so a landed mark survives
+/// the holder's plain release (a fresh-mint release
+/// clears it instead: the new generation starts clean);
+/// the releases retry, so the mark can never wedge the
+/// row. State, num, and tail stay
 /// untouched: the mark only forces the next create to
 /// mint anew. A 0 return keeps the overlap emission as
 /// the visible record (the fallback already counted it).
