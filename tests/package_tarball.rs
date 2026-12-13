@@ -2116,6 +2116,7 @@ fn swapped_bpf_inputs_refuse() {
                 "journal",
                 "lifetimes",
                 "direct-map",
+                "dma",
             ],
         ),
         (
@@ -2127,6 +2128,7 @@ fn swapped_bpf_inputs_refuse() {
                 "journal",
                 "direct-map",
                 "lifetimes",
+                "dma",
             ],
         ),
     ] {
@@ -2140,6 +2142,7 @@ fn swapped_bpf_inputs_refuse() {
             "journal",
             "direct-map",
             "lifetimes",
+            "dma",
         ]
         .iter()
         .zip(sources.iter())

@@ -210,8 +210,8 @@ def main():
     # Unwired channels refuse before attach or output creation:
     # standalone and mixed requests alike exit 3 naming the
     # channel, and the output path stays absent.
-    for tag, caps in (("solo", "dma-paths"),
-                      ("mixed", "attempt-trace,dma-paths")):
+    for tag, caps in (("solo", "shared-buffers"),
+                      ("mixed", "attempt-trace,shared-buffers")):
         ud = tempfile.mkdtemp(prefix="mvunwired")
         out = os.path.join(ud, "cap")
         run = subprocess.run(
@@ -220,7 +220,7 @@ def main():
         check("unwired-%s-exit" % tag, run.returncode == 3,
               "exit %d stderr %r" % (run.returncode, run.stderr[:160]))
         check("unwired-%s-names" % tag,
-              "capability dma-paths has no record channel" in run.stderr,
+              "capability shared-buffers has no record channel" in run.stderr,
               "stderr %r" % run.stderr[:160])
         check("unwired-%s-no-output" % tag,
               not os.path.exists(out), "output %r created" % out)

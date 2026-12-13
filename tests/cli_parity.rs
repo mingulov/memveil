@@ -1180,12 +1180,12 @@ fn doctor_json_shape_and_schema() {
             "--profiles-dir",
             "profiles",
             "--capability",
-            "attempt-trace,dma-paths",
+            "attempt-trace,shared-buffers",
         ],
     );
     assert_eq!(out.status.code(), Some(3));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("capability dma-paths has no record channel"));
+    assert!(stdout.contains("capability shared-buffers has no record channel"));
     let tmp = std::env::temp_dir().join(format!("memveil-doctor-{}.json", std::process::id()));
     std::fs::write(&tmp, &out.stdout).expect("write doctor json");
     let schema = repo_root().join("schemas/doctor-v0.1.1.schema.json");
@@ -1215,7 +1215,7 @@ fn doctor_json_selection_refusals_validate() {
             "conversion-journal,exposure-context",
             "mixed-envelope-unsupported",
         ),
-        ("conversion-journal,dma-paths", "no-record-channel"),
+        ("conversion-journal,shared-buffers", "no-record-channel"),
     ] {
         let out = run(
             &bin(),

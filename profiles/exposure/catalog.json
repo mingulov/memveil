@@ -125,7 +125,6 @@
       "reason": "Parses; refuses as having no record channel until the adapter ships.",
       "applies_to": [
         "object-lifetimes",
-        "dma-paths",
         "shared-buffers",
         "host-interfaces"
       ]

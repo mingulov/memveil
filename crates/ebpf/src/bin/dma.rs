@@ -58,7 +58,7 @@ mod common;
 use crate::common::{
     count_cas, count_fetch_add, count_or, func_arg_cnt, slot_load, slot_store,
 };
-use memveil_ebpf_common::mv_dm_offset_usable;
+use memveil_ebpf_common::MV_DMA_OFF_MAX;
 
 /// MVDM wire magic (`MVDM` in ASCII).
 const MV_DM_MAGIC: u32 = 0x4D44_564D;
@@ -570,15 +570,19 @@ fn mv_member_off(index: u32, out: &mut u64) -> u64 {
             return 0;
         }
     };
-    // The shared usability rule: an unusable offset refuses
-    // pairing, exactly like admission preflight refuses it
-    // before loading.
-    if !mv_dm_offset_usable(off) {
-        mv_count(MV_DM_IDENTITY_FAILURE);
-        return 0;
-    }
     *out = off;
     1
+}
+
+/// Four-alignment for one member offset (1) or not (0).
+///
+/// Never inlined: the call boundary keeps the alignment
+/// test from fusing with the range test at the use site
+/// (a fused bit-test would hide the range bound from the
+/// verifier).
+#[inline(never)]
+fn mv_off_aligned(off: u64) -> u64 {
+    ((off & 3) == 0) as u64
 }
 
 /// Read the `(vdev_index, queue_index)` pair for one virtqueue
@@ -597,6 +601,25 @@ fn mv_queue_identity(vq: u64, vdev: *mut u32, queue: *mut u32) -> u64 {
         || mv_member_off(1, &mut off_vdev) == 0
         || mv_member_off(2, &mut off_vdev_index) == 0
     {
+        return 0;
+    }
+    // Usability bounds checks inline, one direct
+    // comparison per offset: the verifier only bounds the
+    // pointer arithmetic below from same-function
+    // `off >= MAX` refuses (bounds do not cross the fetch
+    // call). The alignment legs run through a call each so
+    // the compiler cannot fuse them with the range legs
+    // into one bit-test the verifier cannot invert. Same
+    // predicate as `mv_dm_offset_usable`, spelled so each
+    // bound survives to the arithmetic.
+    if off_index >= MV_DMA_OFF_MAX
+        || off_vdev >= MV_DMA_OFF_MAX
+        || off_vdev_index >= MV_DMA_OFF_MAX
+        || mv_off_aligned(off_index) == 0
+        || mv_off_aligned(off_vdev) == 0
+        || mv_off_aligned(off_vdev_index) == 0
+    {
+        mv_count(MV_DM_IDENTITY_FAILURE);
         return 0;
     }
     let index = unsafe { bpf_probe_read_kernel((vq as *const u8).add(off_index as usize) as *const u32) };
@@ -637,6 +660,14 @@ fn mv_vdev_index(vdev_ptr: u64, out: *mut u32) -> u64 {
     }
     let mut off = 0u64;
     if mv_member_off(2, &mut off) == 0 {
+        return 0;
+    }
+    // Inline range bound plus a called alignment leg
+    // (see mv_queue_identity): the arithmetic below needs
+    // a same-function `off >= MAX` refuse, and the call
+    // keeps the legs from fusing.
+    if off >= MV_DMA_OFF_MAX || mv_off_aligned(off) == 0 {
+        mv_count(MV_DM_IDENTITY_FAILURE);
         return 0;
     }
     match unsafe { bpf_probe_read_kernel((vdev_ptr as *const u8).add(off as usize) as *const u32) } {

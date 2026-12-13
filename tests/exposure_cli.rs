@@ -194,11 +194,11 @@ fn invented_names_refuse_as_unknown() {
     expect_parse_refusal(&outcome, "unknown-capability");
 }
 
-// case: planned-dma-paths
+// case: dma-selected
 #[test]
-fn planned_dma_paths_refuses_until_its_adapter_ships() {
+fn shipped_dma_selects_cleanly() {
     let outcome = resolve_cli_selection(&request(Some("dma-paths"), None, false));
-    expect_channel_refusal(&outcome, &["dma-paths"], false);
+    expect_selected(&outcome, &["dma-paths"], false, None);
 }
 
 // case: planned-shared-buffers
@@ -211,8 +211,9 @@ fn planned_heap_channel_refuses_until_its_adapter_ships() {
 // case: mixed-ordinary-planned
 #[test]
 fn mixed_ordinary_planned_keeps_hook_then_refuses_channel() {
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace,dma-paths"), None, false));
-    expect_channel_refusal(&outcome, &["attempt-trace", "dma-paths"], true);
+    let outcome =
+        resolve_cli_selection(&request(Some("attempt-trace,shared-buffers"), None, false));
+    expect_channel_refusal(&outcome, &["attempt-trace", "shared-buffers"], true);
 }
 
 // case: census-selected
@@ -227,6 +228,13 @@ fn shipped_census_selects_cleanly() {
 fn mixed_ordinary_census_selects_with_hook() {
     let outcome = resolve_cli_selection(&request(Some("attempt-trace,census"), None, false));
     expect_selected(&outcome, &["attempt-trace", "census"], true, None);
+}
+
+// case: mixed-ordinary-dma
+#[test]
+fn mixed_ordinary_dma_selects_with_hook() {
+    let outcome = resolve_cli_selection(&request(Some("attempt-trace,dma-paths"), None, false));
+    expect_selected(&outcome, &["attempt-trace", "dma-paths"], true, None);
 }
 
 // case: mapping-selected
@@ -272,7 +280,7 @@ fn mixed_ordinary_context_selects_with_hook() {
 
 #[test]
 fn every_unwired_channel_refuses_channel_less() {
-    for id in ["dma-paths", "shared-buffers", "host-interfaces"] {
+    for id in ["shared-buffers", "host-interfaces"] {
         let outcome = resolve_cli_selection(&request(Some(id), None, false));
         assert_eq!(outcome.exit, memveil::cli::compare::EXIT_REFUSAL, "id {id}");
         assert_eq!(
