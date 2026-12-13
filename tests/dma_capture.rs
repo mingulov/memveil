@@ -1019,7 +1019,7 @@ fn dma_copy_then_outer_failure_retains_without_mapping() {
     let parsed = parse_event(fact.as_bytes()).expect("fact parses");
     assert_eq!(parsed.fact.direction, "map-to-device-bounced");
     assert_eq!(parsed.fact.native_result, Some(-1));
-    // Fix-7 replay proof (Tier-2 r2 F3o): the same
+    // Replay proof: the same
     // capture replays through the ordinary reader
     // (`memveil report`), which must show the copy's
     // effective bytes and its unpaired attribution
@@ -1051,7 +1051,7 @@ fn dma_copy_then_outer_failure_retains_without_mapping() {
         json.contains("\"name\": \"copy_original_to_bounce_bytes\", \"value\": \"4096\""),
         "replay JSON carries the exact effective bytes: {json}"
     );
-    // Tier-1 r8 R8-4: assert the unpaired count VALUE
+    // Assert the unpaired count VALUE
     // inside the copy_attribution relation — the key
     // alone renders with no copies present, so only
     // the status and loss count prove the pairing
@@ -1115,7 +1115,7 @@ fn dma_gap_record_drops_counted_at_confirmed_open() {
                 && item.interpretation == "dropped_out_of_window=1"),
         "gap record drops counted"
     );
-    // Fix-7 replay proof (Tier-2 r2 F6o): the same
+    // Replay proof: the same
     // capture replays through the normal reader,
     // which must show the confirmed boundary, the
     // one retained operation, and the counted gap.
@@ -1155,7 +1155,7 @@ fn dma_gap_record_drops_counted_at_confirmed_open() {
         !text.contains("dmo-9-"),
         "replay drops the gap record: {text}"
     );
-    // Tier-1 r8 R8-5: the reader surfaces the counted
+    // The reader surfaces the counted
     // gap in JSON too — assert the surfaced gap
     // count, not just the persisted session evidence
     // and the replay absence-effect.
@@ -1446,22 +1446,20 @@ fn assert_deadline_waits_capped(waits: &[(i64, u64, bool)], close_end_ns: u64) -
     min_cap
 }
 
-/// The close-drain wait cap (Tier-1 r6 R6-1, Tier-2 r2
-/// F7o per-poll repair): with the first close loop held
-/// unsettled and no jump, the 1 ms scripted ticks burn
-/// the 5 s bound while the loop keeps polling, so late
-/// polls must carry waits below the 10 ms request.
-/// Every recorded post-close wait is judged against
-/// the remaining bound at its own poll time, and the
-/// pin fails unless the capping regime actually
-/// engaged.
+/// The close-drain wait cap (per-poll): with the
+/// first close loop held unsettled and no jump, the
+/// 1 ms scripted ticks burn the 5 s bound while the
+/// loop keeps polling, so late polls must carry waits
+/// below the 10 ms request. Every recorded post-close
+/// wait is judged against the remaining bound at its
+/// own poll time, and the pin fails unless the capping
+/// regime actually engaged.
 ///
 /// The cap is per POLL: `dma_poll_deadline` re-reads
 /// the clock and re-caps the wait inside its drain
 /// loop, so each blocking poll carries its own
-/// remaining bound (the fix-6 per-call sharing is
-/// superseded; the multi-poll pin below proves the
-/// recomputation). The loop-1 post-counter re-check
+/// remaining bound (the multi-poll pin below proves
+/// the recomputation). The loop-1 post-counter re-check
 /// stays defense-in-depth — outcome-redundant given
 /// the second loop's own top-check — while the wait
 /// cap is the load-bearing half: it bounds real close
@@ -1637,7 +1635,7 @@ impl KernelSource for LateAttemptKernel {
 
 #[test]
 fn dma_late_attempt_resolves_unknown_not_direct() {
-    // Tier-2 r2 F1o: the attempt source is selected
+    // The attempt source is selected
     // and one overlapping attempt exists, but it
     // arrives after detach — the close drain consumes
     // it without persisting or tapping it. The
@@ -1699,7 +1697,7 @@ fn dma_late_attempt_resolves_unknown_not_direct() {
 
 #[test]
 fn dma_transport_loss_blocks_direct() {
-    // Tier-2 r2 F1o: a clean settled attempt stream
+    // A clean settled attempt stream
     // with zero attempts, but the dma ring dropped a
     // record — transport loss voids the coverage even
     // so, and the outer result persists unknown. The
@@ -1846,7 +1844,7 @@ impl KernelSource for LossyKernel {
 
 #[test]
 fn dma_attempt_loss_legs_void_coverage() {
-    // Tier-2 r2 F1o: each channel-pure attempt loss
+    // Each channel-pure attempt loss
     // leg — a malformed record, a dropped record, a
     // failed ring submission, a skipped attempt
     // program — voids the settled stream even though
@@ -1983,7 +1981,7 @@ impl KernelSource for MissMoveKernel {
 
 #[test]
 fn dma_miss_move_voids_coverage() {
-    // Tier-1 r8 R8-1(a): the first close miss read
+    // The first close miss read
     // reports zero skips but the settle re-read
     // moves to one — the collector's own void
     // signal fires, so the settled predicate must
@@ -2080,7 +2078,7 @@ impl KernelSource for BadIdentityKernel {
 
 #[test]
 fn dma_broken_count_identity_voids_coverage() {
-    // Tier-1 r8 R8-1(b): the end cut reads clean
+    // The end cut reads clean
     // (no wrap flags, zero submit failures) but
     // violates the count identity — seven observed
     // against zero emitted. Submit readability
@@ -2126,7 +2124,7 @@ fn bad_utf8_attempt_batch(seq: u64, ktime: u64, size: u64) -> Vec<u8> {
 
 #[test]
 fn dma_dropped_attempt_voids_coverage() {
-    // Tier-1 r8 R8-1(c): a decodable attempt frame
+    // A decodable attempt frame
     // with a non-UTF8 name drops at the attempt
     // arm before persist+tap — the stream never
     // settles over the operation interval, so the
@@ -2198,7 +2196,7 @@ fn unknown_copy_frame(seq: u64, ktime: u64, requested: u64) -> Vec<u8> {
 
 #[test]
 fn dma_copy_channel_drop_keeps_direct() {
-    // Tier-1 r8 R8-1 no-over-void: a copy-channel
+    // No over-void: a copy-channel
     // drop (unknown effective length) counts in
     // rejected but must NOT void dma coverage —
     // copies are not join inputs, so only the
@@ -2293,7 +2291,7 @@ impl KernelSource for DetachFailKernel {
 
 #[test]
 fn dma_detach_failure_voids_coverage() {
-    // Tier-1 r8 R8-2 detach leg: a failed detach
+    // Detach leg: a failed detach
     // with an otherwise clean stream voids coverage — the
     // shutdown evidence is unresolved, so the
     // outer result persists unknown, never direct.
@@ -2396,7 +2394,7 @@ impl KernelSource for FlakyStatsKernel {
 
 #[test]
 fn dma_drain_stats_failure_voids_coverage() {
-    // Tier-1 r8 R8-2 drain-busy leg: the drain's
+    // Drain-busy leg: the drain's
     // first stats read fails (the later drain-cut and confirm
     // reads recover), so the drain stays busy with
     // every other leg clean — the outer result
@@ -2427,13 +2425,14 @@ fn dma_drain_stats_failure_voids_coverage() {
 
 #[test]
 fn dma_confirm_stats_failure_voids_coverage() {
-    // Tier-1 r8 R8-2 final-stats leg: the drain
+    // Final-stats leg: the drain
     // and drain-cut reads succeed but the confirm re-read fails,
     // so no final stats anchor the stream — the
     // outer result persists unknown, never direct.
     // The failure also voids the attempt aggregate
-    // (R8-1(a)), so this pin guards the pair: only
-    // the double removal resolves direct.
+    // (the miss-move leg voids it too), so this pin
+    // guards the pair: only the double removal
+    // resolves direct.
     let mut kernel = FlakyStatsKernel {
         detached: false,
         post_detach_stats: 0,
@@ -2460,7 +2459,7 @@ fn dma_confirm_stats_failure_voids_coverage() {
 
 #[test]
 fn dma_join_exhaustion_degrades_operation_fact_quality() {
-    // Tier-2 r2 R2-F1: 1001 disjoint ops against 1001
+    // 1001 disjoint ops against 1001
     // non-overlapping attempts exhaust the join's
     // million-pair budget, so the candidate relation
     // is unprovable: every op resolves unknown AND
@@ -2524,13 +2523,13 @@ fn dma_join_exhaustion_degrades_operation_fact_quality() {
 
 #[test]
 fn dma_failed_close_degrades_fact_terminal_quality() {
-    // Tier-2 r2 R2-F1: the close drain exhausts its
+    // The close drain exhausts its
     // deadline with clean counters, so the row
     // quarantines — and the persisted facts carry
     // partial terminal quality beside it (not the
     // complete terminal block the pre-fix helper
     // stamped while the source row read partial).
-    // Tier-1 r8 R8-3 extends the pin to the queue
+    // The pin extends to the queue
     // leg: queue facts share the helper, so the
     // transition and use-window facts persist
     // partial terminal quality beside the ops.
@@ -2606,16 +2605,19 @@ fn dma_failed_close_degrades_fact_terminal_quality() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
-/// The close-drain per-poll cap (Tier-2 r2 F7o): one
-/// `dma_poll_deadline` call spans five polls while the
-/// shared clock advances 3 ms between polls, starting
-/// 12 ms from the deadline. Every granted wait must
-/// cap to the remaining bound at its own poll time —
-/// a per-call computation grants all five the opening
-/// 10 ms and overruns the bound mid-call. Five
-/// consecutive data polls prove one call (a call ends
-/// only on empty, error, or the 10k poll limit, and
-/// this run polls dozens of times with no errors).
+/// The close-drain per-poll cap plus the expiry
+/// stop: one `dma_poll_deadline` call spans several
+/// polls while the shared clock advances 3 ms between
+/// polls, starting 12 ms from the deadline. Every
+/// granted wait must cap to the remaining bound at its
+/// own poll time — a per-call computation grants
+/// every poll the opening 10 ms and overruns the bound
+/// mid-call. Past expiry the finite-deadline drain
+/// stops with zero further polls (already-drained
+/// records persist): consecutive data polls prove one
+/// call (a call ends only on empty, error, expiry, or
+/// the 10k poll limit, and this run polls dozens of
+/// times with no errors).
 #[test]
 fn dma_close_per_poll_cap_binds_mid_call_clock() {
     let dir = std::env::temp_dir().join(format!("memveil-dmcap-perpoll-{}", std::process::id()));
@@ -2664,19 +2666,14 @@ fn dma_close_per_poll_cap_binds_mid_call_clock() {
     // The advancing clock legitimately burns the
     // bound mid-drain (15 ms past a 12 ms remainder),
     // so the row quarantines while the drained data
-    // persists — the pin is about the wait caps, not
-    // the settlement outcome.
+    // persists — the pin is about the wait caps and
+    // the expiry stop, not the settlement outcome.
     assert_eq!(
         dma_coverage(&session).status,
         "partial",
         "the burned bound quarantines the row"
     );
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
-    assert_eq!(
-        events.matches("\"dma-operation\"").count(),
-        5,
-        "every record persists"
-    );
     let min_cap = assert_deadline_waits_capped(&waits.borrow(), close_end_ns.get());
     assert!(
         min_cap < CLOSE_WAIT_MS,
@@ -2689,24 +2686,55 @@ fn dma_close_per_poll_cap_binds_mid_call_clock() {
         waits.len() < 10_000,
         "the run stays far below the per-call poll limit"
     );
-    let run = (0..waits.len().saturating_sub(4))
-        .find(|&i| data_flags[i..i + 5].iter().all(|flag| *flag))
-        .expect("five consecutive data polls share one call");
+    let data_polls = data_flags.iter().filter(|flag| **flag).count();
+    assert_eq!(
+        events.matches("\"dma-operation\"").count(),
+        data_polls,
+        "every drained record persists, no more"
+    );
+    assert!(
+        (2..5).contains(&data_polls),
+        "expiry stops the drain mid-records ({data_polls} of 5 drained)"
+    );
+    // Zero further polls once the clock reaches the
+    // finite deadline: every recorded post-close poll
+    // predates expiry (past-expiry consumption would
+    // record polls at and past it).
+    let deadline = close_end_ns.get().saturating_add(CLOSE_BOUND_NS);
+    for (timeout_ms, now_ns, closed) in waits.iter() {
+        if *closed {
+            assert!(
+                *now_ns < deadline,
+                "no poll at or past expiry (wait {timeout_ms} ms at {now_ns} ns)"
+            );
+        }
+    }
+    // All data polls arrive consecutively in one shared
+    // call, with an advancing clock and a biting cap
+    // across them.
+    let run = data_flags
+        .iter()
+        .position(|flag| *flag)
+        .expect("the drain serves data");
+    assert!(
+        data_flags[run..run + data_polls].iter().all(|flag| *flag),
+        "every data poll shares one call"
+    );
     assert!(
         waits[run].2,
         "the shared call runs post-close under a deadline"
     );
-    for k in 0..4 {
+    for k in 0..data_polls - 1 {
         assert!(
             waits[run + k + 1].1 > waits[run + k].1,
             "the clock advances between polls in one call"
         );
     }
     assert!(
-        waits[run + 4].0 < waits[run].0,
+        waits[run + data_polls - 1].0 < waits[run].0,
         "the per-poll cap bites mid-call ({} ms to {} ms)",
         waits[run].0,
-        waits[run + 4].0
+        waits[run + data_polls - 1].0
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -2783,7 +2811,7 @@ impl KernelSource for BadFlagsKernel {
 
 #[test]
 fn dma_wrap_flags_only_voids_coverage() {
-    // Tier-1 r9 R9-1: the end cut reads submit-valid
+    // The end cut reads submit-valid
     // with zero failures and a holding count
     // identity (5 observed == 5 emitted + 0), but
     // the OBSERVED_WRAP flag is set — wrapped
@@ -2879,7 +2907,7 @@ impl KernelSource for FailEndKernel {
 
 #[test]
 fn dma_unresolved_end_snapshot_voids_coverage() {
-    // Tier-1 r9 R9-5: post-detach counter reads fail,
+    // Post-detach counter reads fail,
     // so no end cut stores — yet the cut store still
     // holds the stale all-zero start vector, which
     // passes the content leg (valid, identity,
@@ -3001,7 +3029,7 @@ fn run_dma_capture_with_writer<K: KernelSource, C: ClockSource, W: WriterSource>
 
 #[test]
 fn dma_size_limit_latch_voids_coverage() {
-    // Tier-1 r9 R9-2: the writer refuses the in-loop
+    // The writer refuses the in-loop
     // attempt line (size gate), so the run latches
     // size_limit with one size omission — and the
     // refused line never taps the join, so the outer

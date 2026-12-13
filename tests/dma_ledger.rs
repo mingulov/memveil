@@ -303,7 +303,7 @@ fn dma_failed_outer_keeps_copy_without_mapping() {
     // record-local lc-{seq} ids and pair only by
     // identity when named — the v1 copy wire carries
     // no operation identity, so live copies never
-    // take this arm (F3 design erratum, Tier-2 r1).
+    // take this arm.
     let input = op_input(
         vec![op(9, DM_OP_MAP, 4096, 100, 150, -1, 0)],
         vec![attempt("op-fail-1", 4096, 105, 145)],
@@ -677,7 +677,7 @@ fn dma_join_truncation_forces_unknown() {
         assert_eq!(operation.attempt, None);
     }
     // Join exhaustion degrades fact quality like
-    // transport loss (Tier-2 r2 R2-F1): the relation
+    // transport loss: the relation
     // is unproven, so detail and identity read
     // partial on every fact.
     assert_eq!(out.facts.len(), 1100);
@@ -776,7 +776,7 @@ fn dma_release_never_inherits_mapping() {
 fn dma_transport_loss_voids_direct() {
     // A settled attempt stream with zero attempts and
     // zero overlaps still resolves unknown when the
-    // input carries transport loss (Tier-2 r2 F1o):
+    // input carries transport loss:
     // the classifier voids coverage on loss, so a
     // lossy stream never resolves direct.
     let mut input = op_input(vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)], Vec::new());
@@ -789,10 +789,62 @@ fn dma_transport_loss_voids_direct() {
 }
 
 #[test]
+fn dma_lossy_singleton_never_mints_bounced() {
+    // Two same-size overlapping maps race one bounce
+    // window, but the dma stream loses the completion
+    // that actually bounced — the surviving attempt
+    // looks like a singleton against the other map.
+    // The candidate relation is incomplete, so the
+    // survivor resolves unknown with its own id and
+    // the wire outcome: a singleton mints a positive
+    // association only over a settled stream and a
+    // complete relation, never from the link alone.
+    // An unsettled attempt stream refuses the
+    // singleton the same way.
+    for lossy in [
+        OpInput {
+            transport_loss: true,
+            ..op_input(
+                vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
+                vec![attempt("op-survivor", 4096, 105, 145)],
+            )
+        },
+        OpInput {
+            attempt_coverage: false,
+            ..op_input(
+                vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
+                vec![attempt("op-survivor", 4096, 105, 145)],
+            )
+        },
+    ] {
+        let out = resolve_dma_operations(&lossy);
+        assert_eq!(out.operations.len(), 1);
+        let operation = &out.operations[0];
+        assert_eq!(operation.path, DM_PATH_UNKNOWN);
+        assert_eq!(operation.outcome, DM_OUTCOME_MAPPED);
+        assert_eq!(operation.operation_id, "op-dm-0");
+        assert_eq!(operation.attempt, None);
+        assert!(!operation.shared);
+        assert_eq!(out.facts.len(), 1);
+        assert_eq!(out.facts[0].direction, "map-to-device-unknown");
+        assert_eq!(out.facts[0].peer_class, "none-observed");
+    }
+    // The settled twin keeps the positive control: a
+    // singleton over a settled stream and a complete
+    // relation still links bounced (the W2 shape).
+    let out = resolve_dma_operations(&op_input(
+        vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
+        vec![attempt("op-survivor", 4096, 105, 145)],
+    ));
+    assert_eq!(out.operations[0].path, DM_PATH_BOUNCED);
+    assert_eq!(out.operations[0].operation_id, "op-survivor");
+}
+
+#[test]
 fn dma_failed_close_degrades_fact_terminal_quality() {
     // A failed close degrades terminal quality on
-    // every fact, ops and queues alike (Tier-2 r2
-    // R2-F1): an unsettled cutoff proves no terminal
+    // every fact, ops and queues alike: an
+    // unsettled cutoff proves no terminal
     // evidence, mirroring the source coverage row. A
     // settled close keeps the complete block.
     let mut ops = op_input(vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)], Vec::new());
