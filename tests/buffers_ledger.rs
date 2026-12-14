@@ -1002,8 +1002,8 @@ fn attach_before_export_reconciles_no_phantom() {
 
 /// Pre-existing use then release: release and put on a
 /// key-matching pre-existing line resolve terminally
-/// (C8/C10) instead of unlinking; a key mismatch still
-/// unlinks.
+/// (released plus importer-ref) instead of unlinking; a
+/// key mismatch still unlinks.
 #[test]
 fn pre_existing_use_then_release_resolves_terminal() {
     let mut mmap = buffer(MV_BF_MMAP, 7, 1, 12345, 0, 0, 0, 0);

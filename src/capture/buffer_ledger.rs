@@ -614,12 +614,12 @@ fn classify_buffer(
     let quality = fact_quality(loss, input.close_ok);
     // Line lookup by `ino` with the wire identity verified
     // exact: a mismatch is an unknown sample, never a merge.
-    // Every C-row join needs C1: a tag-0 (C2) or pre-existing
+    // Every join needs a born line: a tag-0 or pre-existing
     // line never satisfies a join, so its later events fall
-    // to the unknown arms (C7/C9/C4/C12), never positives —
-    // except release/put, which resolve terminally on a
-    // key-matching pre-existing line (the use minted it, so
-    // the `ino` is known).
+    // to the unknown arms (unlinked use, release, fd, put),
+    // never positives — except release/put, which resolve
+    // terminally on a key-matching pre-existing line (the
+    // use minted it, so the `ino` is known).
     let line_key = lines_by_ino.get(&obs.ino).copied();
     let line_matches = match line_key {
         Some(key) => {
@@ -820,8 +820,9 @@ fn classify_buffer(
         }
         MV_BF_RELEASE => {
             if obs.token == 0 || loss || (!line_matches && !pre_matches) {
-                // C9: release on unknown `ino`. Unlinked;
-                // never a line, never a zero.
+                // Release on unknown `ino`: the release names
+                // no proved line, so it stays an unlinked
+                // sample — never a line, never a zero.
                 unlinked.push(UnlinkedBufferUse {
                     kind: obs.kind,
                     ino: obs.ino,
@@ -883,7 +884,9 @@ fn classify_buffer(
                 ));
                 return;
             }
-            // C10: importer ref observed (kernel-side only).
+            // Importer reference observed: the kernel took
+            // a reference (observed kernel-side only, never
+            // a userspace holder claim).
             push_fact(buffer_fact(
                 obs,
                 "importer-ref",
@@ -910,8 +913,10 @@ fn classify_buffer(
                 ));
                 return;
             }
-            // C10: importer ref observed (kernel-side only),
-            // including on a key-matching pre-existing line.
+            // Importer reference released: the kernel
+            // dropped a reference (observed kernel-side
+            // only), including on a key-matching
+            // pre-existing line.
             push_fact(buffer_fact(
                 obs,
                 "importer-ref",
