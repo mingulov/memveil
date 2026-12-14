@@ -7,8 +7,13 @@
 #
 #   bash /tmp/export/p10-b6-row.sh <row>
 #
-# <row> is buf-w1, buf-w2, buf-w3, buf-w4, buf-w5, buf-w6,
-# refuse-buffers-binding, refuse-matrix, or buf-over-budget.
+# <row> is buf-w1, buf-w2, buf-w2s, buf-w3, buf-w4, buf-w5,
+# buf-w6, buf-wpre, refuse-buffers-binding, refuse-matrix, or
+# buf-over-budget. buf-w2 drives the dynamic oracle trigger
+# (the attach true-leg); buf-w2s drives the static trigger
+# (the static negative: the tracepoint fires yet the verdict
+# reads static); buf-wpre allocates before record attaches
+# (the pre-existing leg).
 # Captures record guest-local under /tmp/work and copy out to
 # /tmp/export/out with oracle logs and input digests.
 # The buffers rows stage the buffers ordinary profile plus the
@@ -82,7 +87,7 @@ check_digest() {
 }
 
 case "$ROW" in
-    buf-w1|buf-w2|buf-w3|buf-w4|buf-w5|buf-w6|refuse-buffers-binding|refuse-matrix|buf-over-budget) ;;
+    buf-w1|buf-w2|buf-w2s|buf-w3|buf-w4|buf-w5|buf-w6|buf-wpre|refuse-buffers-binding|refuse-matrix|buf-over-budget) ;;
     *) fail "unknown row $ROW" ;;
 esac
 
@@ -408,11 +413,14 @@ case "$ROW" in
     buf-w2)
         # W2 attach cycle: holder alloc plus one kernel
         # get/attach/map/unmap/detach/put cycle through
-        # the oracle trigger. Accept: edge ATTACHED gives
-        # MAPPED gives UNMAPPED gives DETACHED on one
-        # edge token; is_dynamic=true; witness nents=2 vs
-        # BPF boolean; balanced at unload.
-        W2_BT='fentry:dma_buf_detach { @detach_enter = count(); } fexit:dma_buf_attach { @attach_exit = count(); } fexit:dma_buf_map_attachment { @map_exit = count(); } fexit:dma_buf_unmap_attachment { @unmap_exit = count(); } tracepoint:dma_buf:dma_buf_get { @tp_get = count(); } tracepoint:dma_buf:dma_buf_put { @tp_put = count(); } tracepoint:dma_buf:dma_buf_dynamic_attach { @tp_dyn = count(); }'
+        # the DYNAMIC oracle trigger. Accept: edge
+        # ATTACHED gives MAPPED gives UNMAPPED gives
+        # DETACHED on one edge token; is_dynamic=true;
+        # witness nents=2 vs BPF boolean; balanced at
+        # unload. The bpftrace leg histograms the
+        # tracepoint is_dynamic arg itself (ground truth
+        # beside the probe's consumed bit).
+        W2_BT='fentry:dma_buf_detach { @detach_enter = count(); } fexit:dma_buf_attach { @attach_exit = count(); } fexit:dma_buf_map_attachment { @map_exit = count(); } fexit:dma_buf_unmap_attachment { @unmap_exit = count(); } tracepoint:dma_buf:dma_buf_get { @tp_get = count(); } tracepoint:dma_buf:dma_buf_put { @tp_put = count(); } tracepoint:dma_buf:dma_buf_dynamic_attach { @tp_dyn = count(); @tp_dyn_is_dynamic[args->is_dynamic] = count(); }'
         strace -f -o "$OUT/strace.log" -e "trace=$STRACE_CLASSES" \
             $RECORD_ARGV --capability shared-buffers --duration 30 --output "$CAP" \
             > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
@@ -422,13 +430,42 @@ case "$ROW" in
         BT_PID=$(start_bpftrace "$W2_BT" "$OUT/w2.bt") || row_fail "bpftrace w2 attach failed"
         insmod_oracle mv_dmabuf_arm=1
         tracefs_arm
-        "$WORK/b6_hold" w2 /proc/memveil_dmabuf_trigger > "$OUT/holder.log" 2>&1 \
+        "$WORK/b6_hold" w2 /proc/memveil_dmabuf_trigger_dyn > "$OUT/holder.log" 2>&1 \
             || row_fail "b6_hold w2 failed"
         tracefs_snapshot tracefs.counts
         oracle_snapshot oracle.log
         rmmod_oracle
         oracle_snapshot oracle-exit.log
         stop_bpftrace "$BT_PID" "$OUT/w2.bt"
+        dump_buffers_counters buffers-counters.dump
+        copy_out_capture
+        ;;
+    buf-w2s)
+        # W2s static negative: holder alloc plus one
+        # kernel cycle through the STATIC oracle trigger.
+        # The dynamic-attach tracepoint fires on the
+        # static path too (with is_dynamic=0), so the
+        # accept is the mirror of buf-w2: one edge cycle
+        # on one edge token, the attach verdict reading
+        # static, tracefs dynamic_attach==1, witness
+        # nents=2 vs BPF boolean, balanced at unload.
+        W2S_BT='fentry:dma_buf_detach { @detach_enter = count(); } fexit:dma_buf_attach { @attach_exit = count(); } fexit:dma_buf_map_attachment { @map_exit = count(); } fexit:dma_buf_unmap_attachment { @unmap_exit = count(); } tracepoint:dma_buf:dma_buf_get { @tp_get = count(); } tracepoint:dma_buf:dma_buf_put { @tp_put = count(); } tracepoint:dma_buf:dma_buf_dynamic_attach { @tp_dyn = count(); @tp_dyn_is_dynamic[args->is_dynamic] = count(); }'
+        strace -f -o "$OUT/strace.log" -e "trace=$STRACE_CLASSES" \
+            $RECORD_ARGV --capability shared-buffers --duration 30 --output "$CAP" \
+            > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
+        REC=$!
+        OWNED_TRACEES="$REC"
+        await_ready "$OUT/record.stdout" "$REC" || row_fail "record exited pre-readiness"
+        BT_PID=$(start_bpftrace "$W2S_BT" "$OUT/w2s.bt") || row_fail "bpftrace w2s attach failed"
+        insmod_oracle mv_dmabuf_arm=1
+        tracefs_arm
+        "$WORK/b6_hold" w2 /proc/memveil_dmabuf_trigger > "$OUT/holder.log" 2>&1 \
+            || row_fail "b6_hold w2 static failed"
+        tracefs_snapshot tracefs.counts
+        oracle_snapshot oracle.log
+        rmmod_oracle
+        oracle_snapshot oracle-exit.log
+        stop_bpftrace "$BT_PID" "$OUT/w2s.bt"
         dump_buffers_counters buffers-counters.dump
         copy_out_capture
         ;;
@@ -525,6 +562,41 @@ case "$ROW" in
         export_strace_watches
         mkdir -p "$SHARE/out/$ROW" || row_fail "share out failed"
         cp -r "$OUT/." "$SHARE/out/$ROW/" || row_fail "copy-out failed"
+        ;;
+    buf-wpre)
+        # WPRE pre-existing leg: the holder allocates
+        # BEFORE record attaches, so the birth
+        # (export+fd) predates the window and only the
+        # mmap use and the close release land inside it.
+        # Accept: zero export/fd facts, a use-unknown
+        # fact on the pre-existing line, one release
+        # resolving that line terminal, and a single
+        # released object. Scan get/put importer refs
+        # may accompany (mid-window scans observe the
+        # held buffer).
+        WPRE_BT='fexit:dma_buf_mmap_internal { @mmap_exit = count(); } fexit:dma_buf_release { @release_exit = count(); } tracepoint:dma_buf:dma_buf_export { @tp_export = count(); } tracepoint:dma_buf:dma_buf_fd { @tp_fd = count(); }'
+        "$WORK/b6_hold" wpre 25 > "$OUT/holder.log" 2>&1 &
+        HOLDER=$!
+        for _ in $(seq 1 30); do
+            grep -q "B6_ALLOC heap=system len=4096 fd_ok=1" "$OUT/holder.log" 2> /dev/null && break
+            proc_dead "$HOLDER" && row_fail "b6_hold wpre exited before alloc"
+            sleep 1
+        done
+        grep -q "B6_ALLOC heap=system len=4096 fd_ok=1" "$OUT/holder.log" 2> /dev/null \
+            || row_fail "b6_hold wpre never allocated"
+        strace -f -o "$OUT/strace.log" -e "trace=$STRACE_CLASSES" \
+            $RECORD_ARGV --capability shared-buffers --duration 30 --output "$CAP" \
+            > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
+        REC=$!
+        OWNED_TRACEES="$REC"
+        await_ready "$OUT/record.stdout" "$REC" || row_fail "record exited pre-readiness"
+        BT_PID=$(start_bpftrace "$WPRE_BT" "$OUT/wpre.bt") || row_fail "bpftrace wpre attach failed"
+        tracefs_arm
+        wait "$HOLDER" || row_fail "b6_hold wpre failed"
+        tracefs_snapshot tracefs.counts
+        stop_bpftrace "$BT_PID" "$OUT/wpre.bt"
+        dump_buffers_counters buffers-counters.dump
+        copy_out_capture
         ;;
     buf-w6)
         # W6 ino-reuse: alloc, release, realloc. The

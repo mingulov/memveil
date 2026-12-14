@@ -8,6 +8,15 @@
  *   b6_hold w4 <seconds>  hold two buffers across mid-window scans
  *   b6_hold w5 <seconds>  over-size-offset mmap (must fail), hold live
  *   b6_hold w6            alloc, release, realloc (ino-reuse probe)
+ *   b6_hold wpre <secs>   alloc, sleep, then mmap+close (pre-existing leg:
+ *                         the row starts the holder before record attaches,
+ *                         so the birth predates the window and only the
+ *                         use and release land inside it)
+ *
+ * B6_CLOSE rows carry t=<CLOCK_MONOTONIC ns> beside the close
+ * order: the stamp reads BEFORE the close call, so the last
+ * close's t is a lower bound the release fact must land
+ * after, on the same clock the probe stamps.
  *
  * Build in guest: cc -O2 -o b6_hold b6_hold.c
  */
@@ -24,6 +33,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int heap_fd = -1;
@@ -49,6 +59,20 @@ static void print_fstat(int fd)
 		return;
 	}
 	printf("B6_FSTAT ino=%lu\n", (unsigned long)st.st_ino);
+}
+
+static void print_close(int order)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0) {
+		printf("B6_CLOSE pid=%d order=%d t=0\n", getpid(),
+		       order);
+		return;
+	}
+	printf("B6_CLOSE pid=%d order=%d t=%llu\n", getpid(), order,
+	       (unsigned long long)ts.tv_sec * 1000000000ull +
+		       (unsigned long long)ts.tv_nsec);
 }
 
 static int open_heap(void)
@@ -162,16 +186,16 @@ static int run_w1(void)
 		printf("B6_AFTER_CLOSE pid=%d value=%02x retained=%d\n",
 		       getpid(), v, v == 0xA5 ? 1 : 0);
 		munmap(q, 4096);
+		print_close(2);
 		close(cfd);
-		printf("B6_CLOSE pid=%d order=2\n", getpid());
 		_exit(v == 0xA5 ? 0 : 4);
 	}
 	close(sv[1]);
 	if (send_fd(sv[0], dmabuf) < 0)
 		return 2;
 	munmap(p, 4096);
+	print_close(1);
 	close(dmabuf);
-	printf("B6_CLOSE pid=%d order=1\n", getpid());
 	if (write(sv[0], "g", 1) != 1)
 		return 2;
 	{
@@ -286,6 +310,42 @@ static int run_w5(unsigned int hold_secs)
 	return 0;
 }
 
+/* WPRE: alloc, sleep past the record attach, then mmap and
+ * close. The birth (export+fd) predates the window, so the
+ * in-window mmap lands on an unknown ino and mints the
+ * pre-existing line; the close then releases it.
+ */
+static int run_wpre(unsigned int wait_secs)
+{
+	int dmabuf;
+	void *p;
+
+	dmabuf = heap_alloc(4096);
+	if (dmabuf < 0) {
+		printf("B6_ALLOC heap=system len=4096 fd_ok=0 errno=%d\n",
+		       -dmabuf);
+		return 2;
+	}
+	printf("B6_ALLOC heap=system len=4096 fd_ok=1\n");
+	print_fstat(dmabuf);
+	sleep(wait_secs);
+	p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+		 dmabuf, 0);
+	if (p == MAP_FAILED) {
+		printf("B6_MMAP pid=%d result=%d\n", getpid(), -errno);
+		close(dmabuf);
+		printf("B6_DONE exit=2\n");
+		return 2;
+	}
+	printf("B6_MMAP pid=%d result=0\n", getpid());
+	memset(p, 0xA5, 4096);
+	munmap(p, 4096);
+	print_close(1);
+	close(dmabuf);
+	printf("B6_DONE exit=0\n");
+	return 0;
+}
+
 /* W6: alloc, release, realloc; the witness records both inos so
  * the judge sees a recycle (same ino) or two fresh lineages.
  */
@@ -321,7 +381,8 @@ int main(int argc, char **argv)
 
 	setvbuf(stdout, NULL, _IONBF, 0);
 	if (argc < 2) {
-		fprintf(stderr, "usage: b6_hold <w1|w2|w4|w5|w6> [...]\n");
+		fprintf(stderr,
+			"usage: b6_hold <w1|w2|w4|w5|w6|wpre> [...]\n");
 		return 2;
 	}
 	if (open_heap() < 0)
@@ -336,8 +397,11 @@ int main(int argc, char **argv)
 		rc = run_w5((unsigned int)atoi(argv[2]));
 	} else if (!strcmp(argv[1], "w6")) {
 		rc = run_w6();
+	} else if (!strcmp(argv[1], "wpre") && argc >= 3) {
+		rc = run_wpre((unsigned int)atoi(argv[2]));
 	} else {
-		fprintf(stderr, "usage: b6_hold <w1|w2|w4|w5|w6> [...]\n");
+		fprintf(stderr,
+			"usage: b6_hold <w1|w2|w4|w5|w6|wpre> [...]\n");
 		rc = 2;
 	}
 	close(heap_fd);

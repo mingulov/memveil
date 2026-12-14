@@ -411,6 +411,11 @@ fn mv_release() {
 /// Persist generation-overlap uncertainty: the bounded
 /// lock acquire failed, so the update did not apply. The
 /// sticky bit folds into transport loss on the host.
+/// Contention fires only when two exports race on one
+/// `ino` inside the retry window; no staged workload
+/// contends a row, so this arm carries its evidence
+/// (sticky bit plus the bounded userspace provenance
+/// item) without a live firing.
 #[inline(never)]
 fn mv_overlap() {
     if let Some(bits) = MV_BF_COUNTS.get_ptr_mut(MV_BF_OVERFLOW) {
@@ -1322,16 +1327,35 @@ fn mv_tp_tag(ctx: &TracePointContext, loc_off: usize) -> u16 {
 }
 
 /// Consume the pending dynamic-attach enrichment for (`tid`,
-/// `ino`): 1 when an entry was present (dynamic), 0 otherwise.
-/// Consuming deletes the entry.
+/// `ino`): the stored `is_dynamic` value (1 dynamic, 0
+/// static), 0 when no entry is present. The tracepoint
+/// fires on both the static and the dynamic path and
+/// carries the flag as data, so presence alone never
+/// proves dynamic. Consuming deletes the entry.
 #[inline(never)]
 fn mv_pending_consume(tid: u64, ino: u64) -> u64 {
     let key = BfPendingKey { tid, ino };
-    if MV_BF_PENDING.get_ptr(&key).is_none() {
-        return 0;
-    }
+    let dynamic = match MV_BF_PENDING.get_ptr(&key) {
+        Some(entry) => unsafe { (*entry).is_dynamic },
+        None => return 0,
+    };
     let _ = MV_BF_PENDING.remove(&key);
-    1
+    if dynamic != 0 { 1 } else { 0 }
+}
+
+/// True when a kernel pointer return is a failure: NULL or
+/// the `ERR_PTR` range (`-4095..-1`, the kernel's
+/// `MAX_ERRNO` band). The two pointer-returning sites
+/// (attach, map) both read through this predicate; the
+/// two integer-returning sites keep their own exact
+/// predicates (`dma_heap_ioctl` fails on `ret < 0` over
+/// its long return, `dma_buf_mmap_internal` fails on
+/// `ret != 0` over its 0-or-negative-errno int return),
+/// so all four fexit return predicates in this probe
+/// classify the full failure range of their site.
+#[inline(always)]
+fn mv_ptr_failed(ret: u64) -> bool {
+    ret == 0 || ret >= (u64::MAX - 4095 + 1)
 }
 
 /// fexit on `dma_buf_attach`: mint one edge and emit one
@@ -1366,7 +1390,7 @@ fn mv_attach(db: u64, ret: u64) {
     // unconditional delete, valid whether or not the
     // tracepoint fired — counts `null_completion` once, and
     // mints nothing.
-    if ret == 0 || ret == u64::MAX {
+    if mv_ptr_failed(ret) {
         let key = BfPendingKey { tid, ino };
         let _ = MV_BF_PENDING.remove(&key);
         mv_count(MV_BF_NULL_COMPLETION);
@@ -1534,7 +1558,7 @@ fn mv_edge_live(attach: u64, edge_out: &mut u64, gen_out: &mut u64) -> u64 {
 }
 
 /// fexit on `dma_buf_map_attachment`: emit one kind-10 row
-/// (boolean result: NULL maps fail, never success).
+/// (boolean result: NULL/ERR maps fail, never success).
 #[inline(never)]
 fn mv_map(attach: u64, ret: u64) {
     let control = match MV_BF_CONTROL.get_ptr_mut(0) {
@@ -1562,7 +1586,7 @@ fn mv_map(attach: u64, ret: u64) {
         return;
     }
     let now = unsafe { bpf_ktime_get_ns() };
-    let failed = ret == 0 || ret == u64::MAX;
+    let failed = mv_ptr_failed(ret);
     let mut edge_token = 0u64;
     let mut obj_gen = 0u64;
     if mv_edge_live(attach, &mut edge_token, &mut obj_gen) == 0 {
