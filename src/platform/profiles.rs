@@ -1683,7 +1683,7 @@ pub fn bf_trace() -> Vec<TraceWant> {
             "fexit:dma_buf_dynamic_attach",
             "dma_buf_dynamic_attach",
             "fexit",
-            "struct dma_buf_attachment *dma_buf_dynamic_attach(struct dma_buf *dmabuf, struct device *dev, const struct dma_buf_attach_ops *importer_ops, void *importer_priv)",
+            "struct dma_buf_attachment *dma_buf_dynamic_attach(struct dma_buf *dmabuf, struct device *dev, struct dma_buf_attach_ops *importer_ops, void *importer_priv)",
         ),
         TraceWant::of(
             "fentry:dma_heap_ioctl",

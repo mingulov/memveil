@@ -59,7 +59,7 @@
       "kind": "tracing",
       "name": "fexit:dma_buf_dynamic_attach",
       "note": "Frozen tracing hook; live verification decides under this profile.",
-      "signature": "struct dma_buf_attachment *dma_buf_dynamic_attach(struct dma_buf *dmabuf, struct device *dev, const struct dma_buf_attach_ops *importer_ops, void *importer_priv)"
+      "signature": "struct dma_buf_attachment *dma_buf_dynamic_attach(struct dma_buf *dmabuf, struct device *dev, struct dma_buf_attach_ops *importer_ops, void *importer_priv)"
     },
     {
       "attach": "fentry",
