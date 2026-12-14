@@ -439,6 +439,67 @@ const MEMBER_NEEDS: [MemberNeed; 5] = [
     },
 ];
 
+/// One BPF-embedded first-hop byte offset: the BPF side
+/// reads these three struct members at fixed immediates
+/// (no spare pin slots), so admission verifies each fixed
+/// value against live BTF and refuses on any mismatch
+/// instead of reading a moved field.
+struct FixedFirstHop {
+    /// Aggregate name.
+    aggregate: &'static str,
+    /// Member name.
+    member: &'static str,
+    /// Expected member bit size.
+    bits: i64,
+    /// Expected byte offset (mirrors the BPF immediate).
+    byte: u64,
+}
+
+/// The three fixed BPF first-hop offsets: `dentry.d_fsdata`
+/// (release identity; `d_inode` is already NULL at release
+/// fexit), `dma_buf_attachment.dmabuf` (attach identity),
+/// `dma_heap_allocation_data.fd` (alloc identity).
+const FIXED_FIRST_HOPS: [FixedFirstHop; 3] = [
+    FixedFirstHop {
+        aggregate: "dentry",
+        member: "d_fsdata",
+        bits: 64,
+        byte: 120,
+    },
+    FixedFirstHop {
+        aggregate: "dma_buf_attachment",
+        member: "dmabuf",
+        bits: 64,
+        byte: 0,
+    },
+    FixedFirstHop {
+        aggregate: "dma_heap_allocation_data",
+        member: "fd",
+        bits: 32,
+        byte: 8,
+    },
+];
+
+/// Verify the three fixed BPF first-hop offsets against BTF
+/// data: each member must exist with the frozen bit size at
+/// exactly the frozen byte offset.
+pub fn fixed_first_hops_usable(data: &[u8]) -> bool {
+    for need in FIXED_FIRST_HOPS.iter() {
+        let resolved = resolve_btf_member(data, need.aggregate, need.member);
+        if !resolved.ok || !resolved.found || resolved.ambiguous || resolved.bitfield {
+            return false;
+        }
+        if resolved.bit_size != need.bits || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0
+        {
+            return false;
+        }
+        if (resolved.bit_offset / 8) as u64 != need.byte {
+            return false;
+        }
+    }
+    true
+}
+
 /// Resolve the five buffer-identity byte offsets from BTF data.
 /// Each member must exist with the frozen bit size at a
 /// byte-aligned bit offset: slot 0 (birth) passes the shared
@@ -715,6 +776,12 @@ pub fn buffers_preflight(root: &str) -> BuffersPreflightVerdict {
             ));
         }
     }
+    if !fixed_first_hops_usable(&btf) {
+        return refused_verdict(
+            "buffers fixed first-hop offsets unavailable: live BTF moved a fixed member"
+                .to_string(),
+        );
+    }
     // The checks above leave only the usability rules:
     // resolve_buffers_offsets enforces the same shared
     // definitions the probe enforces, so a present but
@@ -789,6 +856,9 @@ impl NativeBuffers {
             return Some(offsets);
         }
         let data = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).ok()?;
+        if !fixed_first_hops_usable(&data) {
+            return None;
+        }
         resolve_buffers_offsets(&data)
     }
 
@@ -1717,6 +1787,23 @@ mod tests {
     }
 
     #[test]
+    fn fixed_first_hops_fail_closed_without_btf() {
+        assert!(!fixed_first_hops_usable(&[]));
+        assert!(!fixed_first_hops_usable(&[0u8; 64]));
+    }
+
+    #[test]
+    fn fixed_first_hops_match_live_btf() {
+        let path = std::path::Path::new("/sys/kernel/btf/vmlinux");
+        if !path.is_file() {
+            eprintln!("SKIP fixed_first_hops_match_live_btf: host BTF missing");
+            return;
+        }
+        let data = std::fs::read(path).expect("live BTF reads");
+        assert!(fixed_first_hops_usable(&data));
+    }
+
+    #[test]
     fn declared_charge_matches_frozen_formula() {
         // The map-set aggregate accounting rule applied to the
         // buffers map set: the per-CPU sequence contributes its
@@ -2094,6 +2181,14 @@ mod tests {
         assert_eq!((row.generation, row.token), (1, 7));
         let other = parse_scan_line(b"BUF 9 4096 other 0 0").expect("other parses");
         assert_eq!(other.tag, 0);
+        // The iterator emits fixed-width 20-digit fields;
+        // leading zeros parse to the same values.
+        let wide = parse_scan_line(b"BUF 00000000000000001234 00000000000000008192 system 00000000000000000001 00000000000000000007")
+            .expect("fixed-width line parses");
+        assert_eq!(
+            (wide.ino, wide.size, wide.generation, wide.token),
+            (1234, 8192, 1, 7)
+        );
         for bad in [
             b"".as_slice(),
             b"BUF",

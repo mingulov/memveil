@@ -60,7 +60,7 @@ use memveil_ebpf_common::{
     BfOp, MV_BF_ATTACH, MV_BF_DETACH, MV_BF_EXPORT, MV_BF_FD_INSTALL,
     MV_BF_FLAG_ATTACH_DYNAMIC, MV_BF_FLAG_PRE_EXISTING, MV_BF_GET, MV_BF_IOCTL_ALLOC, MV_BF_MAP,
     MV_BF_MMAP, MV_BF_PUT, MV_BF_RELEASE, MV_BF_TAG_SYSTEM, MV_BF_UNMAP,
-    mv_bf_member_offset_usable, mv_lt_birth_offset_usable,
+    mv_bf_member_offset_usable, mv_lt_birth_offset_usable, MV_BF_OFF_MAX,
 };
 
 /// MVBF wire magic (`MVBF` in ASCII, little-endian bytes).
@@ -212,7 +212,11 @@ const MV_BF_ALLOC_FD_OFF: u64 = 8;
 /// `dma_buf_attachment.dmabuf` is the first field.
 const MV_BF_ATTACH_DMABUF_OFF: u64 = 0;
 /// `dentry.d_inode` byte offset (bits 384).
-const MV_BF_DENTRY_INODE_OFF: u64 = 48;
+/// `dentry.d_fsdata` byte offset (verified against live BTF
+/// at preflight; refused on mismatch). At release fexit
+/// `d_inode` is already NULL — `d_fsdata` (the dma_buf) is
+/// the only live first hop.
+const MV_BF_DENTRY_FSDATA_OFF: u64 = 120;
 
 /// Pairing key: transient task identity plus epoch and depth.
 /// Internal map key only; never enters the wire.
@@ -561,14 +565,26 @@ fn mv_db_ino_tag(db: u64, offs: &[u64; 5], ino_out: &mut u64, tag_out: &mut u16)
     if db == 0 {
         return 0;
     }
+    // The range bound sits inline beside each use: the
+    // verifier cannot carry mv_offs' cross-call usability
+    // proof to BTF-base pointer math, and one fused check
+    // over both slots does not bound either register.
+    let o1 = offs[1];
+    if o1 >= MV_BF_OFF_MAX {
+        return 0;
+    }
     let file = match unsafe {
-        bpf_probe_read_kernel((db as *const u8).add(offs[1] as usize) as *const u64)
+        bpf_probe_read_kernel((db as *const u8).add(o1 as usize) as *const u64)
     } {
         Ok(file) if file != 0 => file,
         _ => return 0,
     };
+    let o2 = offs[2];
+    if o2 >= MV_BF_OFF_MAX {
+        return 0;
+    }
     let exp_name = match unsafe {
-        bpf_probe_read_kernel((db as *const u8).add(offs[2] as usize) as *const u64)
+        bpf_probe_read_kernel((db as *const u8).add(o2 as usize) as *const u64)
     } {
         Ok(exp_name) => exp_name,
         Err(_) => return 0,
@@ -597,8 +613,14 @@ fn mv_file_ino(file: u64, offs: &[u64; 5], ino_out: &mut u64) -> u64 {
     if file == 0 {
         return 0;
     }
+    // Inline range bound (see mv_db_ino_tag): the BTF-base
+    // add needs a same-frame proof.
+    let o3 = offs[3];
+    if o3 >= MV_BF_OFF_MAX {
+        return 0;
+    }
     let inode = match unsafe {
-        bpf_probe_read_kernel((file as *const u8).add(offs[3] as usize) as *const u64)
+        bpf_probe_read_kernel((file as *const u8).add(o3 as usize) as *const u64)
     } {
         Ok(inode) if inode != 0 => inode,
         _ => return 0,
@@ -622,23 +644,16 @@ fn mv_dentry_ino(dentry: u64, offs: &[u64; 5], ino_out: &mut u64) -> u64 {
     if dentry == 0 {
         return 0;
     }
-    let inode = match unsafe {
+    let db = match unsafe {
         bpf_probe_read_kernel(
-            (dentry as *const u8).add(MV_BF_DENTRY_INODE_OFF as usize) as *const u64,
+            (dentry as *const u8).add(MV_BF_DENTRY_FSDATA_OFF as usize) as *const u64,
         )
     } {
-        Ok(inode) if inode != 0 => inode,
+        Ok(db) if db != 0 => db,
         _ => return 0,
     };
-    match unsafe {
-        bpf_probe_read_kernel((inode as *const u8).add(offs[4] as usize) as *const u64)
-    } {
-        Ok(ino) if ino != 0 => {
-            *ino_out = ino;
-            1
-        }
-        _ => 0,
-    }
+    let mut tag = 0u16;
+    mv_db_ino_tag(db, offs, ino_out, &mut tag)
 }
 
 /// Read the `dmabuf` head field of one attachment: 1 with the
@@ -1947,12 +1962,12 @@ fn mv_handle_dyn_attach(ctx: &TracePointContext) {
 
 /// Iterator context head: `struct bpf_iter__dmabuf` is
 /// `(meta, dmabuf)`; `struct bpf_iter_meta` starts with
-/// `(seq, seq_num)`. Kernel UAPI, read via probe helpers.
-const MV_BF_ITER_META_OFF: usize = 0;
+/// `(seq, seq_num)`. Kernel UAPI: `meta`/`seq` load
+/// directly (direct loads preserve the BTF pointer types
+/// `bpf_seq_write` requires); the dmabuf field reads via
+/// the probe helper.
 /// Dmabuf pointer field in the iterator context.
 const MV_BF_ITER_DMABUF_OFF: usize = 8;
-/// Seq-file pointer field in the iterator meta.
-const MV_BF_ITER_SEQ_OFF: usize = 0;
 
 /// Snapshot line assembly bound in bytes: the longest
 /// `BUF` line (`20`-digit fields) fits in 95 bytes.
@@ -1969,30 +1984,21 @@ fn mv_line_byte(line: &mut [u8; MV_BF_LINE_MAX], pos: usize, b: u8) -> usize {
     }
 }
 
-/// Append one u64 as decimal to the snapshot line.
+/// Append one u64 as fixed-width 20-digit decimal to the
+/// snapshot line. Leading zeros keep the grammar's decimal
+/// u64 (the userspace parser takes them); one fixed-trip
+/// loop with no data-dependent exit keeps the verifier on a
+/// single path per digit.
 #[inline(always)]
 fn mv_line_u64(line: &mut [u8; MV_BF_LINE_MAX], mut pos: usize, mut v: u64) -> usize {
-    if v == 0 {
-        return mv_line_byte(line, pos, b'0');
-    }
-    let mut digits = [0u8; 20];
-    let mut n = 0usize;
+    let mut div = 10000000000000000000u64;
     let mut i = 0usize;
     while i < 20 {
-        digits[i] = b'0' + (v % 10) as u8;
-        n = i + 1;
-        v /= 10;
-        if v == 0 {
-            break;
-        }
+        let digit = (v / div) as u8;
+        v %= div;
+        div /= 10;
+        pos = mv_line_byte(line, pos, b'0' + digit);
         i += 1;
-    }
-    let mut j = 0usize;
-    while j < n {
-        if n - 1 - j < 20 {
-            pos = mv_line_byte(line, pos, digits[n - 1 - j]);
-        }
-        j += 1;
     }
     pos
 }
@@ -2019,6 +2025,14 @@ fn mv_line_tag(line: &mut [u8; MV_BF_LINE_MAX], mut pos: usize, tag: u16) -> usi
     pos
 }
 
+/// First word of `struct bpf_iter_meta`: the seq_file
+/// output. Only the head is modeled; the iterator never
+/// touches the session/private tail.
+#[repr(C)]
+struct BfIterMeta {
+    seq: *mut core::ffi::c_void,
+}
+
 /// `iter/dmabuf` program: write one `BUF` line per live
 /// buffer with the minted (`token`, `generation`) stamped
 /// from the buffer table (0/0 when the birth was never
@@ -2032,18 +2046,17 @@ pub unsafe extern "C" fn mv_bf_iter(ctx: *mut core::ffi::c_void) -> i32 {
     if ctx.is_null() {
         return 0;
     }
-    let meta = match unsafe {
-        bpf_probe_read_kernel((ctx as *const u8).add(MV_BF_ITER_META_OFF) as *const u64)
-    } {
-        Ok(meta) if meta != 0 => meta,
-        _ => return 0,
-    };
-    let seq = match unsafe {
-        bpf_probe_read_kernel((meta as *const u8).add(MV_BF_ITER_SEQ_OFF) as *const u64)
-    } {
-        Ok(seq) if seq != 0 => seq,
-        _ => return 0,
-    };
+    // Direct loads preserve the BTF pointer types: a
+    // probe read would scalarize them, and bpf_seq_write
+    // requires a seq_file pointer, never a scalar.
+    let meta = unsafe { *(ctx as *const *mut BfIterMeta) };
+    if meta.is_null() {
+        return 0;
+    }
+    let seq = unsafe { (*meta).seq };
+    if seq.is_null() {
+        return 0;
+    }
     let db = match unsafe {
         bpf_probe_read_kernel((ctx as *const u8).add(MV_BF_ITER_DMABUF_OFF) as *const u64)
     } {

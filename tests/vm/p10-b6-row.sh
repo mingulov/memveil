@@ -297,7 +297,8 @@ tracefs_snapshot() {
     cp "$TRACING/trace" "$OUT/trace-raw.txt" 2> /dev/null || true
     {
         for ev in dma_buf_export dma_buf_fd dma_buf_get dma_buf_put dma_buf_dynamic_attach; do
-            printf "%s %s\n" "$ev" "$(grep -c "$ev:" "$OUT/trace-raw.txt" 2> /dev/null || echo 0)"
+            COUNT=$(grep -c "$ev:" "$OUT/trace-raw.txt" 2> /dev/null || true)
+            printf "%s %s\n" "$ev" "${COUNT:-0}"
         done
     } > "$OUT/$1" || row_fail "tracefs count failed"
     echo 0 > "$TRACING/events/dma_buf/enable" 2> /dev/null || true
