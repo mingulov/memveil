@@ -1407,6 +1407,116 @@ impl Collector {
         }
     }
 
+    /// Quiescence equivalence over Q0-Q7: the one live proof
+    /// that may observe quiescence.
+    ///
+    /// Detach closes admission but never waits for callbacks
+    /// already in flight, so the collector proves their fate
+    /// itself: eligibility (Q0), admission close (Q1), a clean
+    /// boundary drain (Q2), a stable end cut (Q3), exact
+    /// detail accounting (Q4), nothing latched (Q5), fresh
+    /// terminal revalidation (Q6), and explicit post-cut
+    /// activity zeros (Q7). Every conjunct must hold. Q6 is
+    /// the only conjunct that reads the kernel (one counter
+    /// read, one stats read, one empty poll, in that order);
+    /// the rest read fields already computed at the quiesce
+    /// point, so a stored-field failure consumes no reads.
+    /// A failed conjunct is not an error: the run simply
+    /// finalizes partial, exactly as today. The proof covers
+    /// the ordinary attempt stream only; journal, lifetimes,
+    /// and DMA rings each keep their own close legs, and the
+    /// journal overwrite still forces partial at assembly.
+    fn quiescence_equivalent<K: KernelSource>(&mut self, kernel: &mut K, drain_busy: bool) -> bool {
+        // Q0 eligibility: the attempt transport was attached,
+        // detach succeeded, and no fexit-family channel is
+        // armed. A call inside a hooked body at detach runs
+        // its fexit on return, arbitrarily late, so fexit
+        // families are excluded however quiet; the hookless
+        // else-branch never qualifies either.
+        if !self.cfg.has_attempt || !self.attempt_detach_ok {
+            return false;
+        }
+        if self.cfg.has_lifecycle || self.cfg.has_copy || self.cfg.has_lifetimes {
+            return false;
+        }
+        // Q1 admission really closed: the stop_close(true)
+        // path with detach ok, which Q0 already established.
+        // Q2 the boundary drain ran and was not busy, with no
+        // staged residue (the recorded fold already covers
+        // drain stats readability and staged).
+        if drain_busy {
+            return false;
+        }
+        // Q3 every armed ordinary channel has a stable end
+        // cut with wrap flags clear and observed equal to
+        // emitted plus submit_fail. Under Q0 only the
+        // channel-0 cut executes live.
+        if !self.stop_counters_valid() {
+            return false;
+        }
+        // Q4 exact detail accounting exists, whatever its
+        // total.
+        if !self.loss_known() {
+            return false;
+        }
+        // Q5 no unknown cause is latched at the quiesce
+        // point. Q4 already implies it; the pin keeps the
+        // two facts from drifting.
+        if !self.unknown_cause.is_empty() {
+            return false;
+        }
+        // Q7 post-cut activity zeros, explicit: no confirm
+        // batches (a), the confirm final matches the drain
+        // snapshot on received and malformed (b), no
+        // post-snapshot attempt aggregate (c), stable miss
+        // re-reads (d), and no stored staged residue (e).
+        if self.confirm_batches != 0 {
+            return false;
+        }
+        if !self.has_final_stats
+            || self.stats_final.received != self.stats_drain.received
+            || self.stats_final.malformed != self.stats_drain.malformed
+        {
+            return false;
+        }
+        if self.attempt_post_snapshot {
+            return false;
+        }
+        if self.misses_unstable_lc || self.misses_unstable_cp {
+            return false;
+        }
+        if self.stats_drain.staged != 0 {
+            return false;
+        }
+        // Q6 fresh terminal revalidation, in this order: the
+        // counters re-read equal to the stored end cut (a),
+        // the stats re-read equal to the confirm final on
+        // received, delivered, malformed, and dropped (b),
+        // the fresh staged count zero (c), and one empty
+        // poll with no batch (d). Any inequality, unreadable
+        // read, nonzero staged, or batch fails the proof.
+        let fresh = kernel.read_full_at(0);
+        if !fresh.ok || fresh.vals != self.end_vals {
+            return false;
+        }
+        let stats = kernel.stats();
+        if !stats.ok
+            || stats.received != self.stats_final.received
+            || stats.delivered != self.stats_final.delivered
+            || stats.malformed != self.stats_final.malformed
+            || stats.dropped != self.stats_final.dropped
+        {
+            return false;
+        }
+        if stats.staged != 0 {
+            return false;
+        }
+        if self.poll_one(kernel, 0).kind != "timeout" {
+            return false;
+        }
+        true
+    }
+
     /// End cuts present and usable, mirroring evaluate.
     fn stop_counters_valid(&self) -> bool {
         if !self.has_end_cut {
@@ -1496,10 +1606,9 @@ impl Collector {
     /// never truncate into the budget. A regressing
     /// stamp notes a clock failure; elapsed then stays
     /// zero beside that cause. Quiescence is never
-    /// observed here: without the kernel-side protocol no
-    /// consumer signal proves admitted writers settled,
-    /// so live evidence always carries quiescence
-    /// unproven.
+    /// observed here: the normal path observes it only
+    /// through the quiescence-equivalence proof, and a
+    /// quiet ring alone still proves nothing.
     fn stop_finalize(&mut self, t1_ns: u64) {
         let mut elapsed = 0u64;
         if t1_ns >= self.detach_ns {
@@ -4287,6 +4396,11 @@ impl Collector {
             snapshot.stop.drain_completed = false;
             snapshot.stop.counters_valid = false;
             snapshot.q_terminal.status = "partial".to_string();
+            // An open window never carries a terminal loss
+            // count: production checkpoints assemble before
+            // any stop completes, so this clear is
+            // unreachable defense in depth, pinned white-box.
+            snapshot.q_terminal.has_loss_count = false;
             snapshot.q_terminal.reason = snapshot.stop.reason.clone();
             snapshot.q_detail.status = "partial".to_string();
             snapshot.q_detail.has_loss_count = false;
@@ -5039,6 +5153,19 @@ impl Collector {
             false
         };
         self.stop_record_drain(self.stop_drained, drain_busy);
+        // Quiescence equivalence: the one live call site for
+        // observe_quiescence. On success the proof held; a
+        // protocol error from the call follows the misuse
+        // path, never a silent complete. error_close carries
+        // no call site: it never drains, so it can never
+        // qualify.
+        if self.quiescence_equivalent(kernel, drain_busy)
+            && self.stop_ctl.observe_quiescence().is_err()
+        {
+            self.stop_misuse = true;
+            self.result_state = "error".to_string();
+            self.note_unknown("stop protocol misuse".to_string());
+        }
         // The sample must follow the last drain: a new
         // boundary claim invalidates any earlier sample.
         let valid = self.stop_counters_valid();
@@ -7783,9 +7910,10 @@ impl Collector {
         out.stop.open_mappings = stop.open_mappings as u64;
         if self.stop_complete() {
             out.q_terminal.status = "complete_for_scope".to_string();
-            out.q_terminal.has_loss_count = false;
+            out.q_terminal.has_loss_count = true;
+            out.q_terminal.loss_count = 0;
             out.q_terminal.scope = "capture finalization".to_string();
-            out.q_terminal.reason = "stop complete: all stages proved".to_string();
+            out.q_terminal.reason = "stop complete: quiescence equivalence proved".to_string();
         } else {
             out.q_terminal.status = "partial".to_string();
             out.q_terminal.has_loss_count = false;
@@ -11264,10 +11392,12 @@ mod tests {
     #[test]
     fn closeout_records_stop_evidence() {
         // A scripted full run records exact terminal stop
-        // evidence: admission closed, quiescence unproven (no
-        // kernel protocol observes it), three drained batches,
-        // valid end counters. A finalized capture exits
-        // 0; completeness rides in the session verdict.
+        // evidence: admission closed, quiescence unproven (the
+        // confirm final moves past the drain snapshot, latching
+        // post-snapshot activity, so the equivalence proof
+        // fails), three drained batches, valid end counters. A
+        // finalized capture exits 0; completeness rides in the
+        // session verdict.
         let (exit_code, tmp) = stop_run_evidence(false);
         assert_eq!(exit_code, 0);
         let s = stop_session(&format!("{}/cap", tmp.as_str()));
