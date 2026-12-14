@@ -3511,6 +3511,10 @@ impl Collector {
             return "clock unavailable".to_string();
         }
         self.buffers_open_ns = confirmed;
+        // Anchor the mid-window cadence to the opening: the
+        // first periodic scan lands 10 s after admission-open,
+        // never on an absolute tick a workload cannot time.
+        self.buffers_last_scan_ns = confirmed;
         // Baseline scan at attach: pre-existing buffers
         // enter the ledger before any workload event.
         let scan = buffers.scan();
