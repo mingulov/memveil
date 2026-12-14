@@ -187,7 +187,9 @@ const MV_BF_ARGC_THREE: i64 = 3;
 
 /// Tracepoint fixed-field offsets (7.2.13 formats, verified
 /// by admission against live tracefs before attach).
-const MV_BF_TP_PID: usize = 4;
+/// No `common_pid` offset: the kernel leaves it unpopulated
+/// on the BPF tracepoint path, so the pending key reads the
+/// calling task from the helper on both legs.
 /// Export-name `__data_loc` on export/fd/get/put.
 const MV_BF_TP_EXP: usize = 8;
 /// Size field on every dma_buf tracepoint.
@@ -291,7 +293,7 @@ struct BfEdge {
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct BfPendingKey {
-    /// Calling task id (low 32 of pid_tgid / common_pid).
+    /// Calling task id (low 32 of pid_tgid on both legs).
     tid: u64,
     /// Dmabuf file identity.
     ino: u64,
@@ -1926,13 +1928,13 @@ fn mv_handle_dyn_attach(ctx: &TracePointContext) {
     if epoch == 0 || observe == 0 {
         return;
     }
-    let tid = match unsafe { ctx.read_at::<i32>(MV_BF_TP_PID) } {
-        Ok(tid) => (tid as u64) & 0xFFFF_FFFF,
-        Err(_) => {
-            mv_count(MV_BF_IDENTITY_FAILURE);
-            return;
-        }
-    };
+    // The pending key's task leg is the calling task's tid,
+    // read from the helper exactly like the fexit leg:
+    // `common_pid` is unpopulated on the BPF tracepoint path
+    // (a firing read returned unpopulated bytes, so the fexit
+    // consume missed and every attach read static), while the
+    // helper reads the same calling task the fexit reads.
+    let tid = bpf_get_current_pid_tgid() & 0xFFFF_FFFF;
     let ino = match unsafe { ctx.read_at::<u64>(MV_BF_TP_INO) } {
         Ok(ino) if ino != 0 => ino,
         _ => {
