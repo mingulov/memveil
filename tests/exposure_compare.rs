@@ -209,6 +209,62 @@ fn workload_change_refuses_all_metrics() {
     );
 }
 
+// case: unknown-workload
+#[test]
+fn blank_workload_refuses_workload_unknown() {
+    // A blank workload on one side refuses each metric,
+    // and two blanks never agree: blank records no
+    // workload to compare.
+    let left = capture(
+        "cap-left-035",
+        "idle-snapshot",
+        41,
+        "snp-guest-01",
+        standard_meanings(),
+        1000,
+        2000,
+        "guest_monotonic_active",
+        false,
+        false,
+        vec![metric(
+            "shared-bytes",
+            Some(8192),
+            None,
+            "bytes",
+            "guest-direct-map",
+            "census-direct-map",
+            true,
+        )],
+    );
+    let refused = refused_row(
+        "shared-bytes",
+        "incompatible",
+        "workload-unknown",
+        "cap-left-035",
+        "cap-right-035",
+        "bytes",
+        "guest-direct-map",
+    );
+    // Blank on the right.
+    let mut right = left.clone();
+    right.evidence_id = "cap-right-035".to_string();
+    right.workload.clear();
+    let rows = compare_captures(&left, &right).expect("valid comparison inputs");
+    assert_eq!(rows, vec![refused.clone()]);
+    // Blank on the left.
+    let mut blank_left = left.clone();
+    blank_left.workload = "   ".to_string();
+    let mut named_right = left.clone();
+    named_right.evidence_id = "cap-right-035".to_string();
+    let rows = compare_captures(&blank_left, &named_right).expect("valid comparison inputs");
+    assert_eq!(rows, vec![refused.clone()]);
+    // Blank on both sides still refuses.
+    let mut blank_right = named_right.clone();
+    blank_right.workload = "\t".to_string();
+    let rows = compare_captures(&blank_left, &blank_right).expect("valid comparison inputs");
+    assert_eq!(rows, vec![refused]);
+}
+
 // case: different-epoch
 #[test]
 fn epoch_reset_refuses_all_metrics() {
@@ -365,7 +421,10 @@ fn meaning_change_refuses_only_its_source() {
 
 // case: unequal-window
 #[test]
-fn unequal_window_refuses_all_metrics() {
+fn unequal_windows_delta_under_named_workload() {
+    // Disjoint windows under one shared workload, epoch,
+    // profile, clock, and meaning yield exact deltas:
+    // endpoints no longer gate comparability.
     let left = capture(
         "cap-left-005",
         "idle-snapshot",
@@ -394,12 +453,80 @@ fn unequal_window_refuses_all_metrics() {
     let rows = compare_captures(&left, &right).expect("valid comparison inputs");
     assert_eq!(
         rows,
+        vec![compatible_row(
+            "shared-bytes",
+            "cap-left-005",
+            "cap-right-005",
+            Some(4096),
+            None,
+            "bytes",
+            "guest-direct-map",
+        )]
+    );
+}
+
+// case: empty-window
+#[test]
+fn empty_window_refuses_window_mismatch() {
+    // An empty window on either side refuses each metric;
+    // a reversed window still refuses whole-input at
+    // validation, so only start-equal-to-end reaches here.
+    let left = capture(
+        "cap-left-034",
+        "idle-snapshot",
+        41,
+        "snp-guest-01",
+        standard_meanings(),
+        1000,
+        2000,
+        "guest_monotonic_active",
+        false,
+        false,
+        vec![metric(
+            "shared-bytes",
+            Some(8192),
+            None,
+            "bytes",
+            "guest-direct-map",
+            "census-direct-map",
+            true,
+        )],
+    );
+    let mut right = left.clone();
+    right.evidence_id = "cap-right-034".to_string();
+    right.window_start = 2000;
+    right.window_end = 2000;
+    right.metrics[0].value = Some(12288);
+    let rows = compare_captures(&left, &right).expect("valid comparison inputs");
+    assert_eq!(
+        rows,
         vec![refused_row(
             "shared-bytes",
             "incompatible",
             "window-mismatch",
-            "cap-left-005",
-            "cap-right-005",
+            "cap-left-034",
+            "cap-right-034",
+            "bytes",
+            "guest-direct-map",
+        )]
+    );
+    // The empty side need not be the right one.
+    let mut empty_left = right.clone();
+    empty_left.evidence_id = "cap-left-034".to_string();
+    empty_left.window_start = 1000;
+    empty_left.window_end = 1000;
+    empty_left.metrics[0].value = Some(8192);
+    let mut full_right = left.clone();
+    full_right.evidence_id = "cap-right-034".to_string();
+    let rows = compare_captures(&empty_left, &full_right).expect("valid comparison inputs");
+    assert_eq!(
+        rows,
+        vec![refused_row(
+            "shared-bytes",
+            "incompatible",
+            "window-mismatch",
+            "cap-left-034",
+            "cap-right-034",
             "bytes",
             "guest-direct-map",
         )]
@@ -2015,6 +2142,83 @@ fn predicate_order_is_deterministic() {
 }
 
 #[test]
+fn workload_unknown_beats_window() {
+    // Workload availability (order 9) precedes the window
+    // check (order 16): a blank workload with an empty
+    // window names workload-unknown.
+    let left = capture(
+        "cap-left-036",
+        "idle-snapshot",
+        41,
+        "snp-guest-01",
+        standard_meanings(),
+        1000,
+        2000,
+        "guest_monotonic_active",
+        false,
+        false,
+        vec![metric(
+            "shared-bytes",
+            Some(1),
+            None,
+            "bytes",
+            "guest-direct-map",
+            "census-direct-map",
+            false,
+        )],
+    );
+    let mut right = left.clone();
+    right.evidence_id = "cap-right-036".to_string();
+    right.workload.clear();
+    right.window_start = 2000;
+    right.window_end = 2000;
+    let rows = compare_captures(&left, &right).expect("valid comparison inputs");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].compatibility, "incompatible");
+    assert_eq!(rows[0].reason, "workload-unknown");
+    assert_eq!(rows[0].delta, None);
+}
+
+#[test]
+fn clock_still_beats_window() {
+    // Clock domain (order 15) still precedes the window
+    // check (order 16) under its new empty-only meaning:
+    // a clock change with an empty window names
+    // clock-mismatch.
+    let left = capture(
+        "cap-left-037",
+        "idle-snapshot",
+        41,
+        "snp-guest-01",
+        standard_meanings(),
+        1000,
+        2000,
+        "guest_monotonic_active",
+        false,
+        false,
+        vec![metric(
+            "shared-bytes",
+            Some(1),
+            None,
+            "bytes",
+            "guest-direct-map",
+            "census-direct-map",
+            false,
+        )],
+    );
+    let mut right = left.clone();
+    right.evidence_id = "cap-right-037".to_string();
+    right.clock_domain = "guest_boottime_elapsed".to_string();
+    right.window_start = 2000;
+    right.window_end = 2000;
+    let rows = compare_captures(&left, &right).expect("valid comparison inputs");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].compatibility, "incompatible");
+    assert_eq!(rows[0].reason, "clock-mismatch");
+    assert_eq!(rows[0].delta, None);
+}
+
+#[test]
 fn predicate_order_holds_across_new_checks() {
     // Each pair fails two checks; the earlier check in the
     // documented order names the reason.
@@ -2068,9 +2272,10 @@ fn predicate_order_holds_across_new_checks() {
     right.clock_domain = "guest_boottime_elapsed".to_string();
     right.window_end = 3000;
     assert_eq!(reason_of(&right), "clock-mismatch");
-    // Window beats census.
+    // An empty window beats census.
     let mut right = left.clone();
-    right.window_end = 3000;
+    right.window_start = 2000;
+    right.window_end = 2000;
     right.census_bounded = true;
     right.metrics[0].census_derived = true;
     assert_eq!(reason_of(&right), "window-mismatch");

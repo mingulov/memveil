@@ -168,7 +168,7 @@ fn find_metric<'m>(capture: &'m Capture, id: &str) -> Option<&'m Metric> {
 /// is interpreted, so a blank reason refuses as
 /// `invalid-value` while a blank source meaning or clock
 /// refuses its row as unknown. A unit outside the frozen
-/// vocabulary (`bytes`, `unknown`) — a blank unit
+/// vocabulary (`bytes`, `count`, `unknown`) — a blank unit
 /// included — likewise refuses its row as `unit-unknown`
 /// with no delta and records the result unit as
 /// `unknown`. A one-sided metric keeps reason
@@ -184,10 +184,17 @@ fn find_metric<'m>(capture: &'m Capture, id: &str) -> Option<&'m Metric> {
 /// seen only on the right. The first failing compatibility
 /// check names the reason, in this order: metric presence,
 /// unit availability, unit, scope, legacy input, epoch,
-/// device binding, profile, workload, per-side source,
-/// source meaning availability, source meaning, clock
-/// availability, clock domain, window, census completeness,
-/// then value availability for the delta itself.
+/// device binding, profile, workload availability, workload,
+/// per-side source, source meaning availability, source
+/// meaning, clock availability, clock domain, window,
+/// census completeness, then value availability for the
+/// delta itself. Workload availability refuses a blank
+/// workload on either side (two blanks never agree), and
+/// the window check fires only on an empty window on
+/// either side: endpoint, duration, and overlap equality
+/// are no longer required, because the explicit frame
+/// (workload, epoch, profile, clock, source meaning, and
+/// device binding) carries comparability instead.
 pub fn compare_captures(left: &Capture, right: &Capture) -> Result<Vec<Comparison>, InputRefusal> {
     validate_capture(left)?;
     validate_capture(right)?;
@@ -374,6 +381,17 @@ fn compare_metric(left: &Capture, right: &Capture, metric_id: &str) -> Compariso
             &left_metric.scope,
         );
     }
+    if is_blank(&left.workload) || is_blank(&right.workload) {
+        return refused(
+            metric_id,
+            "incompatible",
+            "workload-unknown",
+            left,
+            right,
+            &left_metric.unit,
+            &left_metric.scope,
+        );
+    }
     if left.workload != right.workload {
         return refused(
             metric_id,
@@ -448,7 +466,7 @@ fn compare_metric(left: &Capture, right: &Capture, metric_id: &str) -> Compariso
             &left_metric.scope,
         );
     }
-    if left.window_start != right.window_start || left.window_end != right.window_end {
+    if left.window_start == left.window_end || right.window_start == right.window_end {
         return refused(
             metric_id,
             "incompatible",
@@ -531,11 +549,14 @@ mod recorded_tests {
     //!   with disjoint intervals never net a delta even
     //!   under one shared coverage row.
     //! * 0.3.0 sessions carry no workload label and
-    //!   census samples are epochless, so both project
-    //!   vacuously (empty workload, epoch zero). Two
-    //!   captures agree on these by construction, never
-    //!   by observation; the window and profile checks
-    //!   still refuse genuinely different runs.
+    //!   census samples are epochless, so the epoch
+    //!   projects vacuously (zero) while each compared
+    //!   pair binds its workload explicitly at compare
+    //!   time. Self-pairs bind one harness-authored
+    //!   workload id; the binding is caller-asserted,
+    //!   never capture-proved. Pairs that bind nothing
+    //!   keep blank workloads and refuse as
+    //!   `workload-unknown`.
     //! * The clock is the schema-defined capture-window
     //!   frame: no other frame can occur.
     //! * `census_bounded` copies the sample `bounded`
@@ -552,9 +573,9 @@ mod recorded_tests {
     //! Pinned verdicts: a bounded synthetic capture
     //! refuses against itself (`partial-census`); a live
     //! unbounded capture compares exact-zero against
-    //! itself; two live captures refuse
-    //! (`window-mismatch`); a synthetic/live pair refuses
-    //! on the first differing check
+    //! itself; two live captures with blank workloads
+    //! refuse (`workload-unknown`); a synthetic/live pair
+    //! refuses on the first differing check
     //! (`profile-mismatch`) with the one-sided metric
     //! unavailable.
 
@@ -568,7 +589,7 @@ mod recorded_tests {
     const LIVE_B: &str =
         include_str!("../../tests/fixtures/reader/exposure-030-live-b/session.json");
 
-    fn captures_from_session(text: &str) -> Vec<Capture> {
+    fn captures_from_session(text: &str, workload: &str) -> Vec<Capture> {
         let session = parse_session(text.as_bytes()).expect("recorded session parses");
         let coverage = session
             .exposure
@@ -584,7 +605,7 @@ mod recorded_tests {
             .map(|sample| Capture {
                 evidence_id: format!("{}:{}", session.session_id, sample.sample_id),
                 profile_id: coverage.profile_id.clone(),
-                workload: String::new(),
+                workload: workload.to_string(),
                 epoch: 0,
                 platform_cell: coverage.platform_cell.clone(),
                 source_meanings: BTreeMap::from([(
@@ -623,16 +644,25 @@ mod recorded_tests {
 
     #[test]
     fn recorded_census_comparisons() {
-        let synthetic = captures_from_session(SYNTHETIC);
-        let live_a = captures_from_session(LIVE_A);
-        let live_b = captures_from_session(LIVE_B);
+        // Self-pairs bind one harness-authored workload in
+        // the projection: 0.3.0 sessions carry no workload,
+        // so the binding is caller-asserted, never
+        // capture-proved. Every other pair binds nothing.
+        let synthetic = captures_from_session(SYNTHETIC, "");
+        let synthetic_self = captures_from_session(SYNTHETIC, "harness-self-pair");
+        let live_a = captures_from_session(LIVE_A, "");
+        let live_a_self = captures_from_session(LIVE_A, "harness-self-pair");
+        let live_b = captures_from_session(LIVE_B, "");
         assert_eq!(synthetic.len(), 1, "one synthetic census sample");
         assert_eq!(live_a.len(), 2, "two live sweep samples");
         assert_eq!(live_b.len(), 2, "two live sweep samples");
 
         // A bounded scan refuses against itself: the
         // fixture sample hit a bound, so no delta runs.
-        let rows = compare_captures(&synthetic[0], &synthetic[0]).expect("valid comparison inputs");
+        // Blank would have read `workload-unknown`
+        // instead of reaching the census check.
+        let rows = compare_captures(&synthetic_self[0], &synthetic_self[0])
+            .expect("valid comparison inputs");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].metric_id, "pool-used-bytes");
         assert_eq!(rows[0].compatibility, "incompatible");
@@ -642,7 +672,7 @@ mod recorded_tests {
         // A live unbounded capture compares exact-zero
         // against itself: the projection is valid and the
         // delta math is exact.
-        let bytes_a = sample(&live_a, "census-sweep-bytes");
+        let bytes_a = sample(&live_a_self, "census-sweep-bytes");
         let rows = compare_captures(&bytes_a, &bytes_a).expect("valid comparison inputs");
         assert_eq!(rows.len(), 2, "two known byte classes");
         for row in &rows {
@@ -661,23 +691,26 @@ mod recorded_tests {
         let rows = compare_captures(&count_a, &count_a).expect("valid comparison inputs");
         assert!(rows.is_empty(), "no metrics, no rows");
 
-        // Two genuinely different live captures refuse on
-        // the window: cross-window census data never nets
-        // into a delta.
+        // Two live captures with no bound workload refuse
+        // before any delta: blank frames never compare.
+        // The cross pair must not receive the self-pair
+        // binding or it would delta instead of refusing.
         let bytes_b = sample(&live_b, "census-sweep-bytes");
-        let rows = compare_captures(&bytes_a, &bytes_b).expect("valid comparison inputs");
+        let unbound_a = sample(&live_a, "census-sweep-bytes");
+        let rows = compare_captures(&unbound_a, &bytes_b).expect("valid comparison inputs");
         assert_eq!(rows.len(), 2);
         for row in &rows {
             assert_eq!(row.compatibility, "incompatible");
-            assert_eq!(row.reason, "window-mismatch");
+            assert_eq!(row.reason, "workload-unknown");
             assert_eq!(row.delta, None);
         }
 
         // A synthetic/live pair refuses on the first
-        // differing check (the profile); the metric only
-        // the live side knows is unavailable, never
-        // guessed from the other side.
-        let rows = compare_captures(&synthetic[0], &bytes_a).expect("valid comparison inputs");
+        // differing check (the profile, order 8, still
+        // precedes the new workload-unknown check); the
+        // metric only the live side knows is unavailable,
+        // never guessed from the other side.
+        let rows = compare_captures(&synthetic[0], &unbound_a).expect("valid comparison inputs");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].metric_id, "pool-used-bytes");
         assert_eq!(rows[0].compatibility, "incompatible");

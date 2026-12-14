@@ -192,7 +192,7 @@ never equal to another blank and never a change or
 a mismatch; a blank value reason explains nothing,
 so the capture refuses as `invalid-value`. Units
 compare only when both sides name the frozen
-catalog vocabulary (`bytes`, `unknown`); any other
+catalog vocabulary (`bytes`, `count`, `unknown`); any other
 unit label refuses its metric as `unit-unknown`
 with no delta and records the result unit as
 `unknown`, never the invalid input label. A
@@ -215,22 +215,23 @@ Checks run in order; the first failure names the reason:
 | Order | Reason | Meaning |
 | --- | --- | --- |
 | 1 | `metric-missing` | Metric absent on one side; reported `unavailable`, recording the present side's unit when it names the frozen vocabulary and `unknown` otherwise |
-| 2 | `unit-unknown` | A side names a unit outside the frozen `bytes`/`unknown` vocabulary; a blank unit counts as no unit and the row records `unknown` |
+| 2 | `unit-unknown` | A side names a unit outside the frozen `bytes`/`count`/`unknown` vocabulary; a blank unit counts as no unit and the row records `unknown` |
 | 3 | `unit-mismatch` | Units differ; no delta across units |
 | 4 | `scope-mismatch` | Scopes differ; scan scopes stay distinct |
 | 5 | `legacy-input` | One side predates integrity metadata |
 | 6 | `epoch-mismatch` | Epochs differ; counters restarted |
 | 7 | `device-binding-mismatch` | Bound devices differ |
 | 8 | `profile-mismatch` | Profiles differ; every metric refuses |
-| 9 | `workload-mismatch` | Workloads differ under an equal profile |
-| 10 | `source-mismatch` | The metric names different sources per side |
-| 11 | `source-meaning-unknown` | A side records no meaning for the source; a blank meaning counts as no meaning |
-| 12 | `source-meaning-change` | The metric's source changed meaning |
-| 13 | `clock-unknown` | A side records no clock domain; a blank clock is unknown, never shared |
-| 14 | `clock-mismatch` | Clock domains differ |
-| 15 | `window-mismatch` | Window bounds differ |
-| 16 | `partial-census` | Census-derived on either side with a bounded scan on either side |
-| 17 | `compatible` | Predicate passed; delta rules below apply |
+| 9 | `workload-unknown` | A side records no workload; a blank workload counts as no workload, and two blanks never agree |
+| 10 | `workload-mismatch` | Workloads differ under an equal profile |
+| 11 | `source-mismatch` | The metric names different sources per side |
+| 12 | `source-meaning-unknown` | A side records no meaning for the source; a blank meaning counts as no meaning |
+| 13 | `source-meaning-change` | The metric's source changed meaning |
+| 14 | `clock-unknown` | A side records no clock domain; a blank clock is unknown, never shared |
+| 15 | `clock-mismatch` | Clock domains differ |
+| 16 | `window-mismatch` | Either compared window is empty (start equal to end); endpoints, duration, and overlap are no longer required |
+| 17 | `partial-census` | Census-derived on either side with a bounded scan on either side |
+| 18 | `compatible` | Predicate passed; delta rules below apply |
 
 Compatible rows carry `delta` except when a side is
 unknown (`value-unknown`, null delta with reason) or

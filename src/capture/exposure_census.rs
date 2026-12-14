@@ -261,6 +261,14 @@ fn find_count<'m>(snapshot: &'m CensusSnapshot, id: &str) -> Option<&'m CensusCo
 /// compare equal: a blank binding or an empty coverage on
 /// either side refuses, the same rule the scope check
 /// already applies.
+///
+/// Known divergence: this comparator keeps its window
+/// endpoint rule while the capture comparator moved to
+/// empty-window-only. The two compare different shapes
+/// (offline-constructed snapshots with native workload
+/// and epoch fields here), no `compare` verb path calls
+/// this function, and aligning the two is filed for
+/// later consistency work.
 pub fn compare_snapshots(
     left: &CensusSnapshot,
     right: &CensusSnapshot,

@@ -59,8 +59,12 @@ FAMILIES = {
     ],
     "unequal window/clock": [
         "unequal_window.json",
+        "empty_window.json",
         "clock_mismatch.json",
         "clock_unknown.json",
+    ],
+    "unknown workload": [
+        "workload_unknown.json",
     ],
     "partial census": [
         "partial_census.json",
@@ -100,6 +104,7 @@ REASONS = (
     "epoch-mismatch",
     "device-binding-mismatch",
     "profile-mismatch",
+    "workload-unknown",
     "workload-mismatch",
     "source-mismatch",
     "source-meaning-unknown",
@@ -272,6 +277,8 @@ def expect_row(case, left, right, metric_id):
         return ("incompatible", "device-binding-mismatch", "absent")
     if left["profile_id"] != right["profile_id"]:
         return ("incompatible", "profile-mismatch", "absent")
+    if is_blank(left["workload"]) or is_blank(right["workload"]):
+        return ("incompatible", "workload-unknown", "absent")
     if left["workload"] != right["workload"]:
         return ("incompatible", "workload-mismatch", "absent")
     if left_metric["source_id"] != right_metric["source_id"]:
@@ -289,8 +296,8 @@ def expect_row(case, left, right, metric_id):
         return ("incompatible", "clock-unknown", "absent")
     if left_clock != right_clock:
         return ("incompatible", "clock-mismatch", "absent")
-    if (left["window"]["start"] != right["window"]["start"]
-            or left["window"]["end"] != right["window"]["end"]):
+    if (int(left["window"]["start"]) == int(left["window"]["end"])
+            or int(right["window"]["start"]) == int(right["window"]["end"])):
         return ("incompatible", "window-mismatch", "absent")
     if ((left_metric.get("census_derived", False)
             or right_metric.get("census_derived", False))
@@ -509,6 +516,7 @@ CHECK_ORDER = (
     "epoch-mismatch",
     "device-binding-mismatch",
     "profile-mismatch",
+    "workload-unknown",
     "workload-mismatch",
     "source-mismatch",
     "source-meaning-unknown",
@@ -572,8 +580,13 @@ def break_check(reason, left, right):
         right["platform_cell"] = "tdx-guest-02"
     elif reason == "profile-mismatch":
         right["profile_id"] = "linux-x86_64-7.0-hardened"
+    elif reason == "workload-unknown":
+        right["workload"] = ""
     elif reason == "workload-mismatch":
-        right["workload"] = "io-batch"
+        # The two workload breakers sit on opposite sides:
+        # the order walk breaks adjacent pairs together,
+        # and same-side breakers would clobber each other.
+        left["workload"] = "io-batch"
     elif reason == "source-mismatch":
         metric["source_id"] = "queue-ledger"
     elif reason == "source-meaning-unknown":
@@ -586,7 +599,7 @@ def break_check(reason, left, right):
     elif reason == "clock-mismatch":
         right["window"]["clock_domain"] = "guest_boottime_elapsed"
     elif reason == "window-mismatch":
-        right["window"]["end"] = "3000"
+        right["window"]["start"] = "2000"
     elif reason == "partial-census":
         metric["census_derived"] = True
         right["census_bounded"] = True
