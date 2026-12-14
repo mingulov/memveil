@@ -110,9 +110,9 @@ B6_ALLOC heap=system len=4096 fd_ok=1
 B6_FSTAT ino=1001
 B6_MMAP pid=11 result=0
 B6_MMAP pid=12 result=0
-B6_CLOSE pid=11 order=1
+B6_CLOSE pid=11 order=1 t=170
 B6_AFTER_CLOSE pid=12 value=a5 retained=1
-B6_CLOSE pid=12 order=2
+B6_CLOSE pid=12 order=2 t=175
 B6_DONE exit=0
 """
 
@@ -181,7 +181,7 @@ def baseline_w2():
                    "memveil_dmabuf_oracle: op=put outcome=ok "
                    "count=1\n"
                    "memveil_dmabuf_oracle: scenario=w2 "
-                   "balanced=1\n")
+                   "mode=dynamic balanced=1\n")
     witness = judge.parse_witness(_write_temp(witness_text))
     oracle = judge.parse_oracle(_write_temp(oracle_text))
     tracefs = judge.parse_tracefs(_write_temp(
@@ -238,8 +238,80 @@ def baseline_w4():
                             make_object("tok-2", 1, "released")])
     witness = judge.parse_witness(_write_temp(
         "B6_FSTAT ino=1001\nB6_FSTAT ino=1002\nB6_DONE exit=0\n"))
+    tracefs = judge.parse_tracefs(_write_temp(
+        "dma_buf_export 2\ndma_buf_fd 2\ndma_buf_get 0\n"
+        "dma_buf_put 0\n"))
     return session, facts, witness, {"ops": [], "balanced": []}, \
-        {}
+        tracefs
+
+
+def baseline_w2s():
+    facts = [
+        buf(judge.K_EXPORT, INO_A, 1, "born", "tok-1", 1, 100),
+        buf(judge.K_FD_INSTALL, INO_A, 2, "alloc-confirmed",
+            "tok-1", 1, 120),
+        buf(judge.K_GET, INO_A, 3, "importer-ref", "tok-1", 1,
+            140),
+        edge(judge.K_ATTACH, INO_A, 4, "edge-attached",
+             "tok-9", 150),
+        edge(judge.K_MAP, INO_A, 5, "edge-mapped", "tok-9", 160),
+        edge(judge.K_UNMAP, INO_A, 6, "edge-unmapped", "tok-9",
+             170),
+        edge(judge.K_DETACH, INO_A, 7, "edge-detached", "tok-9",
+             180),
+        buf(judge.K_PUT, INO_A, 8, "importer-ref", "tok-1", 1,
+            190),
+        buf(judge.K_RELEASE, INO_A, 9, "released", "tok-1", 1,
+            200),
+    ]
+    session = make_session(
+        [make_object("tok-1", 1, "released")])
+    witness_text = ("B6_ALLOC heap=system len=4096 fd_ok=1\n"
+                    "B6_FSTAT ino=1001\n"
+                    "B6_ATTACH_CYCLE trigger=ok\n"
+                    "B6_DONE exit=0\n")
+    oracle_text = ("memveil_dmabuf_oracle: op=get outcome=ok "
+                   "count=1\n"
+                   "memveil_dmabuf_oracle: op=attach outcome=ok "
+                   "count=1\n"
+                   "memveil_dmabuf_oracle: op=map outcome=ok "
+                   "count=1 nents=2\n"
+                   "memveil_dmabuf_oracle: op=unmap outcome=ok "
+                   "count=1\n"
+                   "memveil_dmabuf_oracle: op=detach outcome=ok "
+                   "count=1\n"
+                   "memveil_dmabuf_oracle: op=put outcome=ok "
+                   "count=1\n"
+                   "memveil_dmabuf_oracle: scenario=w2-static "
+                   "mode=static balanced=1\n")
+    witness = judge.parse_witness(_write_temp(witness_text))
+    oracle = judge.parse_oracle(_write_temp(oracle_text))
+    tracefs = judge.parse_tracefs(_write_temp(
+        "dma_buf_export 1\ndma_buf_fd 1\ndma_buf_get 1\n"
+        "dma_buf_put 1\ndma_buf_dynamic_attach 1\n"))
+    return session, facts, witness, oracle, tracefs
+
+
+def baseline_wpre():
+    facts = [
+        buf(judge.K_MMAP, INO_A, 1, "use-unknown", "tok-1", 1,
+            100),
+        buf(judge.K_RELEASE, INO_A, 2, "released", "tok-1", 1,
+            200),
+    ]
+    session = make_session(
+        [make_object("tok-1", 1, "released")])
+    witness = judge.parse_witness(_write_temp(
+        "B6_ALLOC heap=system len=4096 fd_ok=1\n"
+        "B6_FSTAT ino=1001\n"
+        "B6_MMAP pid=11 result=0\n"
+        "B6_CLOSE pid=11 order=1 t=150\n"
+        "B6_DONE exit=0\n"))
+    tracefs = judge.parse_tracefs(_write_temp(
+        "dma_buf_export 0\ndma_buf_fd 0\ndma_buf_get 0\n"
+        "dma_buf_put 0\n"))
+    return session, facts, witness, {"ops": [], "balanced": []}, \
+        tracefs
 
 
 def baseline_w5():
@@ -340,8 +412,9 @@ def teardown_module():
 
 
 BASELINES = {"w1": baseline_w1, "w2": baseline_w2,
-             "w3": baseline_w3, "w4": baseline_w4,
-             "w5": baseline_w5, "w6": baseline_w6}
+             "w2s": baseline_w2s, "w3": baseline_w3,
+             "w4": baseline_w4, "w5": baseline_w5,
+             "w6": baseline_w6, "wpre": baseline_wpre}
 
 # Mutant -> workload whose baseline feeds it.
 MUTANT_WORKLOADS = {"M1": "w1", "M2": "w4", "M3": "w2",
@@ -504,7 +577,9 @@ def test_w6_recycle_passes():
     assert judgment.passed(), judgment.failures
 
 
-def test_w2_requires_dynamic():
+def test_w2_requires_dynamic_on_dynamic_path():
+    # On the dynamic oracle path a static verdict fails: the
+    # true leg reads dynamic.
     session, facts, witness, oracle, tracefs = baseline_w2()
     static = json.loads(json.dumps(facts))
     for fact in static:
@@ -516,6 +591,141 @@ def test_w2_requires_dynamic():
                            oracle, tracefs)
     assert not judgment.passed()
     assert any(f.startswith("w2-dynamic-true")
+               for f in judgment.failures), judgment.failures
+
+
+def test_w2s_static_negative_passes():
+    # The static oracle path passes with a static verdict
+    # (the tracepoint fires, yet the verdict reads static),
+    # and a dynamic verdict fails there.
+    session, facts, witness, oracle, tracefs = baseline_w2s()
+    judgment = judge.judge("w2s", session, facts, witness,
+                           oracle, tracefs)
+    assert judgment.passed(), judgment.failures
+    dynamic = json.loads(json.dumps(facts))
+    for fact in dynamic:
+        _, kind, _, _ = judge.evidence_parts(fact)
+        if fact.get("kind") == judge.KIND_EDGE \
+                and kind == judge.K_ATTACH:
+            fact["direction"] = "edge-attached-dynamic"
+    judgment = judge.judge("w2s", session, dynamic, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("w2s-static-true")
+               for f in judgment.failures), judgment.failures
+
+
+def test_w2_rejects_static_oracle():
+    # A static oracle cycle never feeds the dynamic row:
+    # the mode check fails even when every step is ok.
+    session, facts, witness, _, tracefs = baseline_w2()
+    _, _, _, static_oracle, _ = baseline_w2s()
+    judgment = judge.judge("w2", session, facts, witness,
+                           static_oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("w2-oracle-dynamic-cycle")
+               for f in judgment.failures), judgment.failures
+
+
+def test_m1_first_close_shape_fails_last_use_only():
+    # The frozen M1 (release at the first-close position,
+    # between the two uses) fails the last-use leg while
+    # the first-use pair still passes.
+    session, facts, witness, oracle, tracefs = baseline_w1()
+    judgment = judge.judge("w1", session, facts, witness,
+                           oracle, tracefs, "M1")
+    assert not judgment.passed()
+    assert any(f.startswith("order-last-use-before-release")
+               for f in judgment.failures), judgment.failures
+    assert not any(f.startswith("order-kind-4-before-5")
+                   for f in judgment.failures), \
+        judgment.failures
+
+
+def test_m2_full_swap_fails_holder_binding_only():
+    # The frozen M2 (full ino exchange) keeps both
+    # lineages whole and witnessed: continuity and
+    # membership pass, holder binding fails.
+    session, facts, witness, oracle, tracefs = baseline_w4()
+    judgment = judge.judge("w4", session, facts, witness,
+                           oracle, tracefs, "M2")
+    assert not judgment.passed()
+    assert any(f.startswith("identity-ino-holder-bound")
+               for f in judgment.failures), judgment.failures
+    assert not any(f.startswith("identity-ino-continuity")
+                   for f in judgment.failures), \
+        judgment.failures
+    assert not any(f.startswith("identity-ino-witnessed")
+                   for f in judgment.failures), \
+        judgment.failures
+
+
+def test_m2_single_row_swap_still_fails():
+    # A partial swap (one row carries the other's ino)
+    # still fails continuity: the new leg adds binding
+    # without weakening the old one.
+    session, facts, witness, oracle, tracefs = baseline_w4()
+    swapped = json.loads(json.dumps(facts))
+    for fact in swapped:
+        if judge.token_of(fact) == "tok-1":
+            fact["offset"] = INO_B
+            break
+    judgment = judge.judge("w4", session, swapped, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("identity-ino-continuity")
+               for f in judgment.failures), judgment.failures
+
+
+def test_w4_tracefs_agreement_has_teeth():
+    session, facts, witness, oracle, tracefs = baseline_w4()
+    judgment = judge.judge("w4", session, facts, witness,
+                           oracle, tracefs)
+    assert judgment.passed(), judgment.failures
+    tampered = dict(tracefs, dma_buf_export=1)
+    judgment = judge.judge("w4", session, facts, witness,
+                           oracle, tampered)
+    assert not judgment.passed()
+    assert any(f.startswith("tracefs-dma_buf_export-agrees")
+               for f in judgment.failures), judgment.failures
+
+
+def test_tracefs_missing_event_fails_closed():
+    # A broken tracefs capture (event count missing) fails
+    # its check instead of passing vacuously.
+    session, facts, witness, oracle, tracefs = baseline_w1()
+    partial = dict(tracefs)
+    del partial["dma_buf_fd"]
+    judgment = judge.judge("w1", session, facts, witness,
+                           oracle, partial)
+    assert not judgment.passed()
+    assert any(f.startswith("tracefs-dma_buf_fd-agrees")
+               for f in judgment.failures), judgment.failures
+    empty = {}
+    judgment = judge.judge("w1", session, facts, witness,
+                           oracle, empty)
+    assert not judgment.passed()
+    assert any(f.startswith("tracefs-")
+               for f in judgment.failures), judgment.failures
+
+
+def test_release_close_stamp_comparison_has_teeth():
+    session, facts, witness, oracle, tracefs = baseline_w1()
+    judgment = judge.judge("w1", session, facts, witness,
+                           oracle, tracefs)
+    assert judgment.passed(), judgment.failures
+    # A release before the last close stamp fails.
+    early = json.loads(json.dumps(facts))
+    for fact in early:
+        _, kind, _, _ = judge.evidence_parts(fact)
+        if fact.get("kind") == judge.KIND_BUFFER \
+                and kind == judge.K_RELEASE:
+            fact["observed_start"] = 170
+            fact["observed_end"] = 174
+    judgment = judge.judge("w1", session, early, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("release-after-last-close-stamp")
                for f in judgment.failures), judgment.failures
 
 
