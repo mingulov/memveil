@@ -921,7 +921,12 @@ impl NativeBuffers {
                     Ok(typed) => typed,
                     Err(_) => return failed,
                 };
-                if typed.load(BUFFERS_ITER_TARGET, &live_btf).is_err() {
+                // The iterator program loads once per
+                // session: Aya refuses a second load
+                // (AlreadyLoaded), so a later scan reuses
+                // the live fd and lets attach gate it (a
+                // dead fd fails attach, staying failed).
+                if typed.fd().is_err() && typed.load(BUFFERS_ITER_TARGET, &live_btf).is_err() {
                     return failed;
                 }
                 let link_id = match typed.attach() {
