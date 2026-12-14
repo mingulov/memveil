@@ -388,3 +388,50 @@ def test_cli_file_mode():
         capture_output=True, text=True)
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "FAIL" in proc.stdout
+
+
+def ship_shape_fact(fact):
+    """Rewrite one fixture fact into the shipping NDJSON shape."""
+    out = dict(fact)
+    token = out.get("object_token")
+    if isinstance(token, dict):
+        out["object_token"] = token.get("value") or ""
+    for key in ("generation", "offset", "length_bytes"):
+        if key in out:
+            out[key] = str(out[key])
+    start = out.pop("observed_start", 0)
+    end = out.pop("observed_end", start)
+    out["observed_interval"] = {"start": str(start),
+                                "end": str(end),
+                                "uncertainty": "0"}
+    return out
+
+
+def ship_shape_session(session):
+    """Rewrite one fixture session into the shipping shape."""
+    out = json.loads(json.dumps(session))
+    exposure = out.get("exposure", {})
+    for obj in exposure.get("objects", []):
+        if "generation" in obj:
+            obj["generation"] = str(obj["generation"])
+    for source in exposure.get("sources", []):
+        quality = source.get("quality")
+        if isinstance(quality, list):
+            channels = {}
+            for index, channel in enumerate(quality):
+                loss = channel.get("loss")
+                channels["channel-%d" % index] = {
+                    "status": channel.get("status"),
+                    "loss_count": (None if loss is None
+                                   else str(loss))}
+            source["quality"] = channels
+    return out
+
+
+def test_shipping_shape_passes():
+    session, facts, witness, oracle, tracefs = baseline_w1()
+    session = ship_shape_session(session)
+    facts = [ship_shape_fact(fact) for fact in facts]
+    judgment = judge.judge("w1", session, facts, witness,
+                           oracle, tracefs)
+    assert judgment.passed(), judgment.failures

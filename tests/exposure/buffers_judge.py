@@ -105,11 +105,74 @@ def buffers_facts(facts):
     return [f for f in facts if f.get("source_id") == SOURCE]
 
 
+def _coerce_int(value, default=0):
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def normalize_facts(facts):
+    """Idempotent shipping-shape normalization.
+
+    Real NDJSON facts carry u64-as-string numerics, a nested
+    observed_interval, and a flattened object_token string;
+    fixtures use ints, flat stamps, and Maybe dicts. Checks
+    below only see the fixture shape.
+    """
+    for fact in facts:
+        for key in ("offset", "generation", "length_bytes",
+                    "observed_start", "observed_end"):
+            if key in fact:
+                fact[key] = _coerce_int(fact[key])
+        interval = fact.get("observed_interval")
+        if isinstance(interval, dict):
+            if "observed_start" not in fact:
+                fact["observed_start"] = _coerce_int(
+                    interval.get("start", 0))
+            if "observed_end" not in fact:
+                fact["observed_end"] = _coerce_int(
+                    interval.get("end", 0))
+    return facts
+
+
+def normalize_session(session):
+    """Idempotent session normalization (see normalize_facts)."""
+    exposure = session.get("exposure", {})
+    for obj in exposure.get("objects", []):
+        if "generation" in obj:
+            obj["generation"] = _coerce_int(obj["generation"])
+    for source in exposure.get("sources", []):
+        quality = source.get("quality")
+        if isinstance(quality, dict):
+            channels = []
+            for channel in quality.values():
+                if not isinstance(channel, dict):
+                    continue
+                loss = channel.get("loss", channel.get("loss_count"))
+                if isinstance(loss, str):
+                    loss = _coerce_int(loss, default=None) \
+                        if loss.strip().lstrip("-").isdigit() else loss
+                channels.append({"status": channel.get("status"),
+                                 "loss": loss})
+            source["quality"] = channels
+    return session
+
+
 def token_of(fact):
-    tok = fact.get("object_token") or {}
-    if tok.get("present") and tok.get("value"):
-        return tok["value"]
-    return None
+    # Real NDJSON facts carry the flattened string form;
+    # the structured Maybe form survives only in older
+    # fixtures and mutant rewrites.
+    tok = fact.get("object_token")
+    if isinstance(tok, dict):
+        if tok.get("present") and tok.get("value"):
+            return tok["value"]
+        return None
+    return tok or None
 
 
 def evidence_parts(fact):
@@ -790,7 +853,8 @@ MUTANT_KILLS = {"M1": "order-kind-4-before-5",
 
 def judge(workload, session, facts, witness, oracle, tracefs,
           mutant=None):
-    facts = buffers_facts(facts)
+    facts = normalize_facts(buffers_facts(facts))
+    session = normalize_session(session)
     if mutant is not None:
         session, facts = MUTANTS[mutant](session, facts)
     judgment = JUDGES[workload](session, facts, witness, oracle,
