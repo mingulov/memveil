@@ -8386,6 +8386,24 @@ impl Collector {
                         &format!("dropped_out_of_window={}", resolved.dropped_out_of_window),
                     );
                 }
+                if resolved.identity_failures > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "heap-dmabuf-objects",
+                        &format!("identity_failure={}", resolved.identity_failures),
+                    );
+                }
+                // The generation-overlap fallback names its
+                // cause beside the loss it folds into: the
+                // sticky bit is presence-only, so the item is
+                // one fixed token, never a count.
+                if self.buffers_data.overlap_fallback {
+                    Self::provenance(
+                        &mut out,
+                        "heap-dmabuf-objects",
+                        "generation_overlap_fallback",
+                    );
+                }
                 if self.buffers_counts.len() == BUFFERS_NATIVE_COUNTERS {
                     let quarantined = self.buffers_counts[super::buffers::BF_CNT_QUARANTINED];
                     if quarantined > 0 {

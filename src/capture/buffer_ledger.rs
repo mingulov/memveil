@@ -9,7 +9,8 @@
 //! 29-row table (C1-C29): births prove through tag-1 exports,
 //! heap allocation confirms through the ioctl+fd+export triple,
 //! edges transition through attach/map/unmap/detach, and
-//! snapshot scans agree per `ino` without ever destroying.
+//! snapshot scans agree per stamped line identity without
+//! ever destroying.
 //! Anything unproven resolves UNKNOWN (typed, never zero,
 //! never a silent merge): unjoined sizes stay unknown, failed
 //! snapshots grade partial, and transport loss voids every
@@ -195,7 +196,9 @@ pub struct BufferLine {
 pub struct EdgeLine {
     /// Edge token.
     pub edge_token: u64,
-    /// Bound object token.
+    /// Bound object token: the real object lineage, or the
+    /// C15 placeholder key until the birth export reconciles
+    /// it (attach-before-export only).
     pub obj_token: u64,
     /// Bound object generation.
     pub obj_gen: u64,
@@ -238,6 +241,10 @@ pub struct ResolvedBuffers {
     /// Events outside the window (or undecodable),
     /// counted, never silent.
     pub dropped_out_of_window: u64,
+    /// C3 ambiguity count: fd-installs claimed by more
+    /// than one ioctl window, each confirming neither
+    /// claimant (userspace identity failures).
+    pub identity_failures: u64,
 }
 
 fn in_window(entry_ns: u64, exit_ns: u64, start_ns: u64, end_ns: u64) -> bool {
@@ -384,6 +391,7 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
     // spirit of the two-candidates ambiguity rule.
     let mut confirmed_exports: HashSet<u64> = HashSet::new();
     let mut confirmed_fds: HashSet<u64> = HashSet::new();
+    let mut identity_failures = 0u64;
     if !loss {
         // First pass: each ioctl's unique in-window pair.
         let mut claims: Vec<(u64, u64)> = Vec::new();
@@ -415,14 +423,19 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
             claims.push((in_window[0].ordinal, fd_obs.ordinal));
         }
         // Second pass: a fd-install claimed twice (overlapping
-        // same-fd windows) confirms neither claimant.
+        // same-fd windows) confirms neither claimant; each
+        // ambiguous fd-install counts one identity failure.
+        let mut ambiguous_fds: HashSet<u64> = HashSet::new();
         for (ex_ordinal, fd_ordinal) in &claims {
             let shared = claims.iter().filter(|(_, fd)| fd == fd_ordinal).count();
             if shared == 1 {
                 confirmed_exports.insert(*ex_ordinal);
                 confirmed_fds.insert(*fd_ordinal);
+            } else {
+                ambiguous_fds.insert(*fd_ordinal);
             }
         }
+        identity_failures = ambiguous_fds.len() as u64;
     }
     let mut lines: HashMap<(u64, u64), LineAccum> = HashMap::new();
     let mut lines_by_ino: HashMap<u64, (u64, u64)> = HashMap::new();
@@ -465,6 +478,7 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
                     &confirmed_fds,
                     &mut lines,
                     &mut lines_by_ino,
+                    &mut edge_lines,
                     &mut unlinked,
                     &mut push_fact,
                 );
@@ -580,6 +594,7 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
         edges: edge_detail,
         unlinked,
         dropped_out_of_window: dropped,
+        identity_failures,
     }
 }
 
@@ -592,6 +607,7 @@ fn classify_buffer(
     confirmed_fds: &HashSet<u64>,
     lines: &mut HashMap<(u64, u64), LineAccum>,
     lines_by_ino: &mut HashMap<u64, (u64, u64)>,
+    edge_lines: &mut HashMap<u64, EdgeAccum>,
     unlinked: &mut Vec<UnlinkedBufferUse>,
     push_fact: &mut dyn FnMut(ExposureFact),
 ) {
@@ -600,12 +616,25 @@ fn classify_buffer(
     // exact: a mismatch is an unknown sample, never a merge.
     // Every C-row join needs C1: a tag-0 (C2) or pre-existing
     // line never satisfies a join, so its later events fall
-    // to the unknown arms (C7/C9/C4/C12), never positives.
+    // to the unknown arms (C7/C9/C4/C12), never positives —
+    // except release/put, which resolve terminally on a
+    // key-matching pre-existing line (the use minted it, so
+    // the `ino` is known).
     let line_key = lines_by_ino.get(&obs.ino).copied();
     let line_matches = match line_key {
         Some(key) => {
             (obs.token == 0 || key == (obs.token, obs.generation))
                 && lines.get(&key).is_some_and(|line| line.born)
+        }
+        None => false,
+    };
+    let pre_matches = match line_key {
+        Some(key) => {
+            obs.token != 0
+                && key == (obs.token, obs.generation)
+                && lines
+                    .get(&key)
+                    .is_some_and(|line| !line.born && line.pre_existing)
         }
         None => false,
     };
@@ -668,6 +697,27 @@ fn classify_buffer(
                     }
                 }
                 _ => {
+                    // C15 reconciliation: an attach-before-export
+                    // left an unborn pre-existing placeholder
+                    // keyed by the edge token under this `ino`;
+                    // the birth export carries the real object
+                    // lineage, so the placeholder retires (no
+                    // phantom second line) and bound edges
+                    // rebind to the real lineage.
+                    if let Some(old) = line_key {
+                        let placeholder = lines
+                            .get(&old)
+                            .is_some_and(|line| !line.born && line.pre_existing);
+                        if placeholder && old != (obs.token, obs.generation) {
+                            lines.remove(&old);
+                            for edge in edge_lines.values_mut() {
+                                if edge.obj_token == old.0 && edge.obj_gen == old.1 {
+                                    edge.obj_token = obs.token;
+                                    edge.obj_gen = obs.generation;
+                                }
+                            }
+                        }
+                    }
                     // C1: birth. Same-token gen+1 and fresh
                     // tokens both land here; the probe mints
                     // per the frozen reuse rules.
@@ -758,7 +808,7 @@ fn classify_buffer(
             ));
         }
         MV_BF_RELEASE => {
-            if obs.token == 0 || !line_matches || loss {
+            if obs.token == 0 || loss || (!line_matches && !pre_matches) {
                 // C9: release on unknown `ino`. Unlinked;
                 // never a line, never a zero.
                 unlinked.push(UnlinkedBufferUse {
@@ -777,8 +827,10 @@ fn classify_buffer(
                 return;
             }
             // C8: release is the kernel's own last-ref
-            // verdict. Open edges do not block it; the line
-            // goes terminal and stays kept.
+            // verdict, including on a key-matching
+            // pre-existing line (the use minted it, so the
+            // `ino` is known). Open edges do not block it;
+            // the line goes terminal and stays kept.
             if let Some(line) = lines.get_mut(&(obs.token, obs.generation)) {
                 line.released = true;
                 line.released_ns = obs.exit_ns;
@@ -830,7 +882,7 @@ fn classify_buffer(
             ));
         }
         MV_BF_PUT => {
-            if obs.token == 0 || !line_matches || loss {
+            if obs.token == 0 || loss || (!line_matches && !pre_matches) {
                 // C12: put on unknown `ino`. Unlinked.
                 unlinked.push(UnlinkedBufferUse {
                     kind: obs.kind,
@@ -847,7 +899,8 @@ fn classify_buffer(
                 ));
                 return;
             }
-            // C10: importer ref observed (kernel-side only).
+            // C10: importer ref observed (kernel-side only),
+            // including on a key-matching pre-existing line.
             push_fact(buffer_fact(
                 obs,
                 "importer-ref",
@@ -923,10 +976,14 @@ fn classify_edge(
                 None => false,
             };
             if !known {
-                // The C15 line reuses the edge token as its key:
-                // unique across both ledgers via the shared
-                // counter, since the probe's own pre-existing
-                // mint never crosses the ring on kind-8 rows.
+                // The C15 placeholder reuses the edge token as
+                // its key: unique across both ledgers via the
+                // shared counter, since the probe's own
+                // pre-existing mint never crosses the ring on
+                // kind-8 rows. The birth export reconciles it
+                // to the real lineage (no phantom second
+                // line); until then bound edges carry the
+                // placeholder key.
                 let key = (obs.token, obs.generation);
                 lines_by_ino.insert(obs.ino, key);
                 lines.entry(key).or_insert_with(|| LineAccum {
@@ -943,12 +1000,35 @@ fn classify_edge(
                     birth_ordinal: obs.ordinal,
                 });
             }
+            // The edge binds the `ino` line's key when the
+            // line is known (the real object lineage), else
+            // the C15 placeholder key above.
+            let (obj_token, obj_gen) = match line_key {
+                Some(key) if known => key,
+                _ => (obs.token, obs.generation),
+            };
             // The window-level exhaustion rule: a clear dynamic
             // bit under pending-table exhaustion may mean a
             // dropped enrichment rather than a static attach,
             // so clear-bit rows resolve UNKNOWN, never static.
             // A set bit proves consumption and still attaches.
+            // The downgrade voids only the dynamic verdict:
+            // the edge attached (attach fexit success), so
+            // the line inserts and later map/detach resolve
+            // on it instead of falsely resolving C18/C22.
             if !obs.dynamic && input.edge_exhaustion {
+                edge_lines.insert(
+                    obs.edge_token,
+                    EdgeAccum {
+                        edge_token: obs.edge_token,
+                        obj_token,
+                        obj_gen,
+                        is_dynamic: false,
+                        mapped: false,
+                        detached: false,
+                        attach_ordinal: obs.ordinal,
+                    },
+                );
                 unlinked.push(UnlinkedBufferUse {
                     kind: obs.kind,
                     ino: obs.ino,
@@ -967,8 +1047,8 @@ fn classify_edge(
                 obs.edge_token,
                 EdgeAccum {
                     edge_token: obs.edge_token,
-                    obj_token: obs.token,
-                    obj_gen: obs.generation,
+                    obj_token,
+                    obj_gen,
                     is_dynamic: obs.dynamic,
                     mapped: false,
                     detached: false,
@@ -1239,21 +1319,45 @@ fn classify_scans(
         usable.push(scan);
     }
     // Scan rows inherit the scan window (the capture window
-    // for every scan): per-`ino` agreement below.
+    // for every scan): per-line agreement below. Stamped rows
+    // (the iterator joined the buffer row) key the line
+    // directly by (`token`, `generation`); only token-0 rows
+    // (birth never observed) fall back to the `ino` scan, so
+    // two generations sharing an `ino` never agree with the
+    // wrong lineage.
     let mut seen_ino: HashSet<u64> = HashSet::new();
     for (index, scan) in usable.iter().enumerate() {
         for row in &scan.rows {
             seen_ino.insert(row.ino);
-            let line_key = lines
-                .iter()
-                .find(|(_, line)| line.ino == row.ino)
-                .map(|(key, _)| *key);
+            let mut keyed_mismatch = false;
+            let line_key = if row.token != 0 {
+                let key = (row.token, row.generation);
+                if lines.contains_key(&key) {
+                    Some(key)
+                } else {
+                    // The stamped lineage names no line: when
+                    // the `ino` is known elsewhere the identity
+                    // disagrees, else the row is scan-only.
+                    keyed_mismatch = lines.values().any(|line| line.ino == row.ino);
+                    None
+                }
+            } else {
+                lines
+                    .iter()
+                    .find(|(_, line)| line.ino == row.ino)
+                    .map(|(key, _)| *key)
+            };
             match line_key {
                 None => {
-                    // C25: scan-only `ino`. Typed unknown,
-                    // never merged.
+                    let verdict = if keyed_mismatch {
+                        "unknown-scan-mismatch"
+                    } else {
+                        // C25: scan-only `ino`. Typed unknown,
+                        // never merged.
+                        "scan-only"
+                    };
                     facts.push(scan_fact(
-                        "scan-only",
+                        verdict,
                         row.ino,
                         row.size,
                         None,
@@ -1265,19 +1369,22 @@ fn classify_scans(
                     ));
                 }
                 Some(key) => {
-                    let (token, generation, heap_tag, size_bytes, released, released_ns) = {
+                    let (token, generation, ino, heap_tag, size_bytes, released, released_ns) = {
                         let line = &lines[&key];
                         (
                             line.token,
                             line.generation,
+                            line.ino,
                             line.heap_tag,
                             line.size_bytes,
                             line.released,
                             line.released_ns,
                         )
                     };
-                    let agrees =
-                        token == row.token && generation == row.generation && heap_tag == row.tag;
+                    let agrees = token == row.token
+                        && generation == row.generation
+                        && ino == row.ino
+                        && heap_tag == row.tag;
                     // Size consistency across scans: dmabuf
                     // sizes are immutable, so a second size
                     // for the same lineage must match.
@@ -1297,6 +1404,14 @@ fn classify_scans(
                             input.window_end_ns,
                             &quality,
                         ));
+                        continue;
+                    }
+                    // Transport loss voids scan positives
+                    // window-wide like event positives:
+                    // agreements stay silent and sizes stay
+                    // unmerged (unknown-typed rows above still
+                    // persist with degraded quality).
+                    if loss {
                         continue;
                     }
                     // Agreement needs a live (born) line:

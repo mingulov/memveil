@@ -1542,6 +1542,9 @@ pub struct BuffersCapture {
     pub invalid_records: u64,
     /// True once any loss is evidenced.
     pub transport_loss: bool,
+    /// True when a buffer-row update took the
+    /// generation-overlap fallback (sticky overlap bit).
+    pub overlap_fallback: bool,
 }
 
 impl BuffersCapture {
@@ -1595,8 +1598,12 @@ impl BuffersCapture {
     /// drop, exhaustion, identity failure, or overflow bit
     /// (including the overlap bit) is transport loss.
     /// Quarantined emissions, filtered NULL completions,
-    /// unlinked uses, and scan completions/truncations are
-    /// accounted outcomes the ledger grades, not loss.
+    /// unlinked uses, edge exhaustion, and scan
+    /// completions/truncations are accounted outcomes the
+    /// ledger grades, not loss: edge exhaustion feeds the
+    /// ledger's downgrade rule through its own flag, so
+    /// folding it here would void the window the rule is
+    /// supposed to grade.
     pub fn fold_counters(&mut self, counters: &BuffersCounters) {
         if !counters.ok || counters.values.len() != BUFFERS_NATIVE_COUNTERS {
             self.transport_loss = true;
@@ -1610,9 +1617,11 @@ impl BuffersCapture {
             || v[BF_CNT_IDENTITY_FAILURE] != 0
             || v[BF_CNT_NESTING_EXHAUSTION] != 0
             || v[BF_CNT_OVERFLOW] != 0
-            || v[BF_CNT_EDGE_EXHAUSTION] != 0
         {
             self.transport_loss = true;
+        }
+        if v[BF_CNT_OVERFLOW] & (1u64 << BF_OVERFLOW_OVERLAP_BIT) != 0 {
+            self.overlap_fallback = true;
         }
     }
 }
@@ -2074,7 +2083,6 @@ mod tests {
             BF_CNT_IDENTITY_FAILURE,
             BF_CNT_NESTING_EXHAUSTION,
             BF_CNT_OVERFLOW,
-            BF_CNT_EDGE_EXHAUSTION,
         ] {
             let mut lossy = BuffersCapture::new();
             let mut values = vec![0u64; BUFFERS_NATIVE_COUNTERS];
@@ -2083,12 +2091,14 @@ mod tests {
             assert!(lossy.transport_loss, "counter {index} folds to loss");
         }
         // Quarantined emissions, filtered NULL completions,
-        // unlinked uses, and scan completions/truncations
-        // are accounted outcomes, not loss.
+        // unlinked uses, edge exhaustion, and scan
+        // completions/truncations are accounted outcomes,
+        // not loss.
         for index in [
             BF_CNT_QUARANTINED,
             BF_CNT_NULL_COMPLETION,
             BF_CNT_UNLINKED_USE,
+            BF_CNT_EDGE_EXHAUSTION,
             BF_CNT_ITER_RUNS,
             BF_CNT_ITER_TRUNCATED,
         ] {
@@ -2098,6 +2108,29 @@ mod tests {
             accounted.fold_counters(&BuffersCounters { ok: true, values });
             assert!(!accounted.transport_loss, "counter {index} is not loss");
         }
+        // Edge exhaustion alone is producible without loss:
+        // the ledger's downgrade rule grades it through its
+        // own flag. Any other loss bit beside it still voids.
+        let mut values = vec![0u64; BUFFERS_NATIVE_COUNTERS];
+        values[BF_CNT_EDGE_EXHAUSTION] = 3;
+        let mut exhausted = BuffersCapture::new();
+        exhausted.fold_counters(&BuffersCounters {
+            ok: true,
+            values: values.clone(),
+        });
+        assert!(!exhausted.transport_loss);
+        values[BF_CNT_RING_DROPS] = 1;
+        let mut voided = BuffersCapture::new();
+        voided.fold_counters(&BuffersCounters { ok: true, values });
+        assert!(voided.transport_loss);
+        // The sticky overlap bit latches the fallback flag
+        // beside the loss it folds into.
+        let mut values = vec![0u64; BUFFERS_NATIVE_COUNTERS];
+        values[BF_CNT_OVERFLOW] = 1u64 << BF_OVERFLOW_OVERLAP_BIT;
+        let mut overlapped = BuffersCapture::new();
+        overlapped.fold_counters(&BuffersCounters { ok: true, values });
+        assert!(overlapped.transport_loss);
+        assert!(overlapped.overlap_fallback);
         // Failed scans evidence loss and are never retained.
         let mut scans = BuffersCapture::new();
         scans.push_scan(BuffersScan {

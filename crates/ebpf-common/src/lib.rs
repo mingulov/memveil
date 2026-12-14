@@ -1657,7 +1657,8 @@ pub struct Bf {
     pub entry_ns: u64,
     /// Exit kernel timestamp.
     pub exit_ns: u64,
-    /// Object token or edge token on kind 8 (0 unminted).
+    /// Object token on kinds 1-7, edge token on kinds 8-11
+    /// (0 unminted; the object joins by `ino` on edge rows).
     pub token: u64,
     /// Dmabuf file identity (0 on kind 1 only).
     pub ino: u64,

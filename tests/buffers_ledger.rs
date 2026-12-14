@@ -263,6 +263,8 @@ fn overlapping_same_fd_windows_confirm_neither() {
     // The export still births its line; only the triple
     // confirmation is withheld.
     assert!(verdicts.contains(&"born".to_string()), "{verdicts:?}");
+    // The ambiguous fd-install counts one identity failure.
+    assert_eq!(resolved.identity_failures, 1);
 }
 
 /// Pin 2: second-holder retention. The first close emits
@@ -357,6 +359,10 @@ fn pin4_attach_mints_edge_object_unchanged() {
     assert_eq!(resolved.edges[0].edge_token, 11);
     assert_eq!(resolved.edges[0].state, "attached");
     assert!(!resolved.edges[0].is_dynamic);
+    // The edge binds the real object lineage (the `ino`
+    // line's key), never the wire edge token.
+    assert_eq!(resolved.edges[0].obj_token, 7);
+    assert_eq!(resolved.edges[0].obj_gen, 1);
     // The object line is untouched by the attach: still born
     // live, no release, no state change.
     assert_eq!(resolved.lines.len(), 1);
@@ -647,7 +653,10 @@ fn pre_existing_mints_on_use_before_export() {
 
 /// Exhaustion rule: clear-bit attaches resolve UNKNOWN under
 /// pending-table exhaustion (never static), while set-bit
-/// attaches still attach.
+/// attaches still attach. The downgrade voids only the
+/// dynamic verdict: the edge line inserts, so later map and
+/// detach resolve on it instead of falsely resolving
+/// C18/C22.
 #[test]
 fn exhaustion_window_downgrades_clear_bit_attaches() {
     let mut clean = input(
@@ -655,6 +664,8 @@ fn exhaustion_window_downgrades_clear_bit_attaches() {
         vec![
             edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 1),
             edge(MV_BF_ATTACH, 12, 12, 1, 12345, 1, true, 0, 2),
+            edge(MV_BF_MAP, 11, 11, 1, 12345, 1, false, 0, 3),
+            edge(MV_BF_DETACH, 11, 11, 1, 12345, 1, false, 0, 4),
         ],
         vec![],
     );
@@ -678,6 +689,34 @@ fn exhaustion_window_downgrades_clear_bit_attaches() {
     assert!(
         verdicts.contains(&"edge-attached-dynamic".to_string()),
         "{verdicts:?}"
+    );
+    // The downgraded edge still transitions: map and detach
+    // resolve on the inserted line, never C18/C22.
+    assert!(
+        verdicts.contains(&"edge-mapped".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        verdicts.contains(&"edge-detached".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        !verdicts.contains(&"unknown-edge-without-edge".to_string()),
+        "{verdicts:?}"
+    );
+    // Both edges bind the real object lineage.
+    assert_eq!(exhausted.edges.len(), 2);
+    for line in &exhausted.edges {
+        assert_eq!((line.obj_token, line.obj_gen), (7, 1));
+    }
+    // The downgrade carries one typed provenance item.
+    assert!(
+        exhausted
+            .unlinked
+            .iter()
+            .any(|sample| sample.provenance == "edge_exhaustion_window"),
+        "downgrade provenance: {:?}",
+        exhausted.unlinked
     );
 }
 
@@ -897,6 +936,392 @@ fn kill10_skipped_line_kills_parse_failure() {
         !verdicts.contains(&"scan-parse-failed-unknown".to_string()),
         "{verdicts:?}"
     );
+}
+
+/// C15 reconciliation: attach-before-export mints the
+/// placeholder under the edge token, and the birth export
+/// retires it (no phantom second line) with bound edges
+/// rebound to the real lineage.
+#[test]
+fn attach_before_export_reconciles_no_phantom() {
+    let resolved = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1)],
+        vec![
+            edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 0),
+            edge(MV_BF_DETACH, 11, 11, 1, 12345, 1, false, 0, 2),
+        ],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(
+        verdicts.contains(&"edge-attached-pre-existing".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(verdicts.contains(&"born".to_string()), "{verdicts:?}");
+    // Exactly one object line, born under the real lineage.
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(
+        (resolved.lines[0].token, resolved.lines[0].generation),
+        (7, 1)
+    );
+    assert!(resolved.lines[0].born);
+    assert_eq!(resolved.lines[0].state, "live");
+    // The edge rebound from the placeholder to the real
+    // lineage, and its detach resolves on the live edge.
+    assert_eq!(resolved.edges.len(), 1);
+    assert_eq!(resolved.edges[0].edge_token, 11);
+    assert_eq!(resolved.edges[0].obj_token, 7);
+    assert_eq!(resolved.edges[0].obj_gen, 1);
+    assert_eq!(resolved.edges[0].state, "detached");
+    assert!(
+        verdicts.contains(&"edge-detached".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        !verdicts.contains(&"unknown-edge-without-edge".to_string()),
+        "{verdicts:?}"
+    );
+}
+
+/// Pre-existing use then release: release and put on a
+/// key-matching pre-existing line resolve terminally
+/// (C8/C10) instead of unlinking; a key mismatch still
+/// unlinks.
+#[test]
+fn pre_existing_use_then_release_resolves_terminal() {
+    let mut mmap = buffer(MV_BF_MMAP, 7, 1, 12345, 0, 0, 0, 0);
+    mmap.pre_existing = true;
+    let resolved = resolve_buffers(&input(
+        vec![
+            mmap,
+            buffer(MV_BF_PUT, 7, 1, 12345, 0, 0, 0, 1),
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 0, 0, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    let terminal_verdicts = verdicts(&resolved);
+    assert!(
+        terminal_verdicts.contains(&"use-unknown".to_string()),
+        "{terminal_verdicts:?}"
+    );
+    assert!(
+        terminal_verdicts.contains(&"importer-ref".to_string()),
+        "{terminal_verdicts:?}"
+    );
+    assert!(
+        terminal_verdicts.contains(&"released".to_string()),
+        "{terminal_verdicts:?}"
+    );
+    assert!(
+        !terminal_verdicts.contains(&"unknown-unlinked-release".to_string()),
+        "{terminal_verdicts:?}"
+    );
+    assert!(
+        !terminal_verdicts.contains(&"unknown-unlinked-put".to_string()),
+        "{terminal_verdicts:?}"
+    );
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(resolved.lines[0].state, "released");
+    // Mirror: a release naming the wrong key stays unlinked
+    // and leaves the pre-existing line live.
+    let mut stray_mmap = buffer(MV_BF_MMAP, 7, 1, 12345, 0, 0, 0, 0);
+    stray_mmap.pre_existing = true;
+    let stray = resolve_buffers(&input(
+        vec![stray_mmap, buffer(MV_BF_RELEASE, 9, 1, 12345, 0, 0, 0, 1)],
+        vec![],
+        vec![],
+    ));
+    let stray_verdicts = verdicts(&stray);
+    assert!(
+        stray_verdicts.contains(&"unknown-unlinked-release".to_string()),
+        "{stray_verdicts:?}"
+    );
+    assert!(
+        !stray_verdicts.contains(&"released".to_string()),
+        "{stray_verdicts:?}"
+    );
+    assert_eq!(stray.lines[0].state, "pre-existing");
+}
+
+/// Recycle plus scan: stamped rows key their own lineage
+/// directly, so two generations sharing an `ino` agree
+/// with the right generation every time (no HashMap-order
+/// dependence); a stamped row naming an absent lineage on
+/// a known `ino` mismatches instead of merging.
+#[test]
+fn recycle_plus_scan_keys_lineage() {
+    for _ in 0..25 {
+        let resolved = resolve_buffers(&input(
+            vec![
+                buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+                buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1),
+                buffer(MV_BF_EXPORT, 7, 2, 12345, 1, 0, 0, 2),
+            ],
+            vec![],
+            vec![complete_scan(vec![
+                scan_row(12345, 4096, 1, 1, 7),
+                scan_row(12345, 8192, 1, 2, 7),
+            ])],
+        ));
+        let verdicts = verdicts(&resolved);
+        assert_eq!(
+            verdicts
+                .iter()
+                .filter(|v| v.as_str() == "scan-agree")
+                .count(),
+            1,
+            "{verdicts:?}"
+        );
+        assert_eq!(
+            verdicts
+                .iter()
+                .filter(|v| v.as_str() == "scan-agree-terminal")
+                .count(),
+            1,
+            "{verdicts:?}"
+        );
+        assert!(
+            !verdicts.contains(&"unknown-scan-mismatch".to_string()),
+            "{verdicts:?}"
+        );
+        // Sizes attribute per lineage, never crossed.
+        let gen1 = resolved
+            .lines
+            .iter()
+            .find(|line| line.generation == 1)
+            .expect("gen 1 kept");
+        let gen2 = resolved
+            .lines
+            .iter()
+            .find(|line| line.generation == 2)
+            .expect("gen 2 minted");
+        assert_eq!(gen1.size_bytes, Some(4096));
+        assert_eq!(gen2.size_bytes, Some(8192));
+    }
+    // A stamped row naming an absent lineage on a known
+    // `ino` mismatches (typed unknown, never merged).
+    let mismatch = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![],
+        vec![complete_scan(vec![scan_row(12345, 4096, 1, 2, 7)])],
+    ));
+    let mismatch_verdicts = verdicts(&mismatch);
+    assert!(
+        mismatch_verdicts.contains(&"unknown-scan-mismatch".to_string()),
+        "{mismatch_verdicts:?}"
+    );
+    assert!(
+        !mismatch_verdicts.contains(&"scan-agree".to_string()),
+        "{mismatch_verdicts:?}"
+    );
+    assert_eq!(mismatch.lines.len(), 1);
+    assert_eq!(mismatch.lines[0].size_bytes, None);
+    // Mirror: a stamped row naming an absent lineage on
+    // an unknown `ino` stays scan-only, not a mismatch.
+    let only = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![],
+        vec![complete_scan(vec![scan_row(99999, 4096, 1, 1, 9)])],
+    ));
+    let only_verdicts = verdicts(&only);
+    assert!(
+        only_verdicts.contains(&"scan-only".to_string()),
+        "{only_verdicts:?}"
+    );
+    assert!(
+        !only_verdicts.contains(&"unknown-scan-mismatch".to_string()),
+        "{only_verdicts:?}"
+    );
+    // A self-contradictory row (a real lineage's stamp on
+    // a foreign `ino`) mismatches instead of agreeing or
+    // merging: the keyed lookup never trusts the stamp
+    // past the `ino` join.
+    let contra = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![],
+        vec![complete_scan(vec![scan_row(99999, 4096, 1, 1, 7)])],
+    ));
+    let contra_verdicts = verdicts(&contra);
+    assert!(
+        contra_verdicts.contains(&"unknown-scan-mismatch".to_string()),
+        "{contra_verdicts:?}"
+    );
+    assert!(
+        !contra_verdicts.contains(&"scan-agree".to_string()),
+        "{contra_verdicts:?}"
+    );
+    assert_eq!(contra.lines[0].size_bytes, None);
+}
+
+/// C23: a double-export of a live row is a live observation
+/// with no generation bump and no second line.
+#[test]
+fn double_export_of_live_row_is_observation() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1),
+        ],
+        vec![],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(verdicts.contains(&"born".to_string()), "{verdicts:?}");
+    assert!(
+        verdicts.contains(&"live-observation".to_string()),
+        "{verdicts:?}"
+    );
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(resolved.lines[0].generation, 1);
+    assert_eq!(resolved.lines[0].state, "live");
+}
+
+/// C28: a truncated scan resolves whole-scan UNKNOWN and
+/// never agrees or disagrees, even with matching rows.
+#[test]
+fn truncated_scan_resolves_whole_scan_unknown() {
+    let resolved = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![],
+        vec![ScanInput {
+            rows: vec![scan_row(12345, 8192, 1, 1, 7)],
+            complete: false,
+            dropped_lines: 0,
+            completed_ns: 0,
+        }],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(
+        verdicts.contains(&"scan-truncated-unknown".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        !verdicts.contains(&"scan-agree".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        !verdicts.contains(&"scan-disagree".to_string()),
+        "{verdicts:?}"
+    );
+    assert_eq!(resolved.lines[0].size_bytes, None);
+}
+
+/// Transport loss voids every positive window-wide: event
+/// births, edge attaches, and scan agreements all resolve
+/// unknown with sizes unmerged, while unknown-typed rows
+/// (scan-only, mismatch) persist degraded.
+#[test]
+fn transport_loss_voids_every_positive() {
+    let mut lost = input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1),
+        ],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 2)],
+        vec![complete_scan(vec![
+            scan_row(12345, 8192, 1, 1, 7),
+            scan_row(99999, 4096, 0, 0, 0),
+        ])],
+    );
+    lost.transport_loss = true;
+    let resolved = resolve_buffers(&lost);
+    let lost_verdicts = verdicts(&resolved);
+    for positive in [
+        "born",
+        "released",
+        "edge-attached",
+        "scan-agree",
+        "scan-agree-terminal",
+        "scan-disagree",
+    ] {
+        assert!(
+            !lost_verdicts.contains(&positive.to_string()),
+            "{lost_verdicts:?}"
+        );
+    }
+    assert!(
+        lost_verdicts.contains(&"unknown".to_string()),
+        "{lost_verdicts:?}"
+    );
+    assert!(
+        lost_verdicts.contains(&"scan-only".to_string()),
+        "{lost_verdicts:?}"
+    );
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(resolved.lines[0].state, "unknown");
+    assert!(!resolved.lines[0].born);
+    assert_eq!(resolved.lines[0].size_bytes, None);
+    assert!(resolved.edges.is_empty());
+    // No-over-void control: the same input without loss
+    // births, releases, attaches, and agrees terminal (the
+    // scan stamp is unknown, so the released line reads
+    // C27, not C24).
+    lost.transport_loss = false;
+    let clean = resolve_buffers(&lost);
+    let clean_verdicts = verdicts(&clean);
+    for positive in [
+        "born",
+        "released",
+        "edge-attached",
+        "scan-agree-terminal",
+        "scan-only",
+    ] {
+        assert!(
+            clean_verdicts.contains(&positive.to_string()),
+            "{clean_verdicts:?}"
+        );
+    }
+}
+
+/// A failed close degrades terminal quality on every fact
+/// without voiding verdicts.
+#[test]
+fn failed_close_degrades_terminal_quality() {
+    let mut unsettled = input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1),
+        ],
+        vec![],
+        vec![],
+    );
+    unsettled.close_ok = false;
+    let resolved = resolve_buffers(&unsettled);
+    assert!(!resolved.facts.is_empty());
+    for fact in &resolved.facts {
+        assert_eq!(fact.quality[4].status, "partial");
+    }
+    let verdicts = verdicts(&resolved);
+    assert!(verdicts.contains(&"born".to_string()), "{verdicts:?}");
+    assert!(verdicts.contains(&"released".to_string()), "{verdicts:?}");
+    // Control: a settled close keeps terminal quality whole.
+    unsettled.close_ok = true;
+    let settled = resolve_buffers(&unsettled);
+    for fact in &settled.facts {
+        assert_eq!(fact.quality[4].status, "complete_for_scope");
+    }
+}
+
+/// Out-of-window events count as drops, never facts.
+#[test]
+fn out_of_window_events_count_as_drops() {
+    let mut past = buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0);
+    past.entry_ns = 2_000_000;
+    past.exit_ns = 2_000_005;
+    let mut past_edge = edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 1);
+    past_edge.entry_ns = 3_000_000;
+    past_edge.exit_ns = 3_000_005;
+    let resolved = resolve_buffers(&input(
+        vec![past, buffer(MV_BF_EXPORT, 8, 1, 23456, 1, 0, 0, 2)],
+        vec![past_edge],
+        vec![],
+    ));
+    assert_eq!(resolved.dropped_out_of_window, 2);
+    // Only the in-window birth resolves.
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(resolved.lines[0].token, 8);
+    assert!(resolved.edges.is_empty());
 }
 
 /// Scan-time liveness: a scan that completed before the

@@ -23,7 +23,10 @@ use crate::capture::journal_admission::{
     JournalDispatch, JournalRefusal, admit_journal, fix_for_discovery, gather_journal_evidence,
 };
 
-use crate::capture::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, buffers_preflight};
+use crate::capture::buffers::{
+    BUFFERS_PROFILE_NOT_ADMITTED, buffers_heap_present, buffers_preflight,
+    buffers_tracepoints_present,
+};
 use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, dma_preflight};
 use crate::capture::lifetimes::{LIFETIMES_PROFILE_NOT_ADMITTED, lifetimes_preflight};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
@@ -1026,12 +1029,40 @@ fn apply_lifetimes_preflight(decision: ScanDecision, root: &str, caps: &[String]
     }
 }
 
-/// Judge the dma geometry/offset preflight after a
-/// successful whole-set decision, mirroring record: the
-/// passive checks run after live binding clears, after
-/// the dma preflight, and before any loader call.
-/// Selections without buffers, and decisions that already
-/// refused, pass through untouched.
+/// First failing buffers leg under one evidence root, in
+/// record's leg order: the object/BTF preflight, then heap
+/// presence, then the iterator target, then tracepoint
+/// presence. `None` when every leg clears. Both doctor
+/// sites (the whole-set decision and the assess row) judge
+/// through this helper, so doctor refuses exactly where
+/// record refuses.
+fn buffers_leg_failure(root: &str) -> Option<(String, bool)> {
+    let preflight = buffers_preflight(root);
+    if !preflight.ok {
+        return Some((preflight.reason, preflight.unknown));
+    }
+    if !buffers_heap_present(root) {
+        return Some((
+            "buffers heap unavailable: no system heap".to_string(),
+            false,
+        ));
+    }
+    if !preflight.iter_target {
+        return Some((
+            "buffers iterator unavailable: no bpf_iter_dmabuf".to_string(),
+            false,
+        ));
+    }
+    if !buffers_tracepoints_present(root) {
+        return Some(("buffers tracepoints unavailable".to_string(), false));
+    }
+    None
+}
+
+/// Judge the buffers legs after a successful whole-set
+/// decision, mirroring record leg for leg. Selections
+/// without buffers, and decisions that already refused,
+/// pass through untouched.
 fn apply_buffers_preflight(decision: ScanDecision, root: &str, caps: &[String]) -> ScanDecision {
     if !decision.ok {
         return decision;
@@ -1039,16 +1070,15 @@ fn apply_buffers_preflight(decision: ScanDecision, root: &str, caps: &[String]) 
     if !caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS) {
         return decision;
     }
-    let preflight = buffers_preflight(root);
-    if preflight.ok {
-        return decision;
-    }
-    ScanDecision {
-        ok: false,
-        refusal: preflight.reason,
-        refusal_code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
-        refusal_unknown: preflight.unknown,
-        ..Default::default()
+    match buffers_leg_failure(root) {
+        None => decision,
+        Some((reason, unknown)) => ScanDecision {
+            ok: false,
+            refusal: reason,
+            refusal_code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
+            refusal_unknown: unknown,
+            ..Default::default()
+        },
     }
 }
 
@@ -1675,18 +1705,17 @@ fn assess_doctor_inner(
             }
         }
         if cap == CAP_SHARED_BUFFERS {
-            // The config/BTF/heap/iterator/tracepoint
-            // preflight judges after live binding clears,
-            // exactly like record: any failure demotes
-            // the row under the buffers code.
-            let preflight = buffers_preflight(&opts.root);
-            if !preflight.ok {
-                if preflight.unknown {
+            // The object/BTF/heap/iterator/tracepoint legs
+            // judge after live binding clears, exactly
+            // like record: any failure demotes the row
+            // under the buffers code.
+            if let Some((reason, unknown)) = buffers_leg_failure(&opts.root) {
+                if unknown {
                     entry.status = "unknown".to_string();
                 } else {
                     entry.status = "unavailable".to_string();
                 }
-                entry.reason = clip_n(&preflight.reason, 512);
+                entry.reason = clip_n(&reason, 512);
                 entry.reason_code = BUFFERS_PROFILE_NOT_ADMITTED.to_string();
                 entry.remedy = clip_n(&remedy_for(BUFFERS_PROFILE_NOT_ADMITTED), 512);
                 out.caps.push(entry);
