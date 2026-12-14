@@ -479,6 +479,8 @@ pub struct BuffersPreflightVerdict {
     pub unknown: bool,
     /// Resolved offsets in slot order.
     pub offsets: [u64; 5],
+    /// True when the `bpf_iter_dmabuf` target exists in BTF.
+    pub iter_target: bool,
     /// Refusal reason when not ok.
     pub reason: String,
 }
@@ -520,6 +522,137 @@ pub fn check_buffers_object_geometry(elf: &[u8]) -> bool {
     true
 }
 
+/// Tracepoint events the buffers channel needs: the five
+/// program events plus the oracle-only detach.
+pub const BUFFERS_TRACEPOINT_EVENTS: [&str; 6] = [
+    "dma_buf_export",
+    "dma_buf_fd",
+    "dma_buf_get",
+    "dma_buf_put",
+    "dma_buf_dynamic_attach",
+    "dma_buf_detach",
+];
+
+/// Join one evidence-root-relative path: the live root ("")
+/// yields an absolute host path.
+fn root_join(root: &str, path: &str) -> String {
+    if root.is_empty() {
+        path.to_string()
+    } else {
+        format!("{root}{path}")
+    }
+}
+
+/// True when a heap allocator is present: `<root>/dev/dma_heap/*`
+/// intersects `system`. The heap directory missing or
+/// unreadable reads absent (never an error).
+pub fn buffers_heap_present(root: &str) -> bool {
+    let dir = root_join(root, "/dev/dma_heap");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return false,
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str() == Some("system") {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when the `bpf_iter_dmabuf` iterator target exists in
+/// raw BTF (a FUNC by that name with a prototype).
+pub fn buffers_iter_target_present(data: &[u8]) -> bool {
+    crate::platform::btf::read_btf_func_proto(data, "bpf_iter_dmabuf").ok
+}
+
+/// Parse one tracepoint format body into (field, offset) rows.
+/// Total: malformed lines are skipped, never fatal.
+fn parse_tracepoint_fields(body: &str) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    for line in body.lines() {
+        let line = line.trim();
+        if !line.starts_with("field:") {
+            continue;
+        }
+        // Shape: `field:<type> <name>; offset:<n>; ...`.
+        let after = match line.strip_prefix("field:") {
+            Some(after) => after,
+            None => continue,
+        };
+        let name = match after.split(';').next() {
+            Some(head) => head.rsplit(' ').next().unwrap_or(""),
+            None => continue,
+        };
+        if name.is_empty() || name.starts_with("__pad") {
+            continue;
+        }
+        let mut offset = None;
+        for part in line.split(';') {
+            let part = part.trim();
+            if let Some(value) = part.strip_prefix("offset:") {
+                offset = value.trim().parse::<u64>().ok();
+                break;
+            }
+        }
+        if let Some(offset) = offset {
+            out.push((name.to_string(), offset));
+        }
+    }
+    out
+}
+
+/// Expected fixed-field offsets per program event (the BPF
+/// read sites; 7.2.13 formats, verified live before attach).
+fn expected_tp_fields(event: &str) -> &'static [(&'static str, u64)] {
+    match event {
+        "dma_buf_export" | "dma_buf_put" => &[("exp_name", 8), ("size", 16), ("ino", 24)],
+        "dma_buf_fd" | "dma_buf_get" => &[
+            ("exp_name", 8),
+            ("size", 16),
+            ("ino", 24),
+            ("fd", 32),
+        ],
+        "dma_buf_dynamic_attach" => &[
+            ("dev_name", 8),
+            ("exp_name", 12),
+            ("size", 16),
+            ("ino", 24),
+            ("attach", 32),
+            ("is_dynamic", 40),
+        ],
+        // Oracle-only: presence gates, contents don't.
+        _ => &[],
+    }
+}
+
+/// True when all six tracepoint formats are present under
+/// either tracefs mount and the five program events carry
+/// the fixed fields at the BPF read offsets. Missing files,
+/// unreadable files, and offset drift all read absent.
+pub fn buffers_tracepoints_present(root: &str) -> bool {
+    for event in BUFFERS_TRACEPOINT_EVENTS {
+        let mut body = None;
+        for mount in ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"] {
+            let path = root_join(root, &format!("{mount}/events/dma_buf/{event}/format"));
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                body = Some(text);
+                break;
+            }
+        }
+        let Some(body) = body else {
+            return false;
+        };
+        let fields = parse_tracepoint_fields(&body);
+        for (name, offset) in expected_tp_fields(event) {
+            if !fields.iter().any(|(n, o)| n == name && o == offset) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Passive preflight under one evidence root: the embedded
 /// object must be present and parse at the frozen
 /// geometry, and the five buffer-identity members must
@@ -530,12 +663,14 @@ pub fn buffers_preflight(root: &str) -> BuffersPreflightVerdict {
         ok: false,
         unknown: false,
         offsets: [0; 5],
+        iter_target: false,
         reason,
     };
     let unknown_verdict = |reason: String| BuffersPreflightVerdict {
         ok: false,
         unknown: true,
         offsets: [0; 5],
+        iter_target: false,
         reason,
     };
     let Some(elf) = embedded_object("buffers") else {
@@ -591,11 +726,13 @@ pub fn buffers_preflight(root: &str) -> BuffersPreflightVerdict {
     // resolve_buffers_offsets enforces the same shared
     // definitions the probe enforces, so a present but
     // unusable member refuses here before loading.
+    let iter_target = buffers_iter_target_present(&btf);
     match resolve_buffers_offsets(&btf) {
         Some(offsets) => BuffersPreflightVerdict {
             ok: true,
             unknown: false,
             offsets,
+            iter_target,
             reason: String::new(),
         },
         None => refused_verdict("buffers offsets unavailable: member unusable".to_string()),
@@ -1907,6 +2044,37 @@ mod tests {
         assert_eq!(unsettled.status, "partial");
         let unavailable = build_unavailable_buffers_coverage("p", "cell", 1, 2);
         assert_eq!(unavailable.status, "unavailable");
+    }
+
+    #[test]
+    fn tracepoint_fields_parse_and_gate_offsets() {
+        let export = "name: dma_buf_export\nID: 1667\nformat:\n\tfield:unsigned short common_type;\toffset:0;\tsize:2;\tsigned:0;\n\tfield:__data_loc char[] exp_name;\toffset:8;\tsize:4;\tsigned:0;\n\tfield:size_t size;\toffset:16;\tsize:8;\tsigned:0;\n\tfield:ino_t ino;\toffset:24;\tsize:8;\tsigned:0;\n";
+        let fields = parse_tracepoint_fields(export);
+        for (name, offset) in expected_tp_fields("dma_buf_export") {
+            assert!(
+                fields.iter().any(|(n, o)| n == name && o == offset),
+                "export carries {name}@{offset}"
+            );
+        }
+        // Drifted offsets refuse.
+        let drifted = export.replace("offset:24;", "offset:32;");
+        let fields = parse_tracepoint_fields(&drifted);
+        assert!(
+            !expected_tp_fields("dma_buf_export")
+                .iter()
+                .all(|(name, offset)| fields.iter().any(|(n, o)| n == name && o == offset)),
+            "drifted ino refuses"
+        );
+        // Malformed bodies parse total (skip, never panic).
+        assert!(parse_tracepoint_fields("").is_empty());
+        assert!(parse_tracepoint_fields("field:;\nfield: x;\n").is_empty());
+        // Oracle-only detach gates presence, not contents.
+        assert!(expected_tp_fields("dma_buf_detach").is_empty());
+        // Absent roots read absent, never error.
+        assert!(!buffers_heap_present("/nonexistent-root-xyz"));
+        assert!(!buffers_tracepoints_present("/nonexistent-root-xyz"));
+        assert!(!buffers_iter_target_present(b""));
+        assert!(!buffers_iter_target_present(b"short"));
     }
 
     #[test]

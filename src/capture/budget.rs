@@ -40,6 +40,8 @@ pub enum BudgetLoader {
     Lifetimes,
     /// Dma-paths maps.
     Dma,
+    /// Shared-buffers maps.
+    Buffers,
     /// Direct-map transient sweep maps.
     DirectMap,
 }
@@ -52,6 +54,7 @@ impl BudgetLoader {
             BudgetLoader::Journal => "journal",
             BudgetLoader::Lifetimes => "lifetimes",
             BudgetLoader::Dma => "dma",
+            BudgetLoader::Buffers => "buffers",
             BudgetLoader::DirectMap => "direct-map",
         }
     }
@@ -63,6 +66,7 @@ impl BudgetLoader {
             BudgetLoader::Journal => 8815120,
             BudgetLoader::Lifetimes => 9044216,
             BudgetLoader::Dma => 8945996,
+            BudgetLoader::Buffers => 9339236,
             BudgetLoader::DirectMap => 148,
         }
     }
@@ -74,6 +78,7 @@ impl BudgetLoader {
             BudgetLoader::Journal => 8,
             BudgetLoader::Lifetimes => 8,
             BudgetLoader::Dma => 8,
+            BudgetLoader::Buffers => 8,
             BudgetLoader::DirectMap => 0,
         }
     }
@@ -85,6 +90,7 @@ impl BudgetLoader {
             "journal" => Some(BudgetLoader::Journal),
             "lifetimes" => Some(BudgetLoader::Lifetimes),
             "dma" => Some(BudgetLoader::Dma),
+            "buffers" => Some(BudgetLoader::Buffers),
             "direct-map" => Some(BudgetLoader::DirectMap),
             _ => None,
         }
@@ -92,11 +98,12 @@ impl BudgetLoader {
 }
 
 /// Canonical loader order for diagnostics.
-pub const LOADER_ORDER: [BudgetLoader; 5] = [
+pub const LOADER_ORDER: [BudgetLoader; 6] = [
     BudgetLoader::Ordinary,
     BudgetLoader::Journal,
     BudgetLoader::Lifetimes,
     BudgetLoader::Dma,
+    BudgetLoader::Buffers,
     BudgetLoader::DirectMap,
 ];
 
@@ -251,10 +258,12 @@ mod tests {
         assert_eq!(BudgetLoader::Journal.declared_nonpercpu(), 8815120);
         assert_eq!(BudgetLoader::Lifetimes.declared_nonpercpu(), 9044216);
         assert_eq!(BudgetLoader::Dma.declared_nonpercpu(), 8945996);
+        assert_eq!(BudgetLoader::Buffers.declared_nonpercpu(), 9339236);
         assert_eq!(BudgetLoader::DirectMap.declared_nonpercpu(), 148);
         assert_eq!(BudgetLoader::Journal.declared_percpu(), 8);
         assert_eq!(BudgetLoader::Lifetimes.declared_percpu(), 8);
         assert_eq!(BudgetLoader::Dma.declared_percpu(), 8);
+        assert_eq!(BudgetLoader::Buffers.declared_percpu(), 8);
         assert_eq!(BUDGET_CEILING_BYTES, 1073741824);
     }
 
@@ -264,7 +273,7 @@ mod tests {
         assert!(verdict.fit);
         assert_eq!(
             verdict.total,
-            76439872 + 8815120 + 9044216 + 8945996 + 148 + 24 * 4096
+            76439872 + 8815120 + 9044216 + 8945996 + 9339236 + 148 + 32 * 4096
         );
         assert_eq!(
             verdict.loaders,
@@ -273,6 +282,7 @@ mod tests {
                 BudgetLoader::Journal,
                 BudgetLoader::Lifetimes,
                 BudgetLoader::Dma,
+                BudgetLoader::Buffers,
                 BudgetLoader::DirectMap
             ]
         );

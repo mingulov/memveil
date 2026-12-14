@@ -3500,8 +3500,8 @@ mod tests {
                 "unsupported",
             ),
             (
-                "shared-buffers",
-                "capability shared-buffers has no record channel",
+                "host-interfaces",
+                "capability host-interfaces has no record channel",
                 "unsupported",
             ),
         ] {
@@ -4157,7 +4157,7 @@ mod tests {
         // Mixed journal-plus-unwired refuses before dispatch.
         reset_journal_dispatch_evals();
         reset_ordinary_manifest_loads();
-        let unwired = admitting("conversion-journal,shared-buffers");
+        let unwired = admitting("conversion-journal,host-interfaces");
         let rep = assess_doctor(&unwired);
         assert_eq!(rep.verdict, "unavailable");
         assert!(
@@ -6414,7 +6414,7 @@ mod tests {
         // evaluations and zero manifest reads; the channel-less
         // row still renders exactly as before while wired rows
         // stay unjudged (no manifest was read to judge them).
-        for caps in ["shared-buffers", "attempt-trace,shared-buffers"] {
+        for caps in ["host-interfaces", "attempt-trace,host-interfaces"] {
             let opts = doctor2_opts(
                 fx("ordinary-7.0"),
                 profiles_dir(),
@@ -6448,10 +6448,10 @@ mod tests {
                 "standalone unwired refusal must skip manifest access: {caps}"
             );
             assert_eq!(rep.caps.len(), 1, "{caps}");
-            assert_eq!(rep.caps[0].id, "shared-buffers", "{caps}");
+            assert_eq!(rep.caps[0].id, "host-interfaces", "{caps}");
             assert_eq!(rep.caps[0].status, "unsupported", "{caps}");
             assert_eq!(
-                rep.caps[0].reason, "capability shared-buffers has no record channel",
+                rep.caps[0].reason, "capability host-interfaces has no record channel",
                 "{caps}"
             );
             assert_eq!(rep.caps[0].reason_code, "unsupported", "{caps}");
@@ -6465,7 +6465,7 @@ mod tests {
         let opts = doctor2_opts(
             fx("ordinary-7.0"),
             "no-such-profiles-dir".to_string(),
-            "shared-buffers",
+            "host-interfaces",
             &elf("ok.o"),
             &elf("lc-ok.o"),
             &elf("cp-ok.o"),
@@ -6496,7 +6496,7 @@ mod tests {
         // zero manifest loads, and zero journal evaluations.
         // The verdict is environment-independent (exit 3 with
         // the selection diagnostic) on any host.
-        for caps in ["shared-buffers", "conversion-journal,exposure-context"] {
+        for caps in ["host-interfaces", "conversion-journal,exposure-context"] {
             reset_journal_dispatch_evals();
             reset_ordinary_manifest_loads();
             reset_manifest_probe_reads();
@@ -6523,7 +6523,7 @@ mod tests {
         }
         // Raw-argv path: refused selections skip discovery, so
         // no profiles dir is resolved either.
-        for caps in ["shared-buffers", "conversion-journal,exposure-context"] {
+        for caps in ["host-interfaces", "conversion-journal,exposure-context"] {
             let argv = vec![OsString::from("--capability"), OsString::from(caps)];
             reset_manifest_probe_reads();
             let opts = parse_doctor_args_os(&argv).expect("refused selection parses");
