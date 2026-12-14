@@ -55,12 +55,13 @@ FAMILIES = {
     ],
     "unknown and planned names": [
         "sel_unknown.json",
-        "sel_planned_shared_buffers.json",
         "sel_mixed_ordinary_planned.json",
         "sel_census_selected.json",
         "sel_mixed_ordinary_census.json",
         "sel_dma_selected.json",
         "sel_mixed_ordinary_dma.json",
+        "sel_shared_buffers_selected.json",
+        "sel_mixed_ordinary_shared_buffers.json",
         "sel_bad_list_empty_item.json",
         "sel_explicit_empty_list.json",
         "sel_unknown_beats_device.json",
@@ -147,7 +148,7 @@ PLANNED = ("object-lifetimes", "dma-paths",
 # instead of refusing channel-less. Mirrors the model's
 # SHIPPED_ADAPTERS; each capability batch extends both.
 SHIPPED = ("census", "mapping-inventory", "exposure-context",
-          "dma-paths")
+          "dma-paths", "shared-buffers")
 DEFAULT_IDS = ("attempt-trace",)
 
 # Device names are 1..256 characters, mirroring the

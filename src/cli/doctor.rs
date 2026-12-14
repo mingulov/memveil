@@ -23,6 +23,7 @@ use crate::capture::journal_admission::{
     JournalDispatch, JournalRefusal, admit_journal, fix_for_discovery, gather_journal_evidence,
 };
 
+use crate::capture::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, buffers_preflight};
 use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, dma_preflight};
 use crate::capture::lifetimes::{LIFETIMES_PROFILE_NOT_ADMITTED, lifetimes_preflight};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
@@ -40,7 +41,7 @@ use crate::cli::report::{
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
     CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
-    CAP_OBJECT_LIFETIMES, is_adapter_shipped, is_planned_capability,
+    CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, is_adapter_shipped, is_planned_capability,
 };
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
@@ -935,6 +936,7 @@ fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
                 || cap == CAP_MAPPING_INVENTORY
                 || cap == CAP_EXPOSURE_CONTEXT
                 || cap == CAP_DMA_PATHS
+                || cap == CAP_SHARED_BUFFERS
         })
     {
         return Some(ScanDecision {
@@ -1027,6 +1029,29 @@ fn apply_lifetimes_preflight(decision: ScanDecision, root: &str, caps: &[String]
 /// Judge the dma geometry/offset preflight after a
 /// successful whole-set decision, mirroring record: the
 /// passive checks run after live binding clears, after
+/// the dma preflight, and before any loader call.
+/// Selections without buffers, and decisions that already
+/// refused, pass through untouched.
+fn apply_buffers_preflight(decision: ScanDecision, root: &str, caps: &[String]) -> ScanDecision {
+    if !decision.ok {
+        return decision;
+    }
+    if !caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS) {
+        return decision;
+    }
+    let preflight = buffers_preflight(root);
+    if preflight.ok {
+        return decision;
+    }
+    ScanDecision {
+        ok: false,
+        refusal: preflight.reason,
+        refusal_code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
+        refusal_unknown: preflight.unknown,
+        ..Default::default()
+    }
+}
+
 /// the lifetimes preflight, and before any loader call.
 /// Selections without dma, and decisions that already
 /// refused, pass through untouched.
@@ -1087,20 +1112,24 @@ fn decide_doctor_whole(
         || !ask.unwired.is_empty()
     {
         return apply_lifetimes_runtime(
-            apply_dma_preflight(
-                apply_lifetimes_preflight(
-                    decide_record(
+            apply_buffers_preflight(
+                apply_dma_preflight(
+                    apply_lifetimes_preflight(
+                        decide_record(
+                            root,
+                            kernel,
+                            profiles,
+                            profile,
+                            has_profile,
+                            object_path,
+                            lc_path,
+                            cp_path,
+                            want,
+                            profiles_dir,
+                            bridge_sha,
+                        ),
                         root,
-                        kernel,
-                        profiles,
-                        profile,
-                        has_profile,
-                        object_path,
-                        lc_path,
-                        cp_path,
-                        want,
-                        profiles_dir,
-                        bridge_sha,
+                        &ask.caps,
                     ),
                     root,
                     &ask.caps,
@@ -1117,6 +1146,7 @@ fn decide_doctor_whole(
             || cap == CAP_MAPPING_INVENTORY
             || cap == CAP_EXPOSURE_CONTEXT
             || cap == CAP_DMA_PATHS
+            || cap == CAP_SHARED_BUFFERS
     }) {
         return ScanDecision {
             ok: false,
@@ -1150,20 +1180,24 @@ fn decide_doctor_whole(
                 };
             }
             apply_lifetimes_runtime(
-                apply_dma_preflight(
-                    apply_lifetimes_preflight(
-                        decide_record(
+                apply_buffers_preflight(
+                    apply_dma_preflight(
+                        apply_lifetimes_preflight(
+                            decide_record(
+                                root,
+                                kernel,
+                                profiles,
+                                profile,
+                                has_profile,
+                                object_path,
+                                lc_path,
+                                cp_path,
+                                &stripped.join(","),
+                                profiles_dir,
+                                bridge_sha,
+                            ),
                             root,
-                            kernel,
-                            profiles,
-                            profile,
-                            has_profile,
-                            object_path,
-                            lc_path,
-                            cp_path,
-                            &stripped.join(","),
-                            profiles_dir,
-                            bridge_sha,
+                            &stripped,
                         ),
                         root,
                         &stripped,
@@ -1538,6 +1572,8 @@ fn assess_doctor_inner(
             CAP_OBJECT_LIFETIMES.to_string()
         } else if cap == CAP_DMA_PATHS {
             CAP_DMA_PATHS.to_string()
+        } else if cap == CAP_SHARED_BUFFERS {
+            CAP_SHARED_BUFFERS.to_string()
         } else {
             format!("attempt-trace,{cap}")
         };
@@ -1634,6 +1670,25 @@ fn assess_doctor_inner(
                 entry.reason = clip_n(&preflight.reason, 512);
                 entry.reason_code = DMA_PROFILE_NOT_ADMITTED.to_string();
                 entry.remedy = clip_n(&remedy_for(DMA_PROFILE_NOT_ADMITTED), 512);
+                out.caps.push(entry);
+                continue;
+            }
+        }
+        if cap == CAP_SHARED_BUFFERS {
+            // The config/BTF/heap/iterator/tracepoint
+            // preflight judges after live binding clears,
+            // exactly like record: any failure demotes
+            // the row under the buffers code.
+            let preflight = buffers_preflight(&opts.root);
+            if !preflight.ok {
+                if preflight.unknown {
+                    entry.status = "unknown".to_string();
+                } else {
+                    entry.status = "unavailable".to_string();
+                }
+                entry.reason = clip_n(&preflight.reason, 512);
+                entry.reason_code = BUFFERS_PROFILE_NOT_ADMITTED.to_string();
+                entry.remedy = clip_n(&remedy_for(BUFFERS_PROFILE_NOT_ADMITTED), 512);
                 out.caps.push(entry);
                 continue;
             }

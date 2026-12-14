@@ -29,7 +29,8 @@ import battery_core  # noqa: E402
 
 CASE_SUFFIXES = ("pos", "refuse-atomic", "refuse-binding",
                  "refuse-runtime", "inapplicable", "primary",
-                 "fallback", "over-budget")
+                 "fallback", "over-budget", "generic-negative",
+                 "scan-neutrality")
 
 # Strict-policy route keys, spelled out verbatim. Keys are stable
 # logical names and never executable rows; revisions of these keys
@@ -126,7 +127,8 @@ def test_row_ids_and_keys():
             "batch ownership lives in receipts, never in shipped rows"
         expected = row["expected"]
         assert expected["verdict"] in ("positive", "refusal",
-                                       "justified-inapplicable"), row
+                                       "justified-inapplicable",
+                                       "negative"), row
         if expected["verdict"] == "refusal":
             assert expected.get("code") \
                 or expected.get("code_any_of") \
@@ -274,6 +276,20 @@ def test_directmap_charge_counts_array_keys():
     current = rule["current"]
     assert current["directmap_maps_nonpercpu"] == 148, rule
     assert current["directmap_percpu_bytes_per_cpu"] == 0, rule
+
+
+def test_buffers_charge_counts_array_keys():
+    # The frozen formula charges keys and values: the fixed
+    # ten-map buffers object declares 9,339,236 non-per-CPU
+    # bytes (control 52 + counts 240 + sequence key 4 +
+    # tasks 196,608 + ops 294,912 + bufs 196,608 + edges
+    # 163,840 + pending 98,304 + ring 8,388,608 + offs 60)
+    # plus 8 per possible CPU.
+    section = execution()
+    rule = section["reservations"]["aggregate_memory"]
+    current = rule["current"]
+    assert current["buffers_maps_nonpercpu"] == 9339236, rule
+    assert current["buffers_percpu_bytes_per_cpu"] == 8, rule
 
 
 def test_journal_runtime_refusal_row():

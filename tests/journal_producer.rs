@@ -1283,11 +1283,17 @@ fn journal_only_collection_uses_no_attempt_source() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1335,11 +1341,17 @@ fn journal_only_session_carries_no_commitment() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1371,11 +1383,17 @@ fn journal_checkpoint_carries_open_snapshot() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1479,11 +1497,17 @@ fn unproved_close_keeps_admission_end_absent() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1511,11 +1535,17 @@ fn journal_attach_failure_refuses_cleanly() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,
@@ -1559,11 +1589,17 @@ fn mixed_close_drain_fault_still_detaches_ordinary_session() {
         Vec::new(),
         vec![0u64; memveil::capture::dma::DMA_NATIVE_COUNTERS],
     );
+    let mut buffers_idle = memveil::capture::buffers::FixtureBuffers::new(
+        Vec::new(),
+        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
+        Vec::new(),
+    );
     let result = collector.run_with_journal(
         &mut kernel,
         &mut journal,
         &mut lifetimes_idle,
         &mut dma_idle,
+        &mut buffers_idle,
         &mut clock,
         &mut signal,
         &mut writer,

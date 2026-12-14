@@ -21,12 +21,14 @@
 //! which keeps the port reviewable; the split must preserve
 //! behavior and the scripted matrix exactly.
 
-use super::buffer_ledger::{BuffersInput as BuffersLedgerInput, resolve_buffers as resolve_buffers_ledger};
+use super::budget::{BudgetLoader, BudgetVerdict, enter_loader};
+use super::buffer_ledger::{
+    BuffersInput as BuffersLedgerInput, resolve_buffers as resolve_buffers_ledger,
+};
 use super::buffers::{
     BUFFERS_NATIVE_COUNTERS, BuffersCapture, BuffersCloseHealth, BuffersKernel, NativeBuffers,
     build_buffers_coverage, build_unavailable_buffers_coverage, encode_buffers_control,
 };
-use super::budget::{BudgetLoader, BudgetVerdict, enter_loader};
 use super::correlation::CorrelationRegistry;
 use super::direct_map;
 use super::dma::{
@@ -2656,10 +2658,11 @@ impl Collector {
             close.drain_ok = false;
         }
         self.buffers_counts = final_counters.values.clone();
-        self.buffers_data.fold_counters(&super::buffers::BuffersCounters {
-            ok: final_counters.ok,
-            values: final_counters.values.clone(),
-        });
+        self.buffers_data
+            .fold_counters(&super::buffers::BuffersCounters {
+                ok: final_counters.ok,
+                values: final_counters.values.clone(),
+            });
         close.drain_ok = close.drain_ok && self.buffers_close.drain_ok;
         self.buffers_close = close;
         self.buffers_done = true;
@@ -3888,10 +3891,7 @@ impl Collector {
         Ok(())
     }
 
-    fn startup_buffers_prepare(
-        &mut self,
-        buffers: &mut dyn BuffersKernel,
-    ) -> Result<(), String> {
+    fn startup_buffers_prepare(&mut self, buffers: &mut dyn BuffersKernel) -> Result<(), String> {
         self.buffers_data = BuffersCapture::new();
         let epoch = self.start_ns.max(1);
         let prepared = buffers.prepare(&encode_buffers_control(epoch, 0, 0, false, false));
@@ -8378,15 +8378,11 @@ impl Collector {
                     Self::provenance(
                         &mut out,
                         "heap-dmabuf-objects",
-                        &format!(
-                            "dropped_out_of_window={}",
-                            resolved.dropped_out_of_window
-                        ),
+                        &format!("dropped_out_of_window={}", resolved.dropped_out_of_window),
                     );
                 }
                 if self.buffers_counts.len() == BUFFERS_NATIVE_COUNTERS {
-                    let quarantined =
-                        self.buffers_counts[super::buffers::BF_CNT_QUARANTINED];
+                    let quarantined = self.buffers_counts[super::buffers::BF_CNT_QUARANTINED];
                     if quarantined > 0 {
                         Self::provenance(
                             &mut out,

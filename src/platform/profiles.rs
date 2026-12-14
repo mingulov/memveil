@@ -20,6 +20,7 @@
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
     CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    CAP_SHARED_BUFFERS,
 };
 use crate::model::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -880,6 +881,7 @@ fn parse_capability(
                     && !(allow_exposure && v == CAP_EXPOSURE_CONTEXT)
                     && !(allow_exposure && v == CAP_OBJECT_LIFETIMES)
                     && !(allow_exposure && v == CAP_DMA_PATHS)
+                    && !(allow_exposure && v == CAP_SHARED_BUFFERS)
                 {
                     return Err(ValidationError::new("capability.id", "bad enum"));
                 }
@@ -1636,6 +1638,74 @@ pub fn dm_trace() -> Vec<TraceWant> {
     ]
 }
 
+/// Frozen shared-buffers tracing hooks: eight programs over
+/// seven functions (exits first, matching the attach order
+/// the producer pins) plus the dmabuf iterator target. The
+/// iterator attaches via the iterator loader (BTF ID), not
+/// fentry; the `fentry` label is the profile grammar's
+/// BTF-anchored tracing kind, and the gap verifies the
+/// target's existence plus signature (the context layout the
+/// raw iterator program assumes). Signatures transcribe live
+/// BTF; parameter names never compare.
+pub fn bf_trace() -> Vec<TraceWant> {
+    vec![
+        TraceWant::of(
+            "fexit:dma_heap_ioctl",
+            "dma_heap_ioctl",
+            "fexit",
+            "long dma_heap_ioctl(struct file *file, unsigned int ucmd, long unsigned int arg)",
+        ),
+        TraceWant::of(
+            "fexit:dma_buf_mmap_internal",
+            "dma_buf_mmap_internal",
+            "fexit",
+            "int dma_buf_mmap_internal(struct file *file, struct vm_area_struct *vma)",
+        ),
+        TraceWant::of(
+            "fexit:dma_buf_release",
+            "dma_buf_release",
+            "fexit",
+            "void dma_buf_release(struct dentry *dentry)",
+        ),
+        TraceWant::of(
+            "fexit:dma_buf_map_attachment",
+            "dma_buf_map_attachment",
+            "fexit",
+            "struct sg_table *dma_buf_map_attachment(struct dma_buf_attachment *attach, enum dma_data_direction direction)",
+        ),
+        TraceWant::of(
+            "fexit:dma_buf_unmap_attachment",
+            "dma_buf_unmap_attachment",
+            "fexit",
+            "void dma_buf_unmap_attachment(struct dma_buf_attachment *attach, struct sg_table *sg_table, enum dma_data_direction direction)",
+        ),
+        TraceWant::of(
+            "fexit:dma_buf_attach",
+            "dma_buf_attach",
+            "fexit",
+            "struct dma_buf_attachment *dma_buf_attach(struct dma_buf *dmabuf, struct device *dev)",
+        ),
+        TraceWant::of(
+            "fentry:dma_heap_ioctl",
+            "dma_heap_ioctl",
+            "fentry",
+            "long dma_heap_ioctl(struct file *file, unsigned int ucmd, long unsigned int arg)",
+        ),
+        TraceWant::of(
+            "fentry:dma_buf_detach",
+            "dma_buf_detach",
+            "fentry",
+            "void dma_buf_detach(struct dma_buf *dmabuf, struct dma_buf_attachment *attach)",
+        ),
+        TraceWant::of(
+            "fentry:bpf_iter_dmabuf",
+            "bpf_iter_dmabuf",
+            "fentry",
+            "int bpf_iter_dmabuf(struct bpf_iter_meta *meta, struct dma_buf *dmabuf)",
+        ),
+    ]
+}
+
 /// First reason the doc's tracing bindings fail, else "".
 ///
 /// Every hook named by a requested extra capability must
@@ -1666,6 +1736,8 @@ pub fn tracing_gap(doc: &Profile, caps: &[String]) -> String {
             lt_trace()
         } else if cap == CAP_DMA_PATHS {
             dm_trace()
+        } else if cap == CAP_SHARED_BUFFERS {
+            bf_trace()
         } else {
             cp_trace()
         };
@@ -4207,11 +4279,12 @@ mod tests {
         let ps = load_profiles(&profiles_dir()).expect("loads");
         // The manifest lists packaged documents last,
         // after the reference documents: the SNP
-        // document holds its slot and the dma ordinary
-        // document is the tail.
-        assert_eq!(ps.len(), 4);
+        // document holds its slot, then dma ordinary,
+        // and the buffers ordinary document is the tail.
+        assert_eq!(ps.len(), 5);
         assert_eq!(ps[2].profile_id, "linux-7.0.14-x86-lifetimes-snp");
         assert_eq!(ps[3].profile_id, "linux-7.0.14-x86-dma-ordinary");
+        assert_eq!(ps[4].profile_id, "linux-7.0.14-x86-buffers-ordinary");
         assert_eq!(ps[2].status, "reference-unvalidated");
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
@@ -4875,9 +4948,9 @@ mod tests {
         let named = load_profiles_named(&profiles_dir()).expect("loads");
         assert_eq!(named.names.len(), named.profiles.len());
         // Packaged documents append last: the lifetimes
-        // SNP document holds its slot and the dma
-        // ordinary document is the manifest tail.
-        assert_eq!(named.names.len(), 4);
+        // SNP document holds its slot, then dma ordinary,
+        // and the buffers ordinary document is the tail.
+        assert_eq!(named.names.len(), 5);
         assert_eq!(named.names[0], "linux-x86_64-7.0-reference.json");
         assert_eq!(named.profiles[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(named.names[2], "linux-7.0.14-x86-lifetimes-snp.json");
@@ -4889,6 +4962,11 @@ mod tests {
         assert_eq!(
             named.profiles[3].profile_id,
             "linux-7.0.14-x86-dma-ordinary"
+        );
+        assert_eq!(named.names[4], "linux-7.0.14-x86-buffers-ordinary.json");
+        assert_eq!(
+            named.profiles[4].profile_id,
+            "linux-7.0.14-x86-buffers-ordinary"
         );
     }
 
@@ -4924,6 +5002,75 @@ mod tests {
             assert_eq!(hook.signature, want.signature, "hook {}", want.name);
         }
         assert_eq!(tracing_gap(doc, &caps_of(&["dma-paths"])), "");
+    }
+
+    #[test]
+    fn bf_trace_freeze() {
+        // Nine rows over eight functions plus the iterator
+        // target; exits ride first inside the attach order
+        // the producer pins, and the iterator rides last.
+        let wants = bf_trace();
+        assert_eq!(wants.len(), 9);
+        let names: Vec<&str> = wants.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "fexit:dma_heap_ioctl",
+                "fexit:dma_buf_mmap_internal",
+                "fexit:dma_buf_release",
+                "fexit:dma_buf_map_attachment",
+                "fexit:dma_buf_unmap_attachment",
+                "fexit:dma_buf_attach",
+                "fentry:dma_heap_ioctl",
+                "fentry:dma_buf_detach",
+                "fentry:bpf_iter_dmabuf",
+            ]
+        );
+    }
+
+    #[test]
+    fn buffers_doc_transcribes_bf_trace_byte_equal() {
+        // The packaged buffers document's shared-buffers
+        // hooks transcribe the frozen TraceWant rows byte
+        // for byte: names, functions, attaches, signatures.
+        // The five tracepoint hooks ride documentary (live
+        // tracefs presence gates them, not the gap).
+        let named = load_profiles_named(&profiles_dir()).expect("loads");
+        let doc = named
+            .profiles
+            .iter()
+            .find(|doc| doc.profile_id == "linux-7.0.14-x86-buffers-ordinary")
+            .expect("buffers doc packaged");
+        assert_eq!(doc.status, "reference-unvalidated");
+        let cap = doc
+            .caps
+            .iter()
+            .find(|cap| cap.id == "shared-buffers")
+            .expect("shared-buffers declared");
+        let wants = bf_trace();
+        assert_eq!(cap.hooks.len(), wants.len());
+        for (i, want) in wants.iter().enumerate() {
+            assert_eq!(cap.hooks[i], want.name, "hook order pins");
+            let hook = doc
+                .hooks
+                .iter()
+                .find(|hook| hook.name == want.name)
+                .expect("hook packaged");
+            assert_eq!(hook.kind, "tracing");
+            assert_eq!(hook.function, want.function);
+            assert_eq!(hook.attach, want.attach);
+            assert_eq!(hook.signature, want.signature, "hook {}", want.name);
+        }
+        assert_eq!(tracing_gap(doc, &caps_of(&["shared-buffers"])), "");
+        // Thirteen sites, fourteen programs: eight tracing
+        // programs plus five tracepoints plus the iterator.
+        assert_eq!(doc.hooks.len(), 9 + 5 + 9);
+        let tracepoints = doc
+            .hooks
+            .iter()
+            .filter(|hook| hook.kind == "tracepoint" && hook.name.starts_with("dma_buf:"))
+            .count();
+        assert_eq!(tracepoints, 5);
     }
 
     #[test]

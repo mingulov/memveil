@@ -253,13 +253,8 @@ pub enum BuffersObservation {
 /// scripted order in fixtures and tests.
 pub fn normalize_buffers(record: &Bf, ordinal: u64) -> Option<BuffersObservation> {
     match record.kind {
-        MV_BF_IOCTL_ALLOC
-        | MV_BF_EXPORT
-        | MV_BF_FD_INSTALL
-        | MV_BF_MMAP
-        | MV_BF_RELEASE
-        | MV_BF_GET
-        | MV_BF_PUT => Some(BuffersObservation::Buffer(BufferObservation {
+        MV_BF_IOCTL_ALLOC | MV_BF_EXPORT | MV_BF_FD_INSTALL | MV_BF_MMAP | MV_BF_RELEASE
+        | MV_BF_GET | MV_BF_PUT => Some(BuffersObservation::Buffer(BufferObservation {
             epoch: 0,
             token: record.token,
             generation: record.generation,
@@ -387,7 +382,10 @@ enum BuffersLink {
     /// Exit program with its link id.
     Exit { program: String, id: FExitLinkId },
     /// Tracepoint program with its link id.
-    Tracepoint { program: String, id: TracePointLinkId },
+    Tracepoint {
+        program: String,
+        id: TracePointLinkId,
+    },
 }
 
 /// One owned native buffers session.
@@ -607,12 +605,7 @@ fn parse_tracepoint_fields(body: &str) -> Vec<(String, u64)> {
 fn expected_tp_fields(event: &str) -> &'static [(&'static str, u64)] {
     match event {
         "dma_buf_export" | "dma_buf_put" => &[("exp_name", 8), ("size", 16), ("ino", 24)],
-        "dma_buf_fd" | "dma_buf_get" => &[
-            ("exp_name", 8),
-            ("size", 16),
-            ("ino", 24),
-            ("fd", 32),
-        ],
+        "dma_buf_fd" | "dma_buf_get" => &[("exp_name", 8), ("size", 16), ("ino", 24), ("fd", 32)],
         "dma_buf_dynamic_attach" => &[
             ("dev_name", 8),
             ("exp_name", 12),
@@ -943,7 +936,12 @@ impl NativeBuffers {
             BF_CNT_ITER_TRUNCATED as u32
         };
         let current = read_array_u64(&session.bpf, "mv_bf_counts", slot).unwrap_or(0);
-        write_array_u64(&mut session.bpf, "mv_bf_counts", slot, current.saturating_add(1));
+        write_array_u64(
+            &mut session.bpf,
+            "mv_bf_counts",
+            slot,
+            current.saturating_add(1),
+        );
         BuffersScan {
             ok: true,
             complete,
@@ -1793,7 +1791,9 @@ mod tests {
             );
         }
         assert!(
-            probe.contains(&format!("pub unsafe extern \"C\" fn {BUFFERS_ITER_PROGRAM}")),
+            probe.contains(&format!(
+                "pub unsafe extern \"C\" fn {BUFFERS_ITER_PROGRAM}"
+            )),
             "probe defines the raw iterator"
         );
     }
@@ -1806,7 +1806,10 @@ mod tests {
         // BTF for the verifier.
         let bytes =
             crate::platform::runtime::embedded_object("buffers").expect("buffers object embedded");
-        assert!(check_buffers_object_geometry(bytes), "buffers geometry gates");
+        assert!(
+            check_buffers_object_geometry(bytes),
+            "buffers geometry gates"
+        );
         let object = aya_obj::Object::parse(bytes).expect("object parses");
         assert_eq!(object.programs.len(), 14);
         assert_eq!(object.maps.len(), EXPECTED_BF_MAPS.len());
@@ -1923,8 +1926,7 @@ mod tests {
             }
             BuffersObservation::Edge(_) => panic!("buffer kind decodes as edge"),
         }
-        let edge =
-            decode_buffer_observation(&encode_bf(&sample_edge()), 1).expect("edge decodes");
+        let edge = decode_buffer_observation(&encode_bf(&sample_edge()), 1).expect("edge decodes");
         match edge {
             BuffersObservation::Edge(obs) => {
                 assert_eq!(obs.token, 11);
@@ -2031,8 +2033,14 @@ mod tests {
         assert_eq!(clean.subject_id, "guest-kernel-allocator");
         let mut lossy_capture = BuffersCapture::new();
         lossy_capture.transport_loss = true;
-        let partial =
-            build_buffers_coverage("p", "cell", 1, 2, &lossy_capture, &BuffersCloseHealth::clean());
+        let partial = build_buffers_coverage(
+            "p",
+            "cell",
+            1,
+            2,
+            &lossy_capture,
+            &BuffersCloseHealth::clean(),
+        );
         assert_eq!(partial.status, "partial");
         assert_eq!(partial.reason, "quarantined");
         let failed = BuffersCloseHealth {

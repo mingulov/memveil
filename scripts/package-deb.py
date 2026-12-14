@@ -97,6 +97,7 @@ BPF_OBJECTS = (
     "direct_map.bpf.o",
     "lifetimes.bpf.o",
     "dma.bpf.o",
+    "shared_buffers.bpf.o",
 )
 
 CLOSURE_LIB = "libgcc_s.so.1"

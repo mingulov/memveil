@@ -125,7 +125,6 @@
       "reason": "Parses; refuses as having no record channel until the adapter ships.",
       "applies_to": [
         "object-lifetimes",
-        "shared-buffers",
         "host-interfaces"
       ]
     }
@@ -1237,7 +1236,9 @@
       "inapplicable",
       "primary",
       "fallback",
-      "over-budget"
+      "over-budget",
+      "generic-negative",
+      "scan-neutrality"
     ],
     "case_rule": "refuse-atomic: no record channel exists (unwired ids). refuse-binding: admission or binding fails (profile, floor, BTF, lockdown, technology). refuse-runtime: exact bindings match but the declared runtime technology is unbound. A case value is a suffix or ends with -<suffix>.",
     "kernel_anchors": {
@@ -2578,6 +2579,115 @@
           "p10-host"
         ],
         "note": "Superseded by the shipped dma-paths adapter: the capability now admits with test evidence, so the no-record-channel premise no longer holds; the refusal gate pins the remaining unwired ids plus the dma successor code."
+      },
+      {
+        "key": "shared-buffers-heap-dmabuf-objects-ordinary-linux-7.2-pos",
+        "revision": 1,
+        "id": "shared-buffers-heap-dmabuf-objects-ordinary-linux-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "shared-buffers",
+        "source": "heap-dmabuf-objects",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Admitted ordinary positive: two-holder retention to last-ref on the system heap vs the identity-aware witness; the ioctl+fd+export triple confirms heap allocation, mmap proves use, and release lands only after the last close.",
+        "evidence": {
+          "workload": "owned two-holder heap retention with mmap and ordered closes inside the admitted ordinary guest with the dmabuf oracle armed",
+          "oracle": "holder stdout witness tuples plus tracefs dma_buf counts plus the oracle dmesg ledger, never the collector"
+        }
+      },
+      {
+        "key": "shared-buffers-heap-dmabuf-objects-ordinary-linux-7.2-refuse-binding",
+        "revision": 1,
+        "id": "shared-buffers-heap-dmabuf-objects-ordinary-linux-7.2-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "shared-buffers",
+        "source": "heap-dmabuf-objects",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "buffers_profile_not_admitted"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Standalone and mixed requests refuse case (i) before attach or output creation, beside an admitted positive control in the same window."
+      },
+      {
+        "key": "shared-buffers-heap-dmabuf-objects-ordinary-linux-7.2-over-budget",
+        "revision": 1,
+        "id": "shared-buffers-heap-dmabuf-objects-ordinary-linux-7.2-over-budget-r1",
+        "supersedes": null,
+        "capability": "shared-buffers",
+        "source": "heap-dmabuf-objects",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "over-budget",
+        "expected": {
+          "verdict": "refusal",
+          "code": "aggregate-over-budget"
+        },
+        "runner": [
+          "p10-host",
+          "offline"
+        ],
+        "note": "The harness enters shared collector startup below admission with ordinary, journal, lifetimes, dma, and buffers selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
+        "evidence": {
+          "workload": "all-loader selection with declared over-budget charges",
+          "oracle": "guard accounting record plus loader-marker timeline"
+        }
+      },
+      {
+        "key": "shared-buffers-heap-dmabuf-objects-ordinary-linux-7.2-generic-negative",
+        "revision": 1,
+        "id": "shared-buffers-heap-dmabuf-objects-ordinary-linux-7.2-generic-negative-r1",
+        "supersedes": null,
+        "capability": "shared-buffers",
+        "source": "heap-dmabuf-objects",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "generic-negative",
+        "expected": {
+          "verdict": "negative"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "A generic non-heap workload records zero heap-dmabuf-objects positives: tag-0 rows stay unknown origin, never born, never confirmed.",
+        "evidence": {
+          "workload": "owned udmabuf alloc/mmap/close cycle inside the admitted ordinary guest",
+          "oracle": "holder stdout witness tuples plus tracefs dma_buf counts, never the collector"
+        }
+      },
+      {
+        "key": "shared-buffers-heap-dmabuf-objects-ordinary-linux-7.2-scan-neutrality",
+        "revision": 1,
+        "id": "shared-buffers-heap-dmabuf-objects-ordinary-linux-7.2-scan-neutrality-r1",
+        "supersedes": null,
+        "capability": "shared-buffers",
+        "source": "heap-dmabuf-objects",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "scan-neutrality",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Observer-held-reference checks: snapshot scans neither retain nor destroy; refcounts balance across scans and scan disagreement never releases.",
+        "evidence": {
+          "workload": "owned heap hold with repeated scans and refcount sampling inside the admitted ordinary guest",
+          "oracle": "debugfs refcount reads plus the dmabuf oracle ledger, never the collector"
+        }
       }
     ],
     "reservations": {
@@ -2624,7 +2734,9 @@
           "lifetimes_percpu_bytes_per_cpu": 8,
           "dma_maps_nonpercpu": 8945996,
           "dma_percpu_bytes_per_cpu": 8,
-          "note": "Near 98.5 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one."
+          "note": "Near 107.4 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one.",
+          "buffers_maps_nonpercpu": 9339236,
+          "buffers_percpu_bytes_per_cpu": 8
         }
       }
     },

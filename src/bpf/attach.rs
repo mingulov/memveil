@@ -210,12 +210,7 @@ pub fn dma_specs() -> Vec<AttachSpec> {
 /// these specs.
 pub fn buffers_specs() -> Vec<AttachSpec> {
     vec![
-        AttachSpec::new(
-            "mv_bf_ioctl_exit",
-            AttachKind::FExit,
-            "dma_heap_ioctl",
-            "",
-        ),
+        AttachSpec::new("mv_bf_ioctl_exit", AttachKind::FExit, "dma_heap_ioctl", ""),
         AttachSpec::new(
             "mv_bf_mmap_exit",
             AttachKind::FExit,
@@ -247,11 +242,31 @@ pub fn buffers_specs() -> Vec<AttachSpec> {
             "dma_heap_ioctl",
             "",
         ),
-        AttachSpec::new("mv_bf_detach_enter", AttachKind::FEntry, "dma_buf_detach", ""),
-        AttachSpec::new("mv_tp_export", AttachKind::Tracepoint, "dma_buf", "dma_buf_export"),
+        AttachSpec::new(
+            "mv_bf_detach_enter",
+            AttachKind::FEntry,
+            "dma_buf_detach",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_tp_export",
+            AttachKind::Tracepoint,
+            "dma_buf",
+            "dma_buf_export",
+        ),
         AttachSpec::new("mv_tp_fd", AttachKind::Tracepoint, "dma_buf", "dma_buf_fd"),
-        AttachSpec::new("mv_tp_get", AttachKind::Tracepoint, "dma_buf", "dma_buf_get"),
-        AttachSpec::new("mv_tp_put", AttachKind::Tracepoint, "dma_buf", "dma_buf_put"),
+        AttachSpec::new(
+            "mv_tp_get",
+            AttachKind::Tracepoint,
+            "dma_buf",
+            "dma_buf_get",
+        ),
+        AttachSpec::new(
+            "mv_tp_put",
+            AttachKind::Tracepoint,
+            "dma_buf",
+            "dma_buf_put",
+        ),
         AttachSpec::new(
             "mv_tp_dyn_attach",
             AttachKind::Tracepoint,

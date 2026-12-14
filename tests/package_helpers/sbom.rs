@@ -310,6 +310,7 @@ fn payload_covered(name: &str) -> bool {
         || name == "bpf/direct_map.bpf.o"
         || name == "bpf/lifetimes.bpf.o"
         || name == "bpf/dma.bpf.o"
+        || name == "bpf/shared_buffers.bpf.o"
 }
 
 #[allow(clippy::too_many_arguments)]

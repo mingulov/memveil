@@ -201,19 +201,19 @@ fn shipped_dma_selects_cleanly() {
     expect_selected(&outcome, &["dma-paths"], false, None);
 }
 
-// case: planned-shared-buffers
+// case: shared-buffers-selected
 #[test]
-fn planned_heap_channel_refuses_until_its_adapter_ships() {
+fn shipped_shared_buffers_selects_cleanly() {
     let outcome = resolve_cli_selection(&request(Some("shared-buffers"), None, false));
-    expect_channel_refusal(&outcome, &["shared-buffers"], false);
+    expect_selected(&outcome, &["shared-buffers"], false, None);
 }
 
 // case: mixed-ordinary-planned
 #[test]
 fn mixed_ordinary_planned_keeps_hook_then_refuses_channel() {
     let outcome =
-        resolve_cli_selection(&request(Some("attempt-trace,shared-buffers"), None, false));
-    expect_channel_refusal(&outcome, &["attempt-trace", "shared-buffers"], true);
+        resolve_cli_selection(&request(Some("attempt-trace,host-interfaces"), None, false));
+    expect_channel_refusal(&outcome, &["attempt-trace", "host-interfaces"], true);
 }
 
 // case: census-selected
@@ -235,6 +235,14 @@ fn mixed_ordinary_census_selects_with_hook() {
 fn mixed_ordinary_dma_selects_with_hook() {
     let outcome = resolve_cli_selection(&request(Some("attempt-trace,dma-paths"), None, false));
     expect_selected(&outcome, &["attempt-trace", "dma-paths"], true, None);
+}
+
+// case: mixed-ordinary-shared-buffers
+#[test]
+fn mixed_ordinary_shared_buffers_selects_with_hook() {
+    let outcome =
+        resolve_cli_selection(&request(Some("attempt-trace,shared-buffers"), None, false));
+    expect_selected(&outcome, &["attempt-trace", "shared-buffers"], true, None);
 }
 
 // case: mapping-selected
@@ -280,16 +288,14 @@ fn mixed_ordinary_context_selects_with_hook() {
 
 #[test]
 fn every_unwired_channel_refuses_channel_less() {
-    for id in ["shared-buffers", "host-interfaces"] {
-        let outcome = resolve_cli_selection(&request(Some(id), None, false));
-        assert_eq!(outcome.exit, memveil::cli::compare::EXIT_REFUSAL, "id {id}");
-        assert_eq!(
-            outcome.reason.as_deref(),
-            Some("no-record-channel"),
-            "id {id}"
-        );
-        assert_eq!(outcome.selected, vec![id.to_string()], "id {id}");
-    }
+    // host-interfaces is the last unwired id; the loop
+    // retired with the buffers flip, and the next batch
+    // restores iteration when it ships this adapter.
+    let id = "host-interfaces";
+    let outcome = resolve_cli_selection(&request(Some(id), None, false));
+    assert_eq!(outcome.exit, memveil::cli::compare::EXIT_REFUSAL);
+    assert_eq!(outcome.reason.as_deref(), Some("no-record-channel"));
+    assert_eq!(outcome.selected, vec![id.to_string()]);
 }
 
 // case: bad-list-empty-item

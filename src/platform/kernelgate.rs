@@ -466,6 +466,10 @@ pub fn remedy_for(code: &str) -> String {
         return "record on a 6.11+ kernel whose BTF describes the virtio and DMA-mapping hooks, or pass --profile with the dma ordinary profile"
             .to_string();
     }
+    if code == "buffers_profile_not_admitted" {
+        return "record on a 6.11+ kernel whose BTF describes the dmabuf and fd-install hooks with an admitted heap present, or pass --profile with the buffers ordinary profile"
+            .to_string();
+    }
     String::new()
 }
 

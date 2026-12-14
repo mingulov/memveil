@@ -585,13 +585,7 @@ fn classify_buffer(
         }
         MV_BF_EXPORT => {
             if obs.token == 0 || loss {
-                push_fact(buffer_fact(
-                    obs,
-                    "unknown",
-                    None,
-                    input.close_ok,
-                    &quality,
-                ));
+                push_fact(buffer_fact(obs, "unknown", None, input.close_ok, &quality));
                 if obs.token != 0 {
                     ensure_line(lines, lines_by_ino, obs, false);
                 }
@@ -930,10 +924,10 @@ fn classify_edge(
             push_fact(edge_fact(obs, verdict, input.close_ok, &quality));
         }
         MV_BF_DETACH => {
-            let live = match edge_lines.get(&obs.edge_token) {
-                Some(edge) if obs.edge_token != 0 && !edge.detached => true,
-                _ => false,
-            };
+            let live = matches!(
+                edge_lines.get(&obs.edge_token),
+                Some(edge) if obs.edge_token != 0 && !edge.detached
+            );
             if !live || loss {
                 // C22: detach on a closed or unknown edge.
                 unlinked.push(UnlinkedBufferUse {
@@ -957,10 +951,10 @@ fn classify_edge(
             push_fact(edge_fact(obs, "edge-detached", input.close_ok, &quality));
         }
         MV_BF_MAP => {
-            let live = match edge_lines.get(&obs.edge_token) {
-                Some(edge) if obs.edge_token != 0 && !edge.detached => true,
-                _ => false,
-            };
+            let live = matches!(
+                edge_lines.get(&obs.edge_token),
+                Some(edge) if obs.edge_token != 0 && !edge.detached
+            );
             if !live || loss {
                 // C18: map with no edge.
                 unlinked.push(UnlinkedBufferUse {
@@ -990,10 +984,10 @@ fn classify_edge(
             }
         }
         MV_BF_UNMAP => {
-            let mapped = match edge_lines.get(&obs.edge_token) {
-                Some(edge) if obs.edge_token != 0 && edge.mapped && !edge.detached => true,
-                _ => false,
-            };
+            let mapped = matches!(
+                edge_lines.get(&obs.edge_token),
+                Some(edge) if obs.edge_token != 0 && edge.mapped && !edge.detached
+            );
             if !mapped || loss {
                 // C20: unmap with no (mapped) edge.
                 unlinked.push(UnlinkedBufferUse {
@@ -1100,6 +1094,7 @@ fn edge_fact(
 /// One buffer-scan-agreement fact: `offset` carries the
 /// `ino`, `length_bytes` carries the live scan size, and
 /// `direction` carries the scan verdict.
+#[allow(clippy::too_many_arguments)]
 fn scan_fact(
     verdict: &str,
     ino: u64,
@@ -1132,9 +1127,7 @@ fn scan_fact(
         peer_class: "none-observed".to_string(),
         clock_domain: "guest_monotonic_active".to_string(),
         observed_start: window_start_ns,
-        observed_end: window_end_ns
-            .saturating_sub(1)
-            .max(window_start_ns),
+        observed_end: window_end_ns.saturating_sub(1).max(window_start_ns),
         observed_uncertainty: window_end_ns.saturating_sub(window_start_ns),
         semantics: "inventory".to_string(),
         quality: quality.clone(),
@@ -1220,9 +1213,8 @@ fn classify_scans(
                             line.released,
                         )
                     };
-                    let agrees = token == row.token
-                        && generation == row.generation
-                        && heap_tag == row.tag;
+                    let agrees =
+                        token == row.token && generation == row.generation && heap_tag == row.tag;
                     // Size consistency across scans: dmabuf
                     // sizes are immutable, so a second size
                     // for the same lineage must match.
@@ -1308,5 +1300,3 @@ fn classify_scans(
         ));
     }
 }
-
-

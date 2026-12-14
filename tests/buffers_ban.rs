@@ -23,8 +23,8 @@ fn buffers_references_no_dma_pairing_identity() {
         "capture::dma",
     ];
     for source in sources {
-        let text = std::fs::read_to_string(root.join(source))
-            .unwrap_or_else(|_| panic!("{source} reads"));
+        let text =
+            std::fs::read_to_string(root.join(source)).unwrap_or_else(|_| panic!("{source} reads"));
         for needle in needles {
             assert!(
                 !text.contains(needle),

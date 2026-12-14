@@ -2682,11 +2682,9 @@ mod tests {
         assert_eq!(ioctl.aux, 9);
         // Pre-existing + dynamic flags round-trip on kind 8.
         let mut attach = bf_export_bytes();
-        attach[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2]
-            .copy_from_slice(&MV_BF_ATTACH.to_le_bytes());
-        attach[MV_BF_OFF_FLAGS..MV_BF_OFF_FLAGS + 2].copy_from_slice(
-            &(MV_BF_FLAG_PRE_EXISTING | MV_BF_FLAG_ATTACH_DYNAMIC).to_le_bytes(),
-        );
+        attach[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2].copy_from_slice(&MV_BF_ATTACH.to_le_bytes());
+        attach[MV_BF_OFF_FLAGS..MV_BF_OFF_FLAGS + 2]
+            .copy_from_slice(&(MV_BF_FLAG_PRE_EXISTING | MV_BF_FLAG_ATTACH_DYNAMIC).to_le_bytes());
         let record = decode_bf(&attach).expect("flagged attach decodes");
         assert_eq!(
             record.flags,
@@ -2694,11 +2692,9 @@ mod tests {
         );
         // Unminted edge rows (token 0) decode on kinds 9-11.
         let mut unmap = bf_export_bytes();
-        unmap[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2]
-            .copy_from_slice(&MV_BF_UNMAP.to_le_bytes());
+        unmap[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2].copy_from_slice(&MV_BF_UNMAP.to_le_bytes());
         unmap[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
-        unmap[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8]
-            .copy_from_slice(&0u64.to_le_bytes());
+        unmap[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8].copy_from_slice(&0u64.to_le_bytes());
         decode_bf(&unmap).expect("unminted unmap decodes");
     }
 
@@ -2730,8 +2726,7 @@ mod tests {
         bad[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
         assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
         let mut bad = bf_export_bytes();
-        bad[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8]
-            .copy_from_slice(&0u64.to_le_bytes());
+        bad[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8].copy_from_slice(&0u64.to_le_bytes());
         assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
         // Exhaustion identities refuse.
         let mut bad = bf_export_bytes();
@@ -2743,8 +2738,7 @@ mod tests {
         assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
         let mut bad = bf_ioctl_bytes();
         bad[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&1u64.to_le_bytes());
-        bad[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8]
-            .copy_from_slice(&1u64.to_le_bytes());
+        bad[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8].copy_from_slice(&1u64.to_le_bytes());
         assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
         let mut bad = bf_export_bytes();
         bad[MV_BF_OFF_INO..MV_BF_OFF_INO + 8].copy_from_slice(&0u64.to_le_bytes());
@@ -2760,10 +2754,7 @@ mod tests {
         let mut bad = bf_export_bytes();
         bad[MV_BF_OFF_RESERVED0] = 1;
         assert_eq!(decode_bf(&bad), Err(DecodeError::Pad));
-        assert_eq!(
-            decode_bf(&bf_export_bytes()[..71]),
-            Err(DecodeError::Short)
-        );
+        assert_eq!(decode_bf(&bf_export_bytes()[..71]), Err(DecodeError::Short));
         let mut long = [0u8; MV_BF_LEN + 1];
         long[..MV_BF_LEN].copy_from_slice(&bf_export_bytes());
         assert_eq!(decode_bf(&long), Err(DecodeError::Long));

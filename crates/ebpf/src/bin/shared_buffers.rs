@@ -2277,7 +2277,8 @@ static LICENSE: [u8; 4] = *b"GPL\0";
 /// object so packaging and load checks can prove which channel's bytes
 /// they stage (`memveil-channel:<name>` plus NUL). The packaging scripts
 /// read this section and refuse on mismatch or absence; the name must stay
-/// identical to the channel filename stem.
+/// identical to the channel name (`buffers`, distinct from this object's
+/// `shared_buffers.bpf.o` filename stem).
 #[link_section = "memveil_channel"]
 #[no_mangle]
 static MEMVEIL_CHANNEL: [u8; 24] = *b"memveil-channel:buffers\0";

@@ -19,6 +19,7 @@ use memveil_ebpf_common::{
     MV_BF_MAP, MV_BF_MMAP, MV_BF_PUT, MV_BF_RELEASE, MV_BF_UNMAP,
 };
 
+#[allow(clippy::too_many_arguments)]
 fn buffer(
     kind: u16,
     token: u64,
@@ -46,6 +47,7 @@ fn buffer(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn edge(
     kind: u16,
     edge_token: u64,
@@ -183,7 +185,10 @@ fn pin2_second_holder_retention() {
     assert_eq!(released.len(), 1, "{verdicts:?}");
     assert_eq!(released[0].operation_id, "op-bf-5");
     // The mmap use observed while both holders were live.
-    assert!(verdicts.contains(&"use-observed".to_string()), "{verdicts:?}");
+    assert!(
+        verdicts.contains(&"use-observed".to_string()),
+        "{verdicts:?}"
+    );
     // Terminal state kept on the line.
     assert_eq!(resolved.lines.len(), 1);
     assert_eq!(resolved.lines[0].state, "released");
@@ -214,10 +219,7 @@ fn pin3_put_before_last_ref_keeps_live() {
         2,
         "{verdicts:?}"
     );
-    assert!(
-        !verdicts.contains(&"released".to_string()),
-        "{verdicts:?}"
-    );
+    assert!(!verdicts.contains(&"released".to_string()), "{verdicts:?}");
     assert_eq!(resolved.lines.len(), 1);
     assert_eq!(resolved.lines[0].state, "live");
     assert!(resolved.lines[0].born);
@@ -429,10 +431,7 @@ fn pin9_scan_disagreement_never_releases() {
     // The object stays LIVE: the scan is not a destroyer.
     assert_eq!(resolved.lines.len(), 1);
     assert_eq!(resolved.lines[0].state, "live");
-    assert!(
-        !verdicts.contains(&"released".to_string()),
-        "{verdicts:?}"
-    );
+    assert!(!verdicts.contains(&"released".to_string()), "{verdicts:?}");
 }
 
 /// Pin 10: a malformed iter line resolves the whole scan
@@ -482,7 +481,10 @@ fn pre_existing_mints_on_use_before_export() {
     ));
     let verdicts = verdicts(&resolved);
     assert_eq!(
-        verdicts.iter().filter(|v| v.as_str() == "use-unknown").count(),
+        verdicts
+            .iter()
+            .filter(|v| v.as_str() == "use-unknown")
+            .count(),
         2,
         "{verdicts:?}"
     );
@@ -553,7 +555,12 @@ fn edge_lifecycle_transitions_terminal() {
         vec![],
     ));
     let cycle = verdicts(&resolved);
-    for want in ["edge-attached", "edge-mapped", "edge-unmapped", "edge-detached"] {
+    for want in [
+        "edge-attached",
+        "edge-mapped",
+        "edge-unmapped",
+        "edge-detached",
+    ] {
         assert!(cycle.contains(&want.to_string()), "{cycle:?}");
     }
     assert_eq!(
