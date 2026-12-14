@@ -346,10 +346,11 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
     buffers.sort_by_key(|obs| obs.ordinal);
     let mut edges: Vec<&EdgeObservation> = input.edges.iter().collect();
     edges.sort_by_key(|obs| obs.ordinal);
-    // Index in-window exports and ioctls for the C3 triple join.
-    let mut exports_by_ino: HashMap<u64, Vec<&BufferObservation>> = HashMap::new();
-    let mut ioctls_by_fd: HashMap<u32, Vec<&BufferObservation>> = HashMap::new();
-    let mut fds_by_fd: HashMap<u32, Vec<&BufferObservation>> = HashMap::new();
+    // Index in-window exports, ioctls, and fd-installs for
+    // the C3 triple join.
+    let mut exports: Vec<&BufferObservation> = Vec::new();
+    let mut ioctls: Vec<&BufferObservation> = Vec::new();
+    let mut fds: Vec<&BufferObservation> = Vec::new();
     for obs in &buffers {
         if !in_window(
             obs.entry_ns,
@@ -361,44 +362,69 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
         }
         match obs.kind {
             MV_BF_EXPORT if obs.token != 0 => {
-                exports_by_ino.entry(obs.ino).or_default().push(*obs);
+                exports.push(*obs);
             }
             MV_BF_IOCTL_ALLOC if obs.result == 0 => {
-                ioctls_by_fd.entry(obs.aux_fd).or_default().push(*obs);
+                ioctls.push(*obs);
             }
             MV_BF_FD_INSTALL => {
-                fds_by_fd.entry(obs.aux_fd).or_default().push(*obs);
+                fds.push(*obs);
             }
             _ => {}
         }
     }
-    // C3 triple confirmation: one ioctl plus one fd-install plus
-    // one tag-1 export, joined ioctl+fd by `fd` and fd+export by
-    // `ino`, unique on both legs. The task id never crosses the
-    // ring, so uniqueness within the window carries the join a
-    // `(tid, fd)` key would carry with it.
+    // C3 triple confirmation: each successful ioctl opens its own
+    // (enter, exit) window; the fd-install joins by `fd` and the
+    // tag-1 export by `ino`, each landing strictly inside that
+    // window, unique on both legs. Per-ioctl windows (not
+    // capture-wide uniqueness) let sequential allocs reuse an
+    // fd: disjoint windows never collide. The task id never
+    // crosses the ring, so two ioctls claiming one fd-install
+    // (overlapping same-fd windows) confirm neither, in the
+    // spirit of the two-candidates ambiguity rule.
     let mut confirmed_exports: HashSet<u64> = HashSet::new();
     let mut confirmed_fds: HashSet<u64> = HashSet::new();
     if !loss {
-        for (fd, fds) in &fds_by_fd {
-            if fds.len() != 1 {
+        // First pass: each ioctl's unique in-window pair.
+        let mut claims: Vec<(u64, u64)> = Vec::new();
+        for ioctl in &ioctls {
+            let in_window = fds
+                .iter()
+                .filter(|fd| {
+                    fd.aux_fd == ioctl.aux_fd
+                        && fd.entry_ns > ioctl.entry_ns
+                        && fd.exit_ns < ioctl.exit_ns
+                })
+                .collect::<Vec<_>>();
+            if in_window.len() != 1 {
                 continue;
             }
-            let fd_obs = fds[0];
-            let Some(ioctls) = ioctls_by_fd.get(fd) else {
-                continue;
-            };
-            if ioctls.len() != 1 {
+            let fd_obs = in_window[0];
+            let in_window = exports
+                .iter()
+                .filter(|ex| {
+                    ex.heap_tag == 1
+                        && ex.ino == fd_obs.ino
+                        && ex.entry_ns > ioctl.entry_ns
+                        && ex.exit_ns < ioctl.exit_ns
+                })
+                .collect::<Vec<_>>();
+            if in_window.len() != 1 {
                 continue;
             }
-            let Some(exports) = exports_by_ino.get(&fd_obs.ino) else {
-                continue;
-            };
-            if exports.len() != 1 || exports[0].heap_tag != 1 {
-                continue;
+            claims.push((in_window[0].ordinal, fd_obs.ordinal));
+        }
+        // Second pass: a fd-install claimed twice (overlapping
+        // same-fd windows) confirms neither claimant.
+        for (ex_ordinal, fd_ordinal) in &claims {
+            let shared = claims
+                .iter()
+                .filter(|(_, fd)| fd == fd_ordinal)
+                .count();
+            if shared == 1 {
+                confirmed_exports.insert(*ex_ordinal);
+                confirmed_fds.insert(*fd_ordinal);
             }
-            confirmed_exports.insert(exports[0].ordinal);
-            confirmed_fds.insert(fd_obs.ordinal);
         }
     }
     let mut lines: HashMap<(u64, u64), LineAccum> = HashMap::new();

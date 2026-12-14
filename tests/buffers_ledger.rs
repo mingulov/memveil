@@ -87,6 +87,16 @@ fn scan_row(ino: u64, size: u64, tag: u16, generation: u64, token: u64) -> ScanR
     }
 }
 
+/// Successful ioctl with a covering (enter, exit) window:
+/// the C3 join needs its fd-install and export strictly
+/// inside. Pins that join a triple build their ioctl here.
+fn ioctl(fd: u32, ordinal: u64) -> BufferObservation {
+    let mut obs = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, fd, 0, ordinal);
+    obs.entry_ns = 900;
+    obs.exit_ns = 2000;
+    obs
+}
+
 fn input(
     buffers: Vec<BufferObservation>,
     edges: Vec<EdgeObservation>,
@@ -134,7 +144,7 @@ fn verdicts(resolved: &memveil::capture::buffer_ledger::ResolvedBuffers) -> Vec<
 fn pin1_shared_origin_alloc_mints_token_one() {
     let resolved = resolve_buffers(&input(
         vec![
-            buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 0),
+            ioctl(9, 0),
             buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1),
             buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 2),
         ],
@@ -160,6 +170,95 @@ fn pin1_shared_origin_alloc_mints_token_one() {
     assert_eq!(resolved.objects[0].object_token, "tok-7");
 }
 
+/// C3 windows: sequential allocs reusing one fd join their own
+/// fd-install and export, because disjoint ioctl windows never
+/// collide (the two-alloc shape).
+#[test]
+fn ioctl_windows_join_despite_fd_reuse() {
+    let mut first = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 2);
+    first.entry_ns = 900;
+    first.exit_ns = 1100;
+    let mut second = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 6);
+    second.entry_ns = 1900;
+    second.exit_ns = 2100;
+    let mut export2 = buffer(MV_BF_EXPORT, 8, 1, 22222, 1, 0, 0, 4);
+    export2.entry_ns = 2000;
+    export2.exit_ns = 2005;
+    let mut fd2 = buffer(MV_BF_FD_INSTALL, 8, 1, 22222, 1, 9, 0, 5);
+    fd2.entry_ns = 2010;
+    fd2.exit_ns = 2015;
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 11111, 1, 0, 0, 0),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 11111, 1, 9, 0, 1),
+            first,
+            buffer(MV_BF_RELEASE, 7, 1, 11111, 1, 0, 0, 3),
+            export2,
+            fd2,
+            second,
+            buffer(MV_BF_RELEASE, 8, 1, 22222, 1, 0, 0, 7),
+        ],
+        vec![],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert_eq!(
+        verdicts
+            .iter()
+            .filter(|v| v.as_str() == "alloc-confirmed")
+            .count(),
+        2,
+        "{verdicts:?}"
+    );
+    assert_eq!(
+        verdicts
+            .iter()
+            .filter(|v| v.as_str() == "born")
+            .count(),
+        2,
+        "{verdicts:?}"
+    );
+    assert_eq!(resolved.lines.len(), 2);
+    for line in &resolved.lines {
+        assert_eq!(line.state, "released");
+        assert!(line.confirmed);
+    }
+}
+
+/// C3 ambiguity: overlapping same-fd ioctl windows claim one
+/// fd-install, so neither confirms (unknown by default).
+#[test]
+fn overlapping_same_fd_windows_confirm_neither() {
+    let mut first = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 2);
+    first.entry_ns = 900;
+    first.exit_ns = 1100;
+    let mut second = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 3);
+    second.entry_ns = 950;
+    second.exit_ns = 1150;
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 11111, 1, 0, 0, 0),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 11111, 1, 9, 0, 1),
+            first,
+            second,
+        ],
+        vec![],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(
+        !verdicts.contains(&"alloc-confirmed".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        verdicts.contains(&"unknown-unjoined-fd".to_string()),
+        "{verdicts:?}"
+    );
+    // The export still births its line; only the triple
+    // confirmation is withheld.
+    assert!(verdicts.contains(&"born".to_string()), "{verdicts:?}");
+}
+
 /// Pin 2: second-holder retention. The first close emits
 /// nothing and the mapping stays valid; release lands only
 /// after the last close (R1).
@@ -171,7 +270,7 @@ fn pin2_second_holder_retention() {
     // proving the mapping, then a single release at the end.
     // No release fact may appear before the last close.
     let buffers = vec![
-        buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 0),
+        ioctl(9, 0),
         buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1),
         buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 2),
         buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 10, 0, 3),
