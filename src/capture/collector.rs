@@ -19218,20 +19218,20 @@ mod tests {
     /// partial plus `None` plus quiescence false, while the
     /// admitted control row asserts the S1 values. Rows that break
     /// two conjuncts by construction (Q4/Q5, Q7/latch) are marked
-    /// coupled. Kills the lost-competitor mutant (R20: a submit
+    /// coupled. Kills the lost-competitor mutant (row-20: a submit
     /// between confirm and the quiesce point fails the fresh
-    /// re-read) and the fexit-straggler mutant (R02-R04: armed
+    /// re-read) and the fexit-straggler mutant (row-02-row-04: armed
     /// fexit families never qualify however quiet).
     #[test]
     fn quiescence_equivalence_requires_every_conjunct() {
-        // R01 hookless: no attempt transport, never eligible.
+        // row-01 hookless: no attempt transport, never eligible.
         let run = QRun::base("s2-hookless");
         let mut h = run;
         h.has_attempt = false;
         let (_tmp, s, _, _) = h.run();
         assert_unsettled("hookless", &s);
 
-        // R02 lifecycle-armed: excluded by Q0 however quiet.
+        // row-02 lifecycle-armed: excluded by Q0 however quiet.
         let mut lc = QRun::base("s2-lifecycle");
         lc.has_lifecycle = true;
         lc.stats = vec![
@@ -19252,7 +19252,7 @@ mod tests {
         let (_tmp, s, _, _) = lc.run();
         assert_unsettled("lifecycle-armed", &s);
 
-        // R03 copy-armed: excluded by Q0 however quiet.
+        // row-03 copy-armed: excluded by Q0 however quiet.
         let mut cp = QRun::base("s2-copy");
         cp.has_copy = true;
         cp.stats = vec![
@@ -19273,20 +19273,20 @@ mod tests {
         let (_tmp, s, _, _) = cp.run();
         assert_unsettled("copy-armed", &s);
 
-        // R04 lifetimes-armed: excluded by Q0 however quiet.
+        // row-04 lifetimes-armed: excluded by Q0 however quiet.
         let mut lt = QRun::base("s2-lifetimes");
         lt.has_lifetimes = true;
         let (_tmp, s, _, _) = lt.run();
         assert_unsettled("lifetimes-armed", &s);
 
-        // R05 detach failed: admission never closed.
+        // row-05 detach failed: admission never closed.
         let mut dt = QRun::base("s2-detach");
         dt.detach_ok = false;
         let (_tmp, s, _, _) = dt.run();
         assert_unsettled("detach-failed", &s);
         assert_eq!(s.stop.reason, "admission close failed");
 
-        // R06 drain busy: the drain's second stats read fails,
+        // row-06 drain busy: the drain's second stats read fails,
         // marking the boundary busy and unproven.
         let mut db = QRun::base("s2-drain-busy");
         db.stats[2] = StatsOut {
@@ -19302,14 +19302,14 @@ mod tests {
         assert_unsettled("drain-busy", &s);
         assert!(s.stop.busy_at_drain);
 
-        // R07 staged residue at the drain snapshot: the boundary
+        // row-07 staged residue at the drain snapshot: the boundary
         // drain ran but left a staged record behind.
         let mut st = QRun::base("s2-staged");
         st.stats[3] = stats_ok(3, 3, 1, 0, 0);
         let (_tmp, s, _, _) = st.run();
         assert_unsettled("drain-staged", &s);
 
-        // R08 unstable cut: the end snapshot never stabilizes.
+        // row-08 unstable cut: the end snapshot never stabilizes.
         let mut uc = QRun::base("s2-unstable");
         let zero = snap_ok(0, 0, 0, 0, 0, 0);
         let alt = snap_ok(4, 0, 4, 0, 0, 0);
@@ -19323,7 +19323,7 @@ mod tests {
         let (_tmp, s, _, _) = uc.run();
         assert_unsettled("unstable-cut", &s);
 
-        // R09 identity-broken cut: observed != emitted +
+        // row-09 identity-broken cut: observed != emitted +
         // submit_fail with clear flags.
         let mut ib = QRun::base("s2-identity");
         let zero = snap_ok(0, 0, 0, 0, 0, 0);
@@ -19332,7 +19332,7 @@ mod tests {
         let (_tmp, s, _, _) = ib.run();
         assert_unsettled("identity-broken", &s);
 
-        // R10 wrap-flag cut: the identity holds but an epoch
+        // row-10 wrap-flag cut: the identity holds but an epoch
         // wrap flag voids the counters.
         let mut wf = QRun::base("s2-wrap");
         let zero = snap_ok(0, 0, 0, 0, 0, 0);
@@ -19341,7 +19341,7 @@ mod tests {
         let (_tmp, s, _, _) = wf.run();
         assert_unsettled("wrap-flag", &s);
 
-        // R11 submit-wrap cut: submit legs unreadable, so exact
+        // row-11 submit-wrap cut: submit legs unreadable, so exact
         // detail accounting is unknown (coupled Q3+Q4).
         let mut sw = QRun::base("s2-submit-wrap");
         let zero = snap_ok(0, 0, 0, 0, 0, 0);
@@ -19351,7 +19351,7 @@ mod tests {
         assert_unsettled("submit-wrap", &s);
         assert!(!s.q_detail.has_loss_count);
 
-        // R12 confirm batch: post-cut activity latches a cause
+        // row-12 confirm batch: post-cut activity latches a cause
         // (coupled Q5+Q7a+Q7b: the batch moves the final past
         // the drain snapshot, and the counters stay coherent so
         // the run finalizes partial instead of unfinalizable).
@@ -19367,7 +19367,7 @@ mod tests {
         let (_tmp, s, _, _) = cb.run();
         assert_unsettled("confirm-batch", &s);
 
-        // R13 incoherent final stats: the re-read contradicts
+        // row-13 incoherent final stats: the re-read contradicts
         // the drain snapshot with no batch to explain it, so the
         // close-out bridge refuses to finalize at all. Louder
         // than partial, and never settled: no session exists to
@@ -19381,7 +19381,7 @@ mod tests {
             "moved-final: no session finalizes"
         );
 
-        // R14 miss re-read moved the attempt term (coupled
+        // row-14 miss re-read moved the attempt term (coupled
         // Q5+Q7c: every attempt move voids the aggregate).
         let mut mm = QRun::base("s2-miss-move");
         mm.use_misses2 = true;
@@ -19394,7 +19394,7 @@ mod tests {
         let (_tmp, s, _, _) = mm.run();
         assert_unsettled("miss-attempt-moved", &s);
 
-        // R15 miss re-read moved a channel term (coupled
+        // row-15 miss re-read moved a channel term (coupled
         // Q5+Q7d).
         let mut mc = QRun::base("s2-miss-channel");
         mc.misses = MissOut {
@@ -19411,33 +19411,33 @@ mod tests {
         let (_tmp, s, _, _) = mc.run();
         assert_unsettled("miss-channel-moved", &s);
 
-        // R16 unreadable fresh counters: the equivalence
+        // row-16 unreadable fresh counters: the equivalence
         // re-read itself fails.
         let mut fc = QRun::base("s2-fresh-counters");
         fc.snaps.truncate(4);
         let (_tmp, s, _, _) = fc.run();
         assert_unsettled("fresh-counters-unreadable", &s);
 
-        // R17 stale fresh stats: the re-read stats disagree
+        // row-17 stale fresh stats: the re-read stats disagree
         // with the confirm final, readable and wrong.
         let mut fs = QRun::base("s2-fresh-stats");
         fs.stats[5] = stats_ok(9, 9, 0, 0, 0);
         let (_tmp, s, _, _) = fs.run();
         assert_unsettled("fresh-stats-stale", &s);
-        // R17b unreadable fresh stats: same gate, no read.
+        // row-17b unreadable fresh stats: same gate, no read.
         let mut fu = QRun::base("s2-fresh-stats-unreadable");
         fu.stats.truncate(5);
         let (_tmp, s, _, _) = fu.run();
         assert_unsettled("fresh-stats-unreadable", &s);
 
-        // R18 fresh staged residue: the re-read finds a staged
+        // row-18 fresh staged residue: the re-read finds a staged
         // record the drain snapshot did not see.
         let mut fg = QRun::base("s2-fresh-staged");
         fg.stats[5] = stats_ok(3, 3, 1, 0, 0);
         let (_tmp, s, _, _) = fg.run();
         assert_unsettled("fresh-staged", &s);
 
-        // R19 equivalence poll batch: a record arrives at the
+        // row-19 equivalence poll batch: a record arrives at the
         // quiesce point itself.
         let mut pb = QRun::base("s2-poll-batch");
         pb.polls = vec![
@@ -19449,7 +19449,7 @@ mod tests {
         let (_tmp, s, _, _) = pb.run();
         assert_unsettled("poll-batch", &s);
 
-        // R20 post-confirm submit: a submit lands between
+        // row-20 post-confirm submit: a submit lands between
         // confirm and the quiesce point, moving the fresh
         // counters past the stored end cut. The lost-competitor
         // row: stored fields alone would pass.
@@ -19459,7 +19459,7 @@ mod tests {
         let (_tmp, s, _, _) = ps.run();
         assert_unsettled("post-confirm-submit", &s);
 
-        // R21 error close: clean end cuts beside an error
+        // row-21 error close: clean end cuts beside an error
         // shutdown read partial plus `None` plus quiescence
         // false. The error path never drains and carries no
         // equivalence call site.
@@ -19495,7 +19495,7 @@ mod tests {
         let s = collector.assemble().expect("assemble");
         assert_unsettled("error-close", &s);
 
-        // R22 admitted control: the clean script settles.
+        // row-22 admitted control: the clean script settles.
         let (_tmp, s, _, _) = QRun::base("s2-control").run();
         assert_eq!(s.stop.outcome, "complete", "control settles");
         assert!(s.stop.quiescence_observed, "control settles");
