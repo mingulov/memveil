@@ -451,19 +451,34 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
             // well-formed rows (entry at most exit) the
             // entry upper bound is implied by the exit
             // bound below, so the slice keeps exact join
-            // semantics; a corrupt row (entry past exit)
-            // drops out of the slice and confirms nothing.
-            // A corrupt ioctl window (entry past exit)
-            // slices empty, never panics.
+            // semantics. A corrupt ioctl window (entry
+            // past exit) slices empty and confirms
+            // nothing, as does a corrupt install whose
+            // entry lands outside the window; an inverted
+            // install with both stamps inside the window
+            // still joins on its entry stamp. The slice
+            // walk stops once ambiguity is established: a
+            // unique install needs the whole slice (a
+            // second match anywhere withholds), but the
+            // second match itself ends the walk, so
+            // overlapping windows cost two visits per
+            // ioctl instead of the whole slice per ioctl.
+            // Outcomes match the full scan exactly (one
+            // confirms, anything else withholds).
             let start = candidates.partition_point(|fd| fd.entry_ns <= ioctl.entry_ns);
             let end = candidates
                 .partition_point(|fd| fd.entry_ns < ioctl.exit_ns)
                 .max(start);
-            candidate_probes += (end - start) as u64;
-            let matched = candidates[start..end]
-                .iter()
-                .filter(|fd| fd.exit_ns < ioctl.exit_ns)
-                .collect::<Vec<_>>();
+            let mut matched: Vec<&&BufferObservation> = Vec::new();
+            for fd in &candidates[start..end] {
+                candidate_probes += 1;
+                if fd.exit_ns < ioctl.exit_ns {
+                    matched.push(fd);
+                    if matched.len() == 2 {
+                        break;
+                    }
+                }
+            }
             if matched.len() != 1 {
                 continue;
             }
@@ -476,17 +491,24 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
             let end = candidates
                 .partition_point(|ex| ex.entry_ns < ioctl.exit_ns)
                 .max(start);
-            candidate_probes += (end - start) as u64;
-            let matched = candidates[start..end]
-                .iter()
-                .filter(|ex| {
-                    ex.heap_tag == 1
-                        && ex.exit_ns < ioctl.exit_ns
-                        && ex.exit_ns < fd_obs.entry_ns
-                        && ex.token == fd_obs.token
-                        && ex.generation == fd_obs.generation
-                })
-                .collect::<Vec<_>>();
+            // Same early stop as the install leg: the
+            // second matching export proves ambiguity and
+            // ends the walk.
+            let mut matched: Vec<&&BufferObservation> = Vec::new();
+            for ex in &candidates[start..end] {
+                candidate_probes += 1;
+                if ex.heap_tag == 1
+                    && ex.exit_ns < ioctl.exit_ns
+                    && ex.exit_ns < fd_obs.entry_ns
+                    && ex.token == fd_obs.token
+                    && ex.generation == fd_obs.generation
+                {
+                    matched.push(ex);
+                    if matched.len() == 2 {
+                        break;
+                    }
+                }
+            }
             if matched.len() != 1 {
                 continue;
             }

@@ -2423,9 +2423,95 @@ fn same_fd_reuse_confirms_all_with_bounded_work() {
     );
 }
 
-/// A corrupt install (entry past exit) confirms nothing:
-/// it drops out of the time slice instead of joining a
-/// triple on its exit stamp alone.
+/// Overlapping same-fd windows withhold all with bounded
+/// work: no ioctl sees a unique install, and the join
+/// stops scanning a window's slice once a second install
+/// proves ambiguity — two visits per ioctl, never the
+/// whole slice per ioctl.
+#[test]
+fn overlapping_fd_reuse_withholds_all_with_bounded_work() {
+    let windows = 2048u64;
+    let mut buffers = Vec::new();
+    for i in 0..windows {
+        // Every install lands inside every window (all
+        // entries past every ioctl entry, all exits before
+        // every ioctl exit), so each slice spans the whole
+        // bucket: without the early stop this shape costs
+        // windows-squared visits.
+        let mut ioctl = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, i);
+        ioctl.entry_ns = i;
+        ioctl.exit_ns = 10_000 + i;
+        let mut export = buffer(MV_BF_EXPORT, 1000 + i, 1, 100_000 + i, 1, 0, 0, 100_000 + i);
+        export.entry_ns = 3000 + i;
+        export.exit_ns = 3010 + i;
+        let mut fd = buffer(
+            MV_BF_FD_INSTALL,
+            1000 + i,
+            1,
+            100_000 + i,
+            1,
+            9,
+            0,
+            200_000 + i,
+        );
+        fd.entry_ns = 3020 + i;
+        fd.exit_ns = 3030 + i;
+        buffers.push(ioctl);
+        buffers.push(export);
+        buffers.push(fd);
+    }
+    let resolved = resolve_buffers(&input(buffers, vec![], vec![]));
+    let got = verdicts(&resolved);
+    let confirmed = got
+        .iter()
+        .filter(|v| v.as_str() == "alloc-confirmed")
+        .count();
+    let born = got.iter().filter(|v| v.as_str() == "born").count();
+    assert_eq!(confirmed, 0, "no window confirms");
+    // Every export is still observed (a birth row each);
+    // withholding means none of them joins a triple.
+    assert_eq!(born, windows as usize, "all exports observed");
+    assert_eq!(resolved.identity_failures, 0);
+    // Two install visits per ioctl: the second matching
+    // install proves ambiguity and stops the slice walk
+    // (the export leg never runs past an ambiguous
+    // install leg).
+    assert_eq!(resolved.candidate_probes, 2 * windows);
+}
+
+/// Ambiguous exports withhold with a bounded second leg:
+/// one window whose install is unique but whose export
+/// repeats withholds while examining only two exports,
+/// never the whole same-ino bucket.
+#[test]
+fn ambiguous_exports_withhold_with_bounded_second_leg() {
+    let mut ioctl = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 0);
+    ioctl.entry_ns = 100;
+    ioctl.exit_ns = 10_000;
+    let mut fd = buffer(MV_BF_FD_INSTALL, 7, 1, 11111, 1, 9, 0, 1);
+    fd.entry_ns = 9000;
+    fd.exit_ns = 9100;
+    let mut buffers = vec![ioctl, fd];
+    for i in 0..64u64 {
+        let mut export = buffer(MV_BF_EXPORT, 7, 1, 11111, 1, 0, 0, 100 + i);
+        export.entry_ns = 200 + i;
+        export.exit_ns = 210 + i;
+        buffers.push(export);
+    }
+    let resolved = resolve_buffers(&input(buffers, vec![], vec![]));
+    let got = verdicts(&resolved);
+    assert!(!got.contains(&"alloc-confirmed".to_string()), "{got:?}");
+    // One install plus two exports: the second matching
+    // export proves ambiguity and stops the slice walk
+    // (without the early stop this shape costs 65).
+    assert_eq!(resolved.candidate_probes, 3);
+}
+
+/// A corrupt install outside the window (entry past the
+/// window's exit) confirms nothing: it drops out of the
+/// time slice instead of joining a triple on its exit
+/// stamp alone. An inverted install with both stamps
+/// inside the window still joins; see the pin below.
 #[test]
 fn corrupt_entry_past_exit_confirms_nothing() {
     let mut ioctl = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 0);
@@ -2443,6 +2529,30 @@ fn corrupt_entry_past_exit_confirms_nothing() {
     let got = verdicts(&resolved);
     assert!(!got.contains(&"alloc-confirmed".to_string()), "{got:?}");
     assert!(got.contains(&"unknown-unjoined-fd".to_string()), "{got:?}");
+}
+
+/// An inverted install with both stamps inside the window
+/// still joins: only the entry stamp slices the bucket,
+/// so a corrupt order inside the window confirms like a
+/// sound row (out-of-window corrupt rows drop out
+/// instead, see the pin above).
+#[test]
+fn inverted_install_inside_window_still_joins() {
+    let mut ioctl = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 0);
+    ioctl.entry_ns = 100;
+    ioctl.exit_ns = 190;
+    let mut export = buffer(MV_BF_EXPORT, 7, 1, 11111, 1, 0, 0, 1);
+    export.entry_ns = 101;
+    export.exit_ns = 105;
+    // Entry past exit, but both stamps inside the window:
+    // the entry stamp slices in and the exit stamp passes
+    // the filter, so the triple still confirms.
+    let mut fd = buffer(MV_BF_FD_INSTALL, 7, 1, 11111, 1, 9, 0, 2);
+    fd.entry_ns = 150;
+    fd.exit_ns = 140;
+    let resolved = resolve_buffers(&input(vec![ioctl, export, fd], vec![], vec![]));
+    let got = verdicts(&resolved);
+    assert!(got.contains(&"alloc-confirmed".to_string()), "{got:?}");
 }
 
 /// A corrupt ioctl window (entry past exit) slices empty:
