@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Buffers ledger pins (§13 pins 1-10): the classifier contract
+//! as failing-before-producer tests, each with its named killer.
+//!
+//! Killer index (K-series, unit-level; each killer is a named
+//! transformation whose kill assertion the pin must trip):
+//! K1 `drop-fd-join`, K2 `release-on-first-close`, K3
+//! `put-as-destruction`, K4 `attach-moves-object`, K5
+//! `result-ignored`, K6 `udmabuf-promoted`, K7 `count-verdict`,
+//! K8 `recycle-merges-tags`, K9 `scan-releases`, K10
+//! `skip-malformed`. (K11 `dma-pairing-reference` trips the
+//! birth ban in `tests/buffers_ban.rs`.)
+
+use memveil::capture::buffer_ledger::{
+    BufferObservation, BuffersInput, EdgeObservation, ScanInput, ScanRowInput, resolve_buffers,
+};
+use memveil_ebpf_common::{
+    MV_BF_ATTACH, MV_BF_DETACH, MV_BF_EXPORT, MV_BF_FD_INSTALL, MV_BF_GET, MV_BF_IOCTL_ALLOC,
+    MV_BF_MAP, MV_BF_MMAP, MV_BF_PUT, MV_BF_RELEASE, MV_BF_UNMAP,
+};
+
+fn buffer(
+    kind: u16,
+    token: u64,
+    generation: u64,
+    ino: u64,
+    heap_tag: u16,
+    aux_fd: u32,
+    result: i32,
+    ordinal: u64,
+) -> BufferObservation {
+    BufferObservation {
+        epoch: 1,
+        token,
+        generation,
+        ino,
+        heap_tag,
+        pre_existing: false,
+        kind,
+        aux_fd,
+        entry_ns: 1000 + ordinal * 10,
+        exit_ns: 1005 + ordinal * 10,
+        result,
+        seq: ordinal,
+        ordinal,
+    }
+}
+
+fn edge(
+    kind: u16,
+    edge_token: u64,
+    token: u64,
+    generation: u64,
+    ino: u64,
+    heap_tag: u16,
+    dynamic: bool,
+    result: i32,
+    ordinal: u64,
+) -> EdgeObservation {
+    EdgeObservation {
+        epoch: 1,
+        edge_token,
+        token,
+        generation,
+        ino,
+        heap_tag,
+        dynamic,
+        pre_existing: false,
+        kind,
+        entry_ns: 2000 + ordinal * 10,
+        exit_ns: 2005 + ordinal * 10,
+        result,
+        seq: ordinal,
+        ordinal,
+    }
+}
+
+fn scan_row(ino: u64, size: u64, tag: u16, generation: u64, token: u64) -> ScanRowInput {
+    ScanRowInput {
+        ino,
+        size,
+        tag,
+        generation,
+        token,
+    }
+}
+
+fn input(
+    buffers: Vec<BufferObservation>,
+    edges: Vec<EdgeObservation>,
+    scans: Vec<ScanInput>,
+) -> BuffersInput {
+    BuffersInput {
+        buffers,
+        edges,
+        scans,
+        scan_failed: false,
+        edge_exhaustion: false,
+        window_start_ns: 0,
+        window_end_ns: 1_000_000,
+        transport_loss: false,
+        close_ok: true,
+    }
+}
+
+fn complete_scan(rows: Vec<ScanRowInput>) -> ScanInput {
+    ScanInput {
+        rows,
+        complete: true,
+        dropped_lines: 0,
+    }
+}
+
+fn verdicts(resolved: &memveil::capture::buffer_ledger::ResolvedBuffers) -> Vec<String> {
+    resolved
+        .facts
+        .iter()
+        .map(|fact| fact.direction.clone())
+        .collect()
+}
+
+/// Pin 1: shared-origin alloc mints `(token, 1)` with tag 1
+/// (system) — export+fd+ioctl joined by (fd, window).
+/// Killer K1 `drop-fd-join`: feed export+ioctl without
+/// fd-install ⇒ this pin must fail (no triple join, no mint).
+#[test]
+fn pin1_shared_origin_alloc_mints_token_one() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 0),
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    assert_eq!(resolved.lines.len(), 1);
+    let line = &resolved.lines[0];
+    assert_eq!((line.token, line.generation), (7, 1));
+    assert_eq!(line.heap_tag, 1);
+    assert!(line.born);
+    assert!(line.confirmed);
+    assert_eq!(line.state, "live");
+    let verdicts = verdicts(&resolved);
+    assert!(verdicts.contains(&"born".to_string()), "{verdicts:?}");
+    assert!(
+        verdicts.contains(&"alloc-confirmed".to_string()),
+        "{verdicts:?}"
+    );
+    // The object persists with a live lifecycle.
+    assert_eq!(resolved.objects.len(), 1);
+    assert_eq!(resolved.objects[0].lifecycle_status, "live");
+    assert_eq!(resolved.objects[0].object_token, "tok-7");
+}
+
+/// Pin 2: second-holder retention. The first close emits
+/// nothing and the mapping stays valid; release lands only
+/// after the last close (R1).
+/// Killer K2 `release-on-first-close`: move release to the
+/// first close ⇒ this pin must fail.
+#[test]
+fn pin2_second_holder_retention() {
+    // Two fd-installs (two holders via SCM_RIGHTS), one mmap
+    // proving the mapping, then a single release at the end.
+    // No release fact may appear before the last close.
+    let buffers = vec![
+        buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 0),
+        buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1),
+        buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 2),
+        buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 10, 0, 3),
+        buffer(MV_BF_MMAP, 7, 1, 12345, 1, 0, 0, 4),
+        buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 5),
+    ];
+    let resolved = resolve_buffers(&input(buffers, vec![], vec![]));
+    let verdicts = verdicts(&resolved);
+    // Exactly one release verdict, and it is the last
+    // buffer-transition verdict in ordinal order.
+    let released: Vec<_> = resolved
+        .facts
+        .iter()
+        .filter(|fact| fact.direction == "released")
+        .collect();
+    assert_eq!(released.len(), 1, "{verdicts:?}");
+    assert_eq!(released[0].operation_id, "op-bf-5");
+    // The mmap use observed while both holders were live.
+    assert!(verdicts.contains(&"use-observed".to_string()), "{verdicts:?}");
+    // Terminal state kept on the line.
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(resolved.lines[0].state, "released");
+}
+
+/// Pin 3: importer `put` before last-ref is not destruction.
+/// A put without release keeps LIVE; an fd close emits
+/// nothing (no wire row, so no fact).
+/// Killer K3 `put-as-destruction`: treat importer put as
+/// destruction ⇒ this pin must fail.
+#[test]
+fn pin3_put_before_last_ref_keeps_live() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_GET, 7, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_PUT, 7, 1, 12345, 1, 0, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert_eq!(
+        verdicts
+            .iter()
+            .filter(|v| v.as_str() == "importer-ref")
+            .count(),
+        2,
+        "{verdicts:?}"
+    );
+    assert!(
+        !verdicts.contains(&"released".to_string()),
+        "{verdicts:?}"
+    );
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(resolved.lines[0].state, "live");
+    assert!(resolved.lines[0].born);
+}
+
+/// Pin 4: `attach` ≠ transfer. The edge mints; the object
+/// state stays unchanged (R2).
+/// Killer K4 `attach-moves-object`: attach mutates object
+/// state ⇒ this pin must fail.
+#[test]
+fn pin4_attach_mints_edge_object_unchanged() {
+    let resolved = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![edge(MV_BF_ATTACH, 11, 7, 1, 12345, 1, false, 0, 1)],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(
+        verdicts.contains(&"edge-attached".to_string()),
+        "{verdicts:?}"
+    );
+    assert_eq!(resolved.edges.len(), 1);
+    assert_eq!(resolved.edges[0].edge_token, 11);
+    assert_eq!(resolved.edges[0].state, "attached");
+    assert!(!resolved.edges[0].is_dynamic);
+    // The object line is untouched by the attach: still born
+    // live, no release, no state change.
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(resolved.lines[0].state, "live");
+    assert!(resolved.lines[0].born);
+}
+
+/// Pin 5: `mmap` ≠ success and `map` ≠ success. Result -1
+/// yields USE-FAILED / MAP-FAILED with the object/edge live
+/// (R3).
+/// Killer K5 `result-ignored`: read mmap -1 / NULL map as
+/// success ⇒ this pin must fail.
+#[test]
+fn pin5_result_bit_is_the_verdict() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_MMAP, 7, 1, 12345, 1, 0, -1, 1),
+        ],
+        vec![
+            edge(MV_BF_ATTACH, 11, 7, 1, 12345, 1, false, 0, 2),
+            edge(MV_BF_MAP, 11, 11, 1, 12345, 1, false, -1, 3),
+        ],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(verdicts.contains(&"use-failed".to_string()), "{verdicts:?}");
+    assert!(
+        !verdicts.contains(&"use-observed".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        verdicts.contains(&"edge-map-failed".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        !verdicts.contains(&"edge-mapped".to_string()),
+        "{verdicts:?}"
+    );
+    // Both the object and the edge stay live.
+    assert_eq!(resolved.lines[0].state, "live");
+    assert_eq!(resolved.edges[0].state, "attached");
+}
+
+/// Pin 6: the generic-nonshared negative stays negative.
+/// A udmabuf-shape birth (tag 0) yields zero positives.
+/// Killer K6 `udmabuf-promoted`: promote a tag-0 row to tag
+/// 1 ⇒ this pin must fail.
+#[test]
+fn pin6_udmabuf_stays_negative() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 99999, 0, 0, 0, 0),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 99999, 0, 12, 0, 1),
+            buffer(MV_BF_MMAP, 7, 1, 99999, 0, 0, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    // Zero positives: no born, no confirmed, no use-observed
+    // on the tag-0 lineage... except the mmap success itself
+    // (USE is about the operation, not the origin).
+    assert!(!verdicts.contains(&"born".to_string()), "{verdicts:?}");
+    assert!(
+        !verdicts.contains(&"alloc-confirmed".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        verdicts.contains(&"unknown-origin".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(!resolved.lines[0].born);
+    assert!(!resolved.lines[0].confirmed);
+    assert_eq!(resolved.lines[0].state, "unknown");
+}
+
+/// Pin 7: refcount-only signal is insufficient. A count-only
+/// input (ioctl requests without any fd/export birth) yields
+/// unknown everywhere (R4, pinned negative).
+/// Killer K7 `count-verdict`: count-only input yields a
+/// positive ⇒ this pin must fail.
+#[test]
+fn pin7_count_only_input_yields_no_positive() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 0),
+            buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 10, 0, 1),
+        ],
+        vec![],
+        vec![],
+    ));
+    // No birth, no line, no positive of any kind.
+    assert!(resolved.lines.is_empty());
+    assert!(resolved.objects.is_empty());
+    assert!(resolved.facts.is_empty());
+    assert!(resolved.edges.is_empty());
+}
+
+/// Pin 8: ino-reuse mints `(token, gen+1)` same-tag; a tag
+/// change mints fresh; the old generation keeps terminal state.
+/// Killer K8 `recycle-merges-tags`: same-ino cross-tag export
+/// reuses the token ⇒ this pin must fail.
+#[test]
+fn pin8_ino_reuse_mints_per_tag() {
+    // Same-tag recycle: (7,1) released, then (7,2) reborn.
+    let same_tag = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_EXPORT, 7, 2, 12345, 1, 0, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    assert_eq!(same_tag.lines.len(), 2);
+    let gen1 = same_tag
+        .lines
+        .iter()
+        .find(|line| line.generation == 1)
+        .expect("gen 1 kept");
+    let gen2 = same_tag
+        .lines
+        .iter()
+        .find(|line| line.generation == 2)
+        .expect("gen 2 minted");
+    assert_eq!(gen1.token, 7);
+    assert_eq!(gen1.state, "released");
+    assert_eq!(gen2.token, 7);
+    assert_eq!(gen2.state, "live");
+    // Cross-tag recycle: (7,1) released, then a FRESH token
+    // (9,1) — never (7,2).
+    let cross_tag = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_EXPORT, 9, 1, 12345, 0, 0, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    assert_eq!(cross_tag.lines.len(), 2);
+    assert!(
+        cross_tag
+            .lines
+            .iter()
+            .any(|line| line.token == 9 && line.generation == 1),
+        "cross-tag mints fresh: {:?}",
+        cross_tag.lines
+    );
+    assert!(
+        !cross_tag
+            .lines
+            .iter()
+            .any(|line| line.token == 7 && line.generation == 2),
+        "cross-tag never reuses: {:?}",
+        cross_tag.lines
+    );
+    let old = cross_tag
+        .lines
+        .iter()
+        .find(|line| line.token == 7)
+        .expect("old lineage kept");
+    assert_eq!(old.state, "released");
+}
+
+/// Pin 9: scan disagreement never releases. C26 yields a
+/// DISAGREE row with the object LIVE (R6, scan≠destroyer).
+/// Killer K9 `scan-releases`: C26 input releases the object
+/// ⇒ this pin must fail.
+#[test]
+fn pin9_scan_disagreement_never_releases() {
+    let resolved = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![],
+        // A complete scan that omits the live line's ino.
+        vec![complete_scan(vec![scan_row(77777, 4096, 1, 3, 5)])],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(
+        verdicts.contains(&"scan-disagree".to_string()),
+        "{verdicts:?}"
+    );
+    // The object stays LIVE: the scan is not a destroyer.
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(resolved.lines[0].state, "live");
+    assert!(
+        !verdicts.contains(&"released".to_string()),
+        "{verdicts:?}"
+    );
+}
+
+/// Pin 10: a malformed iter line resolves the whole scan
+/// UNKNOWN (C29, never a skipped line).
+/// Killer K10 `skip-malformed`: skip the line and mark the
+/// scan complete ⇒ this pin must fail.
+#[test]
+fn pin10_malformed_line_voids_whole_scan() {
+    let resolved = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![],
+        vec![ScanInput {
+            rows: vec![scan_row(12345, 8192, 1, 1, 7)],
+            complete: true,
+            dropped_lines: 1,
+        }],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(
+        verdicts.contains(&"scan-parse-failed-unknown".to_string()),
+        "{verdicts:?}"
+    );
+    // No agreement from a parse-failed scan, even though the
+    // surviving row matches the line exactly.
+    assert!(
+        !verdicts.contains(&"scan-agree".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        !verdicts.contains(&"scan-disagree".to_string()),
+        "{verdicts:?}"
+    );
+}
+
+/// Use-before-export: mmap/get/attach on an unknown `ino`
+/// mint a pre-existing line (bit0) with unknown size (C7/C11/C15).
+#[test]
+fn pre_existing_mints_on_use_before_export() {
+    let mut mmap = buffer(MV_BF_MMAP, 7, 1, 12345, 0, 0, 0, 0);
+    mmap.pre_existing = true;
+    let mut get = buffer(MV_BF_GET, 8, 1, 23456, 1, 0, 0, 1);
+    get.pre_existing = true;
+    let resolved = resolve_buffers(&input(
+        vec![mmap, get],
+        vec![edge(MV_BF_ATTACH, 11, 9, 1, 34567, 1, false, 0, 2)],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert_eq!(
+        verdicts.iter().filter(|v| v.as_str() == "use-unknown").count(),
+        2,
+        "{verdicts:?}"
+    );
+    assert!(
+        verdicts.contains(&"edge-attached-pre-existing".to_string()),
+        "{verdicts:?}"
+    );
+    assert_eq!(resolved.lines.len(), 3);
+    for line in &resolved.lines {
+        assert_eq!(line.state, "pre-existing");
+        assert_eq!(line.size_bytes, None);
+        assert!(!line.born);
+    }
+}
+
+/// Exhaustion rule: clear-bit attaches resolve UNKNOWN under
+/// pending-table exhaustion (never static), while set-bit
+/// attaches still attach.
+#[test]
+fn exhaustion_window_downgrades_clear_bit_attaches() {
+    let mut clean = input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![
+            edge(MV_BF_ATTACH, 11, 7, 1, 12345, 1, false, 0, 1),
+            edge(MV_BF_ATTACH, 12, 7, 1, 12345, 1, true, 0, 2),
+        ],
+        vec![],
+    );
+    let resolved = resolve_buffers(&clean);
+    assert!(
+        verdicts(&resolved).contains(&"edge-attached".to_string()),
+        "clear-bit attaches when clean"
+    );
+    clean.edge_exhaustion = true;
+    let exhausted = resolve_buffers(&clean);
+    let verdicts = verdicts(&exhausted);
+    assert!(
+        verdicts.contains(&"unknown-edge-exhaustion".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        !verdicts.contains(&"edge-attached".to_string()),
+        "{verdicts:?}"
+    );
+    // The set bit proves consumption and still attaches.
+    assert!(
+        verdicts.contains(&"edge-attached-dynamic".to_string()),
+        "{verdicts:?}"
+    );
+}
+
+/// Edge lifecycle: attach → map → unmap → detach transitions
+/// one edge terminal (kept), with detach/map/unmap on unknown
+/// edges resolving UNKNOWN with `edge_without_edge`.
+#[test]
+fn edge_lifecycle_transitions_terminal() {
+    let resolved = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![
+            edge(MV_BF_ATTACH, 11, 7, 1, 12345, 1, false, 0, 1),
+            edge(MV_BF_MAP, 11, 11, 1, 12345, 1, false, 0, 2),
+            edge(MV_BF_UNMAP, 11, 11, 1, 12345, 1, false, 0, 3),
+            edge(MV_BF_DETACH, 11, 11, 1, 12345, 1, false, 0, 4),
+            edge(MV_BF_MAP, 0, 0, 0, 12345, 1, false, 0, 5),
+            edge(MV_BF_UNMAP, 0, 0, 0, 12345, 1, false, 0, 6),
+            edge(MV_BF_DETACH, 0, 0, 0, 12345, 1, false, 0, 7),
+        ],
+        vec![],
+    ));
+    let cycle = verdicts(&resolved);
+    for want in ["edge-attached", "edge-mapped", "edge-unmapped", "edge-detached"] {
+        assert!(cycle.contains(&want.to_string()), "{cycle:?}");
+    }
+    assert_eq!(
+        cycle
+            .iter()
+            .filter(|v| v.as_str() == "unknown-edge-without-edge")
+            .count(),
+        3,
+        "{cycle:?}"
+    );
+    assert_eq!(resolved.edges.len(), 1);
+    assert_eq!(resolved.edges[0].state, "detached");
+    // Detach on the now-closed edge is likewise unknown.
+    let again = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![
+            edge(MV_BF_ATTACH, 11, 7, 1, 12345, 1, false, 0, 1),
+            edge(MV_BF_DETACH, 11, 11, 1, 12345, 1, false, 0, 2),
+            edge(MV_BF_DETACH, 11, 11, 1, 12345, 1, false, 0, 3),
+        ],
+        vec![],
+    ));
+    let again_verdicts = verdicts(&again);
+    assert!(
+        again_verdicts.contains(&"unknown-edge-without-edge".to_string()),
+        "{again_verdicts:?}"
+    );
+}
+
+/// Scan agreement: a complete scan row on a live line agrees
+/// (C24, size authoritative from the scan); on a released
+/// line it agrees terminal without re-living (C27); unknown
+/// inos stay scan-only without merging (C25).
+#[test]
+fn scan_agreement_per_ino() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_EXPORT, 8, 1, 23456, 1, 0, 0, 1),
+            buffer(MV_BF_RELEASE, 8, 1, 23456, 1, 0, 0, 2),
+        ],
+        vec![],
+        vec![complete_scan(vec![
+            scan_row(12345, 8192, 1, 1, 7),
+            scan_row(23456, 4096, 1, 1, 8),
+            scan_row(99999, 4096, 0, 0, 0),
+        ])],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(verdicts.contains(&"scan-agree".to_string()), "{verdicts:?}");
+    assert!(
+        verdicts.contains(&"scan-agree-terminal".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(verdicts.contains(&"scan-only".to_string()), "{verdicts:?}");
+    // Sizes are authoritative from the scan only.
+    let live = resolved
+        .lines
+        .iter()
+        .find(|line| line.ino == 12345)
+        .expect("live line");
+    assert_eq!(live.size_bytes, Some(8192));
+    // The released line never re-lives.
+    let terminal = resolved
+        .lines
+        .iter()
+        .find(|line| line.ino == 23456)
+        .expect("terminal line");
+    assert_eq!(terminal.state, "released");
+    // The scan-only ino never merges into a line.
+    assert_eq!(resolved.lines.len(), 2);
+}
