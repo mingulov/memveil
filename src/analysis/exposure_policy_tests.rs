@@ -340,9 +340,13 @@ fn strip_commitment(snapshot: &str) -> String {
 }
 
 /// Seal session JSON with a version-2 commitment through the
-/// product encoder. The preset pins the version-2 bytes on both
-/// sides of the version-3 cutover.
+/// product encoder. Any carried commitment strips first: the
+/// fixture re-mint carries v3, and the version-2 bytes do not
+/// bind it. The preset pins the version-2 bytes on both sides
+/// of the version-3 cutover.
 fn mint_v2_sealed(session_text: &str) -> String {
+    let stripped = strip_commitment(session_text);
+    let session_text = stripped.as_str();
     let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
     session.commitment.version = "2".to_string();
     let bytes = canonical_commitment(&session).expect("v2 bytes encode");
@@ -351,10 +355,9 @@ fn mint_v2_sealed(session_text: &str) -> String {
 }
 
 /// Test-local version-3 suffix mirroring the frozen byte table:
-/// the product encoder grows the real one at implementation, and
-/// the cross-check there pins the two byte-identical. Unused
-/// until that commit.
-#[allow(dead_code)]
+/// the detail channel renders through the same channel body the
+/// product encoder uses (status, loss, scope, reason, evidence
+/// refs), and the cross-check below pins the two byte-identical.
 fn v3_suffix(session: &Session) -> String {
     fn raw(text: &str) -> &str {
         assert!(
@@ -369,17 +372,24 @@ fn v3_suffix(session: &Session) -> String {
     } else {
         "null".to_string()
     };
+    let refs = detail
+        .evidence_refs
+        .iter()
+        .map(|item| format!("\"{}\"", raw(item)))
+        .collect::<Vec<_>>()
+        .join(",");
     let baseline = if session.has_baseline_start_ns {
         format!("\"{}\"", session.baseline_start_ns)
     } else {
         "null".to_string()
     };
     format!(
-        ",\"detail\":{{\"status\":\"{}\",\"loss_count\":{},\"scope\":\"{}\",\"reason\":\"{}\"}},\"baseline\":{},\"session_id\":\"{}\",\"schema_version\":\"0.3.2\"}}",
+        ",\"detail\":{{\"status\":\"{}\",\"loss_count\":{},\"scope\":\"{}\",\"reason\":\"{}\",\"evidence_refs\":[{}]}},\"baseline\":{},\"session_id\":\"{}\",\"schema_version\":\"0.3.2\"}}",
         raw(&detail.status),
         loss,
         raw(&detail.scope),
         raw(&detail.reason),
+        refs,
         baseline,
         raw(&session.session_id),
     )
@@ -388,9 +398,9 @@ fn v3_suffix(session: &Session) -> String {
 /// Seal snapshot bytes with a test-minted version-3 commitment:
 /// strip any carried commitment, bump the session line, compute
 /// version-2 bytes through the product encoder plus the
-/// test-local version-3 suffix, and inject the digest. Unused
-/// until the implementation commit.
-#[allow(dead_code)]
+/// test-local version-3 suffix, and inject the digest. The
+/// cross-check below pins this mint byte-identical to the
+/// product version-3 encoder.
 fn mint_v3_sealed(snapshot: &str) -> String {
     let stripped = strip_commitment(snapshot);
     let (open, end) = snapshot_session_span(&stripped);
@@ -694,11 +704,8 @@ fn policy_tamper_window_never_upgrades() {
     );
     // Arm 2: widen the session window end (the window-open
     // line disambiguates the capture window from the row).
-    // The fixed rows cannot cover the stretched window, so
-    // the twin binds but reads inconclusive on the detail
-    // gap; the widening defeats its own upgrade. At C3 the
-    // twin refuses instead (the dispatch checks the covered
-    // window end); both shapes satisfy no-upgrade.
+    // The window bounds are committed, so the twin refuses
+    // at the commitment before coverage is judged.
     let session_anchor = "      \"window\": {\n        \"start_ns\": \"1000000000\",\n        \"end_ns\": \"4000000000\"";
     anchor_once(&control, session_anchor);
     let session_wide = control.replacen(
@@ -789,15 +796,13 @@ fn commitment_mismatch_refuses_policy_binding() {
 /// unsealed twin reports neither bit, and an unsealed input
 /// never satisfies the rule gate.
 ///
-/// The sealed arm is runtime-minted v2 (the committed
-/// fixture re-mint lands with the implementation); the gate
-/// arm pins Satisfied-requires-commitment for future wiring.
+/// The sealed arm is runtime-minted v3 over the stripped
+/// fixture (the committed fixture re-mint carries the same v3
+/// bytes); the gate arm pins Satisfied-requires-commitment for
+/// future wiring.
 #[test]
 fn sealed_control_fixture_commitment_verified() {
-    let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
-    let session_text = SEALED_SNAPSHOT[open..end].to_string();
-    let sealed = mint_v2_sealed(&session_text);
-    let control = replace_session(SEALED_SNAPSHOT, &sealed);
+    let control = mint_v3_sealed(SEALED_SNAPSHOT);
     let report = verify_sealed_snapshot(&control).expect("minted control verifies");
     assert!(report.verified());
     assert!(report.commitment_verified());
@@ -813,6 +818,28 @@ fn sealed_control_fixture_commitment_verified() {
         rule_outcome_with_facts(false, "complete_for_scope", Some(0), true, &full, &covering),
         RuleOutcome::Satisfied
     );
+}
+
+/// Version-3 canonical bytes golden: the product encoder
+/// matches the frozen byte table exactly (the test-local
+/// version-2 bytes plus the version-3 suffix), over the
+/// stripped sealed control.
+#[test]
+fn commitment_v3_bytes_match_frozen_table() {
+    let stripped = strip_commitment(SEALED_SNAPSHOT);
+    let (open, end) = snapshot_session_span(&stripped);
+    let session_text = stripped[open..end].to_string();
+    let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
+    session.commitment.version = "2".to_string();
+    let v2 = canonical_commitment(&session).expect("v2 bytes encode");
+    assert!(v2.starts_with("{\"v\":\"2\","), "v2 prefix shape");
+    assert!(v2.ends_with('}'), "v2 object shape");
+    let mut expected = v2.replacen("{\"v\":\"2\",", "{\"v\":\"3\",", 1);
+    expected.pop();
+    expected.push_str(&v3_suffix(&session));
+    session.commitment.version = "3".to_string();
+    let product = canonical_commitment(&session).expect("v3 bytes encode");
+    assert_eq!(product, expected);
 }
 
 /// Obligation policy over one source and class: the awaited
@@ -849,23 +876,16 @@ fn obligation_policy(
 /// no `within` limit; the legacy unsettled twin reads
 /// inconclusive; a measured duration overrun violates; the
 /// sealed-path unmeasured elapsed reads inconclusive with a
-/// missing-elapsed detail. No label is recorded for the
-/// conforms arm at RED time: the commitment bit it needs
-/// does not exist yet.
+/// missing-elapsed detail.
 #[test]
 fn obligation_absence_requires_commitment_verified() {
-    // RED arm: the settled specimen's commitment bit.
-    let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
-    let session_text = SEALED_SNAPSHOT[open..end].to_string();
-    let sealed = mint_v2_sealed(&session_text);
-    let control = replace_session(SEALED_SNAPSHOT, &sealed);
+    // The settled specimen's commitment bit, runtime-minted v3.
+    let control = mint_v3_sealed(SEALED_SNAPSHOT);
     let report = verify_sealed_snapshot(&control).expect("settled specimen verifies");
     assert!(report.verified());
     assert!(report.commitment_verified());
     // Conforms shape (white-box): a past-status object with
-    // a within-limit miss on a settled scope. C1 observes
-    // `conforms`; the label assertion lands with the C3
-    // commitment gate.
+    // a within-limit miss on a sealed, settled scope.
     let policy = obligation_policy(SOURCE, "queue", "created", None, 1);
     let input = input_bundle(
         true,
@@ -874,7 +894,8 @@ fn obligation_absence_requires_commitment_verified() {
         vec![],
         vec![object("tok-miss", "live")],
     );
-    let _outcome = evaluate(&policy, &input).expect("conforms shape evaluates");
+    let outcome = evaluate(&policy, &input).expect("conforms shape evaluates");
+    assert_eq!(only(&outcome.results).result, "conforms");
     // Legacy twin: the same shape unsettled reads
     // inconclusive, frozen because status hits need
     // absence-proved.

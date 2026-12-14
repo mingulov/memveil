@@ -133,6 +133,13 @@ fn source_state(status: &str, present: bool, quality_usable: bool) -> SourceStat
 
 /// Evaluate the metadata gate over a snapshot's settlement state.
 ///
+/// Test-only: no production caller passes a seal bit here, so
+/// this gate can authorize no absence claim; absence derives
+/// through VerifiedScope::attest from the commitment-verified
+/// bit, and any future wiring through this gate or
+/// rule_outcome_with_facts passes that commitment outcome,
+/// never the v1 bit.
+///
 /// `required` carries one `(source_id, status, present,
 /// quality_usable)` tuple per required source, where
 /// `quality_usable` is true when at least one quality channel

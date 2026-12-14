@@ -47,6 +47,14 @@ pub const SESSION_SCHEMA_VERSION_FILTERED: &str = "0.1.5";
 pub const SESSION_SCHEMA_VERSION_EXPOSURE: &str = "0.3.0";
 /// Combined session schema with journal and exposure blocks.
 pub const SESSION_SCHEMA_VERSION_COMBINED: &str = "0.3.1";
+/// Session schema with committed-byte integrity (commitment v3).
+pub const SESSION_SCHEMA_VERSION_INTEGRITY_V3: &str = "0.1.6";
+/// Session schema with an optional nameless device filter (commitment v3).
+pub const SESSION_SCHEMA_VERSION_FILTERED_V3: &str = "0.1.7";
+/// Session schema with the exposure block (commitment v3).
+pub const SESSION_SCHEMA_VERSION_EXPOSURE_V3: &str = "0.3.2";
+/// Combined session schema with journal and exposure blocks (commitment v3).
+pub const SESSION_SCHEMA_VERSION_COMBINED_V3: &str = "0.3.3";
 /// Exposure coverage entries per session.
 pub const MAX_EXPOSURE_SOURCES: usize = 64;
 /// Live exposure objects per session.
@@ -67,7 +75,7 @@ pub const SESSION_SCHEMA_VERSION_PREV2: &str = "0.1.1";
 /// Every accepted session schema version, journal included: the
 /// single table behind version admission. Adding a version extends
 /// this table; no call site may list versions by hand.
-pub const ACCEPTED_SESSION_VERSIONS: [&str; 8] = [
+pub const ACCEPTED_SESSION_VERSIONS: [&str; 12] = [
     SESSION_SCHEMA_VERSION_PREV2,
     SESSION_SCHEMA_VERSION_PREV,
     SESSION_SCHEMA_VERSION,
@@ -75,6 +83,10 @@ pub const ACCEPTED_SESSION_VERSIONS: [&str; 8] = [
     SESSION_SCHEMA_VERSION_FILTERED,
     SESSION_SCHEMA_VERSION_EXPOSURE,
     SESSION_SCHEMA_VERSION_COMBINED,
+    SESSION_SCHEMA_VERSION_INTEGRITY_V3,
+    SESSION_SCHEMA_VERSION_FILTERED_V3,
+    SESSION_SCHEMA_VERSION_EXPOSURE_V3,
+    SESSION_SCHEMA_VERSION_COMBINED_V3,
     JOURNAL_SCHEMA_VERSION,
 ];
 
@@ -2682,7 +2694,9 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             "relations need schema 0.1.2",
         ));
     }
-    if out_version == SESSION_SCHEMA_VERSION_COMBINED {
+    if out_version == SESSION_SCHEMA_VERSION_COMBINED
+        || out_version == SESSION_SCHEMA_VERSION_COMBINED_V3
+    {
         // The combined envelope carries both blocks; the
         // single-block exclusivity rules below do not apply
         // to it.
@@ -2696,7 +2710,10 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         if (out_version == JOURNAL_SCHEMA_VERSION) != out.has_journal {
             return Err(ValidationError::new("journal", "requires schema 0.2.0"));
         }
-        if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE) != out.has_exposure {
+        if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE
+            || out_version == SESSION_SCHEMA_VERSION_EXPOSURE_V3)
+            != out.has_exposure
+        {
             return Err(ValidationError::new("exposure", "requires schema 0.3.0"));
         }
     }
@@ -2704,6 +2721,8 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         && out.integrity.has_exposure_fact
         && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
         && out_version != SESSION_SCHEMA_VERSION_COMBINED
+        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
+        && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
     {
         return Err(ValidationError::new(
             "capture.integrity.kinds",
@@ -2724,6 +2743,10 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         && out_version != SESSION_SCHEMA_VERSION_FILTERED
         && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
         && out_version != SESSION_SCHEMA_VERSION_COMBINED
+        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY_V3
+        && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
+        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
+        && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
         && out_version != JOURNAL_SCHEMA_VERSION
     {
         return Err(ValidationError::new(
@@ -2734,6 +2757,9 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     if (out_version == SESSION_SCHEMA_VERSION_INTEGRITY
         || out_version == SESSION_SCHEMA_VERSION_EXPOSURE
         || out_version == SESSION_SCHEMA_VERSION_COMBINED
+        || out_version == SESSION_SCHEMA_VERSION_INTEGRITY_V3
+        || out_version == SESSION_SCHEMA_VERSION_EXPOSURE_V3
+        || out_version == SESSION_SCHEMA_VERSION_COMBINED_V3
         || out_version == JOURNAL_SCHEMA_VERSION)
         && !out.has_integrity
     {
@@ -2750,13 +2776,20 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         && out_version != SESSION_SCHEMA_VERSION_FILTERED
         && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
         && out_version != SESSION_SCHEMA_VERSION_COMBINED
+        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY_V3
+        && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
+        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
+        && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
     {
         return Err(ValidationError::new(
             "capture.commitment",
-            "needs schema 0.1.4, 0.1.5, 0.3.0, or 0.3.1",
+            "needs schema 0.1.4, 0.1.5, 0.1.6, 0.1.7, 0.3.0, 0.3.1, 0.3.2, or 0.3.3",
         ));
     }
-    if out.filter_matched_key && out_version != SESSION_SCHEMA_VERSION_FILTERED {
+    if out.filter_matched_key
+        && out_version != SESSION_SCHEMA_VERSION_FILTERED
+        && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
+    {
         // The matched key needs schema 0.1.5, even when
         // redundant alongside a literal; older documents
         // predate the key.
@@ -2793,6 +2826,10 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         && out_version != SESSION_SCHEMA_VERSION_FILTERED
         && out_version != SESSION_SCHEMA_VERSION_EXPOSURE
         && out_version != SESSION_SCHEMA_VERSION_COMBINED
+        && out_version != SESSION_SCHEMA_VERSION_INTEGRITY_V3
+        && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
+        && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
+        && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
         && out_version != JOURNAL_SCHEMA_VERSION
     {
         if out.has_verdict {
@@ -3171,7 +3208,7 @@ mod tests {
 
     #[test]
     fn session_versions_accept_six_and_refuse_the_rest() {
-        for bad in ["0.1.0", "0.1.6", "1.0.0", "1.0.1"] {
+        for bad in ["0.1.0", "0.1.8", "1.0.0", "1.0.1"] {
             let mutated = EV012.replacen(
                 "\"schema_version\": \"0.1.3\"",
                 &format!("\"schema_version\": \"{bad}\""),
@@ -3209,7 +3246,10 @@ mod tests {
                 "version {version}"
             );
         }
-        assert!(!is_legacy_seal_version("0.1.6"));
+        assert!(is_legacy_seal_version("0.1.6"));
+        assert!(is_legacy_seal_version("0.1.7"));
+        assert!(is_legacy_seal_version("0.3.2"));
+        assert!(is_legacy_seal_version("0.3.3"));
         assert!(!is_legacy_seal_version(""));
     }
 

@@ -24,9 +24,12 @@ pub const EXPOSURE_POLICY_VERSION: &str = "0.1.0";
 /// Frozen exposure catalog version these shapes follow.
 pub const EXPOSURE_CATALOG_VERSION: &str = "0.1.2";
 
-/// True for the session/event/report versions carrying exposure records.
+/// True for the session versions carrying exposure records:
+/// the 0.3.0 session line and its 0.3.2 commitment twin.
+/// Event and report lines keep 0.3.0 under both.
 pub fn is_exposure_version(version: &str) -> bool {
     version == EXPOSURE_SESSION_VERSION
+        || version == super::session::SESSION_SCHEMA_VERSION_EXPOSURE_V3
 }
 
 /// Live objects per inventory scan.
@@ -1304,6 +1307,8 @@ mod tests {
     #[test]
     fn versions_and_bounds_match_contract() {
         assert!(is_exposure_version("0.3.0"));
+        assert!(is_exposure_version("0.3.2"));
+        assert!(!is_exposure_version("0.3.3"));
         assert!(!is_exposure_version("0.1.4"));
         assert_eq!(EXPOSURE_EVENT_VERSION, "0.3.0");
         assert_eq!(EXPOSURE_REPORT_VERSION, "0.3.0");

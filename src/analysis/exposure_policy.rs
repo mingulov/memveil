@@ -230,9 +230,11 @@ struct ScopeStanding {
 /// and per-source usability derived from verification artifacts
 /// — never bare caller flags. Fields are private so a scope only
 /// exists through [`VerifiedScope::attest`], which derives every
-/// trust bit by fixed rules: `sealed` from the seal report,
-/// `settled` from a complete terminal with known-zero loss on a
-/// finalized capture, usability from the per-source evidence.
+/// trust bit by fixed rules: `sealed` from the seal report's
+/// commitment-verified bit (a recomputed version-3 metadata
+/// commitment, never the v1 event digest alone), `settled` from
+/// a complete terminal with known-zero loss on a finalized
+/// capture, usability from the per-source evidence.
 /// `attest` is crate-private: in-crate tests build scopes from
 /// genuine verification artifacts, while production builds
 /// bundles through [`EvalInput::from_snapshot`], which binds
@@ -352,7 +354,7 @@ impl VerifiedScope {
         Ok(Self {
             scope_id,
             capture_id,
-            sealed: seal.verified(),
+            sealed: seal.commitment_verified(),
             settled: terminal_status == COMPLETE && terminal_loss == Some(0) && finalized,
             platform_cell,
             profile,

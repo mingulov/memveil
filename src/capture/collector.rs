@@ -11715,7 +11715,7 @@ mod tests {
         assert!(kernel.calls.is_empty());
         let session = read_text(&format!("{}/cap/session.json", tmp.as_str()));
         assert!(
-            session.contains("\"schema_version\":\"0.3.0\""),
+            session.contains("\"schema_version\":\"0.3.2\""),
             "{session}"
         );
         let parsed = parse_session(session.as_bytes()).expect("parses");
@@ -11769,7 +11769,7 @@ mod tests {
         assert!(kernel.calls.is_empty());
         let session = read_text(&format!("{}/cap/session.json", tmp.as_str()));
         assert!(
-            session.contains("\"schema_version\":\"0.3.0\""),
+            session.contains("\"schema_version\":\"0.3.2\""),
             "{session}"
         );
         let parsed = parse_session(session.as_bytes()).expect("parses");
@@ -18363,17 +18363,17 @@ mod tests {
         assert_eq!(c.end_reason, "signal");
         assert_eq!(c.events, GOLDEN_EVENTS);
         assert!(c.session.contains(GOLDEN_INTEGRITY));
-        assert!(c.session.contains(r#""schema_version":"0.1.4""#));
+        assert!(c.session.contains(r#""schema_version":"0.1.6""#));
         // New captures seal a versioned metadata commitment
         // beside the event integrity; legacy bytes predate it.
-        assert!(c.session.contains(r#""commitment":{"version":"2""#));
+        assert!(c.session.contains(r#""commitment":{"version":"3""#));
         let commitment_stripped = strip_commitment(&c.session);
         // This scripted run has no checkpoint failures; prove that new field
         // before removing only its exact encoding for the legacy comparison.
         let legacy = without_zero_checkpoint_failures(&commitment_stripped);
         let legacy = legacy.replace(GOLDEN_INTEGRITY, "");
         let legacy = legacy.replace(
-            r#""schema_version":"0.1.4","#,
+            r#""schema_version":"0.1.6","#,
             r#""schema_version":"0.1.3","#,
         );
         let golden = GOLDEN_SESSION.replace("memveil-0.1.1", crate::ENGINE_VERSION);

@@ -167,7 +167,7 @@ def canon_journal(journal):
                counters, reasons))
 
 
-def canonical_commitment(session):
+def canonical_commitment_v2(session):
     """Recompute the version-2 commitment bytes independently.
 
     Fixed key order, no whitespace, integers as quoted
@@ -176,7 +176,7 @@ def canonical_commitment(session):
     profile bindings, full coverage rows, samples, and
     objects (explicit empty arrays when absent), the mixed
     journal block (explicit null when absent), window
-    bounds, and the v1 event digest.
+    bounds, and the v1 event digest. Frozen byte-for-byte.
     """
     capture = session['capture']
     caps = ','.join(canon_str(session['capabilities'][name].get('profile_id'))
@@ -213,15 +213,38 @@ def canonical_commitment(session):
                canon_str(events)))
 
 
+def canonical_commitment_v3(session):
+    """Recompute the version-3 commitment bytes independently.
+
+    The version-2 fields through "events" unchanged, then in
+    fixed order the session detail channel body, the baseline
+    cut (explicit null when absent), the session id, and the
+    schema version the encoder wrote.
+    """
+    v2 = canonical_commitment_v2(session)
+    require(v2.startswith('{"v":"2",') and v2.endswith('}'),
+            'commitment v2 shape')
+    v3 = '{"v":"3",' + v2[len('{"v":"2",'):-1]
+    capture = session['capture']
+    return (v3 + ',"detail":%s,"baseline":%s,"session_id":%s,"schema_version":%s}'
+            % (canon_channel(session['quality']['detail']),
+               canon_opt_u64(capture['window'].get('baseline_start_ns')),
+               canon_str(session['session_id']),
+               canon_str(session['schema_version'])))
+
+
 def commitment_status(session):
     """Independently verify the session commitment, if any."""
     if 'commitment' not in session.get('capture', {}):
         return 'absent'
     sealed = session['capture']['commitment']
-    require(sealed.get('version') == '2', 'commitment version')
+    require(sealed.get('version') in ('2', '3'), 'commitment version')
     require(sealed.get('algorithm') == 'sha256', 'commitment algorithm')
-    digest = hashlib.sha256(
-        canonical_commitment(session).encode('utf-8')).hexdigest()
+    if sealed.get('version') == '3':
+        canonical = canonical_commitment_v3(session)
+    else:
+        canonical = canonical_commitment_v2(session)
+    digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
     require(digest == sealed.get('sealed_sha256'), 'commitment digest')
     return 'verified'
 

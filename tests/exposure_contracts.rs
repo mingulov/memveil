@@ -178,6 +178,55 @@ fn replace_string_value(text: &mut String, key: &str, value: &str) {
     text.replace_range(start..end, value);
 }
 
+/// Strip the metadata commitment object from snapshot bytes, if
+/// present, dropping one adjacent comma with it.
+fn strip_commitment_object(snapshot: &str) -> String {
+    let key = "\"commitment\"";
+    let Some(at) = snapshot.find(key) else {
+        return snapshot.to_string();
+    };
+    let bytes = snapshot.as_bytes();
+    let open = snapshot[at..].find('{').expect("commitment open") + at;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut end = open;
+    for (i, byte) in bytes.iter().enumerate().skip(open) {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if *byte == b'\\' {
+                escape = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(depth == 0 && end > open, "balanced commitment object");
+    let before = snapshot[..at].trim_end();
+    let (cut_start, cut_end) = if before.ends_with(',') {
+        (before.len() - 1, end)
+    } else {
+        let after = snapshot[end..].trim_start();
+        assert!(after.starts_with(','), "trailing comma");
+        (at, end + (snapshot[end..].len() - after.len()) + 1)
+    };
+    format!("{}{}", &snapshot[..cut_start], &snapshot[cut_end..])
+}
+
 /// Decoded line 0 of the sealed control.
 fn control_line0() -> String {
     let spans = entry_spans(SEALED);
@@ -190,16 +239,20 @@ fn control_line0() -> String {
 ///
 /// Mirrors the oracle's `resealed_line0`: the digest and byte count
 /// follow the new bytes, so only the line's own content can fail.
+/// The metadata commitment strips: these cases pin the event-seal
+/// path, and a stale commitment would refuse before the line
+/// content is judged.
 fn resealed_line0(line: &str) -> String {
-    let spans = entry_spans(SEALED);
+    let stripped = strip_commitment_object(SEALED);
+    let spans = entry_spans(&stripped);
     assert_eq!(spans.len(), 3, "control carries three lines");
     let mut entries: Vec<String> = spans
         .iter()
-        .map(|(start, end)| decode_entry(&SEALED[start + 1..end - 1]))
+        .map(|(start, end)| decode_entry(&stripped[start + 1..end - 1]))
         .collect();
     entries[0] = line.to_string();
     let raw: String = entries.concat();
-    let mut out = SEALED.to_string();
+    let mut out = stripped;
     out.replace_range(
         spans[0].0..spans[0].1,
         &format!("\"{}\"", encode_entry(line)),

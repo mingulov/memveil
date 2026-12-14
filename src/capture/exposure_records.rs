@@ -18,14 +18,17 @@
 //! canonical JSON type, arrays hold strings only, and anything
 //! without a canonical order is refused.
 
+use crate::model::encode::canonical_commitment;
 use crate::model::exposure::{
     CHANNELS, ChannelQuality, CoverageSource, DETAIL, ExpectedBoundary, ExposureFact,
     ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_correlation,
     is_exposure_version, is_measurement, is_opaque_id,
 };
 use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
-use crate::model::session::is_legacy_seal_version;
-use crate::platform::hash::Sha256;
+use crate::model::session::{
+    SESSION_SCHEMA_VERSION_EXPOSURE_V3, is_legacy_seal_version, parse_session,
+};
+use crate::platform::hash::{Sha256, sha256_hex};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::hash_map::Entry;
@@ -40,7 +43,7 @@ pub const EXPOSURE_FACT_KIND: &str = "exposure_fact";
 enum SealContract {
     /// 0.1.x sessions: ten legacy kinds under legacy rules.
     Legacy,
-    /// 0.3.0 sessions: legacy kinds plus exposure facts, new checks.
+    /// 0.3.0 and 0.3.2 sessions: legacy kinds plus exposure facts, new checks.
     Exposure,
 }
 
@@ -59,14 +62,15 @@ const SOURCE_BOUNDS: [(&str, usize); 3] = [("hook", 256), ("backend", 64), ("pro
 
 /// The event-line contract a session selects, or `None` when unknown.
 ///
-/// A 0.3.0 session selects the exposure contract; a 0.1.x session
-/// selects the legacy contract. The seal validates every line under
-/// the session's contract, so legacy captures verify under legacy
-/// rules while 0.3.0 lines keep the new checks, and neither side
-/// admits the other's version.
+/// A 0.3.0 or 0.3.2 session selects the exposure contract; a
+/// 0.1.x session selects the legacy contract. The seal validates
+/// every line under the session's contract, so legacy captures
+/// verify under legacy rules while 0.3.0 lines keep the new
+/// checks, and neither side admits the other's version. Event
+/// lines keep the 0.3.0 line version on both session lines.
 fn session_contract(session: &[(String, JsonValue)]) -> Option<SealContract> {
     let version = sealed_str(session, "schema_version")?;
-    if version == EXPOSURE_LINE_VERSION {
+    if version == EXPOSURE_LINE_VERSION || version == SESSION_SCHEMA_VERSION_EXPOSURE_V3 {
         Some(SealContract::Exposure)
     } else if is_legacy_seal_version(version) {
         Some(SealContract::Legacy)
@@ -2825,6 +2829,32 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     let seal_text =
         String::from_utf8(rendered).map_err(|_| SealError::new("integrity", "invalid text"))?;
     let seal = parse_integrity_seal(&seal_text)?;
+    // The metadata commitment seam: a present commitment
+    // recomputes through the one canonical function over the
+    // typed-parsed session. A present commitment that does
+    // not recompute, or whose version or algorithm is
+    // unsupported, is invalid input, never a fallback to v1
+    // trust; only a recomputed version-3 commitment verifies.
+    // Snapshots without a commitment skip the seam and keep
+    // their event-sealed-only replay.
+    let commitment_verified = match find_field(capture, "commitment") {
+        None => false,
+        Some(_) => {
+            let mut rendered = Vec::new();
+            render_json_object(session, &mut rendered);
+            let typed =
+                parse_session(&rendered).map_err(|err| SealError::new(err.what, err.message))?;
+            if !typed.has_commitment {
+                return Err(SealError::new("commitment", "commitment unparsed"));
+            }
+            let canonical = canonical_commitment(&typed)
+                .map_err(|err| SealError::new(err.what, err.message))?;
+            if sha256_hex(canonical.as_bytes()) != typed.commitment.sealed_sha256 {
+                return Err(SealError::new("commitment", "commitment mismatch"));
+            }
+            typed.commitment.version == "3"
+        }
+    };
     // The model integrity parser admits the ten legacy kinds
     // plus the optional exposure-fact extension key; a
     // non-exposure seal census naming exposure_fact matches
@@ -2871,7 +2901,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
         && seal_hash.copy_finish() == seal.digest;
     Ok(SealReport {
         verified,
-        commitment_verified: false,
+        commitment_verified: verified && commitment_verified,
         bytes: seal.bytes,
         lines: seal.lines,
     })
@@ -3888,6 +3918,49 @@ fn render_ordered_for_seal(
     }
     out.push(b'}');
     Ok(())
+}
+
+/// Render one generic JSON value over its full shape.
+///
+/// Sibling of [`render_seal_value`] for the commitment seam:
+/// the snapshot session subvalue renders here (document key
+/// order preserved) and parses through typed `parse_session`,
+/// so the commitment recomputes through the one canonical
+/// function. Rebuilding canonical bytes from generic JSON in
+/// this module is forbidden, because a second encoder drifts.
+fn render_json_value(value: &JsonValue, out: &mut Vec<u8>) {
+    match value {
+        JsonValue::Str(text) => quote_into(&mut *out, text),
+        JsonValue::Null => out.extend_from_slice(b"null"),
+        JsonValue::Num(text) => out.extend_from_slice(text.as_bytes()),
+        JsonValue::Bool(true) => out.extend_from_slice(b"true"),
+        JsonValue::Bool(false) => out.extend_from_slice(b"false"),
+        JsonValue::Array(items) => {
+            out.push(b'[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(b',');
+                }
+                render_json_value(item, out);
+            }
+            out.push(b']');
+        }
+        JsonValue::Object(fields) => render_json_object(fields, out),
+    }
+}
+
+/// Render one generic JSON object: fields in document order.
+fn render_json_object(fields: &[(String, JsonValue)], out: &mut Vec<u8>) {
+    out.push(b'{');
+    for (index, (key, item)) in fields.iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        quote_into(&mut *out, key);
+        out.push(b':');
+        render_json_value(item, out);
+    }
+    out.push(b'}');
 }
 
 fn render_seal_value(value: &JsonValue, out: &mut Vec<u8>) -> Result<(), SealError> {

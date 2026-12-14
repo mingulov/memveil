@@ -27,8 +27,10 @@ use super::journal_session::{JournalSession, encode_journal_session, journal_cou
 use super::regions::RegionObservation;
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, SESSION_SCHEMA_VERSION,
-    SESSION_SCHEMA_VERSION_COMBINED, SESSION_SCHEMA_VERSION_EXPOSURE,
-    SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_INTEGRITY, Session, StopState,
+    SESSION_SCHEMA_VERSION_COMBINED, SESSION_SCHEMA_VERSION_COMBINED_V3,
+    SESSION_SCHEMA_VERSION_EXPOSURE, SESSION_SCHEMA_VERSION_EXPOSURE_V3,
+    SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_FILTERED_V3,
+    SESSION_SCHEMA_VERSION_INTEGRITY, SESSION_SCHEMA_VERSION_INTEGRITY_V3, Session, StopState,
 };
 use std::fmt;
 
@@ -1040,18 +1042,79 @@ fn put_canonical_journal(buf: &mut Vec<u8>, journal: &JournalSession) -> Result<
     Ok(())
 }
 
+/// Canonical commitment bytes for one session, dispatched
+/// on the carried commitment version: `"2"` recomputes the
+/// frozen version-2 bytes, `"3"` the version-3 table, and
+/// anything else is an [`EncodeError`]. The writer and every
+/// verifier share this one function.
 pub fn canonical_commitment(session: &Session) -> Result<String, EncodeError> {
+    match session.commitment.version.as_str() {
+        "2" => canonical_commitment_v2(session),
+        "3" => canonical_commitment_v3(session),
+        _ => Err(EncodeError::new("commitment", "unsupported version")),
+    }
+}
+
+/// Canonical commitment bytes for one session (version 2).
+///
+/// Fixed key order, no whitespace, u64 as quoted canonical
+/// decimals: finalization, terminal settlement, the eight
+/// capability profile bindings, the full coverage rows and
+/// baseline samples (explicit empty arrays when the exposure
+/// block is absent, never a skip), window bounds, and the v1
+/// event digest chaining event bytes to metadata. Frozen
+/// byte-for-byte: version-2 documents verify by recomputing
+/// exactly these bytes.
+pub fn canonical_commitment_v2(session: &Session) -> Result<String, EncodeError> {
     let mut buf = Vec::new();
-    buf.extend_from_slice(b"{\"v\":\"2\",\"finalized\":");
-    put_bool(&mut buf, session.finalized);
+    buf.extend_from_slice(b"{\"v\":\"2\",");
+    put_commitment_fields(&mut buf, session)?;
+    buf.push(b'}');
+    Ok(String::from_utf8(buf).expect("canonical commitment bytes are valid UTF-8"))
+}
+
+/// Canonical commitment bytes for one session (version 3).
+///
+/// The version-2 fields through `"events"` unchanged, then in
+/// fixed order the session detail channel body, the baseline
+/// cut (explicit null when absent), the session id, and the
+/// schema version the encoder wrote. The bound schema version
+/// comes from [`session_schema_version`], the same selection
+/// the document encoder uses, so the two can never drift.
+pub fn canonical_commitment_v3(session: &Session) -> Result<String, EncodeError> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"{\"v\":\"3\",");
+    put_commitment_fields(&mut buf, session)?;
+    buf.extend_from_slice(b",\"detail\":");
+    put_canonical_terminal(&mut buf, &session.q_detail)?;
+    buf.extend_from_slice(b",\"baseline\":");
+    put_opt_u64(
+        &mut buf,
+        session.has_baseline_start_ns,
+        session.baseline_start_ns,
+    );
+    buf.extend_from_slice(b",\"session_id\":");
+    put_str(&mut buf, &session.session_id)?;
+    buf.extend_from_slice(b",\"schema_version\":");
+    put_str(&mut buf, session_schema_version(session))?;
+    buf.push(b'}');
+    Ok(String::from_utf8(buf).expect("canonical commitment bytes are valid UTF-8"))
+}
+
+/// The version-2 commitment field sequence, shared by both
+/// canonical versions: everything after the version tag
+/// through the `"events"` value.
+fn put_commitment_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), EncodeError> {
+    buf.extend_from_slice(b"\"finalized\":");
+    put_bool(buf, session.finalized);
     buf.extend_from_slice(b",\"stop\":{\"outcome\":");
-    put_str(&mut buf, &session.stop.outcome)?;
+    put_str(buf, &session.stop.outcome)?;
     buf.extend_from_slice(b",\"admission_closed\":");
-    put_bool(&mut buf, session.stop.admission_closed);
+    put_bool(buf, session.stop.admission_closed);
     buf.extend_from_slice(b",\"quiescence_observed\":");
-    put_bool(&mut buf, session.stop.quiescence_observed);
+    put_bool(buf, session.stop.quiescence_observed);
     buf.extend_from_slice(b"},\"terminal\":");
-    put_canonical_terminal(&mut buf, &session.q_terminal)?;
+    put_canonical_terminal(buf, &session.q_terminal)?;
     buf.extend_from_slice(b",\"caps\":[");
     let caps = [
         &session.cap_bounce_attempts,
@@ -1067,47 +1130,46 @@ pub fn canonical_commitment(session: &Session) -> Result<String, EncodeError> {
         if i > 0 {
             buf.push(b',');
         }
-        put_canonical_cap_profile(&mut buf, cap)?;
+        put_canonical_cap_profile(buf, cap)?;
     }
     buf.extend_from_slice(b"],\"sources\":[");
     for (i, source) in session.exposure.sources.iter().enumerate() {
         if i > 0 {
             buf.push(b',');
         }
-        put_canonical_source(&mut buf, source)?;
+        put_canonical_source(buf, source)?;
     }
     buf.extend_from_slice(b"],\"samples\":[");
     for (i, sample) in session.exposure.samples.iter().enumerate() {
         if i > 0 {
             buf.push(b',');
         }
-        put_canonical_sample(&mut buf, sample)?;
+        put_canonical_sample(buf, sample)?;
     }
     buf.extend_from_slice(b"],\"objects\":[");
     for (i, object) in session.exposure.objects.iter().enumerate() {
         if i > 0 {
             buf.push(b',');
         }
-        put_canonical_object(&mut buf, object)?;
+        put_canonical_object(buf, object)?;
     }
     buf.extend_from_slice(b"],\"journal\":");
     if session.has_journal {
-        put_canonical_journal(&mut buf, &session.journal)?;
+        put_canonical_journal(buf, &session.journal)?;
     } else {
         buf.extend_from_slice(b"null");
     }
     buf.extend_from_slice(b",\"window\":[");
-    put_qu64(&mut buf, session.window_start_ns);
+    put_qu64(buf, session.window_start_ns);
     buf.push(b',');
-    put_qu64(&mut buf, session.window_end_ns);
+    put_qu64(buf, session.window_end_ns);
     buf.extend_from_slice(b"],\"events\":");
     if session.has_integrity {
-        put_str(&mut buf, &session.integrity.events_sha256)?;
+        put_str(buf, &session.integrity.events_sha256)?;
     } else {
-        put_str(&mut buf, "")?;
+        put_str(buf, "")?;
     }
-    buf.push(b'}');
-    Ok(String::from_utf8(buf).expect("canonical commitment bytes are valid UTF-8"))
+    Ok(())
 }
 
 fn put_stop(buf: &mut Vec<u8>, st: &StopState) -> Result<(), EncodeError> {
@@ -1376,55 +1438,83 @@ fn put_baseline_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<(),
 }
 
 /// Encode one session in canonical form (no trailing newline).
+/// The schema version label one session encodes under.
+///
+/// Shared selection behind the document encoder and the
+/// version-3 commitment: a session carrying a version-3
+/// commitment labels its v3 line, every other session its
+/// current line, so the bound version is always the version
+/// the encoder wrote. Journal-only sessions keep 0.2.0: they
+/// carry no commitment.
+pub fn session_schema_version(s: &Session) -> &'static str {
+    let v3 = s.commitment.version == "3";
+    if s.has_exposure && s.has_journal {
+        if v3 {
+            SESSION_SCHEMA_VERSION_COMBINED_V3
+        } else {
+            SESSION_SCHEMA_VERSION_COMBINED
+        }
+    } else if s.has_exposure {
+        if v3 {
+            SESSION_SCHEMA_VERSION_EXPOSURE_V3
+        } else {
+            SESSION_SCHEMA_VERSION_EXPOSURE
+        }
+    } else if s.has_journal {
+        JOURNAL_SCHEMA_VERSION
+    } else if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
+        // Same nameless-emission condition as the filters
+        // body: any state encoding a matched key labels the
+        // filtered line, so output always reparses.
+        if v3 {
+            SESSION_SCHEMA_VERSION_FILTERED_V3
+        } else {
+            SESSION_SCHEMA_VERSION_FILTERED
+        }
+    } else if s.has_integrity {
+        if v3 {
+            SESSION_SCHEMA_VERSION_INTEGRITY_V3
+        } else {
+            SESSION_SCHEMA_VERSION_INTEGRITY
+        }
+    } else {
+        SESSION_SCHEMA_VERSION
+    }
+}
+
 pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     let mut buf = Vec::new();
     buf.push(b'{');
     put_key(&mut buf, "schema_version")?;
-    if s.has_exposure && s.has_journal {
-        // The combined envelope carries both blocks; like
-        // either single-block line it admits no nameless
-        // filter key.
-        if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
-            return Err(EncodeError::new(
-                "filters",
-                "combined capture admits no nameless filter",
-            ));
-        }
-        put_str(&mut buf, SESSION_SCHEMA_VERSION_COMBINED)?;
-    } else if s.has_exposure {
-        // Exposure 0.3.0 carries no matched filter key
-        // (frozen contract): refuse instead of emitting
-        // output the reader must reject.
-        if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
-            return Err(EncodeError::new(
-                "filters",
-                "exposure admits no nameless filter",
-            ));
-        }
-        put_str(&mut buf, SESSION_SCHEMA_VERSION_EXPOSURE)?;
-    } else if s.has_journal {
-        if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
-            // Journal 0.2.0 has no matched key (frozen
-            // contract): a nameless filter cannot encode
-            // there. Refuse instead of emitting output the
-            // reader must reject; journal admission will
-            // version this properly.
-            return Err(EncodeError::new(
-                "filters",
-                "journal admits no nameless filter",
-            ));
-        }
-        put_str(&mut buf, JOURNAL_SCHEMA_VERSION)?;
-    } else if s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty()) {
-        // Same nameless-emission condition as the filters
-        // body below: any state encoding a matched key
-        // labels 0.1.5, so output always reparses.
-        put_str(&mut buf, SESSION_SCHEMA_VERSION_FILTERED)?;
-    } else if s.has_integrity {
-        put_str(&mut buf, SESSION_SCHEMA_VERSION_INTEGRITY)?;
-    } else {
-        put_str(&mut buf, SESSION_SCHEMA_VERSION)?;
+    // The combined envelope carries both blocks; like
+    // either single-block line it admits no nameless filter
+    // key.
+    let nameless = s.has_filter_device && !(s.filter_matched && !s.filter_device.is_empty());
+    if s.has_exposure && s.has_journal && nameless {
+        return Err(EncodeError::new(
+            "filters",
+            "combined capture admits no nameless filter",
+        ));
+    } else if s.has_exposure && nameless {
+        // Exposure carries no matched filter key (frozen
+        // contract): refuse instead of emitting output the
+        // reader must reject.
+        return Err(EncodeError::new(
+            "filters",
+            "exposure admits no nameless filter",
+        ));
+    } else if s.has_journal && nameless {
+        // Journal 0.2.0 has no matched key (frozen
+        // contract): a nameless filter cannot encode
+        // there. Refuse instead of emitting output the
+        // reader must reject; journal admission will
+        // version this properly.
+        return Err(EncodeError::new(
+            "filters",
+            "journal admits no nameless filter",
+        ));
     }
+    put_str(&mut buf, session_schema_version(s))?;
     buf.push(b',');
     put_key(&mut buf, "session_id")?;
     put_str(&mut buf, &s.session_id)?;
@@ -2134,7 +2224,11 @@ mod tests {
             samples: vec![BaselineSample::example()],
         };
         let text = encode_session(&s).unwrap();
-        assert!(text.contains("\"schema_version\":\"0.3.0\""));
+        assert!(text.contains("\"schema_version\":\"0.3.2\""));
+        // A version-2 commitment keeps the current line.
+        s.commitment.version = "2".to_string();
+        let legacy = encode_session(&s).unwrap();
+        assert!(legacy.contains("\"schema_version\":\"0.3.0\""));
         let back = parse_session(text.as_bytes()).unwrap();
         assert!(back.has_exposure);
         assert_eq!(back.exposure.sources.len(), 1);
@@ -2209,15 +2303,15 @@ mod tests {
     }
 
     #[test]
-    fn session_combined_mix_emits_031() {
+    fn session_combined_mix_emits_033() {
         // The pre-combined exclusivity refusal is retired:
-        // journal-plus-exposure encodes as session 0.3.1 and
+        // journal-plus-exposure encodes as session 0.3.3 and
         // reparses with both blocks.
         let template = include_str!("../../tests/fixtures/journal/success/session.json");
         let mut s = parse_session(template.as_bytes()).expect("journal parses");
         s.has_exposure = true;
         let text = encode_session(&s).unwrap();
-        assert!(text.contains("\"schema_version\":\"0.3.1\""), "{text}");
+        assert!(text.contains("\"schema_version\":\"0.3.3\""), "{text}");
         let back = parse_session(text.as_bytes()).unwrap();
         assert!(back.has_exposure && back.has_journal);
         assert_eq!(encode_session(&back).unwrap(), text);
@@ -2378,7 +2472,7 @@ mod tests {
         s.has_filter_device = true;
         s.filter_matched = false;
         let text = encode_session(&s).unwrap();
-        assert!(text.contains("\"schema_version\":\"0.1.5\""), "{text}");
+        assert!(text.contains("\"schema_version\":\"0.1.7\""), "{text}");
         assert!(text.contains("\"filters\":{\"matched\":false}"), "{text}");
         assert!(!text.contains("\"device\":"), "{text}");
         let back = parse_session(text.as_bytes()).unwrap();
@@ -2421,7 +2515,7 @@ mod tests {
         s.has_filter_device = true;
         s.filter_matched = true;
         let text = encode_session(&s).unwrap();
-        assert!(text.contains("\"schema_version\":\"0.1.5\""), "{text}");
+        assert!(text.contains("\"schema_version\":\"0.1.7\""), "{text}");
         assert!(text.contains("\"filters\":{\"matched\":true}"), "{text}");
         assert!(!text.contains("\"device\":"), "{text}");
         let back = parse_session(text.as_bytes()).unwrap();
@@ -2464,7 +2558,7 @@ mod tests {
         let mut s = base_session();
         s.has_integrity = true;
         let empty = encode_session(&s).unwrap();
-        assert!(empty.contains("\"schema_version\":\"0.1.4\""));
+        assert!(empty.contains("\"schema_version\":\"0.1.6\""));
         let back = parse_session(empty.as_bytes()).unwrap();
         assert!(back.has_integrity);
         assert!(!back.integrity.has_seq);
@@ -2503,7 +2597,7 @@ mod tests {
             text.replace("\"marker\":\"0\"", "\"marker\":\"1\""),
             text.replace("\"marker\":\"0\"", "\"marker\":\"0\",\"marker\":\"0\""),
             text.replace(
-                "\"schema_version\":\"0.1.4\"",
+                "\"schema_version\":\"0.1.6\"",
                 "\"schema_version\":\"0.1.3\"",
             ),
         ];

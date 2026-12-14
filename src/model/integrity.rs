@@ -140,14 +140,18 @@ impl Integrity {
 }
 
 /// Commitment version: the versioned metadata seal.
-pub const COMMITMENT_VERSION: &str = "2";
+pub const COMMITMENT_VERSION: &str = "3";
 
 /// Versioned metadata commitment; presence does not establish
-/// verification. Version 2 seals every persisted metadata set
+/// verification. Version 3 seals every persisted metadata set
 /// that can authorize policy evidence (finalization, terminal
-/// settlement, per-source profile bindings, coverage rows, and
-/// window bounds, chained to the v1 event digest) under one
-/// digest over fixed-order canonical bytes.
+/// settlement, the session detail channel, per-source profile
+/// bindings, coverage rows, window bounds with the baseline
+/// cut, session identity, and the schema version, chained to
+/// the v1 event digest) under one digest over fixed-order
+/// canonical bytes. Version 2 stays verifiable for replay but
+/// never proves absence: it binds neither the session detail
+/// channel nor the baseline cut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commitment {
     /// Commitment version, always [`COMMITMENT_VERSION`].
@@ -171,7 +175,7 @@ impl Default for Commitment {
 impl Commitment {
     /// Check structural self-consistency: version, algorithm, digest.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.version != COMMITMENT_VERSION {
+        if self.version != "2" && self.version != COMMITMENT_VERSION {
             return Err(ValidationError::new(
                 "capture.commitment.version",
                 "unsupported version",
@@ -527,8 +531,12 @@ mod tests {
         assert_eq!(v.version, "2");
         assert_eq!(v.sealed_sha256, DIGEST);
         v.validate().unwrap();
+        // Version 3 validates beside version 2; anything
+        // else refuses with the same code and message.
+        let v3doc = doc.replace(r#""version":"2""#, r#""version":"3""#);
+        parse_commitment_doc(&v3doc).unwrap().validate().unwrap();
         let cases = [
-            doc.replace(r#""version":"2""#, r#""version":"3""#),
+            doc.replace(r#""version":"2""#, r#""version":"99""#),
             doc.replace(r#""algorithm":"sha256""#, r#""algorithm":"sha512""#),
             doc.replace(DIGEST, "0123"),
             doc.replace(DIGEST, &DIGEST.to_uppercase()),

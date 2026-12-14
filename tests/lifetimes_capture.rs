@@ -1550,7 +1550,7 @@ fn commitment_v3_binds_session_detail_status() {
     // The session detail channel is committed
     // independently of the terminal channel above: flipping
     // only the detail status with event bytes fixed fails
-    // verification. RED: version 2 does not bind it.
+    // verification (version 2 never bound this channel).
     let out = run_mixed_capture("detail-status");
     tamper_session_struct(&out, |session| {
         session.q_detail.status = if session.q_detail.status == "complete_for_scope" {
@@ -1567,8 +1567,8 @@ fn commitment_v3_binds_session_detail_status() {
 fn commitment_v3_binds_session_detail_loss() {
     // The detail loss count is committed independently of
     // the detail status above: flipping only the loss with
-    // event bytes fixed fails verification. RED: version 2
-    // does not bind it.
+    // event bytes fixed fails verification (version 2 never
+    // bound this channel).
     let out = run_mixed_capture("detail-loss");
     tamper_session_struct(&out, |session| {
         session.q_detail.has_loss_count = true;
@@ -1583,8 +1583,7 @@ fn commitment_v3_binds_baseline_cut() {
     // The baseline cut is committed: changing only the
     // cut with event bytes fixed fails verification. The
     // cut goes from absent to zero, so every admitted
-    // counter line stays admitted and only the commitment
-    // can catch the move. RED: version 2 does not bind it.
+    // counter line stays admitted.
     let out = run_mixed_capture("baseline-cut");
     tamper_session_struct(&out, |session| {
         // The run vouches no cut; setting the cut from
@@ -1673,10 +1672,63 @@ fn b8s1_anchor_once(haystack: &str, needle: &str) {
     );
 }
 
+/// Strip the commitment object from session JSON, if present.
+fn b8s1_strip_commitment(session_text: &str) -> String {
+    let key = "\"commitment\"";
+    let Some(at) = session_text.find(key) else {
+        return session_text.to_string();
+    };
+    let bytes = session_text.as_bytes();
+    let open = session_text[at..].find('{').expect("commitment open") + at;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut end = open;
+    for (i, byte) in bytes.iter().enumerate().skip(open) {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if *byte == b'\\' {
+                escape = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(depth == 0 && end > open, "balanced commitment object");
+    // Drop one adjacent comma: the preceding comma when the
+    // commitment is not the first key, else the following one.
+    let before = session_text[..at].trim_end();
+    let (cut_start, cut_end) = if before.ends_with(',') {
+        (before.len() - 1, end)
+    } else {
+        let after = session_text[end..].trim_start();
+        assert!(after.starts_with(','), "trailing comma");
+        (at, end + (session_text[end..].len() - after.len()) + 1)
+    };
+    format!("{}{}", &session_text[..cut_start], &session_text[cut_end..])
+}
+
 /// Seal session JSON with a version-2 commitment through the
 /// product encoder, the same function the reader dispatch
-/// uses.
+/// uses. Any carried commitment strips first: the fixture
+/// re-mint carries v3.
 fn b8s1_mint_v2(session_text: &str) -> String {
+    let stripped = b8s1_strip_commitment(session_text);
+    let session_text = stripped.as_str();
     let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
     session.commitment.version = "2".to_string();
     let bytes = canonical_commitment(&session).expect("v2 bytes encode");
@@ -1783,9 +1835,8 @@ fn v2_commitment_absence_inconclusive_report_replays() {
     // A genuine version-2 capture replays through report
     // (commitment verified, exit per verdict) while policy
     // absence stays inconclusive: the two consumers part on
-    // the version line. The specimen is runtime-minted (no
-    // fixture bytes committed). RED: version 1 settles
-    // absence today, so the policy arm reads conforms.
+    // the version line. The specimen is runtime-minted; no
+    // fixture bytes are committed for it.
     let (open, end) = b8s1_session_span(S18_SEALED);
     let minted = b8s1_mint_v2(&S18_SEALED[open..end]);
     let (open, end) = b8s1_session_span(S18_SEALED);
@@ -1821,7 +1872,7 @@ fn v2_commitment_absence_inconclusive_report_replays() {
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(&dir);
-    // Policy arm (RED): absence stays inconclusive on v2.
+    // Policy arm: absence stays inconclusive on v2.
     let input =
         EvalInput::from_snapshot(&snapshot, "b8s1-s18".to_string()).expect("specimen binds");
     let policy = parse_policy_text(S18_ABSENCE_POLICY).expect("parse");
