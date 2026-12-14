@@ -121,6 +121,9 @@ pub struct ScanInput {
     pub complete: bool,
     /// Dropped unparseable line count (C29 when nonzero).
     pub dropped_lines: u64,
+    /// CLOCK_MONOTONIC completion stamp (0 unknown): orders
+    /// the scan against releases for C24 vs C27.
+    pub completed_ns: u64,
 }
 
 /// One parsed snapshot row input.
@@ -304,6 +307,7 @@ struct LineAccum {
     born: bool,
     confirmed: bool,
     released: bool,
+    released_ns: u64,
     pre_existing: bool,
     birth_ordinal: u64,
 }
@@ -754,6 +758,7 @@ fn classify_buffer(
             // goes terminal and stays kept.
             if let Some(line) = lines.get_mut(&(obs.token, obs.generation)) {
                 line.released = true;
+                line.released_ns = obs.exit_ns;
             }
             push_fact(buffer_fact(
                 obs,
@@ -852,6 +857,7 @@ fn ensure_line<'a>(
         born,
         confirmed: false,
         released: false,
+        released_ns: 0,
         pre_existing: obs.pre_existing,
         birth_ordinal: obs.ordinal,
     })
@@ -900,6 +906,7 @@ fn classify_edge(
                     born: false,
                     confirmed: false,
                     released: false,
+                    released_ns: 0,
                     pre_existing: true,
                     birth_ordinal: obs.ordinal,
                 });
@@ -1226,7 +1233,7 @@ fn classify_scans(
                     ));
                 }
                 Some(key) => {
-                    let (token, generation, heap_tag, size_bytes, released) = {
+                    let (token, generation, heap_tag, size_bytes, released, released_ns) = {
                         let line = &lines[&key];
                         (
                             line.token,
@@ -1234,6 +1241,7 @@ fn classify_scans(
                             line.heap_tag,
                             line.size_bytes,
                             line.released,
+                            line.released_ns,
                         )
                     };
                     let agrees =
@@ -1271,7 +1279,17 @@ fn classify_scans(
                     if let Some(line) = lines.get_mut(&key) {
                         line.size_bytes = Some(row.size);
                     }
-                    if released {
+                    // Liveness is scan-time, not final: a scan
+                    // that completed before the release
+                    // observed a live line (C24) even when the
+                    // line is terminal at resolve. Unknown
+                    // stamps fall back to terminal (the release
+                    // itself is proved; liveness is not).
+                    let live_at_scan = !released
+                        || (scan.completed_ns != 0
+                            && released_ns != 0
+                            && scan.completed_ns < released_ns);
+                    if released && !live_at_scan {
                         // C27: identity agrees on a terminal
                         // line. No state change, never re-lives.
                         facts.push(scan_fact(

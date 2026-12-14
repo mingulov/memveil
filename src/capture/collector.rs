@@ -2730,6 +2730,7 @@ impl Collector {
                     .collect(),
                 complete: scan.complete,
                 dropped_lines: scan.dropped_lines,
+                completed_ns: scan.completed_ns,
             })
             .collect();
         // A failed snapshot read degrades unknown-by-default

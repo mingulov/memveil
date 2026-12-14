@@ -207,6 +207,9 @@ pub struct BuffersScan {
     pub rows: Vec<ScanRow>,
     /// Dropped unparseable line count (bounded evidence, not loss).
     pub dropped_lines: u64,
+    /// CLOCK_MONOTONIC completion stamp (0 unknown): the
+    /// ledger orders scans against releases on this clock.
+    pub completed_ns: u64,
 }
 
 /// Owned buffers tracing transport contract.
@@ -909,6 +912,7 @@ impl NativeBuffers {
             complete: false,
             rows: Vec::new(),
             dropped_lines: 0,
+            completed_ns: 0,
         };
         let live_btf = match Btf::from_sys_fs() {
             Ok(btf) => btf,
@@ -1022,6 +1026,7 @@ impl NativeBuffers {
             complete,
             rows,
             dropped_lines,
+            completed_ns: crate::platform::clock::MonoClock::new().now(),
         }
     }
 }
@@ -1255,6 +1260,7 @@ impl BuffersKernel for NativeBuffers {
                 complete: false,
                 rows: Vec::new(),
                 dropped_lines: 0,
+                completed_ns: 0,
             };
         };
         Self::scan_live(session)
@@ -1425,6 +1431,7 @@ impl BuffersKernel for FixtureBuffers {
                 complete: false,
                 rows: Vec::new(),
                 dropped_lines: 0,
+                completed_ns: 0,
             };
         }
         if self.scans.is_empty() {
@@ -1433,6 +1440,7 @@ impl BuffersKernel for FixtureBuffers {
                 complete: true,
                 rows: Vec::new(),
                 dropped_lines: 0,
+                completed_ns: 0,
             };
         }
         self.scans.remove(0)
@@ -2097,6 +2105,7 @@ mod tests {
             complete: false,
             rows: Vec::new(),
             dropped_lines: 0,
+            completed_ns: 0,
         });
         assert!(scans.transport_loss);
         assert!(scans.scans.is_empty());
@@ -2108,6 +2117,7 @@ mod tests {
             complete: true,
             rows: Vec::new(),
             dropped_lines: 2,
+            completed_ns: 0,
         });
         assert!(!dropped.transport_loss);
         assert_eq!(dropped.scans.len(), 1);

@@ -106,10 +106,15 @@ fn input(
 }
 
 fn complete_scan(rows: Vec<ScanRowInput>) -> ScanInput {
+    stamped_scan(rows, 0)
+}
+
+fn stamped_scan(rows: Vec<ScanRowInput>, completed_ns: u64) -> ScanInput {
     ScanInput {
         rows,
         complete: true,
         dropped_lines: 0,
+        completed_ns,
     }
 }
 
@@ -479,6 +484,7 @@ fn pin10_malformed_line_voids_whole_scan() {
             rows: vec![scan_row(12345, 8192, 1, 1, 7)],
             complete: true,
             dropped_lines: 1,
+            completed_ns: 0,
         }],
     ));
     let verdicts = verdicts(&resolved);
@@ -664,4 +670,41 @@ fn scan_agreement_per_ino() {
     assert_eq!(terminal.state, "released");
     // The scan-only ino never merges into a line.
     assert_eq!(resolved.lines.len(), 2);
+}
+
+/// Scan-time liveness: a scan that completed before the
+/// release agrees (C24) even though the line is terminal at
+/// resolve; a scan after the release agrees terminal (C27).
+#[test]
+fn scan_liveness_is_scan_time() {
+    let export = buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0);
+    let mut release = buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1);
+    release.entry_ns = 2000;
+    release.exit_ns = 2010;
+    let resolved = resolve_buffers(&input(
+        vec![export, release],
+        vec![],
+        vec![
+            stamped_scan(vec![scan_row(12345, 4096, 1, 1, 7)], 1500),
+            stamped_scan(vec![scan_row(12345, 4096, 1, 1, 7)], 2500),
+        ],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert_eq!(
+        verdicts
+            .iter()
+            .filter(|v| v.as_str() == "scan-agree")
+            .count(),
+        1,
+        "{verdicts:?}"
+    );
+    assert_eq!(
+        verdicts
+            .iter()
+            .filter(|v| v.as_str() == "scan-agree-terminal")
+            .count(),
+        1,
+        "{verdicts:?}"
+    );
+    assert_eq!(resolved.lines[0].state, "released");
 }
