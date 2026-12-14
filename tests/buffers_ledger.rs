@@ -10,6 +10,15 @@
 //! K8 `recycle-merges-tags`, K9 `scan-releases`, K10
 //! `skip-malformed`. (K11 `dma-pairing-reference` trips the
 //! birth ban in `tests/buffers_ban.rs`.)
+//!
+//! Trip ledger: K1/K2/K6/K8/K10 trip through committed
+//! killer-input tests (`kill*` below: the pin's positive
+//! fails under the killer input and the killed outcome is
+//! asserted, so every suite run re-trips them). K3/K4/K5/K7/K9
+//! are implementation mutants whose kill assertions are the
+//! pins' own negative assertions; each was verified by running
+//! its pin against the killer-mutated resolver (mutate,
+//! observe FAIL, revert).
 
 use memveil::capture::buffer_ledger::{
     BufferObservation, BuffersInput, EdgeObservation, ScanInput, ScanRowInput, resolve_buffers,
@@ -768,6 +777,126 @@ fn scan_agreement_per_ino() {
     assert_eq!(terminal.state, "released");
     // The scan-only ino never merges into a line.
     assert_eq!(resolved.lines.len(), 2);
+}
+
+/// Killer K1 `drop-fd-join` trip: export+ioctl without
+/// fd-install never confirms the triple — pin 1's positive
+/// fails (no `alloc-confirmed`, the line stays unconfirmed).
+#[test]
+fn kill1_drop_fd_join_kills_triple_confirm() {
+    let resolved = resolve_buffers(&input(
+        vec![ioctl(9, 0), buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1)],
+        vec![],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(
+        !verdicts.contains(&"alloc-confirmed".to_string()),
+        "{verdicts:?}"
+    );
+    assert_eq!(resolved.lines.len(), 1);
+    assert!(resolved.lines[0].born);
+    assert!(!resolved.lines[0].confirmed);
+}
+
+/// Killer K2 `release-on-first-close` trip: the release moved
+/// to the first close lands early — pin 2's last-close order
+/// fails (the release verdict is not last).
+#[test]
+fn kill2_early_release_kills_last_close_order() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            ioctl(9, 0),
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 2),
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 3),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 10, 0, 4),
+            buffer(MV_BF_MMAP, 7, 1, 12345, 1, 0, 0, 5),
+        ],
+        vec![],
+        vec![],
+    ));
+    let released: Vec<_> = resolved
+        .facts
+        .iter()
+        .filter(|fact| fact.direction == "released")
+        .collect();
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0].operation_id, "op-bf-3");
+}
+
+/// Killer K6 `udmabuf-promoted` trip: pin 6's input with the
+/// tag promoted 0→1 births — pin 6's zero-positive fails (the
+/// pin reads the tag value, not the input shape).
+#[test]
+fn kill6_promoted_tag_kills_negative() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 99999, 1, 0, 0, 0),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 99999, 1, 12, 0, 1),
+            buffer(MV_BF_MMAP, 7, 1, 99999, 1, 0, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(verdicts.contains(&"born".to_string()), "{verdicts:?}");
+    assert!(
+        verdicts.contains(&"use-observed".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        !verdicts.contains(&"unknown-origin".to_string()),
+        "{verdicts:?}"
+    );
+}
+
+/// Killer K8 `recycle-merges-tags` trip: the cross-tag export
+/// reusing token 7 lands on the old lineage — pin 8's
+/// freshness fails (a (7, 2) line exists).
+#[test]
+fn kill8_reused_token_kills_freshness() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_EXPORT, 7, 2, 12345, 0, 0, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    assert!(
+        resolved
+            .lines
+            .iter()
+            .any(|line| line.token == 7 && line.generation == 2),
+        "killer reuses the token: {:?}",
+        resolved.lines
+    );
+}
+
+/// Killer K10 `skip-malformed` trip (input shape): the dropped
+/// line skipped with the scan marked complete agrees — pin
+/// 10's parse-failure fails (the pin reads `dropped_lines`,
+/// not the surviving rows).
+#[test]
+fn kill10_skipped_line_kills_parse_failure() {
+    let resolved = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![],
+        vec![ScanInput {
+            rows: vec![scan_row(12345, 8192, 1, 1, 7)],
+            complete: true,
+            dropped_lines: 0,
+            completed_ns: 0,
+        }],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(verdicts.contains(&"scan-agree".to_string()), "{verdicts:?}");
+    assert!(
+        !verdicts.contains(&"scan-parse-failed-unknown".to_string()),
+        "{verdicts:?}"
+    );
 }
 
 /// Scan-time liveness: a scan that completed before the
