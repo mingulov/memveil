@@ -618,6 +618,11 @@ def check_tracefs_agreement(judgment, facts, tracefs, session):
     # and the close scan runs after detach, so its puts land
     # in tracefs only. The correction counts session-live
     # buffers (live at close); any other miss still fails.
+    # Kernel mechanism (drivers/dma-buf/dma-buf.c): the
+    # iterator takes file references (file_ref_get,
+    # untraced) and releases them with dma_buf_put, which
+    # traces; only dma_buf_get traces the get leg. Scan
+    # puts are therefore genuinely asymmetric.
     live = [o for o in session.get("exposure", {}).get("objects", [])
             if o.get("origin_source") == SOURCE
             and o.get("state") in ("live", "pre-existing")]
