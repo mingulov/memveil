@@ -251,8 +251,10 @@ pub struct ResolvedBuffers {
     pub identity_failures: u64,
     /// C3 join work: candidate installs and exports
     /// examined while pairing ioctl windows. Bounded by
-    /// the time index (one window slice per ioctl), never
-    /// by re-scanning whole buckets per ioctl.
+    /// the time index (one window slice per ioctl) plus
+    /// a per-ioctl per-leg work cap past which the ioctl
+    /// withholds, never by re-scanning whole buckets
+    /// per ioctl.
     pub candidate_probes: u64,
 }
 
@@ -351,6 +353,16 @@ struct EdgeAccum {
     provisional: bool,
 }
 
+/// C3 join work cap: one ioctl examines at most this many
+/// installs, and at most this many exports, while proving
+/// its pair unique. A slice walk that outruns the cap
+/// withholds its ioctl (uniqueness unprovable within
+/// budget), so total join work stays linear in the ioctl
+/// count no matter how the windows overlap. Well-formed
+/// captures never approach it: sequential allocs slice one
+/// row per ioctl per leg.
+const JOIN_SLICE_WORK_CAP: usize = 128;
+
 /// Resolve one window of buffer and edge events plus snapshot
 /// scans into lines plus their persisted objects and facts.
 ///
@@ -418,13 +430,19 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
     let mut candidate_probes = 0u64;
     if !loss {
         // Candidate indexes bound the join: each ioctl probes
-        // only same-fd installs and same-ino exports instead
-        // of re-scanning the retained event lists per ioctl.
-        // Each bucket additionally time-orders on entry, so an
-        // ioctl slices out its own window instead of scanning
-        // the bucket: same-fd reuse across sequential allocs
-        // probes one install per ioctl, never the whole reuse
-        // history per ioctl.
+        // only same-fd installs and same-lineage exports
+        // (ino plus the exact wire token and generation)
+        // instead of re-scanning the retained event lists
+        // per ioctl. Each bucket additionally time-orders
+        // on entry, so an ioctl slices out its own window
+        // instead of scanning the bucket: same-fd reuse
+        // across sequential allocs probes one install per
+        // ioctl, never the whole reuse history per ioctl.
+        // A per-ioctl per-leg work cap bounds even the
+        // pathological slice: a walk that outruns the cap
+        // withholds its ioctl (uniqueness unprovable
+        // within budget), so overlap can never rebuild
+        // the cross-product the index removes.
         let mut fds_by_fd: HashMap<u32, Vec<&BufferObservation>> = HashMap::new();
         for fd in &fds {
             fds_by_fd.entry(fd.aux_fd).or_default().push(fd);
@@ -432,11 +450,15 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
         for bucket in fds_by_fd.values_mut() {
             bucket.sort_by_key(|fd| fd.entry_ns);
         }
-        let mut exports_by_ino: HashMap<u64, Vec<&BufferObservation>> = HashMap::new();
+        let mut exports_by_lineage: HashMap<(u64, u64, u64), Vec<&BufferObservation>> =
+            HashMap::new();
         for ex in &exports {
-            exports_by_ino.entry(ex.ino).or_default().push(ex);
+            exports_by_lineage
+                .entry((ex.ino, ex.token, ex.generation))
+                .or_default()
+                .push(ex);
         }
-        for bucket in exports_by_ino.values_mut() {
+        for bucket in exports_by_lineage.values_mut() {
             bucket.sort_by_key(|ex| ex.entry_ns);
         }
         // First pass: each ioctl's unique in-window pair.
@@ -457,20 +479,24 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
             // entry lands outside the window; an inverted
             // install with both stamps inside the window
             // still joins on its entry stamp. The slice
-            // walk stops once ambiguity is established: a
-            // unique install needs the whole slice (a
-            // second match anywhere withholds), but the
-            // second match itself ends the walk, so
-            // overlapping windows cost two visits per
-            // ioctl instead of the whole slice per ioctl.
-            // Outcomes match the full scan exactly (one
-            // confirms, anything else withholds).
+            // walk stops once ambiguity is established, and
+            // once the work cap is spent: a unique install
+            // needs its slice up to the cap (a second match
+            // anywhere withholds), the second match itself
+            // ends the walk, and a walk that outruns the cap
+            // withholds its ioctl (uniqueness unprovable
+            // within budget). Ambiguous overlap costs two
+            // visits per ioctl; match-poor slices cost at
+            // most the cap; short slices match the full scan
+            // exactly (one confirms, anything else withholds).
             let start = candidates.partition_point(|fd| fd.entry_ns <= ioctl.entry_ns);
             let end = candidates
                 .partition_point(|fd| fd.entry_ns < ioctl.exit_ns)
                 .max(start);
             let mut matched: Vec<&&BufferObservation> = Vec::new();
-            for fd in &candidates[start..end] {
+            let mut examined = 0usize;
+            for fd in candidates[start..end].iter().take(JOIN_SLICE_WORK_CAP) {
+                examined += 1;
                 candidate_probes += 1;
                 if fd.exit_ns < ioctl.exit_ns {
                     matched.push(fd);
@@ -479,23 +505,26 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
                     }
                 }
             }
-            if matched.len() != 1 {
+            if matched.len() != 1 || examined < end - start {
                 continue;
             }
             let fd_obs = matched[0];
-            let candidates = exports_by_ino
-                .get(&fd_obs.ino)
+            let candidates = exports_by_lineage
+                .get(&(fd_obs.ino, fd_obs.token, fd_obs.generation))
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let start = candidates.partition_point(|ex| ex.entry_ns <= ioctl.entry_ns);
             let end = candidates
                 .partition_point(|ex| ex.entry_ns < ioctl.exit_ns)
                 .max(start);
-            // Same early stop as the install leg: the
-            // second matching export proves ambiguity and
-            // ends the walk.
+            // Same early stop as the install leg (a second
+            // matching export proves ambiguity and ends the
+            // walk) under the same work cap: a walk that
+            // outruns the cap withholds its ioctl.
             let mut matched: Vec<&&BufferObservation> = Vec::new();
-            for ex in &candidates[start..end] {
+            let mut examined = 0usize;
+            for ex in candidates[start..end].iter().take(JOIN_SLICE_WORK_CAP) {
+                examined += 1;
                 candidate_probes += 1;
                 if ex.heap_tag == 1
                     && ex.exit_ns < ioctl.exit_ns
@@ -509,7 +538,7 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
                     }
                 }
             }
-            if matched.len() != 1 {
+            if matched.len() != 1 || examined < end - start {
                 continue;
             }
             claims.push((matched[0].ordinal, fd_obs.ordinal));

@@ -2595,3 +2595,223 @@ fn corrupt_ioctl_window_confirms_nothing() {
     );
     assert!(got.contains(&"unknown-unjoined-fd".to_string()), "{got:?}");
 }
+
+/// Recycled-inode overlap withholds all with a bounded
+/// export leg: overlapping ioctl windows, one distinct fd
+/// per window, one inode recycled across released
+/// generations, tag 0. No export matches any window, and
+/// the lineage index hands each ioctl only its own
+/// generation's export — two visits per ioctl, never the
+/// whole same-ino bucket per ioctl.
+#[test]
+fn export_leg_overlap_zero_match_withholds_with_bounded_work() {
+    let windows = 2048u64;
+    let mut buffers = Vec::new();
+    for i in 0..windows {
+        let inode = 42;
+        let token = 7;
+        let generation = i + 1;
+        let fd_num = 9 + i as u32;
+        let base = 100_000 + i * 100;
+        let mut window = ioctl(fd_num, i * 4 + 3);
+        window.entry_ns = 1000 + i;
+        window.exit_ns = 600_000 + i;
+        let mut export = buffer(MV_BF_EXPORT, token, generation, inode, 0, 0, 0, i * 4);
+        export.entry_ns = base;
+        export.exit_ns = base;
+        let mut fd = buffer(
+            MV_BF_FD_INSTALL,
+            token,
+            generation,
+            inode,
+            0,
+            fd_num,
+            0,
+            i * 4 + 1,
+        );
+        fd.entry_ns = base + 10;
+        fd.exit_ns = base + 10;
+        let mut release = buffer(MV_BF_RELEASE, token, generation, inode, 0, 0, 0, i * 4 + 2);
+        release.entry_ns = base + 20;
+        release.exit_ns = base + 20;
+        buffers.push(export);
+        buffers.push(fd);
+        buffers.push(release);
+        buffers.push(window);
+    }
+    let resolved = resolve_buffers(&input(buffers, vec![], vec![]));
+    let got = verdicts(&resolved);
+    assert_eq!(
+        got.iter()
+            .filter(|v| v.as_str() == "alloc-confirmed")
+            .count(),
+        0,
+        "no window confirms"
+    );
+    // One install plus one export examined per window: the
+    // export index keys the exact lineage, so each ioctl
+    // visits only its own generation's export (without the
+    // lineage key this shape costs windows * (windows + 1)
+    // visits).
+    assert_eq!(resolved.candidate_probes, 2 * windows);
+}
+
+/// Recycled-inode overlap confirms all with a bounded
+/// export leg: the same overlapping distinct-fd recycled
+/// shape as the zero-match pin, but tag 1, so every window
+/// holds exactly one lineage-matching export. All windows
+/// confirm at two visits per ioctl.
+#[test]
+fn export_leg_overlap_one_match_confirms_all_with_bounded_work() {
+    let windows = 2048u64;
+    let mut buffers = Vec::new();
+    for i in 0..windows {
+        let inode = 42;
+        let token = 7;
+        let generation = i + 1;
+        let fd_num = 9 + i as u32;
+        let base = 100_000 + i * 100;
+        let mut window = ioctl(fd_num, i * 4 + 3);
+        window.entry_ns = 1000 + i;
+        window.exit_ns = 600_000 + i;
+        let mut export = buffer(MV_BF_EXPORT, token, generation, inode, 1, 0, 0, i * 4);
+        export.entry_ns = base;
+        export.exit_ns = base;
+        let mut fd = buffer(
+            MV_BF_FD_INSTALL,
+            token,
+            generation,
+            inode,
+            1,
+            fd_num,
+            0,
+            i * 4 + 1,
+        );
+        fd.entry_ns = base + 10;
+        fd.exit_ns = base + 10;
+        let mut release = buffer(MV_BF_RELEASE, token, generation, inode, 1, 0, 0, i * 4 + 2);
+        release.entry_ns = base + 20;
+        release.exit_ns = base + 20;
+        buffers.push(export);
+        buffers.push(fd);
+        buffers.push(release);
+        buffers.push(window);
+    }
+    let resolved = resolve_buffers(&input(buffers, vec![], vec![]));
+    let got = verdicts(&resolved);
+    assert_eq!(
+        got.iter()
+            .filter(|v| v.as_str() == "alloc-confirmed")
+            .count(),
+        windows as usize,
+        "all {windows} windows confirm"
+    );
+    assert_eq!(resolved.identity_failures, 0);
+    // One install plus one export examined per window (the
+    // pre-index shape costs windows * (windows + 1) visits
+    // for the same confirmations).
+    assert_eq!(resolved.candidate_probes, 2 * windows);
+}
+
+/// Same-fd overlap withholds all with a bounded install
+/// leg: overlapping ioctl windows share fd 9, every
+/// install entry lands inside every window, but every
+/// install exit falls past every ioctl exit, so no install
+/// ever matches. Each ioctl walks its slice only up to the
+/// per-ioctl work cap, then withholds.
+#[test]
+fn install_leg_overlap_zero_match_withholds_with_bounded_work() {
+    let windows = 2048u64;
+    let mut buffers = Vec::new();
+    for i in 0..windows {
+        let mut window = ioctl(9, i * 3 + 2);
+        window.entry_ns = i;
+        window.exit_ns = 10_000 + i;
+        let mut export = buffer(MV_BF_EXPORT, 1000 + i, 1, 100_000 + i, 1, 0, 0, i * 3);
+        export.entry_ns = 3000 + i;
+        export.exit_ns = 3010 + i;
+        let mut fd = buffer(
+            MV_BF_FD_INSTALL,
+            1000 + i,
+            1,
+            100_000 + i,
+            1,
+            9,
+            0,
+            i * 3 + 1,
+        );
+        fd.entry_ns = 3020 + i;
+        fd.exit_ns = 20_000 + i;
+        buffers.push(export);
+        buffers.push(fd);
+        buffers.push(window);
+    }
+    let resolved = resolve_buffers(&input(buffers, vec![], vec![]));
+    let got = verdicts(&resolved);
+    assert_eq!(
+        got.iter()
+            .filter(|v| v.as_str() == "alloc-confirmed")
+            .count(),
+        0,
+        "no window confirms"
+    );
+    // The per-ioctl work cap (128 visits on this leg) ends
+    // each match-poor slice walk; the export leg never runs
+    // past a withheld install leg (without the cap this
+    // shape costs windows-squared visits).
+    assert_eq!(resolved.candidate_probes, 128 * windows);
+}
+
+/// Disjoint recycled-inode windows confirm all at unchanged
+/// cost: the same distinct-fd recycled-inode triple as the
+/// overlap pins, but with disjoint ioctl windows. The fix
+/// changes nothing here — one install plus one export per
+/// window before and after.
+#[test]
+fn disjoint_recycled_inode_confirms_all_at_unchanged_cost() {
+    let windows = 2048u64;
+    let mut buffers = Vec::new();
+    for i in 0..windows {
+        let inode = 42;
+        let token = 7;
+        let generation = i + 1;
+        let fd_num = 9 + i as u32;
+        let base = 100_000 + i * 100;
+        let mut window = ioctl(fd_num, i * 4 + 3);
+        window.entry_ns = base - 50;
+        window.exit_ns = base + 50;
+        let mut export = buffer(MV_BF_EXPORT, token, generation, inode, 1, 0, 0, i * 4);
+        export.entry_ns = base;
+        export.exit_ns = base;
+        let mut fd = buffer(
+            MV_BF_FD_INSTALL,
+            token,
+            generation,
+            inode,
+            1,
+            fd_num,
+            0,
+            i * 4 + 1,
+        );
+        fd.entry_ns = base + 10;
+        fd.exit_ns = base + 10;
+        let mut release = buffer(MV_BF_RELEASE, token, generation, inode, 1, 0, 0, i * 4 + 2);
+        release.entry_ns = base + 20;
+        release.exit_ns = base + 20;
+        buffers.push(export);
+        buffers.push(fd);
+        buffers.push(release);
+        buffers.push(window);
+    }
+    let resolved = resolve_buffers(&input(buffers, vec![], vec![]));
+    let got = verdicts(&resolved);
+    assert_eq!(
+        got.iter()
+            .filter(|v| v.as_str() == "alloc-confirmed")
+            .count(),
+        windows as usize,
+        "all {windows} windows confirm"
+    );
+    assert_eq!(resolved.identity_failures, 0);
+    assert_eq!(resolved.candidate_probes, 2 * windows);
+}
