@@ -126,7 +126,7 @@ def normalize_facts(facts):
     """
     for fact in facts:
         for key in ("offset", "generation", "length_bytes",
-                    "observed_start", "observed_end"):
+                    "observed_start", "observed_end", "_seq"):
             if key in fact:
                 fact[key] = _coerce_int(fact[key])
         interval = fact.get("observed_interval")
