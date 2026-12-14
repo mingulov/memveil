@@ -163,10 +163,19 @@ def baseline_w2():
     session = make_session([make_object("tok-1", 1, "live")])
     witness_text = ("B6_ALLOC heap=system len=4096 fd_ok=1\n"
                     "B6_FSTAT ino=1001\n"
-                    "B6_ATTACH_CYCLE get=ok attach=ok map_nents=2 "
-                    "unmap=ok detach=ok put=ok balanced=1\n"
+                    "B6_ATTACH_CYCLE trigger=ok\n"
                     "B6_DONE exit=0\n")
     oracle_text = ("memveil_dmabuf_oracle: op=get outcome=ok "
+                   "count=1\n"
+                   "memveil_dmabuf_oracle: op=attach outcome=ok "
+                   "count=1\n"
+                   "memveil_dmabuf_oracle: op=map outcome=ok "
+                   "count=1 nents=2\n"
+                   "memveil_dmabuf_oracle: op=unmap outcome=ok "
+                   "count=1\n"
+                   "memveil_dmabuf_oracle: op=detach outcome=ok "
+                   "count=1\n"
+                   "memveil_dmabuf_oracle: op=put outcome=ok "
                    "count=1\n"
                    "memveil_dmabuf_oracle: scenario=w2 "
                    "balanced=1\n")

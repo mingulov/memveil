@@ -514,14 +514,20 @@ def judge_w2(session, facts, witness, oracle, tracefs):
     judgment.check("w2-witness-cycle", len(cycles) == 1,
                    "%d cycle rows" % len(cycles))
     if cycles:
-        row = cycles[0]
-        for step in ("get", "attach", "unmap", "detach", "put"):
-            judgment.check("w2-witness-%s-ok" % step,
-                           row.get(step) == "ok", row)
-        judgment.check("w2-witness-nents",
-                       row.get("map_nents") == "2", row)
-        judgment.check("w2-witness-balanced",
-                       row.get("balanced") == "1", row)
+        judgment.check("w2-trigger-ok",
+                       cycles[0].get("trigger") == "ok",
+                       cycles[0])
+    oracle_ops = {}
+    for row in oracle.get("ops", []):
+        oracle_ops[row.get("op")] = row
+    for step in ("get", "attach", "map", "unmap", "detach",
+                 "put"):
+        row = oracle_ops.get(step, {})
+        judgment.check("w2-oracle-%s-ok" % step,
+                       row.get("outcome") == "ok", row)
+    judgment.check("w2-oracle-nents",
+                   oracle_ops.get("map", {}).get("nents") == "2",
+                   oracle_ops.get("map", {}))
     oracle_balanced = [row for row in oracle.get("balanced", [])
                        if row.get("balanced") == "1"]
     judgment.check("w2-oracle-balanced", len(oracle_balanced) >= 1,
@@ -591,6 +597,10 @@ def judge_w5(session, facts, witness, oracle, tracefs):
               if f.get("direction") == "use-failed"]
     judgment.check("w5-failure-observed", len(failed) >= 1,
                    "no use-failed row")
+    witness_failed = [row for row in witness.get("mmap", [])
+                      if row.get("result", "0") not in ("0", "")]
+    judgment.check("w5-witness-saw-failure", len(witness_failed) >= 1,
+                   "holder mmap never failed")
     objects = session.get("exposure", {}).get("objects", [])
     buffers = [o for o in objects
                if o.get("origin_source") == SOURCE]
