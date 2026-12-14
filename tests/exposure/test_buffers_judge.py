@@ -3,7 +3,7 @@
 """Self-tests for the committed shared-buffers campaign judge.
 
 Each workload's synthetic baseline judges PASS, and each
-retained wrong-holder mutant M1-M12 judges FAIL with its
+retained wrong-holder mutant M1-M17 judges FAIL with its
 frozen kill assertion. Baselines mirror shipping ledger
 shapes (evidence handles, verdict vocabulary, quality
 blocks) without a guest.
@@ -58,17 +58,21 @@ def buf(kind_num, ino, ordinal, verdict, token=None,
 
 
 def edge(kind_num, ino, ordinal, verdict, token, entry=100,
-         generation=1):
+         generation=1, native_result=0):
     fact = make_fact(judge.KIND_EDGE, ino, ordinal, verdict,
                      token, generation, entry)
     fact["evidence_id"] = "bfe-%d-%d-%d" % (kind_num, ino,
                                             ordinal)
+    fact["native_result"] = native_result
     return fact
 
 
-def scan(ino, ordinal, verdict, token, generation, entry=100):
-    return make_fact(judge.KIND_SCAN, ino, ordinal, verdict,
+def scan(ino, ordinal, verdict, token, generation, entry=100,
+         length_bytes=4096):
+    fact = make_fact(judge.KIND_SCAN, ino, ordinal, verdict,
                      token, generation, entry)
+    fact["length_bytes"] = length_bytes
+    return fact
 
 
 def make_object(token, generation, state, lifecycle=None):
@@ -242,7 +246,11 @@ def baseline_w4():
     session = make_session([make_object("tok-1", 1, "released"),
                             make_object("tok-2", 1, "released")])
     witness = judge.parse_witness(_write_temp(
-        "B6_FSTAT ino=1001\nB6_FSTAT ino=1002\nB6_DONE exit=0\n"))
+        "B6_ALLOC heap=system len=4096 fd_ok=1\n"
+        "B6_FSTAT ino=1001\n"
+        "B6_ALLOC heap=system len=4096 fd_ok=1\n"
+        "B6_FSTAT ino=1002\n"
+        "B6_DONE exit=0\n"))
     tracefs = judge.parse_tracefs(_write_temp(
         "dma_buf_export 2\ndma_buf_fd 2\ndma_buf_get 0\n"
         "dma_buf_put 0\n"))
@@ -421,11 +429,15 @@ BASELINES = {"w1": baseline_w1, "w2": baseline_w2,
              "w4": baseline_w4, "w5": baseline_w5,
              "w6": baseline_w6, "wpre": baseline_wpre}
 
-# Mutant -> workload whose baseline feeds it.
-MUTANT_WORKLOADS = {"M1": "w1", "M2": "w4", "M3": "w2",
-                    "M4": "w1", "M5": "w4", "M6": "w3",
-                    "M7": "w2", "M8": "w2", "M9": "wpre",
-                    "M10": "wpre", "M11": "w4", "M12": "w1"}
+# Mutant -> workloads whose baselines feed it.
+MUTANT_WORKLOADS = {"M1": ["w1"], "M2": ["w4"], "M3": ["w2"],
+                    "M4": ["w1"], "M5": ["w4"], "M6": ["w3"],
+                    "M7": ["w2"], "M8": ["w2"],
+                    "M9": ["wpre"], "M10": ["wpre"],
+                    "M11": ["w4"], "M12": ["w1"],
+                    "M13": ["wpre"], "M14": ["wpre"],
+                    "M15": ["w2", "w2s"], "M16": ["w2", "w2s"],
+                    "M17": ["w4"]}
 
 
 def test_baselines_pass():
@@ -438,23 +450,25 @@ def test_baselines_pass():
 
 
 def test_mutants_fail_with_kill_assertion():
-    for mutant, workload in sorted(MUTANT_WORKLOADS.items()):
-        session, facts, witness, oracle, tracefs = \
-            BASELINES[workload]()
-        clean = judge.judge(workload, session, facts, witness,
-                            oracle, tracefs)
-        assert clean.passed(), \
-            "%s baseline must pass: %s" % (workload,
-                                           clean.failures)
-        judgment = judge.judge(workload, session, facts,
-                               witness, oracle, tracefs, mutant)
-        assert not judgment.passed(), \
-            "%s on %s must FAIL" % (mutant, workload)
-        kill = judge.MUTANT_KILLS[mutant]
-        assert any(f.startswith(kill)
-                   for f in judgment.failures), \
-            "%s kill %s missing in %s" % (mutant, kill,
-                                          judgment.failures)
+    for mutant, workloads in sorted(MUTANT_WORKLOADS.items()):
+        for workload in workloads:
+            session, facts, witness, oracle, tracefs = \
+                BASELINES[workload]()
+            clean = judge.judge(workload, session, facts,
+                                witness, oracle, tracefs)
+            assert clean.passed(), \
+                "%s baseline must pass: %s" % (workload,
+                                               clean.failures)
+            judgment = judge.judge(workload, session, facts,
+                                   witness, oracle, tracefs,
+                                   mutant)
+            assert not judgment.passed(), \
+                "%s on %s must FAIL" % (mutant, workload)
+            kill = judge.MUTANT_KILLS[mutant]
+            assert any(f.startswith(kill)
+                       for f in judgment.failures), \
+                "%s kill %s missing in %s" % (mutant, kill,
+                                              judgment.failures)
 
 
 def test_lossy_source_fails():
@@ -800,3 +814,120 @@ def test_no_auto_release_direct():
     assert not judgment.passed()
     assert any(f.startswith("disagree-row-present")
                for f in judgment.failures), judgment.failures
+
+
+def test_m17_legs_have_teeth():
+    # The frozen M17 trips both the lineage and the size
+    # legs; each leg also trips alone while the other
+    # passes.
+    session, facts, witness, oracle, tracefs = baseline_w4()
+    judgment = judge.judge("w4", session, facts, witness,
+                           oracle, tracefs, "M17")
+    assert not judgment.passed()
+    assert any(f.startswith("w4-scan-lineage-bound")
+               for f in judgment.failures), judgment.failures
+    assert any(f.startswith("w4-scan-size-matches-witness")
+               for f in judgment.failures), judgment.failures
+    size_only = json.loads(json.dumps(facts))
+    for fact in size_only:
+        if fact.get("kind") == judge.KIND_SCAN \
+                and fact.get("direction") == "scan-agree":
+            fact["length_bytes"] = 1
+    judgment = judge.judge("w4", session, size_only, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("w4-scan-size-matches-witness")
+               for f in judgment.failures), judgment.failures
+    assert not any(f.startswith("w4-scan-lineage-bound")
+                   for f in judgment.failures), \
+        judgment.failures
+    gen_only = json.loads(json.dumps(facts))
+    for fact in gen_only:
+        if fact.get("kind") == judge.KIND_SCAN \
+                and fact.get("direction") == "scan-agree":
+            fact["generation"] = 99
+    judgment = judge.judge("w4", session, gen_only, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("w4-scan-lineage-bound")
+               for f in judgment.failures), judgment.failures
+    assert not any(f.startswith("w4-scan-size-matches-witness")
+                   for f in judgment.failures), \
+        judgment.failures
+
+
+def test_m13_failed_mmap_witness_still_fails():
+    # The holder witness needs a SUCCESSFUL mmap: a
+    # failed-only witness fails the holder leg even
+    # though a mmap line is present.
+    session, facts, witness, oracle, tracefs = baseline_wpre()
+    witness = json.loads(json.dumps(witness))
+    for row in witness.get("mmap", []):
+        row["result"] = "-22"
+    judgment = judge.judge("wpre", session, facts, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("wpre-holder-mmap-witnessed")
+               for f in judgment.failures), judgment.failures
+
+
+def test_m14_keeps_kind_leg():
+    # The frozen M14 unlinks the use but keeps its mmap
+    # kind: the kind leg passes while the link leg fails.
+    session, facts, witness, oracle, tracefs = baseline_wpre()
+    judgment = judge.judge("wpre", session, facts, witness,
+                           oracle, tracefs, "M14")
+    assert not judgment.passed()
+    assert any(f.startswith("wpre-use-linked")
+               for f in judgment.failures), judgment.failures
+    assert not any(f.startswith("wpre-mmap-witnessed")
+                   for f in judgment.failures), \
+        judgment.failures
+
+
+def test_m15_sees_through_decoy():
+    # The frozen M15 trips the birth-bound lineage gate
+    # while the session-set gate still passes (the decoy
+    # licenses generation 91 there): the kill comes from
+    # the birth, never the session set.
+    for baseline in (baseline_w2, baseline_w2s):
+        session, facts, witness, oracle, tracefs = baseline()
+        judgment = judge.judge(
+            "w2" if baseline is baseline_w2 else "w2s",
+            session, facts, witness, oracle, tracefs, "M15")
+        assert not judgment.passed()
+        assert any(f.startswith("exact-edge-lineage")
+                   for f in judgment.failures), \
+            judgment.failures
+        assert not any(f.startswith("exact-edge-generation")
+                       for f in judgment.failures), \
+            judgment.failures
+
+
+def test_m15_decoy_alone_passes():
+    # A decoy session object with no facts behind it is
+    # inert: edges still ride the birth lineage, so the
+    # run passes. The gate reads the birth, and an
+    # unreferenced object claims nothing.
+    session, facts, witness, oracle, tracefs = baseline_w2()
+    session = json.loads(json.dumps(session))
+    session["exposure"]["objects"].append(
+        make_object("tok-91", 91, "released"))
+    judgment = judge.judge("w2", session, facts, witness,
+                           oracle, tracefs)
+    assert judgment.passed(), judgment.failures
+
+
+def test_m16_skips_failed_verdicts():
+    # A failed map verdict legitimately carries a failed
+    # native result: the native gate only binds success
+    # verdicts, so M7 never trips it.
+    session, facts, witness, oracle, tracefs = baseline_w2()
+    judgment = judge.judge("w2", session, facts, witness,
+                           oracle, tracefs, "M7")
+    assert not judgment.passed()
+    assert any(f.startswith("exact-edge-tuple")
+               for f in judgment.failures), judgment.failures
+    assert not any(f.startswith("exact-edge-native-result")
+                   for f in judgment.failures), \
+        judgment.failures

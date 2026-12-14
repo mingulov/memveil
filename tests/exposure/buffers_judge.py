@@ -17,7 +17,7 @@ transformations, and each must FAIL the judged run (see
 Usage:
     buffers_judge.py <w1|w2|w2s|w3|w4|w5|w6|wpre> --session S \\
         --events E --witness W --tracefs T [--oracle O] \\
-        [--mutant M1..M12]
+        [--mutant M1..M17]
 
 Exit 0 judges PASS; exit 1 judges FAIL with reasons on stdout.
 """
@@ -27,7 +27,7 @@ import os
 import re
 import sys
 
-JUDGE_VERSION = "0.4.1-b6.4"
+JUDGE_VERSION = "0.4.1-b6.5"
 
 SOURCE = "heap-dmabuf-objects"
 KIND_BUFFER = "buffer-transition"
@@ -130,6 +130,11 @@ def normalize_facts(facts):
                     "observed_start", "observed_end", "_seq"):
             if key in fact:
                 fact[key] = _coerce_int(fact[key])
+        # A missing native result stays missing (never a
+        # success): only a carried value coerces.
+        if fact.get("native_result") is not None:
+            fact["native_result"] = _coerce_int(
+                fact["native_result"])
         interval = fact.get("observed_interval")
         if isinstance(interval, dict):
             if "observed_start" not in fact:
@@ -473,6 +478,80 @@ def check_exact_edge_tuples(judgment, facts, generations,
                sorted(generations)))
 
 
+def workload_births(facts):
+    """Born birth facts (export kind, born verdict, minted)."""
+    return [f for f in facts
+            if f.get("kind") == KIND_BUFFER
+            and evidence_parts(f)[1] == K_EXPORT
+            and f.get("direction") == "born"
+            and token_of(f) is not None]
+
+
+def check_edge_workload_lineage(judgment, facts, birth):
+    """Every edge row rides the workload birth's lineage.
+
+    The birth (holder-bound by the identity contract) is
+    the workload's exact session object, so its generation
+    and ino gate every edge row directly. A decoy session
+    object on another generation never licenses foreign
+    edges: the gate reads the birth, not the session set.
+    """
+    want_gen = birth.get("generation", 0)
+    want_ino = birth.get("offset")
+    for fact in facts:
+        if fact.get("kind") != KIND_EDGE:
+            continue
+        _, kind, _, _ = evidence_parts(fact)
+        judgment.check(
+            "exact-edge-lineage",
+            fact.get("generation", 0) == want_gen
+            and fact.get("offset") == want_ino,
+            "kind %s gen %s ino %s vs birth gen %s ino %s"
+            % (kind, fact.get("generation", 0),
+               fact.get("offset"), want_gen, want_ino))
+
+
+def check_edge_native_results(judgment, facts):
+    """Every successful edge verdict carries native 0.
+
+    The verdict names success; the carried native result
+    must agree with it. A failed native result on a
+    success verdict fails, as does a missing one.
+    """
+    for fact in facts:
+        if fact.get("kind") != KIND_EDGE:
+            continue
+        if fact.get("direction") not in (
+                "edge-attached", "edge-attached-dynamic",
+                "edge-attached-pre-existing", "edge-mapped",
+                "edge-unmapped", "edge-detached"):
+            continue
+        _, kind, _, _ = evidence_parts(fact)
+        judgment.check(
+            "exact-edge-native-result",
+            fact.get("native_result") == 0,
+            "kind %s verdict %s native %s"
+            % (kind, fact.get("direction"),
+               fact.get("native_result")))
+
+
+def check_exact_fact_lineages(judgment, facts, session):
+    """Every minted buffer fact rides a session lineage."""
+    lineages = session_lineages(session)
+    for fact in facts:
+        if fact.get("kind") != KIND_BUFFER:
+            continue
+        token = token_of(fact)
+        if token is None:
+            continue
+        judgment.check(
+            "exact-fact-lineage",
+            (token, fact.get("generation", 0)) in lineages,
+            "%s gen %s outside %s"
+            % (token, fact.get("generation", 0),
+               sorted(lineages)))
+
+
 def check_object_counts(judgment, token, generation, rows,
                         witness_mmaps, expect_released):
     kinds = kinds_of([r for r in rows
@@ -735,6 +814,66 @@ def check_w4_scan_cardinality(judgment, facts, witness_inos):
                sorted(witness_inos)))
 
 
+def witness_alloc_len_by_ino(witness):
+    """Holder alloc lengths keyed by ino, or None.
+
+    The holder allocates sequentially and prints one
+    B6_ALLOC line per alloc beside one B6_FSTAT per
+    buffer, so the i-th alloc length pairs the i-th
+    fstat ino. Any other shape pairs nothing.
+    """
+    allocs = [row.get("len", "")
+              for row in witness.get("alloc", [])]
+    inos = [row.get("ino", "")
+            for row in witness.get("fstat", [])]
+    if not allocs or len(allocs) != len(inos):
+        return None
+    try:
+        return {int(ino): int(length)
+                for ino, length in zip(inos, allocs)}
+    except (TypeError, ValueError):
+        return None
+
+
+def check_w4_scan_lineage_and_size(judgment, facts, session,
+                                   witness):
+    """Every scan agreement matches lineage and size.
+
+    Each agreeing row carries its session lineage
+    (token plus generation) and the holder-witnessed
+    alloc length for its ino: a foreign lineage or a
+    wrong size fails, within every scan alike.
+    """
+    lineages = session_lineages(session)
+    alloc_len = witness_alloc_len_by_ino(witness)
+    judgment.check("w4-witness-alloc-paired",
+                   alloc_len is not None,
+                   "alloc rows do not pair fstat rows")
+    for fact in facts:
+        if fact.get("kind") != KIND_SCAN:
+            continue
+        if fact.get("direction") != "scan-agree":
+            continue
+        token = token_of(fact)
+        judgment.check(
+            "w4-scan-lineage-bound",
+            token is not None
+            and (token, fact.get("generation", 0))
+            in lineages,
+            "%s gen %s outside %s"
+            % (token, fact.get("generation", 0),
+               sorted(lineages)))
+        want = alloc_len.get(fact.get("offset")) \
+            if alloc_len is not None else None
+        judgment.check(
+            "w4-scan-size-matches-witness",
+            want is not None
+            and fact.get("length_bytes") == want,
+            "ino %s size %s vs witness %s"
+            % (fact.get("offset"),
+               fact.get("length_bytes"), want))
+
+
 def group_by_object(facts):
     by_token = {}
     for fact in facts:
@@ -766,6 +905,7 @@ def judge_w1(session, facts, witness, oracle, tracefs):
     check_no_loss(judgment, session)
     check_identity_contract(judgment, facts, witness)
     check_no_merged_scan_rows(judgment, facts)
+    check_exact_fact_lineages(judgment, facts, session)
     check_release_after_last_close(judgment, witness, facts)
     check_tracefs_agreement(judgment, facts, tracefs, session)
     objects = group_by_object(facts)
@@ -813,6 +953,20 @@ def judge_w2(session, facts, witness, oracle, tracefs):
         judgment, facts,
         {generation for _, generation in lineages},
         "edge-attached-dynamic")
+    births = workload_births(facts)
+    judgment.check("w2-single-birth", len(births) == 1,
+                   "%d births" % len(births))
+    if births:
+        judgment.check(
+            "w2-birth-in-session",
+            (token_of(births[0]),
+             births[0].get("generation", 0)) in lineages,
+            "%s gen %s outside %s"
+            % (token_of(births[0]),
+               births[0].get("generation", 0),
+               sorted(lineages)))
+        check_edge_workload_lineage(judgment, facts, births[0])
+    check_edge_native_results(judgment, facts)
     objects = group_by_object(facts)
     judgment.check("w2-single-object", len(objects) == 1,
                    "%d objects" % len(objects))
@@ -897,6 +1051,20 @@ def judge_w2s(session, facts, witness, oracle, tracefs):
         judgment, facts,
         {generation for _, generation in lineages},
         "edge-attached")
+    births = workload_births(facts)
+    judgment.check("w2s-single-birth", len(births) == 1,
+                   "%d births" % len(births))
+    if births:
+        judgment.check(
+            "w2s-birth-in-session",
+            (token_of(births[0]),
+             births[0].get("generation", 0)) in lineages,
+            "%s gen %s outside %s"
+            % (token_of(births[0]),
+               births[0].get("generation", 0),
+               sorted(lineages)))
+        check_edge_workload_lineage(judgment, facts, births[0])
+    check_edge_native_results(judgment, facts)
     objects = group_by_object(facts)
     judgment.check("w2s-single-object", len(objects) == 1,
                    "%d objects" % len(objects))
@@ -1001,6 +1169,8 @@ def judge_w4(session, facts, witness, oracle, tracefs):
         except (TypeError, ValueError):
             pass
     check_w4_scan_cardinality(judgment, facts, witness_inos)
+    check_w4_scan_lineage_and_size(judgment, facts, session,
+                                   witness)
     check_exact_object_tuples(
         judgment, facts,
         {(K_EXPORT, "born"),
@@ -1032,6 +1202,7 @@ def judge_w5(session, facts, witness, oracle, tracefs):
     check_identity_contract(judgment, facts, witness)
     check_no_merged_scan_rows(judgment, facts)
     check_tracefs_agreement(judgment, facts, tracefs, session)
+    check_exact_fact_lineages(judgment, facts, session)
     failed = [f for f in facts
               if f.get("direction") == "use-failed"]
     judgment.check("w5-failure-observed", len(failed) >= 1,
@@ -1062,6 +1233,7 @@ def judge_w6(session, facts, witness, oracle, tracefs):
     check_no_loss(judgment, session)
     check_no_merged_scan_rows(judgment, facts)
     check_tracefs_agreement(judgment, facts, tracefs, session)
+    check_exact_fact_lineages(judgment, facts, session)
     fstat_rows = witness.get("fstat", [])
     judgment.check("w6-two-fstat-rows", len(fstat_rows) == 2,
                    "%d fstat rows" % len(fstat_rows))
@@ -1149,6 +1321,26 @@ def judge_wpre(session, facts, witness, oracle, tracefs):
                  if evidence_parts(f)[1] == K_MMAP]
     judgment.check("wpre-mmap-witnessed", len(mmap_uses) >= 1,
                    "no mmap-kind use row")
+    # The use needs the actual holder mmap witness: the
+    # holder mapped successfully in-window.
+    holder_mmaps = [row for row in witness.get("mmap", [])
+                    if row.get("result", "") == "0"]
+    judgment.check("wpre-holder-mmap-witnessed",
+                   len(holder_mmaps) >= 1,
+                   "holder logged no successful mmap")
+    # The use needs its lineage: an unminted use row
+    # proves no object.
+    lineages = session_lineages(session)
+    for fact in mmap_uses:
+        token = token_of(fact)
+        judgment.check(
+            "wpre-use-linked",
+            token is not None
+            and (token, fact.get("generation", 0))
+            in lineages,
+            "%s gen %s outside %s"
+            % (token, fact.get("generation", 0),
+               sorted(lineages)))
     releases = [f for f in facts
                 if f.get("kind") == KIND_BUFFER
                 and evidence_parts(f)[1] == K_RELEASE]
@@ -1413,6 +1605,103 @@ def mutant_m12_drop_buffers_source(session, facts, witness):
     return session, facts
 
 
+def copy_witness(witness):
+    return json.loads(json.dumps(witness))
+
+
+def mutant_m13_drop_holder_mmap_witness(session, facts,
+                                        witness):
+    """Holder mmap witness removed (kill: holder mmap).
+
+    The mmap use row still stands, but the independent
+    holder log no longer shows a successful mmap.
+    """
+    session, facts = copy_model(session, facts)
+    witness = copy_witness(witness)
+    assert witness.get("mmap"), "M13 needs witness mmap rows"
+    witness["mmap"] = []
+    return session, facts, witness
+
+
+def mutant_m14_unlink_mmap_use(session, facts, witness):
+    """Mmap use unlinked from its lineage (kill: use
+    linked). The kind still reads mmap, but the row no
+    longer names the session object."""
+    session, facts = copy_model(session, facts)
+    moved = False
+    for fact in facts:
+        if fact.get("kind") == KIND_BUFFER \
+                and evidence_parts(fact)[1] == K_MMAP:
+            token = fact.get("object_token")
+            if isinstance(token, dict):
+                fact["object_token"] = {"present": False,
+                                        "value": None,
+                                        "reason": ""}
+            else:
+                fact["object_token"] = ""
+            moved = True
+    assert moved, "M14 needs a mmap fact"
+    return session, facts
+
+
+def mutant_m15_foreign_edges_with_decoy(session, facts,
+                                        witness):
+    """All edge rows moved to generation 91 with a decoy
+    session object on 91 (kill: edge lineage). The
+    session-set gate still passes; only the birth-bound
+    gate sees it."""
+    session, facts = copy_model(session, facts)
+    moved = False
+    for fact in facts:
+        if fact.get("kind") == KIND_EDGE:
+            fact["generation"] = 91
+            moved = True
+    assert moved, "M15 needs edge facts"
+    session.setdefault("exposure", {}).setdefault(
+        "objects", []).append({
+            "object_token": "tok-91",
+            "generation": 91,
+            "object_class": "dmabuf",
+            "namespace": "session_token",
+            "origin_source": SOURCE,
+            "lifecycle_status": "released",
+            "state": "released",
+            "state_evidence": ["bfl-tok-91-91"],
+        })
+    return session, facts
+
+
+def mutant_m16_failed_native_on_map(session, facts, witness):
+    """Successful map verdict with a failed native result
+    (kill: edge native result)."""
+    session, facts = copy_model(session, facts)
+    moved = False
+    for fact in facts:
+        if fact.get("kind") == KIND_EDGE \
+                and evidence_parts(fact)[1] == K_MAP:
+            fact["native_result"] = -1
+            moved = True
+    assert moved, "M16 needs a map fact"
+    return session, facts
+
+
+def mutant_m17_foreign_scan_lineage_and_size(session, facts,
+                                             witness):
+    """All scan agreements moved to generation 99 with size
+    1 (kill: scan lineage). The per-scan shape still
+    passes; only the lineage and size gates see it."""
+    session, facts = copy_model(session, facts)
+    moved = False
+    for fact in facts:
+        if fact.get("kind") == KIND_SCAN \
+                and fact.get("direction") == "scan-agree":
+            fact["generation"] = 99
+            fact["length_bytes"] = 1
+            moved = True
+    assert moved, "M17 needs a scan-agree fact"
+    return session, facts
+
+
 MUTANTS = {"M1": mutant_m1_first_close_release,
            "M2": mutant_m2_ino_swap,
            "M3": mutant_m3_drop_attach,
@@ -1424,7 +1713,12 @@ MUTANTS = {"M1": mutant_m1_first_close_release,
            "M9": mutant_m9_unlinked_release,
            "M10": mutant_m10_get_for_mmap_use,
            "M11": mutant_m11_scan_copies_of_one,
-           "M12": mutant_m12_drop_buffers_source}
+           "M12": mutant_m12_drop_buffers_source,
+           "M13": mutant_m13_drop_holder_mmap_witness,
+           "M14": mutant_m14_unlink_mmap_use,
+           "M15": mutant_m15_foreign_edges_with_decoy,
+           "M16": mutant_m16_failed_native_on_map,
+           "M17": mutant_m17_foreign_scan_lineage_and_size}
 
 # Each mutant's kill assertion: the check that must fail.
 MUTANT_KILLS = {"M1": "order-last-use-before-release",
@@ -1438,7 +1732,12 @@ MUTANT_KILLS = {"M1": "order-last-use-before-release",
                 "M9": "wpre-release-linked",
                 "M10": "wpre-mmap-witnessed",
                 "M11": "w4-per-scan-cardinality",
-                "M12": "loss-free"}
+                "M12": "loss-free",
+                "M13": "wpre-holder-mmap-witnessed",
+                "M14": "wpre-use-linked",
+                "M15": "exact-edge-lineage",
+                "M16": "exact-edge-native-result",
+                "M17": "w4-scan-lineage-bound"}
 
 
 def judge(workload, session, facts, witness, oracle, tracefs,
@@ -1446,7 +1745,13 @@ def judge(workload, session, facts, witness, oracle, tracefs,
     facts = normalize_facts(buffers_facts(facts))
     session = normalize_session(session)
     if mutant is not None:
-        session, facts = MUTANTS[mutant](session, facts, witness)
+        mutated = MUTANTS[mutant](session, facts, witness)
+        # Witness mutants return the witness too; the rest
+        # keep the (session, facts) shape.
+        if len(mutated) == 3:
+            session, facts, witness = mutated
+        else:
+            session, facts = mutated
     judgment = JUDGES[workload](session, facts, witness, oracle,
                                 tracefs)
     return judgment
@@ -1458,7 +1763,7 @@ def main(argv):
         sys.stderr.write(
             "usage: buffers_judge.py <w1|w2|w2s|w3|w4|w5|w6|wpre> "
             "--session S --events E --witness W --tracefs T "
-            "[--oracle O] [--mutant M1..M12]\n")
+            "[--oracle O] [--mutant M1..M17]\n")
         return 2
     workload = args[0]
     opts = {"--oracle": None, "--tracefs": None, "--mutant": None}
