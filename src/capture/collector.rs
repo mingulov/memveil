@@ -2514,31 +2514,38 @@ impl Collector {
             close.drain_ok = false;
         }
         // The final snapshot used for accounting validates
-        // like the drain sample, inside the deadline: the
-        // read itself is gated on the cutoff, so an expired
-        // close suppresses the read outright instead of
-        // observing past it. A nonzero ACTIVE or a changed
-        // EMITTED on this last read alone fails the drain
-        // leg instead of yielding complete terminal
-        // coverage.
+        // like the drain sample, inside the deadline on both
+        // edges of the read: a pre-read gate suppresses an
+        // expired read outright instead of observing past
+        // the cutoff, and a post-read gate discards a sample
+        // that started in-bound but returned at or past the
+        // cutoff before its counts are used. A nonzero
+        // ACTIVE or a changed EMITTED on this last read
+        // alone fails the drain leg instead of yielding
+        // complete terminal coverage.
         let final_now = clock.now();
         if final_now >= deadline {
             close.drain_ok = false;
             self.dma_data.transport_loss = true;
         } else {
             let final_counters = dma.counters();
-            if !final_counters.ok
-                || final_counters.values.len() != DMA_NATIVE_COUNTERS
-                || final_counters.values[super::dma::DM_CNT_ACTIVE] != 0
-                || final_counters.values[super::dma::DM_CNT_EMITTED] != self.dma_data.drained
-            {
+            if clock.now() >= deadline {
                 close.drain_ok = false;
+                self.dma_data.transport_loss = true;
+            } else {
+                if !final_counters.ok
+                    || final_counters.values.len() != DMA_NATIVE_COUNTERS
+                    || final_counters.values[super::dma::DM_CNT_ACTIVE] != 0
+                    || final_counters.values[super::dma::DM_CNT_EMITTED] != self.dma_data.drained
+                {
+                    close.drain_ok = false;
+                }
+                self.dma_counts = final_counters.values.clone();
+                self.dma_data.fold_counters(&super::dma::DmaCounters {
+                    ok: final_counters.ok,
+                    values: final_counters.values.clone(),
+                });
             }
-            self.dma_counts = final_counters.values.clone();
-            self.dma_data.fold_counters(&super::dma::DmaCounters {
-                ok: final_counters.ok,
-                values: final_counters.values.clone(),
-            });
         }
         close.drain_ok = close.drain_ok && self.dma_close.drain_ok;
         self.dma_close = close;
@@ -2701,33 +2708,40 @@ impl Collector {
             close.drain_ok = false;
         }
         // The final snapshot used for accounting validates
-        // like the drain sample, inside the deadline: the
-        // read itself is gated on the cutoff, so an expired
-        // close suppresses the read outright instead of
-        // observing past it. A nonzero ACTIVE or a changed
-        // EMITTED on this last read alone fails the drain
-        // leg instead of yielding complete terminal
-        // coverage.
+        // like the drain sample, inside the deadline on both
+        // edges of the read: a pre-read gate suppresses an
+        // expired read outright instead of observing past
+        // the cutoff, and a post-read gate discards a sample
+        // that started in-bound but returned at or past the
+        // cutoff before its counts are used. A nonzero
+        // ACTIVE or a changed EMITTED on this last read
+        // alone fails the drain leg instead of yielding
+        // complete terminal coverage.
         let final_now = clock.now();
         if final_now >= deadline {
             close.drain_ok = false;
             self.buffers_data.transport_loss = true;
         } else {
             let final_counters = buffers.counters();
-            if !final_counters.ok
-                || final_counters.values.len() != BUFFERS_NATIVE_COUNTERS
-                || final_counters.values[super::buffers::BF_CNT_ACTIVE] != 0
-                || final_counters.values[super::buffers::BF_CNT_EMITTED]
-                    != self.buffers_data.drained
-            {
+            if clock.now() >= deadline {
                 close.drain_ok = false;
+                self.buffers_data.transport_loss = true;
+            } else {
+                if !final_counters.ok
+                    || final_counters.values.len() != BUFFERS_NATIVE_COUNTERS
+                    || final_counters.values[super::buffers::BF_CNT_ACTIVE] != 0
+                    || final_counters.values[super::buffers::BF_CNT_EMITTED]
+                        != self.buffers_data.drained
+                {
+                    close.drain_ok = false;
+                }
+                self.buffers_counts = final_counters.values.clone();
+                self.buffers_data
+                    .fold_counters(&super::buffers::BuffersCounters {
+                        ok: final_counters.ok,
+                        values: final_counters.values.clone(),
+                    });
             }
-            self.buffers_counts = final_counters.values.clone();
-            self.buffers_data
-                .fold_counters(&super::buffers::BuffersCounters {
-                    ok: final_counters.ok,
-                    values: final_counters.values.clone(),
-                });
         }
         close.drain_ok = close.drain_ok && self.buffers_close.drain_ok;
         self.buffers_close = close;
@@ -18406,7 +18420,9 @@ mod tests {
     /// Close settlement control: a final read one tick inside
     /// the deadline still settles clean — the expiry edge is
     /// exact, never early. The script mirrors the late-read
-    /// pin: ten in-bound gate reads, then deadline minus one.
+    /// pin: eleven in-bound gate reads, then deadline minus
+    /// one on the post-read sample, so both edges of the
+    /// accounting read land inside the bound.
     #[test]
     fn buffers_close_final_read_just_in_bound_stays_clean() {
         use crate::capture::buffers::{
@@ -18426,7 +18442,7 @@ mod tests {
         BuffersKernel::prepare(&mut buffers, &[]);
         let deadline = 1000 + 5_000_000_000u64;
         let mut clock = ScriptClock::new();
-        for _ in 0..10 {
+        for _ in 0..11 {
             clock.add(1000);
         }
         clock.add(deadline - 1);
@@ -18435,6 +18451,46 @@ mod tests {
         assert!(collector.buffers_close.ok());
         assert_eq!(collector.buffers_data.scans.len(), 1);
         assert!(!collector.buffers_data.transport_loss);
+    }
+
+    /// Close settlement, read crossing expiry: the accounting
+    /// read starts in-bound but returns at the deadline, so
+    /// the drain fails instead of publishing terminal
+    /// completeness on a late sample. The close scan ran (it
+    /// was in-bound); cleanup stays unconditional. The script
+    /// lands an in-bound stamp on the pre-read gate and the
+    /// deadline on the post-read sample: eleven in-bound
+    /// gate reads, then the deadline itself.
+    #[test]
+    fn buffers_close_final_read_crossing_expiry_fails_drain() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        let mut buffers =
+            FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], vec![scan]);
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..11 {
+            clock.add(1000);
+        }
+        clock.add(deadline);
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        assert!(!collector.buffers_close.drain_ok);
+        assert!(collector.buffers_close.control_ok);
+        assert!(collector.buffers_close.detach_ok);
+        assert_eq!(collector.buffers_data.scans.len(), 1);
+        assert!(collector.buffers_data.transport_loss);
     }
 
     /// Dma mirror: the accounting read on the sibling channel
@@ -18461,6 +18517,57 @@ mod tests {
         assert!(collector.dma_close.control_ok);
         assert!(collector.dma_close.detach_ok);
         assert!(collector.dma_data.transport_loss);
+    }
+
+    /// Dma mirror of the crossing read: the accounting read
+    /// starts in-bound but returns at the deadline, so the
+    /// drain fails instead of publishing terminal
+    /// completeness on a late sample. The script lands an
+    /// in-bound stamp on the pre-read gate and the deadline
+    /// on the post-read sample: ten in-bound gate reads,
+    /// then the deadline itself (no scan gate on this
+    /// channel).
+    #[test]
+    fn dma_close_final_read_crossing_expiry_fails_drain() {
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
+        let mut collector = Collector::new(CollectorConfig::default());
+        let mut dma = FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]);
+        DmaKernel::prepare(&mut dma, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..10 {
+            clock.add(1000);
+        }
+        clock.add(deadline);
+        let mut writer = ScriptWriter::new();
+        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        assert!(!collector.dma_close.drain_ok);
+        assert!(collector.dma_close.control_ok);
+        assert!(collector.dma_close.detach_ok);
+        assert!(collector.dma_data.transport_loss);
+    }
+
+    /// Dma mirror of the in-bound control: a final read one
+    /// tick inside the deadline still settles clean — the
+    /// expiry edge is exact, never early. The script lands
+    /// deadline minus one on the post-read sample, so both
+    /// edges of the accounting read land inside the bound.
+    #[test]
+    fn dma_close_final_read_just_in_bound_stays_clean() {
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
+        let mut collector = Collector::new(CollectorConfig::default());
+        let mut dma = FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]);
+        DmaKernel::prepare(&mut dma, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..10 {
+            clock.add(1000);
+        }
+        clock.add(deadline - 1);
+        let mut writer = ScriptWriter::new();
+        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        assert!(collector.dma_close.ok());
+        assert!(!collector.dma_data.transport_loss);
     }
 
     /// Counting buffers transport: delegates to the scripted
