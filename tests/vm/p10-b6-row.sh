@@ -476,10 +476,13 @@ case "$ROW" in
         sleep 8
         bufinfo_snapshot bufinfo-during
         wait "$HOLDER" || row_fail "b6_hold w4 failed"
+        # Dump while record still runs: the teardown below
+        # (trace copy plus bpftrace stop) can outlast the
+        # 40 s capture window.
+        dump_buffers_counters buffers-counters.dump
         bufinfo_snapshot bufinfo-after-release
         tracefs_snapshot tracefs.counts
         stop_bpftrace "$BT_PID" "$OUT/w4.bt"
-        dump_buffers_counters buffers-counters.dump
         copy_out_capture
         ;;
     buf-w5)
