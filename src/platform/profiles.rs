@@ -2776,8 +2776,15 @@ pub fn verify_live_cap(reader: &EvidenceReader, profile: &Profile, cap_id: &str)
                 "signature-mismatch",
             );
         }
-        want_names.push(&hook.name);
-        want_fns.push(&hook.function);
+        // The dmabuf iterator target resolves by BTF ID at
+        // load; it is never an ftrace site, so BTF
+        // presence plus the signature verified above is
+        // the whole leg — it must not join the
+        // available_filter_functions want list.
+        if hook.function != "bpf_iter_dmabuf" {
+            want_names.push(&hook.name);
+            want_fns.push(&hook.function);
+        }
     }
     let mut layout_lines: Vec<String> = Vec::new();
     if is_v012_family(&profile.schema_version) {
