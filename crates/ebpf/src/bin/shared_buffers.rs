@@ -5,8 +5,10 @@
 //! Fourteen programs over thirteen sites. The event family observes
 //! shared-origin heap buffers over `dma_heap_ioctl` (fentry/fexit pair, the
 //! only paired site), `dma_buf_mmap_internal`, `dma_buf_release`,
-//! `dma_buf_map_attachment`, `dma_buf_unmap_attachment`, `dma_buf_attach`
-//! (fexit-only), `dma_buf_detach` (fentry-only), and the `dma_buf_export`,
+//! `dma_buf_map_attachment`, `dma_buf_unmap_attachment`,
+//! `dma_buf_dynamic_attach` (fexit-only; the inner attach all paths
+//! funnel through, static and dynamic alike), `dma_buf_detach`
+//! (fentry-only), and the `dma_buf_export`,
 //! `dma_buf_fd`, `dma_buf_get`, `dma_buf_put`, `dma_buf_dynamic_attach`
 //! tracepoints. The snapshot family is the `iter/dmabuf` program walking
 //! the kernel dmabuf list. Exits emit MVBF v1 records on `mv_buffers`.
@@ -178,12 +180,14 @@ const MV_BF_LOCK_RETRIES: u32 = 16;
 /// Expected traced-function argument counts, verified live
 /// per firing.
 const MV_BF_ARGC_IOCTL: i64 = 3;
-/// Mmap/attach/detach/map argc.
+/// Mmap/detach/map argc.
 const MV_BF_ARGC_TWO: i64 = 2;
 /// Release argc (one dentry argument).
 const MV_BF_ARGC_ONE: i64 = 1;
 /// Unmap argc.
 const MV_BF_ARGC_THREE: i64 = 3;
+/// Dynamic-attach argc (`db`, `dev`, `ops`, `priv`).
+const MV_BF_ARGC_FOUR: i64 = 4;
 
 /// Tracepoint fixed-field offsets (7.2.13 formats, verified
 /// by admission against live tracefs before attach).
@@ -1358,11 +1362,11 @@ fn mv_ptr_failed(ret: u64) -> bool {
     ret == 0 || ret >= (u64::MAX - 4095 + 1)
 }
 
-/// fexit on `dma_buf_attach`: mint one edge and emit one
-/// kind-8 row. The `db` argument yields (`ino`, `tag`); the
-/// return value is the edge key. A failed attach deletes the
-/// pending entry, counts `null_completion` once, and mints
-/// nothing (no row).
+/// fexit on `dma_buf_dynamic_attach`: mint one edge and
+/// emit one kind-8 row. The `db` argument yields (`ino`,
+/// `tag`); the return value is the edge key. A failed
+/// attach deletes the pending entry, counts
+/// `null_completion` once, and mints nothing (no row).
 #[inline(never)]
 fn mv_attach(db: u64, ret: u64) {
     let control = match MV_BF_CONTROL.get_ptr_mut(0) {
@@ -2219,10 +2223,10 @@ pub fn mv_bf_unmap_exit(ctx: FExitContext) -> i32 {
     0
 }
 
-/// fexit on `dma_buf_attach`: mint one edge and emit one attach row.
-#[fexit(function = "dma_buf_attach")]
+/// fexit on `dma_buf_dynamic_attach`: mint one edge and emit one attach row.
+#[fexit(function = "dma_buf_dynamic_attach")]
 pub fn mv_bf_attach_exit(ctx: FExitContext) -> i32 {
-    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_BF_ARGC_TWO {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_BF_ARGC_FOUR {
         mv_count(MV_BF_IDENTITY_FAILURE);
         return 0;
     }

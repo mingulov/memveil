@@ -235,7 +235,12 @@ pub fn buffers_specs() -> Vec<AttachSpec> {
             "dma_buf_unmap_attachment",
             "",
         ),
-        AttachSpec::new("mv_bf_attach_exit", AttachKind::FExit, "dma_buf_attach", ""),
+        AttachSpec::new(
+            "mv_bf_attach_exit",
+            AttachKind::FExit,
+            "dma_buf_dynamic_attach",
+            "",
+        ),
         AttachSpec::new(
             "mv_bf_ioctl_enter",
             AttachKind::FEntry,

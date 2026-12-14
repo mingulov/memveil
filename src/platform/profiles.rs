@@ -1680,10 +1680,10 @@ pub fn bf_trace() -> Vec<TraceWant> {
             "void dma_buf_unmap_attachment(struct dma_buf_attachment *attach, struct sg_table *sg_table, enum dma_data_direction direction)",
         ),
         TraceWant::of(
-            "fexit:dma_buf_attach",
-            "dma_buf_attach",
+            "fexit:dma_buf_dynamic_attach",
+            "dma_buf_dynamic_attach",
             "fexit",
-            "struct dma_buf_attachment *dma_buf_attach(struct dma_buf *dmabuf, struct device *dev)",
+            "struct dma_buf_attachment *dma_buf_dynamic_attach(struct dma_buf *dmabuf, struct device *dev, const struct dma_buf_attach_ops *importer_ops, void *importer_priv)",
         ),
         TraceWant::of(
             "fentry:dma_heap_ioctl",
@@ -5027,7 +5027,7 @@ mod tests {
                 "fexit:dma_buf_release",
                 "fexit:dma_buf_map_attachment",
                 "fexit:dma_buf_unmap_attachment",
-                "fexit:dma_buf_attach",
+                "fexit:dma_buf_dynamic_attach",
                 "fentry:dma_heap_ioctl",
                 "fentry:dma_buf_detach",
                 "fentry:bpf_iter_dmabuf",

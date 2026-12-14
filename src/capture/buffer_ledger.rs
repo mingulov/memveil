@@ -697,24 +697,35 @@ fn classify_buffer(
                     }
                 }
                 _ => {
-                    // C15 reconciliation: an attach-before-export
-                    // left an unborn pre-existing placeholder
-                    // keyed by the edge token under this `ino`;
-                    // the birth export carries the real object
-                    // lineage, so the placeholder retires (no
-                    // phantom second line) and bound edges
-                    // rebind to the real lineage.
-                    if let Some(old) = line_key {
-                        let placeholder = lines
-                            .get(&old)
-                            .is_some_and(|line| !line.born && line.pre_existing);
-                        if placeholder && old != (obs.token, obs.generation) {
-                            lines.remove(&old);
-                            for edge in edge_lines.values_mut() {
-                                if edge.obj_token == old.0 && edge.obj_gen == old.1 {
-                                    edge.obj_token = obs.token;
-                                    edge.obj_gen = obs.generation;
-                                }
+                    // C15 reconciliation: attaches-before-export
+                    // left unborn pre-existing placeholders
+                    // keyed by edge tokens under this `ino`
+                    // (the probe's own mint never crosses on
+                    // kind-8 rows, so each attach minted its
+                    // own); the birth export carries the real
+                    // object lineage, so every placeholder
+                    // retires (no phantom lines) and bound
+                    // edges rebind to the real lineage.
+                    // Same-key C7/C11 placeholders never land
+                    // here (the probe keys them by the object
+                    // token, which the export repeats).
+                    let new_key = (obs.token, obs.generation);
+                    let victims: Vec<(u64, u64)> = lines
+                        .iter()
+                        .filter(|(key, line)| {
+                            **key != new_key
+                                && line.ino == obs.ino
+                                && !line.born
+                                && line.pre_existing
+                        })
+                        .map(|(key, _)| *key)
+                        .collect();
+                    for victim in victims {
+                        lines.remove(&victim);
+                        for edge in edge_lines.values_mut() {
+                            if edge.obj_token == victim.0 && edge.obj_gen == victim.1 {
+                                edge.obj_token = obs.token;
+                                edge.obj_gen = obs.generation;
                             }
                         }
                     }

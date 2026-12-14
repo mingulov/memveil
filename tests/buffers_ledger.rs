@@ -981,6 +981,23 @@ fn attach_before_export_reconciles_no_phantom() {
         !verdicts.contains(&"unknown-edge-without-edge".to_string()),
         "{verdicts:?}"
     );
+    // Mirror: two attaches before one export retire both
+    // placeholders and rebind both edges to the birth.
+    let twice = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 2)],
+        vec![
+            edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 0),
+            edge(MV_BF_ATTACH, 12, 12, 1, 12345, 1, true, 0, 1),
+        ],
+        vec![],
+    ));
+    assert_eq!(twice.lines.len(), 1);
+    assert_eq!((twice.lines[0].token, twice.lines[0].generation), (7, 1));
+    assert!(twice.lines[0].born);
+    assert_eq!(twice.edges.len(), 2);
+    for line in &twice.edges {
+        assert_eq!((line.obj_token, line.obj_gen), (7, 1));
+    }
 }
 
 /// Pre-existing use then release: release and put on a

@@ -420,7 +420,7 @@ case "$ROW" in
         # unload. The bpftrace leg histograms the
         # tracepoint is_dynamic arg itself (ground truth
         # beside the probe's consumed bit).
-        W2_BT='fentry:dma_buf_detach { @detach_enter = count(); } fexit:dma_buf_attach { @attach_exit = count(); } fexit:dma_buf_map_attachment { @map_exit = count(); } fexit:dma_buf_unmap_attachment { @unmap_exit = count(); } tracepoint:dma_buf:dma_buf_get { @tp_get = count(); } tracepoint:dma_buf:dma_buf_put { @tp_put = count(); } tracepoint:dma_buf:dma_buf_dynamic_attach { @tp_dyn = count(); @tp_dyn_is_dynamic[args->is_dynamic] = count(); }'
+        W2_BT='fentry:dma_buf_detach { @detach_enter = count(); } fexit:dma_buf_dynamic_attach { @attach_exit = count(); } fexit:dma_buf_map_attachment { @map_exit = count(); } fexit:dma_buf_unmap_attachment { @unmap_exit = count(); } tracepoint:dma_buf:dma_buf_get { @tp_get = count(); } tracepoint:dma_buf:dma_buf_put { @tp_put = count(); } tracepoint:dma_buf:dma_buf_dynamic_attach { @tp_dyn = count(); @tp_dyn_is_dynamic[args->is_dynamic] = count(); }'
         strace -f -o "$OUT/strace.log" -e "trace=$STRACE_CLASSES" \
             $RECORD_ARGV --capability shared-buffers --duration 30 --output "$CAP" \
             > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
@@ -449,7 +449,7 @@ case "$ROW" in
         # on one edge token, the attach verdict reading
         # static, tracefs dynamic_attach==1, witness
         # nents=2 vs BPF boolean, balanced at unload.
-        W2S_BT='fentry:dma_buf_detach { @detach_enter = count(); } fexit:dma_buf_attach { @attach_exit = count(); } fexit:dma_buf_map_attachment { @map_exit = count(); } fexit:dma_buf_unmap_attachment { @unmap_exit = count(); } tracepoint:dma_buf:dma_buf_get { @tp_get = count(); } tracepoint:dma_buf:dma_buf_put { @tp_put = count(); } tracepoint:dma_buf:dma_buf_dynamic_attach { @tp_dyn = count(); @tp_dyn_is_dynamic[args->is_dynamic] = count(); }'
+        W2S_BT='fentry:dma_buf_detach { @detach_enter = count(); } fexit:dma_buf_dynamic_attach { @attach_exit = count(); } fexit:dma_buf_map_attachment { @map_exit = count(); } fexit:dma_buf_unmap_attachment { @unmap_exit = count(); } tracepoint:dma_buf:dma_buf_get { @tp_get = count(); } tracepoint:dma_buf:dma_buf_put { @tp_put = count(); } tracepoint:dma_buf:dma_buf_dynamic_attach { @tp_dyn = count(); @tp_dyn_is_dynamic[args->is_dynamic] = count(); }'
         strace -f -o "$OUT/strace.log" -e "trace=$STRACE_CLASSES" \
             $RECORD_ARGV --capability shared-buffers --duration 30 --output "$CAP" \
             > "$OUT/record.stdout" 2> "$OUT/record.stderr" &

@@ -55,11 +55,11 @@
     },
     {
       "attach": "fexit",
-      "function": "dma_buf_attach",
+      "function": "dma_buf_dynamic_attach",
       "kind": "tracing",
-      "name": "fexit:dma_buf_attach",
+      "name": "fexit:dma_buf_dynamic_attach",
       "note": "Frozen tracing hook; live verification decides under this profile.",
-      "signature": "struct dma_buf_attachment *dma_buf_attach(struct dma_buf *dmabuf, struct device *dev)"
+      "signature": "struct dma_buf_attachment *dma_buf_dynamic_attach(struct dma_buf *dmabuf, struct device *dev, const struct dma_buf_attach_ops *importer_ops, void *importer_priv)"
     },
     {
       "attach": "fentry",
@@ -209,7 +209,7 @@
         "fexit:dma_buf_release",
         "fexit:dma_buf_map_attachment",
         "fexit:dma_buf_unmap_attachment",
-        "fexit:dma_buf_attach",
+        "fexit:dma_buf_dynamic_attach",
         "fentry:dma_heap_ioctl",
         "fentry:dma_buf_detach",
         "fentry:bpf_iter_dmabuf"
