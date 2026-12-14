@@ -457,7 +457,9 @@ case "$ROW" in
         # scan. The holder starts after attach (attach
         # scan empty) and releases before close (close
         # scan empty); mid-window scans at 10/20/30 s see
-        # both buffers. Accept: SCAN-AGREE per ino (x2x3);
+        # both buffers. The 25 s hold ends ~5 s before the
+        # 40 s window closes, leaving room for the live
+        # counter dump. Accept: SCAN-AGREE per ino (x2x3);
         # bufinfo stable; post-release Total 0; empty
         # scan 0 lines.
         W4_BT='fexit:dma_buf_release { @release_exit = count(); } tracepoint:dma_buf:dma_buf_export { @tp_export = count(); } tracepoint:dma_buf:dma_buf_fd { @tp_fd = count(); }'
@@ -471,7 +473,7 @@ case "$ROW" in
         BT_PID=$(start_bpftrace "$W4_BT" "$OUT/w4.bt") || row_fail "bpftrace w4 attach failed"
         tracefs_arm
         sleep 5
-        "$WORK/b6_hold" w4 30 > "$OUT/holder.log" 2>&1 &
+        "$WORK/b6_hold" w4 25 > "$OUT/holder.log" 2>&1 &
         HOLDER=$!
         sleep 8
         bufinfo_snapshot bufinfo-during
