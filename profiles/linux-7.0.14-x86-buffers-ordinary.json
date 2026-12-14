@@ -19,7 +19,7 @@
       "kind": "tracing",
       "name": "fexit:dma_heap_ioctl",
       "note": "Frozen tracing hook; live verification decides under this profile.",
-      "signature": "long dma_heap_ioctl(struct file *file, unsigned int ucmd, long unsigned int arg)"
+      "signature": "long dma_heap_ioctl(struct file *file, unsigned int ucmd, unsigned long arg)"
     },
     {
       "attach": "fexit",
@@ -67,7 +67,7 @@
       "kind": "tracing",
       "name": "fentry:dma_heap_ioctl",
       "note": "Frozen tracing hook; live verification decides under this profile.",
-      "signature": "long dma_heap_ioctl(struct file *file, unsigned int ucmd, long unsigned int arg)"
+      "signature": "long dma_heap_ioctl(struct file *file, unsigned int ucmd, unsigned long arg)"
     },
     {
       "attach": "fentry",

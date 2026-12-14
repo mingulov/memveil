@@ -1653,7 +1653,7 @@ pub fn bf_trace() -> Vec<TraceWant> {
             "fexit:dma_heap_ioctl",
             "dma_heap_ioctl",
             "fexit",
-            "long dma_heap_ioctl(struct file *file, unsigned int ucmd, long unsigned int arg)",
+            "long dma_heap_ioctl(struct file *file, unsigned int ucmd, unsigned long arg)",
         ),
         TraceWant::of(
             "fexit:dma_buf_mmap_internal",
@@ -1689,7 +1689,7 @@ pub fn bf_trace() -> Vec<TraceWant> {
             "fentry:dma_heap_ioctl",
             "dma_heap_ioctl",
             "fentry",
-            "long dma_heap_ioctl(struct file *file, unsigned int ucmd, long unsigned int arg)",
+            "long dma_heap_ioctl(struct file *file, unsigned int ucmd, unsigned long arg)",
         ),
         TraceWant::of(
             "fentry:dma_buf_detach",
