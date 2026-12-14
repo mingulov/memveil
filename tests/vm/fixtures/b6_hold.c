@@ -193,13 +193,14 @@ static int run_w2(const char *trigger)
 	char num[32];
 	int len;
 
-	dmabuf = heap_alloc(4096);
+	/* Two pages: the attach-cycle witness freezes nents=2. */
+	dmabuf = heap_alloc(8192);
 	if (dmabuf < 0) {
-		printf("B6_ALLOC heap=system len=4096 fd_ok=0 errno=%d\n",
+		printf("B6_ALLOC heap=system len=8192 fd_ok=0 errno=%d\n",
 		       -dmabuf);
 		return 2;
 	}
-	printf("B6_ALLOC heap=system len=4096 fd_ok=1\n");
+	printf("B6_ALLOC heap=system len=8192 fd_ok=1\n");
 	print_fstat(dmabuf);
 	tfd = open(trigger, O_WRONLY | O_CLOEXEC);
 	if (tfd < 0) {
