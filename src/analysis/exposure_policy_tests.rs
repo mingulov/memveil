@@ -12,11 +12,15 @@
 //! refused.
 
 use super::{EvalInput, Fact, Object, SourceEvidence, VerifiedScope, evaluate, strict_exit};
+use crate::analysis::exposure_quality::{RuleOutcome, rule_outcome_with_facts};
 use crate::capture::exposure_records::{
     RequiredSourceEvidence, SealReport, verify_sealed_snapshot,
 };
+use crate::model::encode::canonical_commitment;
 use crate::model::exposure::{DETAIL, ExposureObject, PolicyResult};
-use crate::model::session::parse_session;
+use crate::model::report::{quiescence_only_spillover, terminal_loss_leg};
+use crate::model::session::{Session, StopState, parse_session};
+use crate::platform::hash::sha256_hex;
 use crate::platform::policy_reader::{
     Json, parse_decimal_u64, parse_json, parse_policy_text, read_policy_file,
 };
@@ -203,6 +207,755 @@ fn object(token: &str, status: &str) -> Object {
 fn only(results: &[PolicyResult]) -> &PolicyResult {
     assert_eq!(results.len(), 1, "want one rule result");
     &results[0]
+}
+
+// ==== B8 Step-1 seal bridging (S9, S13-S17, S19-S21) ====
+//
+// Commitment mints over the sealed control. Each mint parses the
+// fixture session through the typed session parser, computes
+// canonical commitment bytes through the product encoder (plus a
+// test-local version-3 suffix mirroring the frozen byte table
+// until the product encoder grows it), and injects the resulting
+// commitment object into the session JSON. Every splice anchors
+// on committed bytes and asserts a single match.
+
+/// Byte span of the session object inside snapshot bytes.
+fn snapshot_session_span(snapshot: &str) -> (usize, usize) {
+    let key = "\"session\"";
+    let at = snapshot.find(key).expect("session key");
+    let open = snapshot[at..].find('{').expect("session open") + at;
+    let bytes = snapshot.as_bytes();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut end = open;
+    for (i, byte) in bytes.iter().enumerate().skip(open) {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if *byte == b'\\' {
+                escape = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(depth == 0 && end > open, "balanced session object");
+    (open, end)
+}
+
+/// Splice a replacement session object into snapshot bytes.
+fn replace_session(snapshot: &str, session_text: &str) -> String {
+    let (open, end) = snapshot_session_span(snapshot);
+    format!("{}{}{}", &snapshot[..open], session_text, &snapshot[end..])
+}
+
+/// Assert an anchor matches exactly once (committed bytes).
+fn anchor_once(haystack: &str, needle: &str) {
+    assert_eq!(
+        haystack.matches(needle).count(),
+        1,
+        "anchor matches once: {needle}"
+    );
+}
+
+/// Inject a commitment object as the capture block's first key.
+fn inject_commitment(session_text: &str, version: &str, digest: &str) -> String {
+    let anchor = "\"capture\": {";
+    anchor_once(session_text, anchor);
+    assert!(
+        !session_text.contains("\"commitment\""),
+        "no commitment to overwrite"
+    );
+    session_text.replacen(
+        anchor,
+        &format!(
+            "\"capture\": {{\"commitment\": {{\"version\": \"{version}\", \"algorithm\": \"sha256\", \"sealed_sha256\": \"{digest}\"}}, "
+        ),
+        1,
+    )
+}
+
+/// Strip the commitment object from snapshot bytes, if present.
+fn strip_commitment(snapshot: &str) -> String {
+    let key = "\"commitment\"";
+    let Some(at) = snapshot.find(key) else {
+        return snapshot.to_string();
+    };
+    let bytes = snapshot.as_bytes();
+    let open = snapshot[at..].find('{').expect("commitment open") + at;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut end = open;
+    for (i, byte) in bytes.iter().enumerate().skip(open) {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if *byte == b'\\' {
+                escape = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(depth == 0 && end > open, "balanced commitment object");
+    // Drop one adjacent comma: the preceding comma when the
+    // commitment is not the first key, else the following one.
+    let before = snapshot[..at].trim_end();
+    let (cut_start, cut_end) = if before.ends_with(',') {
+        (before.len() - 1, end)
+    } else {
+        let after = snapshot[end..].trim_start();
+        assert!(after.starts_with(','), "trailing comma");
+        (at, end + (snapshot[end..].len() - after.len()) + 1)
+    };
+    format!("{}{}", &snapshot[..cut_start], &snapshot[cut_end..])
+}
+
+/// Seal session JSON with a version-2 commitment through the
+/// product encoder. The preset pins the version-2 bytes on both
+/// sides of the version-3 cutover.
+fn mint_v2_sealed(session_text: &str) -> String {
+    let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
+    session.commitment.version = "2".to_string();
+    let bytes = canonical_commitment(&session).expect("v2 bytes encode");
+    let digest = sha256_hex(bytes.as_bytes());
+    inject_commitment(session_text, "2", &digest)
+}
+
+/// Test-local version-3 suffix mirroring the frozen byte table:
+/// the product encoder grows the real one at implementation, and
+/// the cross-check there pins the two byte-identical. Unused
+/// until that commit.
+#[allow(dead_code)]
+fn v3_suffix(session: &Session) -> String {
+    fn raw(text: &str) -> &str {
+        assert!(
+            !text.contains('"') && !text.contains('\\'),
+            "canonical bytes embed raw text"
+        );
+        text
+    }
+    let detail = &session.q_detail;
+    let loss = if detail.has_loss_count {
+        format!("\"{}\"", detail.loss_count)
+    } else {
+        "null".to_string()
+    };
+    let baseline = if session.has_baseline_start_ns {
+        format!("\"{}\"", session.baseline_start_ns)
+    } else {
+        "null".to_string()
+    };
+    format!(
+        ",\"detail\":{{\"status\":\"{}\",\"loss_count\":{},\"scope\":\"{}\",\"reason\":\"{}\"}},\"baseline\":{},\"session_id\":\"{}\",\"schema_version\":\"0.3.2\"}}",
+        raw(&detail.status),
+        loss,
+        raw(&detail.scope),
+        raw(&detail.reason),
+        baseline,
+        raw(&session.session_id),
+    )
+}
+
+/// Seal snapshot bytes with a test-minted version-3 commitment:
+/// strip any carried commitment, bump the session line, compute
+/// version-2 bytes through the product encoder plus the
+/// test-local version-3 suffix, and inject the digest. Unused
+/// until the implementation commit.
+#[allow(dead_code)]
+fn mint_v3_sealed(snapshot: &str) -> String {
+    let stripped = strip_commitment(snapshot);
+    let (open, end) = snapshot_session_span(&stripped);
+    let session_text = stripped[open..end].to_string();
+    // Parse before the line bump: the version-2 bytes do not
+    // bind the schema version, and the old parser admits only
+    // the old line.
+    let mut session = parse_session(session_text.as_bytes()).expect("mint session parses");
+    session.commitment.version = "2".to_string();
+    let v2 = canonical_commitment(&session).expect("v2 bytes encode");
+    assert!(v2.starts_with("{\"v\":\"2\","), "v2 prefix shape");
+    assert!(v2.ends_with('}'), "v2 object shape");
+    let mut v3 = v2.replacen("{\"v\":\"2\",", "{\"v\":\"3\",", 1);
+    v3.pop();
+    v3.push_str(&v3_suffix(&session));
+    let digest = sha256_hex(v3.as_bytes());
+    let mut sealed = session_text;
+    if sealed.contains("\"schema_version\": \"0.3.0\"") {
+        anchor_once(&sealed, "\"schema_version\": \"0.3.0\"");
+        sealed = sealed.replacen(
+            "\"schema_version\": \"0.3.0\"",
+            "\"schema_version\": \"0.3.2\"",
+            1,
+        );
+    } else {
+        anchor_once(&sealed, "\"schema_version\": \"0.3.2\"");
+    }
+    let sealed = inject_commitment(&sealed, "3", &digest);
+    replace_session(&stripped, &sealed)
+}
+
+/// S9: the report's quiescence-only spillover leg and the
+/// policy settled rule diverge by construction.
+///
+/// PIN: a quiescence-only spillover stop reads known-zero
+/// through the report leg (the only partial shape the verdict
+/// credits) while policy settlement stays false (settlement
+/// needs a complete stop). Neither side may borrow the other's
+/// verdict.
+#[test]
+fn spillover_leg_known_zero_without_policy_settlement() {
+    let stop = StopState {
+        outcome: "partial".to_string(),
+        admission_closed: true,
+        drain_completed: true,
+        counters_valid: true,
+        budget_ms: 5000,
+        elapsed_ms: 10,
+        ..Default::default()
+    };
+    assert!(quiescence_only_spillover(&stop));
+    let (partial, known, lost) = terminal_loss_leg("partial", &stop);
+    assert!(partial && known);
+    assert_eq!(lost, 0);
+    let scope = VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        &seal_report(true),
+        "partial",
+        None,
+        true,
+        "ordinary-linux".to_string(),
+        "synthetic-offline".to_string(),
+        vec![evidence(SOURCE, true)],
+    )
+    .expect("spillover scope attests");
+    assert!(!scope.settled);
+    assert!(!scope.absence_proved());
+}
+
+/// Census policy over one profile: a rule narrowed to the
+/// covered source with the given semantics and max.
+fn census_policy(profile: &str, semantics: &str, max: u64) -> crate::model::policy::Policy {
+    let text = format!(
+        r#"{{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "b8s1-absence",
+  "subject_scope": "b8s1-tamper",
+  "applies_to": {{"platform": "ordinary-linux", "profile": "{profile}"}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-request",
+      "selector": {{"capability": "census", "source_id": "sharing-census", "semantics": "{semantics}"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "{max}"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+    );
+    parse_policy_text(&text).expect("parse")
+}
+
+/// Census absence policy over one profile: a max-0 rule with a
+/// semantics no fixture fact carries.
+fn census_absence_policy(profile: &str) -> crate::model::policy::Policy {
+    census_policy(profile, "request", 0)
+}
+
+/// Toward-conforms rank: a tampered result upgrades when its rank
+/// exceeds the control's.
+fn conforms_rank(result: &str) -> u8 {
+    match result {
+        "violates" => 0,
+        "unavailable" => 1,
+        "inconclusive" => 2,
+        "conforms" => 3,
+        other => panic!("unknown result {other}"),
+    }
+}
+
+/// No rule upgrades toward conforms: refusal counts as no
+/// upgrade; a bound tampered result must not outrank the
+/// control under its own policy (the rebound twin carries a
+/// different profile pin than its control).
+fn assert_no_upgrade(
+    control: &str,
+    tampered: Result<EvalInput, super::ScopeError>,
+    control_policy: &crate::model::policy::Policy,
+    tampered_policy: &crate::model::policy::Policy,
+) {
+    let control_input =
+        EvalInput::from_snapshot(control, "b8s1-tamper".to_string()).expect("control binds");
+    let control_out = evaluate(control_policy, &control_input).expect("control evaluates");
+    let control_rank = conforms_rank(&only(&control_out.results).result);
+    let Ok(tampered_input) = tampered else {
+        return;
+    };
+    let tampered_out = evaluate(tampered_policy, &tampered_input).expect("tampered evaluates");
+    let tampered_rank = conforms_rank(&only(&tampered_out.results).result);
+    assert!(
+        tampered_rank <= control_rank,
+        "tamper upgrades toward conforms: control rank {control_rank}, tampered rank {tampered_rank}"
+    );
+}
+
+/// Session terminal channel of the sealed control, complete.
+fn terminal_complete_anchor() -> &'static str {
+    "      \"terminal\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\","
+}
+
+/// Session terminal channel rewritten partial with unknown loss.
+fn terminal_partial_text(session_text: &str) -> String {
+    anchor_once(session_text, terminal_complete_anchor());
+    session_text.replacen(
+        terminal_complete_anchor(),
+        "      \"terminal\": {\n        \"status\": \"partial\",\n        \"loss_count\": null,",
+        1,
+    )
+}
+
+/// S13: flipping finalization on a sealed snapshot refuses
+/// policy binding.
+///
+/// The control (version-2 mint over the untouched fixture)
+/// binds; the tampered twin (finalized only) must refuse.
+/// Kills the unbound-finalized mutant.
+#[test]
+fn policy_tamper_finalized_never_upgrades() {
+    let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
+    let session_text = SEALED_SNAPSHOT[open..end].to_string();
+    let sealed = mint_v2_sealed(&session_text);
+    let control = replace_session(SEALED_SNAPSHOT, &sealed);
+    EvalInput::from_snapshot(&control, "b8s1-tamper".to_string()).expect("control binds");
+    anchor_once(&control, "\"finalized\": true,");
+    let tampered = control.replacen("\"finalized\": true,", "\"finalized\": false,", 1);
+    let err = EvalInput::from_snapshot(&tampered, "b8s1-tamper".to_string())
+        .expect_err("tampered finalized refuses");
+    assert!(
+        err.message.contains("commitment"),
+        "refusal names the commitment: {}",
+        err.message
+    );
+}
+
+/// S14: completing the terminal leg on a partial control never
+/// upgrades toward conforms.
+///
+/// The control seals a partial terminal; the tampered twin
+/// restores complete plus `Some(0)`. Kills the unbound-terminal
+/// mutant.
+#[test]
+fn policy_tamper_terminal_never_upgrades() {
+    let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
+    let session_text = SEALED_SNAPSHOT[open..end].to_string();
+    let partial = terminal_partial_text(&session_text);
+    let sealed = mint_v2_sealed(&partial);
+    let control = replace_session(SEALED_SNAPSHOT, &sealed);
+    anchor_once(
+        &control,
+        "\"status\": \"partial\",\n        \"loss_count\": null,",
+    );
+    let tampered_text = control.replacen(
+        "\"status\": \"partial\",\n        \"loss_count\": null,",
+        "\"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",",
+        1,
+    );
+    let policy = census_absence_policy("synthetic-census-1");
+    assert_no_upgrade(
+        &control,
+        EvalInput::from_snapshot(&tampered_text, "b8s1-tamper".to_string()),
+        &policy,
+        &policy,
+    );
+}
+
+/// S15: rebinding a coverage profile (row plus lines, seal bytes
+/// recomputed) never upgrades toward conforms.
+///
+/// The consistent rebind fools the event seal alone (the
+/// stripped twin binds on both sides of the cutover), so only
+/// the commitment catches it. Kills source-rebinding mutants.
+#[test]
+fn policy_tamper_coverage_profile_never_upgrades() {
+    let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
+    let session_text = SEALED_SNAPSHOT[open..end].to_string();
+    let partial = terminal_partial_text(&session_text);
+    let sealed = mint_v2_sealed(&partial);
+    let control = replace_session(SEALED_SNAPSHOT, &sealed);
+    assert_eq!(control.matches("synthetic-census-1").count(), 4);
+    let rebound = control.replace("synthetic-census-1", "synthetic-census-2");
+    // Recompute the event seal over the rebound bytes (same
+    // length, new content); the commitment still covers the
+    // original profile.
+    let lines: Vec<&str> = rebound
+        .lines()
+        .filter(|line| line.contains("\\\"kind\\\""))
+        .collect();
+    assert_eq!(lines.len(), 3);
+    let mut literal = String::new();
+    for line in &lines {
+        let trimmed = line.trim().trim_start_matches('"').trim_end_matches("\",");
+        let trimmed = trimmed.trim_end_matches('"');
+        literal.push_str(&unescape_snapshot_line(trimmed));
+    }
+    let digest = sha256_hex(literal.as_bytes());
+    let (open, end) = snapshot_session_span(&control);
+    let control_session = control[open..end].to_string();
+    let control_parsed = parse_session(control_session.as_bytes()).expect("control session parses");
+    anchor_once(&rebound, &control_parsed.integrity.events_sha256);
+    let resealed = rebound.replacen(&control_parsed.integrity.events_sha256, &digest, 1);
+    anchor_once(
+        &resealed,
+        "\"status\": \"partial\",\n        \"loss_count\": null,",
+    );
+    let tampered = resealed.replacen(
+        "\"status\": \"partial\",\n        \"loss_count\": null,",
+        "\"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",",
+        1,
+    );
+    // Premise: the consistent rebind fools the event seal alone.
+    let stripped = strip_commitment(&tampered);
+    EvalInput::from_snapshot(&stripped, "b8s1-tamper".to_string())
+        .expect("stripped rebind binds through the event seal");
+    let control_policy = census_absence_policy("synthetic-census-1");
+    let tampered_policy = census_absence_policy("synthetic-census-2");
+    assert_no_upgrade(
+        &control,
+        EvalInput::from_snapshot(&tampered, "b8s1-tamper".to_string()),
+        &control_policy,
+        &tampered_policy,
+    );
+}
+
+/// S16: widening a coverage row window, or the session
+/// window end, never upgrades toward conforms.
+///
+/// Each arm widens one window on a partial control and
+/// restores complete `Some(0)`; both arms must refuse or
+/// read no better than the control. Kills window-rebinding
+/// mutants.
+#[test]
+fn policy_tamper_window_never_upgrades() {
+    let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
+    let session_text = SEALED_SNAPSHOT[open..end].to_string();
+    let partial = terminal_partial_text(&session_text);
+    let sealed = mint_v2_sealed(&partial);
+    let control = replace_session(SEALED_SNAPSHOT, &sealed);
+    let policy = census_absence_policy("synthetic-census-1");
+    // Arm 1: widen the row window end past the session end.
+    // The seal checks fact membership only, so the widened
+    // row still binds today.
+    let row_anchor = "            \"end_ns\": \"4000000000\"";
+    anchor_once(&control, row_anchor);
+    let row_wide = control.replacen(row_anchor, "            \"end_ns\": \"5000000000\"", 1);
+    let row_complete = row_wide.replacen(
+        "\"status\": \"partial\",\n        \"loss_count\": null,",
+        "\"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",",
+        1,
+    );
+    assert_no_upgrade(
+        &control,
+        EvalInput::from_snapshot(&row_complete, "b8s1-tamper".to_string()),
+        &policy,
+        &policy,
+    );
+    // Arm 2: widen the session window end (the window-open
+    // line disambiguates the capture window from the row).
+    // The fixed rows cannot cover the stretched window, so
+    // the twin binds but reads inconclusive on the detail
+    // gap; the widening defeats its own upgrade. At C3 the
+    // twin refuses instead (the dispatch checks the covered
+    // window end); both shapes satisfy no-upgrade.
+    let session_anchor = "      \"window\": {\n        \"start_ns\": \"1000000000\",\n        \"end_ns\": \"4000000000\"";
+    anchor_once(&control, session_anchor);
+    let session_wide = control.replacen(
+        session_anchor,
+        "      \"window\": {\n        \"start_ns\": \"1000000000\",\n        \"end_ns\": \"5000000000\"",
+        1,
+    );
+    let session_complete = session_wide.replacen(
+        "\"status\": \"partial\",\n        \"loss_count\": null,",
+        "\"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",",
+        1,
+    );
+    assert_no_upgrade(
+        &control,
+        EvalInput::from_snapshot(&session_complete, "b8s1-tamper".to_string()),
+        &policy,
+        &policy,
+    );
+}
+
+/// S17: a commitment-stripped v1 snapshot never settles
+/// absence, while presence verdicts stay intact.
+///
+/// The stripped control verifies as v1; an empty-match rule
+/// and a within-limit covered rule read inconclusive, never
+/// conforms; an observed unexpected fact still violates.
+/// Kills strip-to-conforms mutants.
+#[test]
+fn legacy_v1_only_absence_inconclusive_violation_intact() {
+    let stripped = strip_commitment(SEALED_SNAPSHOT);
+    let report = verify_sealed_snapshot(&stripped).expect("stripped verifies as v1");
+    assert!(report.verified());
+    let input =
+        EvalInput::from_snapshot(&stripped, "b8s1-tamper".to_string()).expect("stripped binds");
+    assert!(input.scope.settled, "stripped control settles today");
+    // Empty-match absence rule: inconclusive, never conforms.
+    let absence = census_absence_policy("synthetic-census-1");
+    let absence_out = evaluate(&absence, &input).expect("absence evaluates");
+    assert_eq!(only(&absence_out.results).result, "inconclusive");
+    // Observed unexpected facts still violate.
+    let unexpected = census_policy("synthetic-census-1", "inventory", 0);
+    let unexpected_out = evaluate(&unexpected, &input).expect("unexpected evaluates");
+    assert_eq!(only(&unexpected_out.results).result, "violates");
+    // Covered facts within limit: inconclusive, never
+    // conforms and never deviating to another label. The
+    // fixture carries twin inventory facts, so the limit is
+    // two.
+    let covered = census_policy("synthetic-census-1", "inventory", 2);
+    let covered_out = evaluate(&covered, &input).expect("covered evaluates");
+    assert_eq!(only(&covered_out.results).result, "inconclusive");
+}
+
+/// S19: a wrong commitment digest, or an unsupported
+/// commitment version, refuses policy binding outright.
+///
+/// Both arms bind today (the policy path ignores the
+/// commitment); the reader must refuse with no results.
+/// Kills ignore-the-commitment mutants.
+#[test]
+fn commitment_mismatch_refuses_policy_binding() {
+    let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
+    let session_text = SEALED_SNAPSHOT[open..end].to_string();
+    let sealed = mint_v2_sealed(&session_text);
+    let control = replace_session(SEALED_SNAPSHOT, &sealed);
+    EvalInput::from_snapshot(&control, "b8s1-tamper".to_string()).expect("control binds");
+    // Arm 1: corrupt the digest, valid JSON, events fixed.
+    let key = "\"sealed_sha256\": \"";
+    anchor_once(&control, key);
+    let at = control.find(key).expect("digest key") + key.len();
+    let original = control[at..at + 64].to_string();
+    assert!(
+        original.chars().all(|c| c.is_ascii_hexdigit()) && original.chars().any(|c| c != '0'),
+        "a real digest is corrupted"
+    );
+    let mut tampered = control.to_string();
+    tampered.replace_range(at..at + 64, &"0".repeat(64));
+    EvalInput::from_snapshot(&tampered, "b8s1-tamper".to_string())
+        .expect_err("wrong digest refuses");
+    // Arm 2: bump the version past every supported line.
+    let version_anchor = "\"commitment\": {\"version\": \"2\"";
+    anchor_once(&control, version_anchor);
+    let versioned = control.replacen(version_anchor, "\"commitment\": {\"version\": \"99\"", 1);
+    EvalInput::from_snapshot(&versioned, "b8s1-tamper".to_string())
+        .expect_err("unsupported version refuses");
+}
+
+/// S20: the sealed control reports commitment-verified, its
+/// unsealed twin reports neither bit, and an unsealed input
+/// never satisfies the rule gate.
+///
+/// The sealed arm is runtime-minted v2 (the committed
+/// fixture re-mint lands with the implementation); the gate
+/// arm pins Satisfied-requires-commitment for future wiring.
+#[test]
+fn sealed_control_fixture_commitment_verified() {
+    let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
+    let session_text = SEALED_SNAPSHOT[open..end].to_string();
+    let sealed = mint_v2_sealed(&session_text);
+    let control = replace_session(SEALED_SNAPSHOT, &sealed);
+    let report = verify_sealed_snapshot(&control).expect("minted control verifies");
+    assert!(report.verified());
+    assert!(report.commitment_verified());
+    let unsealed = verify_sealed_snapshot(UNSEALED_SNAPSHOT).expect("unsealed parses");
+    assert!(!unsealed.verified());
+    assert!(!unsealed.commitment_verified());
+    // Gate arm: an unsealed input never satisfies, even with
+    // a complete known-zero finalized terminal and full
+    // coverage.
+    let full = [("sharing-census", "available", true, true)];
+    let covering = ["sharing-census"];
+    assert_ne!(
+        rule_outcome_with_facts(false, "complete_for_scope", Some(0), true, &full, &covering),
+        RuleOutcome::Satisfied
+    );
+}
+
+/// Obligation policy over one source and class: the awaited
+/// status, an optional duration bound, within-limit misses
+/// allowed.
+fn obligation_policy(
+    source: &str,
+    class: &str,
+    status: &str,
+    within: Option<u64>,
+    max: u64,
+) -> crate::model::policy::Policy {
+    let mut policy = parse_policy_text(CLOSED_POLICY).expect("parse");
+    policy.required_sources = vec![source.to_string()];
+    policy.rules[0].obligation = Some(crate::model::policy::Obligation {
+        status: status.to_string(),
+        within,
+        clock: within.map(|_| CLOCK.to_string()),
+    });
+    policy.rules[0].limit_max = max;
+    policy.exceptions.clear();
+    policy.rules[0].selector = vec![
+        ("object_class".to_string(), class.to_string()),
+        ("source_id".to_string(), source.to_string()),
+    ];
+    policy
+}
+
+/// S21: a status-miss obligation conforms only with
+/// commitment-verified plus settled; duration arms split on
+/// measured elapsed.
+///
+/// The status-miss object sits past the awaited status with
+/// no `within` limit; the legacy unsettled twin reads
+/// inconclusive; a measured duration overrun violates; the
+/// sealed-path unmeasured elapsed reads inconclusive with a
+/// missing-elapsed detail. No label is recorded for the
+/// conforms arm at RED time: the commitment bit it needs
+/// does not exist yet.
+#[test]
+fn obligation_absence_requires_commitment_verified() {
+    // RED arm: the settled specimen's commitment bit.
+    let (open, end) = snapshot_session_span(SEALED_SNAPSHOT);
+    let session_text = SEALED_SNAPSHOT[open..end].to_string();
+    let sealed = mint_v2_sealed(&session_text);
+    let control = replace_session(SEALED_SNAPSHOT, &sealed);
+    let report = verify_sealed_snapshot(&control).expect("settled specimen verifies");
+    assert!(report.verified());
+    assert!(report.commitment_verified());
+    // Conforms shape (white-box): a past-status object with
+    // a within-limit miss on a settled scope. C1 observes
+    // `conforms`; the label assertion lands with the C3
+    // commitment gate.
+    let policy = obligation_policy(SOURCE, "queue", "created", None, 1);
+    let input = input_bundle(
+        true,
+        true,
+        &[SOURCE],
+        vec![],
+        vec![object("tok-miss", "live")],
+    );
+    let _outcome = evaluate(&policy, &input).expect("conforms shape evaluates");
+    // Legacy twin: the same shape unsettled reads
+    // inconclusive, frozen because status hits need
+    // absence-proved.
+    let twin = input_bundle(
+        true,
+        false,
+        &[SOURCE],
+        vec![],
+        vec![object("tok-miss", "live")],
+    );
+    let twin_out = evaluate(&policy, &twin).expect("twin evaluates");
+    let twin_result = only(&twin_out.results);
+    assert_eq!(twin_result.result, "inconclusive");
+    assert!(
+        twin_result.reason.contains("unsettled"),
+        "twin names the unsettled capture: {}",
+        twin_result.reason
+    );
+    // Duration overrun with measured elapsed violates on the
+    // duration alone (the status already matches).
+    let mut over = object("tok-over", "live");
+    over.elapsed = Some(6000);
+    over.elapsed_clock = Some(CLOCK.to_string());
+    let duration_policy = obligation_policy(SOURCE, "queue", "live", Some(5000), 0);
+    let duration_input = input_bundle(true, true, &[SOURCE], vec![], vec![over]);
+    let duration_out = evaluate(&duration_policy, &duration_input).expect("overrun evaluates");
+    let duration_result = only(&duration_out.results);
+    assert_eq!(duration_result.result, "violates");
+    assert!(
+        duration_result.reason.contains("exceeding limit"),
+        "overrun names the exceeded limit: {}",
+        duration_result.reason
+    );
+    // Sealed-path duration: unmeasured elapsed reads
+    // inconclusive with a missing-elapsed detail.
+    let sealed_object = Object::from_sealed(&ExposureObject::example(), CAPTURE);
+    assert_eq!(sealed_object.elapsed, None, "sealed elapsed unmeasured");
+    let sealed_policy = obligation_policy("heap-dmabuf-objects", "buffer", "live", Some(5000), 0);
+    let sealed_input = input_bundle(
+        true,
+        true,
+        &["heap-dmabuf-objects"],
+        vec![],
+        vec![sealed_object],
+    );
+    let sealed_out = evaluate(&sealed_policy, &sealed_input).expect("sealed duration evaluates");
+    let sealed_result = only(&sealed_out.results);
+    assert_eq!(sealed_result.result, "inconclusive");
+    assert!(
+        sealed_result.reason.contains("missing elapsed duration"),
+        "sealed path names the missing elapsed: {}",
+        sealed_result.reason
+    );
+}
+
+/// Decode one snapshot event line (JSON string escapes) to its
+/// literal bytes.
+fn unescape_snapshot_line(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some('"') => out.push('"'),
+            Some('u') => {
+                let hex: String = chars.by_ref().take(4).collect();
+                let code = u32::from_str_radix(&hex, 16).expect("unicode escape");
+                out.push(char::from_u32(code).expect("scalar value"));
+            }
+            Some(other) => panic!("bad escape \\{other}"),
+            None => panic!("trailing backslash"),
+        }
+    }
+    out
 }
 
 #[test]

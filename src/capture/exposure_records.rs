@@ -2300,6 +2300,12 @@ pub struct SealReport {
     /// True only when the committed seal matches the literal bytes
     /// and the sealed evidence holds containment.
     verified: bool,
+    /// True only when a version-3 metadata commitment recomputes
+    /// over the parsed session. Event-sealed-only snapshots
+    /// (legacy, journal-only, integrity-less, or version 2)
+    /// replay for reading and presence but never prove
+    /// window-wide absence.
+    commitment_verified: bool,
     /// Committed stream bytes; zero when unsealed.
     bytes: u64,
     /// Committed line count; zero when unsealed.
@@ -2310,6 +2316,12 @@ impl SealReport {
     /// True only when the committed seal matches the literal bytes.
     pub fn verified(&self) -> bool {
         self.verified
+    }
+
+    /// True only when a version-3 metadata commitment recomputes
+    /// over the parsed session.
+    pub fn commitment_verified(&self) -> bool {
+        self.commitment_verified
     }
 
     /// Committed stream bytes; zero when unsealed.
@@ -2615,6 +2627,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     };
     let unsealed = SealReport {
         verified: false,
+        commitment_verified: false,
         bytes: 0,
         lines: 0,
     };
@@ -2824,6 +2837,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     if !lines_ok || stray_fact_key {
         return Ok(SealReport {
             verified: false,
+            commitment_verified: false,
             bytes: seal.bytes,
             lines: seal.lines,
         });
@@ -2839,6 +2853,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
     if !contained_ok || check_evidence_keys(&borrowed).is_err() {
         return Ok(SealReport {
             verified: false,
+            commitment_verified: false,
             bytes: seal.bytes,
             lines: seal.lines,
         });
@@ -2856,6 +2871,7 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
         && seal_hash.copy_finish() == seal.digest;
     Ok(SealReport {
         verified,
+        commitment_verified: false,
         bytes: seal.bytes,
         lines: seal.lines,
     })
@@ -6845,5 +6861,233 @@ mod tests {
         .unwrap();
         let err = snapshot_source_evidence(&bare, "sharing-census").unwrap_err();
         assert_eq!(err.what, "exposure");
+    }
+
+    /// Render one builder row through the product session
+    /// encoder and parse it back to row fields: the exact
+    /// bytes the seal reader folds.
+    fn builder_row_fields(row: &CoverageSource) -> Vec<(String, JsonValue)> {
+        use crate::model::encode::encode_session;
+        use crate::model::session::{Session, SessionExposure};
+        let session = Session {
+            has_exposure: true,
+            exposure: SessionExposure {
+                sources: vec![row.clone()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let text = encode_session(&session).expect("row encodes");
+        let value = parse_value(&text).expect("session parses");
+        let JsonValue::Object(top) = &value else {
+            panic!("session object");
+        };
+        let Some(JsonValue::Object(exposure)) = find_field(top, "exposure") else {
+            panic!("exposure object");
+        };
+        let Some(JsonValue::Array(sources)) = find_field(exposure, "sources") else {
+            panic!("sources array");
+        };
+        assert_eq!(sources.len(), 1, "one row round-trips");
+        let JsonValue::Object(fields) = &sources[0] else {
+            panic!("row object");
+        };
+        fields.clone()
+    }
+
+    /// Fold one builder row over a session window: the
+    /// finished detail bit.
+    fn fold_detail(fields: &[(String, JsonValue)], window: Option<(u64, u64)>) -> bool {
+        let mut fold = SourceFold::default();
+        fold_row(&mut fold, fields).expect("row folds");
+        let (_, _, detail) = finish_fold(&fold, window).expect("fold finishes");
+        detail
+    }
+
+    /// S23: a clean-close DMA row never completes detail.
+    ///
+    /// The row decodes to no span (detail loss stays unknown
+    /// even on a clean close), so the finish fold denies
+    /// detail for every session window. PIN: Step 1 must not
+    /// regress into claiming DMA detail.
+    #[test]
+    fn dma_row_never_detail_complete() {
+        use crate::capture::dma::{DmaCapture, DmaCloseHealth, build_dma_coverage};
+        let row = build_dma_coverage(
+            "synthetic-dma-1",
+            "ordinary-linux",
+            100,
+            200,
+            &DmaCapture::new(),
+            &DmaCloseHealth::clean(),
+        );
+        assert_eq!(row.status, "available");
+        row.validate().expect("clean row validates");
+        let fields = builder_row_fields(&row);
+        let (usable, span) = decode_coverage_row(&fields);
+        assert!(usable, "clean row stays usable");
+        assert_eq!(span, None, "no detail span");
+        for window in [
+            Some((100, 200)),
+            Some((0, 300)),
+            Some((120, 180)),
+            Some((0, 0)),
+            None,
+        ] {
+            assert!(!fold_detail(&fields, window), "detail false for {window:?}");
+        }
+    }
+
+    /// S24: a clean-close lifetimes row never completes
+    /// detail.
+    ///
+    /// Same shape as S23, separate test so each family kills
+    /// its own overclaim mutant. PIN.
+    #[test]
+    fn lifetimes_row_never_detail_complete() {
+        use crate::capture::lifetimes::{
+            LifetimesCapture, LifetimesCloseHealth, build_lifetimes_coverage,
+        };
+        let row = build_lifetimes_coverage(
+            "synthetic-lt-1",
+            "sev-snp",
+            100,
+            200,
+            &LifetimesCapture::new(),
+            &LifetimesCloseHealth::clean(),
+        );
+        assert_eq!(row.status, "available");
+        row.validate().expect("clean row validates");
+        let fields = builder_row_fields(&row);
+        let (usable, span) = decode_coverage_row(&fields);
+        assert!(usable, "clean row stays usable");
+        assert_eq!(span, None, "no detail span");
+        for window in [
+            Some((100, 200)),
+            Some((0, 300)),
+            Some((120, 180)),
+            Some((0, 0)),
+            None,
+        ] {
+            assert!(!fold_detail(&fields, window), "detail false for {window:?}");
+        }
+    }
+
+    /// S25: scan and traversal rows never cover the session.
+    ///
+    /// Available mapping and context rows yield spans over
+    /// their own read window, but no span covers a strictly
+    /// wider session window; direct-map traversal rows yield
+    /// no span at all. PIN.
+    #[test]
+    fn scan_and_traversal_rows_never_cover_session() {
+        use crate::analysis::exposure_context::Context;
+        use crate::analysis::exposure_mappings::{DaxStatus, Inventory};
+        use crate::capture::direct_map::{ClassCounts, TraversalOutcome, build_traversal_coverage};
+        use crate::capture::exposure_context_scan::build_coverage as context_coverage;
+        use crate::capture::mapping_scan::{
+            CoverageCtx, MappingScan, build_coverage as mapping_coverage,
+        };
+        let ctx = CoverageCtx {
+            profile_id: "prof-1".to_string(),
+            cell: "ordinary-linux".to_string(),
+            start_ns: 100,
+            end_ns: 200,
+            terminal_status: "partial".to_string(),
+            terminal_loss: None,
+        };
+        // Available mapping row: span over the read window.
+        let shot = MappingScan {
+            visited: 2,
+            returned: 2,
+            refused: 0,
+            bounded: false,
+            status: "available",
+            residual: "none",
+            counts: (1, 0, 1, 0),
+            iomem_read: true,
+            pci_read: true,
+            dax_known: true,
+            inventory: Inventory {
+                capture_id: "cap-1".to_string(),
+                source_id: "mapping-inventory-scan".to_string(),
+                facts: Vec::new(),
+                dax: DaxStatus {
+                    presence: "absent".to_string(),
+                    support: "unsupported".to_string(),
+                    access_claim: None,
+                },
+                refused_entries: 0,
+            },
+            sizes: Vec::new(),
+        };
+        let (mapping_row, _) = mapping_coverage(&shot, &ctx);
+        mapping_row.validate().expect("mapping row validates");
+        assert_eq!(mapping_row.status, "available");
+        let mapping_fields = builder_row_fields(&mapping_row);
+        assert_eq!(
+            decode_coverage_row(&mapping_fields).1,
+            Some((100, 200)),
+            "mapping span covers the read window"
+        );
+        // Available context row: span over the read window.
+        let scan = crate::capture::exposure_context_scan::ContextScan {
+            visited: 2,
+            returned: 2,
+            refused: 0,
+            bounded: false,
+            status: "available",
+            residual: "none",
+            counts: (1, 1, 0, 0),
+            usable: 2,
+            gap_intervals: 0,
+            gap_ticks: 0,
+            gaps: Vec::new(),
+            context: Context {
+                capture_id: "cap-1".to_string(),
+                facts: Vec::new(),
+                gaps: Vec::new(),
+                refused_samples: 0,
+            },
+            tick_ts: Vec::new(),
+        };
+        let (context_row, _) = context_coverage(&scan, &ctx);
+        context_row.validate().expect("context row validates");
+        assert_eq!(context_row.status, "available");
+        let context_fields = builder_row_fields(&context_row);
+        assert_eq!(
+            decode_coverage_row(&context_fields).1,
+            Some((100, 200)),
+            "context span covers the read window"
+        );
+        // Neither span covers a strictly wider session.
+        for window in [Some((0, 300)), Some((100, 201)), Some((99, 200))] {
+            assert!(
+                !fold_detail(&mapping_fields, window),
+                "mapping detail false for {window:?}"
+            );
+            assert!(
+                !fold_detail(&context_fields, window),
+                "context detail false for {window:?}"
+            );
+        }
+        // Gapless direct-map traversal: no span at all.
+        let outcome = TraversalOutcome {
+            counts: ClassCounts::default(),
+            visited_slots: 8,
+            range_slots: 8,
+            gaps: Vec::new(),
+            wall_ms: 1,
+            complete: true,
+            start_ns: 100,
+            end_ns: 200,
+        };
+        let traversal_row = build_traversal_coverage(&outcome, "prof-1", "ordinary-linux", "ev-1");
+        traversal_row.validate().expect("traversal row validates");
+        assert_eq!(traversal_row.status, "available");
+        let traversal_fields = builder_row_fields(&traversal_row);
+        let (usable, span) = decode_coverage_row(&traversal_fields);
+        assert!(usable, "traversal row stays usable");
+        assert_eq!(span, None, "traversal yields no span");
     }
 }

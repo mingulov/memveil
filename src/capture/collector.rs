@@ -10605,15 +10605,22 @@ mod tests {
     };
     use super::{
         CNT_EMITTED, CNT_FLAGS, Collector, CollectorConfig, EXIT_ERROR, EXIT_OK, EXIT_PARTIAL,
-        EXIT_REFUSAL, FLAG_ARGCNT, MissOut, StatsOut, aggregate_reason, all_zero,
-        byte_coverage_valid, byte_identity, checked_add, count_identity, counters_valid,
+        EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_SUBMIT_WRAP, MissOut, NativeBuffers,
+        NativeDma, NativeLifetimes, PollOut, RunResult, SnapOut, StatsOut, aggregate_reason,
+        all_zero, byte_coverage_valid, byte_identity, checked_add, count_identity, counters_valid,
         detail_reason_known, detail_reason_unknown, detection_for, env_mode_for, identity_estimate,
         op_limited, stable_cut, submit_valid,
     };
+    use crate::analysis::exposure_policy::{EvalInput, evaluate};
+    use crate::capture::exposure_records::snapshot_scope_inputs;
+    use crate::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
     use crate::capture::live::WriterSource;
+    use crate::model::encode::encode_session;
     use crate::model::exposure::{DETAIL, TERMINAL};
     use crate::model::session::{Session, parse_session};
+    use crate::platform::hash::sha256_hex;
     use crate::platform::outcome::OpOut;
+    use crate::platform::policy_reader::parse_policy_text;
     use crate::platform::test_support::TestDir;
 
     fn stop_session(cap: &str) -> Session {
@@ -18785,5 +18792,1146 @@ mod tests {
         assert!(collector.dma_close.control_ok);
         assert!(collector.dma_close.detach_ok);
         assert!(collector.dma_data.transport_loss);
+    }
+
+    // ==== B8 Step-1 settlement (S1-S9, S22, S26) ====
+    //
+    // Quiescence-equivalence runs: attempt-only duration-latch
+    // captures shaped to reach the quiesce point clean. Queue
+    // layout on the clean path, in read order:
+    // - polls: 3 drain batches, 2 drain timeouts, 100 confirm
+    //   timeouts, 1 equivalence timeout, then slack;
+    // - stats: startup, 2 drain reads, drain snapshot, confirm
+    //   final, equivalence re-read;
+    // - snaps: startup pair, end-cut pair, equivalence re-read.
+    // Lifecycle/copy rows additionally queue per-channel stats
+    // and snaps (startup, end cut, finals) so the only failing
+    // conjunct is eligibility.
+    struct QRun {
+        tag: String,
+        has_attempt: bool,
+        has_lifecycle: bool,
+        has_copy: bool,
+        has_lifetimes: bool,
+        census: bool,
+        mapping: bool,
+        detach_ok: bool,
+        stats: Vec<StatsOut>,
+        stats1: Vec<StatsOut>,
+        stats2: Vec<StatsOut>,
+        snaps: Vec<SnapOut>,
+        snaps1: Vec<SnapOut>,
+        snaps2: Vec<SnapOut>,
+        polls: Vec<(PollOut, i64)>,
+        misses: MissOut,
+        misses2: MissOut,
+        use_misses2: bool,
+        clock: Vec<u64>,
+        clock_step: u64,
+    }
+
+    impl QRun {
+        fn base(tag: &str) -> Self {
+            let zero = snap_ok(0, 0, 0, 0, 0, 0);
+            // Three programs ran and submitted cleanly, matching
+            // the three drained batches and the stats deltas, so
+            // the close-out bridge identity holds exactly.
+            let cut = snap_ok(3, 0, 3, 0, 0, 0);
+            let drained = stats_ok(3, 3, 0, 0, 0);
+            Self {
+                tag: tag.to_string(),
+                has_attempt: true,
+                has_lifecycle: false,
+                has_copy: false,
+                has_lifetimes: false,
+                census: false,
+                mapping: false,
+                detach_ok: true,
+                stats: vec![
+                    stats_ok(0, 0, 0, 0, 0),
+                    stats_ok(0, 0, 0, 0, 0),
+                    stats_ok(0, 0, 0, 0, 0),
+                    drained.clone(),
+                    drained.clone(),
+                    drained,
+                ],
+                stats1: Vec::new(),
+                stats2: Vec::new(),
+                snaps: vec![zero.clone(), zero, cut.clone(), cut.clone(), cut],
+                snaps1: Vec::new(),
+                snaps2: Vec::new(),
+                polls: vec![(stop_batch(), 3), (timeout_poll(), 300)],
+                misses: MissOut {
+                    ok: true,
+                    ..Default::default()
+                },
+                misses2: MissOut {
+                    ok: true,
+                    ..Default::default()
+                },
+                use_misses2: false,
+                clock: vec![1000000000],
+                clock_step: 1000000,
+            }
+        }
+
+        fn config(&self, tmp: &TestDir) -> CollectorConfig {
+            CollectorConfig {
+                duration_s: 0,
+                max_events_bytes: 134217728,
+                output: format!("{}/cap", tmp.as_str()),
+                profile_id: format!("b8s1-{}", self.tag),
+                pid: 4242,
+                has_attempt: self.has_attempt,
+                has_ring_bytes: true,
+                ring_bytes: 8388608,
+                has_lifecycle: self.has_lifecycle,
+                lifecycle_ring_bytes: 8388608,
+                has_copy: self.has_copy,
+                copy_ring_bytes: 8388608,
+                has_lifetimes: self.has_lifetimes,
+                census_cell: if self.census {
+                    "ordinary-linux".to_string()
+                } else {
+                    String::new()
+                },
+                mapping_cell: if self.mapping {
+                    "ordinary-linux".to_string()
+                } else {
+                    String::new()
+                },
+                mapping_root: if self.mapping {
+                    mapping_fixture("full")
+                } else {
+                    String::new()
+                },
+                ..Default::default()
+            }
+        }
+
+        fn kernel(&self) -> ScriptKernel {
+            let mut kernel = ScriptKernel::new();
+            if self.has_lifecycle || self.has_copy {
+                kernel.channels = 3;
+            }
+            kernel.detach_out = OpOut {
+                ok: self.detach_ok,
+                message: if self.detach_ok {
+                    String::new()
+                } else {
+                    "boom".to_string()
+                },
+            };
+            kernel.misses_out = self.misses.clone();
+            kernel.misses_out2 = self.misses2.clone();
+            kernel.use_misses2 = self.use_misses2;
+            for (item, repeat) in &self.polls {
+                kernel.add_poll(item.clone(), *repeat);
+            }
+            for item in &self.stats {
+                kernel.add_stats(item.clone());
+            }
+            for item in &self.stats1 {
+                kernel.add_stats_at(1, item.clone());
+            }
+            for item in &self.stats2 {
+                kernel.add_stats_at(2, item.clone());
+            }
+            for item in &self.snaps {
+                kernel.add_snap(item.clone());
+            }
+            for item in &self.snaps1 {
+                kernel.add_snap_at(1, item.clone());
+            }
+            for item in &self.snaps2 {
+                kernel.add_snap_at(2, item.clone());
+            }
+            kernel
+        }
+
+        fn clock(&self) -> ScriptClock {
+            let mut clock = ScriptClock::new();
+            clock.step = self.clock_step;
+            for v in &self.clock {
+                clock.add(*v);
+            }
+            clock
+        }
+
+        fn launch(self) -> (TestDir, RunResult) {
+            let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+            let cfg = self.config(&tmp);
+            let mut kernel = self.kernel();
+            let mut clock = self.clock();
+            let mut signal = ScriptSignal::new();
+            let mut writer = ScriptWriter::new();
+            let mut collector = Collector::new(cfg);
+            let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
+            (tmp, result)
+        }
+
+        fn run(self) -> (TestDir, Session, String, String) {
+            let tag = self.tag.clone();
+            let (tmp, result) = self.launch();
+            assert_eq!(result.exit_code, 0, "{}: {}", tag, result.diagnostic);
+            assert_eq!(result.end_reason, "duration", "{tag}");
+            let cap = format!("{}/cap", tmp.as_str());
+            let events = read_text(&format!("{cap}/events.ndjson"));
+            let session_text = read_text(&format!("{cap}/session.json"));
+            check_integrity(&events, &session_text);
+            let session = parse_session(session_text.as_bytes()).expect("session parses");
+            (tmp, session, events, session_text)
+        }
+    }
+
+    /// S1: a clean attempt-only stop settles the terminal leg.
+    ///
+    /// Kills the never-emit mutant (terminal stays `None` on a
+    /// complete stop) and the emit-on-partial mutant (the S3 pin
+    /// holds the partial branch at `None` beside it).
+    #[test]
+    fn complete_stop_emits_terminal_known_zero() {
+        let mut run = QRun::base("s1-settle");
+        run.census = true;
+        let (_tmp, s, _events, _text) = run.run();
+        // Quiesce-point preconditions: the drain ran clean, the
+        // end counters validated, and exact detail accounting
+        // closed with nothing latched.
+        assert!(s.stop.admission_closed);
+        assert!(s.stop.drain_completed);
+        assert!(!s.stop.busy_at_drain);
+        assert!(s.stop.counters_valid);
+        assert!(
+            s.evidence
+                .iter()
+                .any(|item| item.source == "drain_closure" && item.interpretation == "proven"),
+            "clean close latches no unknown cause"
+        );
+        assert!(s.q_detail.has_loss_count);
+        // The settlement claim: a complete stop carries a
+        // proven-zero terminal leg with observed quiescence.
+        assert_eq!(s.stop.outcome, "complete");
+        assert!(s.stop.quiescence_observed);
+        assert_eq!(s.q_terminal.status, "complete_for_scope");
+        assert!(s.q_terminal.has_loss_count);
+        assert_eq!(s.q_terminal.loss_count, 0);
+        // The sweep row inherits the settled terminal by copy,
+        // never better than the capture proved.
+        let sweep = s
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "sharing-census")
+            .expect("census row assembles");
+        assert_eq!(sweep.quality[TERMINAL].status, "complete_for_scope");
+        assert_eq!(sweep.quality[TERMINAL].loss, Some(0));
+    }
+
+    /// S26: the census detail grade is unreachable beside the
+    /// lifecycle lower bound, so the route predicate cannot pass
+    /// on current collector semantics. Executable pin of that
+    /// proof: if this row ever grades complete, the route
+    /// expectation must be re-derived in the open.
+    #[test]
+    fn sweep_detail_partial_under_lifecycle_lower_bound() {
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.has_attempt = true;
+        cfg.has_lifecycle = true;
+        cfg.has_copy = true;
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        // Zero counted loss with exact accounting: stable end
+        // cuts, final stats, recursion counters, no latch.
+        let zero = vec![0u64; 6];
+        collector.end_vals = zero.clone();
+        collector.has_end_cut = true;
+        collector.end_vals_lc = zero.clone();
+        collector.has_end_cut_lc = true;
+        collector.end_vals_cp = zero;
+        collector.has_end_cut_cp = true;
+        collector.stats_final = stats_ok(0, 0, 0, 0, 0);
+        collector.has_final_stats = true;
+        collector.has_recursion = true;
+        let session = collector.assemble().expect("assemble");
+        // The lower-bound downgrade forces partial detail with
+        // the counted total kept, never a complete claim.
+        assert_eq!(session.q_detail.status, "partial");
+        assert!(session.q_detail.has_loss_count);
+        assert_eq!(session.q_detail.loss_count, 0);
+        let sweep = session
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "sharing-census")
+            .expect("census row assembles");
+        assert_eq!(sweep.quality[DETAIL].status, "partial");
+        assert_eq!(session.exposure.samples.len(), 2);
+        for sample in &session.exposure.samples {
+            assert_eq!(sample.quality[DETAIL].status, "partial");
+        }
+    }
+
+    /// One unsettled S2 row: partial terminal with no loss count,
+    /// a partial stop, and unobserved quiescence.
+    fn assert_unsettled(tag: &str, s: &Session) {
+        assert_eq!(s.q_terminal.status, "partial", "{tag}");
+        assert!(!s.q_terminal.has_loss_count, "{tag}");
+        assert_eq!(s.stop.outcome, "partial", "{tag}");
+        assert!(!s.stop.quiescence_observed, "{tag}");
+    }
+
+    /// S2: every quiescence-equivalence conjunct gates settlement.
+    ///
+    /// One row per conjunct (Q0-Q7): each faulty script assembles
+    /// partial plus `None` plus quiescence false, while the
+    /// admitted control row asserts the S1 values. Rows that break
+    /// two conjuncts by construction (Q4/Q5, Q7/latch) are marked
+    /// coupled. Kills the lost-competitor mutant (R20: a submit
+    /// between confirm and the quiesce point fails the fresh
+    /// re-read) and the fexit-straggler mutant (R02-R04: armed
+    /// fexit families never qualify however quiet).
+    #[test]
+    fn quiescence_equivalence_requires_every_conjunct() {
+        // R01 hookless: no attempt transport, never eligible.
+        let run = QRun::base("s2-hookless");
+        let mut h = run;
+        h.has_attempt = false;
+        let (_tmp, s, _, _) = h.run();
+        assert_unsettled("hookless", &s);
+
+        // R02 lifecycle-armed: excluded by Q0 however quiet.
+        let mut lc = QRun::base("s2-lifecycle");
+        lc.has_lifecycle = true;
+        lc.stats = vec![
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+        ];
+        lc.stats1 = vec![stats_ok(0, 0, 0, 0, 0), stats_ok(0, 0, 0, 0, 0)];
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let cut = snap_ok(3, 0, 3, 0, 0, 0);
+        lc.snaps = vec![zero.clone(), zero, cut.clone(), cut];
+        let lz = snap_ok(0, 0, 0, 0, 0, 0);
+        lc.snaps1 = vec![lz.clone(), lz.clone(), lz.clone(), lz];
+        let (_tmp, s, _, _) = lc.run();
+        assert_unsettled("lifecycle-armed", &s);
+
+        // R03 copy-armed: excluded by Q0 however quiet.
+        let mut cp = QRun::base("s2-copy");
+        cp.has_copy = true;
+        cp.stats = vec![
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(0, 0, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+            stats_ok(3, 3, 0, 0, 0),
+        ];
+        cp.stats2 = vec![stats_ok(0, 0, 0, 0, 0), stats_ok(0, 0, 0, 0, 0)];
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let cut = snap_ok(3, 0, 3, 0, 0, 0);
+        cp.snaps = vec![zero.clone(), zero, cut.clone(), cut];
+        let cz = snap_ok(0, 0, 0, 0, 0, 0);
+        cp.snaps2 = vec![cz.clone(), cz.clone(), cz.clone(), cz];
+        let (_tmp, s, _, _) = cp.run();
+        assert_unsettled("copy-armed", &s);
+
+        // R04 lifetimes-armed: excluded by Q0 however quiet.
+        let mut lt = QRun::base("s2-lifetimes");
+        lt.has_lifetimes = true;
+        let (_tmp, s, _, _) = lt.run();
+        assert_unsettled("lifetimes-armed", &s);
+
+        // R05 detach failed: admission never closed.
+        let mut dt = QRun::base("s2-detach");
+        dt.detach_ok = false;
+        let (_tmp, s, _, _) = dt.run();
+        assert_unsettled("detach-failed", &s);
+        assert_eq!(s.stop.reason, "admission close failed");
+
+        // R06 drain busy: the drain's second stats read fails,
+        // marking the boundary busy and unproven.
+        let mut db = QRun::base("s2-drain-busy");
+        db.stats[2] = StatsOut {
+            ok: false,
+            received: 0,
+            delivered: 0,
+            staged: 0,
+            malformed: 0,
+            dropped: 0,
+            message: "boom".to_string(),
+        };
+        let (_tmp, s, _, _) = db.run();
+        assert_unsettled("drain-busy", &s);
+        assert!(s.stop.busy_at_drain);
+
+        // R07 staged residue at the drain snapshot: the boundary
+        // drain ran but left a staged record behind.
+        let mut st = QRun::base("s2-staged");
+        st.stats[3] = stats_ok(3, 3, 1, 0, 0);
+        let (_tmp, s, _, _) = st.run();
+        assert_unsettled("drain-staged", &s);
+
+        // R08 unstable cut: the end snapshot never stabilizes.
+        let mut uc = QRun::base("s2-unstable");
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let alt = snap_ok(4, 0, 4, 0, 0, 0);
+        let cut = snap_ok(3, 0, 3, 0, 0, 0);
+        let mut snaps = vec![zero.clone(), zero];
+        for _ in 0..10 {
+            snaps.push(cut.clone());
+            snaps.push(alt.clone());
+        }
+        uc.snaps = snaps;
+        let (_tmp, s, _, _) = uc.run();
+        assert_unsettled("unstable-cut", &s);
+
+        // R09 identity-broken cut: observed != emitted +
+        // submit_fail with clear flags.
+        let mut ib = QRun::base("s2-identity");
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let broken = snap_ok(10, 0, 5, 0, 3, 0);
+        ib.snaps = vec![zero.clone(), zero, broken.clone(), broken];
+        let (_tmp, s, _, _) = ib.run();
+        assert_unsettled("identity-broken", &s);
+
+        // R10 wrap-flag cut: the identity holds but an epoch
+        // wrap flag voids the counters.
+        let mut wf = QRun::base("s2-wrap");
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let wrapped = snap_ok(3, 0, 3, 0, 0, FLAG_OBSERVED_WRAP);
+        wf.snaps = vec![zero.clone(), zero, wrapped.clone(), wrapped];
+        let (_tmp, s, _, _) = wf.run();
+        assert_unsettled("wrap-flag", &s);
+
+        // R11 submit-wrap cut: submit legs unreadable, so exact
+        // detail accounting is unknown (coupled Q3+Q4).
+        let mut sw = QRun::base("s2-submit-wrap");
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let wrapped = snap_ok(3, 0, 3, 0, 0, FLAG_SUBMIT_WRAP);
+        sw.snaps = vec![zero.clone(), zero, wrapped.clone(), wrapped];
+        let (_tmp, s, _, _) = sw.run();
+        assert_unsettled("submit-wrap", &s);
+        assert!(!s.q_detail.has_loss_count);
+
+        // R12 confirm batch: post-cut activity latches a cause
+        // (coupled Q5+Q7a+Q7b: the batch moves the final past
+        // the drain snapshot, and the counters stay coherent so
+        // the run finalizes partial instead of unfinalizable).
+        let mut cb = QRun::base("s2-confirm-batch");
+        cb.polls = vec![
+            (stop_batch(), 3),
+            (timeout_poll(), 2),
+            (stop_batch(), 1),
+            (timeout_poll(), 300),
+        ];
+        cb.stats[4] = stats_ok(4, 4, 0, 0, 0);
+        cb.stats[5] = stats_ok(4, 4, 0, 0, 0);
+        let (_tmp, s, _, _) = cb.run();
+        assert_unsettled("confirm-batch", &s);
+
+        // R13 incoherent final stats: the re-read contradicts
+        // the drain snapshot with no batch to explain it, so the
+        // close-out bridge refuses to finalize at all. Louder
+        // than partial, and never settled: no session exists to
+        // carry a loss count.
+        let mut mf = QRun::base("s2-moved-final");
+        mf.stats[4] = stats_ok(4, 3, 0, 0, 0);
+        let (tmp, result) = mf.launch();
+        assert_eq!(result.exit_code, 1, "moved-final");
+        assert!(
+            std::fs::read(format!("{}/cap/session.json", tmp.as_str())).is_err(),
+            "moved-final: no session finalizes"
+        );
+
+        // R14 miss re-read moved the attempt term (coupled
+        // Q5+Q7c: every attempt move voids the aggregate).
+        let mut mm = QRun::base("s2-miss-move");
+        mm.use_misses2 = true;
+        mm.misses2 = MissOut {
+            ok: true,
+            count: 1,
+            attempt: 1,
+            ..Default::default()
+        };
+        let (_tmp, s, _, _) = mm.run();
+        assert_unsettled("miss-attempt-moved", &s);
+
+        // R15 miss re-read moved a channel term (coupled
+        // Q5+Q7d).
+        let mut mc = QRun::base("s2-miss-channel");
+        mc.misses = MissOut {
+            ok: true,
+            count: 5,
+            ..Default::default()
+        };
+        mc.misses2 = MissOut {
+            ok: true,
+            count: 6,
+            ..Default::default()
+        };
+        mc.use_misses2 = true;
+        let (_tmp, s, _, _) = mc.run();
+        assert_unsettled("miss-channel-moved", &s);
+
+        // R16 unreadable fresh counters: the equivalence
+        // re-read itself fails.
+        let mut fc = QRun::base("s2-fresh-counters");
+        fc.snaps.truncate(4);
+        let (_tmp, s, _, _) = fc.run();
+        assert_unsettled("fresh-counters-unreadable", &s);
+
+        // R17 stale fresh stats: the re-read stats disagree
+        // with the confirm final, readable and wrong.
+        let mut fs = QRun::base("s2-fresh-stats");
+        fs.stats[5] = stats_ok(9, 9, 0, 0, 0);
+        let (_tmp, s, _, _) = fs.run();
+        assert_unsettled("fresh-stats-stale", &s);
+        // R17b unreadable fresh stats: same gate, no read.
+        let mut fu = QRun::base("s2-fresh-stats-unreadable");
+        fu.stats.truncate(5);
+        let (_tmp, s, _, _) = fu.run();
+        assert_unsettled("fresh-stats-unreadable", &s);
+
+        // R18 fresh staged residue: the re-read finds a staged
+        // record the drain snapshot did not see.
+        let mut fg = QRun::base("s2-fresh-staged");
+        fg.stats[5] = stats_ok(3, 3, 1, 0, 0);
+        let (_tmp, s, _, _) = fg.run();
+        assert_unsettled("fresh-staged", &s);
+
+        // R19 equivalence poll batch: a record arrives at the
+        // quiesce point itself.
+        let mut pb = QRun::base("s2-poll-batch");
+        pb.polls = vec![
+            (stop_batch(), 3),
+            (timeout_poll(), 102),
+            (stop_batch(), 1),
+            (timeout_poll(), 200),
+        ];
+        let (_tmp, s, _, _) = pb.run();
+        assert_unsettled("poll-batch", &s);
+
+        // R20 post-confirm submit: a submit lands between
+        // confirm and the quiesce point, moving the fresh
+        // counters past the stored end cut. The lost-competitor
+        // row: stored fields alone would pass.
+        let mut ps = QRun::base("s2-post-confirm");
+        let moved = snap_ok(5, 0, 5, 0, 0, 0);
+        ps.snaps[4] = moved;
+        let (_tmp, s, _, _) = ps.run();
+        assert_unsettled("post-confirm-submit", &s);
+
+        // R21 error close: clean end cuts beside an error
+        // shutdown read partial plus `None` plus quiescence
+        // false. The error path never drains and carries no
+        // equivalence call site.
+        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+        let cfg = CollectorConfig {
+            duration_s: 0,
+            max_events_bytes: 134217728,
+            output: format!("{}/cap", tmp.as_str()),
+            profile_id: "b8s1-s2-error".to_string(),
+            pid: 4242,
+            has_ring_bytes: true,
+            ring_bytes: 8388608,
+            ..Default::default()
+        };
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            ..Default::default()
+        };
+        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        let cut = snap_ok(0, 0, 0, 0, 0, 0);
+        kernel.add_snap(cut.clone());
+        kernel.add_snap(cut);
+        let mut clock = ScriptClock::new();
+        clock.add(1000000000);
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&format!("{}/cap", tmp.as_str()), 134217728);
+        assert!(made.ok);
+        let mut collector = Collector::new(cfg);
+        collector.stop_ctl.mark_ready();
+        let result = collector.error_close(&mut kernel, &mut clock, &mut writer);
+        assert_eq!(result.exit_code, 0);
+        let s = collector.assemble().expect("assemble");
+        assert_unsettled("error-close", &s);
+
+        // R22 admitted control: the clean script settles.
+        let (_tmp, s, _, _) = QRun::base("s2-control").run();
+        assert_eq!(s.stop.outcome, "complete", "control settles");
+        assert!(s.stop.quiescence_observed, "control settles");
+        assert_eq!(s.q_terminal.status, "complete_for_scope", "control settles");
+        assert!(s.q_terminal.has_loss_count, "control settles");
+        assert_eq!(s.q_terminal.loss_count, 0, "control settles");
+    }
+
+    /// Drain-budget expiry with ready records: fourteen 1s
+    /// stamps cover startup through the third drain batch, then
+    /// the clock jumps past the drain budget on the fourth drain
+    /// iteration. Fifty batches wait past confirm's polls, so the
+    /// stop expires with records ready and never drained. Shared
+    /// by the S3 budget row and S7.
+    fn budget_expiry_run(tag: &str) -> (TestDir, Session) {
+        let mut run = QRun::base(tag);
+        run.clock = vec![1000000000u64; 14];
+        run.clock.push(32000000000);
+        run.polls = vec![
+            (stop_batch(), 3),
+            (timeout_poll(), 102),
+            (stop_batch(), 50),
+            (timeout_poll(), 300),
+        ];
+        let (tmp, s, _, _) = run.run();
+        (tmp, s)
+    }
+
+    /// S3: every partial stop keeps terminal loss unknown.
+    ///
+    /// PIN over the six existing partial causes: close, drain,
+    /// BUSY, counters, budget, misuse. Kills the emit-on-partial
+    /// mutant beside S1.
+    #[test]
+    fn partial_stop_never_emits_terminal_loss() {
+        // Close: detach failed, admission never closed.
+        let mut close = QRun::base("s3-close");
+        close.detach_ok = false;
+        let (_tmp, s, _, _) = close.run();
+        assert_eq!(s.q_terminal.status, "partial", "close");
+        assert!(!s.q_terminal.has_loss_count, "close");
+
+        // Drain: the error path never drains.
+        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+        let cfg = CollectorConfig {
+            duration_s: 0,
+            max_events_bytes: 134217728,
+            output: format!("{}/cap", tmp.as_str()),
+            profile_id: "b8s1-s3-drain".to_string(),
+            pid: 4242,
+            has_ring_bytes: true,
+            ring_bytes: 8388608,
+            ..Default::default()
+        };
+        let mut kernel = ScriptKernel::new();
+        kernel.misses_out = MissOut {
+            ok: true,
+            ..Default::default()
+        };
+        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        let cut = snap_ok(0, 0, 0, 0, 0, 0);
+        kernel.add_snap(cut.clone());
+        kernel.add_snap(cut);
+        let mut clock = ScriptClock::new();
+        clock.add(1000000000);
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&format!("{}/cap", tmp.as_str()), 134217728);
+        assert!(made.ok);
+        let mut collector = Collector::new(cfg);
+        collector.stop_ctl.mark_ready();
+        let result = collector.error_close(&mut kernel, &mut clock, &mut writer);
+        assert_eq!(result.exit_code, 0);
+        let s = collector.assemble().expect("assemble");
+        assert_eq!(s.q_terminal.status, "partial", "drain");
+        assert!(!s.q_terminal.has_loss_count, "drain");
+
+        // BUSY: the drain boundary never proved.
+        let mut busy = QRun::base("s3-busy");
+        busy.stats[2] = StatsOut {
+            ok: false,
+            received: 0,
+            delivered: 0,
+            staged: 0,
+            malformed: 0,
+            dropped: 0,
+            message: "boom".to_string(),
+        };
+        let (_tmp, s, _, _) = busy.run();
+        assert_eq!(s.q_terminal.status, "partial", "busy");
+        assert!(!s.q_terminal.has_loss_count, "busy");
+
+        // Counters: the end cut breaks the count identity.
+        let mut counters = QRun::base("s3-counters");
+        let zero = snap_ok(0, 0, 0, 0, 0, 0);
+        let broken = snap_ok(10, 0, 5, 0, 3, 0);
+        counters.snaps = vec![zero.clone(), zero, broken.clone(), broken];
+        let (_tmp, s, _, _) = counters.run();
+        assert_eq!(s.q_terminal.status, "partial", "counters");
+        assert!(!s.q_terminal.has_loss_count, "counters");
+
+        // Budget: the drain budget expired with ready records.
+        let (_tmp, s) = budget_expiry_run("s3-budget");
+        assert_eq!(s.q_terminal.status, "partial", "budget");
+        assert!(!s.q_terminal.has_loss_count, "budget");
+
+        // Misuse: the stop protocol ran out of order.
+        let misuse = QRun::base("s3-misuse");
+        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+        let cfg = misuse.config(&tmp);
+        let mut kernel = misuse.kernel();
+        let mut clock = misuse.clock();
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        collector.normal_close(&mut kernel, &mut clock, &mut writer);
+        let s = collector.assemble().expect("assemble");
+        assert_eq!(s.q_terminal.status, "partial", "misuse");
+        assert!(!s.q_terminal.has_loss_count, "misuse");
+        assert_eq!(s.stop.reason, "stop protocol misuse");
+    }
+
+    /// S7: drain-budget expiry with ready records never settles.
+    ///
+    /// PIN for the expiry class: the budget expires inside the
+    /// drain loop with fifty batches still queued, so the stop
+    /// stays partial with unknown terminal loss and a busy
+    /// drain marker.
+    #[test]
+    fn drain_budget_expiry_stop_never_settles() {
+        let (_tmp, s) = budget_expiry_run("s7-expiry");
+        assert_eq!(s.stop.outcome, "partial");
+        assert!(!s.stop.quiescence_observed);
+        assert!(s.stop.busy_at_drain);
+        assert_eq!(s.stop.drained_records, 3);
+        assert_eq!(s.q_terminal.status, "partial");
+        assert!(!s.q_terminal.has_loss_count);
+        assert!(
+            s.evidence.iter().any(|item| item.source == "drain_closure"
+                && item.interpretation.contains("drain budget exhausted")),
+            "expiry cause recorded"
+        );
+    }
+
+    /// Splice a capture's shipping files into snapshot bytes.
+    fn snapshot_json(session_text: &str, events_text: &str) -> String {
+        fn escape(line: &str, out: &mut String) {
+            for ch in line.chars() {
+                match ch {
+                    '\\' => out.push_str("\\\\"),
+                    '"' => out.push_str("\\\""),
+                    '\n' => out.push_str("\\n"),
+                    c if (c as u32) < 0x20 => {
+                        out.push_str(&format!("\\u{:04x}", c as u32));
+                    }
+                    c => out.push(c),
+                }
+            }
+        }
+        let mut lines = String::new();
+        for (i, line) in events_text.lines().enumerate() {
+            if i > 0 {
+                lines.push(',');
+            }
+            lines.push('"');
+            escape(line, &mut lines);
+            lines.push_str("\\n\"");
+        }
+        format!("{{\"session\": {session_text}, \"event_lines\": [{lines}]}}")
+    }
+
+    /// S4: hookless capture never settles, read back through the
+    /// scope-inputs path the policy consumes.
+    ///
+    /// PIN: exposure-only runs attach no attempt transport, so
+    /// the terminal leg stays partial with unknown loss however
+    /// complete the sweep reads.
+    #[test]
+    fn hookless_capture_scope_never_settles() {
+        let mut run = QRun::base("s4-hookless");
+        run.has_attempt = false;
+        run.census = true;
+        let (_tmp, _s, events, session_text) = run.run();
+        let snapshot = snapshot_json(&session_text, &events);
+        let inputs = snapshot_scope_inputs(&snapshot).expect("scope inputs shape");
+        assert_eq!(inputs.terminal_status, "partial");
+        assert_eq!(inputs.terminal_loss, None);
+    }
+
+    /// S6: the checkpoint regrade clears an assembled terminal
+    /// loss count.
+    ///
+    /// Installs completed-stop state (complete stop evidence with
+    /// an assembled terminal `Some(0)`, unreachable on the live
+    /// checkpoint path) and drives `checkpoint()`: the snapshot
+    /// carries terminal partial plus `None` in the session, in
+    /// the regraded census and lifetimes rows, and in their
+    /// samples. Kills the checkpoint-inherits-settlement mutant.
+    #[test]
+    fn checkpoint_regrade_clears_terminal_loss() {
+        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/s6", tmp.as_str()), 1 << 20);
+        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.lifetimes_cell = "ordinary-linux".to_string();
+        cfg.lifetimes_profile = "test".to_string();
+        cfg.has_lifetimes = true;
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.end_ns = 200;
+        collector.session_id = "cap-100-4242".to_string();
+        collector.persisted_attempt = 5;
+        collector.has_stop_evidence = true;
+        collector.stop_evidence.outcome = "complete".to_string();
+        // Precondition: the installed stop assembles a settled
+        // terminal leg.
+        let assembled = collector.assemble().expect("assemble");
+        assert_eq!(assembled.q_terminal.status, "complete_for_scope");
+        assert!(assembled.q_terminal.has_loss_count);
+        assert_eq!(assembled.q_terminal.loss_count, 0);
+        // The checkpoint regrade clears it everywhere.
+        let mut writer = ScriptWriter::new();
+        let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
+        assert!(made.ok);
+        let note = collector.checkpoint(&mut writer, 1000);
+        assert_eq!(note, "");
+        let snap = parse_session(&writer.last_checkpoint).expect("checkpoint parses");
+        assert_eq!(snap.q_terminal.status, "partial");
+        assert!(!snap.q_terminal.has_loss_count);
+        for source in &snap.exposure.sources {
+            assert_eq!(
+                source.quality[TERMINAL].status, "partial",
+                "{}",
+                source.source_id
+            );
+            assert_eq!(source.quality[TERMINAL].loss, None, "{}", source.source_id);
+        }
+        assert!(snap.exposure.sources.len() >= 2);
+        for sample in &snap.exposure.samples {
+            assert_eq!(sample.quality[DETAIL].status, "partial");
+            assert_eq!(sample.quality[DETAIL].loss, None);
+        }
+    }
+
+    /// Silent journal transport for the mixed twin: attached but
+    /// idle, so the journal leg assembles with no records.
+    struct SilentJournal;
+
+    impl JournalKernel for SilentJournal {
+        fn prepare(&mut self, _control: &[u8]) -> OpOut {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        }
+        fn attach(&mut self) -> OpOut {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        }
+        fn control(&mut self, _value: &[u8]) -> OpOut {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        }
+        fn poll(&mut self, _timeout_ms: i64) -> JournalPoll {
+            JournalPoll {
+                ok: true,
+                data: Vec::new(),
+            }
+        }
+        fn counters(&mut self) -> JournalCounters {
+            JournalCounters {
+                ok: true,
+                values: vec![0u64; 15],
+            }
+        }
+        fn detach(&mut self) -> OpOut {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        }
+        fn close(&mut self) -> OpOut {
+            OpOut {
+                ok: true,
+                message: String::new(),
+            }
+        }
+    }
+
+    /// S5: a journal leg forces terminal partial after a complete
+    /// stop.
+    ///
+    /// The control (the S2 control script, journal-free) settles;
+    /// its mixed twin reruns the same ordinary script with an
+    /// idle journal leg and must assemble terminal partial plus
+    /// `None`, stop partial, quiescence false. Kills the
+    /// journal-borrows-Q mutant and any emission-after-overwrite
+    /// reordering.
+    #[test]
+    fn journal_mixed_forces_terminal_partial_after_complete_stop() {
+        // Control precondition: the ordinary leg alone settles.
+        let (_tmp, control, _, _) = QRun::base("s5-control").run();
+        assert_eq!(control.stop.outcome, "complete", "control settles");
+        assert!(control.stop.quiescence_observed, "control settles");
+        assert_eq!(
+            control.q_terminal.status, "complete_for_scope",
+            "control settles"
+        );
+        assert!(control.q_terminal.has_loss_count, "control settles");
+        // Mixed twin: the same script plus an idle journal leg.
+        let twin = QRun::base("s5-twin");
+        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
+        let mut cfg = twin.config(&tmp);
+        cfg.has_journal = true;
+        cfg.journal_profile = "matrix-journal".to_string();
+        cfg.journal_evidence_class = "source_reviewed_provisional".to_string();
+        let mut kernel = twin.kernel();
+        let mut journal = SilentJournal;
+        let mut lifetimes = NativeLifetimes::new();
+        let mut dma = NativeDma::new();
+        let mut buffers = NativeBuffers::new();
+        let mut clock = twin.clock();
+        let mut signal = ScriptSignal::new();
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        let result = collector.run_with_journal(
+            &mut kernel,
+            &mut journal,
+            &mut lifetimes,
+            &mut dma,
+            &mut buffers,
+            &mut clock,
+            &mut signal,
+            &mut writer,
+        );
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+        let cap = format!("{}/cap", tmp.as_str());
+        let session_text = read_text(&format!("{cap}/session.json"));
+        let s = parse_session(session_text.as_bytes()).expect("session parses");
+        assert!(s.has_journal, "twin carries a journal leg");
+        // Mixed, not journal-only: exact detail accounting
+        // survives beside the forced terminal partial.
+        assert!(s.q_detail.has_loss_count);
+        assert_eq!(s.q_terminal.status, "partial");
+        assert!(!s.q_terminal.has_loss_count);
+        assert_eq!(s.stop.outcome, "partial");
+        assert!(!s.stop.quiescence_observed);
+    }
+
+    /// S8: a settled scope with nonzero detail loss never
+    /// conforms on absence, while an observed violation in the
+    /// twin still violates.
+    ///
+    /// The settled scope is scripted from a collection-deadline
+    /// (duration latch) run with a clean close drain and a
+    /// mapping scan: the terminal leg settles while session
+    /// detail loss stays `Some(n>0)` (the drained batches omit
+    /// at the latch) and the mapping row's sub-window span keeps
+    /// its detail incomplete. Kills leg-merging mutants.
+    ///
+    /// Documented seal-byte repairs keep the scripted bundle on
+    /// the seal path the test pins (evaluation inputs stay
+    /// genuine; only seal bytes move). The writer emits
+    /// counter lines at the legacy line version while the
+    /// exposure contract requires the exposure line version, so
+    /// the splice bumps each counter envelope to the exposure
+    /// line version. The writer stamps close-scan fact envelopes
+    /// at the scan end, which the half-open span rule never hits,
+    /// so the splice moves each fact envelope stamp to its row
+    /// span start (payload intervals untouched). The event seal
+    /// is recomputed over the spliced bytes, and the commitment
+    /// is stripped so the test isolates settlement from seal
+    /// lineage (seal lineage is S17/S20/S21); the absence arm
+    /// reads inconclusive through the incomplete detail either
+    /// way.
+    #[test]
+    fn terminal_zero_with_positive_detail_loss_blocks_absence() {
+        let mut run = QRun::base("s8-map");
+        run.mapping = true;
+        let (_tmp, s, events, _session_text) = run.run();
+        // Session detail loss is exactly counted and nonzero.
+        assert!(s.q_detail.has_loss_count);
+        let loss = s.q_detail.loss_count;
+        assert!(loss > 0, "duration latch omits the drained batches");
+        // The terminal leg settles.
+        assert_eq!(s.stop.outcome, "complete", "settled scope");
+        assert_eq!(s.q_terminal.status, "complete_for_scope", "settled scope");
+        assert_eq!(
+            s.q_terminal
+                .has_loss_count
+                .then_some(s.q_terminal.loss_count),
+            Some(0),
+            "settled scope"
+        );
+        // The mapping row is present but detail-incomplete.
+        let row = s
+            .exposure
+            .sources
+            .iter()
+            .find(|source| source.source_id == "mapping-inventory-scan")
+            .expect("mapping row assembles");
+        let profile = row.profile_id.clone();
+        let span_start = row.window_start_ns;
+        let span_end = row.window_end_ns;
+        assert!(
+            span_start < span_end,
+            "ordered row span, strictly inside the session window"
+        );
+        assert!(span_end < s.window_end_ns, "sub-window span");
+        // Repair the seal bytes: exposure line version on every
+        // counter envelope, span-start stamp on every fact
+        // envelope, then a recomputed event seal.
+        let from_stamp = format!("\"ts_ns\":\"{span_end}\"");
+        let to_stamp = format!("\"ts_ns\":\"{span_start}\"");
+        let mut spliced = String::new();
+        let mut moved = 0;
+        let mut bumped = 0;
+        for line in events.lines() {
+            if line.contains("\"kind\":\"exposure_fact\"") {
+                assert!(
+                    line.contains(&from_stamp),
+                    "fact envelope stamps the scan end"
+                );
+                spliced.push_str(&line.replacen(&from_stamp, &to_stamp, 1));
+                moved += 1;
+            } else if line.contains("\"kind\":\"counter_snapshot\"") {
+                assert!(
+                    line.contains("\"schema_version\":\"0.1.1\""),
+                    "counter envelope carries the legacy line version"
+                );
+                spliced.push_str(&line.replacen(
+                    "\"schema_version\":\"0.1.1\"",
+                    "\"schema_version\":\"0.3.0\"",
+                    1,
+                ));
+                bumped += 1;
+            } else {
+                spliced.push_str(line);
+            }
+            spliced.push('\n');
+        }
+        assert_eq!(moved, 3, "all mapping facts spliced");
+        assert_eq!(bumped, 4, "all counter lines bumped");
+        assert_eq!(spliced.len(), events.len(), "splice keeps byte length");
+        let mut resealed = s.clone();
+        resealed.integrity.events_sha256 = sha256_hex(spliced.as_bytes());
+        resealed.has_commitment = false;
+        let resealed_text = encode_session(&resealed).expect("resealed session encodes");
+        let snapshot = snapshot_json(&resealed_text, &spliced);
+        let input =
+            EvalInput::from_snapshot(&snapshot, "s8-scope".to_string()).expect("sealed bytes bind");
+        // Absence arm: a rule matching no fact stays
+        // inconclusive on the incomplete detail, never conforms.
+        let absence_text = format!(
+            r#"{{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "s8-absence",
+  "subject_scope": "s8-scope",
+  "applies_to": {{"platform": "ordinary-linux", "profile": "{profile}"}},
+  "required_sources": ["mapping-inventory-scan"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-request",
+      "selector": {{"capability": "mapping-inventory", "semantics": "request"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+        );
+        let absence = parse_policy_text(&absence_text).expect("parse");
+        let out = evaluate(&absence, &input).expect("evaluate");
+        assert_eq!(out.results.len(), 1);
+        assert_eq!(out.results[0].result, "inconclusive");
+        // Violation twin: the observed inventory facts violate
+        // the same bound under the matching semantics.
+        let twin_text =
+            absence_text.replace("\"semantics\": \"request\"", "\"semantics\": \"inventory\"");
+        let twin = parse_policy_text(&twin_text).expect("parse");
+        let out = evaluate(&twin, &input).expect("evaluate");
+        assert_eq!(out.results.len(), 1);
+        assert_eq!(out.results[0].result, "violates");
+    }
+
+    /// S22: attempt-only end to end over shipping formats.
+    ///
+    /// The scripted run's session and event files splice into a
+    /// snapshot whose scope inputs read settled; the absence gate
+    /// then opens only where detail also completes per fixture
+    /// rows. Scripted fidelity of "a real complete capture must
+    /// reach settled"; guest fidelity is the route recapture.
+    #[test]
+    fn scripted_complete_capture_reaches_settled() {
+        // Arm A (scripted): settled scope inputs over shipping
+        // formats. Census rows give the session an exposure
+        // block for the shapes path without disturbing the
+        // attempt-stream proof.
+        let mut script = QRun::base("s22-e2e");
+        script.census = true;
+        let (_tmp, _s, events, session_text) = script.run();
+        let snapshot = snapshot_json(&session_text, &events);
+        let inputs = snapshot_scope_inputs(&snapshot).expect("scope inputs shape");
+        assert_eq!(
+            inputs.terminal_status, "complete_for_scope",
+            "settled scope"
+        );
+        assert_eq!(inputs.terminal_loss, Some(0), "settled scope");
+        assert!(inputs.finalized, "settled scope");
+        // Arm B (fixture rows): detail completion follows the
+        // row fold, complete row versus denied row.
+        const SEALED: &str =
+            include_str!("../../tests/exposure/fixtures/contracts/sealed_snapshot.json");
+        const DENIED: &str =
+            include_str!("../../tests/exposure/fixtures/contracts/sealed_detail_denied.json");
+        let inputs = snapshot_scope_inputs(SEALED).expect("sealed shapes");
+        let (_, census) = inputs
+            .sources
+            .iter()
+            .find(|(id, _)| id == "sharing-census")
+            .expect("census row");
+        assert!(census.detail_complete, "complete row proves detail");
+        assert_eq!(inputs.platforms.len(), 1);
+        assert_eq!(inputs.profiles.len(), 1);
+        let platform = inputs.platforms[0].clone();
+        let profile = inputs.profiles[0].clone();
+        let inputs = snapshot_scope_inputs(DENIED).expect("denied shapes");
+        let (_, census) = inputs
+            .sources
+            .iter()
+            .find(|(id, _)| id == "sharing-census")
+            .expect("census row");
+        assert!(!census.detail_complete, "denied row proves nothing");
+        // Arm C: the gate opens where detail completes.
+        let input =
+            EvalInput::from_snapshot(SEALED, "s22-scope".to_string()).expect("sealed binds");
+        let text = format!(
+            r#"{{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "s22-absence",
+  "subject_scope": "s22-scope",
+  "applies_to": {{"platform": "{platform}", "profile": "{profile}"}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-request",
+      "selector": {{"capability": "census", "source_id": "sharing-census", "semantics": "request"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+        );
+        let policy = parse_policy_text(&text).expect("parse");
+        let out = evaluate(&policy, &input).expect("evaluate");
+        assert_eq!(out.results.len(), 1);
+        assert_eq!(out.results[0].result, "conforms");
     }
 }
