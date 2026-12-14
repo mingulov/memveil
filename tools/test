@@ -1302,7 +1302,8 @@ suite_exposure_dma() {
 }
 
 suite_exposure_buffers() {
-    python3 -m pytest "$ROOT/tests/exposure/test_buffers.py" -q
+    python3 -m pytest "$ROOT/tests/exposure/test_buffers.py" \
+        "$ROOT/tests/exposure/test_buffers_judge.py" -q
 }
 
 suite_exposure_protocols() {

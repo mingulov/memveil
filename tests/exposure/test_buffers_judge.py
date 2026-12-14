@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Self-tests for the committed shared-buffers campaign judge.
+
+Each workload's synthetic baseline judges PASS, and each
+retained wrong-holder mutant M1-M6 judges FAIL with its
+frozen kill assertion. Baselines mirror shipping ledger
+shapes (evidence handles, verdict vocabulary, quality
+blocks) without a guest.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import buffers_judge as judge
+
+INO_A = 1001
+INO_B = 1002
+
+
+def make_fact(kind, ino, ordinal, verdict, token=None,
+              generation=0, entry=100, span=10):
+    if kind == judge.KIND_SCAN:
+        evidence = "bfs-%s-%d-%d" % (verdict, ino, ordinal)
+    else:
+        # buf()/edge() stamp the numeric-kind handle below.
+        evidence = "pending"
+    return {
+        "evidence_id": evidence,
+        "source_id": judge.SOURCE,
+        "kind": kind,
+        "direction": verdict,
+        "object_token": ({"present": True, "value": token,
+                           "reason": ""}
+                          if token is not None else
+                          {"present": False, "value": None,
+                           "reason": ""}),
+        "generation": generation,
+        "offset": ino,
+        "observed_start": entry,
+        "observed_end": entry + span,
+        "_seq": ordinal,
+    }
+
+
+def buf(kind_num, ino, ordinal, verdict, token=None,
+        generation=0, entry=100):
+    fact = make_fact(judge.KIND_BUFFER, ino, ordinal, verdict,
+                     token, generation, entry)
+    fact["evidence_id"] = "bfb-%d-%d-%d" % (kind_num, ino,
+                                            ordinal)
+    return fact
+
+
+def edge(kind_num, ino, ordinal, verdict, token, entry=100):
+    fact = make_fact(judge.KIND_EDGE, ino, ordinal, verdict,
+                     token, 0, entry)
+    fact["evidence_id"] = "bfe-%d-%d-%d" % (kind_num, ino,
+                                            ordinal)
+    return fact
+
+
+def scan(ino, ordinal, verdict, token, generation, entry=100):
+    return make_fact(judge.KIND_SCAN, ino, ordinal, verdict,
+                     token, generation, entry)
+
+
+def make_object(token, generation, state, lifecycle=None):
+    return {
+        "object_token": token,
+        "generation": generation,
+        "object_class": "dmabuf",
+        "namespace": "session_token",
+        "origin_source": judge.SOURCE,
+        "lifecycle_status": lifecycle or state,
+        "state": state,
+        "state_evidence": ["bfl-%s-%d" % (token, generation)],
+    }
+
+
+def make_session(objects, lossy=False):
+    if lossy:
+        status, reason, detail = "partial", "quarantined", "partial"
+    else:
+        status, reason, detail = "available", "none", \
+            "complete_for_scope"
+    quality = [{"status": detail, "loss": 0}] + [
+        {"status": "complete_for_scope", "loss": 0}] * 4
+    return {
+        "exposure": {
+            "sources": [{
+                "source_id": judge.SOURCE,
+                "capability": "shared-buffers",
+                "status": status,
+                "reason": reason,
+                "quality": quality,
+            }],
+            "objects": objects,
+        }
+    }
+
+
+WITNESS_W1 = """\
+B6_ALLOC heap=system len=4096 fd_ok=1
+B6_FSTAT ino=1001
+B6_MMAP pid=11 result=0
+B6_MMAP pid=12 result=0
+B6_CLOSE pid=11 order=1
+B6_AFTER_CLOSE pid=12 value=a5 retained=1
+B6_CLOSE pid=12 order=2
+B6_DONE exit=0
+"""
+
+TRACEFS_W1 = """\
+dma_buf_export 1
+dma_buf_fd 1
+dma_buf_get 0
+dma_buf_put 0
+"""
+
+
+def baseline_w1():
+    facts = [
+        buf(judge.K_EXPORT, INO_A, 1, "born", "tok-1", 1, 100),
+        buf(judge.K_FD_INSTALL, INO_A, 2, "alloc-confirmed",
+            "tok-1", 1, 120),
+        buf(judge.K_MMAP, INO_A, 3, "use-observed", "tok-1", 1,
+            140),
+        buf(judge.K_MMAP, INO_A, 4, "use-observed", "tok-1", 1,
+            160),
+        buf(judge.K_RELEASE, INO_A, 5, "released", "tok-1", 1,
+            180),
+    ]
+    session = make_session([make_object("tok-1", 1, "released")])
+    witness = judge.parse_witness(_write_temp(WITNESS_W1))
+    tracefs = judge.parse_tracefs(_write_temp(TRACEFS_W1))
+    return session, facts, witness, {"ops": [], "balanced": []}, \
+        tracefs
+
+
+def baseline_w2():
+    facts = [
+        buf(judge.K_EXPORT, INO_A, 1, "born", "tok-1", 1, 100),
+        buf(judge.K_FD_INSTALL, INO_A, 2, "alloc-confirmed",
+            "tok-1", 1, 120),
+        buf(judge.K_GET, INO_A, 3, "importer-ref", "tok-1", 1,
+            140),
+        edge(judge.K_ATTACH, INO_A, 4, "edge-attached-dynamic",
+             "tok-9", 150),
+        edge(judge.K_MAP, INO_A, 5, "edge-mapped", "tok-9", 160),
+        edge(judge.K_UNMAP, INO_A, 6, "edge-unmapped", "tok-9",
+             170),
+        edge(judge.K_DETACH, INO_A, 7, "edge-detached", "tok-9",
+             180),
+        buf(judge.K_PUT, INO_A, 8, "importer-ref", "tok-1", 1,
+            190),
+    ]
+    session = make_session([make_object("tok-1", 1, "live")])
+    witness_text = ("B6_ALLOC heap=system len=4096 fd_ok=1\n"
+                    "B6_FSTAT ino=1001\n"
+                    "B6_ATTACH_CYCLE get=ok attach=ok map_nents=2 "
+                    "unmap=ok detach=ok put=ok balanced=1\n"
+                    "B6_DONE exit=0\n")
+    oracle_text = ("memveil_dmabuf_oracle: op=get outcome=ok "
+                   "count=1\n"
+                   "memveil_dmabuf_oracle: scenario=w2 "
+                   "balanced=1\n")
+    witness = judge.parse_witness(_write_temp(witness_text))
+    oracle = judge.parse_oracle(_write_temp(oracle_text))
+    tracefs = judge.parse_tracefs(_write_temp(
+        "dma_buf_export 1\ndma_buf_fd 1\ndma_buf_get 1\n"
+        "dma_buf_put 1\n"))
+    return session, facts, witness, oracle, tracefs
+
+
+def baseline_w3():
+    facts = [
+        buf(judge.K_EXPORT, 2001, 1, "unknown-origin"),
+        buf(judge.K_FD_INSTALL, 2001, 2, "unknown-unjoined-fd"),
+        buf(judge.K_MMAP, 2001, 3, "unknown-unlinked-use"),
+        buf(judge.K_RELEASE, 2001, 4,
+            "unknown-unlinked-release"),
+    ]
+    session = make_session([])
+    witness = judge.parse_witness(_write_temp(
+        "B6_ALLOC heap=udmabuf len=4096 fd_ok=1\n"
+        "B6_MMAP pid=11 result=0\n"
+        "B6_DONE exit=0\n"))
+    tracefs = judge.parse_tracefs(_write_temp(
+        "dma_buf_export 1\ndma_buf_fd 1\ndma_buf_get 0\n"
+        "dma_buf_put 0\n"))
+    return session, facts, witness, {"ops": [], "balanced": []}, \
+        tracefs
+
+
+def baseline_w4():
+    facts = []
+    ordinal = 1
+    for token, ino in (("tok-1", INO_A), ("tok-2", INO_B)):
+        facts.append(buf(judge.K_EXPORT, ino, ordinal, "born",
+                         token, 1, 100))
+        ordinal += 1
+        facts.append(buf(judge.K_FD_INSTALL, ino, ordinal,
+                         "alloc-confirmed", token, 1, 120))
+        ordinal += 1
+    for round in range(3):
+        for token, ino in (("tok-1", INO_A), ("tok-2", INO_B)):
+            facts.append(scan(ino, ordinal, "scan-agree",
+                              token, 1, 200 + round * 20))
+            ordinal += 1
+    for token, ino in (("tok-1", INO_A), ("tok-2", INO_B)):
+        facts.append(buf(judge.K_RELEASE, ino, ordinal,
+                         "released", token, 1, 300))
+        ordinal += 1
+    session = make_session([make_object("tok-1", 1, "released"),
+                            make_object("tok-2", 1, "released")])
+    witness = judge.parse_witness(_write_temp(
+        "B6_FSTAT ino=1001\nB6_FSTAT ino=1002\nB6_DONE exit=0\n"))
+    return session, facts, witness, {"ops": [], "balanced": []}, \
+        {}
+
+
+def baseline_w5():
+    facts = [
+        buf(judge.K_EXPORT, INO_A, 1, "born", "tok-1", 1, 100),
+        buf(judge.K_FD_INSTALL, INO_A, 2, "alloc-confirmed",
+            "tok-1", 1, 120),
+        buf(judge.K_MMAP, INO_A, 3, "use-failed", "tok-1", 1,
+            140),
+    ]
+    session = make_session([make_object("tok-1", 1, "live")])
+    witness = judge.parse_witness(_write_temp(
+        "B6_FSTAT ino=1001\nB6_MMAP pid=11 result=-22\n"
+        "B6_DONE exit=0\n"))
+    tracefs = judge.parse_tracefs(_write_temp(
+        "dma_buf_export 1\ndma_buf_fd 1\ndma_buf_get 0\n"
+        "dma_buf_put 0\n"))
+    return session, facts, witness, {"ops": [], "balanced": []}, \
+        tracefs
+
+
+def baseline_w6():
+    facts = [
+        buf(judge.K_EXPORT, INO_A, 1, "born", "tok-1", 1, 100),
+        buf(judge.K_FD_INSTALL, INO_A, 2, "alloc-confirmed",
+            "tok-1", 1, 120),
+        buf(judge.K_RELEASE, INO_A, 3, "released", "tok-1", 1,
+            140),
+        buf(judge.K_EXPORT, INO_B, 4, "born", "tok-1", 2, 200),
+        buf(judge.K_FD_INSTALL, INO_B, 5, "alloc-confirmed",
+            "tok-1", 2, 220),
+    ]
+    session = make_session([make_object("tok-1", 1, "released"),
+                            make_object("tok-1", 2, "live")])
+    witness = judge.parse_witness(_write_temp(
+        "B6_FSTAT ino=1001\nB6_FSTAT ino=1002\nB6_DONE exit=0\n"))
+    tracefs = judge.parse_tracefs(_write_temp(
+        "dma_buf_export 2\ndma_buf_fd 2\ndma_buf_get 0\n"
+        "dma_buf_put 0\n"))
+    return session, facts, witness, {"ops": [], "balanced": []}, \
+        tracefs
+
+
+_TEMPS = []
+
+
+def _write_temp(text):
+    handle, path = tempfile.mkstemp(prefix="judge-baseline-")
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        out.write(text)
+    _TEMPS.append(path)
+    return path
+
+
+def teardown_module():
+    for path in _TEMPS:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    del _TEMPS[:]
+
+
+BASELINES = {"w1": baseline_w1, "w2": baseline_w2,
+             "w3": baseline_w3, "w4": baseline_w4,
+             "w5": baseline_w5, "w6": baseline_w6}
+
+# Mutant -> workload whose baseline feeds it.
+MUTANT_WORKLOADS = {"M1": "w1", "M2": "w4", "M3": "w2",
+                    "M4": "w1", "M5": "w4", "M6": "w3"}
+
+
+def test_baselines_pass():
+    for workload, build in sorted(BASELINES.items()):
+        session, facts, witness, oracle, tracefs = build()
+        judgment = judge.judge(workload, session, facts,
+                               witness, oracle, tracefs)
+        assert judgment.passed(), \
+            "%s: %s" % (workload, judgment.failures)
+
+
+def test_mutants_fail_with_kill_assertion():
+    for mutant, workload in sorted(MUTANT_WORKLOADS.items()):
+        session, facts, witness, oracle, tracefs = \
+            BASELINES[workload]()
+        clean = judge.judge(workload, session, facts, witness,
+                            oracle, tracefs)
+        assert clean.passed(), \
+            "%s baseline must pass: %s" % (workload,
+                                           clean.failures)
+        judgment = judge.judge(workload, session, facts,
+                               witness, oracle, tracefs, mutant)
+        assert not judgment.passed(), \
+            "%s on %s must FAIL" % (mutant, workload)
+        kill = judge.MUTANT_KILLS[mutant]
+        assert any(f.startswith(kill)
+                   for f in judgment.failures), \
+            "%s kill %s missing in %s" % (mutant, kill,
+                                          judgment.failures)
+
+
+def test_lossy_source_fails():
+    session, facts, witness, oracle, tracefs = baseline_w1()
+    session = make_session([make_object("tok-1", 1, "released")],
+                           lossy=True)
+    judgment = judge.judge("w1", session, facts, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("loss-free")
+               for f in judgment.failures)
+
+
+def test_cli_file_mode():
+    session, facts, witness, oracle, tracefs = baseline_w1()
+    tmpdir = tempfile.mkdtemp(prefix="judge-cli-")
+    session_path = os.path.join(tmpdir, "session.json")
+    events_path = os.path.join(tmpdir, "events.ndjson")
+    witness_path = os.path.join(tmpdir, "holder.log")
+    tracefs_path = os.path.join(tmpdir, "tracefs.counts")
+    with open(session_path, "w", encoding="utf-8") as handle:
+        json.dump(session, handle)
+    with open(events_path, "w", encoding="utf-8") as handle:
+        for seq, fact in enumerate(facts, 1):
+            event = {"schema_version": "0.1.2",
+                     "session_id": "s1", "seq": seq,
+                     "ts_ns": fact["observed_end"],
+                     "kind": "exposure_fact",
+                     "source": {"hook": "buffers:transitions",
+                                "backend": "tracing",
+                                "profile_id": "p",
+                                "measurement": "observed",
+                                "correlation": "direct"},
+                     "data": {key: value
+                              for key, value in fact.items()
+                              if not key.startswith("_")}}
+            handle.write(json.dumps(event) + "\n")
+    with open(witness_path, "w", encoding="utf-8") as handle:
+        handle.write(WITNESS_W1)
+    with open(tracefs_path, "w", encoding="utf-8") as handle:
+        handle.write(TRACEFS_W1)
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "buffers_judge.py")
+    proc = subprocess.run(
+        [sys.executable, script, "w1", "--session", session_path,
+         "--events", events_path, "--witness", witness_path,
+         "--tracefs", tracefs_path],
+        capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PASS" in proc.stdout
+    proc = subprocess.run(
+        [sys.executable, script, "w1", "--session", session_path,
+         "--events", events_path, "--witness", witness_path,
+         "--tracefs", tracefs_path, "--mutant", "M1"],
+        capture_output=True, text=True)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "FAIL" in proc.stdout
