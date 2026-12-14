@@ -470,13 +470,18 @@ case "$ROW" in
         REC=$!
         OWNED_TRACEES="$REC"
         await_ready "$OUT/record.stdout" "$REC" || row_fail "record exited pre-readiness"
-        BT_PID=$(start_bpftrace "$W4_BT" "$OUT/w4.bt") || row_fail "bpftrace w4 attach failed"
         tracefs_arm
         sleep 5
-        "$WORK/b6_hold" w4 25 > "$OUT/holder.log" 2>&1 &
+        # The holder starts before bpftrace: its 12 s
+        # attach would otherwise push the hold past the
+        # second mid-window scan. Tracefs (armed above)
+        # observes the allocs; bpftrace observes the
+        # releases.
+        "$WORK/b6_hold" w4 27 > "$OUT/holder.log" 2>&1 &
         HOLDER=$!
         sleep 8
         bufinfo_snapshot bufinfo-during
+        BT_PID=$(start_bpftrace "$W4_BT" "$OUT/w4.bt") || row_fail "bpftrace w4 attach failed"
         wait "$HOLDER" || row_fail "b6_hold w4 failed"
         # Dump while record still runs: the teardown below
         # (trace copy plus bpftrace stop) can outlast the
