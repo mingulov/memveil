@@ -211,10 +211,7 @@ fn ioctl_windows_join_despite_fd_reuse() {
         "{verdicts:?}"
     );
     assert_eq!(
-        verdicts
-            .iter()
-            .filter(|v| v.as_str() == "born")
-            .count(),
+        verdicts.iter().filter(|v| v.as_str() == "born").count(),
         2,
         "{verdicts:?}"
     );

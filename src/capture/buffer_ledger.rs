@@ -417,10 +417,7 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
         // Second pass: a fd-install claimed twice (overlapping
         // same-fd windows) confirms neither claimant.
         for (ex_ordinal, fd_ordinal) in &claims {
-            let shared = claims
-                .iter()
-                .filter(|(_, fd)| fd == fd_ordinal)
-                .count();
+            let shared = claims.iter().filter(|(_, fd)| fd == fd_ordinal).count();
             if shared == 1 {
                 confirmed_exports.insert(*ex_ordinal);
                 confirmed_fds.insert(*fd_ordinal);
