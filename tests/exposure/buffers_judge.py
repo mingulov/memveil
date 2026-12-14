@@ -496,14 +496,13 @@ def check_no_auto_release(judgment, facts, session):
                 "%s state %s" % (token, obj.get("state")))
 
 
-def check_tracefs_agreement(judgment, facts, tracefs):
+def check_tracefs_agreement(judgment, facts, tracefs, session):
     """Tracefs dma_buf counts agree with BPF per-kind counts."""
     kinds = kinds_of([f for f in facts
                       if f.get("kind") in (KIND_BUFFER, KIND_EDGE)])
     mapping = (("dma_buf_export", K_EXPORT),
                ("dma_buf_fd", K_FD_INSTALL),
-               ("dma_buf_get", K_GET),
-               ("dma_buf_put", K_PUT))
+               ("dma_buf_get", K_GET))
     for event, kind in mapping:
         if event not in tracefs:
             continue
@@ -511,6 +510,23 @@ def check_tracefs_agreement(judgment, facts, tracefs):
                        tracefs[event] == kinds.count(kind),
                        "tracefs %d vs BPF %d"
                        % (tracefs[event], kinds.count(kind)))
+    if "dma_buf_put" not in tracefs:
+        return
+    # The put leg carries an observer correction: every scan
+    # puts one reference per held buffer (measured: puts equal
+    # buffers times non-empty scans with no matching gets),
+    # and the close scan runs after detach, so its puts land
+    # in tracefs only. The correction counts session-live
+    # buffers (live at close); any other miss still fails.
+    live = [o for o in session.get("exposure", {}).get("objects", [])
+            if o.get("origin_source") == SOURCE
+            and o.get("state") in ("live", "pre-existing")]
+    judgment.check("tracefs-dma_buf_put-agrees",
+                   tracefs["dma_buf_put"]
+                   == kinds.count(K_PUT) + len(live),
+                   "tracefs %d vs BPF %d + %d live"
+                   % (tracefs["dma_buf_put"], kinds.count(K_PUT),
+                      len(live)))
 
 
 def group_by_object(facts):
@@ -545,7 +561,7 @@ def judge_w1(session, facts, witness, oracle, tracefs):
     check_identity_contract(judgment, facts, witness)
     check_no_merged_scan_rows(judgment, facts)
     check_release_after_last_close(judgment, witness, facts)
-    check_tracefs_agreement(judgment, facts, tracefs)
+    check_tracefs_agreement(judgment, facts, tracefs, session)
     objects = group_by_object(facts)
     judgment.check("w1-single-object", len(objects) == 1,
                    "%d objects" % len(objects))
@@ -570,7 +586,7 @@ def judge_w2(session, facts, witness, oracle, tracefs):
     check_no_loss(judgment, session)
     check_identity_contract(judgment, facts, witness)
     check_no_merged_scan_rows(judgment, facts)
-    check_tracefs_agreement(judgment, facts, tracefs)
+    check_tracefs_agreement(judgment, facts, tracefs, session)
     edges = group_by_edge(facts)
     judgment.check("w2-single-edge", len(edges) == 1,
                    "%d edges" % len(edges))
@@ -631,7 +647,7 @@ def judge_w3(session, facts, witness, oracle, tracefs):
     check_no_loss(judgment, session)
     check_zero_positives(judgment, facts)
     check_no_merged_scan_rows(judgment, facts)
-    check_tracefs_agreement(judgment, facts, tracefs)
+    check_tracefs_agreement(judgment, facts, tracefs, session)
     # Release observed but the object never born: a
     # release-kind fact exists with no minted identity.
     releases = [f for f in facts
@@ -698,7 +714,7 @@ def judge_w5(session, facts, witness, oracle, tracefs):
     check_no_loss(judgment, session)
     check_identity_contract(judgment, facts, witness)
     check_no_merged_scan_rows(judgment, facts)
-    check_tracefs_agreement(judgment, facts, tracefs)
+    check_tracefs_agreement(judgment, facts, tracefs, session)
     failed = [f for f in facts
               if f.get("direction") == "use-failed"]
     judgment.check("w5-failure-observed", len(failed) >= 1,
@@ -728,7 +744,7 @@ def judge_w6(session, facts, witness, oracle, tracefs):
     judgment = Judgment()
     check_no_loss(judgment, session)
     check_no_merged_scan_rows(judgment, facts)
-    check_tracefs_agreement(judgment, facts, tracefs)
+    check_tracefs_agreement(judgment, facts, tracefs, session)
     fstat_rows = witness.get("fstat", [])
     judgment.check("w6-two-fstat-rows", len(fstat_rows) == 2,
                    "%d fstat rows" % len(fstat_rows))

@@ -243,12 +243,19 @@ def baseline_w4():
 
 
 def baseline_w5():
+    # The held buffer draws one scan put per non-empty scan:
+    # two mid-scan puts reach BPF, the close-scan put lands
+    # in tracefs only (hooks detached), hence put 3 vs 2.
     facts = [
         buf(judge.K_EXPORT, INO_A, 1, "born", "tok-1", 1, 100),
         buf(judge.K_FD_INSTALL, INO_A, 2, "alloc-confirmed",
             "tok-1", 1, 120),
         buf(judge.K_MMAP, INO_A, 3, "use-failed", "tok-1", 1,
             140),
+        buf(judge.K_PUT, INO_A, 4, "importer-ref", "tok-1", 1,
+            200),
+        buf(judge.K_PUT, INO_A, 5, "importer-ref", "tok-1", 1,
+            300),
     ]
     session = make_session([make_object("tok-1", 1, "live")])
     witness = judge.parse_witness(_write_temp(
@@ -256,7 +263,7 @@ def baseline_w5():
         "B6_DONE exit=0\n"))
     tracefs = judge.parse_tracefs(_write_temp(
         "dma_buf_export 1\ndma_buf_fd 1\ndma_buf_get 0\n"
-        "dma_buf_put 0\n"))
+        "dma_buf_put 3\n"))
     return session, facts, witness, {"ops": [], "balanced": []}, \
         tracefs
 
@@ -472,6 +479,21 @@ def test_shipping_shape_passes():
     judgment = judge.judge("w1", session, facts, witness,
                            oracle, tracefs)
     assert judgment.passed(), judgment.failures
+
+
+def test_tracefs_put_correction_has_teeth():
+    session, facts, witness, oracle, tracefs = baseline_w5()
+    judgment = judge.judge("w5", session, facts, witness,
+                           oracle, tracefs)
+    assert judgment.passed(), judgment.failures
+    # One more tracefs put than BPF plus live-at-close
+    # objects means a genuinely missed put: still FAIL.
+    tracefs = dict(tracefs, dma_buf_put=4)
+    judgment = judge.judge("w5", session, facts, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("tracefs-dma_buf_put-agrees")
+               for f in judgment.failures), judgment.failures
 
 
 def test_w6_recycle_passes():
