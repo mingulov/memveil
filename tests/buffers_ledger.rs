@@ -231,14 +231,16 @@ fn pin3_put_before_last_ref_keeps_live() {
 }
 
 /// Pin 4: `attach` ≠ transfer. The edge mints; the object
-/// state stays unchanged (R2).
+/// state stays unchanged (R2). The attach carries the edge
+/// token on the wire (the object joins by `ino`, never by
+/// the token field).
 /// Killer K4 `attach-moves-object`: attach mutates object
 /// state ⇒ this pin must fail.
 #[test]
 fn pin4_attach_mints_edge_object_unchanged() {
     let resolved = resolve_buffers(&input(
         vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
-        vec![edge(MV_BF_ATTACH, 11, 7, 1, 12345, 1, false, 0, 1)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 1)],
         vec![],
     ));
     let verdicts = verdicts(&resolved);
@@ -270,7 +272,7 @@ fn pin5_result_bit_is_the_verdict() {
             buffer(MV_BF_MMAP, 7, 1, 12345, 1, 0, -1, 1),
         ],
         vec![
-            edge(MV_BF_ATTACH, 11, 7, 1, 12345, 1, false, 0, 2),
+            edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 2),
             edge(MV_BF_MAP, 11, 11, 1, 12345, 1, false, -1, 3),
         ],
         vec![],
@@ -514,7 +516,7 @@ fn pre_existing_mints_on_use_before_export() {
     get.pre_existing = true;
     let resolved = resolve_buffers(&input(
         vec![mmap, get],
-        vec![edge(MV_BF_ATTACH, 11, 9, 1, 34567, 1, false, 0, 2)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 34567, 1, false, 0, 2)],
         vec![],
     ));
     let verdicts = verdicts(&resolved);
@@ -546,8 +548,8 @@ fn exhaustion_window_downgrades_clear_bit_attaches() {
     let mut clean = input(
         vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
         vec![
-            edge(MV_BF_ATTACH, 11, 7, 1, 12345, 1, false, 0, 1),
-            edge(MV_BF_ATTACH, 12, 7, 1, 12345, 1, true, 0, 2),
+            edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 1),
+            edge(MV_BF_ATTACH, 12, 12, 1, 12345, 1, true, 0, 2),
         ],
         vec![],
     );
@@ -582,7 +584,7 @@ fn edge_lifecycle_transitions_terminal() {
     let resolved = resolve_buffers(&input(
         vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
         vec![
-            edge(MV_BF_ATTACH, 11, 7, 1, 12345, 1, false, 0, 1),
+            edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 1),
             edge(MV_BF_MAP, 11, 11, 1, 12345, 1, false, 0, 2),
             edge(MV_BF_UNMAP, 11, 11, 1, 12345, 1, false, 0, 3),
             edge(MV_BF_DETACH, 11, 11, 1, 12345, 1, false, 0, 4),
@@ -615,7 +617,7 @@ fn edge_lifecycle_transitions_terminal() {
     let again = resolve_buffers(&input(
         vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
         vec![
-            edge(MV_BF_ATTACH, 11, 7, 1, 12345, 1, false, 0, 1),
+            edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 1),
             edge(MV_BF_DETACH, 11, 11, 1, 12345, 1, false, 0, 2),
             edge(MV_BF_DETACH, 11, 11, 1, 12345, 1, false, 0, 3),
         ],

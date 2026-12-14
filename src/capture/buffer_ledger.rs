@@ -889,12 +889,21 @@ fn classify_edge(
             }
             // C15: attach on unknown `ino` mints the
             // pre-existing line (bit0) and still attaches.
+            // The object joins by `ino`: the kind-8 wire row
+            // carries the edge token in its token field, so
+            // `(token, generation)` never names the object
+            // line. C13/C14 need the C1-born line for the
+            // `ino`; anything else is the C15 shape.
             let line_key = lines_by_ino.get(&obs.ino).copied();
             let known = match line_key {
-                Some(key) => key == (obs.token, obs.generation),
+                Some(key) => lines.get(&key).is_some_and(|line| line.born),
                 None => false,
             };
             if !known {
+                // The C15 line reuses the edge token as its key:
+                // unique across both ledgers via the shared
+                // counter, since the probe's own pre-existing
+                // mint never crosses the ring on kind-8 rows.
                 let key = (obs.token, obs.generation);
                 lines_by_ino.insert(obs.ino, key);
                 lines.entry(key).or_insert_with(|| LineAccum {
