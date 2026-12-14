@@ -159,8 +159,11 @@ def baseline_w2():
              180),
         buf(judge.K_PUT, INO_A, 8, "importer-ref", "tok-1", 1,
             190),
+        buf(judge.K_RELEASE, INO_A, 9, "released", "tok-1", 1,
+            200),
     ]
-    session = make_session([make_object("tok-1", 1, "live")])
+    session = make_session(
+        [make_object("tok-1", 1, "released")])
     witness_text = ("B6_ALLOC heap=system len=4096 fd_ok=1\n"
                     "B6_FSTAT ino=1001\n"
                     "B6_ATTACH_CYCLE trigger=ok\n"
@@ -183,7 +186,7 @@ def baseline_w2():
     oracle = judge.parse_oracle(_write_temp(oracle_text))
     tracefs = judge.parse_tracefs(_write_temp(
         "dma_buf_export 1\ndma_buf_fd 1\ndma_buf_get 1\n"
-        "dma_buf_put 1\n"))
+        "dma_buf_put 1\ndma_buf_dynamic_attach 1\n"))
     return session, facts, witness, oracle, tracefs
 
 
@@ -202,6 +205,7 @@ def baseline_w3():
     session = make_session([])
     witness = judge.parse_witness(_write_temp(
         "B6_ALLOC heap=udmabuf len=4096 fd_ok=1\n"
+        "B6_FSTAT ino=2001\n"
         "B6_MMAP pid=11 result=0\n"
         "B6_DONE exit=0\n"))
     tracefs = judge.parse_tracefs(_write_temp(
@@ -258,20 +262,49 @@ def baseline_w5():
 
 
 def baseline_w6():
+    # No kernel recycle: two fresh tokens, both closed.
     facts = [
         buf(judge.K_EXPORT, INO_A, 1, "born", "tok-1", 1, 100),
         buf(judge.K_FD_INSTALL, INO_A, 2, "alloc-confirmed",
             "tok-1", 1, 120),
         buf(judge.K_RELEASE, INO_A, 3, "released", "tok-1", 1,
             140),
-        buf(judge.K_EXPORT, INO_B, 4, "born", "tok-1", 2, 200),
+        buf(judge.K_EXPORT, INO_B, 4, "born", "tok-2", 1, 200),
         buf(judge.K_FD_INSTALL, INO_B, 5, "alloc-confirmed",
-            "tok-1", 2, 220),
+            "tok-2", 1, 220),
+        buf(judge.K_RELEASE, INO_B, 6, "released", "tok-2", 1,
+            240),
     ]
     session = make_session([make_object("tok-1", 1, "released"),
-                            make_object("tok-1", 2, "live")])
+                            make_object("tok-2", 1, "released")])
     witness = judge.parse_witness(_write_temp(
         "B6_FSTAT ino=1001\nB6_FSTAT ino=1002\nB6_DONE exit=0\n"))
+    tracefs = judge.parse_tracefs(_write_temp(
+        "dma_buf_export 2\ndma_buf_fd 2\ndma_buf_get 0\n"
+        "dma_buf_put 0\n"))
+    return session, facts, witness, {"ops": [], "balanced": []}, \
+        tracefs
+
+
+def baseline_w6_recycled():
+    # Kernel recycled the ino: one token, gen steps one,
+    # old gen terminal, both gens closed.
+    facts = [
+        buf(judge.K_EXPORT, INO_A, 1, "born", "tok-1", 1, 100),
+        buf(judge.K_FD_INSTALL, INO_A, 2, "alloc-confirmed",
+            "tok-1", 1, 120),
+        buf(judge.K_RELEASE, INO_A, 3, "released", "tok-1", 1,
+            140),
+        buf(judge.K_EXPORT, INO_A, 4, "born", "tok-1", 2, 200),
+        buf(judge.K_FD_INSTALL, INO_A, 5, "alloc-confirmed",
+            "tok-1", 2, 220),
+        buf(judge.K_RELEASE, INO_A, 6, "released", "tok-1", 2,
+            240),
+    ]
+    session = make_session([make_object("tok-1", 1, "released"),
+                            make_object("tok-1", 2, "released")])
+    witness = judge.parse_witness(_write_temp(
+        "B6_FSTAT ino=1001\nB6_FSTAT ino=1001\nB6_DONE exit=0\n"))
     tracefs = judge.parse_tracefs(_write_temp(
         "dma_buf_export 2\ndma_buf_fd 2\ndma_buf_get 0\n"
         "dma_buf_put 0\n"))
@@ -439,3 +472,47 @@ def test_shipping_shape_passes():
     judgment = judge.judge("w1", session, facts, witness,
                            oracle, tracefs)
     assert judgment.passed(), judgment.failures
+
+
+def test_w6_recycle_passes():
+    session, facts, witness, oracle, tracefs = \
+        baseline_w6_recycled()
+    judgment = judge.judge("w6", session, facts, witness,
+                           oracle, tracefs)
+    assert judgment.passed(), judgment.failures
+
+
+def test_w2_requires_dynamic():
+    session, facts, witness, oracle, tracefs = baseline_w2()
+    static = json.loads(json.dumps(facts))
+    for fact in static:
+        _, kind, _, _ = judge.evidence_parts(fact)
+        if fact.get("kind") == judge.KIND_EDGE \
+                and kind == judge.K_ATTACH:
+            fact["direction"] = "edge-attached"
+    judgment = judge.judge("w2", session, static, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("w2-dynamic-true")
+               for f in judgment.failures), judgment.failures
+
+
+def test_no_auto_release_direct():
+    # The C26 negative runs as a direct helper check: no
+    # workload disagrees by design, so no workload feeds it.
+    facts = [scan(INO_A, 9, "scan-disagree", "tok-1", 1)]
+    live = make_session([make_object("tok-1", 1, "live")])
+    judgment = judge.Judgment()
+    judge.check_no_auto_release(judgment, facts, live)
+    assert judgment.passed(), judgment.failures
+    gone = make_session([make_object("tok-1", 1, "released")])
+    judgment = judge.Judgment()
+    judge.check_no_auto_release(judgment, facts, gone)
+    assert not judgment.passed()
+    assert any(f.startswith("disagree-object-live")
+               for f in judgment.failures), judgment.failures
+    judgment = judge.Judgment()
+    judge.check_no_auto_release(judgment, [], live)
+    assert not judgment.passed()
+    assert any(f.startswith("disagree-row-present")
+               for f in judgment.failures), judgment.failures

@@ -26,7 +26,7 @@ import os
 import re
 import sys
 
-JUDGE_VERSION = "0.4.0-b6.1"
+JUDGE_VERSION = "0.4.0-b6.2"
 
 SOURCE = "heap-dmabuf-objects"
 KIND_BUFFER = "buffer-transition"
@@ -578,6 +578,28 @@ def judge_w2(session, facts, witness, oracle, tracefs):
         check_edge_counts(judgment, edge, rows, True)
         check_edge_ordering(judgment, edge, rows)
     check_edge_binding(judgment, facts)
+    objects = group_by_object(facts)
+    judgment.check("w2-single-object", len(objects) == 1,
+                   "%d objects" % len(objects))
+    for (token, generation), rows in sorted(objects.items()):
+        check_object_counts(judgment, token, generation, rows,
+                            0, True)
+    attaches = [f for f in facts
+                if f.get("kind") == KIND_EDGE
+                and evidence_parts(f)[1] == K_ATTACH]
+    judgment.check("w2-single-attach", len(attaches) == 1,
+                   "%d attach facts" % len(attaches))
+    for fact in attaches:
+        judgment.check("w2-dynamic-true",
+                       fact.get("direction")
+                       == "edge-attached-dynamic",
+                       fact.get("direction", ""))
+    if "dma_buf_dynamic_attach" in tracefs:
+        judgment.check(
+            "w2-tracefs-dynamic-attach-once",
+            tracefs["dma_buf_dynamic_attach"] == 1,
+            "tracefs %d"
+            % tracefs["dma_buf_dynamic_attach"])
     cycles = witness.get("cycle", [])
     judgment.check("w2-witness-cycle", len(cycles) == 1,
                    "%d cycle rows" % len(cycles))
@@ -621,6 +643,22 @@ def judge_w3(session, facts, witness, oracle, tracefs):
         judgment.check("w3-release-unminted",
                        token_of(fact) is None,
                        fact.get("evidence_id", ""))
+    witness_inos = set()
+    for row in witness.get("fstat", []):
+        try:
+            witness_inos.add(int(row.get("ino", "")))
+        except (TypeError, ValueError):
+            pass
+    judgment.check("w3-witness-ino-present", bool(witness_inos),
+                   "no B6_FSTAT ino in witness")
+    for fact in facts:
+        if fact.get("kind") != KIND_BUFFER:
+            continue
+        judgment.check(
+            "w3-fact-ino-witnessed",
+            fact.get("offset") in witness_inos,
+            "ino %s outside witness %s"
+            % (fact.get("offset"), sorted(witness_inos)))
     return judgment
 
 
@@ -691,41 +729,66 @@ def judge_w6(session, facts, witness, oracle, tracefs):
     check_no_loss(judgment, session)
     check_no_merged_scan_rows(judgment, facts)
     check_tracefs_agreement(judgment, facts, tracefs)
+    fstat_rows = witness.get("fstat", [])
+    judgment.check("w6-two-fstat-rows", len(fstat_rows) == 2,
+                   "%d fstat rows" % len(fstat_rows))
+    witness_inos = set()
+    for row in fstat_rows:
+        try:
+            witness_inos.add(int(row.get("ino", "")))
+        except (TypeError, ValueError):
+            pass
+    for fact in facts:
+        if fact.get("kind") != KIND_BUFFER:
+            continue
+        judgment.check(
+            "w6-fact-ino-witnessed",
+            fact.get("offset") in witness_inos,
+            "ino %s outside witness %s"
+            % (fact.get("offset"), sorted(witness_inos)))
     objects = session.get("exposure", {}).get("objects", [])
     buffers = [o for o in objects
                if o.get("origin_source") == SOURCE]
     by_token = {}
     for obj in buffers:
         by_token.setdefault(obj.get("object_token"), []).append(obj)
-    recycled = [token for token, objs in by_token.items()
-                if len(objs) == 2]
-    # Same-tag recycle mints (token, gen+1) on one token;
-    # without kernel recycling each alloc stands alone.
-    if recycled:
-        judgment.check("w6-single-recycle", len(recycled) == 1,
-                       "%d recycled tokens" % len(recycled))
-        for token in recycled:
+    # The witness decides the branch: one distinct ino means
+    # the kernel recycled it (one token, gen steps one, old
+    # gen terminal); two distinct inos mean two fresh tokens.
+    if len(witness_inos) == 1:
+        judgment.check("w6-single-recycled-token",
+                       len(by_token) == 1,
+                       "%d tokens" % len(by_token))
+        for token, objs in sorted(by_token.items()):
             gens = sorted(obj.get("generation", 0)
-                          for obj in by_token[token])
+                          for obj in objs)
             judgment.check("w6-gen-steps-one",
-                           gens[1] == gens[0] + 1, gens)
+                           len(gens) == 2
+                           and gens[1] == gens[0] + 1, gens)
             states = {obj.get("generation"): obj.get("state")
-                      for obj in by_token[token]}
-            judgment.check("w6-old-gen-terminal",
-                           states[gens[0]] == "released",
-                           states)
-    else:
+                      for obj in objs}
+            if gens:
+                judgment.check("w6-old-gen-terminal",
+                               states.get(gens[0]) == "released",
+                               states)
+    elif len(witness_inos) == 2:
         judgment.check("w6-two-fresh-tokens", len(buffers) == 2,
                        "%d objects" % len(buffers))
-    # Both allocations were witnessed by fstat ino.
-    witness_inos = set()
-    for row in witness.get("fstat", []):
-        try:
-            witness_inos.add(int(row.get("ino", "")))
-        except (TypeError, ValueError):
-            pass
-    judgment.check("w6-two-witness-inos", len(witness_inos) == 2,
-                   sorted(witness_inos))
+        for obj in buffers:
+            judgment.check(
+                "w6-fresh-gen-one",
+                obj.get("generation") == 1,
+                "%s gen %s" % (obj.get("object_token"),
+                               obj.get("generation")))
+    else:
+        judgment.check("w6-witness-inos-sane", False,
+                       sorted(witness_inos))
+    # Both allocations closed before DONE, so every object
+    # group bears its release beside export/fd.
+    for (token, generation), rows in sorted(
+            group_by_object(facts).items()):
+        check_object_counts(judgment, token, generation, rows,
+                            0, True)
     return judgment
 
 
