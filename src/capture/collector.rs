@@ -2421,6 +2421,13 @@ impl Collector {
             if !result.is_empty() {
                 break;
             }
+            // A poll batch that consumed the bound proves
+            // nothing further: the settle sample below is an
+            // observation read, so expiry suppresses it
+            // instead of reading past the cutoff.
+            if clock.now() >= deadline {
+                break;
+            }
             let counters = dma.counters();
             if counters.ok
                 && counters.values.len() == DMA_NATIVE_COUNTERS
@@ -2462,7 +2469,19 @@ impl Collector {
                 close.drain_ok = false;
                 break;
             }
+            // Post-poll expiry: a late record is discarded
+            // with the drain unproved — consuming it would
+            // credit post-expiry evidence.
+            if !polled.data.is_empty() && clock.now() >= deadline {
+                break;
+            }
             if polled.data.is_empty() {
+                // The drain sample below is an observation
+                // read: expiry suppresses it instead of
+                // reading past the cutoff.
+                if clock.now() >= deadline {
+                    break;
+                }
                 let counters = dma.counters();
                 if !counters.ok || counters.values.len() != DMA_NATIVE_COUNTERS {
                     close.drain_ok = false;
@@ -2495,27 +2514,32 @@ impl Collector {
             close.drain_ok = false;
         }
         // The final snapshot used for accounting validates
-        // like the drain sample, inside the deadline: a read
-        // that crosses expiry proves nothing even when the
-        // empty-queue check passed, so a late read, a nonzero
-        // ACTIVE, or a changed EMITTED on this last read
-        // alone fails the drain leg instead of yielding
-        // complete terminal coverage.
-        let final_counters = dma.counters();
+        // like the drain sample, inside the deadline: the
+        // read itself is gated on the cutoff, so an expired
+        // close suppresses the read outright instead of
+        // observing past it. A nonzero ACTIVE or a changed
+        // EMITTED on this last read alone fails the drain
+        // leg instead of yielding complete terminal
+        // coverage.
         let final_now = clock.now();
-        if final_now >= deadline
-            || !final_counters.ok
-            || final_counters.values.len() != DMA_NATIVE_COUNTERS
-            || final_counters.values[super::dma::DM_CNT_ACTIVE] != 0
-            || final_counters.values[super::dma::DM_CNT_EMITTED] != self.dma_data.drained
-        {
+        if final_now >= deadline {
             close.drain_ok = false;
+            self.dma_data.transport_loss = true;
+        } else {
+            let final_counters = dma.counters();
+            if !final_counters.ok
+                || final_counters.values.len() != DMA_NATIVE_COUNTERS
+                || final_counters.values[super::dma::DM_CNT_ACTIVE] != 0
+                || final_counters.values[super::dma::DM_CNT_EMITTED] != self.dma_data.drained
+            {
+                close.drain_ok = false;
+            }
+            self.dma_counts = final_counters.values.clone();
+            self.dma_data.fold_counters(&super::dma::DmaCounters {
+                ok: final_counters.ok,
+                values: final_counters.values.clone(),
+            });
         }
-        self.dma_counts = final_counters.values.clone();
-        self.dma_data.fold_counters(&super::dma::DmaCounters {
-            ok: final_counters.ok,
-            values: final_counters.values.clone(),
-        });
         close.drain_ok = close.drain_ok && self.dma_close.drain_ok;
         self.dma_close = close;
         self.dma_done = true;
@@ -2580,6 +2604,13 @@ impl Collector {
             if !result.is_empty() {
                 break;
             }
+            // A poll batch that consumed the bound proves
+            // nothing further: the settle sample below is an
+            // observation read, so expiry suppresses it
+            // instead of reading past the cutoff.
+            if clock.now() >= deadline {
+                break;
+            }
             let counters = buffers.counters();
             if counters.ok
                 && counters.values.len() == BUFFERS_NATIVE_COUNTERS
@@ -2630,7 +2661,19 @@ impl Collector {
                 close.drain_ok = false;
                 break;
             }
+            // Post-poll expiry: a late record is discarded
+            // with the drain unproved — consuming it would
+            // credit post-expiry evidence.
+            if !polled.data.is_empty() && clock.now() >= deadline {
+                break;
+            }
             if polled.data.is_empty() {
+                // The drain sample below is an observation
+                // read: expiry suppresses it instead of
+                // reading past the cutoff.
+                if clock.now() >= deadline {
+                    break;
+                }
                 let counters = buffers.counters();
                 if !counters.ok || counters.values.len() != BUFFERS_NATIVE_COUNTERS {
                     close.drain_ok = false;
@@ -2658,28 +2701,34 @@ impl Collector {
             close.drain_ok = false;
         }
         // The final snapshot used for accounting validates
-        // like the drain sample, inside the deadline: a read
-        // that crosses expiry proves nothing even when the
-        // empty-queue check passed, so a late read, a nonzero
-        // ACTIVE, or a changed EMITTED on this last read
-        // alone fails the drain leg instead of yielding
-        // complete terminal coverage.
-        let final_counters = buffers.counters();
+        // like the drain sample, inside the deadline: the
+        // read itself is gated on the cutoff, so an expired
+        // close suppresses the read outright instead of
+        // observing past it. A nonzero ACTIVE or a changed
+        // EMITTED on this last read alone fails the drain
+        // leg instead of yielding complete terminal
+        // coverage.
         let final_now = clock.now();
-        if final_now >= deadline
-            || !final_counters.ok
-            || final_counters.values.len() != BUFFERS_NATIVE_COUNTERS
-            || final_counters.values[super::buffers::BF_CNT_ACTIVE] != 0
-            || final_counters.values[super::buffers::BF_CNT_EMITTED] != self.buffers_data.drained
-        {
+        if final_now >= deadline {
             close.drain_ok = false;
+            self.buffers_data.transport_loss = true;
+        } else {
+            let final_counters = buffers.counters();
+            if !final_counters.ok
+                || final_counters.values.len() != BUFFERS_NATIVE_COUNTERS
+                || final_counters.values[super::buffers::BF_CNT_ACTIVE] != 0
+                || final_counters.values[super::buffers::BF_CNT_EMITTED]
+                    != self.buffers_data.drained
+            {
+                close.drain_ok = false;
+            }
+            self.buffers_counts = final_counters.values.clone();
+            self.buffers_data
+                .fold_counters(&super::buffers::BuffersCounters {
+                    ok: final_counters.ok,
+                    values: final_counters.values.clone(),
+                });
         }
-        self.buffers_counts = final_counters.values.clone();
-        self.buffers_data
-            .fold_counters(&super::buffers::BuffersCounters {
-                ok: final_counters.ok,
-                values: final_counters.values.clone(),
-            });
         close.drain_ok = close.drain_ok && self.buffers_close.drain_ok;
         self.buffers_close = close;
         self.buffers_done = true;
@@ -3367,6 +3416,15 @@ impl Collector {
             if polled.data.is_empty() {
                 return String::new();
             }
+            // Post-poll expiry: a record that arrived at or
+            // past the deadline is discarded, never consumed
+            // — the observation landed outside the settled
+            // cutoff, so retaining it would credit
+            // post-expiry evidence. The caller grades the
+            // cutoff from the empty return.
+            if deadline != u64::MAX && clock.now() >= deadline {
+                return String::new();
+            }
             match self.dma_data.consume(&polled.data, self.start_ns.max(1)) {
                 super::dma::Consumed::Observation => {}
                 super::dma::Consumed::Capped | super::dma::Consumed::Invalid => {}
@@ -3421,6 +3479,15 @@ impl Collector {
                 return "closed".to_string();
             }
             if polled.data.is_empty() {
+                return String::new();
+            }
+            // Post-poll expiry: a record that arrived at or
+            // past the deadline is discarded, never consumed
+            // — the observation landed outside the settled
+            // cutoff, so retaining it would credit
+            // post-expiry evidence. The caller grades the
+            // cutoff from the empty return.
+            if deadline != u64::MAX && clock.now() >= deadline {
                 return String::new();
             }
             match self
@@ -18300,7 +18367,10 @@ mod tests {
     /// check passed in-bound but the accounting read crossed
     /// expiry, so the drain fails instead of publishing
     /// terminal completeness. The close scan ran (it was
-    /// in-bound); cleanup stays unconditional.
+    /// in-bound); cleanup stays unconditional. The script
+    /// lands the deadline on the final gate read: two
+    /// control stamps, settle top/poll/pre/sample, the scan
+    /// gate, then drain top/pre/sample.
     #[test]
     fn buffers_close_late_final_read_fails_drain() {
         use crate::capture::buffers::{
@@ -18320,7 +18390,7 @@ mod tests {
         BuffersKernel::prepare(&mut buffers, &[]);
         let deadline = 1000 + 5_000_000_000u64;
         let mut clock = ScriptClock::new();
-        for _ in 0..8 {
+        for _ in 0..10 {
             clock.add(1000);
         }
         clock.add(deadline);
@@ -18335,7 +18405,8 @@ mod tests {
 
     /// Close settlement control: a final read one tick inside
     /// the deadline still settles clean — the expiry edge is
-    /// exact, never early.
+    /// exact, never early. The script mirrors the late-read
+    /// pin: ten in-bound gate reads, then deadline minus one.
     #[test]
     fn buffers_close_final_read_just_in_bound_stays_clean() {
         use crate::capture::buffers::{
@@ -18355,7 +18426,7 @@ mod tests {
         BuffersKernel::prepare(&mut buffers, &[]);
         let deadline = 1000 + 5_000_000_000u64;
         let mut clock = ScriptClock::new();
-        for _ in 0..8 {
+        for _ in 0..10 {
             clock.add(1000);
         }
         clock.add(deadline - 1);
@@ -18369,6 +18440,9 @@ mod tests {
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.
+    /// The script lands the deadline on the final gate read:
+    /// two control stamps, settle top/poll/pre/sample, then
+    /// drain top/pre/sample (no scan gate on this channel).
     #[test]
     fn dma_close_late_final_read_fails_drain() {
         use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
@@ -18377,12 +18451,229 @@ mod tests {
         DmaKernel::prepare(&mut dma, &[]);
         let deadline = 1000 + 5_000_000_000u64;
         let mut clock = ScriptClock::new();
-        for _ in 0..7 {
+        for _ in 0..9 {
             clock.add(1000);
         }
         clock.add(deadline);
         let mut writer = ScriptWriter::new();
         collector.close_dma(&mut dma, &mut clock, &mut writer);
+        assert!(!collector.dma_close.drain_ok);
+        assert!(collector.dma_close.control_ok);
+        assert!(collector.dma_close.detach_ok);
+        assert!(collector.dma_data.transport_loss);
+    }
+
+    /// Counting buffers transport: delegates to the scripted
+    /// fixture while counting observation calls (poll,
+    /// counters, scan) so the expiry pins can assert zero
+    /// further observations after the at-expiry poll.
+    struct CountingBuffers {
+        inner: crate::capture::buffers::FixtureBuffers,
+        polls: u64,
+        counters_reads: u64,
+        scans: u64,
+    }
+
+    impl crate::capture::buffers::BuffersKernel for CountingBuffers {
+        fn prepare(&mut self, control: &[u8]) -> OpOut {
+            self.inner.prepare(control)
+        }
+
+        fn attach(&mut self) -> OpOut {
+            self.inner.attach()
+        }
+
+        fn control(&mut self, value: &[u8]) -> OpOut {
+            self.inner.control(value)
+        }
+
+        fn poll(&mut self, timeout_ms: i64) -> crate::capture::buffers::BuffersPoll {
+            self.polls += 1;
+            self.inner.poll(timeout_ms)
+        }
+
+        fn counters(&mut self) -> crate::capture::buffers::BuffersCounters {
+            self.counters_reads += 1;
+            self.inner.counters()
+        }
+
+        fn scan(&mut self) -> crate::capture::buffers::BuffersScan {
+            self.scans += 1;
+            self.inner.scan()
+        }
+
+        fn scan_bounded(&mut self, deadline_ns: u64) -> crate::capture::buffers::BuffersScan {
+            self.scans += 1;
+            self.inner.scan_bounded(deadline_ns)
+        }
+
+        fn detach(&mut self) -> OpOut {
+            self.inner.detach()
+        }
+
+        fn close(&mut self) -> OpOut {
+            self.inner.close()
+        }
+    }
+
+    /// Counting dma transport: the sibling-channel mirror of
+    /// the buffers counter above.
+    struct CountingDma {
+        inner: crate::capture::dma::FixtureDma,
+        polls: u64,
+        counters_reads: u64,
+    }
+
+    impl crate::capture::dma::DmaKernel for CountingDma {
+        fn prepare(&mut self, control: &[u8]) -> OpOut {
+            self.inner.prepare(control)
+        }
+
+        fn attach(&mut self) -> OpOut {
+            self.inner.attach()
+        }
+
+        fn control(&mut self, value: &[u8]) -> OpOut {
+            self.inner.control(value)
+        }
+
+        fn poll(&mut self, timeout_ms: i64) -> crate::capture::dma::DmaPoll {
+            self.polls += 1;
+            self.inner.poll(timeout_ms)
+        }
+
+        fn counters(&mut self) -> crate::capture::dma::DmaCounters {
+            self.counters_reads += 1;
+            self.inner.counters()
+        }
+
+        fn detach(&mut self) -> OpOut {
+            self.inner.detach()
+        }
+
+        fn close(&mut self) -> OpOut {
+            self.inner.close()
+        }
+    }
+
+    /// Close settlement, ready record at expiry: the poll
+    /// returned a record exactly on the deadline, so the
+    /// close discards it with zero further observation calls
+    /// (no counter reads, no scan, no second poll), fails
+    /// the drain, and still runs cleanup unconditionally.
+    #[test]
+    fn buffers_close_ready_at_expiry_discards_without_further_observation() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        use memveil_ebpf_common::{Bf, MV_BF_EXPORT, MV_BF_TAG_SYSTEM};
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        // A well-formed export: pre-repair this record was
+        // retained and followed by two counter reads past
+        // the cutoff.
+        let record = Bf {
+            kind: MV_BF_EXPORT,
+            heap_tag: MV_BF_TAG_SYSTEM,
+            flags: 0,
+            seq: 1,
+            entry_ns: 100,
+            exit_ns: 200,
+            token: 7,
+            ino: 12345,
+            generation: 1,
+            aux: 0,
+            result: 0,
+        };
+        let inner = FixtureBuffers::new(
+            vec![record],
+            vec![0u64; BUFFERS_NATIVE_COUNTERS],
+            vec![scan],
+        );
+        let mut buffers = CountingBuffers {
+            inner,
+            polls: 0,
+            counters_reads: 0,
+            scans: 0,
+        };
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        clock.step = 0;
+        for _ in 0..4 {
+            clock.add(1000);
+        }
+        for _ in 0..4 {
+            clock.add(deadline);
+        }
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        // Exactly the at-expiry poll, then nothing: the
+        // late record is discarded, never consumed.
+        assert_eq!(buffers.polls, 1);
+        assert_eq!(buffers.counters_reads, 0);
+        assert_eq!(buffers.scans, 0);
+        assert_eq!(collector.buffers_data.drained, 0);
+        assert!(collector.buffers_data.buffers.is_empty());
+        assert!(collector.buffers_data.edges.is_empty());
+        assert!(!collector.buffers_close.drain_ok);
+        assert!(collector.buffers_close.control_ok);
+        assert!(collector.buffers_close.detach_ok);
+        assert!(collector.buffers_data.scans.is_empty());
+        assert!(collector.buffers_data.transport_loss);
+    }
+
+    /// Dma mirror: a record arriving exactly on the deadline
+    /// is discarded with zero further observation calls on
+    /// the sibling channel too — one poll, no counter
+    /// reads, drain failed, cleanup unconditional.
+    #[test]
+    fn dma_close_ready_at_expiry_discards_without_further_observation() {
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
+        use memveil_ebpf_common::{Dma, MV_DMA_QUEUE_CREATE};
+        let mut collector = Collector::new(CollectorConfig::default());
+        let record = Dma {
+            kind: MV_DMA_QUEUE_CREATE,
+            flags: 0,
+            dir: 0,
+            seq: 1,
+            entry_ns: 100,
+            exit_ns: 200,
+            token: 5,
+            idem: 1,
+            vdev_index: 0,
+            queue_index: 0,
+            num_or_nents: 0,
+            result: 0,
+        };
+        let inner = FixtureDma::new(vec![record], vec![0u64; DMA_NATIVE_COUNTERS]);
+        let mut dma = CountingDma {
+            inner,
+            polls: 0,
+            counters_reads: 0,
+        };
+        DmaKernel::prepare(&mut dma, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        clock.step = 0;
+        for _ in 0..4 {
+            clock.add(1000);
+        }
+        for _ in 0..4 {
+            clock.add(deadline);
+        }
+        let mut writer = ScriptWriter::new();
+        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        assert_eq!(dma.polls, 1);
+        assert_eq!(dma.counters_reads, 0);
+        assert_eq!(collector.dma_data.drained, 0);
         assert!(!collector.dma_close.drain_ok);
         assert!(collector.dma_close.control_ok);
         assert!(collector.dma_close.detach_ok);

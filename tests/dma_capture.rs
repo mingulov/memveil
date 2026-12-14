@@ -2620,11 +2620,12 @@ fn dma_failed_close_degrades_fact_terminal_quality() {
 /// own poll time — a per-call computation grants
 /// every poll the opening 10 ms and overruns the bound
 /// mid-call. Past expiry the finite-deadline drain
-/// stops with zero further polls (already-drained
-/// records persist): consecutive data polls prove one
-/// call (a call ends only on empty, error, expiry, or
-/// the 10k poll limit, and this run polls dozens of
-/// times with no errors).
+/// stops with zero further polls, and the record whose
+/// own poll crossed the cutoff is discarded (only
+/// in-bound drained records persist): consecutive data
+/// polls prove one call (a call ends only on empty,
+/// error, expiry, or the 10k poll limit, and this run
+/// polls dozens of times with no errors).
 #[test]
 fn dma_close_per_poll_cap_binds_mid_call_clock() {
     let dir = std::env::temp_dir().join(format!("memveil-dmcap-perpoll-{}", std::process::id()));
@@ -2694,16 +2695,32 @@ fn dma_close_per_poll_cap_binds_mid_call_clock() {
         "the run stays far below the per-call poll limit"
     );
     let data_polls = data_flags.iter().filter(|flag| **flag).count();
+    let persisted = events.matches("\"dma-operation\"").count();
+    let deadline = close_end_ns.get().saturating_add(CLOSE_BOUND_NS);
+    // Post-poll expiry discards the record whose poll
+    // crossed the cutoff: a data poll persists its record
+    // exactly when its post-poll clock still precedes the
+    // deadline (recorded poll-time now plus the 3 ms poll
+    // advance plus the 1 ms post-poll read tick).
+    let mut expect_persisted = 0;
+    for ((_, now_ns, _), is_data) in waits.iter().zip(data_flags.iter()) {
+        if *is_data && now_ns.saturating_add(4_000_000) < deadline {
+            expect_persisted += 1;
+        }
+    }
     assert_eq!(
-        events.matches("\"dma-operation\"").count(),
-        data_polls,
-        "every drained record persists, no more"
+        persisted, expect_persisted,
+        "every in-bound drained record persists, no more"
+    );
+    assert_eq!(
+        data_polls - persisted,
+        1,
+        "exactly the crossing poll discards its record"
     );
     // Zero further polls once the clock reaches the
     // finite deadline: every recorded post-close poll
     // predates expiry (past-expiry consumption would
     // record polls at and past it).
-    let deadline = close_end_ns.get().saturating_add(CLOSE_BOUND_NS);
     for (timeout_ms, now_ns, closed) in waits.iter() {
         if *closed {
             assert!(
