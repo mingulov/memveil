@@ -1497,6 +1497,280 @@ pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
     })
 }
 
+/* Buffers v1 wire format: 72 bytes, little-endian, packed. */
+/// Buffers record length in bytes.
+pub const MV_BF_LEN: usize = 72;
+/// Buffers magic (`"MVBF"` as little-endian bytes).
+pub const MV_BF_MAGIC: u32 = 0x4642_564D;
+/// Buffers version.
+pub const MV_BF_VERSION: u16 = 1;
+/// Buffers kinds: ioctl-alloc, export, fd-install, mmap,
+/// release, get, put, attach, detach, map, unmap.
+pub const MV_BF_IOCTL_ALLOC: u16 = 1;
+pub const MV_BF_EXPORT: u16 = 2;
+pub const MV_BF_FD_INSTALL: u16 = 3;
+pub const MV_BF_MMAP: u16 = 4;
+pub const MV_BF_RELEASE: u16 = 5;
+pub const MV_BF_GET: u16 = 6;
+pub const MV_BF_PUT: u16 = 7;
+pub const MV_BF_ATTACH: u16 = 8;
+pub const MV_BF_DETACH: u16 = 9;
+pub const MV_BF_MAP: u16 = 10;
+pub const MV_BF_UNMAP: u16 = 11;
+/// Heap tags: 0 unknown/other, 1 system. Values 2+ are
+/// reserved and never emitted.
+pub const MV_BF_TAG_UNKNOWN: u16 = 0;
+pub const MV_BF_TAG_SYSTEM: u16 = 1;
+/// Buffers flags bit: pre-existing line (use before export).
+pub const MV_BF_FLAG_PRE_EXISTING: u16 = 1 << 0;
+/// Buffers flags bit: dynamic attachment (kind 8 only,
+/// pending-consumed in-probe).
+pub const MV_BF_FLAG_ATTACH_DYNAMIC: u16 = 1 << 1;
+/// Largest assignable token, generation, and edge token.
+/// Zero marks unminted (paired userside); `u64::MAX` is
+/// exhaustion and never a valid identity.
+pub const MV_BF_ID_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFE;
+/// Buffers field offsets.
+pub const MV_BF_OFF_MAGIC: usize = 0;
+pub const MV_BF_OFF_VERSION: usize = 4;
+pub const MV_BF_OFF_KIND: usize = 6;
+pub const MV_BF_OFF_HEAP_TAG: usize = 8;
+pub const MV_BF_OFF_FLAGS: usize = 10;
+pub const MV_BF_OFF_SEQ: usize = 12;
+pub const MV_BF_OFF_ENTRY_NS: usize = 20;
+pub const MV_BF_OFF_EXIT_NS: usize = 28;
+pub const MV_BF_OFF_TOKEN: usize = 36;
+pub const MV_BF_OFF_INO: usize = 44;
+pub const MV_BF_OFF_GENERATION: usize = 52;
+pub const MV_BF_OFF_AUX: usize = 60;
+pub const MV_BF_OFF_RESULT: usize = 64;
+pub const MV_BF_OFF_RESERVED0: usize = 68;
+/// Ceiling for a usable buffers member byte offset
+/// (slots 1-4): below 4096 and 8-aligned. Slot 0 (birth)
+/// uses the shared [`mv_lt_birth_offset_usable`] instead.
+pub const MV_BF_OFF_MAX: u64 = 4096;
+
+/// True when a buffers member byte offset (slots 1-4) is
+/// usable: the one shared definition admission preflight
+/// and the probe both enforce, so no accepted offset is
+/// one the probe rejects.
+#[inline(always)]
+pub const fn mv_bf_member_offset_usable(off: u64) -> bool {
+    off < MV_BF_OFF_MAX && off & 7 == 0
+}
+
+/// Retained ioctl operation: exactly 40 bytes, `repr(C)`,
+/// align 8. The frozen `mv_bf_ops` value layout; the BPF
+/// bin uses this type directly so the two cannot drift.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct BfOp {
+    /// Wire kind of the retained site (always 1, ioctl-alloc).
+    pub kind: u32,
+    /// Ioctl command number bound at entry.
+    pub cmd: u32,
+    /// Requested allocation length bound at entry.
+    pub len: u64,
+    /// Entry monotonic nanoseconds.
+    pub entry_ns: u64,
+    /// Heap tag bound at entry (always 0: the heap fd
+    /// yields no exporter name through the frozen slots).
+    pub heap_tag: u64,
+    /// Reserved, always zero.
+    pub reserved: u64,
+}
+
+impl BfOp {
+    /// Value length in bytes.
+    pub const LEN: usize = 40;
+}
+
+/// Frozen `BfOp` field offsets.
+pub const MV_BF_OP_OFF_KIND: usize = 0;
+pub const MV_BF_OP_OFF_CMD: usize = 4;
+pub const MV_BF_OP_OFF_LEN: usize = 8;
+pub const MV_BF_OP_OFF_ENTRY_NS: usize = 16;
+pub const MV_BF_OP_OFF_HEAP_TAG: usize = 24;
+pub const MV_BF_OP_OFF_RESERVED: usize = 32;
+
+const _: () = assert!(core::mem::size_of::<BfOp>() == BfOp::LEN);
+const _: () = assert!(core::mem::offset_of!(BfOp, kind) == MV_BF_OP_OFF_KIND);
+const _: () = assert!(core::mem::offset_of!(BfOp, cmd) == MV_BF_OP_OFF_CMD);
+const _: () = assert!(core::mem::offset_of!(BfOp, len) == MV_BF_OP_OFF_LEN);
+const _: () = assert!(core::mem::offset_of!(BfOp, entry_ns) == MV_BF_OP_OFF_ENTRY_NS);
+const _: () = assert!(core::mem::offset_of!(BfOp, heap_tag) == MV_BF_OP_OFF_HEAP_TAG);
+const _: () = assert!(core::mem::offset_of!(BfOp, reserved) == MV_BF_OP_OFF_RESERVED);
+const _: () = assert!(core::mem::align_of::<BfOp>() == 8);
+
+/// Wire buffers record: exactly 72 bytes, packed. Fields are
+/// unaligned; read them with `addr_of!` plus `read_unaligned`.
+#[repr(C, packed)]
+pub struct BfRecord {
+    /// Magic, must equal [`MV_BF_MAGIC`].
+    pub magic: u32,
+    /// Version, must equal [`MV_BF_VERSION`].
+    pub version: u16,
+    /// Kind, one of `MV_BF_*`.
+    pub kind: u16,
+    /// Heap tag, [`MV_BF_TAG_UNKNOWN`] or [`MV_BF_TAG_SYSTEM`].
+    pub heap_tag: u16,
+    /// Flags, only the `MV_BF_FLAG_*` bits are defined.
+    pub flags: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp (== exit on single-shot kinds).
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Object token (nonzero) or edge token on kind 8;
+    /// 0 marks unminted (paired userside).
+    pub token: u64,
+    /// Dmabuf file identity (0 on kind 1 only).
+    pub ino: u64,
+    /// Reuse generation, 1-based (0 exactly when token is 0).
+    pub generation: u64,
+    /// Fd on kinds 1 and 3, else 0.
+    pub aux: u32,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+    /// Reserved, must be zero.
+    pub reserved0: u32,
+}
+
+impl BfRecord {
+    /// Wire length in bytes.
+    pub const LEN: usize = MV_BF_LEN;
+}
+
+/// Decoded buffers fields (host struct, not wire layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bf {
+    /// Kind, one of `MV_BF_*`.
+    pub kind: u16,
+    /// Heap tag, [`MV_BF_TAG_UNKNOWN`] or [`MV_BF_TAG_SYSTEM`].
+    pub heap_tag: u16,
+    /// Flags, only the `MV_BF_FLAG_*` bits are defined.
+    pub flags: u16,
+    /// Per-CPU sequence number.
+    pub seq: u64,
+    /// Entry kernel timestamp.
+    pub entry_ns: u64,
+    /// Exit kernel timestamp.
+    pub exit_ns: u64,
+    /// Object token or edge token on kind 8 (0 unminted).
+    pub token: u64,
+    /// Dmabuf file identity (0 on kind 1 only).
+    pub ino: u64,
+    /// Reuse generation (0 exactly when token is 0).
+    pub generation: u64,
+    /// Fd on kinds 1 and 3, else 0.
+    pub aux: u32,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+}
+
+/// Encode one buffers record to wire bytes.
+pub fn encode_bf(bf: &Bf) -> [u8; MV_BF_LEN] {
+    let mut out = [0u8; MV_BF_LEN];
+    out[MV_BF_OFF_MAGIC..MV_BF_OFF_MAGIC + 4].copy_from_slice(&MV_BF_MAGIC.to_le_bytes());
+    out[MV_BF_OFF_VERSION..MV_BF_OFF_VERSION + 2].copy_from_slice(&MV_BF_VERSION.to_le_bytes());
+    out[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2].copy_from_slice(&bf.kind.to_le_bytes());
+    out[MV_BF_OFF_HEAP_TAG..MV_BF_OFF_HEAP_TAG + 2].copy_from_slice(&bf.heap_tag.to_le_bytes());
+    out[MV_BF_OFF_FLAGS..MV_BF_OFF_FLAGS + 2].copy_from_slice(&bf.flags.to_le_bytes());
+    out[MV_BF_OFF_SEQ..MV_BF_OFF_SEQ + 8].copy_from_slice(&bf.seq.to_le_bytes());
+    out[MV_BF_OFF_ENTRY_NS..MV_BF_OFF_ENTRY_NS + 8].copy_from_slice(&bf.entry_ns.to_le_bytes());
+    out[MV_BF_OFF_EXIT_NS..MV_BF_OFF_EXIT_NS + 8].copy_from_slice(&bf.exit_ns.to_le_bytes());
+    out[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&bf.token.to_le_bytes());
+    out[MV_BF_OFF_INO..MV_BF_OFF_INO + 8].copy_from_slice(&bf.ino.to_le_bytes());
+    out[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8]
+        .copy_from_slice(&bf.generation.to_le_bytes());
+    out[MV_BF_OFF_AUX..MV_BF_OFF_AUX + 4].copy_from_slice(&bf.aux.to_le_bytes());
+    out[MV_BF_OFF_RESULT..MV_BF_OFF_RESULT + 4].copy_from_slice(&bf.result.to_le_bytes());
+    out
+}
+
+/// Decode and strictly validate one 72-byte buffers record.
+pub fn decode_bf(buf: &[u8]) -> Result<Bf, DecodeError> {
+    if buf.len() < MV_BF_OFF_VERSION + 2 {
+        return Err(DecodeError::Short);
+    }
+    if read_le32(buf, MV_BF_OFF_MAGIC) != MV_BF_MAGIC {
+        return Err(DecodeError::Magic);
+    }
+    if read_le16(buf, MV_BF_OFF_VERSION) != MV_BF_VERSION {
+        return Err(DecodeError::Version);
+    }
+    if buf.len() < MV_BF_LEN {
+        return Err(DecodeError::Short);
+    }
+    if buf.len() > MV_BF_LEN {
+        return Err(DecodeError::Long);
+    }
+    let kind = read_le16(buf, MV_BF_OFF_KIND);
+    if !(MV_BF_IOCTL_ALLOC..=MV_BF_UNMAP).contains(&kind) {
+        return Err(DecodeError::Kind);
+    }
+    let heap_tag = read_le16(buf, MV_BF_OFF_HEAP_TAG);
+    if heap_tag != MV_BF_TAG_UNKNOWN && heap_tag != MV_BF_TAG_SYSTEM {
+        return Err(DecodeError::Range);
+    }
+    if kind == MV_BF_IOCTL_ALLOC && heap_tag != MV_BF_TAG_UNKNOWN {
+        return Err(DecodeError::Flags);
+    }
+    let flags = read_le16(buf, MV_BF_OFF_FLAGS);
+    if flags & !(MV_BF_FLAG_PRE_EXISTING | MV_BF_FLAG_ATTACH_DYNAMIC) != 0 {
+        return Err(DecodeError::Flags);
+    }
+    if flags & MV_BF_FLAG_ATTACH_DYNAMIC != 0 && kind != MV_BF_ATTACH {
+        return Err(DecodeError::Flags);
+    }
+    if read_le32(buf, MV_BF_OFF_RESERVED0) != 0 {
+        return Err(DecodeError::Pad);
+    }
+    let token = read_le64(buf, MV_BF_OFF_TOKEN);
+    let generation = read_le64(buf, MV_BF_OFF_GENERATION);
+    if token > MV_BF_ID_MAX || generation > MV_BF_ID_MAX {
+        return Err(DecodeError::Range);
+    }
+    if (token == 0) != (generation == 0) {
+        return Err(DecodeError::Flags);
+    }
+    let ino = read_le64(buf, MV_BF_OFF_INO);
+    if kind == MV_BF_IOCTL_ALLOC {
+        if ino != 0 {
+            return Err(DecodeError::Range);
+        }
+        // Kind 1 rows are unminted by construction: the
+        // authoritative identity joins userside.
+        if token != 0 {
+            return Err(DecodeError::Range);
+        }
+    } else if ino == 0 {
+        return Err(DecodeError::Range);
+    }
+    let aux = read_le32(buf, MV_BF_OFF_AUX);
+    if kind != MV_BF_IOCTL_ALLOC && kind != MV_BF_FD_INSTALL && aux != 0 {
+        return Err(DecodeError::Flags);
+    }
+    let result = read_le_i32(buf, MV_BF_OFF_RESULT);
+    if result != 0 && result != -1 {
+        return Err(DecodeError::Range);
+    }
+    Ok(Bf {
+        kind,
+        heap_tag,
+        flags,
+        seq: read_le64(buf, MV_BF_OFF_SEQ),
+        entry_ns: read_le64(buf, MV_BF_OFF_ENTRY_NS),
+        exit_ns: read_le64(buf, MV_BF_OFF_EXIT_NS),
+        token,
+        ino,
+        generation,
+        aux,
+        result,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2310,6 +2584,189 @@ mod tests {
         let mut bad = good;
         bad[MV_LT_OFF_GENERATION..MV_LT_OFF_GENERATION + 8].copy_from_slice(&0u64.to_le_bytes());
         assert_eq!(decode_lifetime(&bad), Err(DecodeError::Range));
+    }
+
+    #[test]
+    fn bf_size_and_offsets() {
+        assert_eq!(core::mem::size_of::<BfRecord>(), 72);
+        assert_eq!(core::mem::offset_of!(BfRecord, magic), 0);
+        assert_eq!(core::mem::offset_of!(BfRecord, version), 4);
+        assert_eq!(core::mem::offset_of!(BfRecord, kind), 6);
+        assert_eq!(core::mem::offset_of!(BfRecord, heap_tag), 8);
+        assert_eq!(core::mem::offset_of!(BfRecord, flags), 10);
+        assert_eq!(core::mem::offset_of!(BfRecord, seq), 12);
+        assert_eq!(core::mem::offset_of!(BfRecord, entry_ns), 20);
+        assert_eq!(core::mem::offset_of!(BfRecord, exit_ns), 28);
+        assert_eq!(core::mem::offset_of!(BfRecord, token), 36);
+        assert_eq!(core::mem::offset_of!(BfRecord, ino), 44);
+        assert_eq!(core::mem::offset_of!(BfRecord, generation), 52);
+        assert_eq!(core::mem::offset_of!(BfRecord, aux), 60);
+        assert_eq!(core::mem::offset_of!(BfRecord, result), 64);
+        assert_eq!(core::mem::offset_of!(BfRecord, reserved0), 68);
+        assert_eq!(BfRecord::LEN, MV_BF_LEN);
+        assert_eq!(MV_BF_MAGIC, 0x4642_564D);
+        assert_eq!(&MV_BF_MAGIC.to_le_bytes(), b"MVBF");
+        assert_eq!(MV_BF_OFF_RESERVED0 + 4, MV_BF_LEN);
+    }
+
+    #[test]
+    fn bf_op_size_and_offsets() {
+        assert_eq!(core::mem::size_of::<BfOp>(), 40);
+        assert_eq!(BfOp::LEN, 40);
+        assert_eq!(core::mem::offset_of!(BfOp, kind), 0);
+        assert_eq!(core::mem::offset_of!(BfOp, cmd), 4);
+        assert_eq!(core::mem::offset_of!(BfOp, len), 8);
+        assert_eq!(core::mem::offset_of!(BfOp, entry_ns), 16);
+        assert_eq!(core::mem::offset_of!(BfOp, heap_tag), 24);
+        assert_eq!(core::mem::offset_of!(BfOp, reserved), 32);
+        assert_eq!(core::mem::align_of::<BfOp>(), 8);
+    }
+
+    #[test]
+    fn bf_member_offset_usability_pins_values() {
+        // Usable iff below 4096 and 8-aligned. The frozen
+        // 7.2.13 slot values [8, 64, 32, 64] all pass.
+        assert_eq!(MV_BF_OFF_MAX, 4096);
+        for off in [1, 2, 4, 12, 20, 4096, 4104, u64::MAX] {
+            assert!(!mv_bf_member_offset_usable(off), "{off} unusable");
+        }
+        for off in [0, 8, 32, 64, 4088] {
+            assert!(mv_bf_member_offset_usable(off), "{off} usable");
+        }
+    }
+
+    fn bf_export_bytes() -> [u8; MV_BF_LEN] {
+        let bf = Bf {
+            kind: MV_BF_EXPORT,
+            heap_tag: MV_BF_TAG_SYSTEM,
+            flags: 0,
+            seq: 3,
+            entry_ns: 100,
+            exit_ns: 100,
+            token: 7,
+            ino: 12345,
+            generation: 1,
+            aux: 0,
+            result: 0,
+        };
+        encode_bf(&bf)
+    }
+
+    fn bf_ioctl_bytes() -> [u8; MV_BF_LEN] {
+        let bf = Bf {
+            kind: MV_BF_IOCTL_ALLOC,
+            heap_tag: MV_BF_TAG_UNKNOWN,
+            flags: 0,
+            seq: 4,
+            entry_ns: 200,
+            exit_ns: 260,
+            token: 0,
+            ino: 0,
+            generation: 0,
+            aux: 9,
+            result: 0,
+        };
+        encode_bf(&bf)
+    }
+
+    #[test]
+    fn bf_roundtrip_decodes() {
+        let export = decode_bf(&bf_export_bytes()).expect("valid export record");
+        assert_eq!(export.kind, MV_BF_EXPORT);
+        assert_eq!(export.heap_tag, MV_BF_TAG_SYSTEM);
+        assert_eq!((export.token, export.generation), (7, 1));
+        assert_eq!(export.ino, 12345);
+        let ioctl = decode_bf(&bf_ioctl_bytes()).expect("valid ioctl record");
+        assert_eq!(ioctl.kind, MV_BF_IOCTL_ALLOC);
+        assert_eq!((ioctl.token, ioctl.ino, ioctl.generation), (0, 0, 0));
+        assert_eq!(ioctl.aux, 9);
+        // Pre-existing + dynamic flags round-trip on kind 8.
+        let mut attach = bf_export_bytes();
+        attach[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2]
+            .copy_from_slice(&MV_BF_ATTACH.to_le_bytes());
+        attach[MV_BF_OFF_FLAGS..MV_BF_OFF_FLAGS + 2].copy_from_slice(
+            &(MV_BF_FLAG_PRE_EXISTING | MV_BF_FLAG_ATTACH_DYNAMIC).to_le_bytes(),
+        );
+        let record = decode_bf(&attach).expect("flagged attach decodes");
+        assert_eq!(
+            record.flags,
+            MV_BF_FLAG_PRE_EXISTING | MV_BF_FLAG_ATTACH_DYNAMIC
+        );
+        // Unminted edge rows (token 0) decode on kinds 9-11.
+        let mut unmap = bf_export_bytes();
+        unmap[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2]
+            .copy_from_slice(&MV_BF_UNMAP.to_le_bytes());
+        unmap[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
+        unmap[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8]
+            .copy_from_slice(&0u64.to_le_bytes());
+        decode_bf(&unmap).expect("unminted unmap decodes");
+    }
+
+    #[test]
+    fn bf_decode_rejects_misuse() {
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2].copy_from_slice(&12u16.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Kind));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_KIND..MV_BF_OFF_KIND + 2].copy_from_slice(&0u16.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Kind));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_HEAP_TAG..MV_BF_OFF_HEAP_TAG + 2].copy_from_slice(&2u16.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        let mut bad = bf_ioctl_bytes();
+        bad[MV_BF_OFF_HEAP_TAG..MV_BF_OFF_HEAP_TAG + 2]
+            .copy_from_slice(&MV_BF_TAG_SYSTEM.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_FLAGS..MV_BF_OFF_FLAGS + 2].copy_from_slice(&4u16.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        // Dynamic bit outside kind 8 refuses.
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_FLAGS..MV_BF_OFF_FLAGS + 2]
+            .copy_from_slice(&MV_BF_FLAG_ATTACH_DYNAMIC.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        // Token/generation coupling: one zero requires both zero.
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8]
+            .copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        // Exhaustion identities refuse.
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        // Kind 1 requires ino 0 and token 0; other kinds nonzero ino.
+        let mut bad = bf_ioctl_bytes();
+        bad[MV_BF_OFF_INO..MV_BF_OFF_INO + 8].copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        let mut bad = bf_ioctl_bytes();
+        bad[MV_BF_OFF_TOKEN..MV_BF_OFF_TOKEN + 8].copy_from_slice(&1u64.to_le_bytes());
+        bad[MV_BF_OFF_GENERATION..MV_BF_OFF_GENERATION + 8]
+            .copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_INO..MV_BF_OFF_INO + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        // Aux outside kinds 1 and 3 refuses.
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_AUX..MV_BF_OFF_AUX + 4].copy_from_slice(&3u32.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Flags));
+        // Result is boolean.
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_RESULT..MV_BF_OFF_RESULT + 4].copy_from_slice(&1i32.to_le_bytes());
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Range));
+        let mut bad = bf_export_bytes();
+        bad[MV_BF_OFF_RESERVED0] = 1;
+        assert_eq!(decode_bf(&bad), Err(DecodeError::Pad));
+        assert_eq!(
+            decode_bf(&bf_export_bytes()[..71]),
+            Err(DecodeError::Short)
+        );
+        let mut long = [0u8; MV_BF_LEN + 1];
+        long[..MV_BF_LEN].copy_from_slice(&bf_export_bytes());
+        assert_eq!(decode_bf(&long), Err(DecodeError::Long));
     }
 
     #[test]

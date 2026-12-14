@@ -1,0 +1,1312 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Buffers ledgers: object lines plus edge lines plus the
+//! unknown-by-default classifier.
+//!
+//! The object ledger keeps one line per `(token, generation)`
+//! joined by dmabuf `ino`; the edge ledger keeps one line per
+//! `edge_token` joined by the probe-minted edge identity. The
+//! classifier grades every in-window event under the frozen
+//! 29-row table (C1-C29): births prove through tag-1 exports,
+//! heap allocation confirms through the ioctl+fd+export triple,
+//! edges transition through attach/map/unmap/detach, and
+//! snapshot scans agree per `ino` without ever destroying.
+//! Anything unproven resolves UNKNOWN (typed, never zero,
+//! never a silent merge): unjoined sizes stay unknown, failed
+//! snapshots grade partial, and transport loss voids every
+//! positive window-wide.
+//!
+//! Two constructions carry load-bearing comments below: the
+//! C3 triple join runs on `(fd, window, order, uniqueness)`
+//! because the task id never crosses the ring (NO_TASK_NAMES),
+//! and userside sizes come only from scans because the frozen
+//! wire carries no size field.
+
+use memveil_ebpf_common::{
+    MV_BF_ATTACH, MV_BF_DETACH, MV_BF_EXPORT, MV_BF_FD_INSTALL, MV_BF_GET, MV_BF_IOCTL_ALLOC,
+    MV_BF_MAP, MV_BF_MMAP, MV_BF_PUT, MV_BF_RELEASE, MV_BF_UNMAP,
+};
+use std::collections::{HashMap, HashSet};
+
+use crate::model::exposure::{
+    ChannelQuality, ExposureFact, ExposureObject, Maybe, Quality, example_quality,
+};
+
+/// Buffers source id for facts and objects.
+pub const BF_SOURCE: &str = "heap-dmabuf-objects";
+/// Buffers object class.
+pub const BF_CLASS_BUFFER: &str = "buffer";
+/// Buffers object namespace.
+pub const BF_NAMESPACE: &str = "session_token";
+/// Buffers fact kind: object lifecycle events (C1-C12, C23).
+pub const BF_FACT_BUFFER_TRANSITION: &str = "buffer-transition";
+/// Buffers fact kind: edge events (C13-C22).
+pub const BF_FACT_EDGE_TRANSITION: &str = "buffer-edge-transition";
+/// Buffers fact kind: scan verdicts (C24-C29).
+pub const BF_FACT_SCAN_AGREEMENT: &str = "buffer-scan-agreement";
+/// Unobserved caller class (no caller ever crosses the ring).
+pub const BF_CALLER_UNOBSERVED: &str = "unobserved";
+
+/// One normalized buffer event (kinds 1-7).
+#[derive(Debug, Clone)]
+pub struct BufferObservation {
+    /// Capture epoch.
+    pub epoch: u64,
+    /// Object token (0 unminted, paired by `ino`).
+    pub token: u64,
+    /// Reuse generation (0 exactly when token is 0).
+    pub generation: u64,
+    /// Dmabuf file identity (0 on kind 1 only).
+    pub ino: u64,
+    /// Heap tag: 0 unknown/other, 1 system.
+    pub heap_tag: u16,
+    /// Pre-existing line flag (use before export).
+    pub pre_existing: bool,
+    /// Wire kind: 1-7.
+    pub kind: u16,
+    /// Fd on kinds 1 and 3, else 0.
+    pub aux_fd: u32,
+    /// Entry nanoseconds.
+    pub entry_ns: u64,
+    /// Exit nanoseconds.
+    pub exit_ns: u64,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+    /// Wire sequence (diagnostic only).
+    pub seq: u64,
+    /// Capture ordinal; ties break stably.
+    pub ordinal: u64,
+}
+
+/// One normalized edge event (kinds 8-11).
+#[derive(Debug, Clone)]
+pub struct EdgeObservation {
+    /// Capture epoch.
+    pub epoch: u64,
+    /// Minted edge token on kind 8, resolving edge token on
+    /// kinds 9-11, 0 unminted (paired by `ino` where possible).
+    pub edge_token: u64,
+    /// Carried token (equals `edge_token`; kept for symmetry
+    /// with the buffer observation shape).
+    pub token: u64,
+    /// Bound object generation (0 exactly when token is 0).
+    pub generation: u64,
+    /// Dmabuf file identity.
+    pub ino: u64,
+    /// Heap tag: 0 unknown/other, 1 system.
+    pub heap_tag: u16,
+    /// Pending-consumed dynamic flag (kind 8 only).
+    pub dynamic: bool,
+    /// Pre-existing line flag (use before export).
+    pub pre_existing: bool,
+    /// Wire kind: 8-11.
+    pub kind: u16,
+    /// Entry nanoseconds.
+    pub entry_ns: u64,
+    /// Exit nanoseconds.
+    pub exit_ns: u64,
+    /// Boolean result: 0 success, -1 failed.
+    pub result: i32,
+    /// Wire sequence (diagnostic only).
+    pub seq: u64,
+    /// Capture ordinal; ties break stably.
+    pub ordinal: u64,
+}
+
+/// One snapshot scan input: parsed rows plus completion.
+#[derive(Debug, Clone)]
+pub struct ScanInput {
+    /// Parsed snapshot rows in stream order.
+    pub rows: Vec<ScanRowInput>,
+    /// True when the scan read to end-of-stream.
+    pub complete: bool,
+    /// Dropped unparseable line count (C29 when nonzero).
+    pub dropped_lines: u64,
+}
+
+/// One parsed snapshot row input.
+#[derive(Debug, Clone, Copy)]
+pub struct ScanRowInput {
+    /// Dmabuf file identity.
+    pub ino: u64,
+    /// Live size in bytes.
+    pub size: u64,
+    /// Heap tag: 1 system, 0 other.
+    pub tag: u16,
+    /// Minted generation (0 when the birth was never observed).
+    pub generation: u64,
+    /// Minted object token (0 when the birth was never observed).
+    pub token: u64,
+}
+
+/// Buffers ledger input: one window of events plus scans.
+#[derive(Debug, Clone)]
+pub struct BuffersInput {
+    /// Normalized buffer events.
+    pub buffers: Vec<BufferObservation>,
+    /// Normalized edge events.
+    pub edges: Vec<EdgeObservation>,
+    /// Snapshot scans in run order.
+    pub scans: Vec<ScanInput>,
+    /// True when a snapshot read failed (unknown-by-default
+    /// plus partial grading, never false agreement).
+    pub scan_failed: bool,
+    /// True when the edge/pending-table budget exhausted
+    /// mid-window (counter 17 nonzero): clear-bit attaches
+    /// resolve UNKNOWN, never static.
+    pub edge_exhaustion: bool,
+    /// Window start, inclusive.
+    pub window_start_ns: u64,
+    /// Window end, exclusive.
+    pub window_end_ns: u64,
+    /// Transport loss anywhere upstream (voids positives).
+    pub transport_loss: bool,
+    /// True when the buffers close settled every leg.
+    pub close_ok: bool,
+}
+
+/// One resolved object line (ledger-level detail).
+#[derive(Debug, Clone)]
+pub struct BufferLine {
+    /// Object token.
+    pub token: u64,
+    /// Lineage generation.
+    pub generation: u64,
+    /// Dmabuf file identity.
+    pub ino: u64,
+    /// Heap tag: 0 unknown/other, 1 system.
+    pub heap_tag: u16,
+    /// Authoritative size (from scans only; None unknown).
+    pub size_bytes: Option<u64>,
+    /// Resolved state: born, live, released, pre-existing, unknown.
+    pub state: String,
+    /// True when the birth proved (tag-1 export, covered).
+    pub born: bool,
+    /// True when heap allocation confirmed (C3 triple).
+    pub confirmed: bool,
+    /// Capture ordinal of the birth observation.
+    pub birth_ordinal: u64,
+}
+
+/// One resolved edge line (ledger-level detail).
+#[derive(Debug, Clone)]
+pub struct EdgeLine {
+    /// Edge token.
+    pub edge_token: u64,
+    /// Bound object token.
+    pub obj_token: u64,
+    /// Bound object generation.
+    pub obj_gen: u64,
+    /// Pending-consumed dynamic flag.
+    pub is_dynamic: bool,
+    /// Resolved state: attached, mapped, unmapped, detached, unknown.
+    pub state: String,
+    /// Capture ordinal of the attach observation.
+    pub attach_ordinal: u64,
+}
+
+/// One event that names no line and cannot mint one. It never
+/// mints, never merges, and never borrows a sibling line's
+/// identity.
+#[derive(Debug, Clone)]
+pub struct UnlinkedBufferUse {
+    /// Wire kind.
+    pub kind: u16,
+    /// Dmabuf file identity (0 on kind 1 only).
+    pub ino: u64,
+    /// Provenance label (`edge_without_edge` for C18/C20/C22).
+    pub provenance: String,
+    /// Capture ordinal.
+    pub ordinal: u64,
+}
+
+/// Buffers ledger output.
+#[derive(Debug, Clone)]
+pub struct ResolvedBuffers {
+    /// Persisted buffer objects.
+    pub objects: Vec<ExposureObject>,
+    /// Persisted buffer facts.
+    pub facts: Vec<ExposureFact>,
+    /// Resolved object line detail.
+    pub lines: Vec<BufferLine>,
+    /// Resolved edge line detail.
+    pub edges: Vec<EdgeLine>,
+    /// Unlinked unknown samples.
+    pub unlinked: Vec<UnlinkedBufferUse>,
+    /// Events outside the window (or undecodable),
+    /// counted, never silent.
+    pub dropped_out_of_window: u64,
+}
+
+fn in_window(entry_ns: u64, exit_ns: u64, start_ns: u64, end_ns: u64) -> bool {
+    // A zero entry is the unknown-entry marker (unmatched
+    // exits): it joins the window by its exit endpoint.
+    (entry_ns == 0 || entry_ns >= start_ns) && exit_ns < end_ns && exit_ns >= start_ns
+}
+
+/// Per-fact quality: the settled block, degraded on
+/// transport loss (detail and identity partial, unknown
+/// counts), mirroring the dma resolver. A failed close
+/// additionally degrades terminal quality (an unsettled
+/// cutoff proves no terminal evidence), mirroring the
+/// source coverage row.
+fn fact_quality(transport_loss: bool, close_ok: bool) -> Quality {
+    let mut quality = example_quality();
+    if transport_loss {
+        quality[0] = ChannelQuality {
+            status: "partial".to_string(),
+            loss: None,
+        };
+        quality[2] = ChannelQuality {
+            status: "partial".to_string(),
+            loss: None,
+        };
+    }
+    if !close_ok {
+        quality[4] = ChannelQuality {
+            status: "partial".to_string(),
+            loss: None,
+        };
+    }
+    quality
+}
+
+/// Absent optional token.
+fn absent_token() -> Maybe<String> {
+    Maybe {
+        present: false,
+        value: None,
+        reason: String::new(),
+    }
+}
+
+/// Present optional token.
+fn present_token(token: String) -> Maybe<String> {
+    Maybe {
+        present: true,
+        value: Some(token),
+        reason: String::new(),
+    }
+}
+
+/// Object token handle for one minted identity.
+fn token_handle(token: u64) -> String {
+    format!("tok-{token}")
+}
+
+/// One accumulating object line.
+#[derive(Debug, Clone)]
+struct LineAccum {
+    token: u64,
+    generation: u64,
+    ino: u64,
+    heap_tag: u16,
+    size_bytes: Option<u64>,
+    born: bool,
+    confirmed: bool,
+    released: bool,
+    pre_existing: bool,
+    birth_ordinal: u64,
+}
+
+/// One accumulating edge line.
+#[derive(Debug, Clone)]
+struct EdgeAccum {
+    edge_token: u64,
+    obj_token: u64,
+    obj_gen: u64,
+    is_dynamic: bool,
+    mapped: bool,
+    detached: bool,
+    attach_ordinal: u64,
+}
+
+/// Resolve one window of buffer and edge events plus snapshot
+/// scans into lines plus their persisted objects and facts.
+///
+/// Join rules: object events join their line by `ino` with the
+/// wire `(token, generation)` verified exact (a mismatch is an
+/// unknown sample, never a merge); edge events join by the
+/// carried edge token; the C3 triple joins ioctl+fd by `fd`
+/// and fd+export by `ino` within the window with uniqueness
+/// (the task id never crosses the ring, so simultaneity plus
+/// uniqueness carries the join). Transport loss voids every
+/// positive window-wide; edge exhaustion downgrades clear-bit
+/// attaches; truncated or parse-failed scans stay UNKNOWN and
+/// never agree or disagree; a live line missing from every
+/// complete scan disagrees without ever auto-releasing.
+pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
+    let loss = input.transport_loss;
+    let mut dropped = 0u64;
+    // Windowed events in ordinal order (stable on ties).
+    let mut buffers: Vec<&BufferObservation> = input.buffers.iter().collect();
+    buffers.sort_by_key(|obs| obs.ordinal);
+    let mut edges: Vec<&EdgeObservation> = input.edges.iter().collect();
+    edges.sort_by_key(|obs| obs.ordinal);
+    // Index in-window exports and ioctls for the C3 triple join.
+    let mut exports_by_ino: HashMap<u64, Vec<&BufferObservation>> = HashMap::new();
+    let mut ioctls_by_fd: HashMap<u32, Vec<&BufferObservation>> = HashMap::new();
+    let mut fds_by_fd: HashMap<u32, Vec<&BufferObservation>> = HashMap::new();
+    for obs in &buffers {
+        if !in_window(
+            obs.entry_ns,
+            obs.exit_ns,
+            input.window_start_ns,
+            input.window_end_ns,
+        ) {
+            continue;
+        }
+        match obs.kind {
+            MV_BF_EXPORT if obs.token != 0 => {
+                exports_by_ino.entry(obs.ino).or_default().push(*obs);
+            }
+            MV_BF_IOCTL_ALLOC if obs.result == 0 => {
+                ioctls_by_fd.entry(obs.aux_fd).or_default().push(*obs);
+            }
+            MV_BF_FD_INSTALL => {
+                fds_by_fd.entry(obs.aux_fd).or_default().push(*obs);
+            }
+            _ => {}
+        }
+    }
+    // C3 triple confirmation: one ioctl plus one fd-install plus
+    // one tag-1 export, joined ioctl+fd by `fd` and fd+export by
+    // `ino`, unique on both legs. The task id never crosses the
+    // ring, so uniqueness within the window carries the join a
+    // `(tid, fd)` key would carry with it.
+    let mut confirmed_exports: HashSet<u64> = HashSet::new();
+    let mut confirmed_fds: HashSet<u64> = HashSet::new();
+    if !loss {
+        for (fd, fds) in &fds_by_fd {
+            if fds.len() != 1 {
+                continue;
+            }
+            let fd_obs = fds[0];
+            let Some(ioctls) = ioctls_by_fd.get(fd) else {
+                continue;
+            };
+            if ioctls.len() != 1 {
+                continue;
+            }
+            let Some(exports) = exports_by_ino.get(&fd_obs.ino) else {
+                continue;
+            };
+            if exports.len() != 1 || exports[0].heap_tag != 1 {
+                continue;
+            }
+            confirmed_exports.insert(exports[0].ordinal);
+            confirmed_fds.insert(fd_obs.ordinal);
+        }
+    }
+    let mut lines: HashMap<(u64, u64), LineAccum> = HashMap::new();
+    let mut lines_by_ino: HashMap<u64, (u64, u64)> = HashMap::new();
+    let mut edge_lines: HashMap<u64, EdgeAccum> = HashMap::new();
+    let mut facts: Vec<ExposureFact> = Vec::new();
+    let mut unlinked: Vec<UnlinkedBufferUse> = Vec::new();
+    let mut push_fact = |fact: ExposureFact| facts.push(fact);
+    // Merge the two streams in ordinal order for one stable pass.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Stream {
+        Buffer(usize),
+        Edge(usize),
+    }
+    let mut order: Vec<(u64, Stream)> = Vec::new();
+    for (i, obs) in buffers.iter().enumerate() {
+        order.push((obs.ordinal, Stream::Buffer(i)));
+    }
+    for (i, obs) in edges.iter().enumerate() {
+        order.push((obs.ordinal, Stream::Edge(i)));
+    }
+    order.sort_by_key(|(ordinal, _)| *ordinal);
+    for (_, item) in order {
+        match item {
+            Stream::Buffer(i) => {
+                let obs = buffers[i];
+                if !in_window(
+                    obs.entry_ns,
+                    obs.exit_ns,
+                    input.window_start_ns,
+                    input.window_end_ns,
+                ) {
+                    dropped += 1;
+                    continue;
+                }
+                classify_buffer(
+                    obs,
+                    input,
+                    loss,
+                    &confirmed_exports,
+                    &confirmed_fds,
+                    &mut lines,
+                    &mut lines_by_ino,
+                    &mut unlinked,
+                    &mut push_fact,
+                );
+            }
+            Stream::Edge(i) => {
+                let obs = edges[i];
+                if !in_window(
+                    obs.entry_ns,
+                    obs.exit_ns,
+                    input.window_start_ns,
+                    input.window_end_ns,
+                ) {
+                    dropped += 1;
+                    continue;
+                }
+                classify_edge(
+                    obs,
+                    input,
+                    loss,
+                    &mut lines,
+                    &mut lines_by_ino,
+                    &mut edge_lines,
+                    &mut unlinked,
+                    &mut push_fact,
+                );
+            }
+        }
+    }
+    classify_scans(input, loss, &mut lines, &mut facts);
+    // Persist one object per line plus the ledger detail.
+    let mut objects = Vec::new();
+    let mut detail: Vec<BufferLine> = Vec::new();
+    let mut keys: Vec<(u64, u64)> = lines.keys().copied().collect();
+    keys.sort();
+    for key in keys {
+        let line = &lines[&key];
+        let state = if loss {
+            "unknown"
+        } else if line.released {
+            "released"
+        } else if line.pre_existing && !line.born {
+            "pre-existing"
+        } else if line.born {
+            "live"
+        } else {
+            "unknown"
+        };
+        let lifecycle_status = if loss {
+            "unknown"
+        } else if line.released {
+            "released"
+        } else if line.born || line.pre_existing {
+            "live"
+        } else {
+            "unknown"
+        };
+        objects.push(ExposureObject {
+            object_token: token_handle(line.token),
+            generation: line.generation,
+            object_class: BF_CLASS_BUFFER.to_string(),
+            namespace: BF_NAMESPACE.to_string(),
+            origin_source: BF_SOURCE.to_string(),
+            lifecycle_status: lifecycle_status.to_string(),
+            state: state.to_string(),
+            state_evidence: vec![format!("bfl-{}-{}", line.token, line.generation)],
+            expected_boundary: None,
+            uncertainty: crate::model::exposure::Uncertainty {
+                alias_unknown: false,
+                reuse_unknown: line.pre_existing,
+                loss_unknown: loss,
+                events_missed: false,
+            },
+        });
+        detail.push(BufferLine {
+            token: line.token,
+            generation: line.generation,
+            ino: line.ino,
+            heap_tag: line.heap_tag,
+            size_bytes: line.size_bytes,
+            state: state.to_string(),
+            born: line.born && !loss,
+            confirmed: line.confirmed && !loss,
+            birth_ordinal: line.birth_ordinal,
+        });
+    }
+    let mut edge_detail: Vec<EdgeLine> = Vec::new();
+    let mut ekeys: Vec<u64> = edge_lines.keys().copied().collect();
+    ekeys.sort();
+    for key in ekeys {
+        let edge = &edge_lines[&key];
+        let state = if loss {
+            "unknown"
+        } else if edge.detached {
+            "detached"
+        } else if edge.mapped {
+            "mapped"
+        } else {
+            "attached"
+        };
+        edge_detail.push(EdgeLine {
+            edge_token: edge.edge_token,
+            obj_token: edge.obj_token,
+            obj_gen: edge.obj_gen,
+            is_dynamic: edge.is_dynamic,
+            state: state.to_string(),
+            attach_ordinal: edge.attach_ordinal,
+        });
+    }
+    ResolvedBuffers {
+        objects,
+        facts,
+        lines: detail,
+        edges: edge_detail,
+        unlinked,
+        dropped_out_of_window: dropped,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_buffer(
+    obs: &BufferObservation,
+    input: &BuffersInput,
+    loss: bool,
+    confirmed_exports: &HashSet<u64>,
+    confirmed_fds: &HashSet<u64>,
+    lines: &mut HashMap<(u64, u64), LineAccum>,
+    lines_by_ino: &mut HashMap<u64, (u64, u64)>,
+    unlinked: &mut Vec<UnlinkedBufferUse>,
+    push_fact: &mut dyn FnMut(ExposureFact),
+) {
+    let quality = fact_quality(loss, input.close_ok);
+    // Line lookup by `ino` with the wire identity verified
+    // exact: a mismatch is an unknown sample, never a merge.
+    let line_key = lines_by_ino.get(&obs.ino).copied();
+    let line_matches = match line_key {
+        Some(key) => obs.token == 0 || key == (obs.token, obs.generation),
+        None => false,
+    };
+    match obs.kind {
+        MV_BF_IOCTL_ALLOC => {
+            // No classifier row: the ioctl is the alloc
+            // request leg of the C3 triple, never a verdict
+            // of its own. Failed ioctls (result -1) prove no
+            // object; successful ones join through C3.
+        }
+        MV_BF_EXPORT => {
+            if obs.token == 0 || loss {
+                push_fact(buffer_fact(
+                    obs,
+                    "unknown",
+                    None,
+                    input.close_ok,
+                    &quality,
+                ));
+                if obs.token != 0 {
+                    ensure_line(lines, lines_by_ino, obs, false);
+                }
+                return;
+            }
+            if obs.heap_tag != 1 {
+                // C2: tag-0 export. The line exists (later
+                // events join by `ino`) but its origin stays
+                // UNKNOWN, never positive.
+                ensure_line(lines, lines_by_ino, obs, false);
+                push_fact(buffer_fact(
+                    obs,
+                    "unknown-origin",
+                    Some((obs.token, obs.generation)),
+                    input.close_ok,
+                    &quality,
+                ));
+                return;
+            }
+            match line_key {
+                Some(key) if key == (obs.token, obs.generation) => {
+                    // C23: double-export of a live row. A live
+                    // observation, never a bump.
+                    push_fact(buffer_fact(
+                        obs,
+                        "live-observation",
+                        Some(key),
+                        input.close_ok,
+                        &quality,
+                    ));
+                }
+                _ => {
+                    // C1: birth. Same-token gen+1 and fresh
+                    // tokens both land here; the probe mints
+                    // per the frozen reuse rules.
+                    let confirmed = confirmed_exports.contains(&obs.ordinal);
+                    let line = ensure_line(lines, lines_by_ino, obs, true);
+                    line.confirmed = confirmed;
+                    push_fact(buffer_fact(
+                        obs,
+                        "born",
+                        Some((obs.token, obs.generation)),
+                        input.close_ok,
+                        &quality,
+                    ));
+                }
+            }
+        }
+        MV_BF_FD_INSTALL => {
+            if loss || !confirmed_fds.contains(&obs.ordinal) {
+                // C4: unjoined fd-install. The counted
+                // unlinked sample never merges.
+                unlinked.push(UnlinkedBufferUse {
+                    kind: obs.kind,
+                    ino: obs.ino,
+                    provenance: String::new(),
+                    ordinal: obs.ordinal,
+                });
+                push_fact(buffer_fact(
+                    obs,
+                    "unknown-unjoined-fd",
+                    None,
+                    input.close_ok,
+                    &quality,
+                ));
+                return;
+            }
+            // C3: the triple joined. Heap path proven.
+            push_fact(buffer_fact(
+                obs,
+                "alloc-confirmed",
+                Some((obs.token, obs.generation)),
+                input.close_ok,
+                &quality,
+            ));
+        }
+        MV_BF_MMAP => {
+            if obs.token == 0 || !line_matches || loss {
+                if obs.pre_existing && obs.token != 0 {
+                    // C7: use-before-export. The probe minted
+                    // the pre-existing line (bit0); userside
+                    // keeps it with unknown size.
+                    ensure_line(lines, lines_by_ino, obs, false);
+                    push_fact(buffer_fact(
+                        obs,
+                        "use-unknown",
+                        Some((obs.token, obs.generation)),
+                        input.close_ok,
+                        &quality,
+                    ));
+                    return;
+                }
+                unlinked.push(UnlinkedBufferUse {
+                    kind: obs.kind,
+                    ino: obs.ino,
+                    provenance: String::new(),
+                    ordinal: obs.ordinal,
+                });
+                push_fact(buffer_fact(
+                    obs,
+                    "unknown-unlinked-use",
+                    None,
+                    input.close_ok,
+                    &quality,
+                ));
+                return;
+            }
+            // C5/C6: the result bit is the verdict (mmap≠success).
+            let verdict = if obs.result == 0 {
+                "use-observed"
+            } else {
+                "use-failed"
+            };
+            push_fact(buffer_fact(
+                obs,
+                verdict,
+                Some((obs.token, obs.generation)),
+                input.close_ok,
+                &quality,
+            ));
+        }
+        MV_BF_RELEASE => {
+            if obs.token == 0 || !line_matches || loss {
+                // C9: release on unknown `ino`. Unlinked;
+                // never a line, never a zero.
+                unlinked.push(UnlinkedBufferUse {
+                    kind: obs.kind,
+                    ino: obs.ino,
+                    provenance: String::new(),
+                    ordinal: obs.ordinal,
+                });
+                push_fact(buffer_fact(
+                    obs,
+                    "unknown-unlinked-release",
+                    None,
+                    input.close_ok,
+                    &quality,
+                ));
+                return;
+            }
+            // C8: release is the kernel's own last-ref
+            // verdict. Open edges do not block it; the line
+            // goes terminal and stays kept.
+            if let Some(line) = lines.get_mut(&(obs.token, obs.generation)) {
+                line.released = true;
+            }
+            push_fact(buffer_fact(
+                obs,
+                "released",
+                Some((obs.token, obs.generation)),
+                input.close_ok,
+                &quality,
+            ));
+        }
+        MV_BF_GET => {
+            if obs.token == 0 || !line_matches || loss {
+                if obs.pre_existing && obs.token != 0 {
+                    // C11: get mirrors C7.
+                    ensure_line(lines, lines_by_ino, obs, false);
+                    push_fact(buffer_fact(
+                        obs,
+                        "use-unknown",
+                        Some((obs.token, obs.generation)),
+                        input.close_ok,
+                        &quality,
+                    ));
+                    return;
+                }
+                unlinked.push(UnlinkedBufferUse {
+                    kind: obs.kind,
+                    ino: obs.ino,
+                    provenance: String::new(),
+                    ordinal: obs.ordinal,
+                });
+                push_fact(buffer_fact(
+                    obs,
+                    "unknown-unlinked-use",
+                    None,
+                    input.close_ok,
+                    &quality,
+                ));
+                return;
+            }
+            // C10: importer ref observed (kernel-side only).
+            push_fact(buffer_fact(
+                obs,
+                "importer-ref",
+                Some((obs.token, obs.generation)),
+                input.close_ok,
+                &quality,
+            ));
+        }
+        MV_BF_PUT => {
+            if obs.token == 0 || !line_matches || loss {
+                // C12: put on unknown `ino`. Unlinked.
+                unlinked.push(UnlinkedBufferUse {
+                    kind: obs.kind,
+                    ino: obs.ino,
+                    provenance: String::new(),
+                    ordinal: obs.ordinal,
+                });
+                push_fact(buffer_fact(
+                    obs,
+                    "unknown-unlinked-put",
+                    None,
+                    input.close_ok,
+                    &quality,
+                ));
+                return;
+            }
+            // C10: importer ref observed (kernel-side only).
+            push_fact(buffer_fact(
+                obs,
+                "importer-ref",
+                Some((obs.token, obs.generation)),
+                input.close_ok,
+                &quality,
+            ));
+        }
+        _ => {}
+    }
+}
+
+/// Ensure the object line for one minted observation: insert
+/// when absent (birth flag marks C1), refresh the `ino` index
+/// to the newest lineage.
+fn ensure_line<'a>(
+    lines: &'a mut HashMap<(u64, u64), LineAccum>,
+    lines_by_ino: &mut HashMap<u64, (u64, u64)>,
+    obs: &BufferObservation,
+    born: bool,
+) -> &'a mut LineAccum {
+    let key = (obs.token, obs.generation);
+    lines_by_ino.insert(obs.ino, key);
+    lines.entry(key).or_insert_with(|| LineAccum {
+        token: obs.token,
+        generation: obs.generation,
+        ino: obs.ino,
+        heap_tag: obs.heap_tag,
+        size_bytes: None,
+        born,
+        confirmed: false,
+        released: false,
+        pre_existing: obs.pre_existing,
+        birth_ordinal: obs.ordinal,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_edge(
+    obs: &EdgeObservation,
+    input: &BuffersInput,
+    loss: bool,
+    lines: &mut HashMap<(u64, u64), LineAccum>,
+    lines_by_ino: &mut HashMap<u64, (u64, u64)>,
+    edge_lines: &mut HashMap<u64, EdgeAccum>,
+    unlinked: &mut Vec<UnlinkedBufferUse>,
+    push_fact: &mut dyn FnMut(ExposureFact),
+) {
+    let quality = fact_quality(loss, input.close_ok);
+    match obs.kind {
+        MV_BF_ATTACH => {
+            if loss || obs.edge_token == 0 {
+                unlinked.push(UnlinkedBufferUse {
+                    kind: obs.kind,
+                    ino: obs.ino,
+                    provenance: String::new(),
+                    ordinal: obs.ordinal,
+                });
+                push_fact(edge_fact(obs, "unknown", input.close_ok, &quality));
+                return;
+            }
+            // C15: attach on unknown `ino` mints the
+            // pre-existing line (bit0) and still attaches.
+            let line_key = lines_by_ino.get(&obs.ino).copied();
+            let known = match line_key {
+                Some(key) => key == (obs.token, obs.generation),
+                None => false,
+            };
+            if !known {
+                let key = (obs.token, obs.generation);
+                lines_by_ino.insert(obs.ino, key);
+                lines.entry(key).or_insert_with(|| LineAccum {
+                    token: obs.token,
+                    generation: obs.generation,
+                    ino: obs.ino,
+                    heap_tag: obs.heap_tag,
+                    size_bytes: None,
+                    born: false,
+                    confirmed: false,
+                    released: false,
+                    pre_existing: true,
+                    birth_ordinal: obs.ordinal,
+                });
+            }
+            // The window-level exhaustion rule: a clear dynamic
+            // bit under pending-table exhaustion may mean a
+            // dropped enrichment rather than a static attach,
+            // so clear-bit rows resolve UNKNOWN, never static.
+            // A set bit proves consumption and still attaches.
+            if !obs.dynamic && input.edge_exhaustion {
+                unlinked.push(UnlinkedBufferUse {
+                    kind: obs.kind,
+                    ino: obs.ino,
+                    provenance: "edge_exhaustion_window".to_string(),
+                    ordinal: obs.ordinal,
+                });
+                push_fact(edge_fact(
+                    obs,
+                    "unknown-edge-exhaustion",
+                    input.close_ok,
+                    &quality,
+                ));
+                return;
+            }
+            edge_lines.insert(
+                obs.edge_token,
+                EdgeAccum {
+                    edge_token: obs.edge_token,
+                    obj_token: obs.token,
+                    obj_gen: obs.generation,
+                    is_dynamic: obs.dynamic,
+                    mapped: false,
+                    detached: false,
+                    attach_ordinal: obs.ordinal,
+                },
+            );
+            // C13/C14/C15: attach≠transfer, no ownership claim.
+            let verdict = if obs.dynamic {
+                "edge-attached-dynamic"
+            } else if known {
+                "edge-attached"
+            } else {
+                "edge-attached-pre-existing"
+            };
+            push_fact(edge_fact(obs, verdict, input.close_ok, &quality));
+        }
+        MV_BF_DETACH => {
+            let live = match edge_lines.get(&obs.edge_token) {
+                Some(edge) if obs.edge_token != 0 && !edge.detached => true,
+                _ => false,
+            };
+            if !live || loss {
+                // C22: detach on a closed or unknown edge.
+                unlinked.push(UnlinkedBufferUse {
+                    kind: obs.kind,
+                    ino: obs.ino,
+                    provenance: "edge_without_edge".to_string(),
+                    ordinal: obs.ordinal,
+                });
+                push_fact(edge_fact(
+                    obs,
+                    "unknown-edge-without-edge",
+                    input.close_ok,
+                    &quality,
+                ));
+                return;
+            }
+            // C21: detach closes the edge terminal (kept).
+            if let Some(edge) = edge_lines.get_mut(&obs.edge_token) {
+                edge.detached = true;
+            }
+            push_fact(edge_fact(obs, "edge-detached", input.close_ok, &quality));
+        }
+        MV_BF_MAP => {
+            let live = match edge_lines.get(&obs.edge_token) {
+                Some(edge) if obs.edge_token != 0 && !edge.detached => true,
+                _ => false,
+            };
+            if !live || loss {
+                // C18: map with no edge.
+                unlinked.push(UnlinkedBufferUse {
+                    kind: obs.kind,
+                    ino: obs.ino,
+                    provenance: "edge_without_edge".to_string(),
+                    ordinal: obs.ordinal,
+                });
+                push_fact(edge_fact(
+                    obs,
+                    "unknown-edge-without-edge",
+                    input.close_ok,
+                    &quality,
+                ));
+                return;
+            }
+            // C16/C17: the result bit is the verdict
+            // (map≠success); a failed map leaves the edge
+            // unchanged.
+            if obs.result == 0 {
+                if let Some(edge) = edge_lines.get_mut(&obs.edge_token) {
+                    edge.mapped = true;
+                }
+                push_fact(edge_fact(obs, "edge-mapped", input.close_ok, &quality));
+            } else {
+                push_fact(edge_fact(obs, "edge-map-failed", input.close_ok, &quality));
+            }
+        }
+        MV_BF_UNMAP => {
+            let mapped = match edge_lines.get(&obs.edge_token) {
+                Some(edge) if obs.edge_token != 0 && edge.mapped && !edge.detached => true,
+                _ => false,
+            };
+            if !mapped || loss {
+                // C20: unmap with no (mapped) edge.
+                unlinked.push(UnlinkedBufferUse {
+                    kind: obs.kind,
+                    ino: obs.ino,
+                    provenance: "edge_without_edge".to_string(),
+                    ordinal: obs.ordinal,
+                });
+                push_fact(edge_fact(
+                    obs,
+                    "unknown-edge-without-edge",
+                    input.close_ok,
+                    &quality,
+                ));
+                return;
+            }
+            // C19: unmap returns the edge live (attached).
+            if let Some(edge) = edge_lines.get_mut(&obs.edge_token) {
+                edge.mapped = false;
+            }
+            push_fact(edge_fact(obs, "edge-unmapped", input.close_ok, &quality));
+        }
+        _ => {}
+    }
+}
+
+/// One buffer-transition fact: `offset` carries the dmabuf
+/// `ino` identity and `direction` carries the classifier
+/// verdict; sizes ride scan facts only (the wire has no
+/// size field).
+fn buffer_fact(
+    obs: &BufferObservation,
+    verdict: &str,
+    identity: Option<(u64, u64)>,
+    _close_ok: bool,
+    quality: &Quality,
+) -> ExposureFact {
+    ExposureFact {
+        evidence_id: format!("bfb-{}-{}-{}", obs.kind, obs.ino, obs.ordinal),
+        source_id: BF_SOURCE.to_string(),
+        epoch: obs.epoch,
+        operation_id: format!("op-bf-{}", obs.ordinal),
+        parent_operation_id: absent_token(),
+        kind: BF_FACT_BUFFER_TRANSITION.to_string(),
+        direction: verdict.to_string(),
+        object_token: match identity {
+            Some((token, _)) => present_token(token_handle(token)),
+            None => absent_token(),
+        },
+        generation: identity.map(|(_, generation)| generation).unwrap_or(0),
+        offset: obs.ino,
+        length_bytes: 0,
+        native_result: Some(i64::from(obs.result)),
+        native_result_reason: String::new(),
+        caller_class: BF_CALLER_UNOBSERVED.to_string(),
+        peer_class: "none-observed".to_string(),
+        clock_domain: "guest_monotonic_active".to_string(),
+        observed_start: obs.entry_ns,
+        observed_end: obs.exit_ns,
+        observed_uncertainty: obs.exit_ns.saturating_sub(obs.entry_ns),
+        semantics: "result".to_string(),
+        quality: quality.clone(),
+    }
+}
+
+/// One buffer-edge-transition fact: `offset` carries the
+/// dmabuf `ino` identity, `object_token` carries the edge
+/// token, and `direction` carries the classifier verdict.
+fn edge_fact(
+    obs: &EdgeObservation,
+    verdict: &str,
+    _close_ok: bool,
+    quality: &Quality,
+) -> ExposureFact {
+    ExposureFact {
+        evidence_id: format!("bfe-{}-{}-{}", obs.kind, obs.ino, obs.ordinal),
+        source_id: BF_SOURCE.to_string(),
+        epoch: obs.epoch,
+        operation_id: format!("op-bfe-{}", obs.ordinal),
+        parent_operation_id: absent_token(),
+        kind: BF_FACT_EDGE_TRANSITION.to_string(),
+        direction: verdict.to_string(),
+        object_token: if obs.edge_token == 0 {
+            absent_token()
+        } else {
+            present_token(format!("edge-{}", obs.edge_token))
+        },
+        generation: obs.generation,
+        offset: obs.ino,
+        length_bytes: 0,
+        native_result: Some(i64::from(obs.result)),
+        native_result_reason: String::new(),
+        caller_class: BF_CALLER_UNOBSERVED.to_string(),
+        peer_class: "none-observed".to_string(),
+        clock_domain: "guest_monotonic_active".to_string(),
+        observed_start: obs.entry_ns,
+        observed_end: obs.exit_ns,
+        observed_uncertainty: obs.exit_ns.saturating_sub(obs.entry_ns),
+        semantics: "result".to_string(),
+        quality: quality.clone(),
+    }
+}
+
+/// One buffer-scan-agreement fact: `offset` carries the
+/// `ino`, `length_bytes` carries the live scan size, and
+/// `direction` carries the scan verdict.
+fn scan_fact(
+    verdict: &str,
+    ino: u64,
+    size: u64,
+    identity: Option<(u64, u64)>,
+    epoch: u64,
+    ordinal: u64,
+    window_start_ns: u64,
+    window_end_ns: u64,
+    quality: &Quality,
+) -> ExposureFact {
+    ExposureFact {
+        evidence_id: format!("bfs-{verdict}-{ino}-{ordinal}"),
+        source_id: BF_SOURCE.to_string(),
+        epoch,
+        operation_id: format!("op-bfs-{ordinal}"),
+        parent_operation_id: absent_token(),
+        kind: BF_FACT_SCAN_AGREEMENT.to_string(),
+        direction: verdict.to_string(),
+        object_token: match identity {
+            Some((token, _)) => present_token(token_handle(token)),
+            None => absent_token(),
+        },
+        generation: identity.map(|(_, generation)| generation).unwrap_or(0),
+        offset: ino,
+        length_bytes: size,
+        native_result: Some(0),
+        native_result_reason: String::new(),
+        caller_class: BF_CALLER_UNOBSERVED.to_string(),
+        peer_class: "none-observed".to_string(),
+        clock_domain: "guest_monotonic_active".to_string(),
+        observed_start: window_start_ns,
+        observed_end: window_end_ns
+            .saturating_sub(1)
+            .max(window_start_ns),
+        observed_uncertainty: window_end_ns.saturating_sub(window_start_ns),
+        semantics: "inventory".to_string(),
+        quality: quality.clone(),
+    }
+}
+
+fn classify_scans(
+    input: &BuffersInput,
+    loss: bool,
+    lines: &mut HashMap<(u64, u64), LineAccum>,
+    facts: &mut Vec<ExposureFact>,
+) {
+    let quality = fact_quality(loss || input.scan_failed, input.close_ok);
+    // Only complete, parse-clean scans participate: truncated
+    // (C28) and parse-failed (C29) scans resolve whole-scan
+    // UNKNOWN and never agree or disagree.
+    let mut usable: Vec<&ScanInput> = Vec::new();
+    for (index, scan) in input.scans.iter().enumerate() {
+        if !scan.complete {
+            facts.push(scan_fact(
+                "scan-truncated-unknown",
+                0,
+                0,
+                None,
+                0,
+                index as u64,
+                input.window_start_ns,
+                input.window_end_ns,
+                &quality,
+            ));
+            continue;
+        }
+        if scan.dropped_lines != 0 {
+            facts.push(scan_fact(
+                "scan-parse-failed-unknown",
+                0,
+                0,
+                None,
+                0,
+                index as u64,
+                input.window_start_ns,
+                input.window_end_ns,
+                &quality,
+            ));
+            continue;
+        }
+        usable.push(scan);
+    }
+    // Scan rows inherit the scan window (the capture window
+    // for every scan): per-`ino` agreement below.
+    let mut seen_ino: HashSet<u64> = HashSet::new();
+    for (index, scan) in usable.iter().enumerate() {
+        for row in &scan.rows {
+            seen_ino.insert(row.ino);
+            let line_key = lines
+                .iter()
+                .find(|(_, line)| line.ino == row.ino)
+                .map(|(key, _)| *key);
+            match line_key {
+                None => {
+                    // C25: scan-only `ino`. Typed unknown,
+                    // never merged.
+                    facts.push(scan_fact(
+                        "scan-only",
+                        row.ino,
+                        row.size,
+                        None,
+                        0,
+                        (index * 1_000_000 + facts.len()) as u64,
+                        input.window_start_ns,
+                        input.window_end_ns,
+                        &quality,
+                    ));
+                }
+                Some(key) => {
+                    let (token, generation, heap_tag, size_bytes, released) = {
+                        let line = &lines[&key];
+                        (
+                            line.token,
+                            line.generation,
+                            line.heap_tag,
+                            line.size_bytes,
+                            line.released,
+                        )
+                    };
+                    let agrees = token == row.token
+                        && generation == row.generation
+                        && heap_tag == row.tag;
+                    // Size consistency across scans: dmabuf
+                    // sizes are immutable, so a second size
+                    // for the same lineage must match.
+                    let size_ok = match size_bytes {
+                        Some(size) => size == row.size,
+                        None => true,
+                    };
+                    if !agrees || !size_ok {
+                        facts.push(scan_fact(
+                            "unknown-scan-mismatch",
+                            row.ino,
+                            row.size,
+                            None,
+                            0,
+                            (index * 1_000_000 + facts.len()) as u64,
+                            input.window_start_ns,
+                            input.window_end_ns,
+                            &quality,
+                        ));
+                        continue;
+                    }
+                    if let Some(line) = lines.get_mut(&key) {
+                        line.size_bytes = Some(row.size);
+                    }
+                    if released {
+                        // C27: identity agrees on a terminal
+                        // line. No state change, never re-lives.
+                        facts.push(scan_fact(
+                            "scan-agree-terminal",
+                            row.ino,
+                            row.size,
+                            Some(key),
+                            0,
+                            (index * 1_000_000 + facts.len()) as u64,
+                            input.window_start_ns,
+                            input.window_end_ns,
+                            &quality,
+                        ));
+                    } else {
+                        // C24: scan agrees (identity plus tag;
+                        // the scan size becomes authoritative
+                        // because the wire carries no size).
+                        facts.push(scan_fact(
+                            "scan-agree",
+                            row.ino,
+                            row.size,
+                            Some(key),
+                            0,
+                            (index * 1_000_000 + facts.len()) as u64,
+                            input.window_start_ns,
+                            input.window_end_ns,
+                            &quality,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    // C26: a live line missing from every complete scan
+    // disagrees (never auto-releases). Truncated, failed,
+    // and absent scans leave unscanned lines UNKNOWN, never
+    // disagreeing; loss voids even the disagreement.
+    if usable.is_empty() || loss {
+        return;
+    }
+    let mut keys: Vec<(u64, u64)> = lines.keys().copied().collect();
+    keys.sort();
+    for key in keys {
+        let line = &lines[&key];
+        if line.released || seen_ino.contains(&line.ino) {
+            continue;
+        }
+        facts.push(scan_fact(
+            "scan-disagree",
+            line.ino,
+            0,
+            Some(key),
+            0,
+            facts.len() as u64,
+            input.window_start_ns,
+            input.window_end_ns,
+            &quality,
+        ));
+    }
+}
+
+

@@ -203,6 +203,69 @@ pub fn dma_specs() -> Vec<AttachSpec> {
     ]
 }
 
+/// Buffers-channel specs: exits before entries globally, so no entry
+/// can strand an operation its exit never sees; tracepoints after
+/// fentry/fexit. The snapshot iterator (`mv_bf_iter` on `dmabuf`)
+/// attaches last through the dedicated iterator loader, not through
+/// these specs.
+pub fn buffers_specs() -> Vec<AttachSpec> {
+    vec![
+        AttachSpec::new(
+            "mv_bf_ioctl_exit",
+            AttachKind::FExit,
+            "dma_heap_ioctl",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_bf_mmap_exit",
+            AttachKind::FExit,
+            "dma_buf_mmap_internal",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_bf_release_exit",
+            AttachKind::FExit,
+            "dma_buf_release",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_bf_map_exit",
+            AttachKind::FExit,
+            "dma_buf_map_attachment",
+            "",
+        ),
+        AttachSpec::new(
+            "mv_bf_unmap_exit",
+            AttachKind::FExit,
+            "dma_buf_unmap_attachment",
+            "",
+        ),
+        AttachSpec::new("mv_bf_attach_exit", AttachKind::FExit, "dma_buf_attach", ""),
+        AttachSpec::new(
+            "mv_bf_ioctl_enter",
+            AttachKind::FEntry,
+            "dma_heap_ioctl",
+            "",
+        ),
+        AttachSpec::new("mv_bf_detach_enter", AttachKind::FEntry, "dma_buf_detach", ""),
+        AttachSpec::new("mv_tp_export", AttachKind::Tracepoint, "dma_buf", "dma_buf_export"),
+        AttachSpec::new("mv_tp_fd", AttachKind::Tracepoint, "dma_buf", "dma_buf_fd"),
+        AttachSpec::new("mv_tp_get", AttachKind::Tracepoint, "dma_buf", "dma_buf_get"),
+        AttachSpec::new("mv_tp_put", AttachKind::Tracepoint, "dma_buf", "dma_buf_put"),
+        AttachSpec::new(
+            "mv_tp_dyn_attach",
+            AttachKind::Tracepoint,
+            "dma_buf",
+            "dma_buf_dynamic_attach",
+        ),
+    ]
+}
+
+/// Buffers iterator program name in the object.
+pub const BUFFERS_ITER_PROGRAM: &str = "mv_bf_iter";
+/// Buffers iterator attach target (`bpf_iter_<target>`).
+pub const BUFFERS_ITER_TARGET: &str = "dmabuf";
+
 /// Multi-channel attach order, inner channels first: copies execute inside
 /// map, sync, and unmap, so the copy hooks are live before any outer hook
 /// can fire.

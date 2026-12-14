@@ -52,6 +52,10 @@ path = "src/bin/lifetimes.rs"
 name = "memveil-ebpf-dma"
 path = "src/bin/dma.rs"
 
+[[bin]]
+name = "memveil-ebpf-buffers"
+path = "src/bin/shared_buffers.rs"
+
 [profile.release]
 panic = "abort"
 lto = true

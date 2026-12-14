@@ -78,11 +78,11 @@ pub fn exe_root(exe_path: &str) -> String {
 
 /// Embedded Aya ELF bytes for one channel, or None.
 ///
-/// The seven channel objects compile into the binary
+/// The eight channel objects compile into the binary
 /// through the `DEP_MEMVEIL_EBPF_<CH>_PATH` build contract;
 /// `kind` is `attempt`, `lifecycle`, `copy`, `journal`,
-/// `direct-map`, `lifetimes`, or `dma`. Anything else has
-/// no artifact.
+/// `direct-map`, `lifetimes`, `dma`, or `buffers`. Anything
+/// else has no artifact.
 pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
     match kind {
         "attempt" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH"))),
@@ -92,6 +92,7 @@ pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
         "direct-map" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_PATH"))),
         "lifetimes" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFETIMES_PATH"))),
         "dma" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_DMA_PATH"))),
+        "buffers" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_BUFFERS_PATH"))),
         _ => None,
     }
 }
@@ -103,7 +104,8 @@ pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
 /// the bytes the runtime serves — the identity the packager
 /// binds inspection copies to. `kind` is `attempt`,
 /// `lifecycle`, `copy`, `journal`, `direct-map`,
-/// `lifetimes`, or `dma`; anything else has no artifact.
+/// `lifetimes`, `dma`, or `buffers`; anything else has no
+/// artifact.
 pub fn embedded_digest(kind: &str) -> Option<&'static str> {
     match kind {
         "attempt" => Some(env!("DEP_MEMVEIL_EBPF_ATTEMPT_DIGEST")),
@@ -113,12 +115,13 @@ pub fn embedded_digest(kind: &str) -> Option<&'static str> {
         "direct-map" => Some(env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_DIGEST")),
         "lifetimes" => Some(env!("DEP_MEMVEIL_EBPF_LIFETIMES_DIGEST")),
         "dma" => Some(env!("DEP_MEMVEIL_EBPF_DMA_DIGEST")),
+        "buffers" => Some(env!("DEP_MEMVEIL_EBPF_BUFFERS_DIGEST")),
         _ => None,
     }
 }
 
 /// (channel, digest) rows in channel order for `--embedded-manifest`.
-pub fn embedded_manifest() -> [(&'static str, &'static str); 7] {
+pub fn embedded_manifest() -> [(&'static str, &'static str); 8] {
     [
         ("attempt", env!("DEP_MEMVEIL_EBPF_ATTEMPT_DIGEST")),
         ("lifecycle", env!("DEP_MEMVEIL_EBPF_LIFECYCLE_DIGEST")),
@@ -127,6 +130,7 @@ pub fn embedded_manifest() -> [(&'static str, &'static str); 7] {
         ("direct-map", env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_DIGEST")),
         ("lifetimes", env!("DEP_MEMVEIL_EBPF_LIFETIMES_DIGEST")),
         ("dma", env!("DEP_MEMVEIL_EBPF_DMA_DIGEST")),
+        ("buffers", env!("DEP_MEMVEIL_EBPF_BUFFERS_DIGEST")),
     ]
 }
 
@@ -243,6 +247,7 @@ mod tests {
             "direct-map",
             "lifetimes",
             "dma",
+            "buffers",
         ] {
             assert_eq!(discover_object(kind, "", false, EXE), "");
             assert!(embedded_object(kind).is_some(), "kind {kind}");
@@ -258,7 +263,7 @@ mod tests {
 
     #[test]
     fn embedded_artifacts_are_bpf_objects() {
-        // Re-verifies the build artifact contract: seven
+        // Re-verifies the build artifact contract: eight
         // embedded ELFs, EM_BPF machine.
         for kind in [
             "attempt",
@@ -268,6 +273,7 @@ mod tests {
             "direct-map",
             "lifetimes",
             "dma",
+            "buffers",
         ] {
             let bytes = embedded_object(kind).expect("channel embedded");
             assert!(!bytes.is_empty(), "kind {kind}");
@@ -282,7 +288,7 @@ mod tests {
         // The binding is exact: each baked digest must equal
         // the SHA-256 of the bytes `embedded_object` serves
         // for that channel, and the manifest must carry the
-        // same seven rows in channel order.
+        // same eight rows in channel order.
         let manifest = embedded_manifest();
         assert_eq!(
             manifest.map(|row| row.0),
@@ -293,7 +299,8 @@ mod tests {
                 "journal",
                 "direct-map",
                 "lifetimes",
-                "dma"
+                "dma",
+                "buffers"
             ]
         );
         for (channel, digest) in manifest {
