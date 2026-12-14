@@ -3,7 +3,7 @@
 """Self-tests for the committed shared-buffers campaign judge.
 
 Each workload's synthetic baseline judges PASS, and each
-retained wrong-holder mutant M1-M6 judges FAIL with its
+retained wrong-holder mutant M1-M12 judges FAIL with its
 frozen kill assertion. Baselines mirror shipping ledger
 shapes (evidence handles, verdict vocabulary, quality
 blocks) without a guest.
@@ -57,9 +57,10 @@ def buf(kind_num, ino, ordinal, verdict, token=None,
     return fact
 
 
-def edge(kind_num, ino, ordinal, verdict, token, entry=100):
+def edge(kind_num, ino, ordinal, verdict, token, entry=100,
+         generation=1):
     fact = make_fact(judge.KIND_EDGE, ino, ordinal, verdict,
-                     token, 0, entry)
+                     token, generation, entry)
     fact["evidence_id"] = "bfe-%d-%d-%d" % (kind_num, ino,
                                             ordinal)
     return fact
@@ -227,8 +228,12 @@ def baseline_w4():
         ordinal += 1
     for round in range(3):
         for token, ino in (("tok-1", INO_A), ("tok-2", INO_B)):
-            facts.append(scan(ino, ordinal, "scan-agree",
-                              token, 1, 200 + round * 20))
+            # Production scan ordinals carry the scan index
+            # (index * 1000000 + row), which the per-scan
+            # cardinality check decodes.
+            facts.append(scan(ino, round * 1000000 + ordinal,
+                              "scan-agree", token, 1,
+                              200 + round * 20))
             ordinal += 1
     for token, ino in (("tok-1", INO_A), ("tok-2", INO_B)):
         facts.append(buf(judge.K_RELEASE, ino, ordinal,
@@ -418,7 +423,9 @@ BASELINES = {"w1": baseline_w1, "w2": baseline_w2,
 
 # Mutant -> workload whose baseline feeds it.
 MUTANT_WORKLOADS = {"M1": "w1", "M2": "w4", "M3": "w2",
-                    "M4": "w1", "M5": "w4", "M6": "w3"}
+                    "M4": "w1", "M5": "w4", "M6": "w3",
+                    "M7": "w2", "M8": "w2", "M9": "wpre",
+                    "M10": "wpre", "M11": "w4", "M12": "w1"}
 
 
 def test_baselines_pass():
@@ -627,15 +634,18 @@ def test_w2_rejects_static_oracle():
                for f in judgment.failures), judgment.failures
 
 
-def test_m1_first_close_shape_fails_last_use_only():
-    # The frozen M1 (release at the first-close position,
-    # between the two uses) fails the last-use leg while
-    # the first-use pair still passes.
+def test_m1_first_close_shape_fails_both_ordering_legs():
+    # The frozen M1 (release at the literal first-close
+    # witness stamp) fails both the last-use leg and the
+    # close-stamp leg, while the first-use pair still
+    # passes.
     session, facts, witness, oracle, tracefs = baseline_w1()
     judgment = judge.judge("w1", session, facts, witness,
                            oracle, tracefs, "M1")
     assert not judgment.passed()
     assert any(f.startswith("order-last-use-before-release")
+               for f in judgment.failures), judgment.failures
+    assert any(f.startswith("release-after-last-close-stamp")
                for f in judgment.failures), judgment.failures
     assert not any(f.startswith("order-kind-4-before-5")
                    for f in judgment.failures), \
@@ -729,9 +739,51 @@ def test_release_close_stamp_comparison_has_teeth():
                for f in judgment.failures), judgment.failures
 
 
+def test_m7_m8_kill_static_mirror():
+    # The edge-tuple mutants kill the static mirror with
+    # the same assertions as the dynamic leg.
+    for mutant, kill in (("M7", "exact-edge-tuple"),
+                         ("M8", "exact-edge-generation")):
+        session, facts, witness, oracle, tracefs = \
+            baseline_w2s()
+        judgment = judge.judge("w2s", session, facts,
+                               witness, oracle, tracefs,
+                               mutant)
+        assert not judgment.passed(), mutant
+        assert any(f.startswith(kill)
+                   for f in judgment.failures), \
+            "%s: %s" % (mutant, judgment.failures)
+
+
+def test_m12_kills_any_workload():
+    # A missing buffers source row reads as loss on every
+    # workload, not just the pinned one.
+    session, facts, witness, oracle, tracefs = baseline_w4()
+    judgment = judge.judge("w4", session, facts, witness,
+                           oracle, tracefs, "M12")
+    assert not judgment.passed()
+    assert any(f.startswith("loss-free")
+               for f in judgment.failures), judgment.failures
+
+
+def test_m11_keeps_six_count():
+    # Six copies of one agreement keep the bare six-count:
+    # only the per-scan cardinality check sees the mutant.
+    session, facts, witness, oracle, tracefs = baseline_w4()
+    judgment = judge.judge("w4", session, facts, witness,
+                           oracle, tracefs, "M11")
+    assert not judgment.passed()
+    assert any(f.startswith("w4-per-scan-cardinality")
+               for f in judgment.failures), judgment.failures
+    assert not any(f.startswith("w4-six-agreements")
+                   for f in judgment.failures), \
+        judgment.failures
+
+
 def test_no_auto_release_direct():
-    # The C26 negative runs as a direct helper check: no
-    # workload disagrees by design, so no workload feeds it.
+    # The scan-absence negative runs as a direct helper
+    # check: no workload disagrees by design, so no
+    # workload feeds it.
     facts = [scan(INO_A, 9, "scan-disagree", "tok-1", 1)]
     live = make_session([make_object("tok-1", 1, "live")])
     judgment = judge.Judgment()

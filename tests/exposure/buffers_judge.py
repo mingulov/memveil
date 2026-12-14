@@ -17,7 +17,7 @@ transformations, and each must FAIL the judged run (see
 Usage:
     buffers_judge.py <w1|w2|w2s|w3|w4|w5|w6|wpre> --session S \\
         --events E --witness W --tracefs T [--oracle O] \\
-        [--mutant M1..M6]
+        [--mutant M1..M12]
 
 Exit 0 judges PASS; exit 1 judges FAIL with reasons on stdout.
 """
@@ -27,7 +27,7 @@ import os
 import re
 import sys
 
-JUDGE_VERSION = "0.4.1-b6.3"
+JUDGE_VERSION = "0.4.1-b6.4"
 
 SOURCE = "heap-dmabuf-objects"
 KIND_BUFFER = "buffer-transition"
@@ -260,15 +260,25 @@ def parse_tracefs(path):
 
 
 def session_loss(session):
-    """True when the buffers source row reports loss or a refusal."""
+    """True when the buffers source row reports loss or a refusal.
+
+    The complete source row is required: a session with no
+    buffers row at all, or a row without the full
+    five-channel quality block, reads as loss, never as
+    loss-free.
+    """
     exposure = session.get("exposure", {})
+    seen = False
     for source in exposure.get("sources", []):
         if source.get("source_id", source.get("source", "")) != SOURCE:
             continue
+        seen = True
         if source.get("status") not in ("available",):
             return True
         quality = source.get("quality", [])
         if not isinstance(quality, list):
+            return True
+        if len(quality) != 5:
             return True
         for channel in quality:
             loss = channel.get("loss")
@@ -276,7 +286,7 @@ def session_loss(session):
                 return True
             if channel.get("status") != "complete_for_scope":
                 return True
-    return False
+    return not seen
 
 
 def check_no_loss(judgment, session):
@@ -403,6 +413,66 @@ def kinds_of(rows):
     return kinds
 
 
+def session_lineages(session):
+    """(token, generation) workload lineages from session objects."""
+    out = set()
+    for obj in session.get("exposure", {}).get("objects", []):
+        if obj.get("origin_source") == SOURCE:
+            out.add((obj.get("object_token"),
+                     _coerce_int(obj.get("generation", 0))))
+    return out
+
+
+def check_exact_object_tuples(judgment, facts, allowed, lineages):
+    """Every object row carries an exact (kind, verdict) tuple
+    on a session lineage: a failed leg or a foreign lineage
+    fails instead of hiding behind kind counts."""
+    for fact in facts:
+        if fact.get("kind") != KIND_BUFFER:
+            continue
+        _, kind, _, _ = evidence_parts(fact)
+        judgment.check(
+            "exact-object-tuple",
+            (kind, fact.get("direction")) in allowed,
+            "kind %s verdict %s" % (kind,
+                                    fact.get("direction")))
+        token = token_of(fact)
+        if token is not None:
+            judgment.check(
+                "exact-object-lineage",
+                (token, fact.get("generation", 0)) in lineages,
+                "%s gen %s outside %s"
+                % (token, fact.get("generation", 0),
+                   sorted(lineages)))
+
+
+def check_exact_edge_tuples(judgment, facts, generations,
+                            attach_verdict):
+    """Every edge row carries an exact (kind, verdict) tuple
+    on a session generation: a failed map or a row on a
+    foreign generation fails instead of hiding behind kind
+    counts."""
+    allowed = {(K_ATTACH, attach_verdict),
+               (K_MAP, "edge-mapped"),
+               (K_UNMAP, "edge-unmapped"),
+               (K_DETACH, "edge-detached")}
+    for fact in facts:
+        if fact.get("kind") != KIND_EDGE:
+            continue
+        _, kind, _, _ = evidence_parts(fact)
+        judgment.check(
+            "exact-edge-tuple",
+            (kind, fact.get("direction")) in allowed,
+            "kind %s verdict %s" % (kind,
+                                    fact.get("direction")))
+        judgment.check(
+            "exact-edge-generation",
+            fact.get("generation", 0) in generations,
+            "kind %s gen %s outside %s"
+            % (kind, fact.get("generation", 0),
+               sorted(generations)))
+
+
 def check_object_counts(judgment, token, generation, rows,
                         witness_mmaps, expect_released):
     kinds = kinds_of([r for r in rows
@@ -464,15 +534,19 @@ def check_object_ordering(judgment, token, rows):
                 "order-kind-%d-before-%d" % (before, after),
                 first[before] < first[after],
                 "%s kinds out of order" % token)
-    # The release lands after the LAST use, not just the
-    # first: a release attributed to the first close (after
-    # first use, before last use) fails here while the
-    # first-use pair above still passes.
+    # The release lands after the LAST use ends, not just
+    # after it starts: a release attributed to the first
+    # close (after first use, before last use ends) fails
+    # here while the first-use pair above still passes.
     if K_MMAP in stamps and K_RELEASE in stamps:
+        last_use_end = max(end for _, end in stamps[K_MMAP])
+        first_release_start = min(
+            start for start, _ in stamps[K_RELEASE])
         judgment.check(
             "order-last-use-before-release",
-            max(stamps[K_MMAP]) < min(stamps[K_RELEASE]),
-            "%s release before last use" % token)
+            last_use_end < first_release_start,
+            "%s release at %d vs last use end %d"
+            % (token, first_release_start, last_use_end))
 
 
 def check_edge_ordering(judgment, edge, rows):
@@ -634,6 +708,33 @@ def check_tracefs_agreement(judgment, facts, tracefs, session):
                       len(live)))
 
 
+def check_w4_scan_cardinality(judgment, facts, witness_inos):
+    """Per-scan agreement cardinality: each of the three
+    scans agrees once per held buffer. The evidence ordinal
+    carries the scan index (index * 1000000 + row), so six
+    copies of one row fail here while the bare count still
+    passes."""
+    agrees = [f for f in facts
+              if f.get("kind") == KIND_SCAN
+              and f.get("direction") == "scan-agree"]
+    by_scan = {}
+    for fact in agrees:
+        _, _, ino, ordinal = evidence_parts(fact)
+        if ordinal is None:
+            continue
+        by_scan.setdefault(ordinal // 1000000, []).append(ino)
+    judgment.check("w4-per-scan-cardinality",
+                   len(by_scan) == 3,
+                   "%d agreeing scans" % len(by_scan))
+    for index in sorted(by_scan):
+        judgment.check(
+            "w4-per-scan-cardinality",
+            sorted(by_scan[index]) == sorted(witness_inos),
+            "scan %d inos %s vs witness %s"
+            % (index, sorted(by_scan[index]),
+               sorted(witness_inos)))
+
+
 def group_by_object(facts):
     by_token = {}
     for fact in facts:
@@ -699,6 +800,19 @@ def judge_w2(session, facts, witness, oracle, tracefs):
         check_edge_counts(judgment, edge, rows, True)
         check_edge_ordering(judgment, edge, rows)
     check_edge_binding(judgment, facts)
+    lineages = session_lineages(session)
+    check_exact_object_tuples(
+        judgment, facts,
+        {(K_EXPORT, "born"),
+         (K_FD_INSTALL, "alloc-confirmed"),
+         (K_GET, "importer-ref"),
+         (K_PUT, "importer-ref"),
+         (K_RELEASE, "released")},
+        lineages)
+    check_exact_edge_tuples(
+        judgment, facts,
+        {generation for _, generation in lineages},
+        "edge-attached-dynamic")
     objects = group_by_object(facts)
     judgment.check("w2-single-object", len(objects) == 1,
                    "%d objects" % len(objects))
@@ -770,6 +884,19 @@ def judge_w2s(session, facts, witness, oracle, tracefs):
         check_edge_counts(judgment, edge, rows, True)
         check_edge_ordering(judgment, edge, rows)
     check_edge_binding(judgment, facts)
+    lineages = session_lineages(session)
+    check_exact_object_tuples(
+        judgment, facts,
+        {(K_EXPORT, "born"),
+         (K_FD_INSTALL, "alloc-confirmed"),
+         (K_GET, "importer-ref"),
+         (K_PUT, "importer-ref"),
+         (K_RELEASE, "released")},
+        lineages)
+    check_exact_edge_tuples(
+        judgment, facts,
+        {generation for _, generation in lineages},
+        "edge-attached")
     objects = group_by_object(facts)
     judgment.check("w2s-single-object", len(objects) == 1,
                    "%d objects" % len(objects))
@@ -867,6 +994,20 @@ def judge_w4(session, facts, witness, oracle, tracefs):
     # then one empty scan after release (no rows at all).
     judgment.check("w4-six-agreements", len(agrees) == 6,
                    "%d scan-agree rows" % len(agrees))
+    witness_inos = []
+    for row in witness.get("fstat", []):
+        try:
+            witness_inos.append(int(row.get("ino", "")))
+        except (TypeError, ValueError):
+            pass
+    check_w4_scan_cardinality(judgment, facts, witness_inos)
+    check_exact_object_tuples(
+        judgment, facts,
+        {(K_EXPORT, "born"),
+         (K_FD_INSTALL, "alloc-confirmed"),
+         (K_PUT, "importer-ref"),
+         (K_RELEASE, "released")},
+        session_lineages(session))
     disagrees = [f for f in scans
                  if f.get("direction") == "scan-disagree"]
     judgment.check("w4-no-disagreement", not disagrees,
@@ -1004,11 +1145,28 @@ def judge_wpre(session, facts, witness, oracle, tracefs):
             if f.get("direction") == "use-unknown"]
     judgment.check("wpre-use-observed", len(uses) >= 1,
                    "no use-unknown row")
+    mmap_uses = [f for f in uses
+                 if evidence_parts(f)[1] == K_MMAP]
+    judgment.check("wpre-mmap-witnessed", len(mmap_uses) >= 1,
+                   "no mmap-kind use row")
     releases = [f for f in facts
                 if f.get("kind") == KIND_BUFFER
                 and evidence_parts(f)[1] == K_RELEASE]
     judgment.check("wpre-single-release", len(releases) == 1,
                    "%d release facts" % len(releases))
+    for fact in releases:
+        judgment.check(
+            "wpre-release-linked",
+            fact.get("direction") == "released"
+            and token_of(fact) is not None,
+            "%s token %s" % (fact.get("direction"),
+                             token_of(fact)))
+    check_exact_object_tuples(
+        judgment, facts,
+        {(K_PUT, "unknown-unlinked-put"),
+         (K_MMAP, "use-unknown"),
+         (K_RELEASE, "released")},
+        session_lineages(session))
     edges = [f for f in facts
              if f.get("kind") == KIND_EDGE]
     judgment.check("wpre-no-edges", not edges,
@@ -1039,28 +1197,31 @@ def copy_model(session, facts):
             json.loads(json.dumps(facts)))
 
 
-def mutant_m1_first_close_release(session, facts):
-    """Release attributed to the FIRST close (kill: ordering)."""
+def mutant_m1_first_close_release(session, facts, witness):
+    """Release attributed to the FIRST close (kill: ordering).
+
+    The release lands at the literal first-close witness
+    stamp: before the last use ends and before the last
+    close, so both the last-use leg and the close-stamp leg
+    fail while first-use ordering still passes.
+    """
     session, facts = copy_model(session, facts)
-    uses = sorted((f.get("observed_start", 0),
-                   f.get("observed_end", 0))
-                  for f in facts
-                  if f.get("kind") == KIND_BUFFER
-                  and evidence_parts(f)[1] == K_MMAP)
-    assert len(uses) >= 2, "M1 needs two uses"
-    first, second = uses[0], uses[1]
+    stamps = []
+    for row in witness.get("close", []):
+        try:
+            stamps.append(int(row.get("t", "")))
+        except (TypeError, ValueError):
+            pass
+    assert stamps, "M1 needs close stamps"
+    first_close = min(stamps)
     moved = False
     for fact in facts:
         if fact.get("kind") != KIND_BUFFER:
             continue
         if evidence_parts(fact)[1] != K_RELEASE:
             continue
-        # The release lands at the first-close position:
-        # after the first use ends, before the last use
-        # ends. First-use ordering still passes; only the
-        # last-use leg sees it.
-        fact["observed_start"] = first[1]
-        fact["observed_end"] = second[1]
+        fact["observed_start"] = first_close
+        fact["observed_end"] = first_close
         moved = True
     assert moved, "M1 needs a release fact"
     return session, facts
@@ -1081,7 +1242,7 @@ def _swap_fact_ino(fact, ino_first, ino_second):
             prefix, kind_text, fact["offset"], ordinal)
 
 
-def mutant_m2_ino_swap(session, facts):
+def mutant_m2_ino_swap(session, facts, witness):
     """Ino swapped between two live objects (kill: identity)."""
     session, facts = copy_model(session, facts)
     tokens = sorted({token_of(f) for f in facts
@@ -1106,7 +1267,7 @@ def mutant_m2_ino_swap(session, facts):
     return session, facts
 
 
-def mutant_m3_drop_attach(session, facts):
+def mutant_m3_drop_attach(session, facts, witness):
     """Attach event dropped, edge unbalanced (kill: counts)."""
     session, facts = copy_model(session, facts)
     kept = [f for f in facts
@@ -1116,7 +1277,7 @@ def mutant_m3_drop_attach(session, facts):
     return session, kept
 
 
-def mutant_m4_duplicate_export(session, facts):
+def mutant_m4_duplicate_export(session, facts, witness):
     """Export duplicated without release (kill: counts)."""
     session, facts = copy_model(session, facts)
     for fact in facts:
@@ -1132,7 +1293,7 @@ def mutant_m4_duplicate_export(session, facts):
     raise AssertionError("M4 needs an export fact")
 
 
-def mutant_m5_merge_scan_row(session, facts):
+def mutant_m5_merge_scan_row(session, facts, witness):
     """Scan row merged into an event line (kill: row shape)."""
     session, facts = copy_model(session, facts)
     for fact in facts:
@@ -1142,7 +1303,7 @@ def mutant_m5_merge_scan_row(session, facts):
     raise AssertionError("M5 needs a scan fact")
 
 
-def mutant_m6_promote_udmabuf(session, facts):
+def mutant_m6_promote_udmabuf(session, facts, witness):
     """Udmabuf row promoted to tag 1 (kill: zero positives)."""
     session, facts = copy_model(session, facts)
     for fact in facts:
@@ -1159,12 +1320,111 @@ def mutant_m6_promote_udmabuf(session, facts):
     raise AssertionError("M6 needs an unminted buffer fact")
 
 
+def mutant_m7_failed_map(session, facts, witness):
+    """Map leg failed (kill: edge verdict tuples)."""
+    session, facts = copy_model(session, facts)
+    moved = False
+    for fact in facts:
+        if fact.get("kind") == KIND_EDGE \
+                and evidence_parts(fact)[1] == K_MAP:
+            fact["direction"] = "edge-map-failed"
+            moved = True
+    assert moved, "M7 needs a map fact"
+    return session, facts
+
+
+def mutant_m8_wrong_generation_edges(session, facts, witness):
+    """All edge rows moved to a foreign generation
+    (kill: edge generation)."""
+    session, facts = copy_model(session, facts)
+    moved = False
+    for fact in facts:
+        if fact.get("kind") == KIND_EDGE:
+            fact["generation"] = \
+                _coerce_int(fact.get("generation", 0)) + 8
+            moved = True
+    assert moved, "M8 needs edge facts"
+    return session, facts
+
+
+def mutant_m9_unlinked_release(session, facts, witness):
+    """Release unlinked from its lineage (kill: linked release)."""
+    session, facts = copy_model(session, facts)
+    moved = False
+    for fact in facts:
+        if fact.get("kind") == KIND_BUFFER \
+                and evidence_parts(fact)[1] == K_RELEASE:
+            fact["direction"] = "unknown-unlinked-release"
+            fact["object_token"] = {"present": False,
+                                    "value": None,
+                                    "reason": ""}
+            fact["generation"] = 0
+            moved = True
+    assert moved, "M9 needs a release fact"
+    return session, facts
+
+
+def mutant_m10_get_for_mmap_use(session, facts, witness):
+    """Mmap use rewritten as a get (kill: mmap witness)."""
+    session, facts = copy_model(session, facts)
+    moved = False
+    for fact in facts:
+        if fact.get("kind") == KIND_BUFFER \
+                and evidence_parts(fact)[1] == K_MMAP:
+            _, _, ino, ordinal = evidence_parts(fact)
+            fact["evidence_id"] = "bfb-%d-%d-%d" % (K_GET, ino,
+                                                    ordinal)
+            moved = True
+    assert moved, "M10 needs a mmap fact"
+    return session, facts
+
+
+def mutant_m11_scan_copies_of_one(session, facts, witness):
+    """Six scan agreements collapsed onto one row
+    (kill: per-scan cardinality). The bare six-count still
+    passes; only the per-scan shape sees it."""
+    session, facts = copy_model(session, facts)
+    first = None
+    for fact in facts:
+        if fact.get("kind") == KIND_SCAN \
+                and fact.get("direction") == "scan-agree":
+            if first is None:
+                first = json.loads(json.dumps(fact))
+            else:
+                fact["offset"] = first["offset"]
+                fact["evidence_id"] = first["evidence_id"]
+                fact["object_token"] = json.loads(json.dumps(
+                    first["object_token"]))
+                fact["generation"] = first["generation"]
+    assert first is not None, "M11 needs a scan-agree fact"
+    return session, facts
+
+
+def mutant_m12_drop_buffers_source(session, facts, witness):
+    """Buffers source row removed (kill: loss-free)."""
+    session, facts = copy_model(session, facts)
+    sources = session.get("exposure", {}).get("sources", [])
+    kept = [item for item in sources
+            if item.get("source_id",
+                        item.get("source", "")) != SOURCE]
+    assert len(kept) < len(sources), \
+        "M12 needs a buffers source row"
+    session["exposure"]["sources"] = kept
+    return session, facts
+
+
 MUTANTS = {"M1": mutant_m1_first_close_release,
            "M2": mutant_m2_ino_swap,
            "M3": mutant_m3_drop_attach,
            "M4": mutant_m4_duplicate_export,
            "M5": mutant_m5_merge_scan_row,
-           "M6": mutant_m6_promote_udmabuf}
+           "M6": mutant_m6_promote_udmabuf,
+           "M7": mutant_m7_failed_map,
+           "M8": mutant_m8_wrong_generation_edges,
+           "M9": mutant_m9_unlinked_release,
+           "M10": mutant_m10_get_for_mmap_use,
+           "M11": mutant_m11_scan_copies_of_one,
+           "M12": mutant_m12_drop_buffers_source}
 
 # Each mutant's kill assertion: the check that must fail.
 MUTANT_KILLS = {"M1": "order-last-use-before-release",
@@ -1172,7 +1432,13 @@ MUTANT_KILLS = {"M1": "order-last-use-before-release",
                 "M3": "count-attach-once",
                 "M4": "count-export-once",
                 "M5": "event-row-unmerged",
-                "M6": "negative-zero-positives"}
+                "M6": "negative-zero-positives",
+                "M7": "exact-edge-tuple",
+                "M8": "exact-edge-generation",
+                "M9": "wpre-release-linked",
+                "M10": "wpre-mmap-witnessed",
+                "M11": "w4-per-scan-cardinality",
+                "M12": "loss-free"}
 
 
 def judge(workload, session, facts, witness, oracle, tracefs,
@@ -1180,7 +1446,7 @@ def judge(workload, session, facts, witness, oracle, tracefs,
     facts = normalize_facts(buffers_facts(facts))
     session = normalize_session(session)
     if mutant is not None:
-        session, facts = MUTANTS[mutant](session, facts)
+        session, facts = MUTANTS[mutant](session, facts, witness)
     judgment = JUDGES[workload](session, facts, witness, oracle,
                                 tracefs)
     return judgment
@@ -1192,7 +1458,7 @@ def main(argv):
         sys.stderr.write(
             "usage: buffers_judge.py <w1|w2|w2s|w3|w4|w5|w6|wpre> "
             "--session S --events E --witness W --tracefs T "
-            "[--oracle O] [--mutant M1..M6]\n")
+            "[--oracle O] [--mutant M1..M12]\n")
         return 2
     workload = args[0]
     opts = {"--oracle": None, "--tracefs": None, "--mutant": None}
