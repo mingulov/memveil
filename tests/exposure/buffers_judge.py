@@ -17,7 +17,7 @@ transformations, and each must FAIL the judged run (see
 Usage:
     buffers_judge.py <w1|w2|w2s|w3|w4|w5|w6|wpre> --session S \\
         --events E --witness W --tracefs T [--oracle O] \\
-        [--mutant M1..M17]
+        [--mutant M1..M20]
 
 Exit 0 judges PASS; exit 1 judges FAIL with reasons on stdout.
 """
@@ -27,9 +27,15 @@ import os
 import re
 import sys
 
-JUDGE_VERSION = "0.4.1-b6.5"
+JUDGE_VERSION = "0.4.1-b6.6"
 
 SOURCE = "heap-dmabuf-objects"
+
+# The five quality channels every source row carries on
+# the wire; the names validate before the block flattens.
+QUALITY_CHANNELS = ("detail", "aggregate", "identity",
+                    "baseline", "terminal")
+
 KIND_BUFFER = "buffer-transition"
 KIND_EDGE = "buffer-edge-transition"
 KIND_SCAN = "buffer-scan-agreement"
@@ -131,10 +137,12 @@ def normalize_facts(facts):
             if key in fact:
                 fact[key] = _coerce_int(fact[key])
         # A missing native result stays missing (never a
-        # success): only a carried value coerces.
+        # success), and a carried but nonnumeric one stays
+        # nonnumeric (never coerced to zero-pass): only a
+        # numeric value coerces.
         if fact.get("native_result") is not None:
             fact["native_result"] = _coerce_int(
-                fact["native_result"])
+                fact["native_result"], default=None)
         interval = fact.get("observed_interval")
         if isinstance(interval, dict):
             if "observed_start" not in fact:
@@ -155,6 +163,16 @@ def normalize_session(session):
     for source in exposure.get("sources", []):
         quality = source.get("quality")
         if isinstance(quality, dict):
+            # The channel names validate before the block
+            # flattens: a renamed or missing channel no
+            # longer proves its leg loss-free, so the block
+            # reads as loss and the observed names stay on
+            # the row for the explicit check.
+            if set(quality) != set(QUALITY_CHANNELS):
+                source["quality"] = []
+                source["_quality_names_rejected"] = \
+                    sorted(quality)
+                continue
             channels = []
             for channel in quality.values():
                 if not isinstance(channel, dict):
@@ -297,6 +315,28 @@ def session_loss(session):
 def check_no_loss(judgment, session):
     judgment.check("loss-free", not session_loss(session),
                    "source row reports loss or refusal")
+    check_quality_names(judgment, session)
+
+
+def check_quality_names(judgment, session):
+    """Every buffers quality block kept its five names.
+
+    Normalization flattens the wire dict before the
+    checks run, so a renamed channel would survive as an
+    anonymous five-channel row; the rejected names fail
+    here instead, beside the loss they already read as.
+    """
+    for source in session.get("exposure", {}).get("sources",
+                                                 []):
+        if source.get("source_id",
+                      source.get("source", "")) != SOURCE:
+            continue
+        rejected = source.get("_quality_names_rejected")
+        judgment.check(
+            "quality-names-exact",
+            rejected is None,
+            "channels %s vs %s" % (rejected,
+                                   sorted(QUALITY_CHANNELS)))
 
 
 def check_identity_contract(judgment, facts, witness,
@@ -527,6 +567,11 @@ def check_edge_native_results(judgment, facts):
                 "edge-unmapped", "edge-detached"):
             continue
         _, kind, _, _ = evidence_parts(fact)
+        judgment.check(
+            "exact-edge-native-present",
+            fact.get("native_result") is not None,
+            "kind %s verdict %s native missing or malformed"
+            % (kind, fact.get("direction")))
         judgment.check(
             "exact-edge-native-result",
             fact.get("native_result") == 0,
@@ -840,11 +885,19 @@ def check_w4_scan_lineage_and_size(judgment, facts, session,
     """Every scan agreement matches lineage and size.
 
     Each agreeing row carries its session lineage
-    (token plus generation) and the holder-witnessed
-    alloc length for its ino: a foreign lineage or a
-    wrong size fails, within every scan alike.
+    (token plus generation), the birth lineage for its
+    witnessed ino, and the holder-witnessed alloc length
+    for that ino: a foreign lineage, a lineage that is
+    not the ino's birth, or a wrong size fails, within
+    every scan alike. Rows on an ino without a birth
+    (pre-existing use) keep session-membership gating
+    only.
     """
     lineages = session_lineages(session)
+    births = {}
+    for birth in workload_births(facts):
+        births.setdefault(birth.get("offset"), set()).add(
+            (token_of(birth), birth.get("generation", 0)))
     alloc_len = witness_alloc_len_by_ino(witness)
     judgment.check("w4-witness-alloc-paired",
                    alloc_len is not None,
@@ -863,6 +916,18 @@ def check_w4_scan_lineage_and_size(judgment, facts, session,
             "%s gen %s outside %s"
             % (token, fact.get("generation", 0),
                sorted(lineages)))
+        birth = births.get(fact.get("offset"))
+        judgment.check(
+            "w4-scan-birth-bound",
+            token is not None
+            and (birth is None
+                 or (token, fact.get("generation", 0))
+                 in birth),
+            "%s gen %s ino %s outside birth %s"
+            % (token, fact.get("generation", 0),
+               fact.get("offset"),
+               sorted(birth)
+               if birth is not None else birth))
         want = alloc_len.get(fact.get("offset")) \
             if alloc_len is not None else None
         judgment.check(
@@ -1702,6 +1767,88 @@ def mutant_m17_foreign_scan_lineage_and_size(session, facts,
     return session, facts
 
 
+def mutant_m18_decoy_scan_lineage(session, facts, witness):
+    """One ino's scan agreements moved to a decoy session
+    object on generation 99 (kill: scan birth). The
+    session-membership gate still passes; only the
+    birth-bound gate sees it."""
+    session, facts = copy_model(session, facts)
+    inos = sorted({fact.get("offset")
+                   for fact in facts
+                   if fact.get("kind") == KIND_SCAN
+                   and fact.get("direction") == "scan-agree"})
+    assert inos, "M18 needs scan-agree facts"
+    first = inos[0]
+    for fact in facts:
+        if fact.get("kind") == KIND_SCAN \
+                and fact.get("direction") == "scan-agree" \
+                and fact.get("offset") == first:
+            token = fact.get("object_token")
+            if isinstance(token, dict):
+                token["value"] = "tok-99"
+            else:
+                fact["object_token"] = "tok-99"
+            fact["generation"] = 99
+    session.setdefault("exposure", {}).setdefault(
+        "objects", []).append({
+            "object_token": "tok-99",
+            "generation": 99,
+            "object_class": "dmabuf",
+            "namespace": "session_token",
+            "origin_source": SOURCE,
+            "lifecycle_status": "released",
+            "state": "released",
+            "state_evidence": ["bfl-tok-99-99"],
+        })
+    return session, facts
+
+
+def mutant_m19_renamed_terminal_channel(session, facts,
+                                        witness):
+    """Buffers quality rebuilt on the wire with the terminal
+    channel renamed to decoy (kill: quality names). The
+    five-channel shape still passes; only the name gate
+    sees it."""
+    session, facts = copy_model(session, facts)
+    renamed = False
+    for source in session.get("exposure", {}).get("sources",
+                                                 []):
+        if source.get("source_id",
+                      source.get("source", "")) != SOURCE:
+            continue
+        quality = source.get("quality", [])
+        assert isinstance(quality, list) \
+            and len(quality) == 5, \
+            "M19 needs a five-channel quality block"
+        wire = {}
+        for name, channel in zip(QUALITY_CHANNELS, quality):
+            loss = channel.get("loss")
+            wire[name] = {
+                "status": channel.get("status"),
+                "loss_count": (None if loss is None
+                               else str(loss))}
+        wire["decoy"] = wire.pop("terminal")
+        source["quality"] = wire
+        renamed = True
+    assert renamed, "M19 needs a buffers source row"
+    return normalize_session(session), facts
+
+
+def mutant_m20_nonnumeric_map_result(session, facts, witness):
+    """A successful map verdict carrying a nonnumeric native
+    result on the wire (kill: native present). Coercing it
+    to zero would pass; only the strict gate sees it."""
+    session, facts = copy_model(session, facts)
+    moved = False
+    for fact in facts:
+        if fact.get("kind") == KIND_EDGE \
+                and evidence_parts(fact)[1] == K_MAP:
+            fact["native_result"] = "bogus"
+            moved = True
+    assert moved, "M20 needs a map fact"
+    return session, normalize_facts(facts)
+
+
 MUTANTS = {"M1": mutant_m1_first_close_release,
            "M2": mutant_m2_ino_swap,
            "M3": mutant_m3_drop_attach,
@@ -1718,7 +1865,10 @@ MUTANTS = {"M1": mutant_m1_first_close_release,
            "M14": mutant_m14_unlink_mmap_use,
            "M15": mutant_m15_foreign_edges_with_decoy,
            "M16": mutant_m16_failed_native_on_map,
-           "M17": mutant_m17_foreign_scan_lineage_and_size}
+           "M17": mutant_m17_foreign_scan_lineage_and_size,
+           "M18": mutant_m18_decoy_scan_lineage,
+           "M19": mutant_m19_renamed_terminal_channel,
+           "M20": mutant_m20_nonnumeric_map_result}
 
 # Each mutant's kill assertion: the check that must fail.
 MUTANT_KILLS = {"M1": "order-last-use-before-release",
@@ -1737,7 +1887,10 @@ MUTANT_KILLS = {"M1": "order-last-use-before-release",
                 "M14": "wpre-use-linked",
                 "M15": "exact-edge-lineage",
                 "M16": "exact-edge-native-result",
-                "M17": "w4-scan-lineage-bound"}
+                "M17": "w4-scan-lineage-bound",
+                "M18": "w4-scan-birth-bound",
+                "M19": "quality-names-exact",
+                "M20": "exact-edge-native-present"}
 
 
 def judge(workload, session, facts, witness, oracle, tracefs,
@@ -1763,7 +1916,7 @@ def main(argv):
         sys.stderr.write(
             "usage: buffers_judge.py <w1|w2|w2s|w3|w4|w5|w6|wpre> "
             "--session S --events E --witness W --tracefs T "
-            "[--oracle O] [--mutant M1..M17]\n")
+            "[--oracle O] [--mutant M1..M20]\n")
         return 2
     workload = args[0]
     opts = {"--oracle": None, "--tracefs": None, "--mutant": None}

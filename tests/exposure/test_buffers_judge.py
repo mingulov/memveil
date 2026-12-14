@@ -3,7 +3,7 @@
 """Self-tests for the committed shared-buffers campaign judge.
 
 Each workload's synthetic baseline judges PASS, and each
-retained wrong-holder mutant M1-M17 judges FAIL with its
+retained wrong-holder mutant M1-M20 judges FAIL with its
 frozen kill assertion. Baselines mirror shipping ledger
 shapes (evidence handles, verdict vocabulary, quality
 blocks) without a guest.
@@ -437,7 +437,8 @@ MUTANT_WORKLOADS = {"M1": ["w1"], "M2": ["w4"], "M3": ["w2"],
                     "M11": ["w4"], "M12": ["w1"],
                     "M13": ["wpre"], "M14": ["wpre"],
                     "M15": ["w2", "w2s"], "M16": ["w2", "w2s"],
-                    "M17": ["w4"]}
+                    "M17": ["w4"], "M18": ["w4"],
+                    "M19": ["w1", "w4"], "M20": ["w2", "w2s"]}
 
 
 def test_baselines_pass():
@@ -556,9 +557,10 @@ def ship_shape_session(session):
         quality = source.get("quality")
         if isinstance(quality, list):
             channels = {}
-            for index, channel in enumerate(quality):
+            for name, channel in zip(judge.QUALITY_CHANNELS,
+                                     quality):
                 loss = channel.get("loss")
-                channels["channel-%d" % index] = {
+                channels[name] = {
                     "status": channel.get("status"),
                     "loss_count": (None if loss is None
                                    else str(loss))}
@@ -931,3 +933,132 @@ def test_m16_skips_failed_verdicts():
     assert not any(f.startswith("exact-edge-native-result")
                    for f in judgment.failures), \
         judgment.failures
+    assert not any(f.startswith("exact-edge-native-present")
+                   for f in judgment.failures), \
+        judgment.failures
+
+
+def test_m18_sees_through_decoy():
+    # The frozen M18 trips the birth-bound scan gate while
+    # the session-membership gate still passes (the decoy
+    # licenses generation 99 there): the kill comes from
+    # the birth, never the session set.
+    session, facts, witness, oracle, tracefs = baseline_w4()
+    judgment = judge.judge("w4", session, facts, witness,
+                           oracle, tracefs, "M18")
+    assert not judgment.passed()
+    assert any(f.startswith("w4-scan-birth-bound")
+               for f in judgment.failures), judgment.failures
+    assert not any(f.startswith("w4-scan-lineage-bound")
+                   for f in judgment.failures), \
+        judgment.failures
+
+
+def test_m18_decoy_alone_passes():
+    # A decoy session object with no scan rows behind it is
+    # inert: agreements still ride their births, so the run
+    # passes. The gate reads the birth, and an unreferenced
+    # object claims nothing.
+    session, facts, witness, oracle, tracefs = baseline_w4()
+    session = json.loads(json.dumps(session))
+    session["exposure"]["objects"].append(
+        make_object("tok-99", 99, "released"))
+    judgment = judge.judge("w4", session, facts, witness,
+                           oracle, tracefs)
+    assert judgment.passed(), judgment.failures
+
+
+def test_scan_generation_bound_to_birth():
+    # Same token, decoyed generation: the session set
+    # licenses (tok-1, 99) but the birth for the ino reads
+    # (tok-1, 1), so only the birth gate fails.
+    session, facts, witness, oracle, tracefs = baseline_w4()
+    session = json.loads(json.dumps(session))
+    session["exposure"]["objects"].append(
+        make_object("tok-1", 99, "released"))
+    moved = json.loads(json.dumps(facts))
+    for fact in moved:
+        if fact.get("kind") == judge.KIND_SCAN \
+                and fact.get("direction") == "scan-agree" \
+                and fact.get("offset") == INO_A:
+            fact["generation"] = 99
+    judgment = judge.judge("w4", session, moved, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("w4-scan-birth-bound")
+               for f in judgment.failures), judgment.failures
+    assert not any(f.startswith("w4-scan-lineage-bound")
+                   for f in judgment.failures), \
+        judgment.failures
+
+
+def test_scan_row_without_birth_keeps_session_gating():
+    # A scan agreement on an ino with no birth row
+    # (pre-existing use) keeps session-membership gating:
+    # it passes on the session lineage and fails the
+    # membership leg on a foreign one, never the birth leg.
+    facts = [scan(2001, 1, "scan-agree", "tok-x", 7, 100)]
+    live = make_session([make_object("tok-x", 7, "live")])
+    witness = judge.parse_witness(_write_temp(
+        "B6_ALLOC heap=system len=4096 fd_ok=1\n"
+        "B6_FSTAT ino=2001\n"))
+    judgment = judge.Judgment()
+    judge.check_w4_scan_lineage_and_size(judgment, facts,
+                                         live, witness)
+    assert judgment.passed(), judgment.failures
+    foreign = json.loads(json.dumps(facts))
+    foreign[0]["generation"] = 98
+    judgment = judge.Judgment()
+    judge.check_w4_scan_lineage_and_size(judgment, foreign,
+                                         live, witness)
+    assert not judgment.passed()
+    assert any(f.startswith("w4-scan-lineage-bound")
+               for f in judgment.failures), judgment.failures
+    assert not any(f.startswith("w4-scan-birth-bound")
+                   for f in judgment.failures), \
+        judgment.failures
+
+
+def test_quality_names_correct_wire_passes():
+    # A wire-shaped quality block with the true five names
+    # passes on the mirror workload too: the name gate
+    # rejects renames, never the shipping shape.
+    session, facts, witness, oracle, tracefs = baseline_w4()
+    session = ship_shape_session(session)
+    judgment = judge.judge("w4", session, facts, witness,
+                           oracle, tracefs)
+    assert judgment.passed(), judgment.failures
+
+
+def test_quality_names_missing_channel_fails():
+    # A wire-shaped quality block with a channel missing
+    # (four of five) fails the name gate beside the loss it
+    # already reads as: validation covers renames and
+    # drops alike.
+    session, facts, witness, oracle, tracefs = baseline_w1()
+    session = ship_shape_session(session)
+    for source in session["exposure"]["sources"]:
+        quality = source.get("quality")
+        if isinstance(quality, dict):
+            del quality["baseline"]
+    judgment = judge.judge("w1", session, facts, witness,
+                           oracle, tracefs)
+    assert not judgment.passed()
+    assert any(f.startswith("quality-names-exact")
+               for f in judgment.failures), judgment.failures
+    assert any(f.startswith("loss-free")
+               for f in judgment.failures), judgment.failures
+
+
+def test_native_zero_string_passes():
+    # A wire-numeric native result ("0") still coerces and
+    # passes: the strict gate rejects malformed values,
+    # never the shipping string form.
+    session, facts, witness, oracle, tracefs = baseline_w2()
+    wired = json.loads(json.dumps(facts))
+    for fact in wired:
+        if fact.get("kind") == judge.KIND_EDGE:
+            fact["native_result"] = "0"
+    judgment = judge.judge("w2", session, wired, witness,
+                           oracle, tracefs)
+    assert judgment.passed(), judgment.failures
