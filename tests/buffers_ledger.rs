@@ -305,16 +305,23 @@ fn pin6_udmabuf_stays_negative() {
         vec![],
     ));
     let verdicts = verdicts(&resolved);
-    // Zero positives: no born, no confirmed, no use-observed
-    // on the tag-0 lineage... except the mmap success itself
-    // (USE is about the operation, not the origin).
+    // Zero positives: every C-row join needs C1, so the
+    // tag-0 lineage yields unknown arms only (C2/C4/C7).
     assert!(!verdicts.contains(&"born".to_string()), "{verdicts:?}");
     assert!(
         !verdicts.contains(&"alloc-confirmed".to_string()),
         "{verdicts:?}"
     );
     assert!(
+        !verdicts.contains(&"use-observed".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
         verdicts.contains(&"unknown-origin".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        verdicts.contains(&"unknown-unlinked-use".to_string()),
         "{verdicts:?}"
     );
     assert!(!resolved.lines[0].born);

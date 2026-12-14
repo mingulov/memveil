@@ -571,9 +571,15 @@ fn classify_buffer(
     let quality = fact_quality(loss, input.close_ok);
     // Line lookup by `ino` with the wire identity verified
     // exact: a mismatch is an unknown sample, never a merge.
+    // Every C-row join needs C1: a tag-0 (C2) or pre-existing
+    // line never satisfies a join, so its later events fall
+    // to the unknown arms (C7/C9/C4/C12), never positives.
     let line_key = lines_by_ino.get(&obs.ino).copied();
     let line_matches = match line_key {
-        Some(key) => obs.token == 0 || key == (obs.token, obs.generation),
+        Some(key) => {
+            (obs.token == 0 || key == (obs.token, obs.generation))
+                && lines.get(&key).is_some_and(|line| line.born)
+        }
         None => false,
     };
     match obs.kind {
@@ -607,15 +613,32 @@ fn classify_buffer(
             }
             match line_key {
                 Some(key) if key == (obs.token, obs.generation) => {
-                    // C23: double-export of a live row. A live
-                    // observation, never a bump.
-                    push_fact(buffer_fact(
-                        obs,
-                        "live-observation",
-                        Some(key),
-                        input.close_ok,
-                        &quality,
-                    ));
+                    // C23 needs a live (born) row: the birth
+                    // completes a pre-existing
+                    // (use-before-export) line instead, which
+                    // the probe minted under this same key.
+                    let born = lines.get(&key).is_some_and(|line| line.born);
+                    if born {
+                        push_fact(buffer_fact(
+                            obs,
+                            "live-observation",
+                            Some(key),
+                            input.close_ok,
+                            &quality,
+                        ));
+                    } else {
+                        let confirmed = confirmed_exports.contains(&obs.ordinal);
+                        let line = ensure_line(lines, lines_by_ino, obs, true);
+                        line.born = true;
+                        line.confirmed = confirmed;
+                        push_fact(buffer_fact(
+                            obs,
+                            "born",
+                            Some(key),
+                            input.close_ok,
+                            &quality,
+                        ));
+                    }
                 }
                 _ => {
                     // C1: birth. Same-token gen+1 and fresh
