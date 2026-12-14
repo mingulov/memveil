@@ -122,6 +122,10 @@ pub struct ScanInput {
     pub complete: bool,
     /// Dropped unparseable line count (C29 when nonzero).
     pub dropped_lines: u64,
+    /// CLOCK_MONOTONIC start stamp (0 unknown): with the
+    /// completion stamp it bounds the observed interval for
+    /// windowed scan verdicts.
+    pub started_ns: u64,
     /// CLOCK_MONOTONIC completion stamp (0 unknown): orders
     /// the scan against releases for C24 vs C27.
     pub completed_ns: u64,
@@ -317,6 +321,13 @@ struct LineAccum {
     released_ns: u64,
     pre_existing: bool,
     birth_ordinal: u64,
+    /// True only for attach-minted placeholders: an observed
+    /// use never minted this key, so the birth export may
+    /// retire it, but no attach ever treats it as proved.
+    provisional: bool,
+    /// Exit stamp of the first observation that minted the
+    /// line (0 unknown): scan verdicts window on it.
+    birth_exit_ns: u64,
 }
 
 /// One accumulating edge line.
@@ -329,6 +340,10 @@ struct EdgeAccum {
     mapped: bool,
     detached: bool,
     attach_ordinal: u64,
+    /// True while bound to an attach-minted placeholder key:
+    /// the birth export rebinds provisional edges to the real
+    /// lineage and clears it.
+    provisional: bool,
 }
 
 /// Resolve one window of buffer and edge events plus snapshot
@@ -344,7 +359,8 @@ struct EdgeAccum {
 /// positive window-wide; edge exhaustion downgrades clear-bit
 /// attaches; truncated or parse-failed scans stay UNKNOWN and
 /// never agree or disagree; a live line missing from every
-/// complete scan disagrees without ever auto-releasing.
+/// complete scan covering its exact lineage disagrees
+/// without ever auto-releasing.
 pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
     let loss = input.transport_loss;
     let mut dropped = 0u64;
@@ -380,59 +396,90 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
             _ => {}
         }
     }
-    // C3 triple confirmation: each successful ioctl opens its own
+    // Triple confirmation: each successful ioctl opens its own
     // (enter, exit) window; the fd-install joins by `fd` and the
     // tag-1 export by `ino`, each landing strictly inside that
-    // window, unique on both legs. Per-ioctl windows (not
-    // capture-wide uniqueness) let sequential allocs reuse an
-    // fd: disjoint windows never collide. The task id never
-    // crosses the ring, so two ioctls claiming one fd-install
-    // (overlapping same-fd windows) confirm neither, in the
+    // window, unique on both legs, the export ordered before
+    // the fd-install, and both stamped with the exact same
+    // object lineage. Per-ioctl windows (not capture-wide
+    // uniqueness) let sequential allocs reuse an fd: disjoint
+    // windows never collide. The task id never crosses the
+    // ring, so two ioctls claiming one fd-install or one
+    // export (overlapping windows) confirm neither, in the
     // spirit of the two-candidates ambiguity rule.
     let mut confirmed_exports: HashSet<u64> = HashSet::new();
     let mut confirmed_fds: HashSet<u64> = HashSet::new();
     let mut identity_failures = 0u64;
     if !loss {
+        // Candidate indexes bound the join: each ioctl probes
+        // only same-fd installs and same-ino exports instead
+        // of re-scanning the retained event lists per ioctl.
+        let mut fds_by_fd: HashMap<u32, Vec<&BufferObservation>> = HashMap::new();
+        for fd in &fds {
+            fds_by_fd.entry(fd.aux_fd).or_default().push(fd);
+        }
+        let mut exports_by_ino: HashMap<u64, Vec<&BufferObservation>> = HashMap::new();
+        for ex in &exports {
+            exports_by_ino.entry(ex.ino).or_default().push(ex);
+        }
         // First pass: each ioctl's unique in-window pair.
         let mut claims: Vec<(u64, u64)> = Vec::new();
         for ioctl in &ioctls {
-            let in_window = fds
+            let candidates = fds_by_fd
+                .get(&ioctl.aux_fd)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let matched = candidates
                 .iter()
-                .filter(|fd| {
-                    fd.aux_fd == ioctl.aux_fd
-                        && fd.entry_ns > ioctl.entry_ns
-                        && fd.exit_ns < ioctl.exit_ns
-                })
+                .filter(|fd| fd.entry_ns > ioctl.entry_ns && fd.exit_ns < ioctl.exit_ns)
                 .collect::<Vec<_>>();
-            if in_window.len() != 1 {
+            if matched.len() != 1 {
                 continue;
             }
-            let fd_obs = in_window[0];
-            let in_window = exports
+            let fd_obs = matched[0];
+            let candidates = exports_by_ino
+                .get(&fd_obs.ino)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let matched = candidates
                 .iter()
                 .filter(|ex| {
                     ex.heap_tag == 1
-                        && ex.ino == fd_obs.ino
                         && ex.entry_ns > ioctl.entry_ns
                         && ex.exit_ns < ioctl.exit_ns
+                        && ex.exit_ns < fd_obs.entry_ns
+                        && ex.token == fd_obs.token
+                        && ex.generation == fd_obs.generation
                 })
                 .collect::<Vec<_>>();
-            if in_window.len() != 1 {
+            if matched.len() != 1 {
                 continue;
             }
-            claims.push((in_window[0].ordinal, fd_obs.ordinal));
+            claims.push((matched[0].ordinal, fd_obs.ordinal));
         }
-        // Second pass: a fd-install claimed twice (overlapping
-        // same-fd windows) confirms neither claimant; each
-        // ambiguous fd-install counts one identity failure.
+        // Second pass: an install or export claimed twice
+        // (overlapping windows) confirms neither claimant;
+        // each ambiguous install counts one identity failure
+        // (the export leg withholds the same way, counted on
+        // the facts, not here).
+        let mut fd_claims: HashMap<u64, u64> = HashMap::new();
+        let mut export_claims: HashMap<u64, u64> = HashMap::new();
+        for (ex_ordinal, fd_ordinal) in &claims {
+            *fd_claims.entry(*fd_ordinal).or_insert(0) += 1;
+            *export_claims.entry(*ex_ordinal).or_insert(0) += 1;
+        }
         let mut ambiguous_fds: HashSet<u64> = HashSet::new();
         for (ex_ordinal, fd_ordinal) in &claims {
-            let shared = claims.iter().filter(|(_, fd)| fd == fd_ordinal).count();
-            if shared == 1 {
+            let fd_shared = fd_claims.get(fd_ordinal).is_some_and(|count| *count != 1);
+            let export_shared = export_claims
+                .get(ex_ordinal)
+                .is_some_and(|count| *count != 1);
+            if fd_shared {
+                ambiguous_fds.insert(*fd_ordinal);
+            }
+            if !fd_shared && !export_shared {
                 confirmed_exports.insert(*ex_ordinal);
                 confirmed_fds.insert(*fd_ordinal);
-            } else {
-                ambiguous_fds.insert(*fd_ordinal);
             }
         }
         identity_failures = ambiguous_fds.len() as u64;
@@ -697,18 +744,22 @@ fn classify_buffer(
                     }
                 }
                 _ => {
-                    // C15 reconciliation: attaches-before-export
-                    // left unborn pre-existing placeholders
-                    // keyed by edge tokens under this `ino`
-                    // (the probe's own mint never crosses on
-                    // kind-8 rows, so each attach minted its
-                    // own); the birth export carries the real
-                    // object lineage, so every placeholder
-                    // retires (no phantom lines) and bound
-                    // edges rebind to the real lineage.
-                    // Same-key C7/C11 placeholders never land
-                    // here (the probe keys them by the object
-                    // token, which the export repeats).
+                    // Placeholder reconciliation: attaches
+                    // before the export left provisional
+                    // placeholders keyed by edge tokens under
+                    // this `ino` (the probe's own mint never
+                    // crosses on kind-8 rows, so each attach
+                    // minted or reused one); the birth export
+                    // carries the real object lineage, so each
+                    // same-generation placeholder retires (no
+                    // phantom lines) and its live bound edges
+                    // rebind to the real lineage. Anything a
+                    // use proved stays: only provisional lines
+                    // retire, and anything terminal stays put —
+                    // released lines keep their verdicts and
+                    // detached edges keep their bindings (a
+                    // victim still carrying a detached edge is
+                    // kept with it, never dangling).
                     let new_key = (obs.token, obs.generation);
                     let victims: Vec<(u64, u64)> = lines
                         .iter()
@@ -717,15 +768,29 @@ fn classify_buffer(
                                 && line.ino == obs.ino
                                 && !line.born
                                 && line.pre_existing
+                                && line.provisional
+                                && !line.released
+                                && line.generation == obs.generation
+                                && !edge_lines.values().any(|edge| {
+                                    edge.provisional
+                                        && edge.detached
+                                        && edge.obj_token == key.0
+                                        && edge.obj_gen == key.1
+                                })
                         })
                         .map(|(key, _)| *key)
                         .collect();
                     for victim in victims {
                         lines.remove(&victim);
                         for edge in edge_lines.values_mut() {
-                            if edge.obj_token == victim.0 && edge.obj_gen == victim.1 {
+                            if edge.provisional
+                                && !edge.detached
+                                && edge.obj_token == victim.0
+                                && edge.obj_gen == victim.1
+                            {
                                 edge.obj_token = obs.token;
                                 edge.obj_gen = obs.generation;
+                                edge.provisional = false;
                             }
                         }
                     }
@@ -952,6 +1017,14 @@ fn ensure_line<'a>(
         released_ns: 0,
         pre_existing: obs.pre_existing,
         birth_ordinal: obs.ordinal,
+        // Use- and export-minted lines are proved by the
+        // observation itself; only attach-minted
+        // placeholders resolve provisionally.
+        provisional: false,
+        // First observation exit: scan verdicts window on
+        // it (a scan that ended before this tick never
+        // observed the lineage).
+        birth_exit_ns: obs.exit_ns,
     })
 }
 
@@ -979,27 +1052,47 @@ fn classify_edge(
                 push_fact(edge_fact(obs, "unknown", input.close_ok, &quality));
                 return;
             }
-            // C15: attach on unknown `ino` mints the
-            // pre-existing line (bit0) and still attaches.
-            // The object joins by `ino`: the kind-8 wire row
-            // carries the edge token in its token field, so
-            // `(token, generation)` never names the object
-            // line. C13/C14 need the C1-born line for the
-            // `ino`; anything else is the C15 shape.
+            // Attach on an `ino` with no proved line mints
+            // the pre-existing placeholder (bit0) and still
+            // attaches. The object joins by `ino`: the
+            // kind-8 wire row carries the edge token in its
+            // token field, so `(token, generation)` never
+            // names the object line.
             let line_key = lines_by_ino.get(&obs.ino).copied();
-            let known = match line_key {
+            let born_known = match line_key {
                 Some(key) => lines.get(&key).is_some_and(|line| line.born),
                 None => false,
             };
-            if !known {
-                // The C15 placeholder reuses the edge token as
+            // Proved-live lookup: a born line, or a
+            // pre-existing line an observed use minted (never
+            // a placeholder) that no release has closed. A
+            // proved key binds directly — the attach never
+            // forks a second line over proved evidence.
+            let proved_live = match line_key {
+                Some(key) => lines.get(&key).is_some_and(|line| {
+                    line.born || (!line.provisional && line.pre_existing && !line.released)
+                }),
+                None => false,
+            };
+            // An unresolved placeholder for this `ino` is
+            // reused, never forked: later attaches bind the
+            // same provisional key until the birth export
+            // reconciles it.
+            let reuse_provisional = match line_key {
+                Some(key) => lines.get(&key).is_some_and(|line| {
+                    line.provisional && !line.released && key != (obs.token, obs.generation)
+                }),
+                None => false,
+            };
+            if !proved_live && !reuse_provisional {
+                // The placeholder reuses the edge token as
                 // its key: unique across both ledgers via the
                 // shared counter, since the probe's own
                 // pre-existing mint never crosses the ring on
                 // kind-8 rows. The birth export reconciles it
                 // to the real lineage (no phantom second
                 // line); until then bound edges carry the
-                // placeholder key.
+                // placeholder key provisionally.
                 let key = (obs.token, obs.generation);
                 lines_by_ino.insert(obs.ino, key);
                 lines.entry(key).or_insert_with(|| LineAccum {
@@ -1014,14 +1107,20 @@ fn classify_edge(
                     released_ns: 0,
                     pre_existing: true,
                     birth_ordinal: obs.ordinal,
+                    provisional: true,
+                    birth_exit_ns: obs.exit_ns,
                 });
             }
-            // The edge binds the `ino` line's key when the
-            // line is known (the real object lineage), else
-            // the C15 placeholder key above.
-            let (obj_token, obj_gen) = match line_key {
-                Some(key) if known => key,
-                _ => (obs.token, obs.generation),
+            // The edge binds the `ino` line's key when that
+            // key is proved live (the real object lineage),
+            // else the reused placeholder key, else the fresh
+            // placeholder key above. Unresolved bindings stay
+            // provisional until the birth export reconciles
+            // them.
+            let (obj_token, obj_gen, edge_provisional) = match line_key {
+                Some(key) if proved_live => (key.0, key.1, false),
+                Some(key) if reuse_provisional => (key.0, key.1, true),
+                _ => (obs.token, obs.generation, true),
             };
             // The window-level exhaustion rule: a clear dynamic
             // bit under pending-table exhaustion may mean a
@@ -1043,6 +1142,7 @@ fn classify_edge(
                         mapped: false,
                         detached: false,
                         attach_ordinal: obs.ordinal,
+                        provisional: edge_provisional,
                     },
                 );
                 unlinked.push(UnlinkedBufferUse {
@@ -1069,12 +1169,17 @@ fn classify_edge(
                     mapped: false,
                     detached: false,
                     attach_ordinal: obs.ordinal,
+                    provisional: edge_provisional,
                 },
             );
-            // C13/C14/C15: attach≠transfer, no ownership claim.
+            // Attach claims no transfer and no ownership: the
+            // verdict names the origin knowledge (born lines
+            // attach plainly, unborn lines attach as
+            // pre-existing) while the binding above carries
+            // the proved key.
             let verdict = if obs.dynamic {
                 "edge-attached-dynamic"
-            } else if known {
+            } else if born_known {
                 "edge-attached"
             } else {
                 "edge-attached-pre-existing"
@@ -1292,6 +1397,36 @@ fn scan_fact(
     }
 }
 
+/// A scan whose completion stamp orders inside the event
+/// window may carry verdicts; the post-detach scan
+/// completes past the window end and stays outside them.
+/// An unstamped scan (fixtures only) keeps legacy
+/// eligibility.
+fn scan_orders_in_window(scan: &ScanInput, window_end_ns: u64) -> bool {
+    scan.completed_ns == 0 || scan.completed_ns < window_end_ns
+}
+
+/// A scan whose completion orders after the lineage's first
+/// observation may agree with it; a scan that ended before
+/// the lineage was ever observed never saw it. An
+/// unstamped scan (fixtures only) keeps legacy eligibility.
+fn scan_orders_after_birth(scan: &ScanInput, birth_exit_ns: u64) -> bool {
+    scan.completed_ns == 0 || scan.completed_ns > birth_exit_ns
+}
+
+/// A scan covering the lineage's live interval for absence
+/// verdicts: complete, parse-clean, completed inside the
+/// window after the first observation, and started no
+/// earlier than it. Unknown stamps (fixtures only) keep
+/// legacy coverage.
+fn scan_covers_lineage(scan: &ScanInput, birth_exit_ns: u64, window_end_ns: u64) -> bool {
+    scan.complete
+        && scan.dropped_lines == 0
+        && scan_orders_in_window(scan, window_end_ns)
+        && scan_orders_after_birth(scan, birth_exit_ns)
+        && (scan.started_ns == 0 || scan.started_ns >= birth_exit_ns)
+}
+
 fn classify_scans(
     input: &BuffersInput,
     loss: bool,
@@ -1340,11 +1475,11 @@ fn classify_scans(
     // directly by (`token`, `generation`); only token-0 rows
     // (birth never observed) fall back to the `ino` scan, so
     // two generations sharing an `ino` never agree with the
-    // wrong lineage.
-    let mut seen_ino: HashSet<u64> = HashSet::new();
+    // wrong lineage. Unknown-typed rows (scan-only,
+    // mismatch) persist from every usable scan; agreement
+    // below additionally windows each scan on its stamps.
     for (index, scan) in usable.iter().enumerate() {
         for row in &scan.rows {
-            seen_ino.insert(row.ino);
             let mut keyed_mismatch = false;
             let line_key = if row.token != 0 {
                 let key = (row.token, row.generation);
@@ -1385,7 +1520,16 @@ fn classify_scans(
                     ));
                 }
                 Some(key) => {
-                    let (token, generation, ino, heap_tag, size_bytes, released, released_ns) = {
+                    let (
+                        token,
+                        generation,
+                        ino,
+                        heap_tag,
+                        size_bytes,
+                        released,
+                        released_ns,
+                        birth_exit_ns,
+                    ) = {
                         let line = &lines[&key];
                         (
                             line.token,
@@ -1395,6 +1539,7 @@ fn classify_scans(
                             line.size_bytes,
                             line.released,
                             line.released_ns,
+                            line.birth_exit_ns,
                         )
                     };
                     let agrees = token == row.token
@@ -1433,10 +1578,22 @@ fn classify_scans(
                     // Agreement needs a live (born) line:
                     // a tag-0 or pre-existing line is unknown
                     // origin, so an agreeing row stays silent
-                    // (no C-row covers it) instead of merging
-                    // an authoritative size into an unknown.
+                    // instead of merging an authoritative size
+                    // into an unknown.
                     let born = lines.get(&key).is_some_and(|line| line.born);
                     if !born {
+                        continue;
+                    }
+                    // Agreement needs the scan windowed on the
+                    // lineage: a scan that ended before the
+                    // first observation never saw it, and a
+                    // scan completed past the window end (the
+                    // post-detach snapshot) verdicts nothing.
+                    // Either way the row stays silent — never
+                    // agreeing, never merging a size.
+                    if !scan_orders_in_window(scan, input.window_end_ns)
+                        || !scan_orders_after_birth(scan, birth_exit_ns)
+                    {
                         continue;
                     }
                     if let Some(line) = lines.get_mut(&key) {
@@ -1486,18 +1643,39 @@ fn classify_scans(
             }
         }
     }
-    // C26: a live line missing from every complete scan
-    // disagrees (never auto-releases). Truncated, failed,
-    // and absent scans leave unscanned lines UNKNOWN, never
-    // disagreeing; loss voids even the disagreement.
-    if usable.is_empty() || loss {
+    // Absence disagrees per exact lineage (never
+    // auto-releases): a live line missing from every
+    // complete scan covering its lineage disagrees.
+    // Truncated, failed, out-of-window, and absent scans
+    // leave unscanned lines UNKNOWN, never disagreeing;
+    // loss voids even the disagreement. Only a row for the
+    // exact lineage stills the verdict — a row for an older
+    // generation on a recycled `ino` never stills a newer
+    // one.
+    if loss {
         return;
     }
     let mut keys: Vec<(u64, u64)> = lines.keys().copied().collect();
     keys.sort();
     for key in keys {
         let line = &lines[&key];
-        if !line.born || line.released || seen_ino.contains(&line.ino) {
+        if !line.born || line.released {
+            continue;
+        }
+        let covering: Vec<&&ScanInput> = usable
+            .iter()
+            .filter(|scan| scan_covers_lineage(scan, line.birth_exit_ns, input.window_end_ns))
+            .collect();
+        if covering.is_empty() {
+            continue;
+        }
+        let seen = covering.iter().any(|scan| {
+            scan.rows.iter().any(|row| {
+                (row.token != 0 && (row.token, row.generation) == key && row.ino == line.ino)
+                    || (row.token == 0 && row.ino == line.ino)
+            })
+        });
+        if seen {
             continue;
         }
         facts.push(scan_fact(

@@ -207,6 +207,10 @@ pub struct BuffersScan {
     pub rows: Vec<ScanRow>,
     /// Dropped unparseable line count (bounded evidence, not loss).
     pub dropped_lines: u64,
+    /// CLOCK_MONOTONIC start stamp (0 unknown): with the
+    /// completion stamp it bounds the observed interval the
+    /// ledger windows its verdicts on.
+    pub started_ns: u64,
     /// CLOCK_MONOTONIC completion stamp (0 unknown): the
     /// ledger orders scans against releases on this clock.
     pub completed_ns: u64,
@@ -232,6 +236,14 @@ pub trait BuffersKernel {
     fn counters(&mut self) -> BuffersCounters;
     /// Enumerate live buffers through the snapshot iterator.
     fn scan(&mut self) -> BuffersScan;
+    /// Enumerate with a CLOCK_MONOTONIC deadline: the scan
+    /// truncates (complete false, partial rows kept) once the
+    /// clock reaches it. The close path bounds its snapshot
+    /// this way; transports without a live iterator keep the
+    /// default unbounded scan.
+    fn scan_bounded(&mut self, _deadline_ns: u64) -> BuffersScan {
+        self.scan()
+    }
     /// Detach the buffers hooks.
     fn detach(&mut self) -> OpOut;
     /// Close the buffers object.
@@ -905,13 +917,16 @@ impl NativeBuffers {
 
     /// Attach one iterator link, run one bounded scan, and
     /// release the link: iterators enumerate while attached
-    /// and vanish on detach, so each scan owns its link.
-    fn scan_live(session: &mut NativeSession) -> BuffersScan {
+    /// and vanish on detach, so each scan owns its link. A
+    /// deadline truncates the walk (complete false) instead
+    /// of letting a wedged iterator outlive the close drain.
+    fn scan_live(session: &mut NativeSession, deadline_ns: Option<u64>) -> BuffersScan {
         let failed = BuffersScan {
             ok: false,
             complete: false,
             rows: Vec::new(),
             dropped_lines: 0,
+            started_ns: 0,
             completed_ns: 0,
         };
         let live_btf = match Btf::from_sys_fs() {
@@ -958,13 +973,14 @@ impl NativeBuffers {
         }
         let mut reader = FdIterator::from_fd(duped);
         reader.set_max_visit_bytes(BUFFERS_SCAN_MAX_VISIT_BYTES);
+        reader.set_deadline_ns(deadline_ns);
+        let mut mono = crate::platform::clock::MonoClock::new();
+        let started_ns = mono.now();
         let mut bytes = Vec::new();
-        let mut clock = || {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0)
-        };
+        // The walk clock is monotonic, the same domain as
+        // the collector deadline: a wall clock would compare
+        // nonsense against it.
+        let mut clock = || mono.now();
         let mut complete = false;
         loop {
             match reader.read_into(&mut bytes, 65536, &mut clock) {
@@ -1026,6 +1042,7 @@ impl NativeBuffers {
             complete,
             rows,
             dropped_lines,
+            started_ns,
             completed_ns: crate::platform::clock::MonoClock::new().now(),
         }
     }
@@ -1260,10 +1277,25 @@ impl BuffersKernel for NativeBuffers {
                 complete: false,
                 rows: Vec::new(),
                 dropped_lines: 0,
+                started_ns: 0,
                 completed_ns: 0,
             };
         };
-        Self::scan_live(session)
+        Self::scan_live(session, None)
+    }
+
+    fn scan_bounded(&mut self, deadline_ns: u64) -> BuffersScan {
+        let Some(session) = self.session.as_mut() else {
+            return BuffersScan {
+                ok: false,
+                complete: false,
+                rows: Vec::new(),
+                dropped_lines: 0,
+                started_ns: 0,
+                completed_ns: 0,
+            };
+        };
+        Self::scan_live(session, Some(deadline_ns))
     }
 
     fn detach(&mut self) -> OpOut {
@@ -1431,6 +1463,7 @@ impl BuffersKernel for FixtureBuffers {
                 complete: false,
                 rows: Vec::new(),
                 dropped_lines: 0,
+                started_ns: 0,
                 completed_ns: 0,
             };
         }
@@ -1440,6 +1473,7 @@ impl BuffersKernel for FixtureBuffers {
                 complete: true,
                 rows: Vec::new(),
                 dropped_lines: 0,
+                started_ns: 0,
                 completed_ns: 0,
             };
         }
@@ -2138,6 +2172,7 @@ mod tests {
             complete: false,
             rows: Vec::new(),
             dropped_lines: 0,
+            started_ns: 0,
             completed_ns: 0,
         });
         assert!(scans.transport_loss);
@@ -2150,6 +2185,7 @@ mod tests {
             complete: true,
             rows: Vec::new(),
             dropped_lines: 2,
+            started_ns: 0,
             completed_ns: 0,
         });
         assert!(!dropped.transport_loss);

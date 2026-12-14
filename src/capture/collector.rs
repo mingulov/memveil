@@ -25,10 +25,6 @@ use super::budget::{BudgetLoader, BudgetVerdict, enter_loader};
 use super::buffer_ledger::{
     BuffersInput as BuffersLedgerInput, resolve_buffers as resolve_buffers_ledger,
 };
-use super::buffers::{
-    BUFFERS_NATIVE_COUNTERS, BuffersCapture, BuffersCloseHealth, BuffersKernel, NativeBuffers,
-    build_buffers_coverage, build_unavailable_buffers_coverage, encode_buffers_control,
-};
 use super::correlation::CorrelationRegistry;
 use super::direct_map;
 use super::dma::{
@@ -76,6 +72,10 @@ use super::pools::{
 };
 use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
+use crate::capture::buffers::{
+    BUFFERS_NATIVE_COUNTERS, BuffersCapture, BuffersCloseHealth, BuffersKernel, NativeBuffers,
+    build_buffers_coverage, build_unavailable_buffers_coverage, encode_buffers_control,
+};
 use crate::model::encode::{EncodeError, canonical_commitment, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
 use crate::model::exposure::{AGGREGATE, ChannelQuality, DETAIL, ExposureFact, TERMINAL};
@@ -2495,12 +2495,16 @@ impl Collector {
             close.drain_ok = false;
         }
         // The final snapshot used for accounting validates
-        // like the drain sample: a nonzero ACTIVE or a
-        // changed EMITTED on this last read alone fails the
-        // drain leg instead of yielding complete terminal
-        // coverage.
+        // like the drain sample, inside the deadline: a read
+        // that crosses expiry proves nothing even when the
+        // empty-queue check passed, so a late read, a nonzero
+        // ACTIVE, or a changed EMITTED on this last read
+        // alone fails the drain leg instead of yielding
+        // complete terminal coverage.
         let final_counters = dma.counters();
-        if !final_counters.ok
+        let final_now = clock.now();
+        if final_now >= deadline
+            || !final_counters.ok
             || final_counters.values.len() != DMA_NATIVE_COUNTERS
             || final_counters.values[super::dma::DM_CNT_ACTIVE] != 0
             || final_counters.values[super::dma::DM_CNT_EMITTED] != self.dma_data.drained
@@ -2603,9 +2607,18 @@ impl Collector {
         if !detached.ok {
             close.detach_ok = false;
         }
-        // Close scan after detach: hooks quiet, maps stable.
-        let scan = buffers.scan();
-        self.buffers_data.push_scan(scan);
+        // Close scan after detach: hooks quiet, maps stable —
+        // but only while the drain proved in-bound and the
+        // deadline still holds. A scan started after expiry
+        // observes past the settled cutoff, so post-expiry
+        // observation work is suppressed outright (the drain
+        // leg already failed); the bounded scan truncates if
+        // the walk itself crosses the deadline. Cleanup below
+        // stays unconditional either way.
+        if drain_settled && clock.now() < deadline {
+            let scan = buffers.scan_bounded(deadline);
+            self.buffers_data.push_scan(scan);
+        }
         // Detached/quiet is only a bounded observation cut, never closure proof.
         let mut queue_drained = false;
         for _ in 0..10000 {
@@ -2645,12 +2658,16 @@ impl Collector {
             close.drain_ok = false;
         }
         // The final snapshot used for accounting validates
-        // like the drain sample: a nonzero ACTIVE or a
-        // changed EMITTED on this last read alone fails the
-        // drain leg instead of yielding complete terminal
-        // coverage.
+        // like the drain sample, inside the deadline: a read
+        // that crosses expiry proves nothing even when the
+        // empty-queue check passed, so a late read, a nonzero
+        // ACTIVE, or a changed EMITTED on this last read
+        // alone fails the drain leg instead of yielding
+        // complete terminal coverage.
         let final_counters = buffers.counters();
-        if !final_counters.ok
+        let final_now = clock.now();
+        if final_now >= deadline
+            || !final_counters.ok
             || final_counters.values.len() != BUFFERS_NATIVE_COUNTERS
             || final_counters.values[super::buffers::BF_CNT_ACTIVE] != 0
             || final_counters.values[super::buffers::BF_CNT_EMITTED] != self.buffers_data.drained
@@ -2730,6 +2747,7 @@ impl Collector {
                     .collect(),
                 complete: scan.complete,
                 dropped_lines: scan.dropped_lines,
+                started_ns: scan.started_ns,
                 completed_ns: scan.completed_ns,
             })
             .collect();
@@ -18210,5 +18228,164 @@ mod tests {
         assert_eq!(writer.appends, 4194302 + 4);
         let session = read_text(&format!("{dir}/session.json"));
         assert!(session.contains("size_omitted=(3)"));
+    }
+
+    /// Close settlement: an in-bound drain settles, runs the
+    /// close scan, and grades every leg clean.
+    #[test]
+    fn buffers_close_clean_in_bound_scans_and_settles() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        let mut buffers =
+            FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], vec![scan]);
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let mut clock = ScriptClock::new();
+        for _ in 0..9 {
+            clock.add(1000);
+        }
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        assert!(collector.buffers_close.ok());
+        assert_eq!(collector.buffers_data.scans.len(), 1);
+        assert!(!collector.buffers_data.transport_loss);
+    }
+
+    /// Close settlement at expiry: a settle sample landing
+    /// exactly on the deadline proves nothing — the drain
+    /// fails, the close scan never starts, and cleanup still
+    /// runs unconditionally.
+    #[test]
+    fn buffers_close_settle_at_expiry_suppresses_scan() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        let mut buffers =
+            FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], vec![scan]);
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..4 {
+            clock.add(1000);
+        }
+        clock.add(deadline);
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        assert!(!collector.buffers_close.drain_ok);
+        assert!(collector.buffers_close.control_ok);
+        assert!(collector.buffers_close.detach_ok);
+        assert!(collector.buffers_data.scans.is_empty());
+        assert!(collector.buffers_data.transport_loss);
+    }
+
+    /// Close settlement, late final read: the empty-queue
+    /// check passed in-bound but the accounting read crossed
+    /// expiry, so the drain fails instead of publishing
+    /// terminal completeness. The close scan ran (it was
+    /// in-bound); cleanup stays unconditional.
+    #[test]
+    fn buffers_close_late_final_read_fails_drain() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        let mut buffers =
+            FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], vec![scan]);
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..8 {
+            clock.add(1000);
+        }
+        clock.add(deadline);
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        assert!(!collector.buffers_close.drain_ok);
+        assert!(collector.buffers_close.control_ok);
+        assert!(collector.buffers_close.detach_ok);
+        assert_eq!(collector.buffers_data.scans.len(), 1);
+        assert!(collector.buffers_data.transport_loss);
+    }
+
+    /// Close settlement control: a final read one tick inside
+    /// the deadline still settles clean — the expiry edge is
+    /// exact, never early.
+    #[test]
+    fn buffers_close_final_read_just_in_bound_stays_clean() {
+        use crate::capture::buffers::{
+            BUFFERS_NATIVE_COUNTERS, BuffersKernel, BuffersScan, FixtureBuffers,
+        };
+        let mut collector = Collector::new(CollectorConfig::default());
+        let scan = BuffersScan {
+            ok: true,
+            complete: true,
+            rows: Vec::new(),
+            dropped_lines: 0,
+            started_ns: 0,
+            completed_ns: 0,
+        };
+        let mut buffers =
+            FixtureBuffers::new(Vec::new(), vec![0u64; BUFFERS_NATIVE_COUNTERS], vec![scan]);
+        BuffersKernel::prepare(&mut buffers, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..8 {
+            clock.add(1000);
+        }
+        clock.add(deadline - 1);
+        let mut writer = ScriptWriter::new();
+        collector.close_buffers(&mut buffers, &mut clock, &mut writer);
+        assert!(collector.buffers_close.ok());
+        assert_eq!(collector.buffers_data.scans.len(), 1);
+        assert!(!collector.buffers_data.transport_loss);
+    }
+
+    /// Dma mirror: the accounting read on the sibling channel
+    /// carries the same deadline — a late read fails the
+    /// drain instead of publishing terminal completeness.
+    #[test]
+    fn dma_close_late_final_read_fails_drain() {
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
+        let mut collector = Collector::new(CollectorConfig::default());
+        let mut dma = FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]);
+        DmaKernel::prepare(&mut dma, &[]);
+        let deadline = 1000 + 5_000_000_000u64;
+        let mut clock = ScriptClock::new();
+        for _ in 0..7 {
+            clock.add(1000);
+        }
+        clock.add(deadline);
+        let mut writer = ScriptWriter::new();
+        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        assert!(!collector.dma_close.drain_ok);
+        assert!(collector.dma_close.control_ok);
+        assert!(collector.dma_close.detach_ok);
+        assert!(collector.dma_data.transport_loss);
     }
 }

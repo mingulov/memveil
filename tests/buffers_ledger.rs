@@ -129,10 +129,15 @@ fn complete_scan(rows: Vec<ScanRowInput>) -> ScanInput {
 }
 
 fn stamped_scan(rows: Vec<ScanRowInput>, completed_ns: u64) -> ScanInput {
+    windowed_scan(rows, 0, completed_ns)
+}
+
+fn windowed_scan(rows: Vec<ScanRowInput>, started_ns: u64, completed_ns: u64) -> ScanInput {
     ScanInput {
         rows,
         complete: true,
         dropped_lines: 0,
+        started_ns,
         completed_ns,
     }
 }
@@ -597,6 +602,7 @@ fn pin10_malformed_line_voids_whole_scan() {
             rows: vec![scan_row(12345, 8192, 1, 1, 7)],
             complete: true,
             dropped_lines: 1,
+            started_ns: 0,
             completed_ns: 0,
         }],
     ));
@@ -927,6 +933,7 @@ fn kill10_skipped_line_kills_parse_failure() {
             rows: vec![scan_row(12345, 8192, 1, 1, 7)],
             complete: true,
             dropped_lines: 0,
+            started_ns: 0,
             completed_ns: 0,
         }],
     ));
@@ -981,8 +988,9 @@ fn attach_before_export_reconciles_no_phantom() {
         !verdicts.contains(&"unknown-edge-without-edge".to_string()),
         "{verdicts:?}"
     );
-    // Mirror: two attaches before one export retire both
-    // placeholders and rebind both edges to the birth.
+    // Mirror: two attaches before one export share the one
+    // reused placeholder, which retires with both edges
+    // rebound to the birth.
     let twice = resolve_buffers(&input(
         vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 2)],
         vec![
@@ -1205,6 +1213,7 @@ fn truncated_scan_resolves_whole_scan_unknown() {
             rows: vec![scan_row(12345, 8192, 1, 1, 7)],
             complete: false,
             dropped_lines: 0,
+            started_ns: 0,
             completed_ns: 0,
         }],
     ));
@@ -1376,4 +1385,536 @@ fn scan_liveness_is_scan_time() {
         "{verdicts:?}"
     );
     assert_eq!(resolved.lines[0].state, "released");
+}
+
+/// Triple order: an fd-install that precedes its candidate
+/// export never confirms, even with an exact lineage and a
+/// covering ioctl window — the birth must come first.
+#[test]
+fn triple_rejects_reversed_export_fd_order() {
+    let resolved = resolve_buffers(&input(
+        vec![
+            ioctl(9, 0),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 1),
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(
+        !verdicts.contains(&"alloc-confirmed".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        verdicts.contains(&"unknown-unjoined-fd".to_string()),
+        "{verdicts:?}"
+    );
+    // The export still births its line; only the triple
+    // confirmation is withheld.
+    assert!(verdicts.contains(&"born".to_string()), "{verdicts:?}");
+    assert_eq!(resolved.lines.len(), 1);
+    assert!(!resolved.lines[0].confirmed);
+}
+
+/// Triple lineage: an fd-install stamped with a different
+/// token or generation than its candidate export never
+/// confirms, even ordered and inside one ioctl window.
+#[test]
+fn triple_rejects_mismatched_stamped_lineage() {
+    // Wrong token, exact order and window.
+    let token = resolve_buffers(&input(
+        vec![
+            ioctl(9, 0),
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_FD_INSTALL, 9, 1, 12345, 1, 9, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    let token_verdicts = verdicts(&token);
+    assert!(
+        !token_verdicts.contains(&"alloc-confirmed".to_string()),
+        "{token_verdicts:?}"
+    );
+    // Wrong generation, exact order and window.
+    let generation = resolve_buffers(&input(
+        vec![
+            ioctl(9, 0),
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_FD_INSTALL, 7, 2, 12345, 1, 9, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    let generation_verdicts = verdicts(&generation);
+    assert!(
+        !generation_verdicts.contains(&"alloc-confirmed".to_string()),
+        "{generation_verdicts:?}"
+    );
+    // Control: the exact ordered triple still confirms.
+    let valid = resolve_buffers(&input(
+        vec![
+            ioctl(9, 0),
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 2),
+        ],
+        vec![],
+        vec![],
+    ));
+    let valid_verdicts = verdicts(&valid);
+    assert!(
+        valid_verdicts.contains(&"alloc-confirmed".to_string()),
+        "{valid_verdicts:?}"
+    );
+    assert!(valid.lines[0].confirmed);
+}
+
+/// Triple ambiguity, export leg: two ioctls on different
+/// fds sharing one export confirm neither, mirroring the
+/// shared-install leg (the install counter stays zero here:
+/// it counts ambiguous installs only).
+#[test]
+fn triple_rejects_shared_export_both_directions() {
+    let mut first = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 3);
+    first.entry_ns = 900;
+    first.exit_ns = 1100;
+    let mut second = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 10, 0, 4);
+    second.entry_ns = 950;
+    second.exit_ns = 1150;
+    let mut fd_second = buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 10, 0, 2);
+    fd_second.entry_ns = 1020;
+    fd_second.exit_ns = 1025;
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 1),
+            fd_second,
+            first,
+            second,
+        ],
+        vec![],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(
+        !verdicts.contains(&"alloc-confirmed".to_string()),
+        "{verdicts:?}"
+    );
+    assert_eq!(
+        verdicts
+            .iter()
+            .filter(|v| v.as_str() == "unknown-unjoined-fd")
+            .count(),
+        2,
+        "{verdicts:?}"
+    );
+    assert_eq!(resolved.identity_failures, 0);
+    assert!(verdicts.contains(&"born".to_string()), "{verdicts:?}");
+    assert!(!resolved.lines[0].confirmed);
+}
+
+/// Attach binds a use-proved pre-existing key: a get mints
+/// the line, the attach binds it (no second line, no index
+/// overwrite), and the exact-key release resolves terminal.
+/// Mirror: the same shape through a pre-existing mmap.
+#[test]
+fn attach_binds_proved_pre_existing_line() {
+    let mut get = buffer(MV_BF_GET, 7, 1, 12345, 1, 0, 0, 0);
+    get.pre_existing = true;
+    let resolved = resolve_buffers(&input(
+        vec![get, buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 2)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 1)],
+        vec![],
+    ));
+    let got = verdicts(&resolved);
+    assert!(got.contains(&"use-unknown".to_string()), "{got:?}");
+    assert!(
+        got.contains(&"edge-attached-pre-existing".to_string()),
+        "{got:?}"
+    );
+    assert!(got.contains(&"released".to_string()), "{got:?}");
+    assert!(
+        !got.contains(&"unknown-unlinked-release".to_string()),
+        "{got:?}"
+    );
+    // Exactly one line: the proved key, terminal.
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(
+        (resolved.lines[0].token, resolved.lines[0].generation),
+        (7, 1)
+    );
+    assert_eq!(resolved.lines[0].state, "released");
+    // The edge binds the proved key, not a placeholder.
+    assert_eq!(resolved.edges.len(), 1);
+    assert_eq!(resolved.edges[0].edge_token, 11);
+    assert_eq!(
+        (resolved.edges[0].obj_token, resolved.edges[0].obj_gen),
+        (7, 1)
+    );
+    // Mirror through mmap: same binding, same terminal.
+    let mut mmap = buffer(MV_BF_MMAP, 7, 1, 12345, 0, 0, 0, 0);
+    mmap.pre_existing = true;
+    let mirror = resolve_buffers(&input(
+        vec![mmap, buffer(MV_BF_RELEASE, 7, 1, 12345, 0, 0, 0, 2)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 0, false, 0, 1)],
+        vec![],
+    ));
+    assert_eq!(mirror.lines.len(), 1);
+    assert_eq!(mirror.lines[0].state, "released");
+    assert_eq!((mirror.edges[0].obj_token, mirror.edges[0].obj_gen), (7, 1));
+    let mirror_verdicts = verdicts(&mirror);
+    assert!(
+        mirror_verdicts.contains(&"released".to_string()),
+        "{mirror_verdicts:?}"
+    );
+}
+
+/// Attach before any use keeps the edge provisional: the
+/// placeholder carries the edge, the later proved use mints
+/// its own line beside it, and the exact-key release still
+/// resolves terminal on the proved key.
+#[test]
+fn attach_before_use_keeps_edge_provisional() {
+    let mut get = buffer(MV_BF_GET, 7, 1, 12345, 1, 0, 0, 1);
+    get.pre_existing = true;
+    let resolved = resolve_buffers(&input(
+        vec![get, buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 2)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 0)],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(verdicts.contains(&"released".to_string()), "{verdicts:?}");
+    assert!(
+        !verdicts.contains(&"unknown-unlinked-release".to_string()),
+        "{verdicts:?}"
+    );
+    // Two lines: the released proved key plus the still
+    // unresolved placeholder (no birth ever observed).
+    assert_eq!(resolved.lines.len(), 2);
+    let proved = resolved
+        .lines
+        .iter()
+        .find(|line| line.token == 7)
+        .expect("proved line kept");
+    assert_eq!(proved.state, "released");
+    let placeholder = resolved
+        .lines
+        .iter()
+        .find(|line| line.token == 11)
+        .expect("placeholder kept");
+    assert_eq!(placeholder.state, "pre-existing");
+    // The edge stays on the placeholder key, provisionally.
+    assert_eq!(resolved.edges.len(), 1);
+    assert_eq!(
+        (resolved.edges[0].obj_token, resolved.edges[0].obj_gen),
+        (11, 1)
+    );
+}
+
+/// Two attaches on one unknown `ino` share a single
+/// provisional placeholder: the second attach reuses the
+/// unresolved key instead of forking a second line.
+#[test]
+fn two_attaches_share_one_provisional_placeholder() {
+    let resolved = resolve_buffers(&input(
+        vec![],
+        vec![
+            edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 0),
+            edge(MV_BF_ATTACH, 12, 12, 1, 12345, 1, true, 0, 1),
+        ],
+        vec![],
+    ));
+    assert_eq!(resolved.lines.len(), 1);
+    assert_eq!(
+        (resolved.lines[0].token, resolved.lines[0].generation),
+        (11, 1)
+    );
+    assert_eq!(resolved.lines[0].state, "pre-existing");
+    assert_eq!(resolved.edges.len(), 2);
+    for line in &resolved.edges {
+        assert_eq!((line.obj_token, line.obj_gen), (11, 1));
+    }
+}
+
+/// Birth sweep reconciles same-generation placeholders
+/// only: a cross-generation placeholder survives the birth
+/// with its edge still bound, while the birth mints
+/// alongside it.
+#[test]
+fn birth_sweep_reconciles_same_generation_only() {
+    let resolved = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 2, 12345, 1, false, 0, 0)],
+        vec![],
+    ));
+    assert!(verdicts(&resolved).contains(&"born".to_string()));
+    assert_eq!(resolved.lines.len(), 2);
+    let born = resolved
+        .lines
+        .iter()
+        .find(|line| line.token == 7)
+        .expect("birth mints");
+    assert!(born.born);
+    let placeholder = resolved
+        .lines
+        .iter()
+        .find(|line| line.token == 11)
+        .expect("cross-generation placeholder kept");
+    assert_eq!(placeholder.state, "pre-existing");
+    assert_eq!(
+        (resolved.edges[0].obj_token, resolved.edges[0].obj_gen),
+        (11, 2)
+    );
+    // Control: the same-generation placeholder still retires.
+    let control = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 0)],
+        vec![],
+    ));
+    assert_eq!(control.lines.len(), 1);
+    assert_eq!(
+        (control.lines[0].token, control.lines[0].generation),
+        (7, 1)
+    );
+    assert_eq!(
+        (control.edges[0].obj_token, control.edges[0].obj_gen),
+        (7, 1)
+    );
+}
+
+/// Birth sweep preserves terminal verdicts: a released
+/// placeholder line survives the birth, and a detached edge
+/// keeps its placeholder binding (its line stays to carry
+/// it, never dangling).
+#[test]
+fn birth_sweep_preserves_terminal_lines_and_edges() {
+    // Released placeholder line: the release names the
+    // placeholder key before the birth export lands.
+    let released = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_RELEASE, 11, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 2),
+        ],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 0)],
+        vec![],
+    ));
+    let released_verdicts = verdicts(&released);
+    assert!(
+        released_verdicts.contains(&"released".to_string()),
+        "{released_verdicts:?}"
+    );
+    assert_eq!(released.lines.len(), 2);
+    let victim = released
+        .lines
+        .iter()
+        .find(|line| line.token == 11)
+        .expect("released placeholder kept");
+    assert_eq!(victim.state, "released");
+    assert_eq!(
+        (released.edges[0].obj_token, released.edges[0].obj_gen),
+        (11, 1)
+    );
+    // Detached edge: the terminal binding pins its line.
+    let detached = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 2)],
+        vec![
+            edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 0),
+            edge(MV_BF_DETACH, 11, 11, 1, 12345, 1, false, 0, 1),
+        ],
+        vec![],
+    ));
+    assert_eq!(detached.lines.len(), 2);
+    assert_eq!(detached.edges[0].state, "detached");
+    assert_eq!(
+        (detached.edges[0].obj_token, detached.edges[0].obj_gen),
+        (11, 1)
+    );
+    // Control: a live edge still rebinds (the existing
+    // attach-before-export pin covers the detached-after
+    // shape; this covers live-through-resolve).
+    let live = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 0)],
+        vec![],
+    ));
+    assert_eq!(live.lines.len(), 1);
+    assert_eq!((live.edges[0].obj_token, live.edges[0].obj_gen), (7, 1));
+}
+
+/// Recycle with an old edge: the old edge stays bound to
+/// the old released generation when the `ino` recycles —
+/// the sweep never deletes a use-proved line nor rebinds a
+/// settled edge onto the new generation.
+#[test]
+fn recycle_with_old_edge_preserves_old_lineage() {
+    let mut get = buffer(MV_BF_GET, 7, 1, 12345, 1, 0, 0, 0);
+    get.pre_existing = true;
+    let resolved = resolve_buffers(&input(
+        vec![
+            get,
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 2),
+            buffer(MV_BF_EXPORT, 7, 2, 12345, 1, 0, 0, 3),
+        ],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 1)],
+        vec![],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(verdicts.contains(&"released".to_string()), "{verdicts:?}");
+    assert!(verdicts.contains(&"born".to_string()), "{verdicts:?}");
+    assert!(
+        !verdicts.contains(&"unknown-unlinked-release".to_string()),
+        "{verdicts:?}"
+    );
+    assert_eq!(resolved.lines.len(), 2);
+    let old = resolved
+        .lines
+        .iter()
+        .find(|line| line.generation == 1)
+        .expect("old lineage kept");
+    assert_eq!(old.state, "released");
+    let new = resolved
+        .lines
+        .iter()
+        .find(|line| line.generation == 2)
+        .expect("new lineage mints");
+    assert_eq!(new.state, "live");
+    assert_eq!(
+        (resolved.edges[0].obj_token, resolved.edges[0].obj_gen),
+        (7, 1)
+    );
+}
+
+/// Scan verdicts window on time: a scan that ended before
+/// the first observation never saw the lineage, and a scan
+/// completed at or past the window end (the post-detach
+/// snapshot) verdicts nothing — both stay silent, while a
+/// covering in-window scan still agrees.
+#[test]
+fn scan_verdicts_window_on_time_boundaries() {
+    let birth = buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0);
+    // Pre-birth scan with a matching row: silent.
+    let early = resolve_buffers(&input(
+        vec![birth.clone()],
+        vec![],
+        vec![windowed_scan(
+            vec![scan_row(12345, 8192, 1, 1, 7)],
+            500,
+            900,
+        )],
+    ));
+    let early_verdicts = verdicts(&early);
+    assert!(
+        !early_verdicts.contains(&"scan-agree".to_string()),
+        "{early_verdicts:?}"
+    );
+    assert!(
+        !early_verdicts.contains(&"scan-disagree".to_string()),
+        "{early_verdicts:?}"
+    );
+    assert_eq!(early.lines[0].size_bytes, None);
+    // Post-window scan with a matching row: silent
+    // (completion exactly on the close tick is past it).
+    let late = resolve_buffers(&input(
+        vec![birth.clone()],
+        vec![],
+        vec![windowed_scan(
+            vec![scan_row(12345, 8192, 1, 1, 7)],
+            900_000,
+            1_000_000,
+        )],
+    ));
+    let late_verdicts = verdicts(&late);
+    assert!(
+        !late_verdicts.contains(&"scan-agree".to_string()),
+        "{late_verdicts:?}"
+    );
+    assert!(
+        !late_verdicts.contains(&"scan-disagree".to_string()),
+        "{late_verdicts:?}"
+    );
+    assert_eq!(late.lines[0].size_bytes, None);
+    // Control: a covering in-window scan still agrees.
+    let control = resolve_buffers(&input(
+        vec![birth],
+        vec![],
+        vec![windowed_scan(
+            vec![scan_row(12345, 8192, 1, 1, 7)],
+            2000,
+            3000,
+        )],
+    ));
+    let control_verdicts = verdicts(&control);
+    assert!(
+        control_verdicts.contains(&"scan-agree".to_string()),
+        "{control_verdicts:?}"
+    );
+    assert_eq!(control.lines[0].size_bytes, Some(8192));
+}
+
+/// Same-`ino` recycle: a row for the old generation never
+/// stills the new generation's absence verdict — the old
+/// lineage keeps its admitted agreement while the new one
+/// disagrees. Mirror: a row for the new lineage stills it.
+#[test]
+fn recycle_old_row_never_stills_new_disagreement() {
+    let events = vec![
+        buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+        buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1),
+        buffer(MV_BF_EXPORT, 7, 2, 12345, 1, 0, 0, 2),
+    ];
+    let resolved = resolve_buffers(&input(
+        events,
+        vec![],
+        vec![windowed_scan(
+            vec![scan_row(12345, 4096, 1, 1, 7)],
+            2000,
+            3000,
+        )],
+    ));
+    let got = verdicts(&resolved);
+    // Admitted-agreement control: the old released lineage
+    // still agrees terminal on its own row.
+    assert!(got.contains(&"scan-agree-terminal".to_string()), "{got:?}");
+    // The new live lineage disagrees: the old row is not
+    // its row.
+    let disagrees: Vec<_> = resolved
+        .facts
+        .iter()
+        .filter(|fact| fact.direction == "scan-disagree")
+        .collect();
+    assert_eq!(disagrees.len(), 1, "{got:?}");
+    assert_eq!(disagrees[0].generation, 2);
+    assert_eq!(disagrees[0].object_token.value.as_deref(), Some("tok-7"));
+    // Mirror: a row for the new lineage stills the verdict
+    // and agrees beside the old terminal agreement.
+    let mirror = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1),
+            buffer(MV_BF_EXPORT, 7, 2, 12345, 1, 0, 0, 2),
+        ],
+        vec![],
+        vec![windowed_scan(
+            vec![
+                scan_row(12345, 4096, 1, 1, 7),
+                scan_row(12345, 8192, 1, 2, 7),
+            ],
+            2000,
+            3000,
+        )],
+    ));
+    let mirror_verdicts = verdicts(&mirror);
+    assert!(
+        mirror_verdicts.contains(&"scan-agree".to_string()),
+        "{mirror_verdicts:?}"
+    );
+    assert!(
+        mirror_verdicts.contains(&"scan-agree-terminal".to_string()),
+        "{mirror_verdicts:?}"
+    );
+    assert!(
+        !mirror_verdicts.contains(&"scan-disagree".to_string()),
+        "{mirror_verdicts:?}"
+    );
 }
