@@ -453,8 +453,12 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
             // bound below, so the slice keeps exact join
             // semantics; a corrupt row (entry past exit)
             // drops out of the slice and confirms nothing.
+            // A corrupt ioctl window (entry past exit)
+            // slices empty, never panics.
             let start = candidates.partition_point(|fd| fd.entry_ns <= ioctl.entry_ns);
-            let end = candidates.partition_point(|fd| fd.entry_ns < ioctl.exit_ns);
+            let end = candidates
+                .partition_point(|fd| fd.entry_ns < ioctl.exit_ns)
+                .max(start);
             candidate_probes += (end - start) as u64;
             let matched = candidates[start..end]
                 .iter()
@@ -469,7 +473,9 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let start = candidates.partition_point(|ex| ex.entry_ns <= ioctl.entry_ns);
-            let end = candidates.partition_point(|ex| ex.entry_ns < ioctl.exit_ns);
+            let end = candidates
+                .partition_point(|ex| ex.entry_ns < ioctl.exit_ns)
+                .max(start);
             candidate_probes += (end - start) as u64;
             let matched = candidates[start..end]
                 .iter()

@@ -2444,3 +2444,44 @@ fn corrupt_entry_past_exit_confirms_nothing() {
     assert!(!got.contains(&"alloc-confirmed".to_string()), "{got:?}");
     assert!(got.contains(&"unknown-unjoined-fd".to_string()), "{got:?}");
 }
+
+/// A corrupt ioctl window (entry past exit) slices empty:
+/// the join confirms nothing instead of panicking, beside
+/// a well-formed window that still confirms.
+#[test]
+fn corrupt_ioctl_window_confirms_nothing() {
+    let mut corrupt = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 0);
+    corrupt.entry_ns = 190;
+    corrupt.exit_ns = 100;
+    let mut export = buffer(MV_BF_EXPORT, 7, 1, 11111, 1, 0, 0, 1);
+    export.entry_ns = 101;
+    export.exit_ns = 105;
+    let mut fd = buffer(MV_BF_FD_INSTALL, 7, 1, 11111, 1, 9, 0, 2);
+    fd.entry_ns = 110;
+    fd.exit_ns = 120;
+    let mut sound = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 3);
+    sound.entry_ns = 200;
+    sound.exit_ns = 290;
+    let mut export2 = buffer(MV_BF_EXPORT, 8, 1, 22222, 1, 0, 0, 4);
+    export2.entry_ns = 201;
+    export2.exit_ns = 205;
+    let mut fd2 = buffer(MV_BF_FD_INSTALL, 8, 1, 22222, 1, 9, 0, 5);
+    fd2.entry_ns = 210;
+    fd2.exit_ns = 220;
+    let resolved = resolve_buffers(&input(
+        vec![corrupt, export, fd, sound, export2, fd2],
+        vec![],
+        vec![],
+    ));
+    let got = verdicts(&resolved);
+    // Exactly the sound window confirms; the corrupt one
+    // joins nothing and panics nothing.
+    assert_eq!(
+        got.iter()
+            .filter(|v| v.as_str() == "alloc-confirmed")
+            .count(),
+        1,
+        "{got:?}"
+    );
+    assert!(got.contains(&"unknown-unjoined-fd".to_string()), "{got:?}");
+}
