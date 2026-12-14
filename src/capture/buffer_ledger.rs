@@ -1259,6 +1259,15 @@ fn classify_scans(
                         ));
                         continue;
                     }
+                    // Agreement needs a live (born) line:
+                    // a tag-0 or pre-existing line is unknown
+                    // origin, so an agreeing row stays silent
+                    // (no C-row covers it) instead of merging
+                    // an authoritative size into an unknown.
+                    let born = lines.get(&key).is_some_and(|line| line.born);
+                    if !born {
+                        continue;
+                    }
                     if let Some(line) = lines.get_mut(&key) {
                         line.size_bytes = Some(row.size);
                     }
@@ -1307,7 +1316,7 @@ fn classify_scans(
     keys.sort();
     for key in keys {
         let line = &lines[&key];
-        if line.released || seen_ino.contains(&line.ino) {
+        if !line.born || line.released || seen_ino.contains(&line.ino) {
             continue;
         }
         facts.push(scan_fact(

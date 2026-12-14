@@ -452,7 +452,12 @@ def check_zero_positives(judgment, facts):
                  if f.get("direction") in POSITIVES]
     judgment.check("negative-zero-positives", not positives,
                    "%d positive facts" % len(positives))
-    minted = [f for f in facts if token_of(f) is not None]
+    # The C2 unknown-origin fact keeps its frozen typed
+    # token (never positive, never zero); everything else in
+    # a negative row stays unminted.
+    minted = [f for f in facts
+              if token_of(f) is not None
+              and f.get("direction") != "unknown-origin"]
     judgment.check("negative-nothing-minted", not minted,
                    "%d facts carry tokens" % len(minted))
 

@@ -441,6 +441,31 @@ fn pin9_scan_disagreement_never_releases() {
     assert!(!verdicts.contains(&"released".to_string()), "{verdicts:?}");
 }
 
+/// Scan silence on unknown origin: a tag-0 (C2) line is
+/// not a live line, so neither a present row (no C24) nor
+/// an absent row (no C26) yields a scan verdict for it.
+#[test]
+fn scan_silent_on_unborn_line() {
+    let resolved = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 99999, 0, 0, 0, 0)],
+        vec![],
+        vec![
+            complete_scan(vec![scan_row(99999, 4096, 0, 1, 7)]),
+            complete_scan(vec![]),
+        ],
+    ));
+    let verdicts = verdicts(&resolved);
+    assert!(
+        !verdicts.contains(&"scan-agree".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(
+        !verdicts.contains(&"scan-disagree".to_string()),
+        "{verdicts:?}"
+    );
+    assert!(!resolved.lines[0].born);
+}
+
 /// Pin 10: a malformed iter line resolves the whole scan
 /// UNKNOWN (C29, never a skipped line).
 /// Killer K10 `skip-malformed`: skip the line and mark the

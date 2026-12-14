@@ -189,7 +189,11 @@ def baseline_w2():
 
 def baseline_w3():
     facts = [
-        buf(judge.K_EXPORT, 2001, 1, "unknown-origin"),
+        # The C2 typed unknown keeps its token (frozen
+        # "never positive, never zero"); the exemption in
+        # nothing-minted covers exactly this fact.
+        buf(judge.K_EXPORT, 2001, 1, "unknown-origin", "tok-1",
+            1),
         buf(judge.K_FD_INSTALL, 2001, 2, "unknown-unjoined-fd"),
         buf(judge.K_MMAP, 2001, 3, "unknown-unlinked-use"),
         buf(judge.K_RELEASE, 2001, 4,
