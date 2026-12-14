@@ -111,14 +111,24 @@ fn input(
     edges: Vec<EdgeObservation>,
     scans: Vec<ScanInput>,
 ) -> BuffersInput {
+    windowed_input(buffers, edges, scans, 0, 1_000_000)
+}
+
+fn windowed_input(
+    buffers: Vec<BufferObservation>,
+    edges: Vec<EdgeObservation>,
+    scans: Vec<ScanInput>,
+    window_start_ns: u64,
+    window_end_ns: u64,
+) -> BuffersInput {
     BuffersInput {
         buffers,
         edges,
         scans,
         scan_failed: false,
         edge_exhaustion: false,
-        window_start_ns: 0,
-        window_end_ns: 1_000_000,
+        window_start_ns,
+        window_end_ns,
         transport_loss: false,
         close_ok: true,
     }
@@ -1282,14 +1292,16 @@ fn transport_loss_voids_every_positive() {
     // No-over-void control: the same input without loss
     // births, releases, attaches, and agrees terminal (the
     // scan stamp is unknown, so the released line reads
-    // C27, not C24).
+    // C27, not C24). The attach lands after the release, so
+    // it binds provisionally — never the terminal line —
+    // and reads the pre-existing verdict.
     lost.transport_loss = false;
     let clean = resolve_buffers(&lost);
     let clean_verdicts = verdicts(&clean);
     for positive in [
         "born",
         "released",
-        "edge-attached",
+        "edge-attached-pre-existing",
         "scan-agree-terminal",
         "scan-only",
     ] {
@@ -1917,4 +1929,518 @@ fn recycle_old_row_never_stills_new_disagreement() {
         !mirror_verdicts.contains(&"scan-disagree".to_string()),
         "{mirror_verdicts:?}"
     );
+}
+
+/// Stale-generation attach never binds the proved line: a
+/// generation-2 attach over a live generation-1 line mints a
+/// provisional placeholder instead of inheriting the old
+/// lineage, and the verdict reads the provisional binding.
+/// Mirror: the same staleness over a released line, and a
+/// same-generation attach to a released line (a dead line
+/// gains no new edge). Control: the same-generation live
+/// attach still binds proved.
+#[test]
+fn attach_stale_generation_never_binds_proved_line() {
+    // Stale over live: born (7,1) stays live, the gen-2
+    // attach binds its own provisional placeholder.
+    let stale_live = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 2, 12345, 1, false, 0, 1)],
+        vec![],
+    ));
+    let got = verdicts(&stale_live);
+    assert!(
+        got.contains(&"edge-attached-pre-existing".to_string()),
+        "{got:?}"
+    );
+    assert!(!got.contains(&"edge-attached".to_string()), "{got:?}");
+    assert_eq!(stale_live.edges.len(), 1);
+    assert_eq!(
+        (stale_live.edges[0].obj_token, stale_live.edges[0].obj_gen),
+        (11, 2)
+    );
+    assert_eq!(stale_live.lines.len(), 2);
+    let proved = stale_live
+        .lines
+        .iter()
+        .find(|line| (line.token, line.generation) == (7, 1))
+        .expect("proved line kept");
+    assert_eq!(proved.state, "live");
+    assert!(proved.born);
+    let placeholder = stale_live
+        .lines
+        .iter()
+        .find(|line| (line.token, line.generation) == (11, 2))
+        .expect("provisional placeholder minted");
+    assert_eq!(placeholder.state, "pre-existing");
+    // Dynamic mirror: the verdict carries the dynamic bit
+    // but the binding stays provisional, never proved.
+    let dynamic = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 2, 12345, 1, true, 0, 1)],
+        vec![],
+    ));
+    assert!(
+        verdicts(&dynamic).contains(&"edge-attached-dynamic".to_string()),
+        "{:?}",
+        verdicts(&dynamic)
+    );
+    assert_eq!(
+        (dynamic.edges[0].obj_token, dynamic.edges[0].obj_gen),
+        (11, 2)
+    );
+    // Stale over released: the terminal line keeps its
+    // verdict and gains no edge.
+    let stale_released = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1),
+        ],
+        vec![edge(MV_BF_ATTACH, 11, 11, 2, 12345, 1, false, 0, 2)],
+        vec![],
+    ));
+    let released_verdicts = verdicts(&stale_released);
+    assert!(
+        released_verdicts.contains(&"released".to_string()),
+        "{released_verdicts:?}"
+    );
+    assert!(
+        released_verdicts.contains(&"edge-attached-pre-existing".to_string()),
+        "{released_verdicts:?}"
+    );
+    assert_eq!(
+        (
+            stale_released.edges[0].obj_token,
+            stale_released.edges[0].obj_gen
+        ),
+        (11, 2)
+    );
+    let dead = stale_released
+        .lines
+        .iter()
+        .find(|line| (line.token, line.generation) == (7, 1))
+        .expect("released line kept");
+    assert_eq!(dead.state, "released");
+    // Same generation to a released line: still
+    // provisional — a dead line gains no new edge even
+    // when the generation matches.
+    let same_gen_dead = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0),
+            buffer(MV_BF_RELEASE, 7, 1, 12345, 1, 0, 0, 1),
+        ],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 2)],
+        vec![],
+    ));
+    let dead_verdicts = verdicts(&same_gen_dead);
+    assert!(
+        dead_verdicts.contains(&"edge-attached-pre-existing".to_string()),
+        "{dead_verdicts:?}"
+    );
+    assert!(
+        !dead_verdicts.contains(&"edge-attached".to_string()),
+        "{dead_verdicts:?}"
+    );
+    assert_eq!(
+        (
+            same_gen_dead.edges[0].obj_token,
+            same_gen_dead.edges[0].obj_gen
+        ),
+        (11, 1)
+    );
+    // Control: the same-generation live attach still binds
+    // proved — the generation gate is exact, never early.
+    let control = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 1)],
+        vec![],
+    ));
+    assert!(
+        verdicts(&control).contains(&"edge-attached".to_string()),
+        "{:?}",
+        verdicts(&control)
+    );
+    assert_eq!(
+        (control.edges[0].obj_token, control.edges[0].obj_gen),
+        (7, 1)
+    );
+    assert_eq!(control.lines.len(), 1);
+}
+
+/// Cross-generation provisional attaches fork per
+/// generation: generations never share a provisional key,
+/// while same-generation attaches still share one. A later
+/// birth reconciles only its own generation's placeholder.
+#[test]
+fn attach_cross_generation_provisional_forks_per_generation() {
+    let resolved = resolve_buffers(&input(
+        vec![],
+        vec![
+            edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 0),
+            edge(MV_BF_ATTACH, 12, 12, 2, 12345, 1, false, 0, 1),
+            edge(MV_BF_ATTACH, 13, 13, 1, 12345, 1, false, 0, 2),
+        ],
+        vec![],
+    ));
+    // Two placeholders (one per generation), never one
+    // shared key and never three forked lines.
+    assert_eq!(resolved.lines.len(), 2);
+    for line in &resolved.lines {
+        assert_eq!(line.state, "pre-existing");
+    }
+    assert_eq!(resolved.edges.len(), 3);
+    let bound: Vec<(u64, u64, u64)> = {
+        let mut rows: Vec<(u64, u64, u64)> = resolved
+            .edges
+            .iter()
+            .map(|line| (line.edge_token, line.obj_token, line.obj_gen))
+            .collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(bound, vec![(11, 11, 1), (12, 12, 2), (13, 11, 1)]);
+    // The later birth reconciles only its own
+    // generation: the gen-1 placeholder retires and its
+    // edges rebind, while the gen-2 placeholder and its
+    // edge stay provisional beside the birth.
+    let birth = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 3)],
+        vec![
+            edge(MV_BF_ATTACH, 11, 11, 1, 12345, 1, false, 0, 0),
+            edge(MV_BF_ATTACH, 12, 12, 2, 12345, 1, false, 0, 1),
+        ],
+        vec![],
+    ));
+    assert!(verdicts(&birth).contains(&"born".to_string()));
+    assert_eq!(birth.lines.len(), 2);
+    assert!(
+        birth
+            .lines
+            .iter()
+            .any(|line| (line.token, line.generation) == (7, 1) && line.born)
+    );
+    assert!(
+        birth
+            .lines
+            .iter()
+            .any(|line| (line.token, line.generation) == (12, 2))
+    );
+    let rebound: Vec<(u64, u64, u64)> = {
+        let mut rows: Vec<(u64, u64, u64)> = birth
+            .edges
+            .iter()
+            .map(|line| (line.edge_token, line.obj_token, line.obj_gen))
+            .collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(rebound, vec![(11, 7, 1), (12, 12, 2)]);
+}
+
+/// A scan that started before coverage never agrees, even
+/// when it completes inside the window with a matching row:
+/// verdicts need both coverage boundaries, not just
+/// completion. Mirror: a scan starting exactly on the
+/// coverage tick still agrees — the start boundary is
+/// exact, never early.
+#[test]
+fn scan_starting_before_coverage_never_agrees() {
+    let mut birth = buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0);
+    birth.entry_ns = 6000;
+    birth.exit_ns = 6005;
+    // Pre-coverage start, in-window completion: silent, no
+    // size merged.
+    let early = resolve_buffers(&windowed_input(
+        vec![birth.clone()],
+        vec![],
+        vec![windowed_scan(
+            vec![scan_row(12345, 8192, 1, 1, 7)],
+            1000,
+            7000,
+        )],
+        5000,
+        1_000_000,
+    ));
+    let early_verdicts = verdicts(&early);
+    assert!(
+        !early_verdicts.contains(&"scan-agree".to_string()),
+        "{early_verdicts:?}"
+    );
+    assert!(
+        !early_verdicts.contains(&"scan-disagree".to_string()),
+        "{early_verdicts:?}"
+    );
+    assert_eq!(early.lines[0].size_bytes, None);
+    // Boundary mirror: starting exactly on the coverage
+    // tick still agrees.
+    let boundary = resolve_buffers(&windowed_input(
+        vec![birth.clone()],
+        vec![],
+        vec![windowed_scan(
+            vec![scan_row(12345, 8192, 1, 1, 7)],
+            5000,
+            7000,
+        )],
+        5000,
+        1_000_000,
+    ));
+    let boundary_verdicts = verdicts(&boundary);
+    assert!(
+        boundary_verdicts.contains(&"scan-agree".to_string()),
+        "{boundary_verdicts:?}"
+    );
+    assert_eq!(boundary.lines[0].size_bytes, Some(8192));
+    // Control: a fully covered scan still agrees.
+    let control = resolve_buffers(&windowed_input(
+        vec![birth],
+        vec![],
+        vec![windowed_scan(
+            vec![scan_row(12345, 8192, 1, 1, 7)],
+            6010,
+            7000,
+        )],
+        5000,
+        1_000_000,
+    ));
+    assert!(
+        verdicts(&control).contains(&"scan-agree".to_string()),
+        "{:?}",
+        verdicts(&control)
+    );
+}
+
+/// Post-detach inventory stamps outside the event window:
+/// the post-detach walk completes past coverage, so its
+/// rows persist with the scan's own stamps (verdicting
+/// nothing) instead of the capture interval.
+#[test]
+fn post_detach_inventory_stamps_outside_event_window() {
+    let resolved = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 0)],
+        vec![],
+        vec![windowed_scan(
+            vec![
+                scan_row(12345, 8192, 1, 1, 7),
+                scan_row(99999, 4096, 0, 0, 0),
+            ],
+            1_000_100,
+            1_000_200,
+        )],
+    ));
+    let got = verdicts(&resolved);
+    // The known row stays silent (the walk verdicts
+    // nothing past coverage); the unknown row persists.
+    assert!(!got.contains(&"scan-agree".to_string()), "{got:?}");
+    assert!(got.contains(&"scan-only".to_string()), "{got:?}");
+    assert_eq!(resolved.lines[0].size_bytes, None);
+    // The persisted row carries the walk's own stamps —
+    // wholly past the window end, never the capture
+    // interval.
+    let only: Vec<_> = resolved
+        .facts
+        .iter()
+        .filter(|fact| fact.direction == "scan-only")
+        .collect();
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].observed_start, 1_000_100);
+    assert_eq!(only[0].observed_end, 1_000_199);
+    assert_eq!(only[0].observed_uncertainty, 100);
+    assert!(only[0].observed_start >= 1_000_000);
+}
+
+/// Per-scan facts carry their own scan's walk: two held
+/// buffers over three scans agree six times with three
+/// distinct intervals (never one shared capture interval),
+/// and the evidence ordinals still decode the scan index.
+/// Control: an unstamped scan keeps the window interval.
+#[test]
+fn per_scan_facts_carry_distinct_scan_intervals() {
+    let scans = vec![
+        windowed_scan(
+            vec![
+                scan_row(11111, 4096, 1, 1, 7),
+                scan_row(22222, 4096, 1, 1, 8),
+            ],
+            2000,
+            3000,
+        ),
+        windowed_scan(
+            vec![
+                scan_row(11111, 4096, 1, 1, 7),
+                scan_row(22222, 4096, 1, 1, 8),
+            ],
+            4000,
+            5000,
+        ),
+        windowed_scan(
+            vec![
+                scan_row(11111, 4096, 1, 1, 7),
+                scan_row(22222, 4096, 1, 1, 8),
+            ],
+            6000,
+            7000,
+        ),
+    ];
+    let resolved = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 11111, 1, 0, 0, 0),
+            buffer(MV_BF_EXPORT, 8, 1, 22222, 1, 0, 0, 1),
+        ],
+        vec![],
+        scans,
+    ));
+    let agrees: Vec<_> = resolved
+        .facts
+        .iter()
+        .filter(|fact| fact.direction == "scan-agree")
+        .collect();
+    assert_eq!(agrees.len(), 6);
+    let mut intervals: Vec<(u64, u64)> = agrees
+        .iter()
+        .map(|fact| (fact.observed_start, fact.observed_end))
+        .collect();
+    intervals.sort();
+    intervals.dedup();
+    assert_eq!(
+        intervals,
+        vec![(2000, 2999), (4000, 4999), (6000, 6999)],
+        "each scan stamps its own walk"
+    );
+    for fact in &agrees {
+        assert_eq!(
+            fact.observed_uncertainty, 1000,
+            "uncertainty spans one walk"
+        );
+    }
+    // The evidence ordinals still decode the scan index
+    // (index * 1000000 + row), two rows per scan.
+    for (index, fact) in agrees.iter().enumerate() {
+        let ordinal: u64 = fact
+            .evidence_id
+            .rsplit('-')
+            .next()
+            .expect("ordinal handle")
+            .parse()
+            .expect("numeric ordinal");
+        assert_eq!(ordinal / 1_000_000, (index / 2) as u64);
+    }
+    // Control: an unstamped scan keeps the window
+    // interval (legacy fixtures without stamps).
+    let legacy = resolve_buffers(&input(
+        vec![buffer(MV_BF_EXPORT, 7, 1, 11111, 1, 0, 0, 0)],
+        vec![],
+        vec![complete_scan(vec![scan_row(99999, 4096, 0, 0, 0)])],
+    ));
+    let legacy_only: Vec<_> = legacy
+        .facts
+        .iter()
+        .filter(|fact| fact.direction == "scan-only")
+        .collect();
+    assert_eq!(legacy_only.len(), 1);
+    assert_eq!(legacy_only[0].observed_start, 0);
+    assert_eq!(legacy_only[0].observed_end, 999_999);
+}
+
+/// Same-fd reuse stays linear: disjoint ioctl windows
+/// reusing fd 9 all confirm, while the join examines one
+/// window slice per ioctl — never the whole reuse history
+/// per ioctl.
+#[test]
+fn same_fd_reuse_confirms_all_with_bounded_work() {
+    for windows in [2u64, 64, 2048] {
+        let mut buffers = Vec::new();
+        for i in 0..windows {
+            let base = i * 100;
+            let mut ioctl = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, i);
+            ioctl.entry_ns = base;
+            ioctl.exit_ns = base + 90;
+            let mut export = buffer(MV_BF_EXPORT, 1000 + i, 1, 100_000 + i, 1, 0, 0, 100_000 + i);
+            export.entry_ns = base + 1;
+            export.exit_ns = base + 5;
+            let mut fd = buffer(
+                MV_BF_FD_INSTALL,
+                1000 + i,
+                1,
+                100_000 + i,
+                1,
+                9,
+                0,
+                200_000 + i,
+            );
+            fd.entry_ns = base + 10;
+            fd.exit_ns = base + 20;
+            buffers.push(ioctl);
+            buffers.push(export);
+            buffers.push(fd);
+        }
+        let resolved = resolve_buffers(&input(buffers, vec![], vec![]));
+        let got = verdicts(&resolved);
+        assert_eq!(
+            got.iter()
+                .filter(|v| v.as_str() == "alloc-confirmed")
+                .count(),
+            windows as usize,
+            "all {windows} windows confirm"
+        );
+        assert_eq!(
+            got.iter().filter(|v| v.as_str() == "born").count(),
+            windows as usize,
+            "all {windows} births mint"
+        );
+        assert_eq!(resolved.identity_failures, 0);
+        // One install plus one export examined per window:
+        // the time index slices each ioctl's own window
+        // instead of re-scanning the fd-9 bucket per ioctl
+        // (which would examine windows-squared installs).
+        assert_eq!(resolved.candidate_probes, 2 * windows);
+    }
+    // Control: overlapping same-fd windows still confirm
+    // neither (the ambiguity rule survives the index).
+    let ambiguous = resolve_buffers(&input(
+        vec![
+            buffer(MV_BF_EXPORT, 7, 1, 11111, 1, 0, 0, 0),
+            buffer(MV_BF_FD_INSTALL, 7, 1, 11111, 1, 9, 0, 1),
+            {
+                let mut first = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 2);
+                first.entry_ns = 900;
+                first.exit_ns = 1100;
+                first
+            },
+            {
+                let mut second = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 3);
+                second.entry_ns = 950;
+                second.exit_ns = 1150;
+                second
+            },
+        ],
+        vec![],
+        vec![],
+    ));
+    assert!(
+        !verdicts(&ambiguous).contains(&"alloc-confirmed".to_string()),
+        "{:?}",
+        verdicts(&ambiguous)
+    );
+}
+
+/// A corrupt install (entry past exit) confirms nothing:
+/// it drops out of the time slice instead of joining a
+/// triple on its exit stamp alone.
+#[test]
+fn corrupt_entry_past_exit_confirms_nothing() {
+    let mut ioctl = buffer(MV_BF_IOCTL_ALLOC, 0, 0, 0, 0, 9, 0, 0);
+    ioctl.entry_ns = 100;
+    ioctl.exit_ns = 190;
+    let mut export = buffer(MV_BF_EXPORT, 7, 1, 11111, 1, 0, 0, 1);
+    export.entry_ns = 101;
+    export.exit_ns = 105;
+    // Exit inside the window, but entry past it: the exit
+    // stamp alone never joins.
+    let mut fd = buffer(MV_BF_FD_INSTALL, 7, 1, 11111, 1, 9, 0, 2);
+    fd.entry_ns = 195;
+    fd.exit_ns = 180;
+    let resolved = resolve_buffers(&input(vec![ioctl, export, fd], vec![], vec![]));
+    let got = verdicts(&resolved);
+    assert!(!got.contains(&"alloc-confirmed".to_string()), "{got:?}");
+    assert!(got.contains(&"unknown-unjoined-fd".to_string()), "{got:?}");
 }
