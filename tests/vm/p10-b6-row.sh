@@ -584,6 +584,11 @@ case "$ROW" in
         done
         grep -q "B6_ALLOC heap=system len=4096 fd_ok=1" "$OUT/holder.log" 2> /dev/null \
             || row_fail "b6_hold wpre never allocated"
+        # Arm before record: the held buffer predates the
+        # window, so the attach scan's puts must land in
+        # tracefs too, or the put leg misaligns by the
+        # pre-arm scans.
+        tracefs_arm
         strace -f -o "$OUT/strace.log" -e "trace=$STRACE_CLASSES" \
             $RECORD_ARGV --capability shared-buffers --duration 30 --output "$CAP" \
             > "$OUT/record.stdout" 2> "$OUT/record.stderr" &
@@ -591,7 +596,6 @@ case "$ROW" in
         OWNED_TRACEES="$REC"
         await_ready "$OUT/record.stdout" "$REC" || row_fail "record exited pre-readiness"
         BT_PID=$(start_bpftrace "$WPRE_BT" "$OUT/wpre.bt") || row_fail "bpftrace wpre attach failed"
-        tracefs_arm
         wait "$HOLDER" || row_fail "b6_hold wpre failed"
         tracefs_snapshot tracefs.counts
         stop_bpftrace "$BT_PID" "$OUT/wpre.bt"
