@@ -63,8 +63,9 @@ legacy schema or new format version is introduced for this erratum.
 Exposure captures replay into report 0.1.4 as well: the exposure block
 and any fact lines render in the text, Markdown, and compact views, while
 JSON omits them and carries a limitation pointing at `session.json` and
-`events.ndjson` until report 0.3.0 ships. The omission is explicit in
-every JSON report over an exposure capture, never a silent drop.
+`events.ndjson`. No report version embeds the records; the omission is
+explicit in every JSON report over an exposure capture, never a silent
+drop.
 
 ## Integrity implementation boundary
 

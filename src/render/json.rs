@@ -388,24 +388,17 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         }
         out.push_str("  ],\n");
     }
-    // JSON stays on the 0.1.4 shape, which has no exposure
-    // section: sessions carrying exposure note it here so
-    // machine readers learn where to look instead of
-    // silently missing the block and any fact lines. Full
-    // exposure JSON ships with report 0.3.0. A 0.3.0 policy
-    // document carries verdicts but still omits the records,
-    // so it keeps the note without the forward reference.
+    // JSON carries no exposure section, on the 0.1.4 shape or the
+    // 0.3.0 policy shape: sessions carrying exposure note it here
+    // so machine readers learn where to look instead of silently
+    // missing the block and any fact lines. No report version
+    // embeds the records; the omission stays explicit.
     let mut limitations = rep.limitations.clone();
     if rep.has_exposure || !rep.exposure_facts.is_empty() {
         limitations.push(
-            if rep.has_policy_results {
-                "Session carries exposure records; JSON omits them (see session.json exposure and \
-                 events.ndjson exposure_fact lines)."
-            } else {
-                "Session carries exposure records; JSON omits them (see session.json exposure and \
-                 events.ndjson exposure_fact lines). Full exposure JSON ships with report 0.3.0."
-            }
-            .to_string(),
+            "Session carries exposure records; JSON omits them (see session.json exposure and \
+             events.ndjson exposure_fact lines)."
+                .to_string(),
         );
     }
     let tail = if rep.has_policy_results { "," } else { "" };

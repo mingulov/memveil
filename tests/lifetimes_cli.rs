@@ -179,7 +179,7 @@ fn field_value(text: &str, key: &str) -> String {
 #[test]
 fn combined_terminal_gap_pins_none_arm_ordinary_leg() {
     // Honest discriminating input for the none-arm exit composition
-    // (Tier-2 r1 F3): the retained B4 mixed fixture plus the
+    // (B8 fix2 F3): the retained B4 mixed fixture plus the
     // terminal-gap record from the retained f8 fixture, re-stamped
     // onto this session (session, contiguous seq, in-window ts)
     // with its stop/detail payload preserved byte for byte, then
