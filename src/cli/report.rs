@@ -1311,16 +1311,22 @@ fn evaluate_policy(
         .map_err(|err| format!("cannot read capture: events.ndjson: {err}"))?;
     let session_text =
         String::from_utf8(session_bytes).map_err(|_| format!("{session_name} is not UTF-8"))?;
-    let mut events_text =
-        String::from_utf8(events_bytes).map_err(|_| "events.ndjson is not UTF-8".to_string())?;
-    if reader.checkpoint_prefix {
+    // Recovery evaluates the committed prefix, never the unverified
+    // tail: truncate the raw bytes first (a byte-length slice is
+    // always safe), then decode only the prefix, so excluded tail
+    // bytes can neither break decoding nor enter the snapshot.
+    let prefix_bytes: &[u8] = if reader.checkpoint_prefix {
         let prefix = reader.session.integrity.events_bytes as usize;
-        if prefix > events_text.len() {
+        if prefix > events_bytes.len() {
             return Err("cannot read capture: checkpoint prefix exceeds events file".to_string());
         }
-        events_text.truncate(prefix);
-    }
-    let snapshot = snapshot_json(&session_text, &events_text);
+        &events_bytes[..prefix]
+    } else {
+        &events_bytes[..]
+    };
+    let events_text =
+        std::str::from_utf8(prefix_bytes).map_err(|_| "events.ndjson is not UTF-8".to_string())?;
+    let snapshot = snapshot_json(&session_text, events_text);
     let input = EvalInput::from_snapshot(&snapshot, policy.subject_scope.clone())
         .map_err(|err| format!("cannot evaluate policy: {}", err.message))?;
     evaluate(&policy, &input).map_err(|err| format!("cannot evaluate policy: {}", err.message))
