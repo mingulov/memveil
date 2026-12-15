@@ -5234,7 +5234,7 @@ mod tests {
         // (compare both sides, the report --policy path) inherits
         // the binding through this constructor.
         //
-        // RED (B8 fix2 F1): str::lines() rebuilds endings.
+        // RED: str::lines() rebuilds endings.
         let session = "{\"session_id\":\"probe\"}";
         let intact = snapshot_json(session, "{\"a\":1}\n{\"b\":2}\n");
         assert!(

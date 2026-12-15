@@ -1096,7 +1096,7 @@ fn compare_cli_invalid_capture_exit2_no_rows() {
 // either side with exit 2 and no rows, exactly like the report
 // reader. The --policy path refuses the same bytes.
 //
-// RED (B8 fix2 F1): the snapshot constructor re-normalizes line
+// RED: the snapshot constructor re-normalizes line
 // endings, so compare reports exact deltas over tampered bytes.
 #[test]
 fn compare_cli_line_ending_tamper_exit2_no_rows() {
@@ -1167,7 +1167,7 @@ fn compare_cli_line_ending_tamper_exit2_no_rows() {
 
 // Compare decodes the whole events file with no excluded region:
 // one non-UTF-8 byte anywhere refuses the side with exit 2 and no
-// rows. Mirror ruling for B8 fix2 F2: extract_side has no
+// rows. Mirror ruling: extract_side has no
 // checkpoint prefix, so the whole file is the sealed content and
 // there is nothing to truncate before decoding.
 #[test]
@@ -1670,7 +1670,7 @@ fn report_policy_nonstrict_seeded_violation_exit0() {
 // they live, with no forward reference: no report version
 // embeds records.
 //
-// RED (B8 fix2 F4): the non-policy arm promises full exposure
+// RED: the non-policy arm promises full exposure
 // JSON "with report 0.3.0" while 0.3.0 policy output still omits
 // the records.
 #[test]
@@ -1908,7 +1908,7 @@ fn checkpoint_prefix_len(dir: &std::path::Path) -> usize {
 // ordinary and the combined recovery paths keep exit 4 with the
 // finding rendered.
 //
-// RED (B8 fix2 F2): policy evaluation decodes the whole events
+// RED: policy evaluation decodes the whole events
 // file before truncating to the prefix, so one bad tail byte
 // exits 2 with no report.
 #[test]
