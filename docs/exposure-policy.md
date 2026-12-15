@@ -101,7 +101,8 @@ production builds the whole bundle from sealed bytes, which
 verifies the seal, replays the fact lines and session objects
 bound to the snapshot's own capture, and derives seal,
 settlement, usability, platform, and profile by fixed rules,
-refusing incoherent or mixed-run snapshots. Settlement needs
+refusing incoherent or mixed-run snapshots. Sealed means the
+capture's local integrity digest verifies. Settlement needs
 a complete terminal with known-zero loss plus finalization,
 and the session must carry the exposure session version: a
 legacy session with a borrowed exposure section evaluates
@@ -176,7 +177,9 @@ Run it as `memveil compare LEFT RIGHT --left-role ROLE
 caller-asserted workload id, and an explicit epoch, and
 each requested metric compares over the paired baseline
 sample. Compatible metrics carry exact deltas; the rest
-refuse per metric with a typed reason and no delta. Exit
+refuse per metric with a typed reason and no delta. Each
+side must be sealed: sealed means its local integrity
+digest verifies. Exit
 0 carries exact rows, 2 refuses an invalid request or
 capture with no rows, and 4 carries refused rows.
 

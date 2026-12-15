@@ -416,7 +416,8 @@ Compare two captures metric by metric over paired baseline samples.
 Each side binds a logical role, a caller-asserted workload id, and an
 explicit epoch; no side defaults. Compatible metrics carry exact
 deltas; the rest refuse per metric with a typed reason and no delta.
-Roles are logical names, never capture ids. Exits: 0 exact rows,
+Each side must be sealed: sealed means its local integrity digest
+verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,
 2 invalid request or capture with no rows, 4 refused rows.
 "#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--object PATH]

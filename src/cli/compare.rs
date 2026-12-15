@@ -346,7 +346,8 @@ pub fn compare_usage() -> String {
         "Each side binds a logical role, a caller-asserted workload id, and an\n",
         "explicit epoch; no side defaults. Compatible metrics carry exact\n",
         "deltas; the rest refuse per metric with a typed reason and no delta.\n",
-        "Roles are logical names, never capture ids. Exits: 0 exact rows,\n",
+        "Each side must be sealed: sealed means its local integrity digest\n",
+        "verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,\n",
         "2 invalid request or capture with no rows, 4 refused rows.\n",
     )
     .to_string()
