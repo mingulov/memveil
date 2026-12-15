@@ -9,9 +9,9 @@ reader. Families version independently of the product and BPF wire version.
 
 | Family | Current output | Retained contracts | Readable, not produced | Reserved, not implemented |
 | --- | --- | --- | --- | --- |
-| Session | 0.1.4 (0.1.5 with a nameless filter) | 0.1.1, 0.1.2, 0.1.3 (accepted inputs) | 0.2.0 journal | 0.3.0 exposure |
-| Event | 0.1.2 | 0.1.1 (accepted input) | 0.2.0 journal | 0.3.0 exposure |
-| Report | 0.1.4 (0.2.0 for journal captures) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 (output reference only) | None (output only) | 0.3.0 exposure |
+| Session | 0.1.4 (0.1.5 with a nameless filter; 0.3.x exposure) | 0.1.1, 0.1.2, 0.1.3 (accepted inputs) | 0.2.0 journal | None |
+| Event | 0.1.2 (0.3.0 exposure fact lines) | 0.1.1 (accepted input) | 0.2.0 journal | None |
+| Report | 0.1.4 (0.2.0 for journal captures; 0.3.0 when a policy evaluated) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 (output reference only) | None (output only) | None (0.3.0 carries policy verdicts; full exposure records unshipped) |
 | Profile | 0.1.2 | 0.1.1 (accepted input) | None | None |
 | Doctor | 0.1.1 | 0.1.0 (retained schema; no report-input reader) | None | None |
 | Receipt | 0.1.0 | None | None | None |
@@ -24,12 +24,18 @@ in [capture integrity](../docs/capture-integrity.md); integrity keeps event
 0.1.2 unchanged. Session 0.1.5 adds the optional nameless device filter.
 The journal's session/event/report 0.2.0 line is readable but not
 produced: report/top replay journal captures (no admitted journal
-profile), and journal reports emit 0.2.0. Session/event/report 0.3.0
-are reserved for the exposure records in
-[exposure coverage](../docs/exposure-coverage.md). The reserved exposure
-schema files ship for contract review and offline validation only;
-current readers refuse them. Standalone policy 0.2.0 is current
-for the authored policy files in
+profile), and journal reports emit 0.2.0. Session/event 0.3.0 are
+current for the exposure records in
+[exposure coverage](../docs/exposure-coverage.md): readers accept
+them and exposure captures emit them (fact lines only for
+events). Report 0.3.0 is produced when a policy evaluated,
+carrying the same body plus policy_results verdicts, and only
+then; without a policy, reports stay on their 0.1.4/0.2.0 lines.
+What stays reserved is the full exposure-records rendering: no
+report version carries exposure records yet — readers find them
+in session.json exposure and events.ndjson exposure_fact lines,
+as the report limitation note says. Standalone policy 0.2.0 is
+current for the authored policy files in
 [exposure policy](../docs/exposure-policy.md), with 0.1.0 retained
 as an accepted input; readers accept both forms.
 

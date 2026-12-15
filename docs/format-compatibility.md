@@ -99,10 +99,15 @@ from these formats.
 
 ## Reserved versions (planned, unavailable)
 
-- Report 0.3.0 is reserved for the exposure records in
-  [exposure coverage](exposure-coverage.md). The reserved exposure versions are
-  not accepted or produced; their schema files ship for contract review
-  and offline validation only. Session and event 0.3.0 are current
+- Report 0.3.0 is produced when a policy evaluated, carrying the
+  report body plus policy_results verdicts, and only then (see
+  [exposure policy](exposure-policy.md)); without a policy, reports
+  stay on 0.1.4 (0.2.0 for journal captures). What stays reserved
+  is the full exposure-records rendering in
+  [exposure coverage](exposure-coverage.md): no report version carries
+  exposure records yet — readers find them in session.json exposure
+  and events.ndjson exposure_fact lines, as the report limitation
+  note says. Session and event 0.3.0 are current
   instead of reserved: readers accept them and exposure captures
   produce them (fact lines only for events; legacy records keep
   their versions per record). Standalone policy 0.2.0 is likewise
