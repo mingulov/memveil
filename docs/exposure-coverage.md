@@ -149,12 +149,13 @@ the session block the digest does not cover, so
 evaluation consistency-checks them without
 authenticating them against a rewriter.
 
-Report 0.3.0 plus standalone policy 0.1.0 are
-reserved for this milestone; their schema files ship
-for contract review and offline validation only, and
-current readers refuse them. Session and event 0.3.0
-are current instead of reserved: readers accept them
-and exposure captures emit them. See
+Report 0.3.0 is reserved for this milestone; its
+schema files ship for contract review and offline
+validation only, and current readers refuse them.
+Session and event 0.3.0 are current instead of
+reserved: readers accept them and exposure captures
+emit them. Standalone policy 0.2.0 is likewise current
+for authored files, with 0.1.0 retained. See
 [format compatibility](format-compatibility.md) for the
 reservation table.
 

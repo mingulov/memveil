@@ -100,14 +100,15 @@ from these formats.
 ## Reserved versions (planned, unavailable)
 
 - Report 0.3.0 is reserved for the exposure records in
-  [exposure coverage](exposure-coverage.md); standalone policy 0.1.0 is
-  reserved for the authored policy files in
-  [exposure policy](exposure-policy.md). The reserved exposure versions are
+  [exposure coverage](exposure-coverage.md). The reserved exposure versions are
   not accepted or produced; their schema files ship for contract review
   and offline validation only. Session and event 0.3.0 are current
   instead of reserved: readers accept them and exposure captures
   produce them (fact lines only for events; legacy records keep
-  their versions per record). No schema
+  their versions per record). Standalone policy 0.2.0 is likewise
+  current for the authored policy files in
+  [exposure policy](exposure-policy.md), with 0.1.0 retained as an
+  accepted input. No schema
   number may be reused. Old schema files remain immutable.
 
 The [integrity and recovery contract](capture-integrity.md) specifies the

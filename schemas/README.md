@@ -15,7 +15,7 @@ reader. Families version independently of the product and BPF wire version.
 | Profile | 0.1.2 | 0.1.1 (accepted input) | None | None |
 | Doctor | 0.1.1 | 0.1.0 (retained schema; no report-input reader) | None | None |
 | Receipt | 0.1.0 | None | None | None |
-| Policy | None (planned standalone file) | None | None | 0.1.0 exposure |
+| Policy | 0.2.0 (authored file) | 0.1.0 (accepted input) | None | None |
 
 Never reuse a frozen schema number or modify old schemas to carry new fields.
 Session/report 0.1.4 are the current integrity outputs, adding the
@@ -26,11 +26,12 @@ The journal's session/event/report 0.2.0 line is readable but not
 produced: report/top replay journal captures (no admitted journal
 profile), and journal reports emit 0.2.0. Session/event/report 0.3.0
 are reserved for the exposure records in
-[exposure coverage](../docs/exposure-coverage.md), and standalone policy
-0.1.0 for the authored policy files in
-[exposure policy](../docs/exposure-policy.md). The reserved exposure
+[exposure coverage](../docs/exposure-coverage.md). The reserved exposure
 schema files ship for contract review and offline validation only;
-current readers refuse them.
+current readers refuse them. Standalone policy 0.2.0 is current
+for the authored policy files in
+[exposure policy](../docs/exposure-policy.md), with 0.1.0 retained
+as an accepted input; readers accept both forms.
 
 Events 0.1.2 adds true-only copy `pool_private` and
 `offset_past_allocation` markers. Session 0.1.2 adds optional correlation

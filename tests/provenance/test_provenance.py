@@ -194,6 +194,8 @@ SCHEMA_FAMILIES = (
     ("receipt-v", "receipt_schema_version",
      "receipt_retained_versions"),
     ("session-v", "schema_version", "schema_retained_versions"),
+    ("policy-v", "policy_schema_version",
+     "policy_retained_versions"),
 )
 
 # Shipped schema pins (cutover: carried verbatim from the retired
@@ -205,7 +207,6 @@ SCHEMA_FAMILIES = (
 # pin, fails exactly like any other schema drift.
 RESERVED_SCHEMAS = {
     "report": ["0.3.0"],
-    "policy": ["0.1.0"],
     "confidential-guest-manifest": ["1"],
     "confidential-range-manifest": ["1"],
 }
@@ -237,6 +238,8 @@ SCHEMA_CONTRACTS = {
     "report_retained_versions": ["0.1.3", "0.1.2", "0.1.1", "0.1.0"],
     "receipt_schema_version": "0.1.0",
     "schema_retained_versions": ["0.3.2", "0.3.1", "0.3.0", "0.1.7", "0.1.6", "0.1.5", "0.1.4", "0.1.3", "0.1.2", "0.1.1"],
+    "policy_schema_version": "0.2.0",
+    "policy_retained_versions": ["0.1.0"],
 }
 
 
