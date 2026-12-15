@@ -1283,6 +1283,27 @@ fn result_mapping(value: i32) -> HostResult {
     }
 }
 
+/// Result-class mapping for the unsigned `status`
+/// read-field events (frozen §3.4): zero is
+/// `result`, non-zero is the peer's
+/// `native_rejection`, carried zero-extended.
+fn result_mapping_unsigned(value: i32) -> HostResult {
+    let unsigned = i64::from(value as u32);
+    if unsigned == 0 {
+        HostResult {
+            semantics: "result",
+            native_result: Some(0),
+            reason: "",
+        }
+    } else {
+        HostResult {
+            semantics: "native_rejection",
+            native_result: Some(unsigned),
+            reason: "",
+        }
+    }
+}
+
 /// Normalize one decoded wire record into a persisted fact.
 ///
 /// Drops (off-matrix sources, foreign epochs, kind
@@ -1500,6 +1521,12 @@ fn render_vmbus_kind(record: &Host) -> Option<RenderedKind> {
         // The pinned transfer exception: a non-zero body
         // result is the peer's answer, hence rejection.
         (MV_HT_VMBUS_GPADL_BODY, _, _) if record.result != 0 => result_mapping(record.result),
+        // The three `status` events carry unsigned 32-bit
+        // zero-extended; every other result row carries
+        // signed `ret`.
+        (MV_HT_VMBUS_OPEN_RESULT, 4, _)
+        | (MV_HT_VMBUS_GPADL_CREATED, 9, _)
+        | (MV_HT_VMBUS_OBSERVE, 16, _) => result_mapping_unsigned(record.result),
         (_, _, "result") => result_mapping(record.result),
         _ => {
             let mut base = carried();
@@ -2758,8 +2785,12 @@ impl HostKernel for NativeHost {
 /// `vmbus-channels`. Teardown of one lineage never
 /// touches another: grouping is token-plus-generation
 /// only. A lineage with any rejection quarantines;
-/// with any teardown releases; else it stands live.
-/// No revert boundary exists in v1, so none is set.
+/// with any answered teardown releases; else it
+/// stands live. A teardown send never proves
+/// release: only the peer's answer (result) or a
+/// host-driven lifecycle leg (rescind) retires the
+/// lineage. No revert boundary exists in v1, so
+/// none is set.
 pub fn build_host_objects(facts: &[ExposureFact], transport_loss: bool) -> Vec<ExposureObject> {
     let mut lineages: Vec<(String, u64)> = Vec::new();
     for fact in facts {
@@ -2795,7 +2826,11 @@ pub fn build_host_objects(facts: &[ExposureFact], transport_loss: bool) -> Vec<E
             "channel"
         };
         let quarantined = rows.iter().any(|fact| fact.semantics == "native_rejection");
-        let torn_down = rows.iter().any(|fact| fact.kind.contains("teardown"));
+        // A failed send is the request's own result
+        // (frozen §3.4): request legs never retire.
+        let torn_down = rows
+            .iter()
+            .any(|fact| fact.kind.contains("teardown") && fact.semantics != "request");
         let (lifecycle_status, state) = if quarantined {
             ("quarantined", "quarantined")
         } else if torn_down {
@@ -3427,6 +3462,63 @@ mod tests {
     }
 
     #[test]
+    fn peer_status_renders_unsigned_width() {
+        // The three `status` read-field events carry
+        // unsigned 32-bit zero-extended (frozen §3.4):
+        // 0xc0000001 renders 3221225473 on every
+        // spelling, through the shipping wire path.
+        let vmbus = readiness_for(&["vmbus-channels"]);
+        let unsigned = 0xc0000001_u32;
+        for (kind, aux) in [
+            (MV_HT_VMBUS_OPEN_RESULT, 4),
+            (MV_HT_VMBUS_GPADL_CREATED, 9),
+            (MV_HT_VMBUS_OBSERVE, 16),
+        ] {
+            let mut wire = record(MV_HT_SOURCE_VMBUS, kind, aux);
+            wire.flags = MV_HT_FLAG_HAS_RESULT;
+            wire.entry_ns = 200;
+            wire.token = 5;
+            wire.generation = 1;
+            let mut low = wire;
+            low.result = 5;
+            let decoded = decode_host(&encode_host(&low)).expect("low decodes");
+            let fact = normalize_host(&decoded, &vmbus, 1).expect("low renders");
+            assert_eq!(fact.native_result, Some(5), "aux {aux}");
+            let mut high = wire;
+            high.result = unsigned as i32;
+            let decoded = decode_host(&encode_host(&high)).expect("high decodes");
+            let fact = normalize_host(&decoded, &vmbus, 1).expect("high renders");
+            assert_eq!(fact.semantics, "native_rejection", "aux {aux}");
+            assert_eq!(fact.native_result, Some(i64::from(unsigned)), "aux {aux}");
+            fact.validate().expect("status fact validates");
+        }
+        // The sign boundary zero-extends too.
+        let mut wire = record(MV_HT_SOURCE_VMBUS, MV_HT_VMBUS_OPEN_RESULT, 4);
+        wire.flags = MV_HT_FLAG_HAS_RESULT;
+        wire.entry_ns = 200;
+        wire.token = 5;
+        wire.generation = 1;
+        wire.result = 0x8000_0000_u32 as i32;
+        let decoded = decode_host(&encode_host(&wire)).expect("boundary decodes");
+        let fact = normalize_host(&decoded, &vmbus, 1).expect("boundary renders");
+        assert_eq!(fact.semantics, "native_rejection");
+        assert_eq!(fact.native_result, Some(2_147_483_648));
+        // The no-over-void control: signed `ret` rows
+        // keep their sign (release carries `ret`, not
+        // `status`).
+        let mut signed = record(MV_HT_SOURCE_VMBUS, MV_HT_VMBUS_RELEASE, 6);
+        signed.flags = MV_HT_FLAG_HAS_RESULT;
+        signed.entry_ns = 200;
+        signed.token = 5;
+        signed.generation = 1;
+        signed.result = -5;
+        let decoded = decode_host(&encode_host(&signed)).expect("signed decodes");
+        let fact = normalize_host(&decoded, &vmbus, 1).expect("signed renders");
+        assert_eq!(fact.semantics, "native_rejection");
+        assert_eq!(fact.native_result, Some(-5));
+    }
+
+    #[test]
     fn normalize_drops_off_matrix() {
         let ghcb = readiness_for(&["ghcb-exceptions"]);
         // Foreign source, foreign epoch, zero token.
@@ -3535,6 +3627,63 @@ mod tests {
         let objects = build_host_objects(&facts, false);
         assert_eq!(objects[0].lifecycle_status, "quarantined");
         assert!(objects[0].uncertainty.loss_unknown);
+    }
+
+    #[test]
+    fn teardown_request_does_not_release_until_answered() {
+        // A teardown send never proves release: a failed
+        // GPADL teardown request (native -5) leaves the
+        // lineage live, and only the torndown response
+        // retires it. The channel close/release pair
+        // mirrors the rule; rescind still releases (see
+        // objects_group_token_plus_generation).
+        let vmbus = readiness_for(&["vmbus-channels"]);
+        let fact_for = |kind: u16, aux: u16, token: u64, generation: u64, result: i32| {
+            let mut record = record(MV_HT_SOURCE_VMBUS, kind, aux);
+            record.token = token;
+            record.generation = generation;
+            record.result = result;
+            normalize_host(&record, &vmbus, 1).expect("renders")
+        };
+        let live = |objects: &[ExposureObject]| {
+            objects
+                .iter()
+                .find(|o| o.object_token == "9" && o.generation == 1)
+                .expect("gpadl lineage")
+                .lifecycle_status
+                .clone()
+        };
+        let mut facts = vec![
+            fact_for(MV_HT_VMBUS_GPADL_HEADER, 7, 9, 1, 0),
+            fact_for(MV_HT_VMBUS_GPADL_CREATED, 9, 9, 1, 0),
+        ];
+        assert_eq!(live(&build_host_objects(&facts, false)), "live");
+        let failed = fact_for(MV_HT_VMBUS_GPADL_TEARDOWN, 10, 9, 1, -5);
+        assert_eq!(failed.semantics, "request");
+        assert_eq!(failed.native_result, Some(-5));
+        facts.push(failed);
+        assert_eq!(live(&build_host_objects(&facts, false)), "live");
+        facts.push(fact_for(MV_HT_VMBUS_GPADL_TORNDOWN, 11, 9, 1, 0));
+        assert_eq!(live(&build_host_objects(&facts, false)), "released");
+        // The channel mirror: a close send (even failed)
+        // never retires; the release response does.
+        let channel = |objects: &[ExposureObject]| {
+            objects
+                .iter()
+                .find(|o| o.object_token == "5" && o.generation == 1)
+                .expect("channel lineage")
+                .lifecycle_status
+                .clone()
+        };
+        let mut facts = vec![
+            fact_for(MV_HT_VMBUS_OFFER, 1, 5, 1, 0),
+            fact_for(MV_HT_VMBUS_OPEN, 3, 5, 1, 0),
+        ];
+        assert_eq!(channel(&build_host_objects(&facts, false)), "live");
+        facts.push(fact_for(MV_HT_VMBUS_CLOSE, 5, 5, 1, -5));
+        assert_eq!(channel(&build_host_objects(&facts, false)), "live");
+        facts.push(fact_for(MV_HT_VMBUS_RELEASE, 6, 5, 1, 0));
+        assert_eq!(channel(&build_host_objects(&facts, false)), "released");
     }
 
     #[test]
