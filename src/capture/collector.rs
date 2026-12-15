@@ -11398,7 +11398,7 @@ mod tests {
         op_limited, stable_cut, submit_valid,
     };
     use crate::analysis::exposure_policy::{EvalInput, evaluate};
-    use crate::capture::exposure_records::snapshot_scope_inputs;
+    use crate::capture::exposure_records::{snapshot_scope_inputs, verify_sealed_snapshot};
     use crate::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
     use crate::capture::live::WriterSource;
     use crate::model::encode::encode_session;
@@ -20721,5 +20721,63 @@ mod tests {
         let out = evaluate(&policy, &input).expect("evaluate");
         assert_eq!(out.results.len(), 1);
         assert_eq!(out.results[0].result, "conforms");
+    }
+
+    /// Exposure line stamps bind scripted bundles to evaluation.
+    ///
+    /// RED: the writer emits non-fact lines at the legacy
+    /// envelope stamp while the exposure contract requires the
+    /// exposure stamp on every line, so a scripted exposure
+    /// bundle reads unverified and evaluation inputs refuse to
+    /// bind it. The writer fix stamps the exposure line version
+    /// on every event line of an exposure run; the legacy
+    /// control below proves runs without an exposure selection
+    /// keep their stamps and their bindings byte-identically.
+    #[test]
+    fn scripted_exposure_lines_verify_under_exposure_contract() {
+        // Exposure arm: an attempt-only census run settles and
+        // seals, so its bundle must verify and bind.
+        let mut script = QRun::base("seal-lines-census");
+        script.census = true;
+        let (_tmp, session, events, session_text) = script.run();
+        assert!(session.has_exposure, "census run carries exposure");
+        for line in events.lines() {
+            assert!(
+                line.contains("\"schema_version\":\"0.3.0\""),
+                "exposure stamp on every line: {line}"
+            );
+        }
+        let snapshot = snapshot_json(&session_text, &events);
+        let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
+        assert!(seal.verified(), "exposure bundle verifies");
+        assert!(seal.commitment_verified(), "v3 commitment recomputes");
+        let inputs = snapshot_scope_inputs(&snapshot).expect("scope inputs shape");
+        assert_eq!(inputs.terminal_status, "complete_for_scope");
+        assert_eq!(inputs.terminal_loss, Some(0));
+        assert!(inputs.finalized);
+        EvalInput::from_snapshot(&snapshot, "seal-lines-scope".to_string())
+            .expect("exposure bundle binds");
+        // Legacy control: a run with no exposure selection keeps
+        // legacy stamps, still verifies under the legacy contract,
+        // and still refuses evaluation at the version gate.
+        let plain = QRun::base("seal-lines-plain");
+        let (_tmp, session, events, session_text) = plain.run();
+        assert!(!session.has_exposure, "plain run carries no exposure");
+        assert!(
+            !events
+                .lines()
+                .any(|line| line.contains("\"schema_version\":\"0.3.0\"")),
+            "no exposure stamp leaks into legacy runs"
+        );
+        let snapshot = snapshot_json(&session_text, &events);
+        let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
+        assert!(seal.verified(), "legacy bundle still verifies");
+        let err = EvalInput::from_snapshot(&snapshot, "seal-lines-plain".to_string())
+            .expect_err("legacy bundle still refuses the version gate");
+        assert!(
+            err.message.contains("not the exposure session version"),
+            "refusal stays at the version gate: {}",
+            err.message
+        );
     }
 }
