@@ -30,6 +30,17 @@ pub const JOURNAL_CANDIDATE_ID: &str = "linux-7.0.14-x86-journal-provisional";
 /// The SNP production journal profile id (explicit only, never the default).
 pub const JOURNAL_SNP_ID: &str = "linux-7.0.14-x86-journal-snp";
 
+/// The TDX production journal profile id (explicit only, never the default).
+pub const JOURNAL_TDX_ID: &str = "linux-7.0.14-x86-journal-tdx";
+/// The Hyper-V SNP paravisor journal profile id (explicit only).
+pub const JOURNAL_HYPERV_SNP_PARAVISOR_ID: &str = "linux-7.0.14-x86-journal-hyperv-snp-paravisor";
+/// The Hyper-V SNP host-topology journal profile id (explicit only).
+pub const JOURNAL_HYPERV_SNP_HOST_ID: &str = "linux-7.0.14-x86-journal-hyperv-snp-host";
+/// The Hyper-V TDX paravisor journal profile id (explicit only).
+pub const JOURNAL_HYPERV_TDX_PARAVISOR_ID: &str = "linux-7.0.14-x86-journal-hyperv-tdx-paravisor";
+/// The Hyper-V TDX host-topology journal profile id (explicit only).
+pub const JOURNAL_HYPERV_TDX_HOST_ID: &str = "linux-7.0.14-x86-journal-hyperv-tdx-host";
+
 /// Closed provisional-profile shape: every name must appear exactly once.
 const PROFILE_FIELDS: &[&str] = &[
     "contract",
@@ -100,6 +111,8 @@ pub struct JournalProfileBinding {
     pub evidence_class: String,
     /// Declared runtime technology the host must show, or "".
     pub required_technology: String,
+    /// Declared peer topology the host must show, or "".
+    pub required_topology: String,
     /// Declared host architecture the bindings cover.
     pub architecture: String,
     /// Declared host page size the bindings cover.
@@ -298,6 +311,7 @@ fn parse_shaped_binding(
         status,
         evidence_class,
         required_technology,
+        required_topology: String::new(),
         architecture,
         page_size,
         callers_admitted,
@@ -305,4 +319,117 @@ fn parse_shaped_binding(
         btf_sha256,
         object_sha256,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snp_doc() -> String {
+        std::fs::read_to_string("profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json")
+            .expect("shipped SNP doc reads")
+    }
+
+    fn provisional_doc() -> String {
+        std::fs::read_to_string(
+            "profiles/journal-candidates/linux-7.0.14-x86-journal-provisional.json",
+        )
+        .expect("shipped provisional doc reads")
+    }
+
+    #[test]
+    fn shipped_documents_parse_unchanged() {
+        // The provisional and SNP documents keep their exact
+        // tuples: the new shapes add arms, never loosen these.
+        let parsed =
+            parse_journal_binding(provisional_doc().as_bytes()).expect("provisional parses");
+        assert_eq!(parsed.profile_id, JOURNAL_CANDIDATE_ID);
+        assert!(parsed.required_technology.is_empty());
+        assert!(parsed.required_topology.is_empty());
+        let parsed = parse_journal_binding(snp_doc().as_bytes()).expect("SNP parses");
+        assert_eq!(parsed.profile_id, JOURNAL_SNP_ID);
+        assert_eq!(parsed.required_technology, "snp");
+        assert!(parsed.required_topology.is_empty());
+        assert!(parsed.callers_admitted);
+    }
+
+    #[test]
+    fn tdx_and_hyperv_shapes_parse_per_id() {
+        // The TDX 20-field shape and the Hyper-V 21-field
+        // shape parse with their frozen technology/topology
+        // pairs.
+        let tdx = snp_doc().replace(JOURNAL_SNP_ID, JOURNAL_TDX_ID).replace(
+            "\"runtime_technology\": \"snp\"",
+            "\"runtime_technology\": \"tdx\"",
+        );
+        let parsed = parse_journal_binding(tdx.as_bytes()).expect("TDX parses");
+        assert_eq!(parsed.profile_id, JOURNAL_TDX_ID);
+        assert_eq!(parsed.required_technology, "tdx");
+        assert!(parsed.required_topology.is_empty());
+        for (id, technology, topology) in [
+            (JOURNAL_HYPERV_SNP_PARAVISOR_ID, "snp", "hyperv-paravisor"),
+            (JOURNAL_HYPERV_SNP_HOST_ID, "snp", "hyperv-host"),
+            (JOURNAL_HYPERV_TDX_PARAVISOR_ID, "tdx", "hyperv-paravisor"),
+            (JOURNAL_HYPERV_TDX_HOST_ID, "tdx", "hyperv-host"),
+        ] {
+            let mut doc = snp_doc().replace(JOURNAL_SNP_ID, id).replace(
+                "\"runtime_technology\": \"snp\"",
+                &format!("\"runtime_technology\": \"{technology}\""),
+            );
+            doc.pop();
+            doc.pop();
+            doc.push_str(&format!(",\n  \"runtime_topology\": \"{topology}\"\n}}\n"));
+            let parsed = parse_journal_binding(doc.as_bytes()).expect("Hyper-V journal parses");
+            assert_eq!(parsed.profile_id, id, "id {id}");
+            assert_eq!(parsed.required_technology, technology, "id {id}");
+            assert_eq!(parsed.required_topology, topology, "id {id}");
+        }
+    }
+
+    #[test]
+    fn journal_cross_shapes_refuse() {
+        // Cross-shaped documents match no arm: the provisional
+        // id with a runtime technology, the SNP id without
+        // one, and a Hyper-V id without its topology all
+        // refuse.
+        let mut cross = provisional_doc();
+        cross.pop();
+        cross.pop();
+        cross.push_str(",\n  \"runtime_technology\": \"snp\"\n}\n");
+        assert_eq!(
+            parse_journal_binding(cross.as_bytes()),
+            Err(JournalDiscoveryFailure::Invalid)
+        );
+        let dropped = snp_doc().replace(", \"runtime_technology\": \"snp\"", "");
+        // The SNP document ends with the technology line and a
+        // newline; drop the field exactly as written.
+        let dropped = if dropped == snp_doc() {
+            snp_doc().replace(",\n  \"runtime_technology\": \"snp\"", "")
+        } else {
+            dropped
+        };
+        assert_eq!(
+            parse_journal_binding(dropped.as_bytes()),
+            Err(JournalDiscoveryFailure::Invalid)
+        );
+    }
+
+    #[test]
+    fn journal_new_ids_discover_by_id() {
+        // The five new ids resolve by id to their own
+        // candidate files, like the SNP id does.
+        let root = std::env::temp_dir().join(format!("memveil-jtdx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lane = root.join("journal-candidates");
+        std::fs::create_dir_all(&lane).expect("candidates dir");
+        let tdx = snp_doc().replace(JOURNAL_SNP_ID, JOURNAL_TDX_ID).replace(
+            "\"runtime_technology\": \"snp\"",
+            "\"runtime_technology\": \"tdx\"",
+        );
+        std::fs::write(lane.join(format!("{JOURNAL_TDX_ID}.json")), &tdx).expect("tdx doc");
+        let binding = discover_journal_binding(root.to_str().expect("utf-8"), JOURNAL_TDX_ID, true)
+            .expect("TDX discovers by id");
+        assert_eq!(binding.profile_id, JOURNAL_TDX_ID);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -55,7 +55,7 @@ use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::capabilities::{attempt_loss_exact, cap_floor_ok, cap_floor_refusal};
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
-    GuestInfo, KernelInfo, detect_environment, platform_cell_for_guest,
+    GuestInfo, HypervInfo, KernelInfo, detect_environment, platform_cell_for_guest,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::discover_journal_binding;
@@ -1316,12 +1316,52 @@ pub(crate) fn lifetimes_pre_decision(
     None
 }
 
+/// Resolve the selected lifetimes document's required
+/// runtime binding: the (technology, topology, profile id)
+/// triple the runtime legs judge. `None` exactly when the
+/// lifetimes cap is unrequested or pre-decision already
+/// refused.
+///
+/// Scaffold: unselected until the selector lands; call sites
+/// fall back to the retained SNP pair.
+pub(crate) fn lifetimes_selected_required(
+    _caps: &[String],
+    _kernel: &KernelInfo,
+    _profiles: &[Profile],
+    _explicit: &str,
+    _has_explicit: bool,
+) -> Option<(String, String, String)> {
+    None
+}
+
 /// Lifetimes runtime-technology decision, refusing case
 /// (ii). Runs after the full decision clears live binding,
 /// so a binding failure refuses case (i) before the runtime
-/// leg is ever judged.
-pub(crate) fn lifetimes_runtime_decision(guest: &GuestInfo) -> Option<RunResult> {
-    if !super::lifetimes::lifetimes_runtime_ok(&guest.tech, &guest.conflict) {
+/// leg is ever judged. The runtime leg judges first, then
+/// the topology leg.
+///
+/// Scaffold: the runtime leg keeps the SNP strings and the
+/// topology leg is not judged until the generalization
+/// lands.
+pub(crate) fn lifetimes_runtime_decision(
+    guest: &GuestInfo,
+    _hyperv: &HypervInfo,
+    required_technology: &str,
+    _required_topology: &str,
+) -> Option<RunResult> {
+    if required_technology.is_empty() {
+        return Some(RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "no runtime technology is declared by the profile".to_string(),
+            fix: "select a lifetimes profile that declares its runtime technology".to_string(),
+            code: LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND.to_string(),
+            unknown: false,
+            trusted: true,
+        });
+    }
+    if !super::lifetimes::lifetimes_runtime_ok(&guest.tech, &guest.conflict, required_technology) {
         return Some(RunResult {
             exit_code: EXIT_REFUSAL,
             end_reason: String::new(),
@@ -2887,10 +2927,22 @@ pub fn run_collector_with<W: WriterSource>(
     // binding clears: a binding failure above already
     // refused case (i), so reaching here with unbound SNP
     // evidence refuses case (ii) before any loader call.
-    if precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES)
-        && let Some(refusal) = lifetimes_runtime_decision(&env.guest)
-    {
-        return refusal;
+    // Scaffold: the selector is unimplemented, so the
+    // retained SNP pair judges until it lands.
+    if precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        let required = lifetimes_selected_required(
+            &precheck.caps,
+            &env.kernel,
+            &profiles,
+            &opts.profile,
+            opts.has_profile,
+        )
+        .unwrap_or(("snp".to_string(), String::new(), String::new()));
+        if let Some(refusal) =
+            lifetimes_runtime_decision(&env.guest, &env.hyperv, &required.0, &required.1)
+        {
+            return refusal;
+        }
     }
     // The dma geometry/offset preflight runs after live
     // binding clears and before any loader call: the
@@ -3355,9 +3407,9 @@ mod tests {
     use super::{
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
         is_load_errno_failure, journal_owned_module_stable, journal_takes_ordinary_path,
-        lifetimes_pre_decision, lifetimes_runtime_decision, load_fail_channel,
-        loadcheck_bridge_sha, ownership_warning, parse_requested_caps, refusal_fix,
-        render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
+        lifetimes_pre_decision, lifetimes_runtime_decision, lifetimes_selected_required,
+        load_fail_channel, loadcheck_bridge_sha, ownership_warning, parse_requested_caps,
+        refusal_fix, render_provenance, repair_warning_for, resolve_bridge, resolve_channel_object,
         resolve_explicit_doc, resolve_object, run_collector_with, split_site,
         stamp_load_refusal_code,
     };
@@ -3745,14 +3797,21 @@ mod tests {
     fn lifetimes_runtime_leg_judges_guest_evidence() {
         // The runtime leg judges after live
         // binding clears — direct pin of its guest table.
-        use crate::platform::evidence::GuestInfo;
+        use crate::platform::evidence::{GuestInfo, HypervInfo};
+        let absent = HypervInfo {
+            present: "absent".to_string(),
+            isolation: "unknown".to_string(),
+            paravisor: "unknown".to_string(),
+            asserted: false,
+            conflict: String::new(),
+        };
         let snp = GuestInfo {
             tech: "snp".to_string(),
             signals: Vec::new(),
             asserted: false,
             conflict: String::new(),
         };
-        assert!(lifetimes_runtime_decision(&snp).is_none());
+        assert!(lifetimes_runtime_decision(&snp, &absent, "snp", "").is_none());
         for (tech, conflict) in [
             ("ordinary", ""),
             ("unknown", ""),
@@ -3764,10 +3823,120 @@ mod tests {
                 asserted: false,
                 conflict: conflict.to_string(),
             };
-            let refusal = lifetimes_runtime_decision(&guest).expect("refuses");
+            let refusal = lifetimes_runtime_decision(&guest, &absent, "snp", "").expect("refuses");
             assert_eq!(refusal.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
             assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+            assert_eq!(
+                refusal.diagnostic,
+                "snp runtime evidence is not bound by the profile"
+            );
+            assert_eq!(
+                refusal.fix,
+                "run inside an SNP guest with the SNP lifetimes profile"
+            );
         }
+    }
+
+    #[test]
+    fn lifetimes_runtime_leg_generalizes_technology_and_topology() {
+        // TDX-required legs admit TDX evidence with the TDX
+        // strings; undeclared legs refuse with the undeclared
+        // strings; Hyper-V documents refuse unknown and
+        // mismatched peers with per-required fixes; standalone
+        // documents refuse Hyper-V-present guests.
+        use crate::capture::lifetimes::LIFETIMES_PEER_TOPOLOGY_NOT_BOUND;
+        use crate::platform::evidence::{GuestInfo, HypervInfo};
+        let guest = |tech: &str| GuestInfo {
+            tech: tech.to_string(),
+            signals: Vec::new(),
+            asserted: false,
+            conflict: String::new(),
+        };
+        let hyperv = |present: &str, paravisor: &str| HypervInfo {
+            present: present.to_string(),
+            isolation: "tdx".to_string(),
+            paravisor: paravisor.to_string(),
+            asserted: true,
+            conflict: String::new(),
+        };
+        let absent = HypervInfo {
+            present: "absent".to_string(),
+            isolation: "unknown".to_string(),
+            paravisor: "unknown".to_string(),
+            asserted: false,
+            conflict: String::new(),
+        };
+        assert!(lifetimes_runtime_decision(&guest("tdx"), &absent, "tdx", "").is_none());
+        let refusal =
+            lifetimes_runtime_decision(&guest("snp"), &absent, "tdx", "").expect("refuses");
+        assert_eq!(refusal.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+        assert_eq!(
+            refusal.diagnostic,
+            "tdx runtime evidence is not bound by the profile"
+        );
+        assert_eq!(
+            refusal.fix,
+            "run inside a TDX guest with the TDX lifetimes profile"
+        );
+        let refusal = lifetimes_runtime_decision(&guest("tdx"), &absent, "", "").expect("refuses");
+        assert_eq!(
+            refusal.diagnostic,
+            "no runtime technology is declared by the profile"
+        );
+        assert_eq!(
+            refusal.fix,
+            "select a lifetimes profile that declares its runtime technology"
+        );
+        let host = hyperv("present", "absent");
+        assert!(
+            lifetimes_runtime_decision(&guest("tdx"), &host, "tdx", "hyperv-host").is_none(),
+            "matching Hyper-V binding admits"
+        );
+        let unknown = HypervInfo::default();
+        let refusal = lifetimes_runtime_decision(&guest("tdx"), &unknown, "tdx", "hyperv-host")
+            .expect("refuses");
+        assert_eq!(refusal.code, LIFETIMES_PEER_TOPOLOGY_NOT_BOUND);
+        assert_eq!(
+            refusal.diagnostic,
+            "peer topology is not bound by the profile"
+        );
+        assert_eq!(
+            refusal.fix,
+            "run inside a Hyper-V guest whose host topology is bound by the profile"
+        );
+        let refusal = lifetimes_runtime_decision(&guest("tdx"), &host, "tdx", "").expect("refuses");
+        assert_eq!(refusal.code, LIFETIMES_PEER_TOPOLOGY_NOT_BOUND);
+        assert_eq!(
+            refusal.fix,
+            "run outside Hyper-V or select a Hyper-V lifetimes profile"
+        );
+    }
+
+    #[test]
+    fn lifetimes_selected_required_resolves_selected_doc() {
+        // The selector names the required pair plus the doc
+        // id: explicit selections resolve their document,
+        // the packaged SNP document resolves the retained
+        // pair, and unrequested caps resolve nothing.
+        use crate::model::exposure::CAP_OBJECT_LIFETIMES;
+        let doc = packaged_snp_doc();
+        let caps = vec![CAP_OBJECT_LIFETIMES.to_string()];
+        let kernel = scan_kernel();
+        let found = lifetimes_selected_required(
+            &caps,
+            &kernel,
+            std::slice::from_ref(&doc),
+            &fixture("profiles/linux-7.0.14-x86-lifetimes-snp.json"),
+            true,
+        )
+        .expect("explicit SNP resolves");
+        assert_eq!(found.0, "snp");
+        assert!(found.1.is_empty());
+        assert_eq!(found.2, "linux-7.0.14-x86-lifetimes-snp");
+        assert!(
+            lifetimes_selected_required(&[], &kernel, std::slice::from_ref(&doc), "", false)
+                .is_none()
+        );
     }
 
     #[test]

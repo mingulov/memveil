@@ -56,8 +56,14 @@ pub const LIFETIMES_SCOPE: &str = "guest-view";
 pub const LIFETIMES_PROFILE_NOT_ADMITTED: &str = "lifetimes_profile_not_admitted";
 /// Refusal code: explicit SNP profile without runtime SNP evidence.
 pub const LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND: &str = "lifetimes_runtime_technology_not_bound";
-/// Runtime technology the lifetimes leg requires.
-pub const LIFETIMES_REQUIRED_TECHNOLOGY: &str = "snp";
+/// Refusal code: the observed peer topology is not bound by
+/// the lifetimes profile.
+pub const LIFETIMES_PEER_TOPOLOGY_NOT_BOUND: &str = "lifetimes_peer_topology_not_bound";
+/// The one retained SNP lifetimes document: the only
+/// id-keyed default, so its bytes and every SNP decision
+/// stay untouched while other documents declare their own
+/// runtime binding.
+pub const LIFETIMES_RETAINED_SNP_ID: &str = "linux-7.0.14-x86-lifetimes-snp";
 
 /// Lifetimes control block length in bytes.
 pub const CONTROL_LEN: usize = 48;
@@ -155,9 +161,33 @@ pub fn encode_lifetimes_control(
     out
 }
 
-/// True when the guest verdict binds the required SNP runtime.
-pub fn lifetimes_runtime_ok(guest_tech: &str, guest_conflict: &str) -> bool {
-    guest_tech == LIFETIMES_REQUIRED_TECHNOLOGY && guest_conflict.is_empty()
+/// True when the guest verdict binds the required runtime.
+///
+/// Scaffold: only the retained SNP technology admits until
+/// the per-document generalization lands.
+pub fn lifetimes_runtime_ok(
+    guest_tech: &str,
+    guest_conflict: &str,
+    required_technology: &str,
+) -> bool {
+    required_technology == "snp" && guest_tech == required_technology && guest_conflict.is_empty()
+}
+
+/// Required runtime binding of one lifetimes document: the
+/// (technology, topology) pair the runtime legs judge.
+///
+/// A document carrying the declaration yields its pair; the
+/// one retained SNP document without the key yields the SNP
+/// standalone pair; any other document without the key
+/// yields the empty pair, which refuses at the runtime leg.
+///
+/// Scaffold: the declaration arm reads empty until the
+/// profile key lands, so only the retained id binds.
+pub fn lifetimes_required_binding(doc: &crate::platform::profiles::Profile) -> (String, String) {
+    if doc.profile_id == LIFETIMES_RETAINED_SNP_ID {
+        return ("snp".to_string(), String::new());
+    }
+    (String::new(), String::new())
 }
 
 /// One ring poll outcome.
@@ -1748,9 +1778,66 @@ mod tests {
 
     #[test]
     fn runtime_leg_requires_snp_without_conflict() {
-        assert!(lifetimes_runtime_ok("snp", ""));
-        assert!(!lifetimes_runtime_ok("ordinary", ""));
-        assert!(!lifetimes_runtime_ok("snp", "conflict"));
-        assert!(!lifetimes_runtime_ok("", ""));
+        assert!(lifetimes_runtime_ok("snp", "", "snp"));
+        assert!(!lifetimes_runtime_ok("ordinary", "", "snp"));
+        assert!(!lifetimes_runtime_ok("snp", "conflict", "snp"));
+        assert!(!lifetimes_runtime_ok("", "", "snp"));
+        assert!(!lifetimes_runtime_ok("snp", "", ""));
+    }
+
+    #[test]
+    fn runtime_leg_generalizes_per_required_technology() {
+        // The leg judges the required technology, never a
+        // hardcoded one: TDX evidence binds a TDX-required
+        // leg and refuses an SNP-required one, and the
+        // mirror holds for SNP evidence.
+        assert!(lifetimes_runtime_ok("tdx", "", "tdx"));
+        assert!(!lifetimes_runtime_ok("snp", "", "tdx"));
+        assert!(!lifetimes_runtime_ok("tdx", "", "snp"));
+        assert!(!lifetimes_runtime_ok("tdx", "conflict", "tdx"));
+    }
+
+    #[test]
+    fn required_binding_three_arms() {
+        // A declared document yields its pair; the retained
+        // SNP document without the key yields the SNP
+        // standalone pair; any other document without the
+        // key yields the empty pair, which refuses.
+        use crate::platform::profiles::Profile;
+        let declared = Profile {
+            profile_id: "linux-7.0.14-x86-lifetimes-tdx".to_string(),
+            runtime_technology: "tdx".to_string(),
+            ..Profile::default()
+        };
+        assert_eq!(
+            lifetimes_required_binding(&declared),
+            ("tdx".to_string(), String::new())
+        );
+        let paravisor = Profile {
+            profile_id: "linux-7.0.14-x86-lifetimes-hyperv-snp-paravisor".to_string(),
+            runtime_technology: "snp".to_string(),
+            runtime_topology: "hyperv-paravisor".to_string(),
+            ..Profile::default()
+        };
+        assert_eq!(
+            lifetimes_required_binding(&paravisor),
+            ("snp".to_string(), "hyperv-paravisor".to_string())
+        );
+        let retained = Profile {
+            profile_id: LIFETIMES_RETAINED_SNP_ID.to_string(),
+            ..Profile::default()
+        };
+        assert_eq!(
+            lifetimes_required_binding(&retained),
+            ("snp".to_string(), String::new())
+        );
+        let other = Profile {
+            profile_id: "linux-x86_64-7.0-reference".to_string(),
+            ..Profile::default()
+        };
+        assert_eq!(
+            lifetimes_required_binding(&other),
+            (String::new(), String::new())
+        );
     }
 }

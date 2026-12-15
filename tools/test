@@ -11,6 +11,7 @@
 # exposure-quality, exposure-policy, exposure-compare, iterator,
 # exposure-lineage, exposure-dma, exposure-buffers,
 # exposure-protocols, exposure-platforms, exposure-vmbus,
+# exposure-host,
 # exposure-mappings, exposure-context, exposure-cli,
 # exposure-adversarial, exposure-acceptance, exposure-census,
 # journal-contracts, journal-reports,
@@ -1318,6 +1319,12 @@ suite_exposure_vmbus() {
     python3 -m pytest "$ROOT/tests/exposure/test_vmbus.py" -q
 }
 
+suite_exposure_host() {
+    fast_cargo test --locked --test host_admission || return 1
+    fast_cargo test --locked --test host_matrix || return 1
+    fast_cargo test --locked --test host_wire
+}
+
 suite_exposure_mappings() {
     python3 -m pytest "$ROOT/tests/exposure/test_mappings.py" -q || return 1
     fast_cargo test --locked --test exposure_mappings
@@ -2528,6 +2535,9 @@ case "$1" in
         ;;
     exposure-vmbus)
         suite_exposure_vmbus
+        ;;
+    exposure-host)
+        suite_exposure_host
         ;;
     exposure-mappings)
         suite_exposure_mappings

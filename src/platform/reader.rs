@@ -97,7 +97,9 @@ impl std::error::Error for EvidenceError {}
 /// `asserted_guest_tech` is non-empty only when a fixture author
 /// recorded an out-of-band guest-tech note using the doctor
 /// vocabulary (`snp`, `sev-classic`, `tdx`); live runs never
-/// assert.
+/// assert. `asserted_hyperv_topology` is the Hyper-V analogue:
+/// non-empty only when a fixture author recorded the closed
+/// topology value; live runs never assert.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceReader {
     /// `""` live, else the fixture directory path.
@@ -112,6 +114,8 @@ pub struct EvidenceReader {
     pub denied: Vec<String>,
     /// Fixture-only guest-tech assertion, else `""`.
     pub asserted_guest_tech: String,
+    /// Fixture-only Hyper-V topology assertion, else `""`.
+    pub asserted_hyperv_topology: String,
 }
 
 /// Copy text into a fresh NUL-terminated byte buffer.
@@ -437,6 +441,7 @@ fn parse_meta(text: &str) -> Result<EvidenceReader, EvidenceError> {
         euid,
         denied,
         asserted_guest_tech: asserted,
+        asserted_hyperv_topology: String::new(),
     })
 }
 
@@ -750,6 +755,7 @@ pub fn open_evidence_reader(root: &str) -> Result<EvidenceReader, EvidenceError>
             euid: geteuid_live(),
             denied: Vec::new(),
             asserted_guest_tech: String::new(),
+            asserted_hyperv_topology: String::new(),
         });
     }
     let raw = match read_bounded_contained(root, "/meta.txt", "meta.txt", CHUNK_BYTES) {
@@ -1284,6 +1290,55 @@ mod tests {
     fn asserted_tech_ok() {
         let r = open_evidence_reader(&fx("user-asserted-snp")).expect("fixture opens");
         assert_eq!(r.asserted_guest_tech, "snp");
+    }
+
+    #[test]
+    fn asserted_hyperv_topology_closed_values_accept() {
+        // The ten closed topology values open with the value
+        // carried; any other value refuses. Two values ride
+        // full evidence roots, eight ride meta-only roots.
+        for (root, value) in [
+            ("hyperv-snp-7.0", "hyperv-snp-paravisor"),
+            ("hyperv-assert-snp-host", "hyperv-snp-host"),
+            ("hyperv-assert-snp-unknown", "hyperv-snp-unknown"),
+            ("hyperv-assert-tdx-paravisor", "hyperv-tdx-paravisor"),
+            ("hyperv-tdx-7.0", "hyperv-tdx-host"),
+            ("hyperv-assert-tdx-unknown", "hyperv-tdx-unknown"),
+            ("hyperv-assert-vbs-paravisor", "hyperv-vbs-paravisor"),
+            ("hyperv-assert-vbs-host", "hyperv-vbs-host"),
+            ("hyperv-assert-vbs-unknown", "hyperv-vbs-unknown"),
+            ("hyperv-assert-none", "hyperv-none"),
+        ] {
+            let r = open_evidence_reader(&fx(root)).expect("topology fixture opens");
+            assert_eq!(r.asserted_hyperv_topology, value, "root {root}");
+        }
+    }
+
+    #[test]
+    fn asserted_hyperv_topology_bad_values_refuse() {
+        // Unknown values, duplicates, and NUL bytes refuse with
+        // the topology grammar's own messages, mirroring the
+        // guest-tech arm.
+        let err = open_evidence_reader(&fx("meta-bad-hyperv")).unwrap_err();
+        assert_eq!(err.code, E_META_BAD);
+        assert!(
+            err.to_string().contains("hyperv"),
+            "unknown topology names hyperv: {err}"
+        );
+        let err = open_evidence_reader(&fx("meta-bad-hyperv-dup")).unwrap_err();
+        assert_eq!(err.code, E_META_BAD);
+        assert!(
+            err.to_string()
+                .contains("meta duplicate asserted_hyperv_topology"),
+            "duplicate topology refusal: {err}"
+        );
+    }
+
+    #[test]
+    fn asserted_hyperv_topology_live_empty() {
+        // Live readers never assert: the live arm carries "".
+        let r = open_evidence_reader("").expect("live reader opens");
+        assert_eq!(r.asserted_hyperv_topology, "");
     }
 
     #[test]

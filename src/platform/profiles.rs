@@ -218,6 +218,13 @@ pub struct Profile {
     pub profile_id: String,
     /// `validated` or `reference-unvalidated`.
     pub status: String,
+    /// Declared lifetimes runtime technology (`snp`, `tdx`,
+    /// or "" when the document carries no declaration).
+    pub runtime_technology: String,
+    /// Declared lifetimes peer topology (`""`,
+    /// `hyperv-paravisor`, `hyperv-host`, or "" when the
+    /// document carries no declaration).
+    pub runtime_topology: String,
     /// `0.1.1`, `0.1.2`, or `0.1.3`.
     pub schema_version: String,
     /// Covered kernel identity.
@@ -4252,6 +4259,63 @@ mod tests {
     #[test]
     fn parse_source_note_1025_rejects() {
         expect_reject(&note_doc(1025));
+    }
+
+    fn binding_doc(technology: &str, topology: &str) -> String {
+        let mut doc = minimal_doc();
+        doc.pop();
+        doc.push_str(&format!(
+            ",\"runtime_binding\":{{\"technology\":\"{technology}\",\"topology\":\"{topology}\"}}}}"
+        ));
+        doc
+    }
+
+    #[test]
+    fn parse_runtime_binding_accepts_closed_pairs() {
+        // The optional declaration parses with its exact
+        // pair; absence parses empty and every shipped
+        // document keeps parsing byte-identically.
+        for (technology, topology) in [
+            ("snp", ""),
+            ("tdx", ""),
+            ("snp", "hyperv-paravisor"),
+            ("snp", "hyperv-host"),
+            ("tdx", "hyperv-paravisor"),
+            ("tdx", "hyperv-host"),
+        ] {
+            let p = parse_profile_bytes(binding_doc(technology, topology).as_bytes())
+                .expect("declaration parses");
+            assert_eq!(p.runtime_technology, technology);
+            assert_eq!(p.runtime_topology, topology);
+        }
+        let p = parse_profile_bytes(minimal_doc().as_bytes()).expect("bare parses");
+        assert!(p.runtime_technology.is_empty());
+        assert!(p.runtime_topology.is_empty());
+    }
+
+    #[test]
+    fn parse_runtime_binding_rejects_bad_shapes() {
+        // Bad enums, duplicates, missing and extra members
+        // all refuse like the status bad-enum.
+        expect_reject(&binding_doc("bogus", ""));
+        expect_reject(&binding_doc("snp", "bogus"));
+        let mut doc = minimal_doc();
+        doc.pop();
+        doc.push_str(",\"runtime_binding\":{\"technology\":\"snp\"}}");
+        expect_reject(&doc);
+        let mut doc = minimal_doc();
+        doc.pop();
+        doc.push_str(
+            ",\"runtime_binding\":{\"technology\":\"snp\",\"topology\":\"\",\"extra\":\"x\"}}",
+        );
+        expect_reject(&doc);
+        let mut doc = minimal_doc();
+        doc.pop();
+        doc.push_str(
+            ",\"runtime_binding\":{\"technology\":\"snp\",\"topology\":\"\"},\
+             \"runtime_binding\":{\"technology\":\"snp\",\"topology\":\"\"}}",
+        );
+        expect_reject(&doc);
     }
 
     #[test]

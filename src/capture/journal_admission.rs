@@ -39,7 +39,7 @@ use crate::model::journal::{
 };
 use crate::platform::artifact_files::join_root;
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
-use crate::platform::evidence::detect_environment;
+use crate::platform::evidence::{HypervInfo, detect_environment};
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::{
     JOURNAL_CANDIDATE_ID, JournalDiscoveryFailure, JournalProfileBinding,
@@ -75,6 +75,8 @@ pub struct JournalRuntimeEvidence {
     pub guest_tech: String,
     /// Guest verdict contradiction, or "" when none.
     pub guest_conflict: String,
+    /// Observed Hyper-V topology verdict.
+    pub hyperv: HypervInfo,
 }
 
 /// Attachment readiness: which profile admitted, on what evidence.
@@ -100,6 +102,9 @@ pub struct JournalRefusal {
 }
 
 /// Admission decision: readiness or typed refusal.
+// The ready arm carries the rebound evidence by value: dispatch
+// is cold-path, so the size gap is not worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JournalDispatch {
     /// Attachment may proceed behind this readiness.
@@ -294,12 +299,12 @@ pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> Journ
         String::new()
     };
     let object_sha256 = object_bytes.map(sha256_hex).unwrap_or_default();
-    let (guest_tech, guest_conflict) = match open_evidence_reader(root) {
+    let (guest_tech, guest_conflict, hyperv) = match open_evidence_reader(root) {
         Ok(reader) => {
-            let guest = detect_environment(&reader).guest;
-            (guest.tech, guest.conflict)
+            let env = detect_environment(&reader);
+            (env.guest.tech, env.guest.conflict, env.hyperv)
         }
-        Err(_) => (String::new(), String::new()),
+        Err(_) => (String::new(), String::new(), HypervInfo::default()),
     };
     JournalRuntimeEvidence {
         release,
@@ -310,6 +315,7 @@ pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> Journ
         object_sha256,
         guest_tech,
         guest_conflict,
+        hyperv,
     }
 }
 
@@ -317,6 +323,16 @@ pub fn gather_journal_evidence(root: &str, object_bytes: Option<&[u8]>) -> Journ
 mod tests {
     use super::*;
     use crate::model::journal::journal_admission as declared_admission;
+
+    fn absent_hyperv() -> HypervInfo {
+        HypervInfo {
+            present: "absent".to_string(),
+            isolation: "unknown".to_string(),
+            paravisor: "unknown".to_string(),
+            asserted: false,
+            conflict: String::new(),
+        }
+    }
 
     fn bound_pair() -> (JournalProfileBinding, JournalRuntimeEvidence) {
         // Admitted production bindings: the SNP id with the
@@ -329,6 +345,7 @@ mod tests {
             status: "admitted".to_string(),
             evidence_class: "admitted".to_string(),
             required_technology: "snp".to_string(),
+            required_topology: String::new(),
             architecture: "x86_64".to_string(),
             page_size: 4096,
             callers_admitted: true,
@@ -345,6 +362,7 @@ mod tests {
             object_sha256: "cc".to_string(),
             guest_tech: "snp".to_string(),
             guest_conflict: String::new(),
+            hyperv: absent_hyperv(),
         };
         (binding, evidence)
     }
@@ -363,6 +381,7 @@ mod tests {
             status: "admitted".to_string(),
             evidence_class: "source_reviewed_provisional".to_string(),
             required_technology: String::new(),
+            required_topology: String::new(),
             architecture: "x86_64".to_string(),
             page_size: 4096,
             callers_admitted: true,
@@ -379,6 +398,7 @@ mod tests {
             object_sha256: "cc".to_string(),
             guest_tech: "ordinary".to_string(),
             guest_conflict: String::new(),
+            hyperv: absent_hyperv(),
         };
         (binding, evidence)
     }
@@ -540,6 +560,67 @@ mod tests {
     }
 
     #[test]
+    fn topology_leg_refuses_unbound_peer() {
+        // The topology leg runs after runtime on every
+        // binding: a standalone ("") binding refuses
+        // Hyper-V-present and Hyper-V-unknown evidence with
+        // the topology code, and a Hyper-V binding refuses
+        // mismatched or unknown peers the same way. A
+        // matching Hyper-V binding admits.
+        use crate::model::journal::JOURNAL_PEER_TOPOLOGY_NOT_BOUND;
+        assert_eq!(
+            JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
+            "journal_peer_topology_not_bound"
+        );
+        fn hyperv(present: &str, paravisor: &str) -> HypervInfo {
+            HypervInfo {
+                present: present.to_string(),
+                isolation: "snp".to_string(),
+                paravisor: paravisor.to_string(),
+                asserted: true,
+                conflict: String::new(),
+            }
+        }
+        let (mut binding, mut evidence) = bound_pair();
+        evidence.hyperv = hyperv("present", "present");
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PEER_TOPOLOGY_NOT_BOUND);
+                assert_eq!(refusal.fix, "peer topology is not bound by the profile");
+            }
+            JournalDispatch::Ready(_) => {
+                panic!("standalone binding admitted Hyper-V-present evidence")
+            }
+        }
+        evidence.hyperv = HypervInfo::default();
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PEER_TOPOLOGY_NOT_BOUND);
+            }
+            JournalDispatch::Ready(_) => {
+                panic!("standalone binding admitted Hyper-V-unknown evidence")
+            }
+        }
+        binding.required_topology = "hyperv-paravisor".to_string();
+        evidence.hyperv = hyperv("present", "absent");
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.reason, JOURNAL_PEER_TOPOLOGY_NOT_BOUND);
+            }
+            JournalDispatch::Ready(_) => panic!("paravisor binding admitted host topology"),
+        }
+        evidence.hyperv = hyperv("present", "present");
+        match admit_journal(journal_only(), false, &binding, &evidence) {
+            JournalDispatch::Ready(ready) => {
+                assert_eq!(ready.profile_id, binding.profile_id);
+            }
+            JournalDispatch::Refused(refusal) => {
+                panic!("matching paravisor binding refused: {}", refusal.reason)
+            }
+        }
+    }
+
+    #[test]
     fn floor_refuses_below_611_and_unparseable() {
         let (binding, _) = bound_pair();
         for release in ["6.10.14", "6.8.0-147-generic", "5.15.0", "", "bogus"] {
@@ -552,6 +633,7 @@ mod tests {
                 object_sha256: "cc".to_string(),
                 guest_tech: "snp".to_string(),
                 guest_conflict: String::new(),
+                hyperv: absent_hyperv(),
             };
             match admit_journal(journal_only(), false, &binding, &evidence) {
                 JournalDispatch::Refused(refusal) => {
@@ -580,6 +662,7 @@ mod tests {
                 object_sha256: "cc".to_string(),
                 guest_tech: "snp".to_string(),
                 guest_conflict: String::new(),
+                hyperv: absent_hyperv(),
             };
             assert!(
                 matches!(

@@ -33,8 +33,8 @@ use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_fo
 use crate::capture::run::{
     CapsOut, ScanDecision, attempt_program_names, collection_selection, copy_program_names,
     decide_record, lifecycle_program_names, lifetimes_pre_decision, lifetimes_runtime_decision,
-    loadcheck_bridge_sha, parse_requested_caps, resolve_channel_object, resolve_journal_object,
-    resolve_object,
+    lifetimes_selected_required, loadcheck_bridge_sha, parse_requested_caps,
+    resolve_channel_object, resolve_journal_object, resolve_object,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
@@ -50,7 +50,7 @@ use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
 use crate::platform::capabilities::attempt_loss_exact;
 use crate::platform::evidence::{
-    EnvironmentEvidence, GuestInfo, KernelInfo, PreflightFacts, detect_environment,
+    EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
     platform_cell_for_guest,
 };
 use crate::platform::journal_profile::discover_journal_binding;
@@ -984,6 +984,9 @@ fn apply_lifetimes_runtime(
     decision: ScanDecision,
     caps: &[String],
     guest: &GuestInfo,
+    hyperv: &HypervInfo,
+    required_technology: &str,
+    required_topology: &str,
 ) -> ScanDecision {
     if !decision.ok {
         return decision;
@@ -991,7 +994,7 @@ fn apply_lifetimes_runtime(
     if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
         return decision;
     }
-    match lifetimes_runtime_decision(guest) {
+    match lifetimes_runtime_decision(guest, hyperv, required_technology, required_topology) {
         Some(legs) => ScanDecision {
             ok: false,
             refusal: legs.diagnostic,
@@ -1110,6 +1113,7 @@ fn decide_doctor_whole(
     root: &str,
     kernel: &KernelInfo,
     guest: &GuestInfo,
+    hyperv: &HypervInfo,
     profiles: &[Profile],
     object_path: &str,
     lc_path: &str,
@@ -1141,6 +1145,11 @@ fn decide_doctor_whole(
         || !ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
         || !ask.unwired.is_empty()
     {
+        // Scaffold: the selector is unimplemented, so the
+        // retained SNP pair judges until it lands.
+        let required =
+            lifetimes_selected_required(&ask.caps, kernel, profiles, profile, has_profile)
+                .unwrap_or(("snp".to_string(), String::new(), String::new()));
         return apply_lifetimes_runtime(
             apply_buffers_preflight(
                 apply_dma_preflight(
@@ -1169,6 +1178,9 @@ fn decide_doctor_whole(
             ),
             &ask.caps,
             guest,
+            hyperv,
+            &required.0,
+            &required.1,
         );
     }
     if ask.caps.iter().any(|cap| {
@@ -1209,6 +1221,11 @@ fn decide_doctor_whole(
                     ..Default::default()
                 };
             }
+            // Scaffold: the selector is unimplemented, so the
+            // retained SNP pair judges until it lands.
+            let required =
+                lifetimes_selected_required(&stripped, kernel, profiles, profile, has_profile)
+                    .unwrap_or(("snp".to_string(), String::new(), String::new()));
             apply_lifetimes_runtime(
                 apply_buffers_preflight(
                     apply_dma_preflight(
@@ -1237,6 +1254,9 @@ fn decide_doctor_whole(
                 ),
                 &stripped,
                 guest,
+                hyperv,
+                &required.0,
+                &required.1,
             )
         }
         // Unreachable: the helper always decides journal
@@ -1722,18 +1742,31 @@ fn assess_doctor_inner(
                 continue;
             }
         }
-        if cap == CAP_OBJECT_LIFETIMES
-            && let Some(legs) = lifetimes_runtime_decision(&env.guest)
-        {
-            // The runtime leg judges after live binding
-            // clears, exactly like record: unbound SNP
-            // evidence demotes the row with case (ii).
-            entry.status = "unavailable".to_string();
-            entry.reason = clip_n(&legs.diagnostic, 512);
-            entry.reason_code = legs.code.clone();
-            entry.remedy = clip_n(&legs.fix, 512);
-            out.caps.push(entry);
-            continue;
+        if cap == CAP_OBJECT_LIFETIMES {
+            // Scaffold: the selector is unimplemented, so the
+            // retained SNP pair judges until it lands.
+            let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
+            let required = lifetimes_selected_required(
+                &single,
+                &env.kernel,
+                &profiles,
+                &opts.profile,
+                opts.has_profile,
+            )
+            .unwrap_or(("snp".to_string(), String::new(), String::new()));
+            if let Some(legs) =
+                lifetimes_runtime_decision(&env.guest, &env.hyperv, &required.0, &required.1)
+            {
+                // The runtime leg judges after live binding
+                // clears, exactly like record: unbound SNP
+                // evidence demotes the row with case (ii).
+                entry.status = "unavailable".to_string();
+                entry.reason = clip_n(&legs.diagnostic, 512);
+                entry.reason_code = legs.code.clone();
+                entry.remedy = clip_n(&legs.fix, 512);
+                out.caps.push(entry);
+                continue;
+            }
         }
         if precheck_demotes(&fail_code, loading) {
             entry.status = "unavailable".to_string();
@@ -1784,6 +1817,7 @@ fn assess_doctor_inner(
         &opts.root,
         &env.kernel,
         &env.guest,
+        &env.hyperv,
         &profiles,
         &object_path,
         &lc_path,

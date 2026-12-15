@@ -10,6 +10,7 @@ pub mod clock;
 pub mod evidence;
 pub mod gzip;
 pub mod hash;
+pub mod host_profile;
 pub mod iterator;
 pub mod journal_profile;
 pub mod kernelgate;

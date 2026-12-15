@@ -505,6 +505,19 @@ pub struct CollectorConfig {
     pub buffers_cell: String,
     /// Buffers source profile identity.
     pub buffers_profile: String,
+    /// The one host loader this capture admits.
+    ///
+    /// By construction a capture names at most one: two
+    /// host loaders in one capture are unconstructible.
+    pub host_loader: super::host::HostLoader,
+    /// Admitted host cell; empty disables the channel.
+    ///
+    /// Same admission-token contract as the lifetimes
+    /// cell: prepare, attach, poll, and assembly run if
+    /// and only if it is set.
+    pub host_cell: String,
+    /// Host source profile identity.
+    pub host_profile: String,
 }
 
 impl Default for CollectorConfig {
@@ -562,6 +575,9 @@ impl Default for CollectorConfig {
             has_buffers: false,
             buffers_cell: String::new(),
             buffers_profile: String::new(),
+            host_loader: super::host::HostLoader::None,
+            host_cell: String::new(),
+            host_profile: String::new(),
         }
     }
 }
@@ -4164,6 +4180,11 @@ impl Collector {
                 // Never dispatched: the lazy DirectMap entry
                 // runs at the first sweep, not at startup.
                 BudgetLoader::DirectMap => Ok(()),
+                // Scaffold: host loaders never reach startup
+                // dispatch until the host run path lands, so
+                // selection (which names none today) is the
+                // only gate; dispatch stays a no-op.
+                BudgetLoader::HostGhcb | BudgetLoader::HostTdx | BudgetLoader::HostVmbus => Ok(()),
             },
         );
         if let Err(reason) = started {

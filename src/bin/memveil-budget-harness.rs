@@ -24,6 +24,7 @@
 
 use memveil::capture::budget::{AGGREGATE_OVER_BUDGET, BudgetLoader, diagnostic_mode};
 use memveil::capture::collector::{CollectorConfig, select_loaders, startup_guarded};
+use memveil::capture::host::HostLoader;
 use std::io::Write;
 
 fn usage() -> String {
@@ -130,6 +131,18 @@ fn main() {
                 cfg.buffers_cell = "harness".to_string();
             }
             BudgetLoader::DirectMap => cfg.census_cell = "harness".to_string(),
+            BudgetLoader::HostGhcb => {
+                cfg.host_loader = HostLoader::Ghcb;
+                cfg.host_cell = "harness".to_string();
+            }
+            BudgetLoader::HostTdx => {
+                cfg.host_loader = HostLoader::Tdx;
+                cfg.host_cell = "harness".to_string();
+            }
+            BudgetLoader::HostVmbus => {
+                cfg.host_loader = HostLoader::Vmbus;
+                cfg.host_cell = "harness".to_string();
+            }
         }
     }
     // The selection echoes back canonically: an override for

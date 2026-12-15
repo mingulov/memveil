@@ -1771,6 +1771,208 @@ pub fn decode_bf(buf: &[u8]) -> Result<Bf, DecodeError> {
     })
 }
 
+/* Host-interface v1 wire format: 72 bytes, little-endian, packed. */
+/// Host record length in bytes.
+pub const MV_HT_LEN: usize = 72;
+/// Host magic (`"MVHT"`).
+pub const MV_HT_MAGIC: u32 = 0x5448_564D;
+/// Host version.
+pub const MV_HT_VERSION: u16 = 1;
+/// Host kinds: GHCB use, TDX request, TDX result, #VE observe.
+pub const MV_HT_GHCB_USE: u16 = 1;
+pub const MV_HT_TDX_REQUEST: u16 = 2;
+pub const MV_HT_TDX_RESULT: u16 = 3;
+pub const MV_HT_VE_OBSERVE: u16 = 4;
+/// Host VMBus kinds: offer, rescind, open, open-result, close,
+/// release, gpadl-header, gpadl-body, gpadl-created,
+/// gpadl-teardown, gpadl-torndown, observe.
+pub const MV_HT_VMBUS_OFFER: u16 = 16;
+pub const MV_HT_VMBUS_RESCIND: u16 = 17;
+pub const MV_HT_VMBUS_OPEN: u16 = 18;
+pub const MV_HT_VMBUS_OPEN_RESULT: u16 = 19;
+pub const MV_HT_VMBUS_CLOSE: u16 = 20;
+pub const MV_HT_VMBUS_RELEASE: u16 = 21;
+pub const MV_HT_VMBUS_GPADL_HEADER: u16 = 22;
+pub const MV_HT_VMBUS_GPADL_BODY: u16 = 23;
+pub const MV_HT_VMBUS_GPADL_CREATED: u16 = 24;
+pub const MV_HT_VMBUS_GPADL_TEARDOWN: u16 = 25;
+pub const MV_HT_VMBUS_GPADL_TORNDOWN: u16 = 26;
+pub const MV_HT_VMBUS_OBSERVE: u16 = 27;
+/// Host flags: pairing matched, result carried.
+pub const MV_HT_FLAG_MATCHED: u16 = 0x1;
+pub const MV_HT_FLAG_HAS_RESULT: u16 = 0x2;
+/// Host sources: ghcb-exceptions, tdx-conversions,
+/// tdx-ve-metadata, vmbus-channels.
+pub const MV_HT_SOURCE_GHCB: u16 = 1;
+pub const MV_HT_SOURCE_TDX_CONVERSIONS: u16 = 2;
+pub const MV_HT_SOURCE_TDX_VE: u16 = 3;
+pub const MV_HT_SOURCE_VMBUS: u16 = 4;
+/// Largest assignable token, generation, and operation token.
+pub const MV_HT_ID_MAX: u64 = 0xFFFF_FFFF_FFFF_FFFE;
+/// Host field offsets.
+pub const MV_HT_OFF_MAGIC: usize = 0;
+pub const MV_HT_OFF_VERSION: usize = 4;
+pub const MV_HT_OFF_KIND: usize = 6;
+pub const MV_HT_OFF_FLAGS: usize = 8;
+pub const MV_HT_OFF_SOURCE: usize = 10;
+pub const MV_HT_OFF_SEQ: usize = 12;
+pub const MV_HT_OFF_ENTRY_NS: usize = 20;
+pub const MV_HT_OFF_EXIT_NS: usize = 28;
+pub const MV_HT_OFF_TOKEN: usize = 36;
+pub const MV_HT_OFF_GENERATION: usize = 44;
+pub const MV_HT_OFF_EPOCH: usize = 52;
+pub const MV_HT_OFF_PAGES: usize = 60;
+pub const MV_HT_OFF_RESULT: usize = 64;
+pub const MV_HT_OFF_AUX: usize = 68;
+pub const MV_HT_OFF_RESERVED: usize = 70;
+/// Host control block length in bytes.
+pub const HOST_CONTROL_LEN: usize = 48;
+
+/// Wire host record: exactly 72 bytes, packed. Fields are
+/// unaligned; read them with `addr_of!` plus `read_unaligned`.
+#[repr(C, packed)]
+pub struct HostRecord {
+    /// Magic, must equal [`MV_HT_MAGIC`].
+    pub magic: u32,
+    /// Version, must equal [`MV_HT_VERSION`].
+    pub version: u16,
+    /// Kind, one of `MV_HT_*`.
+    pub kind: u16,
+    /// Flags, [`MV_HT_FLAG_MATCHED`] and [`MV_HT_FLAG_HAS_RESULT`] only.
+    pub flags: u16,
+    /// Source, one of `MV_HT_SOURCE_*`.
+    pub source: u16,
+    /// Per-CPU transport sequence number.
+    pub seq: u64,
+    /// Guest-monotonic entry ns; 0 on exit-only kinds.
+    pub entry_ns: u64,
+    /// Guest-monotonic exit/observation ns; never 0.
+    pub exit_ns: u64,
+    /// Session object token, or the operation token on tokenless kinds.
+    pub token: u64,
+    /// Object generation; 0 on tokenless and marker records.
+    pub generation: u64,
+    /// Capture admission epoch; never 0.
+    pub epoch: u64,
+    /// Signed native page count (conversion kinds only).
+    pub pages: i32,
+    /// Signed native result (only with `HAS_RESULT`).
+    pub result: i32,
+    /// Direction or event code (conversion/VMBus kinds only).
+    pub aux: u16,
+    /// Reserved, must be zero.
+    pub reserved: u16,
+}
+
+impl HostRecord {
+    /// Wire length in bytes.
+    pub const LEN: usize = MV_HT_LEN;
+}
+
+/// Decoded host fields (host struct, not wire layout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Host {
+    /// Kind, one of `MV_HT_*`.
+    pub kind: u16,
+    /// Flags, matched/result bits only.
+    pub flags: u16,
+    /// Source, one of `MV_HT_SOURCE_*`.
+    pub source: u16,
+    /// Per-CPU transport sequence number.
+    pub seq: u64,
+    /// Guest-monotonic entry ns; 0 on exit-only kinds.
+    pub entry_ns: u64,
+    /// Guest-monotonic exit/observation ns; never 0.
+    pub exit_ns: u64,
+    /// Session object token, or the operation token on tokenless kinds.
+    pub token: u64,
+    /// Object generation; 0 on tokenless and marker records.
+    pub generation: u64,
+    /// Capture admission epoch; never 0.
+    pub epoch: u64,
+    /// Signed native page count (conversion kinds only).
+    pub pages: i32,
+    /// Signed native result (only with `HAS_RESULT`).
+    pub result: i32,
+    /// Direction or event code (conversion/VMBus kinds only).
+    pub aux: u16,
+}
+
+/// Encode one host record to wire bytes.
+pub fn encode_host(ht: &Host) -> [u8; MV_HT_LEN] {
+    let mut out = [0u8; MV_HT_LEN];
+    out[MV_HT_OFF_MAGIC..MV_HT_OFF_MAGIC + 4].copy_from_slice(&MV_HT_MAGIC.to_le_bytes());
+    out[MV_HT_OFF_VERSION..MV_HT_OFF_VERSION + 2].copy_from_slice(&MV_HT_VERSION.to_le_bytes());
+    out[MV_HT_OFF_KIND..MV_HT_OFF_KIND + 2].copy_from_slice(&ht.kind.to_le_bytes());
+    out[MV_HT_OFF_FLAGS..MV_HT_OFF_FLAGS + 2].copy_from_slice(&ht.flags.to_le_bytes());
+    out[MV_HT_OFF_SOURCE..MV_HT_OFF_SOURCE + 2].copy_from_slice(&ht.source.to_le_bytes());
+    out[MV_HT_OFF_SEQ..MV_HT_OFF_SEQ + 8].copy_from_slice(&ht.seq.to_le_bytes());
+    out[MV_HT_OFF_ENTRY_NS..MV_HT_OFF_ENTRY_NS + 8].copy_from_slice(&ht.entry_ns.to_le_bytes());
+    out[MV_HT_OFF_EXIT_NS..MV_HT_OFF_EXIT_NS + 8].copy_from_slice(&ht.exit_ns.to_le_bytes());
+    out[MV_HT_OFF_TOKEN..MV_HT_OFF_TOKEN + 8].copy_from_slice(&ht.token.to_le_bytes());
+    out[MV_HT_OFF_GENERATION..MV_HT_OFF_GENERATION + 8]
+        .copy_from_slice(&ht.generation.to_le_bytes());
+    out[MV_HT_OFF_EPOCH..MV_HT_OFF_EPOCH + 8].copy_from_slice(&ht.epoch.to_le_bytes());
+    out[MV_HT_OFF_PAGES..MV_HT_OFF_PAGES + 4].copy_from_slice(&ht.pages.to_le_bytes());
+    out[MV_HT_OFF_RESULT..MV_HT_OFF_RESULT + 4].copy_from_slice(&ht.result.to_le_bytes());
+    out[MV_HT_OFF_AUX..MV_HT_OFF_AUX + 2].copy_from_slice(&ht.aux.to_le_bytes());
+    out
+}
+
+/// Encode one 48-byte host admission control block.
+pub fn encode_host_control(
+    epoch: u64,
+    start_ns: u64,
+    end_ns: u64,
+    open: bool,
+    observe: bool,
+) -> [u8; HOST_CONTROL_LEN] {
+    let mut out = [0u8; HOST_CONTROL_LEN];
+    out[0..8].copy_from_slice(&epoch.to_le_bytes());
+    out[8..16].copy_from_slice(&start_ns.to_le_bytes());
+    out[16..24].copy_from_slice(&end_ns.to_le_bytes());
+    out[24..32].copy_from_slice(&(open as u64).to_le_bytes());
+    out[32..40].copy_from_slice(&(observe as u64).to_le_bytes());
+    out
+}
+
+/// Decode one 72-byte host record.
+///
+/// Scaffold: magic, version, and length only. Kind, source,
+/// flag, range, and placement validation lands with the
+/// decoder.
+pub fn decode_host(buf: &[u8]) -> Result<Host, DecodeError> {
+    if buf.len() < MV_HT_OFF_VERSION + 2 {
+        return Err(DecodeError::Short);
+    }
+    if read_le32(buf, MV_HT_OFF_MAGIC) != MV_HT_MAGIC {
+        return Err(DecodeError::Magic);
+    }
+    if read_le16(buf, MV_HT_OFF_VERSION) != MV_HT_VERSION {
+        return Err(DecodeError::Version);
+    }
+    if buf.len() < MV_HT_LEN {
+        return Err(DecodeError::Short);
+    }
+    if buf.len() > MV_HT_LEN {
+        return Err(DecodeError::Long);
+    }
+    Ok(Host {
+        kind: read_le16(buf, MV_HT_OFF_KIND),
+        flags: read_le16(buf, MV_HT_OFF_FLAGS),
+        source: read_le16(buf, MV_HT_OFF_SOURCE),
+        seq: read_le64(buf, MV_HT_OFF_SEQ),
+        entry_ns: read_le64(buf, MV_HT_OFF_ENTRY_NS),
+        exit_ns: read_le64(buf, MV_HT_OFF_EXIT_NS),
+        token: read_le64(buf, MV_HT_OFF_TOKEN),
+        generation: read_le64(buf, MV_HT_OFF_GENERATION),
+        epoch: read_le64(buf, MV_HT_OFF_EPOCH),
+        pages: read_le_i32(buf, MV_HT_OFF_PAGES),
+        result: read_le_i32(buf, MV_HT_OFF_RESULT),
+        aux: read_le16(buf, MV_HT_OFF_AUX),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

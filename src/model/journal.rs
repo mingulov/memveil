@@ -152,6 +152,10 @@ pub const JOURNAL_CALLERS_NOT_ADMITTED: &str = "journal_callers_not_admitted";
 /// capture layer (which rebinds guest evidence live), never by
 /// the declared check below.
 pub const JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND: &str = "journal_runtime_technology_not_bound";
+/// Frozen refusal code: the observed peer topology is not
+/// bound by the journal profile. Decided by the capture
+/// layer, never by the declared check below.
+pub const JOURNAL_PEER_TOPOLOGY_NOT_BOUND: &str = "journal_peer_topology_not_bound";
 
 /// Check declared admission only; attachment remains a separate gate.
 ///

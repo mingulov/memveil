@@ -147,6 +147,91 @@ pub fn platform_cell_for_guest(guest: &GuestInfo) -> Option<&'static str> {
     }
 }
 
+/// VMBus evidence path: the bus directory itself classifies
+/// presence (an empty directory is present; only a missing
+/// path is absent).
+pub const P_VMBUS_BUS: &str = "/sys/bus/vmbus";
+
+/// Hyper-V topology verdict: the hypervisor axis beside the
+/// isolation-technology axis [`GuestInfo`] carries.
+///
+/// `present` is `present`, `absent`, or `unknown`;
+/// `isolation` is `snp`, `tdx`, `vbs`, `none`, or `unknown`;
+/// `paravisor` is `present`, `absent`, or `unknown`.
+/// `asserted` is true when a fixture-only topology assertion
+/// contributed (live runs never assert). `conflict` is `""`
+/// when nothing contradicts. Every axis defaults to
+/// `unknown`: Hyper-V presence is proven, never assumed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HypervInfo {
+    /// `present`, `absent`, or `unknown`.
+    pub present: String,
+    /// `snp`, `tdx`, `vbs`, `none`, or `unknown`.
+    pub isolation: String,
+    /// `present`, `absent`, or `unknown`.
+    pub paravisor: String,
+    /// True when a fixture assertion contributed.
+    pub asserted: bool,
+    /// The contradiction, or `""`.
+    pub conflict: String,
+}
+
+impl Default for HypervInfo {
+    /// All axes unknown, no assertion, no conflict.
+    fn default() -> Self {
+        Self {
+            present: "unknown".to_string(),
+            isolation: "unknown".to_string(),
+            paravisor: "unknown".to_string(),
+            asserted: false,
+            conflict: String::new(),
+        }
+    }
+}
+
+/// Decide the Hyper-V verdict from the bus, the cpu flags,
+/// the finished guest verdict, and the fixture assertion.
+///
+/// Scaffold: every verdict reads all-unknown until the
+/// evidence truth table lands.
+fn detect_hyperv(
+    _reader: &EvidenceReader,
+    _guest: &GuestInfo,
+    _flags_ok: bool,
+    _has_hypervisor: bool,
+) -> (HypervInfo, Vec<String>) {
+    (HypervInfo::default(), Vec::new())
+}
+
+/// Admitted platform cell for the full environment verdict.
+///
+/// Either conflict refuses; proven Hyper-V isolation maps
+/// to the `hyper-v` cell; a proven non-isolated Hyper-V
+/// guest maps to `ordinary-linux`; a proven-absent bus
+/// defers to [`platform_cell_for_guest`]; anything unproven
+/// maps to nothing.
+///
+/// Scaffold: defers to the guest mapping until the
+/// Hyper-V predicate lands.
+pub fn platform_cell_for_environment(
+    guest: &GuestInfo,
+    _hyperv: &HypervInfo,
+) -> Option<&'static str> {
+    platform_cell_for_guest(guest)
+}
+
+/// True when the observed Hyper-V verdict binds one declared
+/// topology: `""` requires a proven-absent bus,
+/// `hyperv-paravisor` requires present plus a present
+/// paravisor, `hyperv-host` requires present plus an absent
+/// paravisor. Any conflict, any unread axis, and any other
+/// declared string refuse.
+///
+/// Scaffold: refuses everything until the predicate lands.
+pub fn topology_matches(_required_topology: &str, _hyperv: &HypervInfo) -> bool {
+    false
+}
+
 /// All profile-independent doctor evidence for one reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentEvidence {
@@ -154,6 +239,8 @@ pub struct EnvironmentEvidence {
     pub kernel: KernelInfo,
     /// Guest-technology verdict.
     pub guest: GuestInfo,
+    /// Hyper-V topology verdict.
+    pub hyperv: HypervInfo,
     /// BTF evidence state.
     pub btf_state: i32,
     /// BTF bytes read, 0 unless present-and-read.
@@ -967,9 +1054,14 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
         merged.push(s);
     }
     guest.signals = merged;
+    // Scaffold: the Hyper-V verdict reads all-unknown with no
+    // signals until the evidence truth table lands, so every
+    // existing verdict stays byte-identical.
+    let (hyperv, _) = detect_hyperv(reader, &guest, false, false);
     EnvironmentEvidence {
         kernel,
         guest,
+        hyperv,
         btf_state: btf,
         btf_bytes,
         config_gz_state: cfg,
@@ -982,8 +1074,8 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
 #[cfg(test)]
 mod tests {
     use super::{
-        GuestInfo, detect_environment, evidence_btf_cap, parse_kernel_triple,
-        platform_cell_for_guest,
+        GuestInfo, HypervInfo, detect_environment, evidence_btf_cap, parse_kernel_triple,
+        platform_cell_for_environment, platform_cell_for_guest, topology_matches,
     };
     use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_OK, open_evidence_reader};
     use crate::platform::test_support::{capabilities_fixture, gate_fixture};
@@ -1024,6 +1116,303 @@ mod tests {
             None
         );
         assert_eq!(platform_cell_for_guest(&guest("bogus", "")), None);
+    }
+
+    fn hyperv(present: &str, isolation: &str, paravisor: &str, asserted: bool) -> HypervInfo {
+        HypervInfo {
+            present: present.to_string(),
+            isolation: isolation.to_string(),
+            paravisor: paravisor.to_string(),
+            asserted,
+            conflict: String::new(),
+        }
+    }
+
+    #[test]
+    fn hyperv_fixture_roots_yield_frozen_verdicts() {
+        // One row per Hyper-V fixture root: the frozen verdict
+        // triple, the assertion bit, and the environment cell.
+        for (root, present, isolation, paravisor, asserted, cell) in [
+            (
+                "hyperv-snp-7.0",
+                "present",
+                "snp",
+                "present",
+                true,
+                Some("hyper-v"),
+            ),
+            (
+                "hyperv-tdx-7.0",
+                "present",
+                "tdx",
+                "absent",
+                true,
+                Some("hyper-v"),
+            ),
+            (
+                "hyperv-ordinary-7.0",
+                "present",
+                "none",
+                "unknown",
+                false,
+                Some("ordinary-linux"),
+            ),
+            (
+                "hyperv-denied-7.0",
+                "unknown",
+                "unknown",
+                "unknown",
+                false,
+                None,
+            ),
+            (
+                "hyperv-conflict-7.0",
+                "unknown",
+                "unknown",
+                "unknown",
+                false,
+                None,
+            ),
+            (
+                "hyperv-sev-classic-7.0",
+                "present",
+                "unknown",
+                "unknown",
+                false,
+                None,
+            ),
+        ] {
+            let reader = open_evidence_reader(&fx(root)).expect("hyperv root opens");
+            let env = detect_environment(&reader);
+            assert_eq!(env.hyperv.present, present, "root {root}");
+            assert_eq!(env.hyperv.isolation, isolation, "root {root}");
+            assert_eq!(env.hyperv.paravisor, paravisor, "root {root}");
+            assert_eq!(env.hyperv.asserted, asserted, "root {root}");
+            assert_eq!(
+                platform_cell_for_environment(&env.guest, &env.hyperv),
+                cell,
+                "root {root}"
+            );
+        }
+        // Conflict texts stay exact on the two conflict roots.
+        let reader = open_evidence_reader(&fx("hyperv-conflict-7.0")).expect("conflict opens");
+        let env = detect_environment(&reader);
+        assert_eq!(
+            env.hyperv.conflict,
+            "vmbus bus present but hypervisor cpu flag absent"
+        );
+        let reader = open_evidence_reader(&fx("hyperv-sev-classic-7.0")).expect("classic opens");
+        let env = detect_environment(&reader);
+        assert_eq!(
+            env.hyperv.conflict,
+            "sev-classic guest technology has no Hyper-V isolation mapping"
+        );
+        // The denied root lists the bus path, exactly like the
+        // guest node denials.
+        let reader = open_evidence_reader(&fx("hyperv-denied-7.0")).expect("denied opens");
+        let env = detect_environment(&reader);
+        assert!(env.denied.iter().any(|d| d == "/sys/bus/vmbus"));
+    }
+
+    #[test]
+    fn hyperv_absent_roots_keep_cells_and_gain_bus_signal() {
+        // Pre-existing roots carry no bus: the verdict reads
+        // absent with unchanged guest cells, and the merged
+        // signals name the absent bus.
+        for (root, cell) in [
+            ("snp-7.0", Some("sev-snp")),
+            ("tdx-7.0", Some("tdx-standalone")),
+            ("ordinary-7.0", Some("ordinary-linux")),
+        ] {
+            let reader = open_evidence_reader(&fx(root)).expect("root opens");
+            let env = detect_environment(&reader);
+            assert_eq!(env.hyperv.present, "absent", "root {root}");
+            assert_eq!(env.hyperv.isolation, "unknown", "root {root}");
+            assert_eq!(env.hyperv.paravisor, "unknown", "root {root}");
+            assert!(!env.hyperv.asserted, "root {root}");
+            assert!(env.hyperv.conflict.is_empty(), "root {root}");
+            assert!(
+                has_signal(&env.guest.signals, "vmbus-bus:absent"),
+                "root {root}"
+            );
+            assert_eq!(
+                platform_cell_for_environment(&env.guest, &env.hyperv),
+                cell,
+                "root {root}"
+            );
+        }
+    }
+
+    #[test]
+    fn environment_cell_truth_table() {
+        // The environment cell over constructed verdicts: either
+        // conflict refuses; proven isolation maps hyper-v; a
+        // proven non-isolated guest maps ordinary; a proven-absent
+        // bus defers to the guest mapping; anything unproven maps
+        // to nothing.
+        let guest = |tech: &str, conflict: &str| GuestInfo {
+            tech: tech.to_string(),
+            signals: Vec::new(),
+            asserted: false,
+            conflict: conflict.to_string(),
+        };
+        let conflicted = HypervInfo {
+            conflict: "vmbus bus present but hypervisor cpu flag absent".to_string(),
+            ..HypervInfo::default()
+        };
+        for (tech, gconf, hv, cell) in [
+            (
+                "snp",
+                "",
+                hyperv("present", "snp", "present", true),
+                Some("hyper-v"),
+            ),
+            (
+                "tdx",
+                "",
+                hyperv("present", "tdx", "absent", true),
+                Some("hyper-v"),
+            ),
+            (
+                "ordinary",
+                "",
+                hyperv("present", "vbs", "present", true),
+                Some("hyper-v"),
+            ),
+            (
+                "ordinary",
+                "",
+                hyperv("present", "none", "unknown", false),
+                Some("ordinary-linux"),
+            ),
+            (
+                "snp",
+                "",
+                hyperv("absent", "unknown", "unknown", false),
+                Some("sev-snp"),
+            ),
+            (
+                "tdx",
+                "",
+                hyperv("absent", "unknown", "unknown", false),
+                Some("tdx-standalone"),
+            ),
+            (
+                "ordinary",
+                "",
+                hyperv("absent", "unknown", "unknown", false),
+                Some("ordinary-linux"),
+            ),
+            ("snp", "", HypervInfo::default(), None),
+            (
+                "snp",
+                "",
+                hyperv("present", "unknown", "unknown", false),
+                None,
+            ),
+            (
+                "unknown",
+                "",
+                hyperv("absent", "unknown", "unknown", false),
+                None,
+            ),
+            (
+                "snp",
+                "nodes disagree",
+                hyperv("present", "snp", "present", true),
+                None,
+            ),
+        ] {
+            assert_eq!(
+                platform_cell_for_environment(&guest(tech, gconf), &hv),
+                cell,
+                "tech {tech} hv {}/{}",
+                hv.present,
+                hv.isolation
+            );
+        }
+        assert_eq!(
+            platform_cell_for_environment(&guest("snp", ""), &conflicted),
+            None
+        );
+    }
+
+    #[test]
+    fn topology_predicate_truth_table() {
+        // The shared topology predicate: "" needs a proven-absent
+        // bus; each Hyper-V value needs its exact triple; any
+        // conflict, unknown axis, or unknown declared string
+        // refuses.
+        let conflicted = HypervInfo {
+            present: "absent".to_string(),
+            conflict: "stale".to_string(),
+            ..HypervInfo::default()
+        };
+        for (required, hv, want) in [
+            ("", hyperv("absent", "unknown", "unknown", false), true),
+            ("", hyperv("present", "snp", "present", true), false),
+            ("", HypervInfo::default(), false),
+            ("", conflicted.clone(), false),
+            (
+                "hyperv-paravisor",
+                hyperv("present", "snp", "present", true),
+                true,
+            ),
+            (
+                "hyperv-paravisor",
+                hyperv("present", "tdx", "present", true),
+                true,
+            ),
+            (
+                "hyperv-paravisor",
+                hyperv("present", "snp", "absent", true),
+                false,
+            ),
+            (
+                "hyperv-paravisor",
+                hyperv("present", "snp", "unknown", false),
+                false,
+            ),
+            (
+                "hyperv-paravisor",
+                hyperv("absent", "unknown", "unknown", false),
+                false,
+            ),
+            (
+                "hyperv-host",
+                hyperv("present", "tdx", "absent", true),
+                true,
+            ),
+            (
+                "hyperv-host",
+                hyperv("present", "snp", "absent", true),
+                true,
+            ),
+            (
+                "hyperv-host",
+                hyperv("present", "tdx", "present", true),
+                false,
+            ),
+            (
+                "hyperv-host",
+                hyperv("present", "tdx", "unknown", false),
+                false,
+            ),
+            ("hyperv-host", HypervInfo::default(), false),
+            ("hyperv-host", conflicted.clone(), false),
+            (
+                "hyperv-vbs",
+                hyperv("present", "vbs", "present", true),
+                false,
+            ),
+            ("", hyperv("present", "vbs", "present", true), false),
+        ] {
+            assert_eq!(
+                topology_matches(required, &hv),
+                want,
+                "required {required:?}"
+            );
+        }
     }
 
     #[test]
