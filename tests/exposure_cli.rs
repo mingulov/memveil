@@ -1091,6 +1091,80 @@ fn compare_cli_invalid_capture_exit2_no_rows() {
     );
 }
 
+// W9 line-ending twins: a missing final newline or CRLF endings
+// change the sealed event bytes, so the compare door refuses
+// either side with exit 2 and no rows, exactly like the report
+// reader. The --policy path refuses the same bytes.
+//
+// RED (B8 fix2 F1): the snapshot constructor re-normalizes line
+// endings, so compare reports exact deltas over tampered bytes.
+#[test]
+fn compare_cli_line_ending_tamper_exit2_no_rows() {
+    let right = mint_compare_capture("w9e-right", true, true, |session| {
+        set_used_bytes(session, 250);
+        add_mapping_state(session, 20);
+    });
+    let policy = write_policy("w9e", &missing_coverage_policy());
+    for tag in ["w9e-strip", "w9e-crlf"] {
+        let dir = mint_compare_capture(tag, true, true, |session| {
+            set_used_bytes(session, 100);
+            add_mapping_state(session, 12);
+        });
+        let events_path = dir.join("events.ndjson");
+        let events = std::fs::read(&events_path).expect("read events");
+        assert!(events.ends_with(b"\n"));
+        let tampered = if tag == "w9e-strip" {
+            let mut bytes = events.clone();
+            assert_eq!(bytes.pop(), Some(b'\n'));
+            bytes
+        } else {
+            let mut bytes = Vec::with_capacity(events.len());
+            for byte in &events {
+                if *byte == b'\n' {
+                    bytes.push(b'\r');
+                }
+                bytes.push(*byte);
+            }
+            bytes
+        };
+        assert_ne!(
+            sha256_hex(tampered.as_slice()),
+            sha256_hex(events.as_slice()),
+            "tamper changes the sealed bytes ({tag})"
+        );
+        std::fs::write(&events_path, tampered).expect("write tampered");
+        // Report control: the reader already refuses these bytes.
+        let reported = run_report(&[dir.to_string_lossy().into_owned()]);
+        assert_eq!(reported.status.code(), Some(2), "report refuses ({tag})");
+        assert!(
+            reported.stdout.is_empty(),
+            "no report on tampered bytes ({tag})"
+        );
+        // Policy-path mirror: --policy refuses the same bytes.
+        let with_policy = run_report(&report_policy_args(&dir, &policy, &[]));
+        assert_eq!(with_policy.status.code(), Some(2), "policy refuses ({tag})");
+        assert!(
+            with_policy.stdout.is_empty(),
+            "no policy report on tampered bytes ({tag})"
+        );
+        // Compare door: both side positions refuse with no rows.
+        for (left, right) in [(&dir, &right), (&right, &dir)] {
+            let out = run_compare(&compare_args(left, right, &["--format", "json"]));
+            assert_eq!(out.status.code(), Some(2), "side refused ({tag})");
+            assert!(
+                out.stdout.is_empty(),
+                "no rows on line-ending tamper ({tag}): {:?}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("memveil compare"),
+                "compare diagnostic ({tag}): {:?}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
 // W10: invalid compare requests refuse with exit 2 and no rows.
 //
 // RED: no compare verb exists (the top-level usage, not a

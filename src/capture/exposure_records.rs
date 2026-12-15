@@ -5221,6 +5221,32 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_splice_preserves_literal_line_bytes() {
+        // The splice carries literal line bytes into event_lines:
+        // a missing final newline or CRLF endings change the
+        // spliced snapshot, so the seal binds them instead of
+        // re-normalizing them away. Every snapshot consumer
+        // (compare both sides, the report --policy path) inherits
+        // the binding through this constructor.
+        //
+        // RED (B8 fix2 F1): str::lines() rebuilds endings.
+        let session = "{\"session_id\":\"probe\"}";
+        let intact = snapshot_json(session, "{\"a\":1}\n{\"b\":2}\n");
+        assert!(
+            intact.contains("\"event_lines\": [\"{\\\"a\\\":1}\\n\",\"{\\\"b\\\":2}\\n\"]"),
+            "intact splice: {intact}"
+        );
+        let stripped = snapshot_json(session, "{\"a\":1}\n{\"b\":2}");
+        assert_ne!(stripped, intact, "missing final newline changes the splice");
+        assert!(
+            stripped.contains("\"{\\\"b\\\":2}\"]"),
+            "unterminated tail rides as-is: {stripped}"
+        );
+        let crlf = snapshot_json(session, "{\"a\":1}\r\n{\"b\":2}\r\n");
+        assert_ne!(crlf, intact, "CRLF changes the splice");
+    }
+
+    #[test]
     fn seal_refuses_unknown_fact_enums() {
         let bad_semantics = sealed_fact_snapshot("guess", "guest_monotonic_active");
         let report = verify_sealed_snapshot(&bad_semantics).expect("tainted parses");
