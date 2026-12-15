@@ -163,14 +163,17 @@ pub fn encode_lifetimes_control(
 
 /// True when the guest verdict binds the required runtime.
 ///
-/// Scaffold: only the retained SNP technology admits until
-/// the per-document generalization lands.
+/// The required technology comes from the selected
+/// document's declaration; an empty requirement never
+/// binds. A contradicted verdict never binds.
 pub fn lifetimes_runtime_ok(
     guest_tech: &str,
     guest_conflict: &str,
     required_technology: &str,
 ) -> bool {
-    required_technology == "snp" && guest_tech == required_technology && guest_conflict.is_empty()
+    !required_technology.is_empty()
+        && guest_tech == required_technology
+        && guest_conflict.is_empty()
 }
 
 /// Required runtime binding of one lifetimes document: the
@@ -180,10 +183,11 @@ pub fn lifetimes_runtime_ok(
 /// one retained SNP document without the key yields the SNP
 /// standalone pair; any other document without the key
 /// yields the empty pair, which refuses at the runtime leg.
-///
-/// Scaffold: the declaration arm reads empty until the
-/// profile key lands, so only the retained id binds.
+/// The declaration is never parsed from the profile id.
 pub fn lifetimes_required_binding(doc: &crate::platform::profiles::Profile) -> (String, String) {
+    if !doc.runtime_technology.is_empty() || !doc.runtime_topology.is_empty() {
+        return (doc.runtime_technology.clone(), doc.runtime_topology.clone());
+    }
     if doc.profile_id == LIFETIMES_RETAINED_SNP_ID {
         return ("snp".to_string(), String::new());
     }

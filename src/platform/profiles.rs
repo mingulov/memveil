@@ -454,6 +454,70 @@ fn parse_source(scan: &mut Scanner<'_>) -> Result<ProfileSource, ValidationError
 }
 
 /// Parse the identity object: arch, min_kernel, source, note?.
+/// Parse the optional `runtime_binding` declaration: an object
+/// with exactly the `technology` (`snp`, `tdx`) and
+/// `topology` (`""`, `hyperv-paravisor`, `hyperv-host`)
+/// string members. Any other value, a missing member, an
+/// extra member, or a duplicate refuses like the status
+/// bad-enum.
+fn parse_runtime_binding(scan: &mut Scanner<'_>) -> Result<(String, String), ValidationError> {
+    scan.begin_object("runtime_binding")?;
+    let mut technology = String::new();
+    let mut topology = String::new();
+    let mut has_technology = false;
+    let mut has_topology = false;
+    if !object_is_empty(scan, "runtime_binding")? {
+        loop {
+            scan.skip_ws();
+            let key = scan.parse_string("runtime_binding")?;
+            expect_colon(scan, "runtime_binding")?;
+            if key == "technology" {
+                if has_technology {
+                    return Err(ValidationError::new(
+                        "runtime_binding.technology",
+                        "duplicate",
+                    ));
+                }
+                let v = scan.parse_string("runtime_binding.technology")?;
+                if v != "snp" && v != "tdx" {
+                    return Err(ValidationError::new(
+                        "runtime_binding.technology",
+                        "bad enum",
+                    ));
+                }
+                technology = v;
+                has_technology = true;
+            } else if key == "topology" {
+                if has_topology {
+                    return Err(ValidationError::new(
+                        "runtime_binding.topology",
+                        "duplicate",
+                    ));
+                }
+                let v = scan.parse_string("runtime_binding.topology")?;
+                if !v.is_empty() && v != "hyperv-paravisor" && v != "hyperv-host" {
+                    return Err(ValidationError::new("runtime_binding.topology", "bad enum"));
+                }
+                topology = v;
+                has_topology = true;
+            } else {
+                return Err(ValidationError::new(
+                    "runtime_binding",
+                    "unknown runtime_binding field",
+                ));
+            }
+            if !object_next(scan, "runtime_binding")? {
+                break;
+            }
+        }
+    }
+    scan.end_object("runtime_binding")?;
+    if !has_technology || !has_topology {
+        return Err(ValidationError::new("runtime_binding", "missing field"));
+    }
+    Ok((technology, topology))
+}
+
 fn parse_identity(scan: &mut Scanner<'_>) -> Result<ProfileIdentity, ValidationError> {
     scan.begin_object("identity")?;
     let mut out = ProfileIdentity::default();
@@ -1006,6 +1070,7 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
     let mut has_version = false;
     let mut has_id = false;
     let mut has_status = false;
+    let mut has_binding = false;
     let mut has_identity = false;
     let mut has_hooks = false;
     let mut has_caps = false;
@@ -1044,6 +1109,14 @@ pub fn parse_profile_bytes(data: &[u8]) -> Result<Profile, ValidationError> {
                 }
                 out.status = v;
                 has_status = true;
+            } else if key == "runtime_binding" {
+                if has_binding {
+                    return Err(ValidationError::new("runtime_binding", "duplicate"));
+                }
+                let (technology, topology) = parse_runtime_binding(&mut scan)?;
+                out.runtime_technology = technology;
+                out.runtime_topology = topology;
+                has_binding = true;
             } else if key == "identity" {
                 if has_identity {
                     return Err(ValidationError::new("identity", "duplicate"));
@@ -4351,11 +4424,29 @@ mod tests {
         // The manifest lists packaged documents last,
         // after the reference documents: the SNP
         // document holds its slot, then dma ordinary,
-        // and the buffers ordinary document is the tail.
-        assert_eq!(ps.len(), 5);
+        // then buffers ordinary, then the TDX and
+        // Hyper-V lifetimes documents in frozen order.
+        assert_eq!(ps.len(), 10);
         assert_eq!(ps[2].profile_id, "linux-7.0.14-x86-lifetimes-snp");
         assert_eq!(ps[3].profile_id, "linux-7.0.14-x86-dma-ordinary");
         assert_eq!(ps[4].profile_id, "linux-7.0.14-x86-buffers-ordinary");
+        assert_eq!(ps[5].profile_id, "linux-7.0.14-x86-lifetimes-tdx");
+        assert_eq!(
+            ps[6].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-paravisor"
+        );
+        assert_eq!(
+            ps[7].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-host"
+        );
+        assert_eq!(
+            ps[8].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-paravisor"
+        );
+        assert_eq!(
+            ps[9].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-host"
+        );
         assert_eq!(ps[2].status, "reference-unvalidated");
         assert_eq!(ps[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(ps[0].status, "reference-unvalidated");
@@ -5020,8 +5111,9 @@ mod tests {
         assert_eq!(named.names.len(), named.profiles.len());
         // Packaged documents append last: the lifetimes
         // SNP document holds its slot, then dma ordinary,
-        // and the buffers ordinary document is the tail.
-        assert_eq!(named.names.len(), 5);
+        // then buffers ordinary, then the TDX and Hyper-V
+        // lifetimes documents in frozen order.
+        assert_eq!(named.names.len(), 10);
         assert_eq!(named.names[0], "linux-x86_64-7.0-reference.json");
         assert_eq!(named.profiles[0].profile_id, "linux-x86_64-7.0-reference");
         assert_eq!(named.names[2], "linux-7.0.14-x86-lifetimes-snp.json");
@@ -5038,6 +5130,43 @@ mod tests {
         assert_eq!(
             named.profiles[4].profile_id,
             "linux-7.0.14-x86-buffers-ordinary"
+        );
+        assert_eq!(named.names[5], "linux-7.0.14-x86-lifetimes-tdx.json");
+        assert_eq!(
+            named.profiles[5].profile_id,
+            "linux-7.0.14-x86-lifetimes-tdx"
+        );
+        assert_eq!(
+            named.names[6],
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-paravisor.json"
+        );
+        assert_eq!(
+            named.profiles[6].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-paravisor"
+        );
+        assert_eq!(
+            named.names[7],
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-host.json"
+        );
+        assert_eq!(
+            named.profiles[7].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-snp-host"
+        );
+        assert_eq!(
+            named.names[8],
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-paravisor.json"
+        );
+        assert_eq!(
+            named.profiles[8].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-paravisor"
+        );
+        assert_eq!(
+            named.names[9],
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-host.json"
+        );
+        assert_eq!(
+            named.profiles[9].profile_id,
+            "linux-7.0.14-x86-lifetimes-hyperv-tdx-host"
         );
     }
 

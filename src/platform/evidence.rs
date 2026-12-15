@@ -225,11 +225,18 @@ pub fn platform_cell_for_environment(
 /// `hyperv-paravisor` requires present plus a present
 /// paravisor, `hyperv-host` requires present plus an absent
 /// paravisor. Any conflict, any unread axis, and any other
-/// declared string refuse.
-///
-/// Scaffold: refuses everything until the predicate lands.
-pub fn topology_matches(_required_topology: &str, _hyperv: &HypervInfo) -> bool {
-    false
+/// declared string refuse. Isolation itself is never judged
+/// here: the runtime-technology leg owns it.
+pub fn topology_matches(required_topology: &str, hyperv: &HypervInfo) -> bool {
+    if !hyperv.conflict.is_empty() {
+        return false;
+    }
+    match required_topology {
+        "" => hyperv.present == "absent",
+        "hyperv-paravisor" => hyperv.present == "present" && hyperv.paravisor == "present",
+        "hyperv-host" => hyperv.present == "present" && hyperv.paravisor == "absent",
+        _ => false,
+    }
 }
 
 /// All profile-independent doctor evidence for one reader.

@@ -36,7 +36,8 @@ use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::kernel::AyaKernel;
 use super::lifetimes::NativeLifetimes;
 use super::lifetimes::{
-    LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_preflight,
+    LIFETIMES_PEER_TOPOLOGY_NOT_BOUND, LIFETIMES_PROFILE_NOT_ADMITTED,
+    LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, lifetimes_preflight,
 };
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
@@ -56,6 +57,7 @@ use crate::platform::capabilities::{attempt_loss_exact, cap_floor_ok, cap_floor_
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
     GuestInfo, HypervInfo, KernelInfo, detect_environment, platform_cell_for_guest,
+    topology_matches,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::discover_journal_binding;
@@ -1322,15 +1324,39 @@ pub(crate) fn lifetimes_pre_decision(
 /// lifetimes cap is unrequested or pre-decision already
 /// refused.
 ///
-/// Scaffold: unselected until the selector lands; call sites
-/// fall back to the retained SNP pair.
+/// Selection mirrors pre-decision exactly: an explicit
+/// selector resolves its document (file bytes first, else a
+/// loaded id match, else nothing); default selection binds
+/// through the first covering `validated` document with no
+/// lifetimes gap in manifest order.
 pub(crate) fn lifetimes_selected_required(
-    _caps: &[String],
-    _kernel: &KernelInfo,
-    _profiles: &[Profile],
-    _explicit: &str,
-    _has_explicit: bool,
+    caps: &[String],
+    kernel: &KernelInfo,
+    profiles: &[Profile],
+    explicit: &str,
+    has_explicit: bool,
 ) -> Option<(String, String, String)> {
+    if !caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
+        return None;
+    }
+    if !cap_floor_ok(CAP_OBJECT_LIFETIMES, &kernel.release) {
+        return None;
+    }
+    if has_explicit {
+        let doc = resolve_explicit_doc(explicit, profiles, kernel).ok()?;
+        let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
+        if !selection_gap(&doc, &single).is_empty() || !tracing_gap(&doc, &single).is_empty() {
+            return None;
+        }
+        let (technology, topology) = super::lifetimes::lifetimes_required_binding(&doc);
+        return Some((technology, topology, doc.profile_id.clone()));
+    }
+    for doc in profiles {
+        if covers(kernel, doc) && doc.status == "validated" && !lifetimes_gap(doc, caps) {
+            let (technology, topology) = super::lifetimes::lifetimes_required_binding(doc);
+            return Some((technology, topology, doc.profile_id.clone()));
+        }
+    }
     None
 }
 
@@ -1339,15 +1365,11 @@ pub(crate) fn lifetimes_selected_required(
 /// so a binding failure refuses case (i) before the runtime
 /// leg is ever judged. The runtime leg judges first, then
 /// the topology leg.
-///
-/// Scaffold: the runtime leg keeps the SNP strings and the
-/// topology leg is not judged until the generalization
-/// lands.
 pub(crate) fn lifetimes_runtime_decision(
     guest: &GuestInfo,
-    _hyperv: &HypervInfo,
+    hyperv: &HypervInfo,
     required_technology: &str,
-    _required_topology: &str,
+    required_topology: &str,
 ) -> Option<RunResult> {
     if required_technology.is_empty() {
         return Some(RunResult {
@@ -1362,13 +1384,57 @@ pub(crate) fn lifetimes_runtime_decision(
         });
     }
     if !super::lifetimes::lifetimes_runtime_ok(&guest.tech, &guest.conflict, required_technology) {
+        // The SNP strings are exact history; TDX mirrors
+        // them. The parser closes the technology, so the
+        // fallback arm is unreachable defense.
+        let (diagnostic, fix) = match required_technology {
+            "snp" => (
+                "snp runtime evidence is not bound by the profile".to_string(),
+                "run inside an SNP guest with the SNP lifetimes profile".to_string(),
+            ),
+            "tdx" => (
+                "tdx runtime evidence is not bound by the profile".to_string(),
+                "run inside a TDX guest with the TDX lifetimes profile".to_string(),
+            ),
+            other => (
+                format!("{other} runtime evidence is not bound by the profile"),
+                format!("run inside a {other} guest with the {other} lifetimes profile"),
+            ),
+        };
         return Some(RunResult {
             exit_code: EXIT_REFUSAL,
             end_reason: String::new(),
             outcome: String::new(),
-            diagnostic: "snp runtime evidence is not bound by the profile".to_string(),
-            fix: "run inside an SNP guest with the SNP lifetimes profile".to_string(),
+            diagnostic,
+            fix,
             code: LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND.to_string(),
+            unknown: false,
+            trusted: true,
+        });
+    }
+    if !topology_matches(required_topology, hyperv) {
+        // The diagnostic is always the peer leg's; the fix
+        // follows the required topology. The declared
+        // topology is parser-closed on new documents and
+        // empty on retained ones, so the fallback arm is
+        // unreachable defense.
+        let fix = match required_topology {
+            "hyperv-paravisor" => {
+                "run inside a Hyper-V guest whose paravisor topology is bound by the profile"
+                    .to_string()
+            }
+            "hyperv-host" => {
+                "run inside a Hyper-V guest whose host topology is bound by the profile".to_string()
+            }
+            _ => "run outside Hyper-V or select a Hyper-V lifetimes profile".to_string(),
+        };
+        return Some(RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "peer topology is not bound by the profile".to_string(),
+            fix,
+            code: LIFETIMES_PEER_TOPOLOGY_NOT_BOUND.to_string(),
             unknown: false,
             trusted: true,
         });
@@ -2925,10 +2991,10 @@ pub fn run_collector_with<W: WriterSource>(
     }
     // The lifetimes runtime leg judges only after live
     // binding clears: a binding failure above already
-    // refused case (i), so reaching here with unbound SNP
-    // evidence refuses case (ii) before any loader call.
-    // Scaffold: the selector is unimplemented, so the
-    // retained SNP pair judges until it lands.
+    // refused case (i), so reaching here with evidence the
+    // selected document does not bind refuses case (ii)
+    // before any loader call. An unselected document fails
+    // closed through the undeclared arm.
     if precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES) {
         let required = lifetimes_selected_required(
             &precheck.caps,
@@ -2937,7 +3003,7 @@ pub fn run_collector_with<W: WriterSource>(
             &opts.profile,
             opts.has_profile,
         )
-        .unwrap_or(("snp".to_string(), String::new(), String::new()));
+        .unwrap_or((String::new(), String::new(), String::new()));
         if let Some(refusal) =
             lifetimes_runtime_decision(&env.guest, &env.hyperv, &required.0, &required.1)
         {
@@ -3075,6 +3141,17 @@ pub fn run_collector_with<W: WriterSource>(
     // Live captures sample the default SWIOTLB pool counters at
     // start, periodically, and close; unreadable counters stay
     // in the samples as unavailable halves, never as failed runs.
+    // The lifetimes channel carries the SELECTED lifetimes
+    // document id: the doc the runtime leg judged is the doc
+    // coverage names. Unrequested selections keep the
+    // ordinary decision's id, harmless with the channel off.
+    let lifetimes_selected = lifetimes_selected_required(
+        &precheck.caps,
+        &env.kernel,
+        &profiles,
+        &opts.profile,
+        opts.has_profile,
+    );
     let mut cfg = CollectorConfig {
         duration_s: opts.duration_s,
         max_events_bytes: opts.max_events_bytes,
@@ -3112,7 +3189,9 @@ pub fn run_collector_with<W: WriterSource>(
         has_attempt: precheck.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE),
         has_lifetimes: precheck.caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES),
         lifetimes_cell,
-        lifetimes_profile: decision.profile.profile_id.clone(),
+        lifetimes_profile: lifetimes_selected
+            .map(|selected| selected.2)
+            .unwrap_or_else(|| decision.profile.profile_id.clone()),
         has_dma: precheck.caps.iter().any(|cap| cap == CAP_DMA_PATHS),
         dma_cell,
         dma_profile: decision.profile.profile_id.clone(),

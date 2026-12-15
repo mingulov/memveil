@@ -1145,11 +1145,11 @@ fn decide_doctor_whole(
         || !ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
         || !ask.unwired.is_empty()
     {
-        // Scaffold: the selector is unimplemented, so the
-        // retained SNP pair judges until it lands.
+        // An unselected document fails closed through the
+        // undeclared arm, exactly like record.
         let required =
             lifetimes_selected_required(&ask.caps, kernel, profiles, profile, has_profile)
-                .unwrap_or(("snp".to_string(), String::new(), String::new()));
+                .unwrap_or((String::new(), String::new(), String::new()));
         return apply_lifetimes_runtime(
             apply_buffers_preflight(
                 apply_dma_preflight(
@@ -1221,11 +1221,11 @@ fn decide_doctor_whole(
                     ..Default::default()
                 };
             }
-            // Scaffold: the selector is unimplemented, so the
-            // retained SNP pair judges until it lands.
+            // An unselected document fails closed through the
+            // undeclared arm, exactly like record.
             let required =
                 lifetimes_selected_required(&stripped, kernel, profiles, profile, has_profile)
-                    .unwrap_or(("snp".to_string(), String::new(), String::new()));
+                    .unwrap_or((String::new(), String::new(), String::new()));
             apply_lifetimes_runtime(
                 apply_buffers_preflight(
                     apply_dma_preflight(
@@ -1743,8 +1743,8 @@ fn assess_doctor_inner(
             }
         }
         if cap == CAP_OBJECT_LIFETIMES {
-            // Scaffold: the selector is unimplemented, so the
-            // retained SNP pair judges until it lands.
+            // An unselected document fails closed through the
+            // undeclared arm, exactly like record.
             let single = vec![CAP_OBJECT_LIFETIMES.to_string()];
             let required = lifetimes_selected_required(
                 &single,
@@ -1753,7 +1753,7 @@ fn assess_doctor_inner(
                 &opts.profile,
                 opts.has_profile,
             )
-            .unwrap_or(("snp".to_string(), String::new(), String::new()));
+            .unwrap_or((String::new(), String::new(), String::new()));
             if let Some(legs) =
                 lifetimes_runtime_decision(&env.guest, &env.hyperv, &required.0, &required.1)
             {
