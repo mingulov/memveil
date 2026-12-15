@@ -582,6 +582,8 @@ cases are defined separately in [capture integrity](capture-integrity.md).
   1 internal/render/output failure. With `--policy`, a proved
   violation under `--strict` exits 5, incomplete strict evidence
   exits 4, and recovery exits 4 in both modes.
+- `compare`: 0 exact comparison rows; 4 refused rows with typed
+  reasons; 2 invalid request or capture with no rows.
 - `top`: same normal/strict verdict policy as `report`, judged on the final
   summary. Live `top` adds 3 for startup/collection refusal and 1 for runtime
   failures; printed prefixes remain provisional when the run fails.

@@ -25,10 +25,11 @@ use std::path::PathBuf;
 
 const SHORT_DESC: &str = "swiotlb bounce-attempt capture and offline replay on x86-64 Linux";
 
-const MAN_FILES: [&str; 7] = [
+const MAN_FILES: [&str; 8] = [
     "usr/share/man/man1/memveil.1",
     "usr/share/man/man1/memveil-record.1",
     "usr/share/man/man1/memveil-report.1",
+    "usr/share/man/man1/memveil-compare.1",
     "usr/share/man/man1/memveil-top.1",
     "usr/share/man/man1/memveil-doctor.1",
     "usr/share/man/man1/memveil-qualify.1",
@@ -45,9 +46,10 @@ const DEB_ONLY_FILES: [&str; 2] = [
     "usr/share/lintian/overrides/memveil",
 ];
 
-const FROZEN_VERBS: [&str; 8] = [
+const FROZEN_VERBS: [&str; 9] = [
     "record",
     "report",
+    "compare",
     "top",
     "doctor",
     "qualify",

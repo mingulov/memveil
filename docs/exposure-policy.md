@@ -17,7 +17,11 @@ The evaluator is an experimental offline API in
 the 0.x series. The `report --policy` option and the
 `compare` verb call it from the command line; deeper
 experiments reach it through the test and example
-harnesses. Refusal codes and reason text are unstable
+harnesses. Run `memveil report --policy FILE DIR` to
+show per-rule results beside the report, adding
+`--strict` for the enforcing exits; JSON policy
+documents ride the exposure report line. Refusal codes
+and reason text are unstable
 and may change between 0.x releases; only the verdict
 ladder (violates, inconclusive, deviates_known,
 conforms, unavailable) and the fail-closed direction are
@@ -164,6 +168,17 @@ unit compatibility first; incomparable fields refuse
 individually with a reason and carry no numeric delta.
 Cross-capture selectors use the explicit logical-role
 binding of each snapshot, never equal opaque ids.
+
+Run it as `memveil compare LEFT RIGHT --left-role ROLE
+--right-role ROLE --left-workload ID --right-workload ID
+--left-epoch N --right-epoch N [--metric ID ...]
+[--format text|json]`: each side binds a logical role, a
+caller-asserted workload id, and an explicit epoch, and
+each requested metric compares over the paired baseline
+sample. Compatible metrics carry exact deltas; the rest
+refuse per metric with a typed reason and no delta. Exit
+0 carries exact rows, 2 refuses an invalid request or
+capture with no rows, and 4 carries refused rows.
 
 ## Bounds
 

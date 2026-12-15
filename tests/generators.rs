@@ -18,9 +18,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-const FROZEN_VERBS: [&str; 8] = [
+const FROZEN_VERBS: [&str; 9] = [
     "record",
     "report",
+    "compare",
     "top",
     "doctor",
     "qualify",
@@ -36,7 +37,7 @@ const FROZEN_TOP_FLAGS: [&str; 3] = ["--help", "--version", "-h"];
 /// binds FROZEN_TOP_FLAGS alone); they are pinned here so a
 /// typo'd example token fails naming it.
 const FROZEN_TOP_EXAMPLE_FLAGS: [&str; 3] = ["--output", "--duration", "--strict"];
-const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
+const FROZEN_FLAGS: [(&str, &[&str]); 7] = [
     (
         "record",
         &[
@@ -71,7 +72,23 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
             "--max-events-bytes",
             "--max-line-bytes",
             "--max-session-bytes",
+            "--policy",
             "--strict",
+            "-h",
+        ],
+    ),
+    (
+        "compare",
+        &[
+            "--format",
+            "--help",
+            "--left-epoch",
+            "--left-role",
+            "--left-workload",
+            "--metric",
+            "--right-epoch",
+            "--right-role",
+            "--right-workload",
             "-h",
         ],
     ),
@@ -168,9 +185,10 @@ const FROZEN_NOVALUE_FLAGS: [&str; 9] = [
     "--journal-callers",
     "-h",
 ];
-const MAN_VERBS: [&str; 6] = [
+const MAN_VERBS: [&str; 7] = [
     "record",
     "report",
+    "compare",
     "top",
     "doctor",
     "qualify",

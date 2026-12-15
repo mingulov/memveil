@@ -32,8 +32,8 @@ identical.
 import os
 import sys
 
-FROZEN_VERBS = ("record", "report", "top", "doctor", "qualify",
-                "bind-profile", "help", "version")
+FROZEN_VERBS = ("record", "report", "compare", "top", "doctor",
+                "qualify", "bind-profile", "help", "version")
 FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
     "record": ("--bridge", "--capability", "--cp-object",
@@ -45,7 +45,10 @@ FROZEN_FLAGS = {
     "report": ("--allow-partial", "--format", "--help",
                "--long-lived-after", "--max-events-bytes",
                "--max-line-bytes", "--max-session-bytes",
-               "--strict", "-h"),
+               "--policy", "--strict", "-h"),
+    "compare": ("--format", "--help", "--left-epoch", "--left-role",
+                "--left-workload", "--metric", "--right-epoch",
+                "--right-role", "--right-workload", "-h"),
     "top": ("--allow-partial", "--bridge", "--capability",
             "--compact", "--cp-object", "--device",
             "--duration", "--full", "--help", "--interval",
@@ -95,16 +98,24 @@ _ZSH_DESC = {
     "--journal-profile": "journal leg profile",
     "--json": "print the JSON report",
     "--lc-object": "lifecycle channel object",
+    "--left-epoch": "left epoch",
+    "--left-role": "left logical role",
+    "--left-workload": "left workload id",
     "--load-check": "load objects without attaching",
     "--long-lived-after": "long-lived finding age",
     "--max-events-bytes": "total work cap",
     "--max-line-bytes": "per-record cap",
     "--max-session-bytes": "session file cap",
+    "--metric": "metric id to compare",
     "--object": "attempt channel object",
     "--output": "capture directory",
+    "--policy": "authored policy file",
     "--profile": "profile id or path",
     "--profile-id": "minted profile id",
     "--profiles-dir": "profiles directory",
+    "--right-epoch": "right epoch",
+    "--right-role": "right logical role",
+    "--right-workload": "right workload id",
     "--strict": "exit 4 unless complete",
 }
 
