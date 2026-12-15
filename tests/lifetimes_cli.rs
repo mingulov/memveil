@@ -11,6 +11,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use memveil::platform::hash::sha256_hex;
+
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_memveil"))
 }
@@ -156,6 +158,174 @@ fn combined_capture_replays() {
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Replace one unique anchored field value in fixture text.
+fn replace_once(text: &mut String, old: &str, new: &str, what: &str) {
+    assert_eq!(text.matches(old).count(), 1, "unique anchor for {what}");
+    *text = text.replacen(old, new, 1);
+}
+
+/// String value of a `"key": "value"` field in fixture text.
+fn field_value(text: &str, key: &str) -> String {
+    let start = text.find(key).expect("known fixture field") + key.len();
+    let rest = &text[start..];
+    let open = rest.find('"').expect("value opens") + 1;
+    let close = rest[open..].find('"').expect("value closes");
+    rest[open..open + close].to_string()
+}
+
+#[test]
+fn combined_terminal_gap_pins_none_arm_ordinary_leg() {
+    // Honest discriminating input for the none-arm exit composition
+    // (Tier-2 r1 F3): the retained B4 mixed fixture plus the
+    // terminal-gap record from the retained f8 fixture, re-stamped
+    // onto this session (session, contiguous seq, in-window ts)
+    // with its stop/detail payload preserved byte for byte, then
+    // resealed over the actual bytes with the session stop block
+    // untouched. Strict reports exit 4 on the ordinary leg's
+    // partial verdict while the journal leg stays complete, so
+    // dropping the ordinary leg from the none-arm max flips the
+    // exit to 0. PIN ONLY: run_combined_report is B4 logic and
+    // stays unchanged.
+    let root = repo_root();
+    let base = root.join("tests/fixtures/reader/lifetimes-combined-040-a");
+    let untouched = base.to_string_lossy().into_owned();
+    let control = run(
+        &bin(),
+        &["report", "--format", "json", "--strict", untouched.as_str()],
+    );
+    assert_eq!(
+        control.status.code(),
+        Some(0),
+        "untouched fixture stays exit 0: {}",
+        String::from_utf8_lossy(&control.stderr)
+    );
+    let session_text = std::fs::read_to_string(base.join("session.json")).expect("base session");
+    let base_events = std::fs::read(base.join("events.ndjson")).expect("base events");
+    assert!(base_events.ends_with(b"\n"));
+    assert_eq!(base_events.split(|byte| *byte == b'\n').count(), 5);
+    let gap_text =
+        std::fs::read_to_string(root.join("tests/fixtures/reader/f8-terminal-gap/events.ndjson"))
+            .expect("gap fixture");
+    let gap = gap_text
+        .lines()
+        .find(|line| line.contains("\"kind\": \"gap\""))
+        .expect("retained gap record");
+    for payload in [
+        "\"channel\": \"terminal\"",
+        "\"lost_count\": \"2\"",
+        "\"window_start_ns\"",
+        "\"window_end_ns\"",
+    ] {
+        assert!(gap.contains(payload), "gap keeps its {payload}");
+    }
+    assert!(
+        gap.contains("\"seq\": \"4\""),
+        "gap seq follows the retained 0-3"
+    );
+    let mut stamped = gap.to_string();
+    replace_once(
+        &mut stamped,
+        "\"session_id\": \"attempts-3-session\"",
+        "\"session_id\": \"lifetimes-combined-040-a\"",
+        "gap session",
+    );
+    replace_once(
+        &mut stamped,
+        "\"ts_ns\": \"1400000000\"",
+        "\"ts_ns\": \"2000000000\"",
+        "gap timestamp",
+    );
+    for payload in ["\"channel\": \"terminal\"", "\"lost_count\": \"2\""] {
+        assert!(stamped.contains(payload), "re-stamp preserves {payload}");
+    }
+    let mut events = base_events.clone();
+    events.extend_from_slice(stamped.as_bytes());
+    events.push(b'\n');
+    assert_eq!(events.len(), base_events.len() + stamped.len() + 1);
+    let mut session = session_text.clone();
+    assert_eq!(field_value(&session, "\"line_count\""), "4");
+    assert_eq!(field_value(&session, "\"last_seq\""), "3");
+    assert_eq!(field_value(&session, "\"gap\""), "0");
+    let old_bytes = field_value(&session, "\"events_bytes\"");
+    let old_digest = field_value(&session, "\"events_sha256\"");
+    replace_once(
+        &mut session,
+        &format!("\"events_bytes\": \"{old_bytes}\""),
+        &format!("\"events_bytes\": \"{}\"", events.len()),
+        "events_bytes",
+    );
+    replace_once(
+        &mut session,
+        "\"line_count\": \"4\"",
+        "\"line_count\": \"5\"",
+        "line_count",
+    );
+    replace_once(
+        &mut session,
+        "\"last_seq\": \"3\"",
+        "\"last_seq\": \"4\"",
+        "last_seq",
+    );
+    replace_once(
+        &mut session,
+        &format!("\"events_sha256\": \"{old_digest}\""),
+        &format!("\"events_sha256\": \"{}\"", sha256_hex(&events)),
+        "events_sha256",
+    );
+    replace_once(
+        &mut session,
+        "\"gap\": \"0\"",
+        "\"gap\": \"1\"",
+        "gap census",
+    );
+    let dir = tmp_output("terminal-gap");
+    std::fs::create_dir_all(&dir).expect("tmpdir");
+    std::fs::write(dir.join("session.json"), &session).expect("write session");
+    std::fs::write(dir.join("events.ndjson"), &events).expect("write events");
+    let dir_arg = dir.to_string_lossy().into_owned();
+    let out = run(
+        &bin(),
+        &["report", "--format", "json", "--strict", dir_arg.as_str()],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "terminal gap drives strict exit 4: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.starts_with("{\"journal\":{"),
+        "combined envelope: {stdout:.120}"
+    );
+    assert_eq!(
+        stdout.matches("\"ordinary\":{").count(),
+        1,
+        "one ordinary leg"
+    );
+    assert_eq!(
+        stdout.matches("\"name\": \"complete\"").count(),
+        1,
+        "journal leg complete: {stdout:.400}"
+    );
+    assert_eq!(
+        stdout.matches("\"name\": \"partial_unknown_loss\"").count(),
+        1,
+        "ordinary leg partial: {stdout:.400}"
+    );
+    assert_eq!(
+        stdout
+            .matches("\"integrity\": {\"status\": \"verified\"")
+            .count(),
+        2,
+        "both legs verified: {stdout:.400}"
+    );
+    assert!(
+        stdout.contains("\"verified_events\": \"5\""),
+        "the gap line rides inside the seal: {stdout:.400}"
     );
 }
 
