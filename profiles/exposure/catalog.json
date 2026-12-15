@@ -2687,6 +2687,631 @@
           "workload": "owned heap hold with repeated scans and refcount sampling inside the admitted ordinary guest",
           "oracle": "debugfs refcount reads plus the dmabuf oracle ledger, never the collector"
         }
+      },
+      {
+        "key": "host-interfaces-ghcb-exceptions-sev-snp-7.2-pos",
+        "revision": 1,
+        "id": "host-interfaces-ghcb-exceptions-sev-snp-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "ghcb-exceptions",
+        "platform": "sev-snp",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:sev-snp"
+        ],
+        "note": "BLOCKED: no SNP cell access provided, never run. Admitted host capture on the SNP cell during the region-oracle share/restore cycle; the call proof (hook inventory, instrumentability record, bounded firing row with loss counters) is recorded with the row.",
+        "evidence": {
+          "workload": "admitted host capture on the SNP cell during the region-oracle share/restore cycle",
+          "oracle": "oracle ledger count of owned conversions vs matched interface-use facts per operation id"
+        }
+      },
+      {
+        "key": "host-interfaces-ghcb-exceptions-tdx-standalone-7.2-inapplicable",
+        "revision": 1,
+        "id": "host-interfaces-ghcb-exceptions-tdx-standalone-7.2-inapplicable-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "ghcb-exceptions",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "inapplicable",
+        "expected": {
+          "verdict": "justified-inapplicable"
+        },
+        "runner": [
+          "cvm:tdx-standalone"
+        ],
+        "note": "BLOCKED: no TDX cell access provided, never run. The admitted host-tdx capture on the same cell carries the ghcb-exceptions coverage row as not applicable: the guest call gate cannot fire on Intel confidential computing.",
+        "evidence": {
+          "workload": "the admitted host-tdx capture on the same cell",
+          "oracle": "its ghcb-exceptions coverage row reads not applicable, citing the code gate"
+        }
+      },
+      {
+        "key": "host-interfaces-tdx-conversions-sev-snp-7.2-inapplicable",
+        "revision": 1,
+        "id": "host-interfaces-tdx-conversions-sev-snp-7.2-inapplicable-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "tdx-conversions",
+        "platform": "sev-snp",
+        "kernel": "7.2",
+        "case": "inapplicable",
+        "expected": {
+          "verdict": "justified-inapplicable"
+        },
+        "runner": [
+          "cvm:sev-snp"
+        ],
+        "note": "BLOCKED: no SNP cell access provided, never run. The admitted host-ghcb capture carries the tdx-conversions coverage row as not applicable: the conversion wrappers wire only after TDX detection.",
+        "evidence": {
+          "workload": "the admitted host-ghcb capture",
+          "oracle": "its tdx-conversions coverage row reads not applicable, citing the code gate"
+        }
+      },
+      {
+        "key": "host-interfaces-tdx-conversions-tdx-standalone-7.2-pos",
+        "revision": 1,
+        "id": "host-interfaces-tdx-conversions-tdx-standalone-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "tdx-conversions",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:tdx-standalone"
+        ],
+        "note": "BLOCKED: no TDX cell access provided, never run. One owned conversion cycle through the region oracle; interface activity only, with conversion credit under conversion-journal and journal agreement as consistency only, never double credit.",
+        "evidence": {
+          "workload": "one owned conversion cycle through the region oracle",
+          "oracle": "direction, pages, result tuples per operation id vs the region ledger; journal agreement is consistency only"
+        }
+      },
+      {
+        "key": "host-interfaces-tdx-ve-metadata-sev-snp-7.2-inapplicable",
+        "revision": 1,
+        "id": "host-interfaces-tdx-ve-metadata-sev-snp-7.2-inapplicable-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "tdx-ve-metadata",
+        "platform": "sev-snp",
+        "kernel": "7.2",
+        "case": "inapplicable",
+        "expected": {
+          "verdict": "justified-inapplicable"
+        },
+        "runner": [
+          "cvm:sev-snp"
+        ],
+        "note": "BLOCKED: no SNP cell access provided, never run. The admitted host-ghcb capture carries the tdx-ve-metadata coverage row as not applicable: virtualization exceptions exist only under the Intel TDX guest build.",
+        "evidence": {
+          "workload": "the admitted host-ghcb capture",
+          "oracle": "its tdx-ve-metadata coverage row reads not applicable, citing the code gate"
+        }
+      },
+      {
+        "key": "host-interfaces-tdx-ve-metadata-tdx-standalone-7.2-pos",
+        "revision": 1,
+        "id": "host-interfaces-tdx-ve-metadata-tdx-standalone-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "tdx-ve-metadata",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:tdx-standalone"
+        ],
+        "note": "BLOCKED: no TDX cell access provided, never run. A guest-local virtualization-exception trigger driven a counted number of times.",
+        "evidence": {
+          "workload": "guest-local virtualization-exception trigger driven a counted number of times",
+          "oracle": "exit-observe count and handled/unhandled split vs the trigger ledger"
+        }
+      },
+      {
+        "key": "host-interfaces-vmbus-channels-sev-snp-7.2-inapplicable",
+        "revision": 1,
+        "id": "host-interfaces-vmbus-channels-sev-snp-7.2-inapplicable-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "vmbus-channels",
+        "platform": "sev-snp",
+        "kernel": "7.2",
+        "case": "inapplicable",
+        "expected": {
+          "verdict": "justified-inapplicable"
+        },
+        "runner": [
+          "cvm:sev-snp"
+        ],
+        "note": "BLOCKED: no SNP cell access provided, never run. The admitted host-ghcb capture carries the vmbus-channels coverage row as not applicable: the bus driver binds only with Hyper-V init.",
+        "evidence": {
+          "workload": "the admitted host-ghcb capture",
+          "oracle": "its vmbus-channels coverage row reads not applicable, citing the code gate"
+        }
+      },
+      {
+        "key": "host-interfaces-vmbus-channels-tdx-standalone-7.2-inapplicable",
+        "revision": 1,
+        "id": "host-interfaces-vmbus-channels-tdx-standalone-7.2-inapplicable-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "vmbus-channels",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "inapplicable",
+        "expected": {
+          "verdict": "justified-inapplicable"
+        },
+        "runner": [
+          "cvm:tdx-standalone"
+        ],
+        "note": "BLOCKED: no TDX cell access provided, never run. The admitted host-tdx capture carries the vmbus-channels coverage row as not applicable: the bus driver binds only with Hyper-V init.",
+        "evidence": {
+          "workload": "the admitted host-tdx capture",
+          "oracle": "its vmbus-channels coverage row reads not applicable, citing the code gate"
+        }
+      },
+      {
+        "key": "host-interfaces-vmbus-channels-hyper-v-7.2-pos",
+        "revision": 1,
+        "id": "host-interfaces-vmbus-channels-hyper-v-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "vmbus-channels",
+        "platform": "hyper-v",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:hyper-v"
+        ],
+        "note": "BLOCKED: no Hyper-V cell access provided, never run. One client bind/unbind cycle on the admitted image; the peer stays host-or-paravisor on every fact, whatever the admitted topology.",
+        "evidence": {
+          "workload": "one client bind/unbind cycle on the admitted image",
+          "oracle": "offer, establish, ack, teardown agreement per token and generation vs the guest driver ledger, peer always host-or-paravisor"
+        }
+      },
+      {
+        "key": "host-interfaces-ghcb-exceptions-sev-snp-7.2-rejection-pos",
+        "revision": 1,
+        "id": "host-interfaces-ghcb-exceptions-sev-snp-7.2-rejection-pos-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "ghcb-exceptions",
+        "platform": "sev-snp",
+        "kernel": "7.2",
+        "case": "rejection-pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:sev-snp"
+        ],
+        "note": "BLOCKED: no SNP cell access provided, never run. A driven guest-hypervisor call the hypervisor answers non-zero (trigger selected on the admitted image). If the return conflates peer rejection with guest-local failure beyond the allowlisted fields, this row is superseded by a justified-inapplicable revision and the source files its no-safe-source coverage row.",
+        "evidence": {
+          "workload": "a driven guest-hypervisor call the hypervisor answers non-zero",
+          "oracle": "native_rejection fact carries that exact result value"
+        }
+      },
+      {
+        "key": "host-interfaces-tdx-conversions-tdx-standalone-7.2-rejection-pos",
+        "revision": 1,
+        "id": "host-interfaces-tdx-conversions-tdx-standalone-7.2-rejection-pos-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "tdx-conversions",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "rejection-pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:tdx-standalone"
+        ],
+        "note": "BLOCKED: no TDX cell access provided, never run. A driven conversion the module refuses at finish. If the return conflates peer rejection with guest-local failure beyond the allowlisted fields, this row is superseded by a justified-inapplicable revision and the source files its no-safe-source coverage row.",
+        "evidence": {
+          "workload": "a driven conversion the module refuses at finish",
+          "oracle": "finish fact native_rejection with the native int, request fact intact under the same operation id"
+        }
+      },
+      {
+        "key": "host-interfaces-tdx-ve-metadata-tdx-standalone-7.2-rejection-pos",
+        "revision": 1,
+        "id": "host-interfaces-tdx-ve-metadata-tdx-standalone-7.2-rejection-pos-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "tdx-ve-metadata",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "rejection-pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:tdx-standalone"
+        ],
+        "note": "BLOCKED: no TDX cell access provided, never run. A trigger exit the guest handler leaves unhandled. If the return conflates peer rejection with guest-local failure beyond the allowlisted fields, this row is superseded by a justified-inapplicable revision and the source files its no-safe-source coverage row.",
+        "evidence": {
+          "workload": "a trigger exit the guest handler leaves unhandled",
+          "oracle": "exit-observe native_rejection -1 vs the trigger ledger"
+        }
+      },
+      {
+        "key": "host-interfaces-vmbus-channels-hyper-v-7.2-rejection-pos",
+        "revision": 1,
+        "id": "host-interfaces-vmbus-channels-hyper-v-7.2-rejection-pos-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "vmbus-channels",
+        "platform": "hyper-v",
+        "kernel": "7.2",
+        "case": "rejection-pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:hyper-v"
+        ],
+        "note": "BLOCKED: no Hyper-V cell access provided, never run. A GPADL/open stage the peer answers with failure status. If the return conflates peer rejection with guest-local failure beyond the allowlisted fields, this row is superseded by a justified-inapplicable revision and the source files its no-safe-source coverage row.",
+        "evidence": {
+          "workload": "a GPADL/open stage the peer answers with failure status",
+          "oracle": "that stage's fact native_rejection with the status value, lineage held per the partial-stage shape"
+        }
+      },
+      {
+        "key": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-atomic",
+        "revision": 2,
+        "id": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-atomic-r2",
+        "supersedes": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-atomic-r1",
+        "capability": "host-interfaces",
+        "source": "host-interfaces",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-atomic",
+        "expected": {
+          "verdict": "justified-inapplicable"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Superseded by the shipped host-interfaces adapter: the capability now admits with test evidence, so the no-record-channel premise no longer holds; the refusal gate pins the remaining unwired ids plus the host successor codes."
+      },
+      {
+        "key": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-binding",
+        "revision": 1,
+        "id": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "host-interfaces",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "host_profile_not_admitted"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Default and null-bound explicit selections refuse at the binding leg. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "record --capability host-interfaces with the default and with each explicit shipped production id (null-bound documents), standalone; mixed forms refuse earlier at the envelope leg and are pinned in the host matrix suite, not here",
+          "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
+        }
+      },
+      {
+        "key": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-runtime",
+        "revision": 1,
+        "id": "host-interfaces-host-interfaces-ordinary-linux-7.2-refuse-runtime-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "host-interfaces",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "refuse-runtime",
+        "expected": {
+          "verdict": "refusal",
+          "code": "host_runtime_technology_not_bound"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Explicit staged SNP and TDX host copies measured on this image refuse at the runtime leg, standalone; reaching that leg live needs the hook inventory to verify first. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "record --capability host-interfaces with explicit staged SNP and TDX host copies measured on this image, standalone",
+          "oracle": "typed exit-3 judge with the runtime-technology code, no output, no attach, and zero strace watches beside the attempt positive control"
+        }
+      },
+      {
+        "key": "host-interfaces-host-interfaces-hyper-v-7.2-refuse-runtime",
+        "revision": 1,
+        "id": "host-interfaces-host-interfaces-hyper-v-7.2-refuse-runtime-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "host-interfaces",
+        "platform": "hyper-v",
+        "kernel": "7.2",
+        "case": "refuse-runtime",
+        "expected": {
+          "verdict": "refusal",
+          "code": "host_peer_topology_not_bound"
+        },
+        "runner": [
+          "offline"
+        ],
+        "note": "Pure admission over Hyper-V fixture verdicts: unknown paravisor under a Hyper-V id, mismatched topology, and Hyper-V-present under standalone ids all refuse at the peer-topology leg; never live-reachable on ordinary. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "pure host admission over Hyper-V fixture verdicts: unknown paravisor under a Hyper-V id, mismatched topology, Hyper-V-present under standalone ids",
+          "oracle": "pure admission judge over fixture roots with the frozen code and fix, no native entry"
+        }
+      },
+      {
+        "key": "host-interfaces-host-interfaces-ordinary-linux-7.2-over-budget",
+        "revision": 1,
+        "id": "host-interfaces-host-interfaces-ordinary-linux-7.2-over-budget-r1",
+        "supersedes": null,
+        "capability": "host-interfaces",
+        "source": "host-interfaces",
+        "platform": "ordinary-linux",
+        "kernel": "7.2",
+        "case": "over-budget",
+        "expected": {
+          "verdict": "refusal",
+          "code": "aggregate-over-budget"
+        },
+        "runner": [
+          "p10-host",
+          "offline"
+        ],
+        "note": "The harness enters shared collector startup below admission with one host loader path selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
+        "evidence": {
+          "workload": "one-host-loader selection with declared over-budget charges",
+          "oracle": "guard accounting record plus loader-marker timeline"
+        }
+      },
+      {
+        "key": "conversion-journal-conversion-requests-tdx-standalone-7.2-pos",
+        "revision": 1,
+        "id": "conversion-journal-conversion-requests-tdx-standalone-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "conversion-journal",
+        "source": "conversion-requests",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:tdx-standalone"
+        ],
+        "note": "BLOCKED: no TDX cell access provided, never run. Owned conversion cycle; TDX conversion credit.",
+        "evidence": {
+          "workload": "owned conversion cycle",
+          "oracle": "region-ledger tuple agreement"
+        }
+      },
+      {
+        "key": "conversion-journal-conversion-requests-hyper-v-7.2-pos",
+        "revision": 1,
+        "id": "conversion-journal-conversion-requests-hyper-v-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "conversion-journal",
+        "source": "conversion-requests",
+        "platform": "hyper-v",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:hyper-v"
+        ],
+        "note": "BLOCKED: no Hyper-V cell access provided, never run. Owned conversion cycle plus the topology readback for the same window; Hyper-V conversion credit.",
+        "evidence": {
+          "workload": "owned conversion cycle plus the topology readback for the same window",
+          "oracle": "region-ledger tuple agreement with the topology readback"
+        }
+      },
+      {
+        "key": "conversion-journal-conversion-requests-tdx-standalone-7.2-refuse-binding",
+        "revision": 1,
+        "id": "conversion-journal-conversion-requests-tdx-standalone-7.2-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "conversion-journal",
+        "source": "conversion-requests",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "journal_profile_not_admitted"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "The explicit shipped TDX journal document (null bindings) refuses binding on the ordinary host. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "record --capability conversion-journal with the explicit shipped TDX journal document (null bindings) on the ordinary host",
+          "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
+        }
+      },
+      {
+        "key": "conversion-journal-conversion-requests-hyper-v-7.2-refuse-binding",
+        "revision": 1,
+        "id": "conversion-journal-conversion-requests-hyper-v-7.2-refuse-binding-r1",
+        "supersedes": null,
+        "capability": "conversion-journal",
+        "source": "conversion-requests",
+        "platform": "hyper-v",
+        "kernel": "7.2",
+        "case": "refuse-binding",
+        "expected": {
+          "verdict": "refusal",
+          "code": "journal_profile_not_admitted"
+        },
+        "runner": [
+          "p10-host"
+        ],
+        "note": "Each of the four explicit shipped Hyper-V journal documents (null bindings) refuses binding on the ordinary host. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "record --capability conversion-journal with each of the four explicit shipped Hyper-V journal documents (null bindings) on the ordinary host",
+          "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
+        }
+      },
+      {
+        "key": "conversion-journal-conversion-requests-tdx-standalone-7.2-refuse-runtime",
+        "revision": 1,
+        "id": "conversion-journal-conversion-requests-tdx-standalone-7.2-refuse-runtime-r1",
+        "supersedes": null,
+        "capability": "conversion-journal",
+        "source": "conversion-requests",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "refuse-runtime",
+        "expected": {
+          "verdict": "refusal",
+          "code": "journal_runtime_technology_not_bound"
+        },
+        "runner": [
+          "p10-host",
+          "offline"
+        ],
+        "note": "The explicit staged TDX journal copy refuses at the runtime leg; SNP evidence can never satisfy it. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "record --capability conversion-journal with the explicit staged TDX journal copy",
+          "oracle": "typed exit-3 judge with the runtime-technology code, no output, no attach, and zero strace watches beside the attempt positive control"
+        }
+      },
+      {
+        "key": "conversion-journal-conversion-requests-hyper-v-7.2-refuse-runtime",
+        "revision": 1,
+        "id": "conversion-journal-conversion-requests-hyper-v-7.2-refuse-runtime-r1",
+        "supersedes": null,
+        "capability": "conversion-journal",
+        "source": "conversion-requests",
+        "platform": "hyper-v",
+        "kernel": "7.2",
+        "case": "refuse-runtime",
+        "expected": {
+          "verdict": "refusal",
+          "code": "journal_peer_topology_not_bound"
+        },
+        "runner": [
+          "offline"
+        ],
+        "note": "Pure journal admission: unknown or mismatched peer under Hyper-V ids, and Hyper-V-present under the shipped SNP binding, all refuse at the peer-topology leg. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "pure journal admission: unknown or mismatched peer under Hyper-V ids; Hyper-V-present under the shipped SNP binding",
+          "oracle": "pure admission judge over fixture roots with the frozen code and fix, no native entry"
+        }
+      },
+      {
+        "key": "object-lifetimes-object-lineage-tdx-standalone-7.2-pos",
+        "revision": 1,
+        "id": "object-lifetimes-object-lineage-tdx-standalone-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "object-lifetimes",
+        "source": "object-lineage",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:tdx-standalone"
+        ],
+        "note": "BLOCKED: no TDX cell access provided, never run. Owned share/restore cycle under the matching TDX lifetimes document.",
+        "evidence": {
+          "workload": "owned share/restore cycle",
+          "oracle": "created, live, released/quarantined ledger vs independent witness"
+        }
+      },
+      {
+        "key": "object-lifetimes-object-lineage-hyper-v-7.2-pos",
+        "revision": 1,
+        "id": "object-lifetimes-object-lineage-hyper-v-7.2-pos-r1",
+        "supersedes": null,
+        "capability": "object-lifetimes",
+        "source": "object-lineage",
+        "platform": "hyper-v",
+        "kernel": "7.2",
+        "case": "pos",
+        "expected": {
+          "verdict": "positive"
+        },
+        "runner": [
+          "cvm:hyper-v"
+        ],
+        "note": "BLOCKED: no Hyper-V cell access provided, never run. Same cycle under the matching Hyper-V lifetimes document.",
+        "evidence": {
+          "workload": "owned share/restore cycle under the matching Hyper-V lifetimes document",
+          "oracle": "created, live, released/quarantined ledger vs independent witness"
+        }
+      },
+      {
+        "key": "object-lifetimes-object-lineage-tdx-standalone-7.2-refuse-runtime",
+        "revision": 1,
+        "id": "object-lifetimes-object-lineage-tdx-standalone-7.2-refuse-runtime-r1",
+        "supersedes": null,
+        "capability": "object-lifetimes",
+        "source": "object-lineage",
+        "platform": "tdx-standalone",
+        "kernel": "7.2",
+        "case": "refuse-runtime",
+        "expected": {
+          "verdict": "refusal",
+          "code": "lifetimes_runtime_technology_not_bound"
+        },
+        "runner": [
+          "p10-host",
+          "offline"
+        ],
+        "note": "The explicit TDX lifetimes document refuses at the runtime leg on the ordinary host (cross-technology control; SNP evidence mirror in unit pins). Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "record --capability object-lifetimes with the explicit TDX lifetimes document on the ordinary host",
+          "oracle": "typed exit-3 judge with the runtime-technology code, no output, no attach, and zero strace watches beside the attempt positive control"
+        }
+      },
+      {
+        "key": "object-lifetimes-object-lineage-hyper-v-7.2-refuse-runtime",
+        "revision": 1,
+        "id": "object-lifetimes-object-lineage-hyper-v-7.2-refuse-runtime-r1",
+        "supersedes": null,
+        "capability": "object-lifetimes",
+        "source": "object-lineage",
+        "platform": "hyper-v",
+        "kernel": "7.2",
+        "case": "refuse-runtime",
+        "expected": {
+          "verdict": "refusal",
+          "code": "lifetimes_peer_topology_not_bound"
+        },
+        "runner": [
+          "offline"
+        ],
+        "note": "Pure lifetimes decision: matching isolation with unknown peer under a Hyper-V document, and Hyper-V-present under standalone documents, all refuse at the peer-topology leg. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
+        "evidence": {
+          "workload": "pure lifetimes decision: matching isolation with unknown peer under a Hyper-V document; Hyper-V-present under standalone documents",
+          "oracle": "pure admission judge over fixture roots with the frozen code and fix, no native entry"
+        }
       }
     ],
     "reservations": {
