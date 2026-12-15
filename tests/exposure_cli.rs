@@ -1666,6 +1666,36 @@ fn report_policy_nonstrict_seeded_violation_exit0() {
     );
 }
 
+// The JSON exposure note omits the records and says where
+// they live, with no forward reference: no report version
+// embeds records.
+//
+// RED (B8 fix2 F4): the non-policy arm promises full exposure
+// JSON "with report 0.3.0" while 0.3.0 policy output still omits
+// the records.
+#[test]
+fn report_json_exposure_note_promises_no_version() {
+    let dir = mint_policy_capture("p-note", true, true, |_| {});
+    let out = run_report(&[
+        "--format".to_string(),
+        "json".to_string(),
+        dir.to_string_lossy().into_owned(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(
+            "Session carries exposure records; JSON omits them (see session.json exposure and \
+             events.ndjson exposure_fact lines)."
+        ),
+        "omission stays explicit: {stdout:.600}"
+    );
+    assert!(
+        !stdout.contains("ships with report 0.3.0"),
+        "no forward reference: {stdout:.600}"
+    );
+}
+
 // Strict seeded violation pins exit 5 `violates`: the new
 // public exit proves out end to end on the same input the
 // non-strict pin shows with exit 0.
