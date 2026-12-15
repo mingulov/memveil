@@ -282,7 +282,7 @@ fn is_optional_hook(hook: &str) -> bool {
 /// image's BTF spellings the candidate documents
 /// record. Every pairing hook and inventory-only
 /// symbol resolves its FUNC against exactly one.
-const SIG_GHCB: &str = "es_result sev_es_ghcb_hv_call(struct ghcb *ghcb, struct es_em_ctxt *ctxt, u64 exit_code, u64 exit_info_1, u64 exit_info_2)";
+const SIG_GHCB: &str = "enum es_result sev_es_ghcb_hv_call(struct ghcb *ghcb, struct es_em_ctxt *ctxt, u64 exit_code, u64 exit_info_1, u64 exit_info_2)";
 const SIG_TDX_PREPARE: &str =
     "int tdx_enc_status_change_prepare(unsigned long vaddr, int numpages, bool enc)";
 const SIG_TDX_FINISH: &str =
@@ -3363,5 +3363,15 @@ mod tests {
             assert!(frozen_sig_for(symbol).is_some(), "{symbol}");
         }
         assert!(frozen_sig_for("no_such_function").is_none());
+        // The GHCB return spells the enum tag, exactly as
+        // the BTF side spells enums: a bare name would
+        // mismatch loudly at the hook leg (live-falsified
+        // on the campaign host).
+        let ghcb = crate::platform::profiles::frozen_sig_types(
+            frozen_sig_for("sev_es_ghcb_hv_call").expect("ghcb sig"),
+            "sev_es_ghcb_hv_call",
+        );
+        assert!(ghcb.has);
+        assert_eq!(ghcb.ret, "enum es_result");
     }
 }
