@@ -498,8 +498,9 @@ use `--strict`. Metadata only; captures carry per-boot/kernel
 fingerprints. See docs/support.md.
 "#;
     const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown] [--allow-partial]
-       [--strict] [--long-lived-after DURATION] [--max-line-bytes N]
-       [--max-session-bytes N] [--max-events-bytes N] DIR
+       [--strict] [--policy FILE] [--long-lived-after DURATION]
+       [--max-line-bytes N] [--max-session-bytes N]
+       [--max-events-bytes N] DIR
 
 Explain one capture: the common case is memveil report DIR
 (no root needed). Read the capture in DIR, reduce its events
@@ -511,6 +512,9 @@ stderr. Counts always cover the whole capture window.
                     allow a truncated legacy final record.
   --strict          exit 4 unless the report verdict is
                     complete.
+  --policy FILE     evaluate one authored policy file
+                    against the capture and show the
+                    per-rule results.
   --long-lived-after DURATION
                     enable the informational long-lived
                     finding past this open age. DURATION is
@@ -529,7 +533,10 @@ Example:
 
 Exit 0 for a rendered report (completeness rides in the
 verdict field), 4 under --strict unless the verdict is
-complete, and 4 for checkpoint recovery. Invalid input or
+complete, and 4 for checkpoint recovery. With --policy,
+a proved strict violation exits 5, incomplete strict
+evidence exits 4, and a non-strict run shows the policy
+result with exit 0. Invalid input or
 usage exits 2; corrupt final captures are never recovered.
 
 RnD preview: ordinary-Linux SWIOTLB attempt/lifecycle/copy

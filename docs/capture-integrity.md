@@ -112,15 +112,19 @@ The following table applies to implemented report behavior.
 | No final session, valid checkpoint, no partial flag | 2 | 2 | Explain recovery command and verified prefix size |
 | No final session, valid checkpoint, `--allow-partial` | 4 | 4 | Only the verified checkpoint prefix contributes metrics |
 | Missing both, invalid checkpoint, or unknown version | 2 | 2 | Never guess a reconstruction |
+| Valid finalized exposure capture, `--policy` proving a violation | 0, violation shown | 5 | Findings show in both modes; strict violation exits 5 |
+| Valid finalized exposure capture, `--policy` with incomplete evidence | 0, inconclusive shown | 4 | Never conforms on incomplete evidence |
+| Recovered capture, `--policy` with a finding | 4, finding shown | 4 | Recovery precedes the strict violation exit |
 
 Current `record`, `report`, replay/live `top` already return 0 for valid
 finalized output even when evidence is partial; `--strict` returns 4 unless
 the verdict is complete. Current legacy tail recovery can return 0 normally
 and 4 under strict mode. Runtime/internal or output failures return 1,
 invalid usage/input/schema returns 2, and explicitly requested unavailable
-collection returns 3. Findings do not by themselves change the exit code.
-The checkpoint-recovery exit 4 is unconditional, including normal
-mode. Invalid finalized evidence remains exit 2 in both modes.
+collection returns 3. Findings do not by themselves change the exit code,
+except a proved policy violation under `--policy --strict`, which
+exits 5. The checkpoint-recovery exit 4 is unconditional, including
+normal mode. Invalid finalized evidence remains exit 2 in both modes.
 
 Interim live `top` blocks say `unverified live stream`; replay refreshes say
 `unverified replay prefix`. These text-only views withhold completeness and

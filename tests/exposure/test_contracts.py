@@ -3962,6 +3962,22 @@ def test_all_fixtures_validate_against_schemas():
         jsonschema.validate(json.load(handle), session_schema_030)
 
 
+def test_policy_json_golden_validates_against_report_schema():
+    # The pinned policy JSON bytes stay valid report 0.3.0:
+    # the Rust golden pins the bytes, this pins the contract.
+    # Policy documents ride the exposure report line, which
+    # drops the commitment echo the 0.1.4 shape carries.
+    with open(os.path.join(REPO, "tests", "golden",
+                           "report-policy.json"),
+              encoding="utf-8") as handle:
+        doc = json.load(handle)
+    assert doc["schema_version"] == "0.3.0", doc["schema_version"]
+    assert "policy_results" in doc, sorted(doc.keys())
+    assert "commitment" not in doc.get("integrity", {}), \
+        doc.get("integrity")
+    jsonschema.validate(doc, load_schema("report-v0.3.0.schema.json"))
+
+
 def test_schema_valid_oversized_policy_exists_for_reader_cap():
     # The 1 MiB file cap is reader-only: this document passes
     # the policy schema, while the Rust reader refuses a

@@ -5,21 +5,25 @@ This document freezes the planned policy file format,
 its evaluation rules and the comparison contract. Policy
 files are local, authored and immutable for a run. There
 is no learning and no automatic broadening of an
-allowlist. Nothing here ships yet: the planned report
-policy option and the offline compare verb do not exist,
-and requesting policy evaluation refuses until they
-land with test evidence.
+allowlist. The report policy option and the offline
+compare verb evaluate it: `memveil report --policy FILE`
+shows per-rule results beside the report, and
+`memveil compare` explains metric differences between
+two captures.
 
 ## Status
 
-The evaluator is an experimental offline library API in
-the 0.x series. No command-line verb calls it yet;
-experiments reach it only through the test and example
+The evaluator is an experimental offline API in
+the 0.x series. The `report --policy` option and the
+`compare` verb call it from the command line; deeper
+experiments reach it through the test and example
 harnesses. Refusal codes and reason text are unstable
 and may change between 0.x releases; only the verdict
 ladder (violates, inconclusive, deviates_known,
 conforms, unavailable) and the fail-closed direction are
-promised. The session block is protected only by an
+promised. A proved violation under `--policy --strict`
+exits 5; incomplete strict evidence exits 4; recovery
+exits 4 in both modes. The session block is protected only by an
 unkeyed digest, which detects accidents but proves no
 authenticity: record capture hashes outside the capture
 file before citing a result. Deferred hardening and the
@@ -153,7 +157,7 @@ exit table.
 
 ## Comparison
 
-The planned offline compare verb emits compatible
+The offline compare verb emits compatible
 per-metric deltas with typed refusals. Every requested
 metric checks identity, profile, workload, window and
 unit compatibility first; incomparable fields refuse

@@ -63,7 +63,7 @@ Current rings are 8 MiB for attempts and 32 MiB each for lifecycle and copy; pre
 
 Implement `doctor`, `record`, offline `report`, and replay `top` with text/Markdown/JSON presentation as appropriate. Reports lead with mode, profile, window, quality, and measured scope; unavailable metrics display a reason. Device filters are exact literal names. Keep global conversion evidence separate from device-scoped DMA metrics.
 
-Exit codes: 0 valid finalized capture or successfully rendered valid report, with partial evidence carried in the verdict; 1 runtime/internal failure; 2 invalid usage/input/schema; 3 requested collection unavailable; 4 partial evidence under `--strict`. Recovery of an unfinalized checkpoint returns 4 even without `--strict`; corruption returns 2 in both modes. The supported cases are distinguished in [capture integrity](docs/capture-integrity.md). Optional unrequested capabilities do not force exit 4. Findings are evidence-linked observations, not security verdicts.
+Exit codes: 0 valid finalized capture or successfully rendered valid report, with partial evidence carried in the verdict; 1 runtime/internal failure; 2 invalid usage/input/schema; 3 requested collection unavailable; 4 partial evidence under `--strict`; 5 proved policy violation under `report --policy --strict`. Recovery of an unfinalized checkpoint returns 4 even without `--strict` (recovery precedes a strict violation finding); corruption returns 2 in both modes. The supported cases are distinguished in [capture integrity](docs/capture-integrity.md). Optional unrequested capabilities do not force exit 4. Findings are evidence-linked observations, not security verdicts.
 
 ## Privacy and scope
 

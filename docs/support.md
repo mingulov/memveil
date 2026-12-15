@@ -579,7 +579,9 @@ cases are defined separately in [capture integrity](capture-integrity.md).
   2 usage error; 1 runtime/output error or unfinalizable capture.
 - `report`: 0 successfully rendered valid report, including partial evidence;
   4 under `--strict` unless complete; 2 invalid input or usage;
-  1 internal/render/output failure.
+  1 internal/render/output failure. With `--policy`, a proved
+  violation under `--strict` exits 5, incomplete strict evidence
+  exits 4, and recovery exits 4 in both modes.
 - `top`: same normal/strict verdict policy as `report`, judged on the final
   summary. Live `top` adds 3 for startup/collection refusal and 1 for runtime
   failures; printed prefixes remain provisional when the run fails.

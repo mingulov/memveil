@@ -11,7 +11,9 @@
 
 use super::filter::resolve_device_filter;
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
-use crate::model::report::{JOURNAL_REPORT_SCHEMA_VERSION, REPORT_SCHEMA_VERSION, Report};
+use crate::model::report::{
+    JOURNAL_REPORT_SCHEMA_VERSION, POLICY_REPORT_SCHEMA_VERSION, REPORT_SCHEMA_VERSION, Report,
+};
 use crate::model::session::Channel;
 use crate::model::validate::format_u64;
 
@@ -131,13 +133,19 @@ fn correlation_json(rep: &Report, level: usize) -> String {
     out
 }
 
-/// Render the report as pretty JSON per report-v0.1.4.schema.json.
+/// Render the report as pretty JSON per report-v0.1.4.schema.json,
+/// or per report-v0.3.0.schema.json when a policy evaluated: the
+/// 0.3.0 document carries the same body plus `policy_results`,
+/// and only then.
 pub fn render_json(rep: &Report, device_filter: &str) -> String {
     let filt = resolve_device_filter(&rep.devices, device_filter);
+    let version = if rep.has_policy_results {
+        POLICY_REPORT_SCHEMA_VERSION
+    } else {
+        REPORT_SCHEMA_VERSION
+    };
     let mut out = String::from("{\n");
-    out.push_str(&format!(
-        "  \"schema_version\": \"{REPORT_SCHEMA_VERSION}\",\n"
-    ));
+    out.push_str(&format!("  \"schema_version\": \"{version}\",\n"));
     out.push_str(&format!(
         "  \"integrity\": {{\"status\": {}, \"verified_bytes\": \"{}\", \"verified_events\": \"{}\"",
         escape_json(&rep.integrity_status),
@@ -150,7 +158,9 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
             format_u64(rep.unverified_bytes)
         ));
     }
-    if !rep.commitment_status.is_empty() {
+    // The exposure report line drops the commitment echo the
+    // 0.1.4 shape carries; its schema forbids the key.
+    if !rep.commitment_status.is_empty() && !rep.has_policy_results {
         out.push_str(&format!(
             ", \"commitment\": {}",
             escape_json(&rep.commitment_status)
@@ -382,22 +392,59 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
     // section: sessions carrying exposure note it here so
     // machine readers learn where to look instead of
     // silently missing the block and any fact lines. Full
-    // exposure JSON ships with report 0.3.0.
+    // exposure JSON ships with report 0.3.0. A 0.3.0 policy
+    // document carries verdicts but still omits the records,
+    // so it keeps the note without the forward reference.
     let mut limitations = rep.limitations.clone();
     if rep.has_exposure || !rep.exposure_facts.is_empty() {
         limitations.push(
-            "Session carries exposure records; JSON omits them (see session.json exposure and \
-             events.ndjson exposure_fact lines). Full exposure JSON ships with report 0.3.0."
-                .to_string(),
+            if rep.has_policy_results {
+                "Session carries exposure records; JSON omits them (see session.json exposure and \
+                 events.ndjson exposure_fact lines)."
+            } else {
+                "Session carries exposure records; JSON omits them (see session.json exposure and \
+                 events.ndjson exposure_fact lines). Full exposure JSON ships with report 0.3.0."
+            }
+            .to_string(),
         );
     }
+    let tail = if rep.has_policy_results { "," } else { "" };
     if limitations.is_empty() {
-        out.push_str("  \"limitations\": []\n");
+        out.push_str(&format!("  \"limitations\": []{tail}\n"));
     } else {
         out.push_str("  \"limitations\": [\n");
         for (i, limitation) in limitations.iter().enumerate() {
             out.push_str(&format!("    {}", escape_json(limitation)));
             if i + 1 < limitations.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
+        out.push_str(&format!("  ]{tail}\n"));
+    }
+    if rep.has_policy_results {
+        fn ids(items: &[String]) -> String {
+            items
+                .iter()
+                .map(|item| escape_json(item))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        out.push_str("  \"policy_results\": [\n");
+        for (i, result) in rep.policy_results.iter().enumerate() {
+            out.push_str(&format!(
+                "    {{\"rule_id\": {}, \"scope_id\": {}, \"result\": {}, \"evidence_ids\": [{}], \"missing_sources\": [{}], \"detail_gaps\": [{}], \"exceptions_applied\": [{}], \"clock_domain\": {}, \"reason\": {}}}",
+                escape_json(&result.rule_id),
+                escape_json(&result.scope_id),
+                escape_json(&result.result),
+                ids(&result.evidence_ids),
+                ids(&result.missing_sources),
+                ids(&result.detail_gaps),
+                ids(&result.exceptions_applied),
+                escape_json(&result.clock_domain),
+                escape_json(&result.reason),
+            ));
+            if i + 1 < rep.policy_results.len() {
                 out.push(',');
             }
             out.push('\n');
@@ -874,6 +921,18 @@ mod tests {
             ..Metric::default()
         });
         assert!(render_json(&rep, "").contains("\"value\": \"18446744073709551615\""));
+    }
+
+    #[test]
+    fn golden_json_policy() {
+        let mut rep = analyze_fixture("tests/fixtures/reader/exposure-030");
+        super::super::attach_policy_results(&mut rep);
+        let doc = render_json(&rep, "");
+        assert!(
+            doc.contains("\"schema_version\": \"0.3.0\""),
+            "policy JSON rides the exposure report line"
+        );
+        assert_eq!(doc, super::super::golden("tests/golden/report-policy.json"));
     }
 
     #[test]
