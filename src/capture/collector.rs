@@ -6208,9 +6208,37 @@ impl Collector {
 }
 
 impl Collector {
+    /// True when this run's event lines carry the exposure stamp.
+    ///
+    /// The exposure seal requires the exposure stamp on every
+    /// line of an exposure session, and the reader refuses an
+    /// exposure stamp outside one, so the stamp must predict the
+    /// assembled session exactly: no journal leg, plus any
+    /// exposure selection armed. Every armed selection assembles
+    /// its row on both close paths (a failed selection degrades
+    /// to an unavailable row, never a skip), so armed implies an
+    /// exposure session; the host selection additionally needs
+    /// its readiness, which the run stores before startup. The
+    /// degenerate end-before-attach shape assembles no row but
+    /// is unverifiable under either stamp (no timestamp can sit
+    /// inside a reversed window), so it changes no outcome.
+    fn exposure_lines(&self) -> bool {
+        if self.cfg.has_journal {
+            return false;
+        }
+        !self.cfg.census_cell.is_empty()
+            || !self.cfg.mapping_cell.is_empty()
+            || !self.cfg.context_cell.is_empty()
+            || (!self.cfg.host_cell.is_empty() && self.host_readiness.is_some())
+            || (!self.cfg.lifetimes_cell.is_empty() && self.cfg.has_lifetimes)
+            || (!self.cfg.dma_cell.is_empty() && self.cfg.has_dma)
+            || (!self.cfg.buffers_cell.is_empty() && self.cfg.has_buffers)
+    }
+
     /// Stamp the explicit source block on one event.
     fn fill_source(&mut self, ev: &mut Event) {
         ev.journal_version = self.cfg.has_journal;
+        ev.exposure_version = self.exposure_lines();
         ev.session_id = self.session_id.clone();
         ev.seq = self.next_seq;
         self.next_seq += 1;
@@ -6228,6 +6256,7 @@ impl Collector {
     /// this stamp, so evidence refs carry real seqs.
     fn fill_source_hook(&mut self, ev: &mut Event) {
         ev.journal_version = self.cfg.has_journal;
+        ev.exposure_version = self.exposure_lines();
         ev.session_id = self.session_id.clone();
         ev.seq = self.next_seq;
         self.next_seq += 1;
@@ -6278,6 +6307,10 @@ impl Collector {
     ) -> Result<Vec<u8>, EncodeError> {
         let seq = self.next_seq;
         self.next_seq += 1;
+        // Facts always stamp the exposure version, even on
+        // combined runs where the predicate above is false:
+        // legacy sessions never emit facts, so no consistent
+        // run can strand an exposure fact outside exposure.
         let ev = Event {
             session_id: self.session_id.clone(),
             seq,
@@ -6308,6 +6341,7 @@ impl Collector {
             session_id: self.session_id.clone(),
             seq,
             journal_version: self.cfg.has_journal,
+            exposure_version: self.exposure_lines(),
             source_hook: "swiotlb:debugfs".to_string(),
             source_backend: "debugfs".to_string(),
             source_profile_id: self.cfg.profile_id.clone(),
@@ -20517,19 +20551,17 @@ mod tests {
     ///
     /// Documented seal-byte repairs keep the scripted bundle on
     /// the seal path the test pins (evaluation inputs stay
-    /// genuine; only seal bytes move). The writer emits
-    /// counter lines at the legacy line version while the
-    /// exposure contract requires the exposure line version, so
-    /// the splice bumps each counter envelope to the exposure
-    /// line version. The writer stamps close-scan fact envelopes
-    /// at the scan end, which the half-open span rule never hits,
-    /// so the splice moves each fact envelope stamp to its row
-    /// span start (payload intervals untouched). The event seal
-    /// is recomputed over the spliced bytes, and the commitment
-    /// is stripped so the test isolates settlement from seal
-    /// lineage (seal lineage is S17/S20/S21); the absence arm
-    /// reads inconclusive through the incomplete detail either
-    /// way.
+    /// genuine; only seal bytes move). The writer stamps the
+    /// exposure line version on every line of an exposure run,
+    /// which the splice asserts per counter envelope. The writer
+    /// stamps close-scan fact envelopes at the scan end, which
+    /// the half-open span rule never hits, so the splice moves
+    /// each fact envelope stamp to its row span start (payload
+    /// intervals untouched). The event seal is recomputed over
+    /// the spliced bytes, and the commitment is stripped so the
+    /// test isolates settlement from seal lineage (seal lineage
+    /// is S17/S20/S21); the absence arm reads inconclusive
+    /// through the incomplete detail either way.
     #[test]
     fn terminal_zero_with_positive_detail_loss_blocks_absence() {
         let mut run = QRun::base("s8-map");
@@ -20564,14 +20596,15 @@ mod tests {
             "ordered row span, strictly inside the session window"
         );
         assert!(span_end < s.window_end_ns, "sub-window span");
-        // Repair the seal bytes: exposure line version on every
-        // counter envelope, span-start stamp on every fact
-        // envelope, then a recomputed event seal.
+        // Repair the seal bytes: the writer now stamps the
+        // exposure line version itself, so counter envelopes
+        // only assert that stamp; span-start stamp on every
+        // fact envelope, then a recomputed event seal.
         let from_stamp = format!("\"ts_ns\":\"{span_end}\"");
         let to_stamp = format!("\"ts_ns\":\"{span_start}\"");
         let mut spliced = String::new();
         let mut moved = 0;
-        let mut bumped = 0;
+        let mut stamped = 0;
         for line in events.lines() {
             if line.contains("\"kind\":\"exposure_fact\"") {
                 assert!(
@@ -20582,22 +20615,18 @@ mod tests {
                 moved += 1;
             } else if line.contains("\"kind\":\"counter_snapshot\"") {
                 assert!(
-                    line.contains("\"schema_version\":\"0.1.1\""),
-                    "counter envelope carries the legacy line version"
+                    line.contains("\"schema_version\":\"0.3.0\""),
+                    "counter envelope carries the exposure line version"
                 );
-                spliced.push_str(&line.replacen(
-                    "\"schema_version\":\"0.1.1\"",
-                    "\"schema_version\":\"0.3.0\"",
-                    1,
-                ));
-                bumped += 1;
+                spliced.push_str(line);
+                stamped += 1;
             } else {
                 spliced.push_str(line);
             }
             spliced.push('\n');
         }
         assert_eq!(moved, 3, "all mapping facts spliced");
-        assert_eq!(bumped, 4, "all counter lines bumped");
+        assert_eq!(stamped, 4, "all counter lines stamped");
         assert_eq!(spliced.len(), events.len(), "splice keeps byte length");
         let mut resealed = s.clone();
         resealed.integrity.events_sha256 = sha256_hex(spliced.as_bytes());
@@ -20759,7 +20788,7 @@ mod tests {
             .expect("exposure bundle binds");
         // Legacy control: a run with no exposure selection keeps
         // legacy stamps, still verifies under the legacy contract,
-        // and still refuses evaluation at the version gate.
+        // and still refuses evaluation at the shapes gate.
         let plain = QRun::base("seal-lines-plain");
         let (_tmp, session, events, session_text) = plain.run();
         assert!(!session.has_exposure, "plain run carries no exposure");
@@ -20773,11 +20802,97 @@ mod tests {
         let seal = verify_sealed_snapshot(&snapshot).expect("seal parses");
         assert!(seal.verified(), "legacy bundle still verifies");
         let err = EvalInput::from_snapshot(&snapshot, "seal-lines-plain".to_string())
-            .expect_err("legacy bundle still refuses the version gate");
+            .expect_err("legacy bundle still refuses to bind");
+        assert_eq!(
+            err.message, "snapshot exposure: expected object",
+            "refusal stays at the shapes gate, before evaluation"
+        );
+    }
+
+    /// Exposure stamp selection predicts the assembled session.
+    ///
+    /// Each exposure selection arms the stamp on its own; a
+    /// journal leg vetoes it however armed; a bare channel flag
+    /// without its admission cell, and a host cell without
+    /// readiness, arm nothing. Kills predicate mutants: a dropped
+    /// selection under-stamps its runs (the seal refuses), while
+    /// a dropped veto over-stamps journal and legacy runs into
+    /// reader-invalid bytes.
+    #[test]
+    fn exposure_stamp_selection_matches_armed_runs() {
+        use super::CollectorConfig;
+        use crate::capture::host::{HostReadiness, HostRuntimeEvidence};
+        fn stamped_with(mutate: impl FnOnce(&mut CollectorConfig)) -> bool {
+            let mut cfg = base_config("/tmp/x", 1 << 20);
+            mutate(&mut cfg);
+            Collector::new(cfg).exposure_lines()
+        }
+        assert!(!stamped_with(|_| {}), "bare run stamps legacy");
+        for cell in ["census_cell", "mapping_cell", "context_cell", "host_cell"] {
+            let mut cfg = base_config("/tmp/x", 1 << 20);
+            match cell {
+                "census_cell" => cfg.census_cell = "ordinary-linux".to_string(),
+                "mapping_cell" => cfg.mapping_cell = "ordinary-linux".to_string(),
+                "context_cell" => cfg.context_cell = "ordinary-linux".to_string(),
+                _ => cfg.host_cell = "ordinary-linux".to_string(),
+            }
+            let mut collector = Collector::new(cfg);
+            if cell == "host_cell" {
+                assert!(
+                    !collector.exposure_lines(),
+                    "host cell without readiness arms nothing"
+                );
+                collector.host_readiness = Some(HostReadiness {
+                    profile_id: "test".to_string(),
+                    evidence_class: "test".to_string(),
+                    evidence: HostRuntimeEvidence {
+                        page_size: 4096,
+                        ..Default::default()
+                    },
+                    cell: "ordinary-linux".to_string(),
+                    bin: "host-ghcb".to_string(),
+                    sources: Vec::new(),
+                    epoch: 9,
+                    asserted: false,
+                    birth_offset: 0,
+                    format_offsets: Vec::new(),
+                });
+            }
+            assert!(collector.exposure_lines(), "{cell} arms the stamp");
+        }
         assert!(
-            err.message.contains("not the exposure session version"),
-            "refusal stays at the version gate: {}",
-            err.message
+            !stamped_with(|cfg| cfg.has_lifetimes = true),
+            "lifetimes flag alone arms nothing"
+        );
+        assert!(
+            stamped_with(|cfg| {
+                cfg.has_lifetimes = true;
+                cfg.lifetimes_cell = "ordinary-linux".to_string();
+            }),
+            "lifetimes selection arms the stamp"
+        );
+        assert!(
+            stamped_with(|cfg| {
+                cfg.has_dma = true;
+                cfg.dma_cell = "ordinary-linux".to_string();
+            }),
+            "dma selection arms the stamp"
+        );
+        assert!(
+            stamped_with(|cfg| {
+                cfg.has_buffers = true;
+                cfg.buffers_cell = "ordinary-linux".to_string();
+            }),
+            "buffers selection arms the stamp"
+        );
+        assert!(
+            !stamped_with(|cfg| {
+                cfg.has_journal = true;
+                cfg.census_cell = "ordinary-linux".to_string();
+                cfg.has_lifetimes = true;
+                cfg.lifetimes_cell = "ordinary-linux".to_string();
+            }),
+            "journal leg vetoes the stamp however armed"
         );
     }
 }
