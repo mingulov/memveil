@@ -2882,6 +2882,51 @@ mod tests {
     }
 
     #[test]
+    fn slots_table_pins_every_offset_slot() {
+        // The BPF bin compiles this table in as its SLOT_*
+        // constants, so the host side pins every (event,
+        // field) pair literally: any reorder or rename
+        // fails here before it can desync the probe reads.
+        let slots = vmbus_slots();
+        let want: [(&str, &str); 30] = [
+            ("vmbus_onoffer", "child_relid"),
+            ("vmbus_onoffer_rescind", "child_relid"),
+            ("vmbus_open", "child_relid"),
+            ("vmbus_open", "gpadlhandle"),
+            ("vmbus_open", "ret"),
+            ("vmbus_onopen_result", "child_relid"),
+            ("vmbus_onopen_result", "status"),
+            ("vmbus_close_internal", "child_relid"),
+            ("vmbus_close_internal", "ret"),
+            ("vmbus_release_relid", "child_relid"),
+            ("vmbus_release_relid", "ret"),
+            ("vmbus_establish_gpadl_header", "child_relid"),
+            ("vmbus_establish_gpadl_header", "gpadl"),
+            ("vmbus_establish_gpadl_header", "ret"),
+            ("vmbus_establish_gpadl_body", "gpadl"),
+            ("vmbus_establish_gpadl_body", "ret"),
+            ("vmbus_ongpadl_created", "child_relid"),
+            ("vmbus_ongpadl_created", "gpadl"),
+            ("vmbus_ongpadl_created", "status"),
+            ("vmbus_teardown_gpadl", "child_relid"),
+            ("vmbus_teardown_gpadl", "gpadl"),
+            ("vmbus_teardown_gpadl", "ret"),
+            ("vmbus_ongpadl_torndown", "gpadl"),
+            ("vmbus_negotiate_version", "ret"),
+            ("vmbus_request_offers", "ret"),
+            ("vmbus_send_modifychannel", "child_relid"),
+            ("vmbus_send_modifychannel", "ret"),
+            ("vmbus_onmodifychannel_response", "child_relid"),
+            ("vmbus_onmodifychannel_response", "status"),
+            ("vmbus_send_tl_connect_request", "ret"),
+        ];
+        assert_eq!(slots.len(), want.len());
+        for (index, pair) in want.iter().enumerate() {
+            assert_eq!(slots[index], *pair, "slot {index}");
+        }
+    }
+
+    #[test]
     fn format_parser_checks_signed_and_shape() {
         let good = b"name: vmbus_open\nID: 42\nformat:\n\tfield:unsigned int child_relid;\toffset:8;\tsize:4;\tsigned:0;\n\tfield:int ret;\toffset:12;\tsize:4;\tsigned:1;\n";
         let fields = parse_host_format(good).expect("good format parses");

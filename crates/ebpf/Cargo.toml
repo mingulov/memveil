@@ -56,6 +56,18 @@ path = "src/bin/dma.rs"
 name = "memveil-ebpf-buffers"
 path = "src/bin/shared_buffers.rs"
 
+[[bin]]
+name = "memveil-ebpf-host-ghcb"
+path = "src/bin/host_ghcb.rs"
+
+[[bin]]
+name = "memveil-ebpf-host-tdx"
+path = "src/bin/host_tdx.rs"
+
+[[bin]]
+name = "memveil-ebpf-host-vmbus"
+path = "src/bin/host_vmbus.rs"
+
 [profile.release]
 panic = "abort"
 lto = true

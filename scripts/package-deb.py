@@ -98,6 +98,9 @@ BPF_OBJECTS = (
     "lifetimes.bpf.o",
     "dma.bpf.o",
     "shared_buffers.bpf.o",
+    "host_ghcb.bpf.o",
+    "host_tdx.bpf.o",
+    "host_vmbus.bpf.o",
 )
 
 CLOSURE_LIB = "libgcc_s.so.1"

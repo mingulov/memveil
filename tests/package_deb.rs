@@ -495,6 +495,11 @@ fn bpf_objects_match_build() {
         ("journal", h::BPF_OBJECTS[3]),
         ("direct-map", h::BPF_OBJECTS[4]),
         ("lifetimes", h::BPF_OBJECTS[5]),
+        ("dma", h::BPF_OBJECTS[6]),
+        ("buffers", h::BPF_OBJECTS[7]),
+        ("host-ghcb", h::BPF_OBJECTS[8]),
+        ("host-tdx", h::BPF_OBJECTS[9]),
+        ("host-vmbus", h::BPF_OBJECTS[10]),
     ] {
         let staged = extracted.join("usr").join("lib").join("memveil").join(name);
         assert_eq!(
