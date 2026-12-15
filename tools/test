@@ -1322,7 +1322,8 @@ suite_exposure_vmbus() {
 suite_exposure_host() {
     fast_cargo test --locked --test host_admission || return 1
     fast_cargo test --locked --test host_matrix || return 1
-    fast_cargo test --locked --test host_wire
+    fast_cargo test --locked --test host_wire || return 1
+    fast_cargo test --locked --test host_capture
 }
 
 suite_exposure_mappings() {

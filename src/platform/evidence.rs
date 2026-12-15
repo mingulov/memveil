@@ -190,7 +190,9 @@ impl Default for HypervInfo {
 }
 
 /// Split one closed topology assertion into the
-/// (isolation, paravisor) pair it binds.
+/// (isolation, paravisor) pair it binds. Every value
+/// denotes a present triple: `hyperv-none` denotes
+/// (present, none, unknown), never an absence.
 ///
 /// The meta grammar closes the value, so any other string
 /// is unreachable defense.
@@ -205,22 +207,17 @@ fn split_topology_assertion(value: &str) -> (&'static str, &'static str) {
         "hyperv-vbs-paravisor" => ("vbs", "present"),
         "hyperv-vbs-host" => ("vbs", "absent"),
         "hyperv-vbs-unknown" => ("vbs", "unknown"),
+        "hyperv-none" => ("none", "unknown"),
         _ => ("unknown", "unknown"),
     }
 }
 
-/// Cross-assertion conflicts, if any: an asserted SNP or TDX
-/// presence beside a guest assertion of a different
-/// technology contradicts both verdicts. Returns the (guest,
-/// hyperv) conflict pair.
-fn cross_assertion_conflicts(
-    hyperv_asserted: &str,
-    guest_asserted: &str,
-) -> Option<(String, String)> {
-    if hyperv_asserted.is_empty() || hyperv_asserted == "hyperv-none" {
-        return None;
-    }
-    if guest_asserted.is_empty() {
+/// The frozen cross-assertion text, when an asserted SNP or
+/// TDX presence meets a guest assertion of a different
+/// technology (including `sev-classic`): differing fixture
+/// assertions contradict both verdicts with this one text.
+fn cross_assertion_conflict(hyperv_asserted: &str, guest_asserted: &str) -> Option<String> {
+    if hyperv_asserted.is_empty() || guest_asserted.is_empty() {
         return None;
     }
     let (isolation, _) = split_topology_assertion(hyperv_asserted);
@@ -230,28 +227,19 @@ fn cross_assertion_conflicts(
     if isolation == guest_asserted {
         return None;
     }
-    Some((
-        format!(
-            "asserted {isolation} presence disagrees with asserted {guest_asserted} technology"
-        ),
-        format!(
-            "asserted {guest_asserted} presence disagrees with asserted {isolation} technology"
-        ),
+    Some(format!(
+        "asserted guest tech {guest_asserted} contradicts asserted hyperv topology {hyperv_asserted}"
     ))
 }
 
 /// Decide the Hyper-V verdict from the bus, the shared cpu
 /// scan, the finished guest verdict, and the fixture
-/// assertion.
+/// assertions.
 ///
-/// The bus state denies first (denied beats every other
-/// signal), then proves present or absent only over
-/// readable flags. Assertion arms need corroboration: an
-/// asserted presence over an absent bus conflicts, and an
-/// asserted absence over anything but an absent bus
-/// conflicts. Unasserted presence follows the finished
-/// guest verdict over a present bus and flag; the
-/// paravisor axis stays unknown without an assertion.
+/// Evidence first (§5.1 rows E1-E10, first match wins),
+/// then assertion composition (A1, the cross rule, A2-A4):
+/// an assertion fills unknown axes or contradicts, never
+/// overrides evidence and never resolves a conflict.
 fn detect_hyperv(
     reader: &EvidenceReader,
     guest: &GuestInfo,
@@ -260,18 +248,16 @@ fn detect_hyperv(
     let bus = file_state(reader, P_VMBUS_BUS);
     let flags_ok = scan.flags_ok;
     let has_hypervisor = scan.hits.has_hypervisor;
-    let flag_state = if !flags_ok {
-        "unknown"
-    } else if has_hypervisor {
+    let bus_state = if bus == EVIDENCE_DENIED {
+        "denied"
+    } else if bus == EVIDENCE_OK {
         "present"
     } else {
         "absent"
     };
-    let bus_state = if bus == EVIDENCE_DENIED {
-        "denied"
-    } else if !flags_ok {
-        "unknown"
-    } else if bus == EVIDENCE_OK {
+    let flag_state = if !flags_ok {
+        "unavailable"
+    } else if has_hypervisor {
         "present"
     } else {
         "absent"
@@ -281,75 +267,123 @@ fn detect_hyperv(
         format!("hypervisor-flag:{flag_state}"),
     ];
     let asserted = reader.asserted_hyperv_topology.clone();
-    if !asserted.is_empty() {
-        signals.push(format!("hyperv-asserted:{asserted}"));
-    }
-    let mut out = HypervInfo::default();
-    if asserted == "hyperv-none" {
-        out.isolation = "none".to_string();
-        out.asserted = true;
-        if bus_state == "absent" {
-            out.present = "absent".to_string();
-        } else {
-            out.conflict = "hyperv-absence-contradicted".to_string();
-        }
-        return (out, signals);
-    }
-    if !asserted.is_empty() {
-        let (isolation, paravisor) = split_topology_assertion(&asserted);
-        out.asserted = true;
-        match bus_state {
-            "present" => {
-                out.present = "present".to_string();
-                out.isolation = isolation.to_string();
-                out.paravisor = paravisor.to_string();
+    // Evidence rows E1-E10 in row order; the paravisor
+    // axis stays unknown on every evidence row.
+    let (mut present, mut isolation, mut conflict) = ("unknown", "unknown", String::new());
+    if bus == EVIDENCE_DENIED {
+        // E1: a denied bus beats every other signal.
+    } else if !flags_ok {
+        // E2: unreadable flags withhold the verdict.
+    } else if bus != EVIDENCE_OK {
+        // E3: an absent bus reads absent over any guest.
+        present = "absent";
+    } else if !has_hypervisor {
+        // E4: a bus without the flag contradicts.
+        conflict = "vmbus bus present but hypervisor cpu flag absent".to_string();
+    } else if !guest.conflict.is_empty() {
+        // E10: the guest contradiction propagates verbatim.
+        present = "present";
+        conflict = guest.conflict.clone();
+    } else {
+        present = "present";
+        match guest.tech.as_str() {
+            // E5/E6: proven isolation over matching tech.
+            "snp" => isolation = "snp",
+            "tdx" => isolation = "tdx",
+            // E7: the none row.
+            "ordinary" => {
+                isolation = "none";
+                signals.push("hyperv:ordinary-hyperv-guest".to_string());
             }
-            "absent" => {
-                out.conflict = "hyperv-presence-without-bus".to_string();
+            // E8: sev-classic has no isolation mapping.
+            "sev-classic" => {
+                conflict =
+                    "sev-classic guest technology has no Hyper-V isolation mapping".to_string();
             }
-            _ => {
-                out.present = "present".to_string();
-                out.isolation = isolation.to_string();
-                out.paravisor = paravisor.to_string();
-                out.conflict = "hyperv-presence-unproven".to_string();
-            }
+            // E9: unknown tech proves presence only.
+            _ => {}
         }
-        return (out, signals);
     }
-    match bus_state {
-        "present" => {
-            if flag_state == "absent" {
-                out.conflict = "vmbus bus present but hypervisor cpu flag absent".to_string();
-            } else {
-                match guest.tech.as_str() {
-                    "snp" => {
-                        out.present = "present".to_string();
-                        out.isolation = "snp".to_string();
-                    }
-                    "tdx" => {
-                        out.present = "present".to_string();
-                        out.isolation = "tdx".to_string();
-                    }
-                    "ordinary" => {
-                        out.present = "present".to_string();
-                        out.isolation = "none".to_string();
-                    }
-                    "sev-classic" => {
-                        out.present = "present".to_string();
-                        out.conflict =
-                            "sev-classic guest technology has no Hyper-V isolation mapping"
-                                .to_string();
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "absent" => {
-            out.present = "absent".to_string();
-        }
-        _ => {}
+    if asserted.is_empty() {
+        return (
+            HypervInfo {
+                present: present.to_string(),
+                isolation: isolation.to_string(),
+                paravisor: "unknown".to_string(),
+                asserted: false,
+                conflict,
+            },
+            signals,
+        );
     }
-    (out, signals)
+    signals.push(format!("asserted-hyperv:{asserted}"));
+    let (asserted_isolation, asserted_paravisor) = split_topology_assertion(&asserted);
+    if !conflict.is_empty() {
+        // A1: an assertion never resolves a conflict.
+        return (
+            HypervInfo {
+                present: "unknown".to_string(),
+                isolation: "unknown".to_string(),
+                paravisor: "unknown".to_string(),
+                asserted: true,
+                conflict: format!("{conflict}; asserted {asserted} unresolved"),
+            },
+            signals,
+        );
+    }
+    if let Some(cross) = cross_assertion_conflict(&asserted, &reader.asserted_guest_tech) {
+        // The cross rule runs before A2-A4: differing
+        // assertions zero the triple with the frozen text.
+        return (
+            HypervInfo {
+                present: "unknown".to_string(),
+                isolation: "unknown".to_string(),
+                paravisor: "unknown".to_string(),
+                asserted: true,
+                conflict: cross,
+            },
+            signals,
+        );
+    }
+    // A2: a known evidence axis differing from the
+    // asserted triple contradicts. The asserted triple
+    // is always present-denoting (no §5.3 value denotes
+    // absent), and the evidence paravisor is always
+    // unknown here, so only two axes can differ.
+    let differs = (present != "unknown" && present != "present")
+        || (isolation != "unknown" && isolation != asserted_isolation);
+    if differs {
+        return (
+            HypervInfo {
+                present: "unknown".to_string(),
+                isolation: "unknown".to_string(),
+                paravisor: "unknown".to_string(),
+                asserted: true,
+                conflict: format!(
+                    "evidence says {present}/{isolation}/unknown, asserted {asserted}"
+                ),
+            },
+            signals,
+        );
+    }
+    // A3/A4: the assertion fills unknown axes; full
+    // agreement keeps the evidence triple unchanged.
+    if present == "unknown" {
+        present = "present";
+    }
+    if isolation == "unknown" {
+        isolation = asserted_isolation;
+    }
+    (
+        HypervInfo {
+            present: present.to_string(),
+            isolation: isolation.to_string(),
+            paravisor: asserted_paravisor.to_string(),
+            asserted: true,
+            conflict: String::new(),
+        },
+        signals,
+    )
 }
 
 /// Admitted platform cell for the full environment verdict.
@@ -1175,19 +1209,20 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
     let kernel = check_floor(&reader.release, &reader.arch);
     let scan = scan_cpu(reader);
     let mut guest = detect_guest(reader, &scan);
-    let (mut hyperv, hyperv_signals) = detect_hyperv(reader, &guest, &scan);
-    if let Some((guest_cross, hyperv_cross)) = cross_assertion_conflicts(
+    let (hyperv, hyperv_signals) = detect_hyperv(reader, &guest, &scan);
+    if let Some(cross) = cross_assertion_conflict(
         &reader.asserted_hyperv_topology,
         &reader.asserted_guest_tech,
     ) {
         // Differing fixture assertions contradict both
-        // verdicts; evidence-grounded conflicts keep their
-        // more specific text.
+        // verdicts: the Hyper-V leg already zeroed with
+        // the frozen text, so the guest zeroes with it.
+        // A guest carrying its own contradiction keeps
+        // its more specific text (its tech is already
+        // unknown there).
+        guest.tech = "unknown".to_string();
         if guest.conflict.is_empty() {
-            guest.conflict = guest_cross;
-        }
-        if hyperv.conflict.is_empty() {
-            hyperv.conflict = hyperv_cross;
+            guest.conflict = cross;
         }
     }
     let mut denied = Vec::new();
@@ -1291,11 +1326,13 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
 #[cfg(test)]
 mod tests {
     use super::{
-        GuestInfo, HypervInfo, cross_assertion_conflicts, detect_environment, evidence_btf_cap,
-        parse_kernel_triple, platform_cell_for_environment, platform_cell_for_guest,
-        topology_matches,
+        CpuScan, FlagHits, GuestInfo, HypervInfo, cross_assertion_conflict, detect_environment,
+        detect_hyperv, evidence_btf_cap, parse_kernel_triple, platform_cell_for_environment,
+        platform_cell_for_guest, topology_matches,
     };
-    use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_OK, open_evidence_reader};
+    use crate::platform::reader::{
+        EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceReader, open_evidence_reader,
+    };
     use crate::platform::test_support::{capabilities_fixture, gate_fixture};
 
     fn fx(name: &str) -> String {
@@ -1308,6 +1345,46 @@ mod tests {
 
     fn has_signal(signals: &[String], want: &str) -> bool {
         signals.iter().any(|s| s == want)
+    }
+
+    /// Constructed cpu scan: the Hyper-V verdict reads
+    /// only `flags_ok` and the hypervisor hit.
+    fn hyperv_scan(flags_ok: bool, has_hypervisor: bool) -> CpuScan {
+        CpuScan {
+            cpu: if flags_ok {
+                EVIDENCE_OK
+            } else {
+                EVIDENCE_ABSENT
+            },
+            hits: FlagHits {
+                sev: false,
+                snp: false,
+                tdx: false,
+                has_hypervisor,
+            },
+            flags_ok,
+            read_error: false,
+        }
+    }
+
+    /// Constructed finished guest verdict.
+    fn hyperv_guest(tech: &str, conflict: &str) -> GuestInfo {
+        GuestInfo {
+            tech: tech.to_string(),
+            signals: Vec::new(),
+            asserted: false,
+            conflict: conflict.to_string(),
+        }
+    }
+
+    /// Fixture bus state plus scripted assertions: the
+    /// reader fields overwrite post-open so every
+    /// composition row is reachable over three roots.
+    fn hyperv_reader(root: &str, topology: &str, guest_asserted: &str) -> EvidenceReader {
+        let mut reader = open_evidence_reader(&fx(root)).expect("hyperv pin root opens");
+        reader.asserted_hyperv_topology = topology.to_string();
+        reader.asserted_guest_tech = guest_asserted.to_string();
+        reader
     }
 
     #[test]
@@ -1457,6 +1534,440 @@ mod tests {
                 platform_cell_for_environment(&env.guest, &env.hyperv),
                 cell,
                 "root {root}"
+            );
+        }
+    }
+
+    #[test]
+    fn hyperv_evidence_rows_e1_e10() {
+        // The §5.1 evidence rows over constructed
+        // verdicts: first match wins, paravisor unknown
+        // on every evidence row, conflict only where the
+        // frozen row names one.
+        for (root, flags_ok, hyp, tech, gconf, present, isolation, conflict) in [
+            // E1: a denied bus beats every other signal.
+            (
+                "hyperv-denied-7.0",
+                true,
+                true,
+                "snp",
+                "",
+                "unknown",
+                "unknown",
+                "",
+            ),
+            // E2: unreadable flags withhold the verdict on
+            // any bus state.
+            (
+                "hyperv-ordinary-7.0",
+                false,
+                false,
+                "snp",
+                "",
+                "unknown",
+                "unknown",
+                "",
+            ),
+            (
+                "ordinary-7.0",
+                false,
+                false,
+                "ordinary",
+                "",
+                "unknown",
+                "unknown",
+                "",
+            ),
+            // E3: an absent bus reads absent over any
+            // guest, conflicted guests included, with no
+            // conflict of its own.
+            (
+                "ordinary-7.0",
+                true,
+                false,
+                "snp",
+                "nodes disagree",
+                "absent",
+                "unknown",
+                "",
+            ),
+            (
+                "ordinary-7.0",
+                true,
+                true,
+                "sev-classic",
+                "",
+                "absent",
+                "unknown",
+                "",
+            ),
+            // E4: a bus without the flag contradicts.
+            (
+                "hyperv-ordinary-7.0",
+                true,
+                false,
+                "ordinary",
+                "",
+                "unknown",
+                "unknown",
+                "vmbus bus present but hypervisor cpu flag absent",
+            ),
+            // E5/E6: proven isolation over matching tech.
+            (
+                "hyperv-ordinary-7.0",
+                true,
+                true,
+                "snp",
+                "",
+                "present",
+                "snp",
+                "",
+            ),
+            (
+                "hyperv-ordinary-7.0",
+                true,
+                true,
+                "tdx",
+                "",
+                "present",
+                "tdx",
+                "",
+            ),
+            // E7: the none row.
+            (
+                "hyperv-ordinary-7.0",
+                true,
+                true,
+                "ordinary",
+                "",
+                "present",
+                "none",
+                "",
+            ),
+            // E8: sev-classic has no isolation mapping.
+            (
+                "hyperv-ordinary-7.0",
+                true,
+                true,
+                "sev-classic",
+                "",
+                "present",
+                "unknown",
+                "sev-classic guest technology has no Hyper-V isolation mapping",
+            ),
+            // E9: unknown tech proves presence only.
+            (
+                "hyperv-ordinary-7.0",
+                true,
+                true,
+                "unknown",
+                "",
+                "present",
+                "unknown",
+                "",
+            ),
+            // E10: a guest contradiction propagates
+            // verbatim, whatever the tech.
+            (
+                "hyperv-ordinary-7.0",
+                true,
+                true,
+                "snp",
+                "nodes disagree",
+                "present",
+                "unknown",
+                "nodes disagree",
+            ),
+            (
+                "hyperv-ordinary-7.0",
+                true,
+                true,
+                "ordinary",
+                "flags disagree",
+                "present",
+                "unknown",
+                "flags disagree",
+            ),
+        ] {
+            let reader = hyperv_reader(root, "", "");
+            let (verdict, _) = detect_hyperv(
+                &reader,
+                &hyperv_guest(tech, gconf),
+                &hyperv_scan(flags_ok, hyp),
+            );
+            assert_eq!(verdict.present, present, "root {root} tech {tech}");
+            assert_eq!(verdict.isolation, isolation, "root {root} tech {tech}");
+            assert_eq!(verdict.paravisor, "unknown", "root {root} tech {tech}");
+            assert!(!verdict.asserted, "root {root} tech {tech}");
+            assert_eq!(verdict.conflict, conflict, "root {root} tech {tech}");
+        }
+        // E7 carries the none-row signal in frozen order.
+        let reader = hyperv_reader("hyperv-ordinary-7.0", "", "");
+        let (_, signals) = detect_hyperv(
+            &reader,
+            &hyperv_guest("ordinary", ""),
+            &hyperv_scan(true, true),
+        );
+        assert_eq!(
+            signals,
+            vec![
+                "vmbus-bus:present".to_string(),
+                "hypervisor-flag:present".to_string(),
+                "hyperv:ordinary-hyperv-guest".to_string(),
+            ]
+        );
+        // E2 names the true bus state with unavailable
+        // flags: neither signal ever reads unknown.
+        let reader = hyperv_reader("hyperv-ordinary-7.0", "", "");
+        let (_, signals) = detect_hyperv(
+            &reader,
+            &hyperv_guest("snp", ""),
+            &hyperv_scan(false, false),
+        );
+        assert_eq!(
+            signals,
+            vec![
+                "vmbus-bus:present".to_string(),
+                "hypervisor-flag:unavailable".to_string(),
+            ]
+        );
+        let reader = hyperv_reader("user-asserted-snp", "", "");
+        let (verdict, signals) = detect_hyperv(
+            &reader,
+            &hyperv_guest("unknown", ""),
+            &hyperv_scan(false, false),
+        );
+        assert_eq!(verdict.present, "unknown");
+        assert_eq!(
+            signals,
+            vec![
+                "vmbus-bus:absent".to_string(),
+                "hypervisor-flag:unavailable".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn hyperv_assertion_rows_a1_a4() {
+        // A1: any evidence conflict plus an assertion
+        // yields all-unknown with the frozen suffix: an
+        // assertion never resolves a conflict.
+        for (root, hyp, tech, gconf, value, conflict) in [
+            (
+                "hyperv-ordinary-7.0",
+                true,
+                "snp",
+                "nodes disagree",
+                "hyperv-snp-paravisor",
+                "nodes disagree; asserted hyperv-snp-paravisor unresolved",
+            ),
+            (
+                "hyperv-ordinary-7.0",
+                false,
+                "ordinary",
+                "",
+                "hyperv-tdx-host",
+                "vmbus bus present but hypervisor cpu flag absent; \
+                 asserted hyperv-tdx-host unresolved",
+            ),
+        ] {
+            let reader = hyperv_reader(root, value, "");
+            let (verdict, signals) =
+                detect_hyperv(&reader, &hyperv_guest(tech, gconf), &hyperv_scan(true, hyp));
+            assert_eq!(verdict.present, "unknown", "A1 {value}");
+            assert_eq!(verdict.isolation, "unknown", "A1 {value}");
+            assert_eq!(verdict.paravisor, "unknown", "A1 {value}");
+            assert!(verdict.asserted, "A1 {value}");
+            assert_eq!(verdict.conflict, conflict, "A1 {value}");
+            assert!(
+                has_signal(&signals, &format!("asserted-hyperv:{value}")),
+                "A1 {value}"
+            );
+        }
+        // A2: a known evidence axis differing from the
+        // asserted triple contradicts with the frozen
+        // text; no assertion yields present=absent, and
+        // hyperv-none denotes a present triple, never an
+        // absence.
+        for (root, tech, value, conflict) in [
+            (
+                "hyperv-ordinary-7.0",
+                "ordinary",
+                "hyperv-snp-paravisor",
+                "evidence says present/none/unknown, asserted hyperv-snp-paravisor",
+            ),
+            (
+                "ordinary-7.0",
+                "snp",
+                "hyperv-snp-paravisor",
+                "evidence says absent/unknown/unknown, asserted hyperv-snp-paravisor",
+            ),
+            (
+                "hyperv-ordinary-7.0",
+                "snp",
+                "hyperv-none",
+                "evidence says present/snp/unknown, asserted hyperv-none",
+            ),
+            (
+                "ordinary-7.0",
+                "ordinary",
+                "hyperv-none",
+                "evidence says absent/unknown/unknown, asserted hyperv-none",
+            ),
+        ] {
+            let reader = hyperv_reader(root, value, "");
+            let (verdict, signals) =
+                detect_hyperv(&reader, &hyperv_guest(tech, ""), &hyperv_scan(true, true));
+            assert_eq!(verdict.present, "unknown", "A2 {value} on {root}");
+            assert_eq!(verdict.isolation, "unknown", "A2 {value} on {root}");
+            assert_eq!(verdict.paravisor, "unknown", "A2 {value} on {root}");
+            assert!(verdict.asserted, "A2 {value} on {root}");
+            assert_eq!(verdict.conflict, conflict, "A2 {value} on {root}");
+            assert!(
+                has_signal(&signals, &format!("asserted-hyperv:{value}")),
+                "A2 {value} on {root}"
+            );
+        }
+        // A3: no known axis differs and the assertion
+        // fills an unknown axis, including the
+        // hyperv-none present triple.
+        for (tech, value, present, isolation, paravisor) in [
+            ("snp", "hyperv-snp-paravisor", "present", "snp", "present"),
+            ("unknown", "hyperv-tdx-host", "present", "tdx", "absent"),
+            ("unknown", "hyperv-none", "present", "none", "unknown"),
+        ] {
+            let reader = hyperv_reader("hyperv-ordinary-7.0", value, "");
+            let (verdict, signals) =
+                detect_hyperv(&reader, &hyperv_guest(tech, ""), &hyperv_scan(true, true));
+            assert_eq!(verdict.present, present, "A3 {value}");
+            assert_eq!(verdict.isolation, isolation, "A3 {value}");
+            assert_eq!(verdict.paravisor, paravisor, "A3 {value}");
+            assert!(verdict.asserted, "A3 {value}");
+            assert!(verdict.conflict.is_empty(), "A3 {value}");
+            assert!(
+                has_signal(&signals, &format!("asserted-hyperv:{value}")),
+                "A3 {value}"
+            );
+        }
+        // A4: fully agreeing triples keep the evidence.
+        for (tech, value) in [
+            ("snp", "hyperv-snp-unknown"),
+            ("tdx", "hyperv-tdx-unknown"),
+            ("ordinary", "hyperv-none"),
+        ] {
+            let reader = hyperv_reader("hyperv-ordinary-7.0", value, "");
+            let (verdict, _) =
+                detect_hyperv(&reader, &hyperv_guest(tech, ""), &hyperv_scan(true, true));
+            assert!(verdict.asserted, "A4 {value}");
+            assert!(verdict.conflict.is_empty(), "A4 {value}");
+        }
+        let reader = hyperv_reader("hyperv-ordinary-7.0", "hyperv-snp-unknown", "");
+        let (verdict, _) =
+            detect_hyperv(&reader, &hyperv_guest("snp", ""), &hyperv_scan(true, true));
+        assert_eq!(verdict.present, "present");
+        assert_eq!(verdict.isolation, "snp");
+        assert_eq!(verdict.paravisor, "unknown");
+    }
+
+    #[test]
+    fn hyperv_cross_assertion_zeroes_both_verdicts() {
+        // Differing SNP/TDX assertions contradict both
+        // verdicts with the frozen text: the Hyper-V
+        // triple zeroes to all-unknown before A2-A4, and
+        // the guest verdict zeroes with it, so no cell
+        // maps.
+        let reader = hyperv_reader("hyperv-tdx-7.0", "hyperv-snp-paravisor", "tdx");
+        let env = detect_environment(&reader);
+        assert_eq!(env.hyperv.present, "unknown");
+        assert_eq!(env.hyperv.isolation, "unknown");
+        assert_eq!(env.hyperv.paravisor, "unknown");
+        assert!(env.hyperv.asserted);
+        assert_eq!(
+            env.hyperv.conflict,
+            "asserted guest tech tdx contradicts asserted hyperv topology hyperv-snp-paravisor"
+        );
+        assert_eq!(env.guest.tech, "unknown");
+        assert!(env.guest.asserted);
+        assert_eq!(
+            env.guest.conflict,
+            "asserted guest tech tdx contradicts asserted hyperv topology hyperv-snp-paravisor"
+        );
+        assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
+        // Through detect_hyperv alone: the cross rule
+        // fires on clean evidence before any A2-A4 fill.
+        let (verdict, _) =
+            detect_hyperv(&reader, &hyperv_guest("tdx", ""), &hyperv_scan(true, true));
+        assert_eq!(verdict.present, "unknown");
+        assert_eq!(verdict.isolation, "unknown");
+        assert_eq!(verdict.paravisor, "unknown");
+        assert!(verdict.asserted);
+        assert_eq!(
+            verdict.conflict,
+            "asserted guest tech tdx contradicts asserted hyperv topology hyperv-snp-paravisor"
+        );
+        // Agreement, VBS, none, and missing assertions
+        // never cross-contradict: the A-table decides.
+        for (topology, guest_asserted, tech, present, isolation, paravisor, asserted) in [
+            (
+                "hyperv-snp-paravisor",
+                "snp",
+                "snp",
+                "present",
+                "snp",
+                "present",
+                true,
+            ),
+            (
+                "hyperv-vbs-paravisor",
+                "snp",
+                "unknown",
+                "present",
+                "vbs",
+                "present",
+                true,
+            ),
+            (
+                "hyperv-none",
+                "tdx",
+                "ordinary",
+                "present",
+                "none",
+                "unknown",
+                true,
+            ),
+            (
+                "hyperv-snp-paravisor",
+                "",
+                "snp",
+                "present",
+                "snp",
+                "present",
+                true,
+            ),
+            ("", "tdx", "tdx", "present", "tdx", "unknown", false),
+        ] {
+            let reader = hyperv_reader("hyperv-ordinary-7.0", topology, guest_asserted);
+            let (verdict, _) =
+                detect_hyperv(&reader, &hyperv_guest(tech, ""), &hyperv_scan(true, true));
+            assert_eq!(
+                verdict.present, present,
+                "no-cross {topology:?}/{guest_asserted:?}"
+            );
+            assert_eq!(
+                verdict.isolation, isolation,
+                "no-cross {topology:?}/{guest_asserted:?}"
+            );
+            assert_eq!(
+                verdict.paravisor, paravisor,
+                "no-cross {topology:?}/{guest_asserted:?}"
+            );
+            assert_eq!(
+                verdict.asserted, asserted,
+                "no-cross {topology:?}/{guest_asserted:?}"
+            );
+            assert!(
+                verdict.conflict.is_empty(),
+                "no-cross {topology:?}/{guest_asserted:?}"
             );
         }
     }
@@ -1636,29 +2147,25 @@ mod tests {
     #[test]
     fn cross_assertion_table() {
         // An asserted SNP or TDX presence beside a guest
-        // assertion of a different technology contradicts
-        // both verdicts with the mirrored pair; agreement,
-        // absence assertions, VBS assertions, and missing
-        // assertions never cross-contradict.
-        let (guest, hyperv) =
-            cross_assertion_conflicts("hyperv-snp-paravisor", "tdx").expect("differs contradicts");
+        // assertion of a different technology (including
+        // sev-classic) contradicts both verdicts with the
+        // one frozen text; agreement, VBS, none, and
+        // missing assertions never cross-contradict.
         assert_eq!(
-            guest,
-            "asserted snp presence disagrees with asserted tdx technology"
+            cross_assertion_conflict("hyperv-snp-paravisor", "tdx").as_deref(),
+            Some(
+                "asserted guest tech tdx contradicts asserted hyperv topology hyperv-snp-paravisor"
+            )
         );
         assert_eq!(
-            hyperv,
-            "asserted tdx presence disagrees with asserted snp technology"
-        );
-        let (guest, hyperv) =
-            cross_assertion_conflicts("hyperv-tdx-host", "snp").expect("differs contradicts");
-        assert_eq!(
-            guest,
-            "asserted tdx presence disagrees with asserted snp technology"
+            cross_assertion_conflict("hyperv-tdx-host", "snp").as_deref(),
+            Some("asserted guest tech snp contradicts asserted hyperv topology hyperv-tdx-host")
         );
         assert_eq!(
-            hyperv,
-            "asserted snp presence disagrees with asserted tdx technology"
+            cross_assertion_conflict("hyperv-snp-unknown", "sev-classic").as_deref(),
+            Some(
+                "asserted guest tech sev-classic contradicts asserted hyperv topology hyperv-snp-unknown"
+            )
         );
         for (hyperv_asserted, guest_asserted) in [
             ("hyperv-snp-paravisor", "snp"),
@@ -1672,7 +2179,7 @@ mod tests {
             ("", ""),
         ] {
             assert!(
-                cross_assertion_conflicts(hyperv_asserted, guest_asserted).is_none(),
+                cross_assertion_conflict(hyperv_asserted, guest_asserted).is_none(),
                 "hyperv {hyperv_asserted:?} guest {guest_asserted:?}"
             );
         }

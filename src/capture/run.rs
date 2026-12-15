@@ -61,7 +61,7 @@ use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::capabilities::{attempt_loss_exact, cap_floor_ok, cap_floor_refusal};
 use crate::platform::clock::{MonoClock, check_timens_live};
 use crate::platform::evidence::{
-    GuestInfo, HypervInfo, KernelInfo, detect_environment, platform_cell_for_guest,
+    GuestInfo, HypervInfo, KernelInfo, detect_environment, platform_cell_for_environment,
     topology_matches,
 };
 use crate::platform::hash::sha256_hex;
@@ -2747,17 +2747,24 @@ fn push_host_evidence(
 }
 
 /// Map one requested exposure capability to its platform
-/// cell, or refuse when the guest verdict cannot map.
+/// cell, or refuse when the environment verdict cannot
+/// map. Proven Hyper-V isolation names the `hyper-v`
+/// cell; a proven-absent bus defers to the guest mapping.
 ///
 /// Empty string when the capability was not requested.
 /// Each exposure capability maps independently; a mixed
 /// request refuses as a whole on the first unmappable
 /// channel.
-fn exposure_cell(caps: &[String], cap: &str, guest: &GuestInfo) -> Result<String, String> {
+fn exposure_cell(
+    caps: &[String],
+    cap: &str,
+    guest: &GuestInfo,
+    hyperv: &HypervInfo,
+) -> Result<String, String> {
     if !caps.iter().any(|candidate| candidate == cap) {
         return Ok(String::new());
     }
-    match platform_cell_for_guest(guest) {
+    match platform_cell_for_environment(guest, hyperv) {
         Some(cell) => Ok(cell.to_string()),
         None => Err(format!(
             "platform cell unknown for {cap}: guest tech {}",
@@ -3084,7 +3091,7 @@ pub fn run_collector_with<W: WriterSource>(
     // profiles, attach, or output. Other channels proceed;
     // a mixed request still refuses as a whole, never
     // records its wired half alone.
-    let census_cell = match exposure_cell(&precheck.caps, CAP_CENSUS, &env.guest) {
+    let census_cell = match exposure_cell(&precheck.caps, CAP_CENSUS, &env.guest, &env.hyperv) {
         Ok(cell) => cell,
         Err(diagnostic) => {
             return RunResult {
@@ -3099,7 +3106,12 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
-    let mapping_cell = match exposure_cell(&precheck.caps, CAP_MAPPING_INVENTORY, &env.guest) {
+    let mapping_cell = match exposure_cell(
+        &precheck.caps,
+        CAP_MAPPING_INVENTORY,
+        &env.guest,
+        &env.hyperv,
+    ) {
         Ok(cell) => cell,
         Err(diagnostic) => {
             return RunResult {
@@ -3114,7 +3126,12 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
-    let context_cell = match exposure_cell(&precheck.caps, CAP_EXPOSURE_CONTEXT, &env.guest) {
+    let context_cell = match exposure_cell(
+        &precheck.caps,
+        CAP_EXPOSURE_CONTEXT,
+        &env.guest,
+        &env.hyperv,
+    ) {
         Ok(cell) => cell,
         Err(diagnostic) => {
             return RunResult {
@@ -3129,7 +3146,7 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
-    let dma_cell = match exposure_cell(&precheck.caps, CAP_DMA_PATHS, &env.guest) {
+    let dma_cell = match exposure_cell(&precheck.caps, CAP_DMA_PATHS, &env.guest, &env.hyperv) {
         Ok(cell) => cell,
         Err(diagnostic) => {
             return RunResult {
@@ -3144,26 +3161,32 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
-    let buffers_cell = match exposure_cell(&precheck.caps, CAP_SHARED_BUFFERS, &env.guest) {
-        Ok(cell) => cell,
-        Err(diagnostic) => {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic,
-                fix: String::new(),
-                code: "profile".to_string(),
-                unknown: false,
-                trusted: true,
-            };
-        }
-    };
+    let buffers_cell =
+        match exposure_cell(&precheck.caps, CAP_SHARED_BUFFERS, &env.guest, &env.hyperv) {
+            Ok(cell) => cell,
+            Err(diagnostic) => {
+                return RunResult {
+                    exit_code: EXIT_REFUSAL,
+                    end_reason: String::new(),
+                    outcome: String::new(),
+                    diagnostic,
+                    fix: String::new(),
+                    code: "profile".to_string(),
+                    unknown: false,
+                    trusted: true,
+                };
+            }
+        };
     // The cell resolves without refusing: binding failures keep
     // precedence (floor/status before runtime), so the runtime
     // leg below refuses only after the decision clears (i).
-    let lifetimes_cell =
-        exposure_cell(&precheck.caps, CAP_OBJECT_LIFETIMES, &env.guest).unwrap_or_default();
+    let lifetimes_cell = exposure_cell(
+        &precheck.caps,
+        CAP_OBJECT_LIFETIMES,
+        &env.guest,
+        &env.hyperv,
+    )
+    .unwrap_or_default();
     let profiles = match load_profiles(profiles_dir) {
         Ok(profiles) => profiles,
         Err(e) => {
@@ -5157,6 +5180,49 @@ mod tests {
             out.diagnostic
         );
         assert!(out.trusted);
+    }
+
+    #[test]
+    fn exposure_cell_names_hyperv_cell_on_proven_isolation() {
+        // Proven Hyper-V isolation names the hyper-v cell
+        // on every exposure lane (§5.4 census row shape);
+        // a proven-absent bus defers to the guest mapping,
+        // and an unrequested capability maps empty.
+        use crate::model::exposure::CAP_CENSUS;
+        use crate::platform::evidence::{GuestInfo, HypervInfo};
+        let guest = GuestInfo {
+            tech: "snp".to_string(),
+            signals: Vec::new(),
+            asserted: true,
+            conflict: String::new(),
+        };
+        let proven = HypervInfo {
+            present: "present".to_string(),
+            isolation: "snp".to_string(),
+            paravisor: "present".to_string(),
+            asserted: true,
+            conflict: String::new(),
+        };
+        let absent = HypervInfo {
+            present: "absent".to_string(),
+            isolation: "unknown".to_string(),
+            paravisor: "unknown".to_string(),
+            asserted: false,
+            conflict: String::new(),
+        };
+        let caps = vec![CAP_CENSUS.to_string()];
+        assert_eq!(
+            super::exposure_cell(&caps, CAP_CENSUS, &guest, &proven),
+            Ok("hyper-v".to_string())
+        );
+        assert_eq!(
+            super::exposure_cell(&caps, CAP_CENSUS, &guest, &absent),
+            Ok("sev-snp".to_string())
+        );
+        assert_eq!(
+            super::exposure_cell(&[], CAP_CENSUS, &guest, &proven),
+            Ok(String::new())
+        );
     }
 
     #[test]

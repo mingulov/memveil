@@ -129,6 +129,7 @@ fn bound_pair() -> (HostProfileBinding, HostRuntimeEvidence) {
         object_sha256: "cc".to_string(),
         guest_tech: "snp".to_string(),
         guest_conflict: String::new(),
+        guest_asserted: false,
         hyperv: absent_hyperv(),
         hook_inventory: ok_inventory("host-ghcb"),
     };
@@ -341,6 +342,80 @@ fn host_hook_leg_triages_five_details() {
 }
 
 #[test]
+fn host_hook_leg_refuses_incomplete_inventory() {
+    // A valid bin with an empty hand-built inventory
+    // refuses on its first mandatory hook with the
+    // absent-hook fix; a partial inventory whose
+    // present entries all pass still refuses on its
+    // first missing hook. The full-inventory positive
+    // is the exact-rebind admission below.
+    let (binding, mut evidence) = bound_pair();
+    evidence.hook_inventory = Vec::new();
+    match admit_host(host_only(), &binding, &evidence) {
+        HostDispatch::Refused(refusal) => {
+            assert_eq!(refusal.reason, BINDING_CODE);
+            assert_eq!(
+                refusal.fix,
+                "hook sev_es_ghcb_hv_call is not bound by the profile"
+            );
+        }
+        HostDispatch::Ready(_) => panic!("empty inventory admitted"),
+    }
+    let mut evidence = bound_pair().1;
+    evidence.hook_inventory = vec![HostHookVerdict {
+        hook: "fentry/sev_es_ghcb_hv_call".to_string(),
+        ok: true,
+        detail: HostHookDetail::Ok,
+    }];
+    match admit_host(host_only(), &binding, &evidence) {
+        HostDispatch::Refused(refusal) => {
+            assert_eq!(refusal.reason, BINDING_CODE);
+            assert_eq!(
+                refusal.fix,
+                "hook sev_es_ghcb_hv_call is not bound by the profile"
+            );
+        }
+        HostDispatch::Ready(_) => panic!("partial inventory admitted"),
+    }
+}
+
+#[test]
+fn host_asserted_bit_ors_both_axes() {
+    // Readiness asserts when either evidence axis
+    // asserts: the guest axis alone, the Hyper-V axis
+    // alone (its paravisor Ready twin), and neither.
+    let (binding, mut evidence) = bound_pair();
+    evidence.guest_asserted = true;
+    match admit_host(host_only(), &binding, &evidence) {
+        HostDispatch::Ready(ready) => assert!(ready.asserted),
+        HostDispatch::Refused(refusal) => {
+            panic!("guest-asserted pair refused: {}", refusal.fix)
+        }
+    }
+    let mut paravisor = bound_pair().0;
+    paravisor.profile_id = HOST_HYPERV_SNP_PARAVISOR_ID.to_string();
+    paravisor.required_topology = "hyperv-paravisor".to_string();
+    paravisor.host_bin = "host-vmbus".to_string();
+    paravisor.host_sources = vec!["vmbus-channels".to_string()];
+    let mut evidence = bound_pair().1;
+    evidence.hyperv = present_hyperv("present");
+    evidence.hook_inventory = ok_inventory("host-vmbus");
+    match admit_host(host_only(), &paravisor, &evidence) {
+        HostDispatch::Ready(ready) => assert!(ready.asserted),
+        HostDispatch::Refused(refusal) => {
+            panic!("hyperv-asserted pair refused: {}", refusal.fix)
+        }
+    }
+    let (binding, evidence) = bound_pair();
+    match admit_host(host_only(), &binding, &evidence) {
+        HostDispatch::Ready(ready) => assert!(!ready.asserted),
+        HostDispatch::Refused(refusal) => {
+            panic!("unasserted pair refused: {}", refusal.fix)
+        }
+    }
+}
+
+#[test]
 fn host_runtime_leg_binds_declared_technology() {
     // The same image under the wrong technology refuses at
     // gate 9 even when gates 1-8 match; SNP evidence never
@@ -363,7 +438,8 @@ fn host_runtime_leg_binds_declared_technology() {
     tdx_binding.required_technology = "tdx".to_string();
     tdx_binding.host_bin = "host-tdx".to_string();
     tdx_binding.host_sources = vec!["tdx-conversions".to_string(), "tdx-ve-metadata".to_string()];
-    let evidence = bound_pair().1;
+    let mut evidence = bound_pair().1;
+    evidence.hook_inventory = ok_inventory("host-tdx");
     match admit_host(host_only(), &tdx_binding, &evidence) {
         HostDispatch::Refused(refusal) => {
             assert_eq!(refusal.reason, RUNTIME_CODE);
@@ -421,12 +497,12 @@ fn host_topology_leg_binds_declared_peer() {
     paravisor.host_sources = vec!["vmbus-channels".to_string()];
     let mut evidence = bound_pair().1;
     evidence.hyperv = present_hyperv("absent");
+    evidence.hook_inventory = ok_inventory("host-vmbus");
     match admit_host(host_only(), &paravisor, &evidence) {
         HostDispatch::Refused(refusal) => assert_eq!(refusal.reason, TOPOLOGY_CODE),
         HostDispatch::Ready(_) => panic!("host topology admitted under a paravisor binding"),
     }
     evidence.hyperv = present_hyperv("present");
-    evidence.hook_inventory = ok_inventory("host-vmbus");
     match admit_host(host_only(), &paravisor, &evidence) {
         HostDispatch::Ready(ready) => {
             assert_eq!(ready.profile_id, HOST_HYPERV_SNP_PARAVISOR_ID);

@@ -145,6 +145,8 @@ pub struct HostRuntimeEvidence {
     pub guest_tech: String,
     /// Guest verdict contradiction, or "" when none.
     pub guest_conflict: String,
+    /// True when a fixture-only guest assertion contributed.
+    pub guest_asserted: bool,
     /// Observed Hyper-V topology verdict.
     pub hyperv: HypervInfo,
     /// Per-hook inventory over the binding's bin.
@@ -576,9 +578,11 @@ pub fn vmbus_slots() -> Vec<(&'static str, &'static str)> {
 /// unobservable evidence refuse. The provisional id always
 /// refuses here, whatever its status word declares.
 ///
-/// Scaffold: gates 0-7 decide; the hook leg refuses until
-/// inventory verification lands, so gates 9-11 are
-/// unreachable.
+/// Shipped gates 0-11 plus the defensive cell refusal:
+/// the hook leg judges the gathered inventory hook by
+/// hook (coverage-checked against the bin table, so a
+/// short hand-built inventory refuses), then runtime,
+/// topology, and the declared check decide.
 pub fn admit_host(
     selection: HostSelection,
     binding: &HostProfileBinding,
@@ -648,9 +652,11 @@ pub fn admit_host(
     // entry refuses with its detail fix. The gather
     // always emits the bin's full table (its own
     // invariant), so the pure leg judges entries,
-    // never live state. Optional VMBus events never
-    // refuse: absence and drift there are coverage
-    // gaps, not admission failures.
+    // never live state, and a short hand-built
+    // inventory refuses on its first missing
+    // mandatory hook below. Optional VMBus events
+    // never refuse: absence and drift there are
+    // coverage gaps, not admission failures.
     if bin_hooks(&binding.host_bin).is_none() {
         return refused(
             HOST_PROFILE_NOT_ADMITTED,
@@ -677,6 +683,30 @@ pub fn admit_host(
             }
         };
         return refused(HOST_PROFILE_NOT_ADMITTED, &fix);
+    }
+    // Coverage: hand-built evidence can name a valid bin
+    // with a short inventory, so the pure leg refuses
+    // unless every mandatory bin-table hook carries an
+    // entry, with the absent-hook fix. Optional VMBus
+    // events never refuse, here or above. Gather always
+    // emits the full table, so this fires only on
+    // incomplete hand-built evidence.
+    if let Some(required) = bin_hooks(&binding.host_bin) {
+        for hook in required {
+            if is_optional_hook(hook) {
+                continue;
+            }
+            let covered = evidence
+                .hook_inventory
+                .iter()
+                .any(|verdict| verdict.hook == *hook);
+            if !covered {
+                return refused(
+                    HOST_PROFILE_NOT_ADMITTED,
+                    &format!("hook {} is not bound by the profile", bare_hook(hook)),
+                );
+            }
+        }
     }
     // Gate 9: the declared runtime technology binds the
     // observed guest verdict, contradiction included.
@@ -731,7 +761,7 @@ pub fn admit_host(
         bin: binding.host_bin.clone(),
         sources: binding.host_sources.clone(),
         epoch: 0,
-        asserted: evidence.hyperv.asserted,
+        asserted: evidence.guest_asserted || evidence.hyperv.asserted,
         birth_offset: 0,
         format_offsets: Vec::new(),
     })
@@ -986,12 +1016,17 @@ pub fn gather_host_evidence(
         .unwrap_or_default();
     let object_sha256 = object_bytes.map(sha256_hex).unwrap_or_default();
     let reader = open_evidence_reader(root).ok();
-    let (guest_tech, guest_conflict, hyperv) = match &reader {
+    let (guest_tech, guest_conflict, guest_asserted, hyperv) = match &reader {
         Some(reader) => {
             let env = detect_environment(reader);
-            (env.guest.tech, env.guest.conflict, env.hyperv)
+            (
+                env.guest.tech,
+                env.guest.conflict,
+                env.guest.asserted,
+                env.hyperv,
+            )
         }
-        None => (String::new(), String::new(), HypervInfo::default()),
+        None => (String::new(), String::new(), false, HypervInfo::default()),
     };
     let trace_probe = reader.as_ref().map(probe_tracefs);
     let mut hook_inventory = Vec::new();
@@ -1021,6 +1056,7 @@ pub fn gather_host_evidence(
         object_sha256,
         guest_tech,
         guest_conflict,
+        guest_asserted,
         hyperv,
         hook_inventory,
     }
@@ -1545,6 +1581,10 @@ pub struct HostCapture {
     pub detail_loss: Option<u64>,
     /// True when no identity failure or lineage drop counted.
     pub identity_clean: bool,
+    /// True when the final counters read succeeded. Detail
+    /// loss renders only then; an unread close renders
+    /// `None`, never a counted sum.
+    pub counters_read: bool,
 }
 
 /// One host close's four-leg health.
@@ -1599,7 +1639,7 @@ pub fn build_host_coverage(
             .hook_inventory
             .iter()
             .any(|verdict| !verdict.ok && is_optional_hook(verdict.hook.as_str()));
-    let lossy = capture.transport_loss || capture.detail_loss != Some(0);
+    let lossy = capture.transport_loss || !capture.counters_read || capture.detail_loss != Some(0);
     let (status, reason) = if gap {
         ("partial", "channel-not-recorded")
     } else if lossy || !close.ok() || !capture.identity_clean {
@@ -1610,7 +1650,14 @@ pub fn build_host_coverage(
     let (detail_status, detail_loss) = if gap {
         ("partial", None)
     } else if lossy {
-        ("partial", capture.detail_loss)
+        (
+            "partial",
+            if capture.counters_read {
+                capture.detail_loss
+            } else {
+                None
+            },
+        )
     } else {
         ("complete_for_scope", Some(0))
     };
@@ -2099,6 +2146,8 @@ pub struct HostCaptureData {
     pub next_ordinal: u64,
     /// VMBus lineage table.
     pub ingest: HostIngest,
+    /// True when the close's final counters read.
+    pub final_counters_read: bool,
 }
 
 impl HostCaptureData {
@@ -3063,6 +3112,7 @@ mod tests {
             transport_loss: false,
             detail_loss: Some(0),
             identity_clean: true,
+            counters_read: true,
         };
         let row = build_host_coverage(
             "vmbus-channels",
@@ -3082,6 +3132,156 @@ mod tests {
         assert_eq!(row.quality[0].status, "partial");
         assert_eq!(row.quality[0].loss, None);
         row.validate().expect("gap row validates");
+    }
+
+    #[test]
+    fn optional_present_twin_renders_complete_detail() {
+        // Pin 21 no-over-void twin: every mandatory and
+        // optional event present renders available with a
+        // complete detail channel, so the gap above is
+        // the gap, not the builder's only shape.
+        let mut readiness = readiness_for(&["vmbus-channels"]);
+        readiness.cell = "hyper-v".to_string();
+        readiness.bin = "host-vmbus".to_string();
+        readiness.evidence.hook_inventory = vec![
+            HostHookVerdict {
+                hook: "hyperv:vmbus_onoffer".to_string(),
+                ok: true,
+                detail: HostHookDetail::Ok,
+            },
+            HostHookVerdict {
+                hook: "hyperv:vmbus_request_offers".to_string(),
+                ok: true,
+                detail: HostHookDetail::Ok,
+            },
+        ];
+        let capture = HostCapture {
+            transport_loss: false,
+            detail_loss: Some(0),
+            identity_clean: true,
+            counters_read: true,
+        };
+        let row = build_host_coverage(
+            "vmbus-channels",
+            &readiness,
+            100,
+            200,
+            &capture,
+            &HostCloseHealth {
+                detach_ok: true,
+                counters_stable: true,
+                active_zero: true,
+                accounted: true,
+            },
+        );
+        assert_eq!(row.status, "available");
+        assert_eq!(row.reason, "none");
+        assert_eq!(row.quality[0].status, "complete_for_scope");
+        assert_eq!(row.quality[0].loss, Some(0));
+        row.validate().expect("twin row validates");
+    }
+
+    #[test]
+    fn detail_loss_unread_counters_yields_none() {
+        // Detail loss is the exact counted sum whenever
+        // final counters read, else None: an unread close
+        // renders None even on a counted zero, never a
+        // sum over unobserved ring drops.
+        let readiness = readiness_for(&["ghcb-exceptions"]);
+        let close = HostCloseHealth {
+            detach_ok: true,
+            counters_stable: false,
+            active_zero: true,
+            accounted: false,
+        };
+        for detail in [Some(0), Some(3)] {
+            let capture = HostCapture {
+                transport_loss: true,
+                detail_loss: detail,
+                identity_clean: true,
+                counters_read: false,
+            };
+            let row =
+                build_host_coverage("ghcb-exceptions", &readiness, 100, 200, &capture, &close);
+            assert_eq!(row.status, "partial", "detail {detail:?}");
+            assert_eq!(row.quality[0].status, "partial", "detail {detail:?}");
+            assert_eq!(row.quality[0].loss, None, "detail {detail:?}");
+        }
+        // The read twin renders the exact counted sum.
+        let capture = HostCapture {
+            transport_loss: true,
+            detail_loss: Some(3),
+            identity_clean: true,
+            counters_read: true,
+        };
+        let row = build_host_coverage(
+            "ghcb-exceptions",
+            &readiness,
+            100,
+            200,
+            &capture,
+            &HostCloseHealth {
+                detach_ok: true,
+                counters_stable: true,
+                active_zero: true,
+                accounted: true,
+            },
+        );
+        assert_eq!(row.status, "partial");
+        assert_eq!(row.quality[0].status, "partial");
+        assert_eq!(row.quality[0].loss, Some(3));
+    }
+
+    #[test]
+    fn detail_loss_exact_zero_renders_some_zero() {
+        // Some(0) renders only on an exact counted zero
+        // with counters read: the complete twin of the
+        // unread arm above.
+        let readiness = readiness_for(&["ghcb-exceptions"]);
+        let capture = HostCapture {
+            transport_loss: false,
+            detail_loss: Some(0),
+            identity_clean: true,
+            counters_read: true,
+        };
+        let row = build_host_coverage(
+            "ghcb-exceptions",
+            &readiness,
+            100,
+            200,
+            &capture,
+            &HostCloseHealth {
+                detach_ok: true,
+                counters_stable: true,
+                active_zero: true,
+                accounted: true,
+            },
+        );
+        assert_eq!(row.status, "available");
+        assert_eq!(row.quality[0].status, "complete_for_scope");
+        assert_eq!(row.quality[0].loss, Some(0));
+        // Any counted drop renders its exact sum instead.
+        let capture = HostCapture {
+            transport_loss: true,
+            detail_loss: Some(1),
+            identity_clean: true,
+            counters_read: true,
+        };
+        let row = build_host_coverage(
+            "ghcb-exceptions",
+            &readiness,
+            100,
+            200,
+            &capture,
+            &HostCloseHealth {
+                detach_ok: true,
+                counters_stable: true,
+                active_zero: true,
+                accounted: true,
+            },
+        );
+        assert_eq!(row.quality[0].status, "partial");
+        assert_eq!(row.quality[0].loss, Some(1));
     }
 
     #[test]
@@ -3114,6 +3314,7 @@ mod tests {
             transport_loss: false,
             detail_loss: Some(0),
             identity_clean: true,
+            counters_read: true,
         };
         let row = build_host_coverage(
             "ghcb-exceptions",

@@ -48,6 +48,7 @@ fn clean_capture() -> HostCapture {
         transport_loss: false,
         detail_loss: Some(0),
         identity_clean: true,
+        counters_read: true,
     }
 }
 

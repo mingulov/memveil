@@ -1040,12 +1040,13 @@ fn doctor_verdict_name(
 /// Selection refusal for one parsed request, if any.
 ///
 /// Mirrors record's pre-journal prechecks exactly: unwired
-/// channels refuse `no-record-channel` first, then
-/// journal-plus-exposure mixes refuse
-/// `mixed-envelope-unsupported`. Both refuse before journal
-/// dispatch, manifest access, or ordinary admission, so
-/// refused sets never probe journal inputs. Returns the
-/// whole-set refusal; `None` means the set passes selection.
+/// channels refuse `no-record-channel` first, then host
+/// mixes refuse `mixed-envelope-unsupported`, then
+/// journal-plus-exposure mixes refuse the same code. All
+/// refuse before journal dispatch, manifest access, or
+/// ordinary admission, so refused sets never probe
+/// journal or host inputs. Returns the whole-set refusal;
+/// `None` means the set passes selection.
 fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
     if !ask.unwired.is_empty() {
         return Some(ScanDecision {
@@ -2554,10 +2555,16 @@ fn translate_signal(code: &str) -> Option<String> {
         ("vmbus-bus:present", "VMBus device present"),
         ("vmbus-bus:absent", "VMBus device absent"),
         ("vmbus-bus:denied", "VMBus device unreadable"),
-        ("vmbus-bus:unknown", "VMBus state unknown"),
         ("hypervisor-flag:present", "hypervisor CPU flag present"),
         ("hypervisor-flag:absent", "hypervisor CPU flag absent"),
-        ("hypervisor-flag:unknown", "hypervisor CPU flag unknown"),
+        (
+            "hypervisor-flag:unavailable",
+            "hypervisor CPU flag unavailable",
+        ),
+        (
+            "hyperv:ordinary-hyperv-guest",
+            "ordinary Hyper-V guest (no isolation)",
+        ),
         ("info:btf:read-error", "kernel BTF read failed"),
         ("info:btf:denied", "kernel BTF unreadable"),
         ("info:btf:absent", "kernel BTF absent"),
@@ -2592,7 +2599,7 @@ fn translate_signal(code: &str) -> Option<String> {
     if let Some(rest) = code.strip_prefix("asserted:") {
         return Some(format!("caller-asserted technology: {rest}"));
     }
-    if let Some(rest) = code.strip_prefix("hyperv-asserted:") {
+    if let Some(rest) = code.strip_prefix("asserted-hyperv:") {
         return Some(format!("caller-asserted Hyper-V topology: {rest}"));
     }
     if let Some(rest) = code.strip_prefix("info:btf:present:") {
@@ -3763,6 +3770,40 @@ mod tests {
     }
 
     #[test]
+    fn doctor2_text_hyperv_signals_end_to_end() {
+        // Frozen Hyper-V spellings render end to end: the
+        // none-row signal with its gloss on the ordinary
+        // root, the asserted prefix on the asserted root,
+        // and unavailable flags where cpuinfo is missing.
+        let drep = drep2_for("hyperv-ordinary-7.0", &profiles_dir());
+        let text = render_doctor_text2(&drep);
+        assert!(
+            text.contains(
+                "signal: hyperv:ordinary-hyperv-guest (ordinary Hyper-V guest (no isolation))"
+            ),
+            "{text}"
+        );
+        let drep = drep2_for("hyperv-snp-7.0", &profiles_dir());
+        let text = render_doctor_text2(&drep);
+        assert!(
+            text.contains(
+                "signal: asserted-hyperv:hyperv-snp-paravisor \
+                 (caller-asserted Hyper-V topology: hyperv-snp-paravisor)"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("hyperv-asserted:"), "{text}");
+        let drep = drep2_for("user-asserted-snp", &profiles_dir());
+        let text = render_doctor_text2(&drep);
+        assert!(
+            text.contains("signal: hypervisor-flag:unavailable (hypervisor CPU flag unavailable)"),
+            "{text}"
+        );
+        assert!(!text.contains("hypervisor-flag:unknown"), "{text}");
+        assert!(!text.contains("vmbus-bus:unknown"), "{text}");
+    }
+
+    #[test]
     fn doctor2_text_signal_translation() {
         // Known codes render as code plus words; unknown codes
         // render raw; JSON keeps every code raw.
@@ -3785,12 +3826,18 @@ mod tests {
             ("vmbus-bus:present", "VMBus device present"),
             ("vmbus-bus:absent", "VMBus device absent"),
             ("vmbus-bus:denied", "VMBus device unreadable"),
-            ("vmbus-bus:unknown", "VMBus state unknown"),
             ("hypervisor-flag:present", "hypervisor CPU flag present"),
             ("hypervisor-flag:absent", "hypervisor CPU flag absent"),
-            ("hypervisor-flag:unknown", "hypervisor CPU flag unknown"),
             (
-                "hyperv-asserted:hyperv-snp-paravisor",
+                "hypervisor-flag:unavailable",
+                "hypervisor CPU flag unavailable",
+            ),
+            (
+                "hyperv:ordinary-hyperv-guest",
+                "ordinary Hyper-V guest (no isolation)",
+            ),
+            (
+                "asserted-hyperv:hyperv-snp-paravisor",
                 "caller-asserted Hyper-V topology: hyperv-snp-paravisor",
             ),
             ("info:btf:present:24B", "kernel BTF present (24B)"),

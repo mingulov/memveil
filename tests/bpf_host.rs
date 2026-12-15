@@ -322,20 +322,59 @@ const GHCB_ALLOWED_HELPERS: [i32; 10] = [1, 2, 3, 5, 8, 131, 132, 133, 158, 184]
 /// reads, spin locks, and the argc helper.
 const GHCB_BANNED_HELPERS: [i32; 12] = [4, 12, 27, 45, 67, 93, 112, 113, 114, 115, 183, 185];
 
-#[test]
-fn ghcb_helper_allowlist_holds() {
-    let (_, object) = parse_object(env!("DEP_MEMVEIL_EBPF_HOST_GHCB_PATH"), "host-ghcb");
+/// Helper ids per GHCB program: functions attribute
+/// to programs by section, and a function in no program
+/// section (shared subprogram code) attributes to every
+/// program, fail-closed.
+fn ghcb_helpers_per_program(
+    object: &Object,
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<i32>> {
     // BPF_JMP | BPF_CALL with a zero source register calls a
     // helper by id; a nonzero source register calls a local
     // subprogram instead and carries no helper id.
     const CALL: u8 = 0x85;
-    let mut seen = std::collections::BTreeSet::new();
-    for function in object.functions.values() {
+    let mut per_program = std::collections::BTreeMap::new();
+    for name in object.programs.keys() {
+        per_program.insert(name.clone(), std::collections::BTreeSet::new());
+    }
+    for ((section_index, _address), function) in &object.functions {
+        let mut owners: Vec<String> = object
+            .programs
+            .iter()
+            .filter(|(_, program)| program.section_index == *section_index)
+            .map(|(name, _)| name.clone())
+            .collect();
+        if owners.is_empty() {
+            owners = per_program.keys().cloned().collect();
+        }
+        let mut helpers = std::collections::BTreeSet::new();
         for insn in &function.instructions {
             if insn.code == CALL && insn.src_reg() == 0 {
-                seen.insert(insn.imm);
+                helpers.insert(insn.imm);
             }
         }
+        for owner in owners {
+            per_program
+                .get_mut(&owner)
+                .expect("owner is a program")
+                .extend(helpers.iter().copied());
+        }
+    }
+    per_program
+}
+
+#[test]
+fn ghcb_helper_allowlist_holds() {
+    let (_, object) = parse_object(env!("DEP_MEMVEIL_EBPF_HOST_GHCB_PATH"), "host-ghcb");
+    let per_program = ghcb_helpers_per_program(&object);
+    assert_eq!(
+        per_program.len(),
+        2,
+        "host-ghcb must scan exactly its two programs"
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    for helpers in per_program.values() {
+        seen.extend(helpers.iter().copied());
     }
     for id in &seen {
         assert!(
@@ -360,4 +399,32 @@ fn ghcb_helper_allowlist_holds() {
             "host-ghcb must call allowlisted helper {id}; seen {seen:?}"
         );
     }
+}
+
+#[test]
+fn ghcb_entry_never_reads_return() {
+    // Exit-only erratum, enforced per program: the entry
+    // never calls the return-value read (184), the
+    // argument read (183), or argc (185); the exit
+    // observes the return through 184.
+    let (_, object) = parse_object(env!("DEP_MEMVEIL_EBPF_HOST_GHCB_PATH"), "host-ghcb");
+    let per_program = ghcb_helpers_per_program(&object);
+    let entry = per_program
+        .get("mv_ht_ghcb_enter")
+        .expect("entry program scanned");
+    assert!(!entry.is_empty(), "entry scan must not be vacuous");
+    for banned in [184, 183, 185] {
+        assert!(
+            !entry.contains(&banned),
+            "entry must never call helper {banned}; entry calls {entry:?}"
+        );
+    }
+    let exit = per_program
+        .get("mv_ht_ghcb_exit")
+        .expect("exit program scanned");
+    assert!(!exit.is_empty(), "exit scan must not be vacuous");
+    assert!(
+        exit.contains(&184),
+        "exit must observe the return through helper 184; exit calls {exit:?}"
+    );
 }

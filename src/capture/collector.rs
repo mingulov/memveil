@@ -2915,6 +2915,13 @@ impl Collector {
                 close.active_zero = false;
             }
         }
+        // The detail channel's read leg: the exact
+        // counted sum renders only when both final
+        // snapshots read with the expected shape.
+        self.host_data.final_counters_read = first.ok
+            && second.ok
+            && first.values.len() == expected_count
+            && second.values.len() == expected_count;
         self.host_counts = first.values.clone();
         self.host_data.fold_counters(
             &HostCounters {
@@ -4693,10 +4700,11 @@ impl Collector {
                 // Never dispatched: the lazy DirectMap entry
                 // runs at the first sweep, not at startup.
                 BudgetLoader::DirectMap => Ok(()),
-                // Scaffold: host loaders never reach startup
-                // dispatch until the host run path lands, so
-                // selection (which names none today) is the
-                // only gate; dispatch stays a no-op.
+                // Host loaders never reach this ordinary/mixed
+                // startup dispatch: host-only runs prepare
+                // through startup_host_only instead, and
+                // host mixes refuse before dispatch. The arm
+                // stays a no-op.
                 BudgetLoader::HostGhcb | BudgetLoader::HostTdx | BudgetLoader::HostVmbus => Ok(()),
             },
         );
@@ -9024,6 +9032,7 @@ impl Collector {
                     transport_loss: self.host_data.transport_loss,
                     detail_loss: Some(self.host_data.detail_drops),
                     identity_clean: self.host_data.identity_failures == 0,
+                    counters_read: self.host_data.final_counters_read,
                 };
                 for source in [
                     "ghcb-exceptions",
