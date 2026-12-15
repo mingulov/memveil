@@ -2609,9 +2609,12 @@ fn duplicate_coverage(session: &[(String, JsonValue)]) -> bool {
 /// Splice a capture's shipping files into snapshot bytes.
 ///
 /// The session text embeds verbatim; each event line embeds as
-/// a JSON string with its trailing newline, so the joined
-/// strings reproduce the literal stream the seal digests. The
-/// seal judges every shape; this constructor judges none.
+/// a JSON string carrying its literal line bytes, terminator
+/// included, with no line-ending normalization, so the joined
+/// strings reproduce the literal stream the seal digests. A
+/// trailing fragment without a terminator rides as-is for the
+/// seal to refuse as malformed framing. The seal judges every
+/// shape; this constructor judges none.
 pub fn snapshot_json(session_text: &str, events_text: &str) -> String {
     fn escape(line: &str, out: &mut String) {
         for ch in line.chars() {
@@ -2627,13 +2630,15 @@ pub fn snapshot_json(session_text: &str, events_text: &str) -> String {
         }
     }
     let mut lines = String::new();
-    for (i, line) in events_text.lines().enumerate() {
-        if i > 0 {
+    let mut first = true;
+    for chunk in events_text.split_inclusive('\n') {
+        if !first {
             lines.push(',');
         }
+        first = false;
         lines.push('"');
-        escape(line, &mut lines);
-        lines.push_str("\\n\"");
+        escape(chunk, &mut lines);
+        lines.push('"');
     }
     format!("{{\"session\": {session_text}, \"event_lines\": [{lines}]}}")
 }
