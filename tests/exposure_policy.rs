@@ -215,15 +215,21 @@ fn remint_snapshot_v3(snapshot: &str) -> String {
     assert!(bytes.starts_with("{\"v\":\"3\","), "v3 prefix shape");
     let digest = sha256_hex(bytes.as_bytes());
     let mut sealed = session_text;
-    if sealed.contains("\"schema_version\": \"0.3.0\"") {
-        assert_eq!(sealed.matches("\"schema_version\": \"0.3.0\"").count(), 1);
-        sealed = sealed.replacen(
-            "\"schema_version\": \"0.3.0\"",
-            "\"schema_version\": \"0.3.2\"",
-            1,
+    let mut bumped = false;
+    for (old, new) in [("0.3.0", "0.3.2"), ("0.3.1", "0.3.3")] {
+        let from = format!("\"schema_version\": \"{old}\"");
+        if sealed.contains(&from) {
+            assert_eq!(sealed.matches(&from).count(), 1);
+            sealed = sealed.replacen(&from, &format!("\"schema_version\": \"{new}\""), 1);
+            bumped = true;
+        }
+    }
+    if !bumped {
+        assert!(
+            sealed.matches("\"schema_version\": \"0.3.2\"").count() == 1
+                || sealed.matches("\"schema_version\": \"0.3.3\"").count() == 1,
+            "minted line already versioned"
         );
-    } else {
-        assert_eq!(sealed.matches("\"schema_version\": \"0.3.2\"").count(), 1);
     }
     let anchor = "\"capture\": {";
     assert_eq!(sealed.matches(anchor).count(), 1);
@@ -1919,4 +1925,451 @@ fn compound_section_defects_follow_document_order_on_both_paths() {
 fn reader_refuses_limit_past_u64() {
     let text = CLOSED_POLICY.replace(r#""max": "0""#, r#""max": "18446744073709551616""#);
     assert_eq!(refuse_code(&text), "bad-integer");
+}
+
+/// Index of the bracket matching the opener at `open`.
+fn match_bracket(text: &str, open: usize, open_ch: u8, close_ch: u8) -> usize {
+    let bytes = text.as_bytes();
+    assert_eq!(bytes[open], open_ch);
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escape = false;
+    for (i, byte) in bytes.iter().enumerate().skip(open) {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if *byte == b'\\' {
+                escape = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b if *b == open_ch => depth += 1,
+            b if *b == close_ch => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced brackets");
+}
+
+/// Replace the quoted value of a unique pretty key.
+fn set_quoted_once(text: &str, key: &str, value: &str) -> String {
+    let needle = format!("\"{key}\": \"");
+    assert_eq!(text.matches(&needle).count(), 1, "unique key {key}");
+    let at = text.find(&needle).expect("key") + needle.len();
+    let end = text[at..].find('"').expect("closing quote") + at;
+    format!("{}{value}{}", &text[..at], &text[end..])
+}
+
+/// Replace the quoted value of a unique pretty key with null.
+fn set_null_once(text: &str, key: &str) -> String {
+    let needle = format!("\"{key}\": \"");
+    assert_eq!(text.matches(&needle).count(), 1, "unique key {key}");
+    let at = text.find(&needle).expect("key");
+    let open = at + needle.len();
+    let end = text[open..].find('"').expect("closing quote") + open + 1;
+    format!("{}\"{key}\": null{}", &text[..at], &text[end..])
+}
+
+const JOURNAL_PROFILE: &str = "synthetic-journal-1";
+const JOURNAL_PROFILE_FLIP: &str = "synthetic-journal-2";
+const LIFETIMES_PROFILE: &str = "synthetic-lifetimes-1";
+
+/// Mixed-profile journal snapshot, runtime-minted.
+///
+/// RED scaffolding (the committed re-mint lands with the
+/// wiring): the sealed census snapshot gains a journal block
+/// with an agreeing conversion profile, a second coverage row
+/// under a different profile, and an emptied event stream with
+/// recomputed integrity, then re-mints a version-3 commitment
+/// over the combined line.
+fn mixed_journal_snapshot() -> String {
+    let journal = format!(
+        "{{\n      \"profile_id\": \"{JOURNAL_PROFILE}\",\n      \"evidence_class\": \"synthetic\",\n      \"epoch\": \"1\",\n      \"admission_start_ns\": \"1000000000\",\n      \"admission_end_ns\": \"2000000000\",\n      \"admission_start_reason\": null,\n      \"admission_end_reason\": null,\n      \"observation_end_ns\": \"4000000000\",\n      \"callers\": false,\n      \"operation_capacity\": \"4096\",\n      \"nesting_capacity\": \"8\",\n      \"caller_frame_capacity\": \"16\",\n      \"ring_bytes\": \"8388608\",\n      \"closure\": \"unproved\",\n      \"closure_evidence\": null,\n      \"counter_reasons\": {{\"entries\": null, \"exits\": null, \"matched_results\": null, \"unmatched_exits\": null, \"censored\": null, \"operation_exhaustion\": null, \"nesting_exhaustion\": null, \"token_exhaustion\": null, \"ring_drops\": null, \"invalid_records\": null, \"missed_callbacks\": null}},\n      \"counters\": {{\"entries\": \"0\", \"exits\": \"0\", \"matched_results\": \"0\", \"unmatched_exits\": \"0\", \"censored\": \"0\", \"operation_exhaustion\": \"0\", \"nesting_exhaustion\": \"0\", \"token_exhaustion\": \"0\", \"ring_drops\": \"0\", \"invalid_records\": \"0\", \"missed_callbacks\": \"0\"}},\n      \"region_identity\": null,\n      \"region_state\": null,\n      \"state_reason\": \"request_only_source\"\n    }}"
+    );
+    let row = format!(
+        "{{\n          \"source_id\": \"object-lineage\",\n          \"capability\": \"object-lifetimes\",\n          \"profile_id\": \"{LIFETIMES_PROFILE}\",\n          \"subject_id\": \"guest-kernel-allocator\",\n          \"platform_cell\": \"ordinary-linux\",\n          \"address_namespace\": \"session_token\",\n          \"phase\": \"observed\",\n          \"status\": \"available\",\n          \"reason\": \"none\",\n          \"window\": {{\"start_ns\": \"1500000000\", \"end_ns\": \"2500000000\"}},\n          \"quality\": {{\n            \"detail\": {{\"status\": \"partial\", \"loss_count\": null}},\n            \"aggregate\": {{\"status\": \"complete_for_scope\", \"loss_count\": \"0\"}},\n            \"identity\": {{\"status\": \"complete_for_scope\", \"loss_count\": \"0\"}},\n            \"baseline\": {{\"status\": \"complete_for_scope\", \"loss_count\": \"0\"}},\n            \"terminal\": {{\"status\": \"complete_for_scope\", \"loss_count\": \"0\"}}\n          }}\n        }}"
+    );
+    // Empty the event stream first: combined snapshots bind
+    // without fact lines, and the emptied bytes keep the seal
+    // shape minimal.
+    let key = "\"event_lines\": [";
+    assert_eq!(SEALED_SNAPSHOT.matches(key).count(), 1);
+    let at = SEALED_SNAPSHOT.find(key).expect("event lines") + key.len() - 1;
+    let close = match_bracket(SEALED_SNAPSHOT, at, b'[', b']');
+    let mut snapshot = format!(
+        "{}[]{}",
+        &SEALED_SNAPSHOT[..at],
+        &SEALED_SNAPSHOT[close + 1..]
+    );
+    // Recompute integrity over the empty stream.
+    snapshot = set_quoted_once(&snapshot, "events_bytes", "0");
+    snapshot = set_quoted_once(&snapshot, "line_count", "0");
+    snapshot = set_null_once(&snapshot, "first_seq");
+    snapshot = set_null_once(&snapshot, "last_seq");
+    snapshot = set_quoted_once(&snapshot, "events_sha256", &sha256_hex(b""));
+    snapshot = set_quoted_once(&snapshot, "marker", "0");
+    // The fact census key must leave, not zero: a non-exposure
+    // seal census naming it fails closed as stray.
+    let fact_key = ",\n          \"exposure_fact\": \"2\"";
+    assert_eq!(snapshot.matches(fact_key).count(), 1);
+    snapshot = snapshot.replacen(fact_key, "", 1);
+    // Journal block plus an agreeing conversion profile.
+    let anchor = "    \"synthetic\": true,";
+    assert_eq!(snapshot.matches(anchor).count(), 1);
+    snapshot = snapshot.replacen(anchor, &format!("    \"journal\": {journal},\n{anchor}"), 1);
+    let cap_at = snapshot
+        .find("\"conversion_results\"")
+        .expect("conversion cap");
+    let profile_at = snapshot[cap_at..]
+        .find("\"profile_id\": null")
+        .expect("cap profile");
+    let abs = cap_at + profile_at;
+    snapshot = format!(
+        "{}\"profile_id\": \"{JOURNAL_PROFILE}\"{}",
+        &snapshot[..abs],
+        &snapshot[abs + "\"profile_id\": null".len()..]
+    );
+    // Second coverage row under a different profile.
+    let sources_key = "\"sources\": [";
+    assert_eq!(snapshot.matches(sources_key).count(), 1);
+    let sources_at = snapshot.find(sources_key).expect("sources") + sources_key.len() - 1;
+    let sources_close = match_bracket(&snapshot, sources_at, b'[', b']');
+    snapshot = format!(
+        "{},\n        {row}{}",
+        &snapshot[..sources_close],
+        &snapshot[sources_close..]
+    );
+    // Combined line, then the version-3 re-mint.
+    assert_eq!(snapshot.matches("\"schema_version\": \"0.3.2\"").count(), 1);
+    snapshot = snapshot.replacen(
+        "\"schema_version\": \"0.3.2\"",
+        "\"schema_version\": \"0.3.1\"",
+        1,
+    );
+    remint_snapshot_v3(&snapshot)
+}
+
+/// W11: flipping only the journal-bound profile moves only
+/// journal-dependent rule results.
+///
+/// RED: no versioned per-source policy form exists, so the
+/// 0.2.0 document refuses to parse.
+#[test]
+fn policy_per_source_journal_profile_changes_only_dependents() {
+    let snapshot = mixed_journal_snapshot();
+    let policy_text = format!(
+        r#"{{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "w11-mixed",
+  "subject_scope": "w11-scope",
+  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"sharing-census": "synthetic-census-1", "conversion-requests": "{JOURNAL_PROFILE}", "object-lineage": "{LIFETIMES_PROFILE}"}}}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "journal-quiet",
+      "selector": {{"source_id": "conversion-requests"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }},
+    {{
+      "rule_id": "census-quiet",
+      "selector": {{"source_id": "sharing-census", "semantics": "request"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+    );
+    let policy = parse_policy_text(&policy_text).expect("0.2.0 parses");
+    let input = EvalInput::from_snapshot(&snapshot, "w11-scope".to_string()).expect("mixed binds");
+    let before = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(before.results.len(), 2);
+    let journal_before = before
+        .results
+        .iter()
+        .find(|result| result.rule_id == "journal-quiet")
+        .expect("journal rule");
+    assert_eq!(journal_before.result, "inconclusive");
+    assert!(
+        journal_before.reason.contains("conversion-requests"),
+        "journal gap named: {}",
+        journal_before.reason
+    );
+    assert!(
+        !journal_before.reason.contains("binding blocked"),
+        "bound before the flip: {}",
+        journal_before.reason
+    );
+    let census_before = before
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-quiet")
+        .expect("census rule");
+    assert_eq!(census_before.result, "conforms");
+    // Flip only the journal-bound profile (journal block plus
+    // its agreeing conversion profile) and re-mint: only the
+    // journal-dependent result moves.
+    assert_eq!(snapshot.matches(JOURNAL_PROFILE).count(), 2);
+    let flipped = snapshot.replace(JOURNAL_PROFILE, JOURNAL_PROFILE_FLIP);
+    let flipped = remint_snapshot_v3(&flipped);
+    let input = EvalInput::from_snapshot(&flipped, "w11-scope".to_string()).expect("flipped binds");
+    let after = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(after.results.len(), 2);
+    let journal_after = after
+        .results
+        .iter()
+        .find(|result| result.rule_id == "journal-quiet")
+        .expect("journal rule");
+    assert_eq!(journal_after.result, "inconclusive");
+    assert!(
+        journal_after
+            .reason
+            .contains("binding blocked for 'conversion-requests' (profile mismatch)"),
+        "mismatch named: {}",
+        journal_after.reason
+    );
+    let census_after = after
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-quiet")
+        .expect("census rule");
+    assert_eq!(
+        census_after, census_before,
+        "disjoint result byte-identical across the flip"
+    );
+    // Without the re-mint the flip breaks commitment
+    // verification and refuses instead of changing results.
+    EvalInput::from_snapshot(
+        &snapshot.replace(JOURNAL_PROFILE, JOURNAL_PROFILE_FLIP),
+        "w11-scope".to_string(),
+    )
+    .expect_err("unminted flip refuses");
+}
+
+/// W12: a dependent rule without an authored binding reads
+/// inconclusive with its source named; the disjoint rule still
+/// conforms on the same input.
+///
+/// RED: no versioned per-source policy form exists.
+#[test]
+fn policy_per_source_missing_binding_dependent_inconclusive() {
+    let snapshot = mixed_journal_snapshot();
+    let policy_text = r#"{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "w12-mixed",
+  "subject_scope": "w12-scope",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1"}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "journal-quiet",
+      "selector": {"source_id": "conversion-requests"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    },
+    {
+      "rule_id": "census-quiet",
+      "selector": {"source_id": "sharing-census", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let policy = parse_policy_text(policy_text).expect("0.2.0 parses");
+    let input = EvalInput::from_snapshot(&snapshot, "w12-scope".to_string()).expect("mixed binds");
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(out.results.len(), 2);
+    let journal = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "journal-quiet")
+        .expect("journal rule");
+    assert_eq!(journal.result, "inconclusive");
+    assert!(
+        journal
+            .reason
+            .contains("binding blocked for 'conversion-requests' (authored binding missing)"),
+        "missing binding named: {}",
+        journal.reason
+    );
+    let census = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-quiet")
+        .expect("census rule");
+    assert_eq!(census.result, "conforms");
+}
+
+/// W14: a legacy policy against a mixed capture refuses the
+/// whole input at evaluation entry with the frozen message.
+///
+/// RED: construction still refuses mixed profiles itself.
+#[test]
+fn legacy_policy_mixed_capture_whole_input_refusal() {
+    let snapshot = mixed_journal_snapshot();
+    let policy_text = r#"{
+  "schema": "policy",
+  "schema_version": "0.1.0",
+  "policy_id": "w14-legacy",
+  "subject_scope": "w14-scope",
+  "applies_to": {"platform": "ordinary-linux", "profile": "synthetic-census-1"},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "census-quiet",
+      "selector": {"source_id": "sharing-census", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let policy = parse_policy_text(policy_text).expect("legacy parses");
+    let input = EvalInput::from_snapshot(&snapshot, "w14-scope".to_string()).expect("mixed admits");
+    let err = evaluate(&policy, &input).expect_err("legacy refuses mixed input");
+    assert_eq!(
+        err.message,
+        "profile mismatch: legacy policy pins 'synthetic-census-1', input carries no unanimous profile"
+    );
+}
+
+/// W15 (file arm): a versioned policy with a required source
+/// lacking a binding refuses structurally with the reader code.
+///
+/// RED: the 0.2.0 document refuses on its version, not its
+/// missing binding. The code-built arm lands with the model.
+#[test]
+fn policy_v2_form_required_source_without_binding_refuses() {
+    let text = r#"{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "w15-unbound",
+  "subject_scope": "w15-scope",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1"}},
+  "required_sources": ["sharing-census", "object-lineage"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "census-quiet",
+      "selector": {"source_id": "sharing-census", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let err = parse_policy_text(text).expect_err("unbound required source refuses");
+    assert_eq!(err.code, "missing-binding");
+}
+
+/// Census-plus-traversal snapshot, runtime-minted.
+///
+/// The sealed census snapshot gains a traversal row under a
+/// profile the W13 policy does not author, then re-mints.
+/// Fact lines stay untouched: rule capability derives from the
+/// fact source, so no line surgery is needed.
+fn census_traversal_snapshot() -> String {
+    let row = "{\n          \"source_id\": \"direct-map-census\",\n          \"capability\": \"census\",\n          \"profile_id\": \"synthetic-directmap-2\",\n          \"subject_id\": \"guest-direct-map\",\n          \"platform_cell\": \"ordinary-linux\",\n          \"address_namespace\": \"guest_physical\",\n          \"phase\": \"observed\",\n          \"status\": \"available\",\n          \"reason\": \"none\",\n          \"window\": {\"start_ns\": \"1500000000\", \"end_ns\": \"2500000000\"},\n          \"quality\": {\n            \"detail\": {\"status\": \"partial\", \"loss_count\": null},\n            \"aggregate\": {\"status\": \"partial\", \"loss_count\": null},\n            \"identity\": {\"status\": \"partial\", \"loss_count\": null},\n            \"baseline\": {\"status\": \"partial\", \"loss_count\": null},\n            \"terminal\": {\"status\": \"partial\", \"loss_count\": null}\n          }\n        }";
+    let sources_key = "\"sources\": [";
+    assert_eq!(SEALED_SNAPSHOT.matches(sources_key).count(), 1);
+    let sources_at = SEALED_SNAPSHOT.find(sources_key).expect("sources") + sources_key.len() - 1;
+    let sources_close = match_bracket(SEALED_SNAPSHOT, sources_at, b'[', b']');
+    let snapshot = format!(
+        "{},\n        {row}{}",
+        &SEALED_SNAPSHOT[..sources_close],
+        &SEALED_SNAPSHOT[sources_close..]
+    );
+    remint_snapshot_v3(&snapshot)
+}
+
+/// W13: a mismatched binding never violates; a binding-blocked
+/// rule beside a violating disjoint rule still reports violates
+/// overall.
+///
+/// RED: no versioned per-source policy form exists.
+#[test]
+fn policy_per_source_mismatch_never_violates() {
+    let snapshot = census_traversal_snapshot();
+    let policy_text = r#"{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "w13-mixed",
+  "subject_scope": "w13-scope",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1", "direct-map-census": "synthetic-directmap-1"}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "census-capped",
+      "selector": {"capability": "census"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    },
+    {
+      "rule_id": "census-inventory",
+      "selector": {"source_id": "sharing-census", "semantics": "inventory"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let policy = parse_policy_text(policy_text).expect("0.2.0 parses");
+    let input = EvalInput::from_snapshot(&snapshot, "w13-scope".to_string()).expect("mixed binds");
+    let out = evaluate(&policy, &input).expect("evaluate");
+    assert_eq!(out.results.len(), 2);
+    let capped = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-capped")
+        .expect("capped rule");
+    assert_eq!(capped.result, "inconclusive");
+    assert!(
+        capped
+            .reason
+            .contains("binding blocked for 'direct-map-census' (profile mismatch)"),
+        "mismatch named: {}",
+        capped.reason
+    );
+    assert!(
+        capped.reason.contains("2 unexpected records"),
+        "hits disclosed: {}",
+        capped.reason
+    );
+    let inventory = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-inventory")
+        .expect("inventory rule");
+    assert_eq!(inventory.result, "violates");
+    assert_eq!(out.overall, "violates");
 }

@@ -7046,6 +7046,43 @@ mod tests {
         }
     }
 
+    /// Buffers rows enter with the default verdict: no proven
+    /// zero, no absence.
+    ///
+    /// Same shape as S23/S24, separate test so the
+    /// heap-dmabuf family kills its own overclaim mutant: a
+    /// clean-close row decodes to no span (detail loss stays
+    /// unknown), so the finish fold denies detail for every
+    /// session window, and the family never inherits settlement
+    /// by omission. PIN.
+    #[test]
+    fn buffers_row_never_detail_complete() {
+        use crate::capture::buffers::{BuffersCapture, BuffersCloseHealth, build_buffers_coverage};
+        let row = build_buffers_coverage(
+            "synthetic-bf-1",
+            "ordinary-linux",
+            100,
+            200,
+            &BuffersCapture::new(),
+            &BuffersCloseHealth::clean(),
+        );
+        assert_eq!(row.status, "available");
+        row.validate().expect("clean row validates");
+        let fields = builder_row_fields(&row);
+        let (usable, span) = decode_coverage_row(&fields);
+        assert!(usable, "clean row stays usable");
+        assert_eq!(span, None, "no detail span");
+        for window in [
+            Some((100, 200)),
+            Some((0, 300)),
+            Some((120, 180)),
+            Some((0, 0)),
+            None,
+        ] {
+            assert!(!fold_detail(&fields, window), "detail false for {window:?}");
+        }
+    }
+
     /// S25: scan and traversal rows never cover the session.
     ///
     /// Available mapping and context rows yield spans over

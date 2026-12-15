@@ -725,3 +725,449 @@ fn legacy_pair_reports_partial_through_its_rows() {
     assert_eq!(outcome.exit, memveil::cli::compare::EXIT_PARTIAL);
     assert_eq!(outcome.reason, None);
 }
+
+// Compare-verb wiring tests (W6-W10, W16): each case runs the
+// real binary once against minted capture directories.
+
+use memveil::model::encode::{canonical_commitment, encode_session};
+use memveil::model::exposure::{BaselineSample, CoverageSource, example_quality};
+use memveil::model::session::{Session, parse_session};
+use memveil::platform::hash::sha256_hex;
+use std::path::PathBuf;
+use std::process::Command;
+
+const LIVE_A_SESSION: &str = include_str!("fixtures/reader/exposure-030-live-a/session.json");
+const LIVE_A_EVENTS: &str = include_str!("fixtures/reader/exposure-030-live-a/events.ndjson");
+const LIVE_A_SESSION_ID: &str = "cap-3171267791822893-2169098";
+
+fn bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_memveil"))
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Mint one compare capture directory from the recorded live
+/// session: distinct session id, caller edits, settled terminal
+/// and version-3 seal on request, re-stamped event lines with a
+/// recomputed digest.
+fn mint_compare_capture(
+    tag: &str,
+    settle: bool,
+    seal_v3: bool,
+    edit: impl FnOnce(&mut Session),
+) -> PathBuf {
+    let mut session = parse_session(LIVE_A_SESSION.as_bytes()).expect("base parses");
+    session.session_id = format!("w-{tag}");
+    session.synthetic = true;
+    edit(&mut session);
+    if settle {
+        session.q_terminal.status = "complete_for_scope".to_string();
+        session.q_terminal.has_loss_count = true;
+        session.q_terminal.loss_count = 0;
+    }
+    assert_eq!(
+        LIVE_A_EVENTS
+            .matches("\"schema_version\":\"0.1.1\"")
+            .count(),
+        6
+    );
+    let mut events = LIVE_A_EVENTS.replace(
+        "\"schema_version\":\"0.1.1\"",
+        "\"schema_version\":\"0.3.0\"",
+    );
+    assert_eq!(events.matches(LIVE_A_SESSION_ID).count(), 6);
+    events = events.replace(LIVE_A_SESSION_ID, &session.session_id);
+    session.integrity.events_bytes = events.len() as u64;
+    session.integrity.events_sha256 = sha256_hex(events.as_bytes());
+    if seal_v3 {
+        session.commitment.version = "3".to_string();
+        let bytes = canonical_commitment(&session).expect("v3 bytes");
+        session.commitment.sealed_sha256 = sha256_hex(bytes.as_bytes());
+        session.has_commitment = true;
+    } else {
+        session.has_commitment = false;
+    }
+    let text = encode_session(&session).expect("session encodes");
+    let dir = std::env::temp_dir().join(format!("memveil-compare-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("tmpdir");
+    std::fs::write(dir.join("session.json"), text).expect("write session");
+    std::fs::write(dir.join("events.ndjson"), events).expect("write events");
+    dir
+}
+
+/// Point-sample state for one side: a mapping row plus its
+/// count sample under the capture's own census profile.
+fn add_mapping_state(session: &mut Session, entries: u64) {
+    let profile = session
+        .exposure
+        .sources
+        .iter()
+        .find(|source| source.source_id == "sharing-census")
+        .expect("census row")
+        .profile_id
+        .clone();
+    let start = session.window_start_ns + 100;
+    let end = session.window_start_ns + 200;
+    session.exposure.sources.push(CoverageSource {
+        source_id: "mapping-inventory-scan".to_string(),
+        capability: "mapping-inventory".to_string(),
+        profile_id: profile,
+        subject_id: "guest-kernel-memory-management".to_string(),
+        platform_cell: "ordinary-linux".to_string(),
+        address_namespace: "guest_physical".to_string(),
+        phase: "observed".to_string(),
+        status: "available".to_string(),
+        reason: "none".to_string(),
+        window_start_ns: start,
+        window_end_ns: end,
+        quality: example_quality(),
+    });
+    session.exposure.samples.push(BaselineSample {
+        sample_id: "mapping-sweep-count".to_string(),
+        source_id: "mapping-inventory-scan".to_string(),
+        start_time: start,
+        end_time: end,
+        scope: "guest-view".to_string(),
+        counts: vec![("mmio-entries".to_string(), entries)],
+        units: "count".to_string(),
+        visited: 8,
+        returned: 1,
+        bounded: false,
+        atomicity: "interval".to_string(),
+        quality: example_quality(),
+    });
+}
+
+fn set_used_bytes(session: &mut Session, value: u64) {
+    let sample = session
+        .exposure
+        .samples
+        .iter_mut()
+        .find(|sample| sample.sample_id == "census-sweep-bytes")
+        .expect("bytes sample");
+    let count = sample
+        .counts
+        .iter_mut()
+        .find(|(name, _)| name == "pool-used-bytes")
+        .expect("used count");
+    count.1 = value;
+}
+
+fn run_compare(args: &[String]) -> std::process::Output {
+    Command::new(bin())
+        .arg("compare")
+        .args(args)
+        .current_dir(repo_root())
+        .output()
+        .expect("run binary")
+}
+
+fn compare_args(left: &PathBuf, right: &PathBuf, extra: &[&str]) -> Vec<String> {
+    let mut args = vec![
+        left.to_string_lossy().into_owned(),
+        right.to_string_lossy().into_owned(),
+        "--left-role".to_string(),
+        "baseline".to_string(),
+        "--right-role".to_string(),
+        "candidate".to_string(),
+        "--left-workload".to_string(),
+        "io-batch-7".to_string(),
+        "--right-workload".to_string(),
+        "io-batch-7".to_string(),
+        "--left-epoch".to_string(),
+        "9".to_string(),
+        "--right-epoch".to_string(),
+        "9".to_string(),
+    ];
+    args.extend(extra.iter().map(|item| item.to_string()));
+    args
+}
+
+// W6: two independently captured, sealed, settled inputs under
+// one authored workload produce exact nonzero deltas.
+//
+// RED: no compare verb exists.
+#[test]
+fn compare_cli_sealed_settled_pair_exact_nonzero_deltas() {
+    let left = mint_compare_capture("w6-left", true, true, |session| {
+        set_used_bytes(session, 100);
+        add_mapping_state(session, 12);
+    });
+    let right = mint_compare_capture("w6-right", true, true, |session| {
+        set_used_bytes(session, 250);
+        add_mapping_state(session, 20);
+    });
+    let out = run_compare(&compare_args(&left, &right, &["--format", "json"]));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"pool-used-bytes\"") && stdout.contains("\"delta\": 150"),
+        "exact census delta: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"mmio-entries\"") && stdout.contains("\"delta\": 8"),
+        "exact point-sample state delta: {stdout}"
+    );
+    assert!(
+        stdout.contains("io-batch-7") && stdout.contains("caller-asserted"),
+        "authored workload rendered with provenance: {stdout}"
+    );
+}
+
+// W7: unsettled, event-sealed-only, and point-sample absence
+// requests stay refused with exit 4 and no numeric delta.
+//
+// RED: no compare verb exists.
+#[test]
+fn compare_cli_unsettled_or_legacy_refuses_requested_metrics() {
+    let settled = mint_compare_capture("w7-settled", true, true, |session| {
+        set_used_bytes(session, 100);
+    });
+    // Unsettled side: sealed but terminal-unproved.
+    let unsettled = mint_compare_capture("w7-unsettled", false, true, |session| {
+        set_used_bytes(session, 250);
+    });
+    let out = run_compare(&compare_args(&settled, &unsettled, &[]));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("unavailable"), "refused rows: {stdout}");
+    assert!(
+        !stdout.contains("compatible"),
+        "no delta-bearing row: {stdout}"
+    );
+    // Event-sealed-only side: settled but uncommitted.
+    let legacy = mint_compare_capture("w7-legacy", true, false, |session| {
+        set_used_bytes(session, 250);
+    });
+    let out = run_compare(&compare_args(&settled, &legacy, &[]));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("unavailable"), "refused rows: {stdout}");
+    assert!(
+        !stdout.contains("compatible"),
+        "no delta-bearing row: {stdout}"
+    );
+    // Requested metric absent from point-sample inputs: the
+    // inputs never fabricate it.
+    let mapped = mint_compare_capture("w7-mapped", true, true, |session| {
+        set_used_bytes(session, 100);
+        add_mapping_state(session, 12);
+    });
+    let out = run_compare(&compare_args(
+        &mapped,
+        &mapped,
+        &["--metric", "absent-metric"],
+    ));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("absent-metric") && stdout.contains("unavailable"),
+        "absent metric refused: {stdout}"
+    );
+    assert!(
+        !stdout.contains("compatible"),
+        "no delta-bearing row: {stdout}"
+    );
+}
+
+// W8: one incompatible metric with a typed reason and no delta
+// beside one compatible metric with its exact delta, exit 4.
+//
+// RED: no compare verb exists.
+#[test]
+fn compare_cli_incompatible_metric_beside_exact_delta() {
+    let left = mint_compare_capture("w8-left", true, true, |session| {
+        set_used_bytes(session, 100);
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|sample| sample.sample_id == "census-sweep-count")
+            .expect("count sample");
+        sample.counts.push(("observed-objects".to_string(), 10));
+    });
+    let right = mint_compare_capture("w8-right", true, true, |session| {
+        set_used_bytes(session, 160);
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|sample| sample.sample_id == "census-sweep-count")
+            .expect("count sample");
+        sample.counts.push(("observed-objects".to_string(), 20));
+        sample.units = "bytes".to_string();
+    });
+    let out = run_compare(&compare_args(&left, &right, &[]));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("pool-used-bytes") && stdout.contains(" 60 "),
+        "exact delta beside refusal: {stdout}"
+    );
+    assert!(
+        stdout.contains("observed-objects")
+            && stdout.contains("incompatible")
+            && stdout.contains("unit-mismatch"),
+        "typed refusal without delta: {stdout}"
+    );
+}
+
+// W9: invalid captures refuse with exit 2 and no rows.
+//
+// RED: no compare verb exists (the top-level usage, not a
+// compare diagnostic, answers).
+#[test]
+fn compare_cli_invalid_capture_exit2_no_rows() {
+    let good = mint_compare_capture("w9-good", true, true, |session| {
+        set_used_bytes(session, 100);
+    });
+    // Tampered event bytes: the seal mismatch is invalid input.
+    let tampered = mint_compare_capture("w9-tampered", true, true, |session| {
+        set_used_bytes(session, 250);
+    });
+    let events_path = tampered.join("events.ndjson");
+    let events = std::fs::read_to_string(&events_path).expect("read events");
+    let broken = events.replacen("3171267894379576", "3171267894379577", 1);
+    assert_ne!(broken, events);
+    std::fs::write(&events_path, broken).expect("write tampered");
+    for bad in [
+        tampered,
+        repo_root().join("tests/fixtures/reader/does-not-exist"),
+    ] {
+        let out = run_compare(&compare_args(&good, &bad, &[]));
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            out.stdout.is_empty(),
+            "no rows on invalid capture: {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("memveil compare"),
+            "compare diagnostic, not top usage: {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    // Unparseable session.
+    let garbage = mint_compare_capture("w9-garbage", true, true, |_| {});
+    std::fs::write(garbage.join("session.json"), "{nope").expect("write garbage");
+    let out = run_compare(&compare_args(&good, &garbage, &[]));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("memveil compare"),
+        "compare diagnostic: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+// W10: invalid compare requests refuse with exit 2 and no rows.
+//
+// RED: no compare verb exists (the top-level usage, not a
+// compare diagnostic, answers).
+#[test]
+fn compare_cli_invalid_request_exit2_no_rows() {
+    let left = mint_compare_capture("w10-left", true, true, |_| {});
+    let right = mint_compare_capture("w10-right", true, true, |_| {});
+    let left_arg = left.to_string_lossy().into_owned();
+    let right_arg = right.to_string_lossy().into_owned();
+    let base = |extra: &[&str]| -> Vec<String> {
+        let mut args = vec![left_arg.clone(), right_arg.clone()];
+        args.extend(extra.iter().map(|item| item.to_string()));
+        args
+    };
+    let full = [
+        "--left-role",
+        "baseline",
+        "--right-role",
+        "candidate",
+        "--left-workload",
+        "io-batch-7",
+        "--right-workload",
+        "io-batch-7",
+        "--left-epoch",
+        "9",
+        "--right-epoch",
+        "9",
+    ];
+    let mut cases: Vec<Vec<String>> = Vec::new();
+    // Blank workload.
+    let mut blank = base(&full);
+    blank[5] = "   ".to_string();
+    cases.push(blank);
+    // Missing epoch.
+    let mut missing = base(&full);
+    missing.truncate(missing.len() - 2);
+    cases.push(missing);
+    // Role equal to a capture id.
+    let mut role_id = base(&full);
+    role_id[3] = "w-w10-left".to_string();
+    cases.push(role_id);
+    // Repeated metric.
+    let mut dup = base(&full);
+    dup.extend(["--metric".to_string(), "pool-used-bytes".to_string()]);
+    dup.extend(["--metric".to_string(), "pool-used-bytes".to_string()]);
+    cases.push(dup);
+    // Unknown format.
+    let mut format = base(&full);
+    format.extend(["--format".to_string(), "yaml".to_string()]);
+    cases.push(format);
+    // Missing capture: one directory plus full flags.
+    let mut single = vec![left_arg.clone()];
+    single.extend(full.iter().map(|item| item.to_string()));
+    cases.push(single);
+    for args in &cases {
+        let out = run_compare(args);
+        assert_eq!(out.status.code(), Some(2), "args: {args:?}");
+        assert!(
+            out.stdout.is_empty(),
+            "no rows on invalid request: {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("memveil compare"),
+            "compare diagnostic: {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+// W16: a metric from the wrong sample interval never deltas:
+// no capture pairs across sample ids, so the requested metric
+// refuses with no delta.
+//
+// RED: no compare verb exists.
+#[test]
+fn extraction_wrong_sample_never_deltas() {
+    let left = mint_compare_capture("w16-left", true, true, |session| {
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|sample| sample.sample_id == "census-sweep-bytes")
+            .expect("bytes sample");
+        sample.counts.push(("stray-metric".to_string(), 7));
+    });
+    let right = mint_compare_capture("w16-right", true, true, |session| {
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|sample| sample.sample_id == "census-sweep-count")
+            .expect("count sample");
+        sample.counts.push(("stray-metric".to_string(), 9));
+    });
+    let out = run_compare(&compare_args(&left, &right, &["--metric", "stray-metric"]));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("stray-metric") && stdout.contains("unavailable"),
+        "wrong-sample metric refused: {stdout}"
+    );
+    assert!(
+        !stdout.contains("compatible"),
+        "no delta across samples: {stdout}"
+    );
+}
