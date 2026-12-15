@@ -2597,6 +2597,38 @@ fn duplicate_coverage(session: &[(String, JsonValue)]) -> bool {
     false
 }
 
+/// Splice a capture's shipping files into snapshot bytes.
+///
+/// The session text embeds verbatim; each event line embeds as
+/// a JSON string with its trailing newline, so the joined
+/// strings reproduce the literal stream the seal digests. The
+/// seal judges every shape; this constructor judges none.
+pub fn snapshot_json(session_text: &str, events_text: &str) -> String {
+    fn escape(line: &str, out: &mut String) {
+        for ch in line.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                c if (c as u32) < 0x20 => {
+                    out.push_str(&format!("\\u{:04x}", c as u32));
+                }
+                c => out.push(c),
+            }
+        }
+    }
+    let mut lines = String::new();
+    for (i, line) in events_text.lines().enumerate() {
+        if i > 0 {
+            lines.push(',');
+        }
+        lines.push('"');
+        escape(line, &mut lines);
+        lines.push_str("\\n\"");
+    }
+    format!("{{\"session\": {session_text}, \"event_lines\": [{lines}]}}")
+}
+
 /// Verify one sealed snapshot: a session object plus its literal lines.
 ///
 /// The snapshot carries `session` with `capture.integrity` and

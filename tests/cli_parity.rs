@@ -117,7 +117,7 @@ fn no_verb_prints_usage_to_stderr() {
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with(
-        "usage: memveil <record|report|top|doctor|qualify|bind-profile|help|version> [args]\n"
+        "usage: memveil <record|report|compare|top|doctor|qualify|bind-profile|help|version> [args]\n"
     ));
 }
 
@@ -364,12 +364,13 @@ fn help_bytes_pinned_rust() {
     // --version byte-pinned. Help prose describes the shipped
     // product (embedded objects, linked loader, explicit-only
     // minting); any wording change re-pins here deliberately.
-    const TOP_HELP: &str = r#"usage: memveil <record|report|top|doctor|qualify|bind-profile|help|version> [args]
+    const TOP_HELP: &str = r#"usage: memveil <record|report|compare|top|doctor|qualify|bind-profile|help|version> [args]
 
 Explain shared-memory (swiotlb bounce) I/O on x86-64 Linux. Verbs:
   doctor        can this machine be measured? (passive, no root)
   record        capture bounce attempts (+ optional lifecycle/copy) to a directory (root)
   report        explain one capture: text, JSON, or Markdown (no root)
+  compare       compare two captures metric by metric (no root)
   top           watch live, or replay a capture over time
 advanced:
   qualify       prove this host once; store a local receipt for extra channels
@@ -385,12 +386,13 @@ erasure. Exit 0 includes partial evidence — read `verdict:` or
 use `--strict`. Metadata only; captures carry per-boot/kernel
 fingerprints. See docs/support.md.
 "#;
-    const HELP_VERB: &str = r#"usage: memveil <record|report|top|doctor|qualify|bind-profile|help|version> [args]
+    const HELP_VERB: &str = r#"usage: memveil <record|report|compare|top|doctor|qualify|bind-profile|help|version> [args]
 
 Explain shared-memory (swiotlb bounce) I/O on x86-64 Linux. Verbs:
   doctor        can this machine be measured? (passive, no root)
   record        capture bounce attempts (+ optional lifecycle/copy) to a directory (root)
   report        explain one capture: text, JSON, or Markdown (no root)
+  compare       compare two captures metric by metric (no root)
   top           watch live, or replay a capture over time
 advanced:
   qualify       prove this host once; store a local receipt for extra channels
@@ -405,6 +407,17 @@ confidentiality verdict. Attempts are not copies; unmap is not
 erasure. Exit 0 includes partial evidence — read `verdict:` or
 use `--strict`. Metadata only; captures carry per-boot/kernel
 fingerprints. See docs/support.md.
+"#;
+    const COMPARE_HELP: &str = r#"usage: memveil compare LEFT RIGHT --left-role ROLE --right-role ROLE \
+  --left-workload ID --right-workload ID --left-epoch N --right-epoch N \
+  [--metric ID ...] [--format text|json]
+
+Compare two captures metric by metric over paired baseline samples.
+Each side binds a logical role, a caller-asserted workload id, and an
+explicit epoch; no side defaults. Compatible metrics carry exact
+deltas; the rest refuse per metric with a typed reason and no delta.
+Roles are logical names, never capture ids. Exits: 0 exact rows,
+2 invalid request or capture with no rows, 4 refused rows.
 "#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--object PATH]
        [--duration SEC] [--max-events-bytes N]
@@ -737,6 +750,7 @@ Example:
     let cases: &[(&[&str], &str, i32)] = &[
         (&["--help"], TOP_HELP, 0),
         (&["help"], HELP_VERB, 0),
+        (&["compare", "--help"], COMPARE_HELP, 0),
         (&["record", "--help"], RECORD_HELP, 0),
         (&["report", "--help"], REPORT_HELP, 0),
         (&["top", "--help"], TOP_VERB_HELP, 0),

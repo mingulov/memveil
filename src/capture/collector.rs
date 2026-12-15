@@ -11432,7 +11432,9 @@ mod tests {
         op_limited, stable_cut, submit_valid,
     };
     use crate::analysis::exposure_policy::{EvalInput, evaluate};
-    use crate::capture::exposure_records::{snapshot_scope_inputs, verify_sealed_snapshot};
+    use crate::capture::exposure_records::{
+        snapshot_json, snapshot_scope_inputs, verify_sealed_snapshot,
+    };
     use crate::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
     use crate::capture::live::WriterSource;
     use crate::model::encode::encode_session;
@@ -20328,33 +20330,6 @@ mod tests {
                 && item.interpretation.contains("drain budget exhausted")),
             "expiry cause recorded"
         );
-    }
-
-    /// Splice a capture's shipping files into snapshot bytes.
-    fn snapshot_json(session_text: &str, events_text: &str) -> String {
-        fn escape(line: &str, out: &mut String) {
-            for ch in line.chars() {
-                match ch {
-                    '\\' => out.push_str("\\\\"),
-                    '"' => out.push_str("\\\""),
-                    '\n' => out.push_str("\\n"),
-                    c if (c as u32) < 0x20 => {
-                        out.push_str(&format!("\\u{:04x}", c as u32));
-                    }
-                    c => out.push(c),
-                }
-            }
-        }
-        let mut lines = String::new();
-        for (i, line) in events_text.lines().enumerate() {
-            if i > 0 {
-                lines.push(',');
-            }
-            lines.push('"');
-            escape(line, &mut lines);
-            lines.push_str("\\n\"");
-        }
-        format!("{{\"session\": {session_text}, \"event_lines\": [{lines}]}}")
     }
 
     /// S4: hookless capture never settles, read back through the

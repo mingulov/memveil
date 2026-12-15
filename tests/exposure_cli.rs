@@ -760,7 +760,6 @@ fn mint_compare_capture(
 ) -> PathBuf {
     let mut session = parse_session(LIVE_A_SESSION.as_bytes()).expect("base parses");
     session.session_id = format!("w-{tag}");
-    session.synthetic = true;
     edit(&mut session);
     if settle {
         session.q_terminal.status = "complete_for_scope".to_string();

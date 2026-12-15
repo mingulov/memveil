@@ -529,6 +529,292 @@ fn compare_metric(left: &Capture, right: &Capture, metric_id: &str) -> Compariso
     }
 }
 
+/// One baseline sample discovered in a capture: its identity,
+/// its known counts, and its projected capture when the side
+/// can bear deltas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedSample {
+    /// Sample source id.
+    pub source_id: String,
+    /// Producer sample handle.
+    pub sample_id: String,
+    /// Known (metric, unit, scope) triples in sample order.
+    pub metrics: Vec<(String, String, String)>,
+    /// Projected capture: `Some` exactly when the side is
+    /// commitment-verified and settled and one coverage row
+    /// binds the sample's source.
+    pub capture: Option<Capture>,
+}
+
+/// One capture side readied for comparison.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractedSide {
+    /// Capture session id.
+    pub session_id: String,
+    /// True when the side is commitment-verified and settled:
+    /// only then do samples project delta-bearing captures.
+    pub usable: bool,
+    /// Every sample with at least one known count.
+    pub samples: Vec<ExtractedSample>,
+}
+
+/// Read one capture directory into a comparison side.
+///
+/// The session parses typed, the seal verifies over the
+/// shipping bytes, and settlement reads the terminal channel
+/// plus finalization. Unreadable files, an unparsable session,
+/// a seal error, or a seal that does not verify (bytes
+/// contradicting the digest, or no digest at all) refuse the
+/// side as invalid: records never bind to an unverified seal,
+/// mirroring the policy lane; only a verified but uncommitted
+/// or unsettled side reads with no projected captures, so its
+/// requested metrics refuse downstream instead of guessing.
+/// One capture projects per sample; a sample projects only
+/// under exactly one coverage row for its source (zero rows
+/// bind no profile or meaning, several rows bind
+/// ambiguously). The workload and epoch are the authored
+/// request bindings, never capture-proved.
+pub fn extract_side(
+    dir: &std::path::Path,
+    workload: &str,
+    epoch: u64,
+) -> Result<ExtractedSide, String> {
+    let session_bytes = std::fs::read(dir.join("session.json"))
+        .map_err(|err| format!("cannot read session.json: {err}"))?;
+    let events_bytes = std::fs::read(dir.join("events.ndjson"))
+        .map_err(|err| format!("cannot read events.ndjson: {err}"))?;
+    let session_text =
+        String::from_utf8(session_bytes).map_err(|_| "session.json is not UTF-8".to_string())?;
+    let events_text =
+        String::from_utf8(events_bytes).map_err(|_| "events.ndjson is not UTF-8".to_string())?;
+    let session = crate::model::session::parse_session(session_text.as_bytes())
+        .map_err(|err| format!("session {}: {}", err.what, err.message))?;
+    let snapshot = crate::capture::exposure_records::snapshot_json(&session_text, &events_text);
+    let seal = crate::capture::exposure_records::verify_sealed_snapshot(&snapshot)
+        .map_err(|err| format!("seal {}: {}", err.what, err.message))?;
+    if !seal.verified() {
+        return Err("snapshot unverified: records cannot bind".to_string());
+    }
+    let settled = session.q_terminal.status == "complete_for_scope"
+        && session.q_terminal.has_loss_count
+        && session.q_terminal.loss_count == 0
+        && session.finalized;
+    let usable = seal.commitment_verified() && settled;
+    let mut rows: std::collections::HashMap<&str, Vec<&crate::model::exposure::CoverageSource>> =
+        std::collections::HashMap::new();
+    for row in &session.exposure.sources {
+        rows.entry(row.source_id.as_str()).or_default().push(row);
+    }
+    let mut samples = Vec::new();
+    for sample in &session.exposure.samples {
+        if sample.counts.is_empty() {
+            continue;
+        }
+        let capture = if usable {
+            match rows.get(sample.source_id.as_str()).map(Vec::as_slice) {
+                Some([row]) => Some(Capture {
+                    evidence_id: format!("{}:{}", session.session_id, sample.sample_id),
+                    profile_id: row.profile_id.clone(),
+                    workload: workload.to_string(),
+                    epoch,
+                    platform_cell: row.platform_cell.clone(),
+                    source_meanings: BTreeMap::from([(
+                        sample.source_id.clone(),
+                        row.subject_id.clone(),
+                    )]),
+                    window_start: sample.start_time,
+                    window_end: sample.end_time,
+                    clock_domain: crate::model::exposure::WINDOW_CLOCK_DOMAIN.to_string(),
+                    census_bounded: sample.bounded,
+                    legacy: false,
+                    metrics: sample
+                        .counts
+                        .iter()
+                        .map(|(name, value)| Metric {
+                            metric_id: name.clone(),
+                            value: Some(*value),
+                            value_reason: None,
+                            unit: sample.units.clone(),
+                            scope: sample.scope.clone(),
+                            source_id: sample.source_id.clone(),
+                            census_derived: crate::model::exposure::source_capability(
+                                &sample.source_id,
+                            ) == Some(crate::model::exposure::CAP_CENSUS),
+                        })
+                        .collect(),
+                }),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        samples.push(ExtractedSample {
+            source_id: sample.source_id.clone(),
+            sample_id: sample.sample_id.clone(),
+            metrics: sample
+                .counts
+                .iter()
+                .map(|(name, _)| (name.clone(), sample.units.clone(), sample.scope.clone()))
+                .collect(),
+            capture,
+        });
+    }
+    Ok(ExtractedSide {
+        session_id: session.session_id.clone(),
+        usable,
+        samples,
+    })
+}
+
+/// Compare two extracted sides metric by metric.
+///
+/// Captures pair by (source, sample) across sides: no capture
+/// row pairs across sample ids, so a metric present under
+/// different samples on each side refuses on both pairs with
+/// no delta. `requested` selects metric ids (bare, flag
+/// order, duplicates kept); `None` compares the sorted union.
+/// Rows qualify their metric as `source/sample/metric` so
+/// equal metric ids under different samples stay distinct,
+/// and a requested id no pair carries gets one unqualified
+/// unavailable row.
+/// Sample-pair index: per-side sample positions keyed by
+/// (source, sample).
+type SamplePairs<'a> = BTreeMap<(&'a str, &'a str), (Option<usize>, Option<usize>)>;
+
+pub fn compare_extracted(
+    left: &ExtractedSide,
+    right: &ExtractedSide,
+    requested: Option<&[String]>,
+) -> Vec<Comparison> {
+    let mut pairs: SamplePairs<'_> = BTreeMap::new();
+    for (index, sample) in left.samples.iter().enumerate() {
+        pairs
+            .entry((sample.source_id.as_str(), sample.sample_id.as_str()))
+            .or_default()
+            .0 = Some(index);
+    }
+    for (index, sample) in right.samples.iter().enumerate() {
+        pairs
+            .entry((sample.source_id.as_str(), sample.sample_id.as_str()))
+            .or_default()
+            .1 = Some(index);
+    }
+    let union: Vec<String> = {
+        let mut ids: Vec<String> = Vec::new();
+        for sample in left.samples.iter().chain(right.samples.iter()) {
+            for (id, _, _) in &sample.metrics {
+                if !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+        }
+        ids.sort();
+        ids
+    };
+    let wanted: &[String] = requested.unwrap_or(&union);
+    let mut rows = Vec::new();
+    for ((source, sample), (left_at, right_at)) in &pairs {
+        let left_sample = left_at.map(|index| &left.samples[index]);
+        let right_sample = right_at.map(|index| &right.samples[index]);
+        let left_capture = left_sample.and_then(|sample| sample.capture.as_ref());
+        let right_capture = right_sample.and_then(|sample| sample.capture.as_ref());
+        match (left_capture, right_capture) {
+            (Some(left), Some(right)) => {
+                // Projected captures validate by construction
+                // (unique typed counts, ordered intervals, known
+                // meanings, frozen clock), so the whole-input
+                // refusal is unreachable here.
+                let compared = compare_captures(left, right).expect("projected captures compare");
+                match requested {
+                    // Explicit requests keep flag order and
+                    // duplicates (a repeated id rows twice, so
+                    // the exit layer sees the duplication).
+                    Some(wanted) => {
+                        for id in wanted {
+                            if let Some(row) = compared.iter().find(|row| row.metric_id == *id) {
+                                let mut row = row.clone();
+                                row.metric_id = format!("{source}/{sample}/{}", row.metric_id);
+                                rows.push(row);
+                            }
+                        }
+                    }
+                    None => {
+                        for mut row in compared {
+                            row.metric_id = format!("{source}/{sample}/{}", row.metric_id);
+                            rows.push(row);
+                        }
+                    }
+                }
+            }
+            _ => {
+                for id in wanted {
+                    let shape = left_sample
+                        .and_then(|sample| sample.metrics.iter().find(|(name, _, _)| name == id))
+                        .or_else(|| {
+                            right_sample.and_then(|sample| {
+                                sample.metrics.iter().find(|(name, _, _)| name == id)
+                            })
+                        });
+                    let Some((_, unit, scope)) = shape else {
+                        continue;
+                    };
+                    rows.push(Comparison {
+                        metric_id: format!("{source}/{sample}/{id}"),
+                        compatibility: "unavailable".to_string(),
+                        reason: "metric-missing".to_string(),
+                        left_evidence: left_capture
+                            .map(|capture| capture.evidence_id.clone())
+                            .unwrap_or_default(),
+                        right_evidence: right_capture
+                            .map(|capture| capture.evidence_id.clone())
+                            .unwrap_or_default(),
+                        delta: None,
+                        delta_reason: None,
+                        unit: unit.clone(),
+                        scope: scope.clone(),
+                        quality: Quality {
+                            detail: "refused".to_string(),
+                            aggregate: "refused".to_string(),
+                            identity: "unknown".to_string(),
+                            baseline: "refused".to_string(),
+                            terminal: "refused".to_string(),
+                        },
+                    });
+                }
+            }
+        }
+    }
+    // Requested ids no pair carries refuse once, unqualified.
+    for id in wanted {
+        let seen = left
+            .samples
+            .iter()
+            .chain(right.samples.iter())
+            .any(|sample| sample.metrics.iter().any(|(name, _, _)| name == id));
+        if !seen {
+            rows.push(Comparison {
+                metric_id: id.clone(),
+                compatibility: "unavailable".to_string(),
+                reason: "metric-missing".to_string(),
+                left_evidence: String::new(),
+                right_evidence: String::new(),
+                delta: None,
+                delta_reason: None,
+                unit: "unknown".to_string(),
+                scope: String::new(),
+                quality: Quality {
+                    detail: "refused".to_string(),
+                    aggregate: "refused".to_string(),
+                    identity: "unknown".to_string(),
+                    baseline: "refused".to_string(),
+                    terminal: "refused".to_string(),
+                },
+            });
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod recorded_tests {
     //! One real comparison across recorded 0.3.0 captures.
