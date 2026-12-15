@@ -748,17 +748,24 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Mint one compare capture directory from the recorded live
-/// session: distinct session id, caller edits, settled terminal
-/// and version-3 seal on request, re-stamped event lines with a
-/// recomputed digest.
-fn mint_compare_capture(
+/// Mint one capture directory from a recorded live session:
+/// distinct session id, caller edits, settled terminal and
+/// version-3 seal on request, re-stamped event lines with a
+/// recomputed digest. Every event line carries the base
+/// session id exactly once; `legacy_stamps` counts the lines
+/// still on the legacy envelope version.
+fn mint_capture_from(
+    base_session: &str,
+    base_events: &str,
+    base_id: &str,
+    legacy_stamps: usize,
+    dir_prefix: &str,
     tag: &str,
     settle: bool,
     seal_v3: bool,
     edit: impl FnOnce(&mut Session),
 ) -> PathBuf {
-    let mut session = parse_session(LIVE_A_SESSION.as_bytes()).expect("base parses");
+    let mut session = parse_session(base_session.as_bytes()).expect("base parses");
     session.session_id = format!("w-{tag}");
     edit(&mut session);
     if settle {
@@ -767,17 +774,15 @@ fn mint_compare_capture(
         session.q_terminal.loss_count = 0;
     }
     assert_eq!(
-        LIVE_A_EVENTS
-            .matches("\"schema_version\":\"0.1.1\"")
-            .count(),
-        6
+        base_events.matches("\"schema_version\":\"0.1.1\"").count(),
+        legacy_stamps
     );
-    let mut events = LIVE_A_EVENTS.replace(
+    let mut events = base_events.replace(
         "\"schema_version\":\"0.1.1\"",
         "\"schema_version\":\"0.3.0\"",
     );
-    assert_eq!(events.matches(LIVE_A_SESSION_ID).count(), 6);
-    events = events.replace(LIVE_A_SESSION_ID, &session.session_id);
+    assert_eq!(events.matches(base_id).count(), events.lines().count());
+    events = events.replace(base_id, &session.session_id);
     session.integrity.events_bytes = events.len() as u64;
     session.integrity.events_sha256 = sha256_hex(events.as_bytes());
     if seal_v3 {
@@ -789,12 +794,34 @@ fn mint_compare_capture(
         session.has_commitment = false;
     }
     let text = encode_session(&session).expect("session encodes");
-    let dir = std::env::temp_dir().join(format!("memveil-compare-{tag}-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("memveil-{dir_prefix}-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("tmpdir");
     std::fs::write(dir.join("session.json"), text).expect("write session");
     std::fs::write(dir.join("events.ndjson"), events).expect("write events");
     dir
+}
+
+/// Mint one compare capture directory from the recorded live
+/// census session.
+fn mint_compare_capture(
+    tag: &str,
+    settle: bool,
+    seal_v3: bool,
+    edit: impl FnOnce(&mut Session),
+) -> PathBuf {
+    mint_capture_from(
+        LIVE_A_SESSION,
+        LIVE_A_EVENTS,
+        LIVE_A_SESSION_ID,
+        6,
+        "compare",
+        tag,
+        settle,
+        seal_v3,
+        edit,
+    )
 }
 
 /// Point-sample state for one side: a mapping row plus its
@@ -1169,4 +1196,366 @@ fn extraction_wrong_sample_never_deltas() {
         !stdout.contains("compatible"),
         "no delta across samples: {stdout}"
     );
+}
+
+// Report --policy CLI exit fixtures (the Step-5 exit table,
+// landing with wiring): each case runs the real binary once
+// against a minted capture directory plus an authored policy
+// file. Captures mint from the recorded mapping session,
+// which already carries inventory fact lines under an
+// available mapping row.
+
+const MAPPING_A_SESSION: &str = include_str!("fixtures/reader/mapping-030-live-a/session.json");
+const MAPPING_A_EVENTS: &str = include_str!("fixtures/reader/mapping-030-live-a/events.ndjson");
+const MAPPING_A_SESSION_ID: &str = "cap-3187342964255213-3072868";
+
+/// Authored scope all report fixtures evaluate under.
+const POLICY_SCOPE: &str = "offline-report-scope";
+/// Profile the recorded mapping row carries.
+const POLICY_PROFILE: &str = "linux-x86_64-7.0-reference";
+
+/// Mint one policy capture directory from the recorded live
+/// mapping session.
+fn mint_policy_capture(
+    tag: &str,
+    settle: bool,
+    seal_v3: bool,
+    edit: impl FnOnce(&mut Session),
+) -> PathBuf {
+    mint_capture_from(
+        MAPPING_A_SESSION,
+        MAPPING_A_EVENTS,
+        MAPPING_A_SESSION_ID,
+        6,
+        "policy",
+        tag,
+        settle,
+        seal_v3,
+        edit,
+    )
+}
+
+/// Mint one recovered capture directory: a checkpoint-shaped
+/// session (unfinalized, checkpoint end, first generation)
+/// written as checkpoint.json with no session.json, sealed
+/// over the prefix events. With `tail`, one extra line rides
+/// past the committed prefix as unverified bytes.
+fn mint_checkpoint_capture(tag: &str, tail: bool) -> PathBuf {
+    let mut session = parse_session(MAPPING_A_SESSION.as_bytes()).expect("base parses");
+    session.session_id = format!("w-{tag}");
+    session.finalized = false;
+    session.has_end_reason = true;
+    session.end_reason = "checkpoint".to_string();
+    session.has_checkpoint_generation = true;
+    session.checkpoint_generation = 1;
+    let mut events = MAPPING_A_EVENTS.replace(
+        "\"schema_version\":\"0.1.1\"",
+        "\"schema_version\":\"0.3.0\"",
+    );
+    events = events.replace(MAPPING_A_SESSION_ID, &session.session_id);
+    session.integrity.events_bytes = events.len() as u64;
+    session.integrity.events_sha256 = sha256_hex(events.as_bytes());
+    session.commitment.version = "3".to_string();
+    let bytes = canonical_commitment(&session).expect("v3 bytes");
+    session.commitment.sealed_sha256 = sha256_hex(bytes.as_bytes());
+    session.has_commitment = true;
+    let text = encode_session(&session).expect("session encodes");
+    let dir = std::env::temp_dir().join(format!("memveil-policy-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("tmpdir");
+    std::fs::write(dir.join("checkpoint.json"), text).expect("write checkpoint");
+    if tail {
+        let first = events.lines().next().expect("prefix line").to_string();
+        events.push_str(&first);
+        events.push('\n');
+    }
+    std::fs::write(dir.join("events.ndjson"), events).expect("write events");
+    dir
+}
+
+/// Write one authored policy file under a scratch directory.
+/// The prefix differs from the capture mint's so a policy file
+/// never wipes a minted capture directory.
+fn write_policy(tag: &str, text: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("memveil-polfile-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("tmpdir");
+    let path = dir.join("policy.json");
+    std::fs::write(&path, text).expect("write policy");
+    path
+}
+
+fn run_report(args: &[String]) -> std::process::Output {
+    Command::new(bin())
+        .arg("report")
+        .args(args)
+        .current_dir(repo_root())
+        .output()
+        .expect("run binary")
+}
+
+fn report_policy_args(
+    dir: &std::path::Path,
+    policy: &std::path::Path,
+    extra: &[&str],
+) -> Vec<String> {
+    let mut args = vec![
+        "--policy".to_string(),
+        policy.to_string_lossy().into_owned(),
+        dir.to_string_lossy().into_owned(),
+    ];
+    args.extend(extra.iter().map(|item| item.to_string()));
+    args
+}
+
+/// Versioned policy forbidding any mapping inventory fact:
+/// the recorded facts seed a proved violation.
+fn violates_policy() -> String {
+    format!(
+        r#"{{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "seeded-violation",
+  "subject_scope": "{POLICY_SCOPE}",
+  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"mapping-inventory-scan": "{POLICY_PROFILE}"}}}},
+  "required_sources": ["mapping-inventory-scan"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-scan",
+      "selector": {{"source_id": "mapping-inventory-scan", "semantics": "inventory"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+    )
+}
+
+/// The seeded violation with its device inventory admitted:
+/// every observed fact rides an exception, so the run reads
+/// an explicitly permitted deviation.
+fn deviates_policy() -> String {
+    format!(
+        r#"{{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "admitted-scan",
+  "subject_scope": "{POLICY_SCOPE}",
+  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"mapping-inventory-scan": "{POLICY_PROFILE}"}}}},
+  "required_sources": ["mapping-inventory-scan"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-scan",
+      "selector": {{"source_id": "mapping-inventory-scan", "semantics": "inventory"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": [
+    {{"exception_id": "admitted-device-scan", "rule_id": "no-unexpected-scan", "field": "peer_class", "values": ["device"], "reason": "admitted device inventory"}}
+  ]
+}}"#
+    )
+}
+
+/// Versioned policy over a source the capture never ran:
+/// the dependent rule stays inconclusive with the source
+/// named, never conforms and never violates.
+fn missing_coverage_policy() -> String {
+    format!(
+        r#"{{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "missing-coverage",
+  "subject_scope": "{POLICY_SCOPE}",
+  "applies_to": {{"platform": "ordinary-linux", "source_profiles": {{"dma-virtio-paths": "{POLICY_PROFILE}"}}}},
+  "required_sources": ["dma-virtio-paths"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {{}},
+  "rules": [
+    {{
+      "rule_id": "no-unexpected-dma",
+      "selector": {{"source_id": "dma-virtio-paths", "semantics": "request"}},
+      "permitted": "allowlisted-only",
+      "limit": {{"window": "capture", "max": "0"}},
+      "obligation": null
+    }}
+  ],
+  "exceptions": []
+}}"#
+    )
+}
+
+// Strict healthy workload pins exit 0 `conforms`.
+//
+// BLOCKED on independently witnessed live route evidence
+// (the Section-4 record owner holds the healthy input):
+// un-ignore at Step 5 beside the recaptured input. A minted
+// capture can never satisfy this pin, so it stays ignored
+// rather than failing through the wiring commits.
+#[test]
+#[ignore]
+fn report_policy_strict_healthy_conforms_exit0() {
+    let dir =
+        std::env::var("MEMVEIL_B8_HEALTHY_DIR").expect("BLOCKED: healthy input arrives at Step 5");
+    let policy = std::env::var("MEMVEIL_B8_HEALTHY_POLICY")
+        .expect("BLOCKED: healthy policy arrives at Step 5");
+    let out = run_report(&report_policy_args(
+        std::path::Path::new(&dir),
+        std::path::Path::new(&policy),
+        &["--strict"],
+    ));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=conforms"),
+        "healthy run conforms: {stdout}"
+    );
+}
+
+// Strict missing-coverage control pins exit 4
+// `inconclusive`, never conforms.
+#[test]
+fn report_policy_strict_missing_coverage_exit4() {
+    let dir = mint_policy_capture("p-missing-strict", true, true, |_| {});
+    let policy = write_policy("p-missing-strict", &missing_coverage_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &["--strict"]));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=inconclusive"),
+        "missing coverage stays inconclusive: {stdout}"
+    );
+    assert!(
+        !stdout.contains("overall=conforms") && !stdout.contains("overall=violates"),
+        "no proved outcome: {stdout}"
+    );
+}
+
+// Non-strict seeded violation pins exit 0 reporting
+// `violates`: the finding shows without the strict flag.
+#[test]
+fn report_policy_nonstrict_seeded_violation_exit0() {
+    let dir = mint_policy_capture("p-violates", true, true, |_| {});
+    let policy = write_policy("p-violates", &violates_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &[]));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=violates") && stdout.contains("no-unexpected-scan"),
+        "violation shown: {stdout}"
+    );
+    let out = run_report(&report_policy_args(&dir, &policy, &["--format", "json"]));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"schema_version\": \"0.3.0\"")
+            && stdout.contains("\"policy_results\"")
+            && stdout.contains("\"violates\""),
+        "JSON exposes the policy field: {stdout}"
+    );
+}
+
+// Non-strict missing coverage pins exit 0 reporting
+// `inconclusive`.
+#[test]
+fn report_policy_nonstrict_missing_coverage_exit0() {
+    let dir = mint_policy_capture("p-missing", true, true, |_| {});
+    let policy = write_policy("p-missing", &missing_coverage_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &[]));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=inconclusive"),
+        "missing coverage shown: {stdout}"
+    );
+}
+
+// Invalid policy or schema pins exit 2 with no report:
+// nothing repaired, nothing guessed.
+#[test]
+fn report_policy_invalid_policy_or_schema_exit2() {
+    let dir = mint_policy_capture("p-invalid", true, true, |_| {});
+    let bad_version = violates_policy().replace("\"0.2.0\"", "\"9.9.9\"");
+    assert_ne!(bad_version, violates_policy());
+    let empty_rules = violates_policy().replace(
+        "\"rules\": [\n    {\n      \"rule_id\": \"no-unexpected-scan\",\n      \"selector\": {\"source_id\": \"mapping-inventory-scan\", \"semantics\": \"inventory\"},\n      \"permitted\": \"allowlisted-only\",\n      \"limit\": {\"window\": \"capture\", \"max\": \"0\"},\n      \"obligation\": null\n    }\n  ]",
+        "\"rules\": []",
+    );
+    assert_ne!(empty_rules, violates_policy());
+    let cases = [
+        ("malformed", "{not json".to_string()),
+        ("bad-version", bad_version),
+        ("empty-rules", empty_rules),
+    ];
+    for (name, text) in &cases {
+        let policy = write_policy(&format!("p-invalid-{name}"), text);
+        let out = run_report(&report_policy_args(&dir, &policy, &[]));
+        assert_eq!(out.status.code(), Some(2), "case {name}");
+        assert!(
+            out.stdout.is_empty(),
+            "no report on invalid policy ({name}): {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("memveil report") && !stderr.contains("unknown option"),
+            "report diagnostic names the policy refusal ({name}): {stderr:?}"
+        );
+    }
+}
+
+// Strict permitted deviation pins exit 0 `deviates_known`.
+#[test]
+fn report_policy_strict_permitted_deviation_exit0() {
+    let dir = mint_policy_capture("p-deviates", true, true, |_| {});
+    let policy = write_policy("p-deviates", &deviates_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &["--strict"]));
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=deviates_known")
+            && stdout.contains("no-unexpected-scan:admitted-device-scan"),
+        "permitted deviation shown: {stdout}"
+    );
+}
+
+// Recovered unfinalized capture plus a policy finding pins
+// exit 4 in both modes: recovery precedes strict violation,
+// and the finding still shows. Both the clean prefix and a
+// prefix with unverified tail bytes behave the same.
+#[test]
+fn report_policy_recovered_finding_exit4_both_modes() {
+    let policy = write_policy("p-recovered", &violates_policy());
+    for tail in [false, true] {
+        let tag = if tail {
+            "p-recovered-tail"
+        } else {
+            "p-recovered-clean"
+        };
+        let dir = mint_checkpoint_capture(tag, tail);
+        for strict in [&[] as &[&str], &["--strict"]] {
+            let mut extra: Vec<&str> = vec!["--allow-partial"];
+            extra.extend(strict.iter().copied());
+            let out = run_report(&report_policy_args(&dir, &policy, &extra));
+            assert_eq!(
+                out.status.code(),
+                Some(4),
+                "tail={tail} strict={}",
+                !strict.is_empty()
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                stdout.contains("overall=violates"),
+                "finding shown past recovery (tail={tail}): {stdout}"
+            );
+        }
+    }
 }
