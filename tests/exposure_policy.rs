@@ -100,6 +100,8 @@ const SEALED_EMPTY_STREAM: &str =
     include_str!("exposure/fixtures/contracts/sealed_empty_stream.json");
 const SEALED_MIXED_PROFILES: &str =
     include_str!("exposure/fixtures/contracts/sealed_mixed_profiles.json");
+const SEALED_MIXED_JOURNAL: &str =
+    include_str!("exposure/fixtures/contracts/sealed_mixed_journal.json");
 const SEALED_DETAIL_DENIED: &str =
     include_str!("exposure/fixtures/contracts/sealed_detail_denied.json");
 const SEALED_EMPTY_DETAIL_DENIED: &str =
@@ -899,11 +901,19 @@ fn bundle_from_snapshot_replays_verified_records() {
     let err = EvalInput::from_snapshot(UNSEALED_SNAPSHOT, SCOPE.to_string())
         .expect_err("unsealed bytes refuse");
     assert!(err.message.contains("unverified"), "{}", err.message);
-    // Mixed run contexts refuse rather than letting the caller
-    // pick a platform or profile.
-    let err = EvalInput::from_snapshot(SEALED_MIXED_PROFILES, SCOPE.to_string())
-        .expect_err("mixed profiles refuse");
-    assert!(err.message.contains("unanimous"), "{}", err.message);
+    // Mixed profiles attest without a unanimous pin; a legacy
+    // policy then refuses the whole input at evaluation entry.
+    let mixed =
+        EvalInput::from_snapshot(SEALED_MIXED_PROFILES, SCOPE.to_string()).expect("mixed admits");
+    let mut legacy = parse_policy_text(&text).expect("parse");
+    legacy.subject_scope = SCOPE.to_string();
+    legacy.platform = "ordinary-linux".to_string();
+    legacy.profile = "synthetic-census-1".to_string();
+    let err = evaluate(&legacy, &mixed).expect_err("legacy refuses mixed input");
+    assert_eq!(
+        err.message,
+        "profile mismatch: legacy policy pins 'synthetic-census-1', input carries no unanimous profile"
+    );
 }
 
 #[test]
@@ -1960,103 +1970,9 @@ fn match_bracket(text: &str, open: usize, open_ch: u8, close_ch: u8) -> usize {
     panic!("unbalanced brackets");
 }
 
-/// Replace the quoted value of a unique pretty key.
-fn set_quoted_once(text: &str, key: &str, value: &str) -> String {
-    let needle = format!("\"{key}\": \"");
-    assert_eq!(text.matches(&needle).count(), 1, "unique key {key}");
-    let at = text.find(&needle).expect("key") + needle.len();
-    let end = text[at..].find('"').expect("closing quote") + at;
-    format!("{}{value}{}", &text[..at], &text[end..])
-}
-
-/// Replace the quoted value of a unique pretty key with null.
-fn set_null_once(text: &str, key: &str) -> String {
-    let needle = format!("\"{key}\": \"");
-    assert_eq!(text.matches(&needle).count(), 1, "unique key {key}");
-    let at = text.find(&needle).expect("key");
-    let open = at + needle.len();
-    let end = text[open..].find('"').expect("closing quote") + open + 1;
-    format!("{}\"{key}\": null{}", &text[..at], &text[end..])
-}
-
 const JOURNAL_PROFILE: &str = "synthetic-journal-1";
 const JOURNAL_PROFILE_FLIP: &str = "synthetic-journal-2";
 const LIFETIMES_PROFILE: &str = "synthetic-lifetimes-1";
-
-/// Mixed-profile journal snapshot, runtime-minted.
-///
-/// RED scaffolding (the committed re-mint lands with the
-/// wiring): the sealed census snapshot gains a journal block
-/// with an agreeing conversion profile, a second coverage row
-/// under a different profile, and an emptied event stream with
-/// recomputed integrity, then re-mints a version-3 commitment
-/// over the combined line.
-fn mixed_journal_snapshot() -> String {
-    let journal = format!(
-        "{{\n      \"profile_id\": \"{JOURNAL_PROFILE}\",\n      \"evidence_class\": \"synthetic\",\n      \"epoch\": \"1\",\n      \"admission_start_ns\": \"1000000000\",\n      \"admission_end_ns\": \"2000000000\",\n      \"admission_start_reason\": null,\n      \"admission_end_reason\": null,\n      \"observation_end_ns\": \"4000000000\",\n      \"callers\": false,\n      \"operation_capacity\": \"4096\",\n      \"nesting_capacity\": \"8\",\n      \"caller_frame_capacity\": \"16\",\n      \"ring_bytes\": \"8388608\",\n      \"closure\": \"unproved\",\n      \"closure_evidence\": null,\n      \"counter_reasons\": {{\"entries\": null, \"exits\": null, \"matched_results\": null, \"unmatched_exits\": null, \"censored\": null, \"operation_exhaustion\": null, \"nesting_exhaustion\": null, \"token_exhaustion\": null, \"ring_drops\": null, \"invalid_records\": null, \"missed_callbacks\": null}},\n      \"counters\": {{\"entries\": \"0\", \"exits\": \"0\", \"matched_results\": \"0\", \"unmatched_exits\": \"0\", \"censored\": \"0\", \"operation_exhaustion\": \"0\", \"nesting_exhaustion\": \"0\", \"token_exhaustion\": \"0\", \"ring_drops\": \"0\", \"invalid_records\": \"0\", \"missed_callbacks\": \"0\"}},\n      \"region_identity\": null,\n      \"region_state\": null,\n      \"state_reason\": \"request_only_source\"\n    }}"
-    );
-    let row = format!(
-        "{{\n          \"source_id\": \"object-lineage\",\n          \"capability\": \"object-lifetimes\",\n          \"profile_id\": \"{LIFETIMES_PROFILE}\",\n          \"subject_id\": \"guest-kernel-allocator\",\n          \"platform_cell\": \"ordinary-linux\",\n          \"address_namespace\": \"session_token\",\n          \"phase\": \"observed\",\n          \"status\": \"available\",\n          \"reason\": \"none\",\n          \"window\": {{\"start_ns\": \"1500000000\", \"end_ns\": \"2500000000\"}},\n          \"quality\": {{\n            \"detail\": {{\"status\": \"partial\", \"loss_count\": null}},\n            \"aggregate\": {{\"status\": \"complete_for_scope\", \"loss_count\": \"0\"}},\n            \"identity\": {{\"status\": \"complete_for_scope\", \"loss_count\": \"0\"}},\n            \"baseline\": {{\"status\": \"complete_for_scope\", \"loss_count\": \"0\"}},\n            \"terminal\": {{\"status\": \"complete_for_scope\", \"loss_count\": \"0\"}}\n          }}\n        }}"
-    );
-    // Empty the event stream first: combined snapshots bind
-    // without fact lines, and the emptied bytes keep the seal
-    // shape minimal.
-    let key = "\"event_lines\": [";
-    assert_eq!(SEALED_SNAPSHOT.matches(key).count(), 1);
-    let at = SEALED_SNAPSHOT.find(key).expect("event lines") + key.len() - 1;
-    let close = match_bracket(SEALED_SNAPSHOT, at, b'[', b']');
-    let mut snapshot = format!(
-        "{}[]{}",
-        &SEALED_SNAPSHOT[..at],
-        &SEALED_SNAPSHOT[close + 1..]
-    );
-    // Recompute integrity over the empty stream.
-    snapshot = set_quoted_once(&snapshot, "events_bytes", "0");
-    snapshot = set_quoted_once(&snapshot, "line_count", "0");
-    snapshot = set_null_once(&snapshot, "first_seq");
-    snapshot = set_null_once(&snapshot, "last_seq");
-    snapshot = set_quoted_once(&snapshot, "events_sha256", &sha256_hex(b""));
-    snapshot = set_quoted_once(&snapshot, "marker", "0");
-    // The fact census key must leave, not zero: a non-exposure
-    // seal census naming it fails closed as stray.
-    let fact_key = ",\n          \"exposure_fact\": \"2\"";
-    assert_eq!(snapshot.matches(fact_key).count(), 1);
-    snapshot = snapshot.replacen(fact_key, "", 1);
-    // Journal block plus an agreeing conversion profile.
-    let anchor = "    \"synthetic\": true,";
-    assert_eq!(snapshot.matches(anchor).count(), 1);
-    snapshot = snapshot.replacen(anchor, &format!("    \"journal\": {journal},\n{anchor}"), 1);
-    let cap_at = snapshot
-        .find("\"conversion_results\"")
-        .expect("conversion cap");
-    let profile_at = snapshot[cap_at..]
-        .find("\"profile_id\": null")
-        .expect("cap profile");
-    let abs = cap_at + profile_at;
-    snapshot = format!(
-        "{}\"profile_id\": \"{JOURNAL_PROFILE}\"{}",
-        &snapshot[..abs],
-        &snapshot[abs + "\"profile_id\": null".len()..]
-    );
-    // Second coverage row under a different profile.
-    let sources_key = "\"sources\": [";
-    assert_eq!(snapshot.matches(sources_key).count(), 1);
-    let sources_at = snapshot.find(sources_key).expect("sources") + sources_key.len() - 1;
-    let sources_close = match_bracket(&snapshot, sources_at, b'[', b']');
-    snapshot = format!(
-        "{},\n        {row}{}",
-        &snapshot[..sources_close],
-        &snapshot[sources_close..]
-    );
-    // Combined line, then the version-3 re-mint.
-    assert_eq!(snapshot.matches("\"schema_version\": \"0.3.2\"").count(), 1);
-    snapshot = snapshot.replacen(
-        "\"schema_version\": \"0.3.2\"",
-        "\"schema_version\": \"0.3.1\"",
-        1,
-    );
-    remint_snapshot_v3(&snapshot)
-}
 
 /// W11: flipping only the journal-bound profile moves only
 /// journal-dependent rule results.
@@ -2065,7 +1981,7 @@ fn mixed_journal_snapshot() -> String {
 /// 0.2.0 document refuses to parse.
 #[test]
 fn policy_per_source_journal_profile_changes_only_dependents() {
-    let snapshot = mixed_journal_snapshot();
+    let snapshot = SEALED_MIXED_JOURNAL.to_string();
     let policy_text = format!(
         r#"{{
   "schema": "policy",
@@ -2168,7 +2084,7 @@ fn policy_per_source_journal_profile_changes_only_dependents() {
 /// RED: no versioned per-source policy form exists.
 #[test]
 fn policy_per_source_missing_binding_dependent_inconclusive() {
-    let snapshot = mixed_journal_snapshot();
+    let snapshot = SEALED_MIXED_JOURNAL.to_string();
     let policy_text = r#"{
   "schema": "policy",
   "schema_version": "0.2.0",
@@ -2227,7 +2143,7 @@ fn policy_per_source_missing_binding_dependent_inconclusive() {
 /// RED: construction still refuses mixed profiles itself.
 #[test]
 fn legacy_policy_mixed_capture_whole_input_refusal() {
-    let snapshot = mixed_journal_snapshot();
+    let snapshot = SEALED_MIXED_JOURNAL.to_string();
     let policy_text = r#"{
   "schema": "policy",
   "schema_version": "0.1.0",
@@ -2286,6 +2202,58 @@ fn policy_v2_form_required_source_without_binding_refuses() {
 }"#;
     let err = parse_policy_text(text).expect_err("unbound required source refuses");
     assert_eq!(err.code, "missing-binding");
+}
+
+/// W15 (code-built arm): the same structural refusal fires
+/// through the model gate on a mutated policy.
+#[test]
+fn policy_v2_form_required_source_without_binding_refuses_code_built() {
+    use memveil::model::policy::validate_policy;
+    let text = r#"{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "w15-code",
+  "subject_scope": "w15-scope",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1", "object-lineage": "synthetic-lifetimes-1"}},
+  "required_sources": ["sharing-census", "object-lineage"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "census-quiet",
+      "selector": {"source_id": "sharing-census", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let mut policy = parse_policy_text(text).expect("bound parses");
+    policy.source_profiles.pop();
+    let err = validate_policy(&policy).expect_err("unbound required source refuses");
+    assert_eq!(err.code, "missing-binding");
+}
+
+/// Shipped example policies keep their legacy form: they
+/// parse as 0.1.0 with no per-source bindings, so no legacy
+/// result changes on any input that evaluates today.
+#[test]
+fn shipped_example_policies_keep_legacy_form() {
+    use memveil::model::policy::validate_policy;
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for name in [
+        "closed-scope.json",
+        "config-deviation.json",
+        "lifecycle-boundary.json",
+    ] {
+        let text = std::fs::read_to_string(root.join("examples/policies").join(name))
+            .expect("example readable");
+        let policy = parse_policy_text(&text).expect("example parses");
+        assert_eq!(policy.form, "0.1.0", "{name} stays legacy");
+        assert!(policy.source_profiles.is_empty(), "{name} binds nothing");
+        validate_policy(&policy).expect("example validates");
+    }
 }
 
 /// Census-plus-traversal snapshot, runtime-minted.

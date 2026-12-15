@@ -19,6 +19,7 @@ use memveil::model::policy::{
 use memveil::platform::policy_reader::{Json, parse_json};
 
 const POLICY_SCHEMA: &str = include_str!("../schemas/policy-v0.1.0.schema.json");
+const POLICY_V2_SCHEMA: &str = include_str!("../schemas/policy-v0.2.0.schema.json");
 const REPORT_SCHEMA: &str = include_str!("../schemas/report-v0.3.0.schema.json");
 
 fn obj<'a>(value: &'a Json, what: &str) -> &'a [(String, Json)] {
@@ -353,6 +354,56 @@ fn policy_schema_mirrors_model_tables() {
         number(field(exc_values_obj, "maxItems", "values"), "values cap"),
         POLICY_MAX_EXCEPTION_VALUES,
         "exception values mirror the model bound"
+    );
+}
+
+#[test]
+fn policy_v2_schema_mirrors_model_tables() {
+    let root = parse_json(POLICY_V2_SCHEMA).expect("v2 schema parses");
+    let props = obj(
+        field(obj(&root, "schema"), "properties", "schema"),
+        "properties",
+    );
+    let applies = field(props, "applies_to", "properties");
+    let applies_obj = obj(applies, "applies");
+    let required = strings(
+        field(applies_obj, "required", "applies"),
+        "applies required",
+    );
+    assert!(required.contains(&"platform".to_string()));
+    assert!(required.contains(&"source_profiles".to_string()));
+    assert!(
+        !required.contains(&"profile".to_string()),
+        "versioned form binds per source, never one pin"
+    );
+    let applies_props = obj(
+        field(applies_obj, "properties", "applies"),
+        "applies properties",
+    );
+    let bindings = field(applies_props, "source_profiles", "applies");
+    let bindings_obj = obj(bindings, "bindings");
+    assert_eq!(
+        number(
+            field(bindings_obj, "maxProperties", "bindings"),
+            "bindings cap"
+        ),
+        POLICY_MAX_SOURCES,
+        "bindings mirror the sources bound"
+    );
+    let names = field(bindings_obj, "propertyNames", "bindings");
+    assert_eq!(
+        sorted(strings(
+            field(obj(names, "names"), "enum", "names"),
+            "bindings enum"
+        )),
+        table(&EXPOSURE_SOURCES),
+        "binding keys mirror the catalog"
+    );
+    let pin = field(bindings_obj, "additionalProperties", "bindings");
+    assert_eq!(
+        number(field(obj(pin, "pin"), "maxLength", "pin"), "pin cap"),
+        MAX_ID_LEN,
+        "binding pins match the opaque bound"
     );
 }
 

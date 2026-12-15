@@ -865,7 +865,7 @@ fn run_compare(args: &[String]) -> std::process::Output {
         .expect("run binary")
 }
 
-fn compare_args(left: &PathBuf, right: &PathBuf, extra: &[&str]) -> Vec<String> {
+fn compare_args(left: &std::path::Path, right: &std::path::Path, extra: &[&str]) -> Vec<String> {
     let mut args = vec![
         left.to_string_lossy().into_owned(),
         right.to_string_lossy().into_owned(),

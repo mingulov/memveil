@@ -71,7 +71,9 @@ use crate::model::exposure::{
     POLICY_RESULTS, PolicyResult, SEMANTICS, WINDOW_CLOCK_DOMAIN, capability_sources, is_opaque_id,
     source_capability,
 };
-use crate::model::policy::{DEFERRED_SELECTOR_FIELDS, Exception, Policy, Rule, validate_policy};
+use crate::model::policy::{
+    DEFERRED_SELECTOR_FIELDS, Exception, POLICY_SCHEMA_VERSION_V2, Policy, Rule, validate_policy,
+};
 use std::collections::{HashMap, HashSet};
 
 /// Evidence ids carried per result; longer lists note the rest.
@@ -251,7 +253,8 @@ pub(crate) struct VerifiedScope {
     sealed: bool,
     settled: bool,
     platform_cell: String,
-    profile: String,
+    profile: Option<String>,
+    source_profiles: Vec<(String, Option<String>)>,
     sources: Vec<(String, ScopeStanding)>,
 }
 
@@ -286,7 +289,8 @@ impl VerifiedScope {
         terminal_loss: Option<u64>,
         finalized: bool,
         platform_cell: String,
-        profile: String,
+        profile: Option<String>,
+        source_profiles: Vec<(String, Option<String>)>,
         sources: Vec<SourceEvidence>,
     ) -> Result<Self, ScopeError> {
         if !CHANNEL_STATUSES.contains(&terminal_status) {
@@ -303,12 +307,42 @@ impl VerifiedScope {
             ("scope_id", scope_id.as_str()),
             ("capture_id", capture_id.as_str()),
             ("platform_cell", platform_cell.as_str()),
-            ("profile", profile.as_str()),
         ] {
             if !is_opaque_id(value) {
                 return Err(ScopeError {
                     message: format!("scope {field} {value:?} is not opaque"),
                 });
+            }
+        }
+        if let Some(pin) = &profile
+            && !is_opaque_id(pin)
+        {
+            return Err(ScopeError {
+                message: format!("scope profile {pin:?} is not opaque"),
+            });
+        }
+        let mut bound: Vec<(String, Option<String>)> = Vec::with_capacity(source_profiles.len());
+        for (source, pin) in &source_profiles {
+            if !EXPOSURE_SOURCES.contains(&source.as_str()) {
+                return Err(ScopeError {
+                    message: format!("binding {source:?} is outside the catalog"),
+                });
+            }
+            if let Some(pin) = pin
+                && !is_opaque_id(pin)
+            {
+                return Err(ScopeError {
+                    message: format!("scope binding {pin:?} is not opaque"),
+                });
+            }
+            match bound.iter().find(|(name, _)| name == source) {
+                Some((_, known)) if *known != *pin => {
+                    return Err(ScopeError {
+                        message: format!("source {source:?} attested contradictory bindings",),
+                    });
+                }
+                Some(_) => {}
+                None => bound.push((source.clone(), pin.clone())),
             }
         }
         let mut resolved: Vec<(String, ScopeStanding)> = Vec::with_capacity(sources.len());
@@ -358,6 +392,7 @@ impl VerifiedScope {
             settled: terminal_status == COMPLETE && terminal_loss == Some(0) && finalized,
             platform_cell,
             profile,
+            source_profiles: bound,
             sources: resolved,
         })
     }
@@ -420,18 +455,22 @@ impl EvalInput {
     /// evaluation: it verifies the seal over the bytes, replays
     /// the fact lines and session objects into records bound to
     /// the snapshot's own capture id, and derives the scope
-    /// (seal, settlement, usability, platform, profile) from the
-    /// same bytes. Unverified bytes refuse: records never bind
-    /// to a seal that did not verify. The session must carry the
-    /// exposure session version: a legacy session with a
-    /// fabricated exposure section is not an exposure capture, so
-    /// it refuses rather than evaluating borrowed rows. Platform
-    /// and profile must be unanimous across coverage rows; a mixed
-    /// run has no single run context, so it refuses rather than
-    /// letting the caller pick one. The only caller input is
-    /// `scope_id`, the policy identity for the evaluation join.
-    /// The snapshot parses twice total: once for the seal, once
-    /// for the combined scope/facts/objects read.
+    /// (seal, settlement, usability, platform, per-source
+    /// profiles) from the same bytes. Unverified bytes refuse:
+    /// records never bind to a seal that did not verify. The
+    /// session must carry an exposure-lineage session version:
+    /// a legacy session with a fabricated exposure section is
+    /// not an exposure capture, so it refuses rather than
+    /// evaluating borrowed rows. The platform must be unanimous across
+    /// coverage rows; a mixed run has no single platform, so it
+    /// refuses rather than letting the caller pick one. Profiles
+    /// bind per source instead: mixed profiles attest with no
+    /// unanimous pin, and the evaluator (not the constructor)
+    /// decides what each policy form can prove on them. The only
+    /// caller input is `scope_id`, the policy identity for the
+    /// evaluation join. The snapshot parses twice total: once
+    /// for the seal, once for the combined scope/facts/objects
+    /// read.
     pub fn from_snapshot(snapshot: &str, scope_id: String) -> Result<Self, ScopeError> {
         let seal = verify_sealed_snapshot(snapshot).map_err(|err| seal_scope_error(&err))?;
         if !seal.verified() {
@@ -441,11 +480,11 @@ impl EvalInput {
         }
         // The bundle reader owns the version gate (between
         // shapes and record content); anything returned here
-        // already carries the exposure session version.
+        // already carries an exposure-lineage session version.
         let bundle = snapshot_bundle_data(snapshot).map_err(|err| seal_scope_error(&err))?;
         let inputs = bundle.inputs;
         let platform_cell = sole_string(&inputs.platforms, "platform_cell")?;
-        let profile = sole_string(&inputs.profiles, "profile")?;
+        let profile = unanimous_string(&inputs.profiles);
         let evidence = inputs
             .sources
             .into_iter()
@@ -460,6 +499,7 @@ impl EvalInput {
             inputs.finalized,
             platform_cell,
             profile,
+            inputs.source_profiles,
             evidence,
         )?;
         let mut facts = Vec::new();
@@ -513,6 +553,72 @@ fn sole_string(values: &[String], what: &str) -> Result<String, ScopeError> {
     Err(ScopeError {
         message: format!("snapshot {what} is not unanimous across coverage rows"),
     })
+}
+
+/// The unanimous value, or `None` when rows disagree or no row
+/// states one: mixed profiles attest without a pin rather
+/// than refusing, and the evaluator decides per policy form.
+fn unanimous_string(values: &[String]) -> Option<String> {
+    if let [only] = values {
+        Some(only.clone())
+    } else {
+        None
+    }
+}
+
+/// Binding-blocked sources for one rule under a versioned policy.
+///
+/// A rule depends on its implied sources plus every required
+/// source; each depended source needs an authored binding and
+/// a matching capture binding. Returns the sorted blocked
+/// list with per-source causes, or `None` when every depended
+/// source binds. Legacy policies skip this gate: their single
+/// pin is checked whole-input at evaluation entry.
+fn binding_blocked(
+    policy: &Policy,
+    input: &EvalInput,
+    implied: &[&str],
+    required: &HashSet<&str>,
+) -> Option<Vec<(String, String)>> {
+    if policy.form != POLICY_SCHEMA_VERSION_V2 {
+        return None;
+    }
+    let mut depended: Vec<&str> = implied.to_vec();
+    depended.extend(required.iter().copied());
+    depended.sort();
+    depended.dedup();
+    let mut blocked = Vec::new();
+    for source in depended {
+        let authored = policy
+            .source_profiles
+            .iter()
+            .find(|(bound, _)| bound == source)
+            .map(|(_, pin)| pin);
+        let Some(pinned) = authored else {
+            blocked.push((source.to_string(), "authored binding missing".to_string()));
+            continue;
+        };
+        match input
+            .scope
+            .source_profiles
+            .iter()
+            .find(|(bound, _)| bound == source)
+        {
+            None => blocked.push((source.to_string(), "capture binding missing".to_string())),
+            Some((_, None)) => {
+                blocked.push((source.to_string(), "ambiguous across rows".to_string()))
+            }
+            Some((_, Some(carried))) if carried != pinned => {
+                blocked.push((source.to_string(), "profile mismatch".to_string()))
+            }
+            Some(_) => {}
+        }
+    }
+    if blocked.is_empty() {
+        None
+    } else {
+        Some(blocked)
+    }
 }
 
 /// Full evaluation: per-rule results plus capture-level notes.
@@ -699,11 +805,27 @@ pub fn evaluate(policy: &Policy, input: &EvalInput) -> Result<Evaluation, EvalEr
             ),
         });
     }
-    if policy.profile != input.scope.profile {
+    // Unanimity moved from construction to here: a legacy
+    // policy pins one profile, so a capture without one
+    // refuses the whole input; versioned policies bind
+    // per-source instead and skip this gate.
+    if policy.form == POLICY_SCHEMA_VERSION_V2 {
+        // Per-rule binding gates below own versioned profile
+        // agreement; nothing whole-input refuses here.
+    } else if let Some(pin) = &input.scope.profile {
+        if policy.profile != *pin {
+            return Err(EvalError {
+                message: format!(
+                    "profile mismatch: policy pins '{}', input carries '{}'",
+                    policy.profile, pin
+                ),
+            });
+        }
+    } else {
         return Err(EvalError {
             message: format!(
-                "profile mismatch: policy pins '{}', input carries '{}'",
-                policy.profile, input.scope.profile
+                "profile mismatch: legacy policy pins '{}', input carries no unanimous profile",
+                policy.profile
             ),
         });
     }
@@ -1296,6 +1418,44 @@ fn eval_fact_rule(
         "gaps and missing overlap: {gaps:?} vs {:?}",
         ctx.missing
     );
+    // Versioned gates precede the ladder: missing required
+    // sources read unavailable before binding is judged, and
+    // a binding-blocked rule suppresses even an observed
+    // violation to inconclusive, with hit counts riding the
+    // reason as disclosure.
+    if policy.form == POLICY_SCHEMA_VERSION_V2 && !ctx.missing.is_empty() {
+        let result = PolicyResult {
+            rule_id: rule.rule_id.clone(),
+            scope_id: policy.subject_scope.clone(),
+            result: "unavailable".to_string(),
+            evidence_ids: Vec::new(),
+            missing_sources: ctx.missing.to_vec(),
+            detail_gaps: gaps.clone(),
+            exceptions_applied: Vec::new(),
+            clock_domain: policy.clock.clone(),
+            reason: unavailable_reason(&rule.rule_id, ctx.missing, &gaps, 0),
+        };
+        return (result, Vec::new());
+    }
+    if let Some(blocked) = binding_blocked(policy, input, &implied, ctx.required) {
+        let details: Vec<String> = blocked
+            .iter()
+            .map(|(source, cause)| format!("binding blocked for '{source}' ({cause})"))
+            .collect();
+        let hits_note = unexpected_suffix(unexpected.len(), rule.limit_max);
+        let result = PolicyResult {
+            rule_id: rule.rule_id.clone(),
+            scope_id: policy.subject_scope.clone(),
+            result: "inconclusive".to_string(),
+            evidence_ids: Vec::new(),
+            missing_sources: ctx.missing.to_vec(),
+            detail_gaps: gaps.clone(),
+            exceptions_applied: Vec::new(),
+            clock_domain: policy.clock.clone(),
+            reason: inconclusive_reason(&rule.rule_id, details, &gaps, 0, &hits_note),
+        };
+        return (result, Vec::new());
+    }
     let outcome = if unexpected.len() as u64 > rule.limit_max {
         "violates"
     } else if !ctx.missing.is_empty() {
@@ -1707,6 +1867,43 @@ fn eval_obligation_rule(
         ctx.missing
     );
     let hits = nonconforming.len() as u64 + unreportable;
+    // Versioned gates precede the ladder, mirroring the fact
+    // path: missing required sources read unavailable before
+    // binding is judged, and a binding-blocked rule suppresses
+    // even an observed violation to inconclusive.
+    if policy.form == POLICY_SCHEMA_VERSION_V2 && !ctx.missing.is_empty() {
+        let result = PolicyResult {
+            rule_id: rule.rule_id.clone(),
+            scope_id: policy.subject_scope.clone(),
+            result: "unavailable".to_string(),
+            evidence_ids: Vec::new(),
+            missing_sources: ctx.missing.to_vec(),
+            detail_gaps: gaps.clone(),
+            exceptions_applied: Vec::new(),
+            clock_domain: policy.clock.clone(),
+            reason: unavailable_reason(&rule.rule_id, ctx.missing, &gaps, unreportable),
+        };
+        return (result, Vec::new());
+    }
+    if let Some(blocked) = binding_blocked(policy, input, &implied, ctx.required) {
+        let details: Vec<String> = blocked
+            .iter()
+            .map(|(source, cause)| format!("binding blocked for '{source}' ({cause})"))
+            .collect();
+        let hits_note = obligation_hits_suffix(hits, &obligation.status, rule.limit_max);
+        let result = PolicyResult {
+            rule_id: rule.rule_id.clone(),
+            scope_id: policy.subject_scope.clone(),
+            result: "inconclusive".to_string(),
+            evidence_ids: Vec::new(),
+            missing_sources: ctx.missing.to_vec(),
+            detail_gaps: gaps.clone(),
+            exceptions_applied: Vec::new(),
+            clock_domain: policy.clock.clone(),
+            reason: inconclusive_reason(&rule.rule_id, details, &gaps, unreportable, &hits_note),
+        };
+        return (result, Vec::new());
+    }
     let outcome = if hits > rule.limit_max {
         "violates"
     } else if !ctx.missing.is_empty() {

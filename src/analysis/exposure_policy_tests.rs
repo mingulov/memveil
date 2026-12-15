@@ -128,7 +128,11 @@ fn scope_bundle_detail(
         Some(0),
         true,
         "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
+        Some("synthetic-offline".to_string()),
+        usable
+            .iter()
+            .map(|(s, _, _)| (s.to_string(), Some("synthetic-offline".to_string())))
+            .collect(),
         usable
             .iter()
             .map(|(s, usable, detail)| evidence_full(s, *usable, *detail))
@@ -151,13 +155,242 @@ fn scope_bundle(sealed: bool, settled: bool, usable: &[(&str, bool)]) -> Verifie
         Some(0),
         true,
         "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
+        Some("synthetic-offline".to_string()),
+        usable
+            .iter()
+            .map(|(s, _)| (s.to_string(), Some("synthetic-offline".to_string())))
+            .collect(),
         usable
             .iter()
             .map(|(s, usable)| evidence(s, *usable))
             .collect(),
     )
     .expect("fixture scope attests")
+}
+
+/// Mixed-profile scope: per-source pins with no unanimous
+/// profile, for versioned-policy and legacy-refusal tests.
+fn mixed_profile_scope(pins: &[(&str, Option<&str>)]) -> VerifiedScope {
+    VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        &seal_report(true),
+        "complete_for_scope",
+        Some(0),
+        true,
+        "ordinary-linux".to_string(),
+        None,
+        pins.iter()
+            .map(|(s, pin)| (s.to_string(), pin.map(|pin| pin.to_string())))
+            .collect(),
+        pins.iter().map(|(s, _)| evidence(s, true)).collect(),
+    )
+    .expect("mixed scope attests")
+}
+
+/// A mixed unit scope refuses legacy policies with the frozen
+/// whole-input message and binds versioned policies
+/// per-source: the matched rule conforms while the mismatched
+/// rule reads inconclusive with its cause named.
+#[test]
+fn mixed_unit_scope_binds_per_source() {
+    let scope = mixed_profile_scope(&[
+        ("sharing-census", Some("synthetic-census-1")),
+        (SOURCE, Some("synthetic-offline")),
+    ]);
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![],
+    };
+    let mut legacy = census_absence_policy("synthetic-census-1");
+    legacy.subject_scope = SCOPE.to_string();
+    let err = evaluate(&legacy, &input).expect_err("legacy refuses mixed scope");
+    assert_eq!(
+        err.message,
+        "profile mismatch: legacy policy pins 'synthetic-census-1', input carries no unanimous profile"
+    );
+    let text = r#"{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "mixed-unit",
+  "subject_scope": "virtio-queue-lifetimes",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1", "dma-virtio-paths": "wrong-profile"}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "census-quiet",
+      "selector": {"source_id": "sharing-census", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    },
+    {
+      "rule_id": "dma-quiet",
+      "selector": {"source_id": "dma-virtio-paths", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let versioned = parse_policy_text(text).expect("0.2.0 parses");
+    let out = evaluate(&versioned, &input).expect("versioned evaluates");
+    let census = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-quiet")
+        .expect("census rule");
+    assert_eq!(census.result, "conforms");
+    let dma = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "dma-quiet")
+        .expect("dma rule");
+    assert_eq!(dma.result, "inconclusive");
+    assert!(
+        dma.reason
+            .contains("binding blocked for 'dma-virtio-paths' (profile mismatch)"),
+        "mismatch named: {}",
+        dma.reason
+    );
+}
+
+/// The remaining binding causes: a capture without the
+/// depended source blocks for a missing capture binding, and
+/// a source ambiguous across rows blocks for ambiguity.
+#[test]
+fn binding_blocked_missing_and_ambiguous_causes() {
+    let text = r#"{
+  "schema": "policy",
+  "schema_version": "0.2.0",
+  "policy_id": "binding-causes",
+  "subject_scope": "virtio-queue-lifetimes",
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"sharing-census": "synthetic-census-1", "conversion-requests": "synthetic-journal-1"}},
+  "required_sources": ["sharing-census"],
+  "clock": "guest_monotonic_active",
+  "role_bindings": {},
+  "rules": [
+    {
+      "rule_id": "journal-quiet",
+      "selector": {"source_id": "conversion-requests"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    },
+    {
+      "rule_id": "census-quiet",
+      "selector": {"source_id": "sharing-census", "semantics": "request"},
+      "permitted": "allowlisted-only",
+      "limit": {"window": "capture", "max": "0"},
+      "obligation": null
+    }
+  ],
+  "exceptions": []
+}"#;
+    let policy = parse_policy_text(text).expect("0.2.0 parses");
+    // Usable evidence without a capture binding (a row that
+    // states no profile): the journal-dependent rule blocks
+    // for a missing capture binding.
+    let scope = VerifiedScope::attest(
+        SCOPE.to_string(),
+        CAPTURE.to_string(),
+        &seal_report(true),
+        "complete_for_scope",
+        Some(0),
+        true,
+        "ordinary-linux".to_string(),
+        Some("synthetic-census-1".to_string()),
+        vec![(
+            "sharing-census".to_string(),
+            Some("synthetic-census-1".to_string()),
+        )],
+        vec![
+            evidence("sharing-census", true),
+            evidence("conversion-requests", true),
+        ],
+    )
+    .expect("binding-less evidence attests");
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let journal = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "journal-quiet")
+        .expect("journal rule");
+    assert_eq!(journal.result, "inconclusive");
+    assert!(
+        journal
+            .reason
+            .contains("binding blocked for 'conversion-requests' (capture binding missing)"),
+        "missing capture binding named: {}",
+        journal.reason
+    );
+    // Census ambiguous across rows: the census rule blocks for
+    // ambiguity instead of conforming.
+    let scope = mixed_profile_scope(&[
+        ("sharing-census", None),
+        ("conversion-requests", Some("synthetic-journal-1")),
+    ]);
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let census = out
+        .results
+        .iter()
+        .find(|result| result.rule_id == "census-quiet")
+        .expect("census rule");
+    assert_eq!(census.result, "inconclusive");
+    assert!(
+        census
+            .reason
+            .contains("binding blocked for 'sharing-census' (ambiguous across rows)"),
+        "ambiguity named: {}",
+        census.reason
+    );
+}
+
+/// A binding-blocked obligation suppresses an observed status
+/// miss to inconclusive, with the cause named and the miss
+/// disclosed.
+#[test]
+fn binding_blocked_obligation_suppresses_status_miss() {
+    use crate::model::policy::POLICY_SCHEMA_VERSION_V2;
+    let mut policy = obligation_policy(SOURCE, "queue", "live", None, 0);
+    policy.form = POLICY_SCHEMA_VERSION_V2.to_string();
+    policy.profile = String::new();
+    policy.source_profiles = vec![(SOURCE.to_string(), "wrong-profile".to_string())];
+    let scope = mixed_profile_scope(&[(SOURCE, Some("synthetic-offline"))]);
+    let input = EvalInput {
+        scope,
+        facts: vec![],
+        objects: vec![object("tok-miss", "created")],
+    };
+    let out = evaluate(&policy, &input).expect("evaluate");
+    let result = only(&out.results);
+    assert_eq!(result.result, "inconclusive");
+    assert!(
+        result
+            .reason
+            .contains("binding blocked for 'dma-virtio-paths' (profile mismatch)"),
+        "mismatch named: {}",
+        result.reason
+    );
+    assert!(
+        result.reason.contains("1 missing 'live'"),
+        "miss disclosed: {}",
+        result.reason
+    );
 }
 
 fn input_bundle(
@@ -184,7 +417,8 @@ fn other_cell_scope(platform: &str, profile: &str) -> VerifiedScope {
         Some(0),
         true,
         platform.to_string(),
-        profile.to_string(),
+        Some(profile.to_string()),
+        vec![(SOURCE.to_string(), Some(profile.to_string()))],
         vec![evidence(SOURCE, true)],
     )
     .expect("variant scope attests")
@@ -463,7 +697,8 @@ fn spillover_leg_known_zero_without_policy_settlement() {
         None,
         true,
         "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
+        Some("synthetic-offline".to_string()),
+        vec![(SOURCE.to_string(), Some("synthetic-offline".to_string()))],
         vec![evidence(SOURCE, true)],
     )
     .expect("spillover scope attests");
@@ -1375,7 +1610,8 @@ fn scope_attestation_refuses_incoherence() {
             Some(0),
             true,
             "ordinary-linux".to_string(),
-            "synthetic-offline".to_string(),
+            Some("synthetic-offline".to_string()),
+            vec![(SOURCE.to_string(), Some("synthetic-offline".to_string()))],
             vec![evidence(SOURCE, true)],
         )
     };
@@ -1391,7 +1627,8 @@ fn scope_attestation_refuses_incoherence() {
             Some(0),
             true,
             "ordinary-linux".to_string(),
-            "synthetic-offline".to_string(),
+            Some("synthetic-offline".to_string()),
+            vec![],
             vec![],
         )
         .is_err()
@@ -1407,7 +1644,8 @@ fn scope_attestation_refuses_incoherence() {
             Some(0),
             true,
             "ordinary-linux".to_string(),
-            "synthetic-offline".to_string(),
+            Some("synthetic-offline".to_string()),
+            vec![],
             vec![evidence("unknown-source", true)],
         )
         .is_err()
@@ -1421,7 +1659,8 @@ fn scope_attestation_refuses_incoherence() {
         Some(0),
         true,
         "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
+        Some("synthetic-offline".to_string()),
+        vec![(SOURCE.to_string(), Some("synthetic-offline".to_string()))],
         vec![evidence(SOURCE, true), evidence(SOURCE, false)],
     );
     assert!(dupe.is_err());
@@ -1437,7 +1676,8 @@ fn scope_attestation_refuses_incoherence() {
         Some(0),
         true,
         "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
+        Some("synthetic-offline".to_string()),
+        vec![(SOURCE.to_string(), Some("synthetic-offline".to_string()))],
         vec![evidence(SOURCE, true)],
     )
     .expect("weaker scopes attest");
@@ -1467,7 +1707,8 @@ fn not_applicable_terminal_attests_unsettled() {
         Some(0),
         true,
         "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
+        Some("synthetic-offline".to_string()),
+        vec![(SOURCE.to_string(), Some("synthetic-offline".to_string()))],
         vec![evidence(SOURCE, true)],
     )
     .expect("not-applicable attests");
@@ -1502,7 +1743,8 @@ fn scope_mismatch_refuses() {
         Some(0),
         true,
         "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
+        Some("synthetic-offline".to_string()),
+        vec![(SOURCE.to_string(), Some("synthetic-offline".to_string()))],
         vec![evidence(SOURCE, true)],
     )
     .expect("variant scope attests");
@@ -2042,7 +2284,8 @@ fn control_characters_refuse_before_reasons_render() {
             Some(0),
             true,
             "ordinary-linux".to_string(),
-            "synthetic-offline".to_string(),
+            Some("synthetic-offline".to_string()),
+            vec![],
             vec![],
         )
         .is_err()
@@ -2284,6 +2527,7 @@ fn eval_input_from(path: &Path) -> EvalInput {
             }
         })
         .collect();
+    let profile_pin = text(field(top, "profile", &what), "profile").to_string();
     EvalInput {
         scope: VerifiedScope::attest(
             text(field(top, "scope_id", &what), "scope_id").to_string(),
@@ -2293,7 +2537,17 @@ fn eval_input_from(path: &Path) -> EvalInput {
             loss(field(top, "terminal_loss", &what), "terminal loss"),
             flag(field(top, "finalized", &what), "finalized"),
             text(field(top, "platform_cell", &what), "platform").to_string(),
-            text(field(top, "profile", &what), "profile").to_string(),
+            Some(profile_pin.clone()),
+            items(field(top, "sources", &what), "sources")
+                .iter()
+                .map(|entry| {
+                    let e = obj(entry, "source");
+                    (
+                        text(field(e, "source", &what), "source").to_string(),
+                        Some(profile_pin.clone()),
+                    )
+                })
+                .collect(),
             items(field(top, "sources", &what), "sources")
                 .iter()
                 .map(|entry| {
@@ -3202,7 +3456,8 @@ fn terminal_loss_blocks_settlement() {
             loss,
             true,
             "ordinary-linux".to_string(),
-            "synthetic-offline".to_string(),
+            Some("synthetic-offline".to_string()),
+            vec![(SOURCE.to_string(), Some("synthetic-offline".to_string()))],
             vec![evidence(SOURCE, true)],
         )
         .expect("lossy terminal attests");
@@ -3561,7 +3816,8 @@ fn contradictory_detail_claims_refuse() {
         Some(0),
         true,
         "ordinary-linux".to_string(),
-        "synthetic-offline".to_string(),
+        Some("synthetic-offline".to_string()),
+        vec![(SOURCE.to_string(), Some("synthetic-offline".to_string()))],
         vec![SourceEvidence {
             source: SOURCE.to_string(),
             evidence: RequiredSourceEvidence {
@@ -3826,7 +4082,11 @@ fn scope_from_recorded(text: &str) -> VerifiedScope {
         loss,
         session.finalized,
         coverage.platform_cell.clone(),
-        coverage.profile_id.clone(),
+        Some(coverage.profile_id.clone()),
+        vec![(
+            "sharing-census".to_string(),
+            Some(coverage.profile_id.clone()),
+        )],
         vec![SourceEvidence {
             source: "sharing-census".to_string(),
             evidence: RequiredSourceEvidence {
@@ -3861,7 +4121,7 @@ fn recorded_census_policy_readback() {
         assert_eq!(scope.settled, settled, "settlement follows the terminal");
         let mut policy = parse_policy_text(CENSUS_CLOSED_POLICY).expect("parse");
         policy.platform = scope.platform_cell.clone();
-        policy.profile = scope.profile.clone();
+        policy.profile = scope.profile.clone().expect("recorded pin");
         let input = EvalInput {
             scope,
             facts: vec![],

@@ -420,6 +420,8 @@ EXPOSURE_CONTRACT = "exposure"
 LEGACY_CONTRACT = "legacy"
 EXPOSURE_SESSION_VERSION = "0.3.0"
 EXPOSURE_SESSION_VERSION_V3 = "0.3.2"
+COMBINED_SESSION_VERSION = "0.3.1"
+COMBINED_SESSION_VERSION_V3 = "0.3.3"
 LEGACY_SESSION_VERSIONS = ("0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5",
                            "0.1.6", "0.1.7")
 LEGACY_LINE_VERSIONS = ("0.1.1", "0.1.2")
@@ -430,7 +432,8 @@ def snapshot_contract(session):
     """The event-line contract a session selects, or None when unknown.
 
     A 0.3.0 or 0.3.2 session selects the exposure contract; a
-    0.1.x session selects the legacy contract. The seal validates
+    0.1.x or combined 0.3.1/0.3.3 session selects the legacy
+    contract. The seal validates
     every line under the session's contract, so legacy captures
     verify under legacy rules while 0.3.0 lines keep the new
     checks, and neither side admits the other's version. Event
@@ -439,7 +442,8 @@ def snapshot_contract(session):
     version = session.get("schema_version")
     if version in (EXPOSURE_SESSION_VERSION, EXPOSURE_SESSION_VERSION_V3):
         return EXPOSURE_CONTRACT
-    if version in LEGACY_SESSION_VERSIONS:
+    if version in LEGACY_SESSION_VERSIONS + (COMBINED_SESSION_VERSION,
+                                              COMBINED_SESSION_VERSION_V3):
         return LEGACY_CONTRACT
     return None
 
@@ -1754,7 +1758,9 @@ def require_exposure_version(session):
     exposure capture, however its own seal verifies.
     """
     if session.get("schema_version") not in (EXPOSURE_SESSION_VERSION,
-                                             EXPOSURE_SESSION_VERSION_V3):
+                                             EXPOSURE_SESSION_VERSION_V3,
+                                             COMBINED_SESSION_VERSION,
+                                             COMBINED_SESSION_VERSION_V3):
         raise ValueError("snapshot is not the exposure session version")
 
 
@@ -3084,6 +3090,13 @@ def test_filtered_session_keeps_legacy_contract():
     assert snapshot_contract(filtered["session"]) == "legacy"
     assert seal_verified(filtered), \
         "0.1.5 keeps the legacy contract"
+
+
+def test_combined_session_selects_legacy_contract_and_binds():
+    mixed = load("sealed_mixed_journal.json")
+    assert snapshot_contract(mixed["session"]) == "legacy"
+    require_exposure_version(mixed["session"])
+    assert seal_verified(mixed), "combined bundle verifies"
 
 
 def test_unknown_session_contract_refuses():

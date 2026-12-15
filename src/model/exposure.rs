@@ -32,6 +32,13 @@ pub fn is_exposure_version(version: &str) -> bool {
         || version == super::session::SESSION_SCHEMA_VERSION_EXPOSURE_V3
 }
 
+/// True on the combined journal-plus-exposure session lines:
+/// these carry a journal block beside exposure rows.
+pub fn is_combined_version(version: &str) -> bool {
+    version == super::session::SESSION_SCHEMA_VERSION_COMBINED
+        || version == super::session::SESSION_SCHEMA_VERSION_COMBINED_V3
+}
+
 /// Live objects per inventory scan.
 pub const MAX_OBJECTS: u64 = 65_536;
 /// Reference edges per inventory scan.

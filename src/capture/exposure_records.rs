@@ -21,8 +21,8 @@
 use crate::model::encode::canonical_commitment;
 use crate::model::exposure::{
     CHANNELS, ChannelQuality, CoverageSource, DETAIL, ExpectedBoundary, ExposureFact,
-    ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_correlation,
-    is_exposure_version, is_measurement, is_opaque_id,
+    ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_combined_version,
+    is_correlation, is_exposure_version, is_measurement, is_opaque_id,
 };
 use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
 use crate::model::session::{
@@ -3369,6 +3369,10 @@ fn fold_source_evidence(
     }
 }
 
+/// Catalog source with no coverage row: its capture-side
+/// binding source is the journal block profile.
+pub const JOURNAL_BOUND_SOURCE: &str = "conversion-requests";
+
 /// Scope inputs read from a snapshot in one parse: the session
 /// id and version, the terminal status, capture finalization,
 /// per-source evidence folded worst-first exactly like
@@ -3389,6 +3393,11 @@ pub struct ScopeInputs {
     pub finalized: bool,
     /// Per-source evidence in first-encounter order.
     pub sources: Vec<(String, RequiredSourceEvidence)>,
+    /// Per-source profile bindings in source-id order: the
+    /// unanimous row profile, or `None` when rows disagree.
+    /// The journal-bound source binds from the journal block
+    /// and its conversion capability profile instead of rows.
+    pub source_profiles: Vec<(String, Option<String>)>,
     /// Distinct row platform cells in encounter order.
     pub platforms: Vec<String>,
     /// Distinct row profiles in encounter order.
@@ -3505,6 +3514,7 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
     let mut platform_seen: HashSet<&str> = HashSet::new();
     let mut profiles: Vec<String> = Vec::new();
     let mut profile_seen: HashSet<&str> = HashSet::new();
+    let mut bound: HashMap<&str, Option<String>> = HashMap::new();
     for entry in entries {
         let JsonValue::Object(fields) = entry else {
             continue;
@@ -3512,6 +3522,12 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
         let Some(JsonValue::Str(id)) = find_field(fields, "source_id") else {
             continue;
         };
+        // The journal-bound source has no coverage row: its
+        // binding comes from the journal block below, so rows
+        // naming it are ignored rather than folded.
+        if id.as_str() == JOURNAL_BOUND_SOURCE {
+            continue;
+        }
         if !folds.contains_key(id.as_str()) {
             order.push(id.clone());
             folds.insert(id.as_str(), SourceFold::default());
@@ -3522,10 +3538,20 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
         {
             platforms.push(cell.clone());
         }
-        if let Some(JsonValue::Str(profile)) = find_field(fields, "profile_id")
-            && profile_seen.insert(profile.as_str())
-        {
-            profiles.push(profile.clone());
+        if let Some(JsonValue::Str(profile)) = find_field(fields, "profile_id") {
+            if profile_seen.insert(profile.as_str()) {
+                profiles.push(profile.clone());
+            }
+            match bound.get_mut(id.as_str()) {
+                None => {
+                    bound.insert(id.as_str(), Some(profile.clone()));
+                }
+                Some(slot) => {
+                    if slot.as_deref() != Some(profile.as_str()) {
+                        *slot = None;
+                    }
+                }
+            }
         }
     }
     // Per-source evidence settles through the shared core, so
@@ -3547,6 +3573,52 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
             },
         ));
     }
+    // Per-source bindings in source-id order: rows bind
+    // unanimously per source, conflicts bind nothing.
+    let mut source_profiles: Vec<(String, Option<String>)> = bound
+        .into_iter()
+        .map(|(id, pin)| (id.to_string(), pin))
+        .collect();
+    // The journal-bound source binds from the journal block
+    // profile, which the conversion capability profile must
+    // agree with; a missing or unequal capability profile
+    // makes the binding ambiguous. Its evidence is present
+    // but never detail-complete: no journal closure proof
+    // exists.
+    if let Some(JsonValue::Object(journal)) = find_field(session, "journal") {
+        let block = match find_field(journal, "profile_id") {
+            Some(JsonValue::Str(profile)) => Some(profile.as_str()),
+            _ => None,
+        };
+        let capability = find_field(session, "capabilities")
+            .and_then(|caps| match caps {
+                JsonValue::Object(block) => find_field(block, "conversion_results"),
+                _ => None,
+            })
+            .and_then(|results| match results {
+                JsonValue::Object(block) => find_field(block, "profile_id"),
+                _ => None,
+            })
+            .and_then(|pin| match pin {
+                JsonValue::Str(pin) => Some(pin.as_str()),
+                _ => None,
+            });
+        let pin = match (block, capability) {
+            (Some(pinned), Some(agreed)) if pinned == agreed => Some(pinned.to_string()),
+            _ => None,
+        };
+        source_profiles.push((JOURNAL_BOUND_SOURCE.to_string(), pin));
+        sources.push((
+            JOURNAL_BOUND_SOURCE.to_string(),
+            RequiredSourceEvidence {
+                present: true,
+                status: "available".to_string(),
+                quality_usable: true,
+                detail_complete: false,
+            },
+        ));
+    }
+    source_profiles.sort();
     Ok(UngatedScope {
         inputs: ScopeInputs {
             session_id,
@@ -3555,6 +3627,7 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
             terminal_loss,
             finalized,
             sources,
+            source_profiles,
             platforms,
             profiles,
         },
@@ -3670,8 +3743,11 @@ pub fn snapshot_bundle_data(text: &str) -> Result<BundleData, SealError> {
     // The version gate sits between session/scope shapes and
     // record content: a legacy bundle refuses here whatever
     // its facts and objects carry, matching the oracle order
-    // (seal, shapes, version, content).
-    if !is_exposure_version(&shaped.inputs.session_version) {
+    // (seal, shapes, version, content). Combined sessions pass:
+    // their journal block binds the journal-bound source.
+    let admitted = is_exposure_version(&shaped.inputs.session_version)
+        || is_combined_version(&shaped.inputs.session_version);
+    if !admitted {
         return Err(SealError::new(
             "version",
             format!(
