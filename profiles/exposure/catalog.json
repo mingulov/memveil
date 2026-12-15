@@ -124,8 +124,7 @@
       "exit": 3,
       "reason": "Parses; refuses as having no record channel until the adapter ships.",
       "applies_to": [
-        "object-lifetimes",
-        "host-interfaces"
+        "object-lifetimes"
       ]
     }
   },

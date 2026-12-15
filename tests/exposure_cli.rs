@@ -208,12 +208,12 @@ fn shipped_shared_buffers_selects_cleanly() {
     expect_selected(&outcome, &["shared-buffers"], false, None);
 }
 
-// case: mixed-ordinary-planned
+// case: mixed-ordinary-host
 #[test]
-fn mixed_ordinary_planned_keeps_hook_then_refuses_channel() {
+fn mixed_ordinary_host_selects_with_hook() {
     let outcome =
         resolve_cli_selection(&request(Some("attempt-trace,host-interfaces"), None, false));
-    expect_channel_refusal(&outcome, &["attempt-trace", "host-interfaces"], true);
+    expect_selected(&outcome, &["attempt-trace", "host-interfaces"], true, None);
 }
 
 // case: census-selected
@@ -286,16 +286,26 @@ fn mixed_ordinary_context_selects_with_hook() {
     expect_selected(&outcome, &["attempt-trace", "exposure-context"], true, None);
 }
 
+// case: host-selected
 #[test]
-fn every_unwired_channel_refuses_channel_less() {
-    // host-interfaces is the last unwired id; the loop
-    // retired with the buffers flip, and the next batch
-    // restores iteration when it ships this adapter.
-    let id = "host-interfaces";
-    let outcome = resolve_cli_selection(&request(Some(id), None, false));
-    assert_eq!(outcome.exit, memveil::cli::compare::EXIT_REFUSAL);
-    assert_eq!(outcome.reason.as_deref(), Some("no-record-channel"));
-    assert_eq!(outcome.selected, vec![id.to_string()]);
+fn shipped_host_selects_cleanly() {
+    // host-interfaces shipped its adapter: every planned
+    // id selects cleanly now, and the unwired loop it once
+    // pinned retires with no unwired id left.
+    let outcome = resolve_cli_selection(&request(Some("host-interfaces"), None, false));
+    expect_selected(&outcome, &["host-interfaces"], false, None);
+    for id in [
+        "census",
+        "object-lifetimes",
+        "dma-paths",
+        "shared-buffers",
+        "host-interfaces",
+        "mapping-inventory",
+        "exposure-context",
+    ] {
+        let outcome = resolve_cli_selection(&request(Some(id), None, false));
+        expect_selected(&outcome, &[id], false, None);
+    }
 }
 
 // case: bad-list-empty-item

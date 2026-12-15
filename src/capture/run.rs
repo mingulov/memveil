@@ -29,6 +29,10 @@ use super::buffers::{
 use super::collector::{Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult};
 use super::dma::NativeDma;
 use super::dma::{DMA_PROFILE_NOT_ADMITTED, dma_preflight};
+use super::host::{
+    HostDispatch, HostReadiness, HostRuntimeEvidence, NativeHost, admit_host,
+    fix_for_host_discovery, gather_host_evidence, host_loader_for_bin, host_preflight,
+};
 use super::journal_admission::{
     JournalDispatch, JournalReadiness, admit_journal, fix_for_discovery, gather_journal_evidence,
 };
@@ -44,10 +48,11 @@ use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal}
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
-    CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, ORDINARY_CAPABILITIES, is_adapter_shipped,
-    is_ordinary_capability, is_planned_capability, split_capability_items,
+    CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY,
+    CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, ORDINARY_CAPABILITIES,
+    is_adapter_shipped, is_ordinary_capability, is_planned_capability, split_capability_items,
 };
+use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::EvidenceItem;
 use crate::model::validate::check_opaque_id;
@@ -60,6 +65,7 @@ use crate::platform::evidence::{
     topology_matches,
 };
 use crate::platform::hash::sha256_hex;
+use crate::platform::host_profile::discover_host_binding;
 use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{GateVerdict, kernel_gate, remedy_for};
 use crate::platform::narrow::{
@@ -138,6 +144,12 @@ pub struct RecordOptions {
     pub has_journal_profile: bool,
     /// True when bounded journal caller processing is requested.
     pub journal_callers: bool,
+    /// Explicit host object path.
+    pub host_object: String,
+    /// Explicit host-leg profile id or path.
+    pub host_profile: String,
+    /// True when --host-profile was passed.
+    pub has_host_profile: bool,
     /// Requested capabilities list.
     pub capabilities: String,
     /// Device selector.
@@ -167,6 +179,9 @@ impl Default for RecordOptions {
             journal_profile: String::new(),
             has_journal_profile: false,
             journal_callers: false,
+            host_object: String::new(),
+            host_profile: String::new(),
+            has_host_profile: false,
             capabilities: String::new(),
             device: String::new(),
             has_device: false,
@@ -455,18 +470,32 @@ pub fn unwired_caps(caps: &[String]) -> Vec<String> {
 /// (never the opt-in journal); everything else follows the frozen
 /// journal selection contract: duplicates, unknown ids, journal
 /// options without the journal, and a device filter on a
-/// journal-only request refuse.
+/// journal-only request refuse. Host options without
+/// host-interfaces refuse by the same shape.
 pub fn collection_selection(
     capabilities: &str,
     callers: bool,
     device: bool,
     journal_object: bool,
+    host_options: bool,
 ) -> Result<JournalSelection, crate::model::validate::ValidationError> {
     let mut selected = capabilities.to_string();
     if selected == "all" {
         selected = ORDINARY_CAPABILITIES.join(",");
     }
-    select_journal(&selected, callers, device, journal_object)
+    let selection = select_journal(&selected, callers, device, journal_object)?;
+    if host_options {
+        let host = split_capability_items(&selected)
+            .map(|items| items.iter().any(|item| item == CAP_HOST_INTERFACES))
+            .unwrap_or(false);
+        if !host {
+            return Err(crate::model::validate::ValidationError::new(
+                "host option",
+                "requires host-interfaces",
+            ));
+        }
+    }
+    Ok(selection)
 }
 
 /// Parse requested capabilities in order.
@@ -1588,6 +1617,13 @@ pub fn decide_record(
         if cap == CAP_CONVERSION_JOURNAL {
             return refuse_scan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
         }
+        // The ordinary decision never admits host: the
+        // host-only path owns host-interfaces end to end,
+        // so a direct call refuses closed with the binding
+        // code instead of judging half a row.
+        if cap == CAP_HOST_INTERFACES {
+            return refuse_scan(HOST_PROFILE_NOT_ADMITTED.to_string());
+        }
     }
     for cap in &ask.caps {
         if !cap_floor_ok(cap, &kernel.release) {
@@ -2423,6 +2459,20 @@ pub(crate) fn resolve_journal_object(explicit: &str) -> Option<Vec<u8>> {
     embedded_object("journal").map(|bytes| bytes.to_vec())
 }
 
+/// Resolve the host object bytes for one bin: explicit
+/// path bytes verbatim, else the embedded object for
+/// the binding's bin. An empty provisional bin resolves
+/// no object (the status gate refuses first anyway).
+pub(crate) fn resolve_host_object(explicit: &str, bin: &str) -> Option<Vec<u8>> {
+    if !explicit.is_empty() {
+        return std::fs::read(explicit).ok();
+    }
+    if bin.is_empty() {
+        return None;
+    }
+    embedded_object(bin).map(|bytes| bytes.to_vec())
+}
+
 /// Strip the journal cap from a mixed capability list.
 fn strip_journal_caps(capabilities: &str) -> String {
     capabilities
@@ -2578,6 +2628,124 @@ fn run_journal_only<W: WriterSource>(
     )
 }
 
+/// Host-only execution: the admitted bin object loads
+/// behind the budget guard with the preflighted offsets
+/// and the absent-optional skip set, then the collector
+/// runs its host path. Mirrors the journal-only run one
+/// channel over.
+fn run_host_only<W: WriterSource>(
+    root: &str,
+    opts: &RecordOptions,
+    writer: &mut W,
+    ready: HostReadiness,
+    elf: Vec<u8>,
+) -> RunResult {
+    if let Some(refusal) = check_record_budget(opts.max_events_bytes) {
+        return refusal;
+    }
+    let timens = check_timens_live();
+    if !timens.ok {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "time namespace unverifiable".to_string(),
+            fix: String::new(),
+            code: String::new(),
+            unknown: false,
+            trusted: true,
+        };
+    }
+    if timens.offset {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "time namespace offset present".to_string(),
+            fix: String::new(),
+            code: String::new(),
+            unknown: false,
+            trusted: true,
+        };
+    }
+    let mut cfg = CollectorConfig {
+        duration_s: opts.duration_s,
+        max_events_bytes: opts.max_events_bytes,
+        output: opts.output.clone(),
+        profile_id: ready.profile_id.clone(),
+        pid: std::process::id() as i64,
+        strict: opts.strict,
+        has_attempt: false,
+        host_loader: host_loader_for_bin(&ready.bin),
+        host_cell: ready.cell.clone(),
+        host_profile: ready.profile_id.clone(),
+        ..Default::default()
+    };
+    if let Some(boot_id) = read_boot_id(root) {
+        cfg.has_boot_id = true;
+        cfg.boot_id = boot_id;
+    }
+    push_host_evidence(&mut cfg.evidence, &ready.profile_id, &ready.evidence);
+    let mut host = NativeHost::new();
+    host.setup(elf, host_loader_for_bin(&ready.bin));
+    host.set_preflighted_birth(ready.birth_offset);
+    host.set_preflighted_formats(ready.format_offsets.clone());
+    let skipped: Vec<String> = ready
+        .evidence
+        .hook_inventory
+        .iter()
+        .filter(|verdict| !verdict.ok)
+        .filter_map(|verdict| verdict.hook.strip_prefix("hyperv:").map(str::to_string))
+        .collect();
+    host.set_skip_events(skipped);
+    let mut clock = MonoClock::new();
+    let mut signal = LiveSignalSource::new();
+    let mut collector = Collector::new(cfg);
+    collector.run_with_host(&mut host, ready, &mut clock, &mut signal, writer)
+}
+
+/// Record the rebound host evidence on the run.
+fn push_host_evidence(
+    evidence: &mut Vec<EvidenceItem>,
+    profile_id: &str,
+    rebound: &HostRuntimeEvidence,
+) {
+    evidence.push(value_item(
+        "host.profile_id".to_string(),
+        profile_id.to_string(),
+    ));
+    evidence.push(value_item(
+        "host.source".to_string(),
+        format!(
+            "{}/{}/{}",
+            rebound.release, rebound.architecture, rebound.page_size
+        ),
+    ));
+    evidence.push(value_item(
+        "host.config.sha256".to_string(),
+        rebound.config_sha256.clone(),
+    ));
+    evidence.push(value_item(
+        "host.btf.sha256".to_string(),
+        rebound.btf_sha256.clone(),
+    ));
+    evidence.push(value_item(
+        "host.object.sha256".to_string(),
+        rebound.object_sha256.clone(),
+    ));
+    let technology = if rebound.guest_tech.is_empty() {
+        "unknown".to_string()
+    } else if rebound.guest_conflict.is_empty() {
+        rebound.guest_tech.clone()
+    } else {
+        format!("{}+conflict", rebound.guest_tech)
+    };
+    evidence.push(value_item(
+        "host.runtime.technology".to_string(),
+        technology,
+    ));
+}
+
 /// Map one requested exposure capability to its platform
 /// cell, or refuse when the guest verdict cannot map.
 ///
@@ -2628,6 +2796,7 @@ pub fn run_collector_with<W: WriterSource>(
         opts.journal_callers,
         opts.has_device,
         !opts.journal_object.is_empty(),
+        opts.has_host_profile || !opts.host_object.is_empty(),
     ) {
         Ok(selection) => selection,
         Err(_) => {
@@ -2660,6 +2829,26 @@ pub fn run_collector_with<W: WriterSource>(
             ),
             fix: String::new(),
             code: "no-record-channel".to_string(),
+            unknown: false,
+            trusted: true,
+        };
+    }
+    // Host interfaces record alone: any other capability
+    // alongside refuses here, before admission, attach, or
+    // output, on every entry path.
+    if precheck.ok
+        && precheck.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES)
+        && precheck.caps.len() > 1
+    {
+        return RunResult {
+            exit_code: EXIT_REFUSAL,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic:
+                "host interfaces cannot record with other selections: mixed envelope unsupported"
+                    .to_string(),
+            fix: String::new(),
+            code: "mixed-envelope-unsupported".to_string(),
             unknown: false,
             trusted: true,
         };
@@ -2762,6 +2951,70 @@ pub fn run_collector_with<W: WriterSource>(
                     elf: elf.unwrap_or_default(),
                     evidence: ready.evidence.clone(),
                 });
+            }
+        }
+    }
+    // Host admission precedes all native and output creation,
+    // after the journal block: discover the candidate (an
+    // explicit --host-profile wins, else the shared
+    // --profile, else the provisional default), stage the
+    // bin object, rebind runtime evidence at dispatch time,
+    // and admit only on an exact match. The mix arm above
+    // guarantees host-interfaces stands alone here.
+    if precheck.ok && precheck.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES) {
+        let (host_selector, host_has_selector) = if opts.has_host_profile {
+            (opts.host_profile.as_str(), true)
+        } else {
+            (opts.profile.as_str(), opts.has_profile)
+        };
+        let binding = match discover_host_binding(profiles_dir, host_selector, host_has_selector) {
+            Ok(binding) => binding,
+            Err(failure) => {
+                return RunResult {
+                    exit_code: EXIT_REFUSAL,
+                    end_reason: String::new(),
+                    outcome: String::new(),
+                    diagnostic: HOST_PROFILE_NOT_ADMITTED.to_string(),
+                    fix: fix_for_host_discovery(failure),
+                    code: String::new(),
+                    unknown: false,
+                    trusted: true,
+                };
+            }
+        };
+        let elf = resolve_host_object(&opts.host_object, &binding.host_bin);
+        let evidence = gather_host_evidence(root, elf.as_deref(), &binding);
+        match admit_host(HostSelection { host: true }, &binding, &evidence) {
+            HostDispatch::Refused(refusal) => {
+                return RunResult {
+                    exit_code: refusal.exit_code,
+                    end_reason: String::new(),
+                    outcome: String::new(),
+                    diagnostic: refusal.reason,
+                    fix: refusal.fix,
+                    code: String::new(),
+                    unknown: false,
+                    trusted: true,
+                };
+            }
+            HostDispatch::Ready(ready) => {
+                let preflight = host_preflight(root, &ready);
+                if !preflight.ok {
+                    return RunResult {
+                        exit_code: EXIT_REFUSAL,
+                        end_reason: String::new(),
+                        outcome: String::new(),
+                        diagnostic: HOST_PROFILE_NOT_ADMITTED.to_string(),
+                        fix: preflight.reason,
+                        code: String::new(),
+                        unknown: false,
+                        trusted: true,
+                    };
+                }
+                let mut armed = ready;
+                armed.birth_offset = preflight.birth_offset;
+                armed.format_offsets = preflight.format_offsets;
+                return run_host_only(root, &opts, writer, armed, elf.unwrap_or_default());
             }
         }
     }
@@ -3580,26 +3833,40 @@ mod tests {
     }
 
     #[test]
-    fn caps_planned_parse_as_unwired() {
-        // Unwired planned ids parse like journal ids and land
-        // in `unwired` for the exit-3 treatment; wired-only
-        // requests carry an empty unwired list.
+    fn caps_planned_parse_shipped() {
+        // Every planned id ships its adapter, so every
+        // planned request parses with an empty unwired
+        // list; the exit-3 unwired treatment below waits
+        // for the next planned id. Attempt injection still
+        // fires beside planned ids.
         let solo = parse_requested_caps("host-interfaces");
         assert!(solo.ok, "{}", solo.err);
         assert_eq!(solo.caps, vec!["host-interfaces".to_string()]);
-        assert_eq!(solo.unwired, vec!["host-interfaces".to_string()]);
+        assert!(solo.unwired.is_empty());
         let mixed = parse_requested_caps("attempt-trace,host-interfaces");
         assert!(mixed.ok, "{}", mixed.err);
         assert_eq!(mixed.caps, vec!["attempt-trace", "host-interfaces"]);
-        assert_eq!(mixed.unwired, vec!["host-interfaces".to_string()]);
-        // Attempt injection still fires beside unwired ids.
+        assert!(mixed.unwired.is_empty());
         let injected = parse_requested_caps("mapping-lifecycle,host-interfaces");
         assert!(injected.ok, "{}", injected.err);
         assert_eq!(
             injected.caps,
             vec!["attempt-trace", "mapping-lifecycle", "host-interfaces"]
         );
-        assert_eq!(injected.unwired, vec!["host-interfaces".to_string()]);
+        assert!(injected.unwired.is_empty());
+        for planned in [
+            "census",
+            "object-lifetimes",
+            "dma-paths",
+            "shared-buffers",
+            "host-interfaces",
+            "mapping-inventory",
+            "exposure-context",
+        ] {
+            let parsed = parse_requested_caps(planned);
+            assert!(parsed.ok, "{planned}: {}", parsed.err);
+            assert!(parsed.unwired.is_empty(), "{planned} ships");
+        }
         let wired = parse_requested_caps("attempt-trace,mapping-lifecycle");
         assert!(wired.ok, "{}", wired.err);
         assert!(wired.unwired.is_empty());
@@ -4068,11 +4335,13 @@ mod tests {
     }
 
     #[test]
-    fn service_unwired_channel_refuses_pre_decision() {
-        // Standalone and mixed unwired requests refuse with
-        // the channel-less code before profiles, hooks, or
-        // objects are considered: the mixed half never
-        // records alone.
+    fn service_host_channel_refuses_pre_decision() {
+        // The ordinary scan decision never admits host:
+        // standalone and mixed requests refuse closed with
+        // the binding code before profiles, hooks, or
+        // objects are considered. The host-only path owns
+        // host-interfaces end to end; a direct call lands
+        // here.
         let profiles = scan_profiles();
         for want in ["host-interfaces", "attempt-trace,host-interfaces"] {
             let decision = decide_record(
@@ -4089,13 +4358,8 @@ mod tests {
                 "",
             );
             assert!(!decision.ok, "want {want}");
-            assert_eq!(decision.refusal_code, "no-record-channel", "want {want}");
-            assert!(
-                decision.refusal.contains("host-interfaces")
-                    && decision.refusal.contains("has no record channel"),
-                "want {want}: {}",
-                decision.refusal
-            );
+            assert_eq!(decision.refusal_code, "profile", "want {want}");
+            assert_eq!(decision.refusal, "host_profile_not_admitted", "want {want}");
         }
     }
 
@@ -4427,13 +4691,20 @@ mod tests {
     }
 
     #[test]
-    fn service_run_unwired_channel_refuses_pre_attach() {
-        // The run path refuses unwired channels before
-        // evidence, profiles, journal, or output: the
-        // nonexistent root and profiles dir below would
-        // refuse first if the check ran any later. Both
-        // standalone and mixed requests refuse alike.
-        for want in ["host-interfaces", "attempt-trace,host-interfaces"] {
+    fn service_run_host_refuses_pre_attach() {
+        // The run path refuses host selections before
+        // evidence, native, or output: standalone through
+        // host discovery (the nonexistent profiles dir
+        // below refuses closed), mixed through the
+        // host-mix refusal ahead of admission.
+        for (want, code, diagnostic) in [
+            ("host-interfaces", "", "host_profile_not_admitted"),
+            (
+                "attempt-trace,host-interfaces",
+                "mixed-envelope-unsupported",
+                "host interfaces cannot record with other selections: mixed envelope unsupported",
+            ),
+        ] {
             let mut opts = run_opts();
             opts.capabilities = want.to_string();
             let mut writer = NullWriter;
@@ -4444,13 +4715,8 @@ mod tests {
                 &mut writer,
             );
             assert_eq!(out.exit_code, EXIT_REFUSAL, "want {want}");
-            assert_eq!(out.code, "no-record-channel", "want {want}");
-            assert!(
-                out.diagnostic.contains("host-interfaces")
-                    && out.diagnostic.contains("has no record channel"),
-                "want {want}: {}",
-                out.diagnostic
-            );
+            assert_eq!(out.code, code, "want {want}");
+            assert_eq!(out.diagnostic, diagnostic, "want {want}");
             assert!(out.trusted, "want {want}");
         }
     }

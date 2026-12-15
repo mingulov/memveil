@@ -2135,6 +2135,15 @@ pub fn frozen_sig_types(sig: &str, function: &str) -> FrozenSig {
     out
 }
 
+/// True when live BTF spelling equals the frozen signature text.
+pub fn frozen_sig_matches(sig: &BtfFuncSig, frozen: &str, function: &str) -> bool {
+    let fs = frozen_sig_types(frozen, function);
+    if !fs.has {
+        return false;
+    }
+    sig_types_equal(sig, &fs)
+}
+
 /// True when a live signature equals one frozen spelling.
 fn sig_types_equal(sig: &BtfFuncSig, fs: &FrozenSig) -> bool {
     if sig.ret != fs.ret {

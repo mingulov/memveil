@@ -72,7 +72,25 @@ fn ok_inventory(bin: &str) -> Vec<HostHookVerdict> {
             "fexit/tdx_enc_status_change_finish",
             "fexit/tdx_handle_virt_exception",
         ],
-        _ => &["hyperv:vmbus_onoffer"],
+        _ => &[
+            "hyperv:vmbus_onoffer",
+            "hyperv:vmbus_onoffer_rescind",
+            "hyperv:vmbus_open",
+            "hyperv:vmbus_onopen_result",
+            "hyperv:vmbus_close_internal",
+            "hyperv:vmbus_release_relid",
+            "hyperv:vmbus_establish_gpadl_header",
+            "hyperv:vmbus_establish_gpadl_body",
+            "hyperv:vmbus_ongpadl_created",
+            "hyperv:vmbus_teardown_gpadl",
+            "hyperv:vmbus_ongpadl_torndown",
+            "hyperv:vmbus_negotiate_version",
+            "hyperv:vmbus_onversion_response",
+            "hyperv:vmbus_request_offers",
+            "hyperv:vmbus_send_modifychannel",
+            "hyperv:vmbus_onmodifychannel_response",
+            "hyperv:vmbus_send_tl_connect_request",
+        ],
     };
     hooks
         .iter()

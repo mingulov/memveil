@@ -8,8 +8,8 @@
 use super::evidence::{parse_kernel_triple, triple_ge};
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
-    CAP_SHARED_BUFFERS,
+    CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS,
 };
 
 /// Lowest `major.minor` serving one capability id.
@@ -45,6 +45,9 @@ pub fn cap_floor_need(cap_id: &str) -> String {
         return "6.11".to_string();
     }
     if cap_id == CAP_SHARED_BUFFERS {
+        return "6.11".to_string();
+    }
+    if cap_id == CAP_HOST_INTERFACES {
         return "6.11".to_string();
     }
     String::new()

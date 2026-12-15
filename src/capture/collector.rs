@@ -38,6 +38,11 @@ use super::dma_ledger::{
 };
 use super::exposure_census::{SWEEP_SOURCE_ID, SweepInput, sweep_census};
 use super::exposure_context_scan as context_scan;
+use super::host::{
+    HostCapture, HostCaptureData, HostCloseHealth, HostCounters, HostKernel, HostLoader,
+    HostReadiness, build_host_coverage, build_host_objects, build_unavailable_host_coverage,
+    encode_host_control, host_counter_count, host_fallback_status,
+};
 use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
 use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::lifecycle::{
@@ -1046,6 +1051,12 @@ pub struct Collector {
     buffers_done: bool,
     buffers_resolved: Option<super::buffer_ledger::ResolvedBuffers>,
     buffers_emit_failed: bool,
+    host_data: HostCaptureData,
+    host_counts: Vec<u64>,
+    host_close: HostCloseHealth,
+    host_done: bool,
+    host_emit_failed: bool,
+    host_readiness: Option<HostReadiness>,
     assembling_checkpoint: bool,
     lifetimes_open_ns: u64,
     lifetimes_close_ns: u64,
@@ -1054,6 +1065,8 @@ pub struct Collector {
     buffers_open_ns: u64,
     buffers_close_ns: u64,
     buffers_last_scan_ns: u64,
+    host_open_ns: u64,
+    host_close_ns: u64,
 }
 
 /// Bounded admission-close drain budget in nanoseconds.
@@ -1086,7 +1099,10 @@ fn stats_out_blank(ok: bool) -> StatsOut {
 /// charge overrides never change membership.
 pub fn select_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
     let mut selected = Vec::new();
-    if cfg.has_attempt {
+    // A named host loader composes host-only: the attempt
+    // family never rides a host capture, so Ordinary
+    // selects only when no host loader is named.
+    if cfg.has_attempt && matches!(cfg.host_loader, super::host::HostLoader::None) {
         selected.push(BudgetLoader::Ordinary);
     }
     if cfg.has_journal {
@@ -1103,6 +1119,14 @@ pub fn select_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
     }
     if !cfg.census_cell.is_empty() && !cfg.journal_only {
         selected.push(BudgetLoader::DirectMap);
+    }
+    if !cfg.host_cell.is_empty() {
+        match cfg.host_loader {
+            super::host::HostLoader::Ghcb => selected.push(BudgetLoader::HostGhcb),
+            super::host::HostLoader::Tdx => selected.push(BudgetLoader::HostTdx),
+            super::host::HostLoader::Vmbus => selected.push(BudgetLoader::HostVmbus),
+            super::host::HostLoader::None => {}
+        }
     }
     selected
 }
@@ -1354,6 +1378,12 @@ impl Collector {
             buffers_done: false,
             buffers_resolved: None,
             buffers_emit_failed: false,
+            host_data: HostCaptureData::new(),
+            host_counts: Vec::new(),
+            host_close: HostCloseHealth::default(),
+            host_done: false,
+            host_emit_failed: false,
+            host_readiness: None,
             assembling_checkpoint: false,
             lifetimes_open_ns: 0,
             lifetimes_close_ns: 0,
@@ -1362,6 +1392,8 @@ impl Collector {
             buffers_open_ns: 0,
             buffers_close_ns: 0,
             buffers_last_scan_ns: 0,
+            host_open_ns: 0,
+            host_close_ns: 0,
         }
     }
 
@@ -2491,6 +2523,487 @@ impl Collector {
             self.lifetimes_close_ns
         } else {
             fallback
+        }
+    }
+
+    /// True when this capture runs the host-only path: a
+    /// set host cell with a named loader. Host never
+    /// mixes, so the cell alone discriminates.
+    fn host_only(&self) -> bool {
+        !self.cfg.host_cell.is_empty() && self.cfg.host_loader != HostLoader::None
+    }
+
+    /// Full host-only run with an explicit host source.
+    pub fn run_with_host<H: HostKernel, C: ClockSource, G: SignalSource, W: WriterSource>(
+        &mut self,
+        host: &mut H,
+        readiness: HostReadiness,
+        clock: &mut C,
+        signal: &mut G,
+        writer: &mut W,
+    ) -> RunResult {
+        self.host_readiness = Some(readiness);
+        let refusal = self.startup_host_only(host, clock, signal, writer);
+        if !refusal.is_empty() {
+            let closed = host.close();
+            let residual = writer.abandon();
+            if !residual.is_empty() || !closed.ok {
+                let mut diag = refusal;
+                if !residual.is_empty() {
+                    diag += &format!("; writer residual: {residual}");
+                }
+                if !closed.ok {
+                    diag += &format!("; close: {}", closed.message);
+                }
+                return RunResult {
+                    exit_code: EXIT_ERROR,
+                    end_reason: "unknown".to_string(),
+                    outcome: "refusal-rollback-failed".to_string(),
+                    diagnostic: diag,
+                    fix: String::new(),
+                    code: String::new(),
+                    unknown: false,
+                    trusted: false,
+                };
+            }
+            return RunResult {
+                exit_code: EXIT_REFUSAL,
+                end_reason: "unknown".to_string(),
+                outcome: "refused".to_string(),
+                diagnostic: refusal,
+                fix: String::new(),
+                code: String::new(),
+                unknown: false,
+                trusted: false,
+            };
+        }
+        let stop = self.poll_loop_host_only(host, clock, signal, writer);
+        self.close_host(host, clock, writer);
+        if stop == "unfinalizable" || self.result_state == "unfinalizable" {
+            return self.drop_unfinalizable(writer);
+        }
+        if stop == "error-path" {
+            self.result_state = "error".to_string();
+        }
+        self.finish(clock, writer)
+    }
+
+    /// Transactional host-only start: signal setup, the
+    /// aggregate-budget guard, host prepare, output
+    /// creation, attach, the readiness checkpoint, and
+    /// admission open. "" starts; anything else refuses.
+    fn startup_host_only<H: HostKernel, C: ClockSource, G: SignalSource, W: WriterSource>(
+        &mut self,
+        host: &mut H,
+        clock: &mut C,
+        signal: &mut G,
+        writer: &mut W,
+    ) -> String {
+        let sig_ready = signal.setup();
+        if !sig_ready.ok {
+            return format!("signal setup: {}", sig_ready.message);
+        }
+        self.start_ns = clock.now();
+        self.max_persisted_ts = self.start_ns;
+        self.session_id = format!("cap-{}-{}", format_u64(self.start_ns), self.cfg.pid);
+        let diagnostic = super::budget::diagnostic_mode();
+        let gate_cfg = self.cfg.clone();
+        let started = startup_guarded(
+            &gate_cfg,
+            &[],
+            diagnostic,
+            &mut std::io::stderr(),
+            &startup_loaders(&gate_cfg),
+            |loader| match loader {
+                BudgetLoader::HostGhcb | BudgetLoader::HostTdx | BudgetLoader::HostVmbus => {
+                    self.startup_host_prepare(host)
+                }
+                _ => Ok(()),
+            },
+        );
+        if let Err(reason) = started {
+            return reason;
+        }
+        let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
+        if !made.ok {
+            return "host output create failed".to_string();
+        }
+        self.output_fs = fs_type_name(&self.cfg.output);
+        // The window floor reads before attach, exactly as
+        // the ordinary path: nothing can fire before the
+        // links exist.
+        self.attach_ns = clock.now();
+        if !host.attach().ok {
+            return "host attach failed".to_string();
+        }
+        self.ready_ns = clock.now();
+        let checkpoint_note = self.checkpoint(writer, self.ready_ns);
+        if !checkpoint_note.is_empty() {
+            return checkpoint_note;
+        }
+        self.open_host(host, clock)
+    }
+
+    /// Prepare the host object behind the budget guard.
+    fn startup_host_prepare<H: HostKernel>(&mut self, host: &mut H) -> Result<(), String> {
+        self.host_data = HostCaptureData::new();
+        let epoch = self.start_ns.max(1);
+        let prepared = host.prepare(&encode_host_control(epoch, 0, 0, false, false));
+        if !prepared.ok {
+            return Err(prepared.message);
+        }
+        Ok(())
+    }
+
+    /// Open host admission at readiness: the control
+    /// write plus its readback stamps the confirmed
+    /// observation open, never a pre-write stamp. The
+    /// capture epoch fixes here, once, onto both the
+    /// control block and the stored readiness, so the
+    /// wire epoch and the normalization epoch agree.
+    fn open_host<H: HostKernel, C: ClockSource>(&mut self, host: &mut H, clock: &mut C) -> String {
+        let start = clock.now();
+        if start == u64::MAX {
+            return "host readiness clock invalid".to_string();
+        }
+        let epoch = self.start_ns.max(1);
+        let control = encode_host_control(epoch, start, 0, true, true);
+        if !host.control(&control).ok {
+            return "host readiness control failed".to_string();
+        }
+        if let Some(readiness) = self.host_readiness.as_mut() {
+            readiness.epoch = epoch;
+        }
+        let confirmed = clock.now();
+        if confirmed == u64::MAX {
+            return "host readiness clock invalid".to_string();
+        }
+        self.host_open_ns = confirmed;
+        String::new()
+    }
+
+    /// Host observation start: the stamped admission-open,
+    /// or the session attach while unstamped.
+    fn host_window_start(&self) -> u64 {
+        if self.host_open_ns != 0 {
+            self.host_open_ns
+        } else {
+            self.attach_ns
+        }
+    }
+
+    /// Host observation end: the stamped close, or the
+    /// caller fallback while unstamped.
+    fn host_window_end(&self, fallback: u64) -> u64 {
+        if self.host_close_ns != 0 {
+            self.host_close_ns
+        } else {
+            fallback
+        }
+    }
+
+    /// Host-only poll loop: signals, the duration budget,
+    /// checkpoints, and the one host ring. Mirrors the
+    /// journal-only loop one channel over.
+    fn poll_loop_host_only<H: HostKernel, C: ClockSource, G: SignalSource, W: WriterSource>(
+        &mut self,
+        host: &mut H,
+        clock: &mut C,
+        signal: &mut G,
+        writer: &mut W,
+    ) -> String {
+        let mut dur_ns = u64::MAX;
+        if self.cfg.duration_s <= u64::MAX / 1000000000 {
+            dur_ns = self.cfg.duration_s * 1000000000;
+        }
+        let deadline = checked_add(self.attach_ns, dur_ns);
+        loop {
+            let sig = signal.check();
+            if sig.state == "pending" {
+                self.latch("signal".to_string());
+                return "closed".to_string();
+            }
+            if sig.state == "error" {
+                self.latch("signal".to_string());
+                self.result_state = "error".to_string();
+                self.signal_error = sig.message;
+                return "closed".to_string();
+            }
+            let now = clock.now();
+            if now >= deadline {
+                self.latch("duration".to_string());
+                return "closed".to_string();
+            }
+            if now >= self.checkpoint_next_ns || self.next_seq >= self.checkpoint_next_seq {
+                let _ = self.checkpoint(writer, now);
+            }
+            let tick = self.host_poll(host, clock, 10);
+            if !tick.is_empty() {
+                return tick;
+            }
+        }
+    }
+
+    /// Poll one host record into retention; "" continues.
+    fn host_poll<H: HostKernel, C: ClockSource>(
+        &mut self,
+        host: &mut H,
+        clock: &mut C,
+        wait_ms: i64,
+    ) -> String {
+        let polled = host.poll(wait_ms);
+        if !polled.ok {
+            self.host_data.transport_loss = true;
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        }
+        if polled.data.is_empty() {
+            return String::new();
+        }
+        let now = clock.now();
+        if now == u64::MAX {
+            self.host_data.transport_loss = true;
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        }
+        let Some(readiness) = self.host_readiness.clone() else {
+            self.host_data.transport_loss = true;
+            self.fail("error".to_string());
+            return "error-path".to_string();
+        };
+        self.host_data.consume(&polled.data, &readiness);
+        String::new()
+    }
+
+    /// Bounded host close: close admission, drain, detach,
+    /// snapshot. Facts persist in the closing group right
+    /// here, like the lifetimes close one channel over.
+    fn close_host<H: HostKernel, C: ClockSource, W: WriterSource>(
+        &mut self,
+        host: &mut H,
+        clock: &mut C,
+        writer: &mut W,
+    ) {
+        let loader = self.cfg.host_loader;
+        let active_index = match loader {
+            HostLoader::Vmbus => super::host::HT_VB_ACTIVE,
+            _ => super::host::HT_CNT_ACTIVE,
+        };
+        let emitted_index = match loader {
+            HostLoader::Vmbus => super::host::HT_VB_EMITTED,
+            _ => super::host::HT_CNT_EMITTED,
+        };
+        let expected_count = host_counter_count(loader);
+        let close_ns = clock.now();
+        let epoch = self.start_ns.max(1);
+        let closed = host.control(&encode_host_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            true,
+        ));
+        self.host_close_ns = close_ns;
+        let close_ns = clock.now();
+        let mut close = HostCloseHealth {
+            detach_ok: true,
+            counters_stable: true,
+            active_zero: true,
+            accounted: true,
+        };
+        if !closed.ok {
+            close.counters_stable = false;
+            self.fail("error".to_string());
+        }
+        let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
+        // Settle proves the cutoff: active lineages (or
+        // operations) at zero means nothing is still
+        // outstanding.
+        let mut drain_settled = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let result = self.host_poll(host, clock, 10);
+            if !result.is_empty() {
+                break;
+            }
+            let counters = host.counters();
+            if counters.ok
+                && counters.values.len() == expected_count
+                && counters.values[active_index] == 0
+            {
+                drain_settled = true;
+                break;
+            }
+        }
+        if !drain_settled {
+            close.active_zero = false;
+        }
+        let disabled = host.control(&encode_host_control(
+            epoch,
+            self.attach_ns,
+            close_ns,
+            false,
+            false,
+        ));
+        if !disabled.ok {
+            close.counters_stable = false;
+        }
+        let detached = host.detach();
+        if !detached.ok {
+            close.detach_ok = false;
+        }
+        // The drain validates before claiming completeness:
+        // the empty queue must pair with zero outstanding
+        // operations and submitted records reconciled with
+        // the drain.
+        let mut queue_drained = false;
+        for _ in 0..10000 {
+            if clock.now() >= deadline {
+                break;
+            }
+            let polled = host.poll(0);
+            if !polled.ok {
+                close.accounted = false;
+                break;
+            }
+            if polled.data.is_empty() {
+                let counters = host.counters();
+                if !counters.ok || counters.values.len() != expected_count {
+                    close.accounted = false;
+                    break;
+                }
+                if counters.values[active_index] == 0
+                    && counters.values[emitted_index] == self.host_data.drained()
+                {
+                    queue_drained = true;
+                    break;
+                }
+                continue;
+            }
+            let Some(readiness) = self.host_readiness.clone() else {
+                close.accounted = false;
+                self.fail("error".to_string());
+                break;
+            };
+            self.host_data.consume(&polled.data, &readiness);
+        }
+        if !queue_drained {
+            close.accounted = false;
+        }
+        // The close proof reads two consecutive final
+        // snapshots: identical vectors prove stability, a
+        // nonzero active leg or unaccounted emitted count
+        // fails its own leg instead of yielding a zero.
+        let first = host.counters();
+        let second = host.counters();
+        if !first.ok
+            || !second.ok
+            || first.values.len() != expected_count
+            || second.values != first.values
+        {
+            close.counters_stable = false;
+        }
+        if !first.ok
+            || first.values.len() != expected_count
+            || first.values[active_index] != 0
+            || first.values[emitted_index] != self.host_data.drained()
+        {
+            close.accounted = false;
+            if first.ok && first.values.len() == expected_count && first.values[active_index] != 0 {
+                close.active_zero = false;
+            }
+        }
+        self.host_counts = first.values.clone();
+        self.host_data.fold_counters(
+            &HostCounters {
+                ok: first.ok,
+                values: first.values.clone(),
+            },
+            loader,
+        );
+        self.host_close = close;
+        self.host_done = true;
+        if !host.close().ok {
+            self.host_close.detach_ok = false;
+            self.fail("error".to_string());
+        }
+        // A failed close leg degrades exactly like
+        // transport loss: the window and cutoff are
+        // unproved, so loss is unknown on every fact.
+        if !self.host_close.ok() {
+            self.host_data.transport_loss = true;
+        }
+        self.emit_host_facts(writer);
+    }
+
+    /// Persist retained host fact lines in one closing group.
+    /// Any failure rolls the group back and quarantines the
+    /// rows: unwritten facts stay visible as quarantined,
+    /// never as silent drops, and no dangling evidence
+    /// cites them.
+    fn emit_host_facts<W: WriterSource>(&mut self, writer: &mut W) {
+        if !self.host_done {
+            return;
+        }
+        let facts = self.host_data.facts.clone();
+        if facts.is_empty() {
+            return;
+        }
+        let backend = match self.cfg.host_loader {
+            HostLoader::Vmbus => "tracepoint",
+            _ => "fentry_fexit",
+        };
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.result_state = "unfinalizable".to_string();
+            return;
+        }
+        let mark = begun.mark;
+        let seq_mark = self.next_seq;
+        let stream_mark = self.committed_stream.clone();
+        let max_mark = self.max_persisted_ts;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        let mut failed = false;
+        for fact in &facts {
+            match self.fact_event(fact, fact.observed_end, "host:interfaces", backend) {
+                Ok(line) => lines.push(line),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        let group_end = facts.last().map(|fact| fact.observed_end).unwrap_or(0);
+        if !failed {
+            for line in &lines {
+                let wrote = writer.append_closing(line);
+                if !wrote.ok {
+                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                        self.result_state = "unfinalizable".to_string();
+                        return;
+                    }
+                    failed = true;
+                    break;
+                }
+                self.account_line(line, "exposure_fact");
+                if group_end > self.max_persisted_ts {
+                    self.max_persisted_ts = group_end;
+                }
+            }
+        }
+        if failed {
+            let back = writer.group_abort(mark);
+            if !back.ok {
+                self.result_state = "unfinalizable".to_string();
+                return;
+            }
+            self.next_seq = seq_mark;
+            self.committed_stream = stream_mark;
+            self.max_persisted_ts = max_mark;
+            self.host_data.transport_loss = true;
+            self.host_emit_failed = true;
         }
     }
 
@@ -6918,10 +7431,10 @@ impl Collector {
             return self.drop_unfinalizable(writer);
         }
         self.end_ns = top + 1;
-        if !self.cfg.journal_only && !self.evaluate().is_empty() {
+        if !self.cfg.journal_only && !self.host_only() && !self.evaluate().is_empty() {
             return self.drop_unfinalizable(writer);
         }
-        if !self.cfg.journal_only && !self.closing_records(writer).is_empty() {
+        if !self.cfg.journal_only && !self.host_only() && !self.closing_records(writer).is_empty() {
             return self.drop_unfinalizable(writer);
         }
         if !self.contained() {
@@ -7412,6 +7925,17 @@ impl Collector {
         out.asserted_mode_present = false;
         out.env_attestation = "not_performed".to_string();
         out.capture_mode = "live".to_string();
+        // An asserted host readiness labels the session
+        // synthetic: fixture-root runs only, since live
+        // readers never assert.
+        if self
+            .host_readiness
+            .as_ref()
+            .is_some_and(|ready| ready.asserted)
+        {
+            out.synthetic = true;
+            out.capture_mode = "synthetic".to_string();
+        }
         out.window_start_ns = self.attach_ns;
         out.window_end_ns = self.end_ns;
         out.has_baseline_start_ns = self.has_start_pair;
@@ -8480,6 +9004,87 @@ impl Collector {
                 // one fixed token, never a count.
                 if self.lifetimes_data.overlap_fallback {
                     Self::provenance(&mut out, "object-lineage", "generation_overlap_fallback");
+                }
+            }
+        }
+        // Host rows assemble exactly four, one per catalog
+        // host source in catalog order: admitted sources
+        // through the admitted builder; inapplicable
+        // sources as not_applicable; undecided Hyper-V
+        // pairs as unavailable with lease-pending. Facts
+        // persist in the closing group, so checkpoints
+        // carry rows but zero objects; an emit failure
+        // quarantines the admitted rows with no objects.
+        if !self.cfg.host_cell.is_empty() && self.end_ns >= self.attach_ns {
+            // Readiness is always set on the host path (the
+            // run stores it before startup); without it no
+            // host row assembles.
+            if let Some(readiness) = self.host_readiness.clone() {
+                let capture = HostCapture {
+                    transport_loss: self.host_data.transport_loss,
+                    detail_loss: Some(self.host_data.detail_drops),
+                    identity_clean: self.host_data.identity_failures == 0,
+                };
+                for source in [
+                    "ghcb-exceptions",
+                    "tdx-conversions",
+                    "tdx-ve-metadata",
+                    "vmbus-channels",
+                ] {
+                    let admitted = readiness.sources.iter().any(|id| id == source);
+                    let coverage = if admitted && !self.host_emit_failed {
+                        build_host_coverage(
+                            source,
+                            &readiness,
+                            self.host_window_start(),
+                            self.host_window_end(self.end_ns),
+                            &capture,
+                            &self.host_close,
+                        )
+                    } else if admitted {
+                        build_unavailable_host_coverage(
+                            source,
+                            &readiness.profile_id,
+                            &readiness.cell,
+                            "unavailable",
+                            "quarantined",
+                            self.host_window_start(),
+                            self.host_window_end(self.end_ns),
+                        )
+                    } else {
+                        let (status, reason) = host_fallback_status(source, &readiness.cell);
+                        build_unavailable_host_coverage(
+                            source,
+                            &readiness.profile_id,
+                            &readiness.cell,
+                            status,
+                            reason,
+                            self.host_window_start(),
+                            self.host_window_end(self.end_ns),
+                        )
+                    };
+                    out.has_exposure = true;
+                    out.exposure.sources.push(coverage);
+                }
+                if !self.assembling_checkpoint && !self.host_emit_failed {
+                    out.exposure.objects.extend(build_host_objects(
+                        &self.host_data.facts,
+                        self.host_data.transport_loss,
+                    ));
+                }
+                if self.host_data.detail_drops > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "host-interfaces",
+                        &format!("detail_drops={}", self.host_data.detail_drops),
+                    );
+                }
+                if self.host_data.identity_failures > 0 {
+                    Self::provenance(
+                        &mut out,
+                        "host-interfaces",
+                        &format!("identity_failures={}", self.host_data.identity_failures),
+                    );
                 }
             }
         }

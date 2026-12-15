@@ -48,6 +48,7 @@ pub fn record_usage() -> String {
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
         "       [--journal-profile ID|PATH]\n",
+        "       [--host-object PATH] [--host-profile ID|PATH]\n",
         "       [--device NAME] [--strict]\n",
         "\n",
         "conversion-journal selects only global wrapper requests/results.\n",
@@ -169,6 +170,8 @@ const RECORD_VALUE_FLAGS: &[&str] = &[
     "--cp-object",
     "--journal-object",
     "--journal-profile",
+    "--host-object",
+    "--host-profile",
     "--capability",
     "--device",
 ];
@@ -335,6 +338,33 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
             opts.journal_profile = args[i + 1].clone();
             opts.has_journal_profile = true;
             i += 2;
+        } else if tok == "--host-object" {
+            if i + 1 >= args.len() {
+                return Err(CliError {
+                    message: "--host-object needs a value".to_string(),
+                });
+            }
+            if args[i + 1].is_empty() {
+                return Err(CliError {
+                    message: "--host-object needs a value".to_string(),
+                });
+            }
+            opts.host_object = args[i + 1].clone();
+            i += 2;
+        } else if tok == "--host-profile" {
+            if i + 1 >= args.len() {
+                return Err(CliError {
+                    message: "--host-profile needs a value".to_string(),
+                });
+            }
+            if args[i + 1].is_empty() {
+                return Err(CliError {
+                    message: "--host-profile needs a value".to_string(),
+                });
+            }
+            opts.host_profile = args[i + 1].clone();
+            opts.has_host_profile = true;
+            i += 2;
         } else if tok == "--capability" {
             // A repeated flag refuses instead of silently
             // keeping the last list: dropping a requested
@@ -409,6 +439,7 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
         opts.journal_callers,
         opts.has_device,
         !opts.journal_object.is_empty(),
+        opts.has_host_profile || !opts.host_object.is_empty(),
     ) {
         return Err(CliError {
             message: e.to_string(),

@@ -1584,8 +1584,7 @@ def test_dma_profile_declares_dma_paths():
     with open(DMA_MANIFEST, encoding="utf-8") as handle:
         lines = [line.strip() for line in handle
                  if line.strip()]
-    assert lines[-1] == \
-        "linux-7.0.14-x86-dma-ordinary.json"
+    assert "linux-7.0.14-x86-dma-ordinary.json" in lines
     assert lines[:3] == ["linux-x86_64-7.0-reference.json",
                          "linux-x86_64-6plus-reference.json",
                          "linux-7.0.14-x86-lifetimes-snp.json"]

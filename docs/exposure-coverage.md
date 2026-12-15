@@ -271,8 +271,8 @@ differently:
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
 | Journal (opt-in) | `conversion-observe`, `conversion-journal` | Never required, and never implied by the default or `all` | Parses, then refuses: no record channel exists yet |
-| Shipped exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths`, `shared-buffers` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks, `dma-paths` attaches dm-trace hooks, and `shared-buffers` attaches bf-trace hooks plus a dmabuf iterator | Selects on profiles declaring it (candidate); exposure-only runs record no attempts |
-| Planned exposure | `host-interfaces` | None yet | Parses, then refuses: no record channel exists yet |
+| Shipped exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks, `dma-paths` attaches dm-trace hooks, `shared-buffers` attaches bf-trace hooks plus a dmabuf iterator, and `host-interfaces` attaches pairing or tracepoint hooks through host admission | Selects on profiles declaring it (candidate); exposure-only runs record no attempts |
+| Planned exposure | None: every planned id ships | — | — |
 
 Any selection containing an ordinary channel keeps the
 existing attempt dependency, as does legacy input on an

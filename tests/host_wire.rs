@@ -70,19 +70,30 @@ fn valid_corpus() -> Vec<Host> {
         (MV_HT_VMBUS_GPADL_TEARDOWN, 10),
         (MV_HT_VMBUS_GPADL_TORNDOWN, 11),
         (MV_HT_VMBUS_OBSERVE, 12),
+        (MV_HT_VMBUS_OBSERVE, 13),
+        (MV_HT_VMBUS_OBSERVE, 14),
+        (MV_HT_VMBUS_OBSERVE, 15),
+        (MV_HT_VMBUS_OBSERVE, 16),
+        (MV_HT_VMBUS_OBSERVE, 17),
     ] {
         let mut record = base(kind, MV_HT_SOURCE_VMBUS);
         record.entry_ns = 200;
         record.aux = aux;
-        if aux == 12 {
-            // The observe kind carries no flags; every other
-            // VMBus kind may carry the result bit. Observe
-            // is tokenless: a minted token, zero
-            // generation, zero entry.
+        if aux == 11 || aux == 13 {
+            // The two no-result events carry no flags.
             record.flags = 0;
-            record.entry_ns = 0;
-            record.token = 12;
-            record.generation = 0;
+        }
+        if kind == MV_HT_VMBUS_OBSERVE {
+            // Tokenless observe events mint their token
+            // with zero generation; channel-keyed ones
+            // carry their map token and generation.
+            if aux == 15 || aux == 16 {
+                record.token = 100 + aux as u64;
+                record.generation = 2;
+            } else {
+                record.token = 100 + aux as u64;
+                record.generation = 0;
+            }
         }
         out.push(record);
     }
@@ -235,6 +246,35 @@ fn host_wire_reject_classes_refuse() {
     // A zero exit refuses.
     let mut bad = ghcb;
     bad[28..36].copy_from_slice(&0u64.to_le_bytes());
+    assert_eq!(decode_host(&bad), Err(DecodeError::Range));
+    // A VE result outside {0, -1} refuses.
+    let ve = encode_host(&good[3]);
+    let mut bad = ve;
+    bad[64] = 2;
+    assert_eq!(decode_host(&bad), Err(DecodeError::Range));
+    // A VE record without the result bit refuses.
+    let mut bad = ve;
+    bad[8] = 0;
+    assert_eq!(decode_host(&bad), Err(DecodeError::Flags));
+    // The observe kind separates exactly the six optional
+    // events; aux 11 there refuses.
+    let observe = good.iter().find(|r| r.kind == MV_HT_VMBUS_OBSERVE).unwrap();
+    let mut bad = encode_host(observe);
+    bad[8] = 0;
+    bad[68] = 11;
+    assert_eq!(decode_host(&bad), Err(DecodeError::Range));
+    // A no-result event carrying flags refuses.
+    let torndown = encode_host(&good[14]);
+    let mut bad = torndown;
+    bad[8] = MV_HT_FLAG_HAS_RESULT as u8;
+    assert_eq!(decode_host(&bad), Err(DecodeError::Flags));
+    // A split entry/exit on a VMBus point observation refuses.
+    let mut bad = encode_host(observe);
+    bad[20..28].copy_from_slice(&100u64.to_le_bytes());
+    assert_eq!(decode_host(&bad), Err(DecodeError::Range));
+    // A zero generation with a live object token refuses.
+    let mut bad = encode_host(&good[4]);
+    bad[44..52].copy_from_slice(&0u64.to_le_bytes());
     assert_eq!(decode_host(&bad), Err(DecodeError::Range));
 }
 

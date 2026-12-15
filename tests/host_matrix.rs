@@ -387,7 +387,7 @@ impl WriterSource for MemWriter {
     }
 }
 
-fn record_caps(capabilities: &str) -> (i64, String, String, bool) {
+fn record_caps(capabilities: &str) -> (i64, String, String, String, bool) {
     let root = std::env::temp_dir().join(format!(
         "memveil-hmx-{}-{}",
         std::process::id(),
@@ -405,7 +405,13 @@ fn record_caps(capabilities: &str) -> (i64, String, String, bool) {
     let result = run_collector_with(root.to_str().expect("utf-8"), "profiles", opts, &mut writer);
     let touched = out.exists() || writer.created || !writer.lines.is_empty() || writer.finalized;
     let _ = std::fs::remove_dir_all(&root);
-    (result.exit_code, result.diagnostic, result.fix, touched)
+    (
+        result.exit_code,
+        result.diagnostic,
+        result.fix,
+        result.code,
+        touched,
+    )
 }
 
 #[test]
@@ -425,16 +431,14 @@ fn host_mixed_selections_refuse_atomically() {
         "host-interfaces,mapping-inventory",
         "host-interfaces,exposure-context",
     ] {
-        let (exit, diagnostic, fix, touched) = record_caps(capabilities);
+        let (exit, diagnostic, _fix, code, touched) = record_caps(capabilities);
         assert_eq!(exit, 3, "caps {capabilities}");
         assert_eq!(
-            diagnostic, "mixed-envelope-unsupported",
+            diagnostic,
+            "host interfaces cannot record with other selections: mixed envelope unsupported",
             "caps {capabilities}"
         );
-        assert_eq!(
-            fix, "host interfaces cannot record with other selections: mixed envelope unsupported",
-            "caps {capabilities}"
-        );
+        assert_eq!(code, "mixed-envelope-unsupported", "caps {capabilities}");
         assert!(!touched, "caps {capabilities} touched output");
     }
 }

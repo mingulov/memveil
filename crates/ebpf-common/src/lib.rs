@@ -1939,13 +1939,17 @@ pub fn encode_host_control(
 /// Decode one 72-byte host record.
 ///
 /// Every reject class refuses: magic, version, length,
-/// kind, source, kind/source pairing, flags, reserved, and
-/// each range (past-max ids, stray generation, token zero
-/// outside the marker kinds, exit-before-entry on pairing
-/// kinds, nonzero entry on exit-only kinds, zero exit,
-/// zero epoch, pages outside the conversion kinds, aux
-/// outside its kind's closed set, and a nonzero result
-/// without the result bit).
+/// kind, source, kind/source pairing, flags (pairing and
+/// observe kinds carry exact bits, VMBus kinds carry the
+/// result bit except the two no-result events), reserved,
+/// and each range (past-max ids, stray generation, token
+/// zero outside the marker kinds, a zero generation with a
+/// live object token, exit-before-entry on pairing kinds,
+/// nonzero entry on the VE kind, split entry/exit on VMBus
+/// point observations, zero exit, zero epoch, pages
+/// outside the conversion kinds, aux outside its kind's
+/// closed set, a nonzero result without the result bit,
+/// and any VE result outside {0, -1}).
 pub fn decode_host(buf: &[u8]) -> Result<Host, DecodeError> {
     if buf.len() < MV_HT_OFF_VERSION + 2 {
         return Err(DecodeError::Short);
@@ -2015,21 +2019,31 @@ pub fn decode_host(buf: &[u8]) -> Result<Host, DecodeError> {
         return Err(DecodeError::Flags);
     }
     let pairing = matches!(kind, MV_HT_GHCB_USE | MV_HT_TDX_REQUEST | MV_HT_TDX_RESULT);
+    let vmbus = (MV_HT_VMBUS_OFFER..=MV_HT_VMBUS_OBSERVE).contains(&kind);
     if pairing && flags != MV_HT_FLAG_MATCHED | MV_HT_FLAG_HAS_RESULT {
         return Err(DecodeError::Flags);
     }
-    if kind == MV_HT_VE_OBSERVE && flags & MV_HT_FLAG_MATCHED != 0 {
+    if kind == MV_HT_VE_OBSERVE && flags != MV_HT_FLAG_HAS_RESULT {
         return Err(DecodeError::Flags);
     }
-    if (MV_HT_VMBUS_OFFER..=MV_HT_VMBUS_OBSERVE).contains(&kind) && flags & MV_HT_FLAG_MATCHED != 0
-    {
+    if vmbus && flags & MV_HT_FLAG_MATCHED != 0 {
         return Err(DecodeError::Flags);
     }
-    if kind == MV_HT_VMBUS_OBSERVE && flags != 0 {
+    // VMBus kinds carry the result bit except the two
+    // no-result events (aux 11 and 13), which carry no
+    // flags at all.
+    let no_result_event = vmbus && (aux == 11 || aux == 13);
+    if vmbus && !no_result_event && flags != MV_HT_FLAG_HAS_RESULT {
+        return Err(DecodeError::Flags);
+    }
+    if no_result_event && flags != 0 {
         return Err(DecodeError::Flags);
     }
     if result != 0 && flags & MV_HT_FLAG_HAS_RESULT == 0 {
         return Err(DecodeError::Flags);
+    }
+    if kind == MV_HT_VE_OBSERVE && result != 0 && result != -1 {
+        return Err(DecodeError::Range);
     }
     if read_le16(buf, MV_HT_OFF_RESERVED) != 0 {
         return Err(DecodeError::Pad);
@@ -2037,12 +2051,25 @@ pub fn decode_host(buf: &[u8]) -> Result<Host, DecodeError> {
     if token > MV_HT_ID_MAX || generation > MV_HT_ID_MAX {
         return Err(DecodeError::Range);
     }
-    let marker_kind = (MV_HT_VMBUS_OFFER..=MV_HT_VMBUS_GPADL_TORNDOWN).contains(&kind);
+    // Token zero is the unattributable marker on
+    // object-bearing VMBus kinds only: the eleven
+    // dedicated channel/gpadl kinds plus the two
+    // channel-keyed observe events.
+    let marker_kind = (MV_HT_VMBUS_OFFER..=MV_HT_VMBUS_GPADL_TORNDOWN).contains(&kind)
+        || kind == MV_HT_VMBUS_OBSERVE && (aux == 15 || aux == 16);
     if token == 0 && !marker_kind {
         return Err(DecodeError::Range);
     }
-    let tokenless = matches!(kind, MV_HT_VE_OBSERVE | MV_HT_VMBUS_OBSERVE);
-    if (tokenless || token == 0) && generation != 0 {
+    // Generation is zero exactly on tokenless and marker
+    // records: the VE kind, the four tokenless observe
+    // events, and any marker. Object-bearing records with
+    // a live token carry their map generation.
+    let tokenless_observe = kind == MV_HT_VMBUS_OBSERVE && matches!(aux, 12 | 13 | 14 | 17);
+    if kind == MV_HT_VE_OBSERVE || tokenless_observe || token == 0 {
+        if generation != 0 {
+            return Err(DecodeError::Range);
+        }
+    } else if marker_kind && generation == 0 {
         return Err(DecodeError::Range);
     }
     if epoch == 0 || exit_ns == 0 {
@@ -2051,15 +2078,22 @@ pub fn decode_host(buf: &[u8]) -> Result<Host, DecodeError> {
     if pairing && exit_ns < entry_ns {
         return Err(DecodeError::Range);
     }
-    if tokenless && entry_ns != 0 {
+    if kind == MV_HT_VE_OBSERVE && entry_ns != 0 {
+        return Err(DecodeError::Range);
+    }
+    if vmbus && entry_ns != exit_ns {
         return Err(DecodeError::Range);
     }
     if pages != 0 && !matches!(kind, MV_HT_TDX_REQUEST | MV_HT_TDX_RESULT) {
         return Err(DecodeError::Range);
     }
+    // Aux carries the frozen event code on VMBus kinds:
+    // each dedicated kind pins its own code, while the
+    // observe kind separates the six optional events.
     let aux_ok = match kind {
         MV_HT_GHCB_USE | MV_HT_VE_OBSERVE => aux == 0,
         MV_HT_TDX_REQUEST | MV_HT_TDX_RESULT => aux == 1 || aux == 2,
+        MV_HT_VMBUS_OBSERVE => (12..=17).contains(&aux),
         _ => aux == kind - MV_HT_VMBUS_OFFER + 1,
     };
     if !aux_ok {

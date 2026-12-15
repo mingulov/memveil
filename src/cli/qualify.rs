@@ -24,8 +24,10 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES,
 };
+use crate::model::host::HOST_PROFILE_NOT_ADMITTED;
 use crate::model::journal::JOURNAL_PROFILE_NOT_ADMITTED;
 use crate::model::session::parse_session;
 use crate::platform::artifact_files::{
@@ -228,6 +230,7 @@ pub fn parse_qualify_args(args: &[String]) -> Result<QualifyOptions, CliError> {
         opts.journal_callers,
         false,
         !opts.journal_object.is_empty(),
+        false,
     ) {
         return Err(CliError {
             message: e.to_string(),
@@ -468,6 +471,11 @@ pub fn plan_qualification(root: &str, profiles_dir: &str, opts: &QualifyOptions)
         // usage): journal plans refuse with the frozen reason.
         if cap == CAP_CONVERSION_JOURNAL {
             return refuse_plan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
+        }
+        // Host plans refuse the same way: qualify never
+        // judges host-interfaces.
+        if cap == CAP_HOST_INTERFACES {
+            return refuse_plan(HOST_PROFILE_NOT_ADMITTED.to_string());
         }
     }
     if let Some(cap) = ask.unwired.first() {
@@ -1009,6 +1017,7 @@ pub fn run_qualify_with(root: &str, profiles_dir: &str, opts: &QualifyOptions) -
         opts.journal_callers,
         false,
         !opts.journal_object.is_empty(),
+        false,
     ) {
         Ok(selection) => selection,
         Err(e) => return qualify_failed(&e.to_string()),
@@ -1578,16 +1587,16 @@ mod tests {
     }
 
     #[test]
-    fn plan_unwired_refuses() {
+    fn plan_host_refuses() {
+        // Qualify covers ordinary channels only: host
+        // selections refuse with the frozen binding code,
+        // standalone and mixed alike.
         for want in ["host-interfaces", "attempt-trace,host-interfaces"] {
             let mut opts = base_opts();
             opts.capabilities = want.to_string();
             let plan = plan_qualification(&host(), &pdir(), &opts);
             assert!(!plan.ok, "want {want}");
-            assert_eq!(
-                plan.refusal, "capability host-interfaces has no record channel",
-                "want {want}"
-            );
+            assert_eq!(plan.refusal, "host_profile_not_admitted", "want {want}");
         }
     }
 

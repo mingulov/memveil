@@ -484,6 +484,7 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
             opts.live.journal_callers,
             opts.has_device,
             !opts.live.journal_object.is_empty(),
+            opts.live.has_host_profile || !opts.live.host_object.is_empty(),
         ) {
             return Err(CliError {
                 message: e.to_string(),

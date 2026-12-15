@@ -413,6 +413,7 @@ fingerprints. See docs/support.md.
        [--lc-object PATH] [--cp-object PATH]
        [--journal-object PATH] [--journal-callers]
        [--journal-profile ID|PATH]
+       [--host-object PATH] [--host-profile ID|PATH]
        [--device NAME] [--strict]
 
 conversion-journal selects only global wrapper requests/results.
@@ -606,6 +607,7 @@ fingerprints. See docs/support.md.
        [--lc-object PATH] [--cp-object PATH]
        [--bridge PATH] [--profile ID|PATH]
        [--journal-object PATH] [--journal-callers]
+       [--host-object PATH] [--host-profile ID|PATH]
        [--load-check]
 
 Ask whether this machine can be measured: the common case is
@@ -626,6 +628,9 @@ the ordinary explicit profile in the rows and
 the whole-set verdict.
 --journal-object and --journal-callers judge the journal
 row only, with record's selection/admission semantics.
+--host-profile (defaulting to --profile) and --host-object
+judge the host row only, with record's selection and
+admission semantics. Host selections stay load-unchecked.
 
   --json            print the doctor-v0.1.1 JSON report.
   --profiles-dir DIR
@@ -1170,8 +1175,8 @@ fn doctor_json_shape_and_schema() {
         "{}",
         String::from_utf8_lossy(&check.stderr)
     );
-    // Unwired planned ids ride the same schema: a channel-less row
-    // must validate too, with the shared unsupported code.
+    // Host mixes ride the same schema: a mixed-envelope
+    // refusal must validate too, with the shared code.
     let out = run(
         &bin(),
         &[
@@ -1185,7 +1190,7 @@ fn doctor_json_shape_and_schema() {
     );
     assert_eq!(out.status.code(), Some(3));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("capability host-interfaces has no record channel"));
+    assert!(stdout.contains("mixed-envelope-unsupported"));
     let tmp = std::env::temp_dir().join(format!("memveil-doctor-{}.json", std::process::id()));
     std::fs::write(&tmp, &out.stdout).expect("write doctor json");
     let schema = repo_root().join("schemas/doctor-v0.1.1.schema.json");
@@ -1215,7 +1220,10 @@ fn doctor_json_selection_refusals_validate() {
             "conversion-journal,exposure-context",
             "mixed-envelope-unsupported",
         ),
-        ("conversion-journal,host-interfaces", "no-record-channel"),
+        (
+            "conversion-journal,host-interfaces",
+            "mixed-envelope-unsupported",
+        ),
     ] {
         let out = run(
             &bin(),

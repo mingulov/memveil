@@ -19,6 +19,9 @@
 
 use crate::bpf::session::declares_copy_table;
 use crate::bpf::{SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
+use crate::capture::host::{
+    HostDispatch, HostRefusal, admit_host, fix_for_host_discovery, gather_host_evidence,
+};
 use crate::capture::journal_admission::{
     JournalDispatch, JournalRefusal, admit_journal, fix_for_discovery, gather_journal_evidence,
 };
@@ -34,7 +37,7 @@ use crate::capture::run::{
     CapsOut, ScanDecision, attempt_program_names, collection_selection, copy_program_names,
     decide_record, lifecycle_program_names, lifetimes_pre_decision, lifetimes_runtime_decision,
     lifetimes_selected_required, loadcheck_bridge_sha, parse_requested_caps,
-    resolve_channel_object, resolve_journal_object, resolve_object,
+    resolve_channel_object, resolve_host_object, resolve_journal_object, resolve_object,
 };
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
@@ -43,16 +46,19 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
-    CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, is_adapter_shipped, is_planned_capability,
+    CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY,
+    CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, is_adapter_shipped,
+    is_planned_capability,
 };
+use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
 use crate::platform::btf::read_object_map_bytes;
 use crate::platform::capabilities::attempt_loss_exact;
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, HypervInfo, KernelInfo, PreflightFacts, detect_environment,
-    platform_cell_for_guest,
+    platform_cell_for_environment,
 };
+use crate::platform::host_profile::discover_host_binding;
 use crate::platform::journal_profile::discover_journal_binding;
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
@@ -79,6 +85,8 @@ const DOCTOR_VALUE_FLAGS: &[&str] = &[
     "--bridge",
     "--profile",
     "--journal-object",
+    "--host-object",
+    "--host-profile",
 ];
 /// Byte-wise [`DOCTOR_VALUE_FLAGS`] for the raw parser.
 const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[
@@ -90,6 +98,8 @@ const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--bridge",
     b"--profile",
     b"--journal-object",
+    b"--host-object",
+    b"--host-profile",
 ];
 const ZLIB: &str = "libz.so.1";
 const OBJECT_BYTES_CAP: usize = 67108864;
@@ -104,6 +114,7 @@ pub fn doctor_usage() -> String {
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--bridge PATH] [--profile ID|PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
+        "       [--host-object PATH] [--host-profile ID|PATH]\n",
         "       [--load-check]\n",
         "\n",
         "Ask whether this machine can be measured: the common case is\n",
@@ -124,6 +135,9 @@ pub fn doctor_usage() -> String {
         "the whole-set verdict.\n",
         "--journal-object and --journal-callers judge the journal\n",
         "row only, with record's selection/admission semantics.\n",
+        "--host-profile (defaulting to --profile) and --host-object\n",
+        "judge the host row only, with record's selection and\n",
+        "admission semantics. Host selections stay load-unchecked.\n",
         "\n",
         "  --json            print the doctor-v0.1.1 JSON report.\n",
         "  --profiles-dir DIR\n",
@@ -332,6 +346,12 @@ pub struct DoctorOptions {
     pub has_profile: bool,
     /// Explicit journal object path (journal row only).
     pub journal_object: String,
+    /// Explicit host object path (host row only).
+    pub host_object: String,
+    /// Explicit host-leg profile id or path (host row only).
+    pub host_profile: String,
+    /// True when --host-profile was passed.
+    pub has_host_profile: bool,
     /// True when bounded journal caller processing is judged.
     pub journal_callers: bool,
     /// Load every requested object without attaching.
@@ -354,6 +374,9 @@ impl Default for DoctorOptions {
             has_profile: false,
             journal_object: String::new(),
             journal_callers: false,
+            host_object: String::new(),
+            host_profile: String::new(),
+            has_host_profile: false,
             load_check: false,
         }
     }
@@ -725,6 +748,34 @@ fn note_journal_dispatch_eval() {
 #[cfg(not(test))]
 fn note_journal_dispatch_eval() {}
 
+#[cfg(test)]
+thread_local! {
+    static HOST_DISPATCH_EVALS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Test-only read of this thread's evaluation count.
+#[cfg(test)]
+fn host_dispatch_evals() -> u64 {
+    HOST_DISPATCH_EVALS.with(|evals| evals.get())
+}
+
+/// Test-only reset of this thread's evaluation count.
+#[cfg(test)]
+fn reset_host_dispatch_evals() {
+    HOST_DISPATCH_EVALS.with(|evals| evals.set(0));
+}
+
+/// Note one passive host evaluation (test builds only).
+#[cfg(test)]
+fn note_host_dispatch_eval() {
+    HOST_DISPATCH_EVALS.with(|evals| evals.set(evals.get() + 1));
+}
+
+/// Note one passive host evaluation (no-op off test builds).
+#[cfg(not(test))]
+fn note_host_dispatch_eval() {}
+
 // Test-only count of ordinary manifest loads on this
 // thread. Thread-local, so parallel unit tests never share
 // it: the journal-refusal and selection-refusal pins reset
@@ -890,6 +941,79 @@ fn journal_reason_code(dispatch: &JournalDispatch) -> String {
     }
 }
 
+// `host_dispatch_for` calls this once per host report
+// (zero when host-interfaces is unselected or a
+// selection refusal skipped dispatch).
+fn assess_host_dispatch(
+    root: &str,
+    profiles_dir: &str,
+    host_profile: &str,
+    has_host_profile: bool,
+    profile: &str,
+    has_profile: bool,
+    host_object: &str,
+) -> HostDispatch {
+    note_host_dispatch_eval();
+    let (selector, has_selector) = if has_host_profile {
+        (host_profile, true)
+    } else {
+        (profile, has_profile)
+    };
+    let binding = match discover_host_binding(profiles_dir, selector, has_selector) {
+        Ok(binding) => binding,
+        Err(failure) => {
+            return HostDispatch::Refused(HostRefusal {
+                exit_code: EXIT_REFUSAL,
+                reason: HOST_PROFILE_NOT_ADMITTED.to_string(),
+                fix: fix_for_host_discovery(failure),
+            });
+        }
+    };
+    let elf = resolve_host_object(host_object, &binding.host_bin);
+    let evidence = gather_host_evidence(root, elf.as_deref(), &binding);
+    let selection = HostSelection { host: true };
+    admit_host(selection, &binding, &evidence)
+}
+
+/// One passive host decision for host selections, else none.
+///
+/// Reports without host-interfaces skip host probing
+/// entirely: no discovery, no object read, and no binding
+/// measurement for a channel the user did not request.
+/// Reports selecting host-interfaces compute exactly one
+/// decision, shared by the row and the whole-set verdict,
+/// so the two consumers can never disagree.
+fn host_dispatch_for(opts: &DoctorOptions, host_selected: bool) -> Option<HostDispatch> {
+    if !host_selected {
+        return None;
+    }
+    Some(assess_host_dispatch(
+        &opts.root,
+        &opts.profiles_dir,
+        &opts.host_profile,
+        opts.has_host_profile,
+        &opts.profile,
+        opts.has_profile,
+        &opts.host_object,
+    ))
+}
+
+/// Reason code for one host dispatch: floor refusals read
+/// `floor`, every other refusal reads `profile` (the schema's
+/// selection-refusal code), and readiness reads `available`.
+fn host_reason_code(dispatch: &HostDispatch) -> String {
+    match dispatch {
+        HostDispatch::Ready(_) => "available".to_string(),
+        HostDispatch::Refused(refusal) => {
+            if refusal.reason == HOST_PROFILE_NOT_ADMITTED && is_floor_refusal(&refusal.fix) {
+                "floor".to_string()
+            } else {
+                "profile".to_string()
+            }
+        }
+    }
+}
+
 /// Whole-report verdict name from the judged outcomes.
 ///
 /// A refused whole set, or any row below its bar, reads
@@ -902,10 +1026,11 @@ fn doctor_verdict_name(
     all_ok: bool,
     loading: bool,
     journal_selected: bool,
+    host_selected: bool,
 ) -> &'static str {
     if !whole_ok || !all_ok {
         "unavailable"
-    } else if loading && !journal_selected {
+    } else if loading && !journal_selected && !host_selected {
         "ready"
     } else {
         "ready-load-unchecked"
@@ -930,6 +1055,16 @@ fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
                 ask.unwired.join(", ")
             ),
             refusal_code: "no-record-channel".to_string(),
+            ..Default::default()
+        });
+    }
+    if ask.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES) && ask.caps.len() > 1 {
+        return Some(ScanDecision {
+            ok: false,
+            refusal:
+                "host interfaces cannot record with other selections: mixed envelope unsupported"
+                    .to_string(),
+            refusal_code: "mixed-envelope-unsupported".to_string(),
             ..Default::default()
         });
     }
@@ -1124,6 +1259,7 @@ fn decide_doctor_whole(
     profile: &str,
     has_profile: bool,
     journal: Option<&JournalDispatch>,
+    host: Option<&HostDispatch>,
 ) -> ScanDecision {
     let ask = parse_requested_caps(want);
     // Lifetimes static legs first, then the full decision,
@@ -1139,6 +1275,38 @@ fn decide_doctor_whole(
             refusal_code: legs.code.clone(),
             fix: legs.fix.clone(),
             ..Default::default()
+        };
+    }
+    if ask.ok && ask.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES) && ask.caps.len() > 1 {
+        return ScanDecision {
+            ok: false,
+            refusal:
+                "host interfaces cannot record with other selections: mixed envelope unsupported"
+                    .to_string(),
+            refusal_code: "mixed-envelope-unsupported".to_string(),
+            ..Default::default()
+        };
+    }
+    if ask.ok && ask.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES) {
+        return match host {
+            Some(HostDispatch::Refused(refusal)) => ScanDecision {
+                ok: false,
+                refusal: refusal.reason.clone(),
+                refusal_code: "profile".to_string(),
+                fix: refusal.fix.clone(),
+                ..Default::default()
+            },
+            Some(HostDispatch::Ready(_)) => ScanDecision {
+                ok: true,
+                reason: "host admits this host".to_string(),
+                ..Default::default()
+            },
+            None => ScanDecision {
+                ok: false,
+                refusal: "host decision unavailable".to_string(),
+                refusal_code: "profile".to_string(),
+                ..Default::default()
+            },
         };
     }
     if !ask.ok
@@ -1330,13 +1498,19 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     // (zero evaluations).
     let ask = parse_requested_caps(&opts.capabilities);
     let journal_selected = ask.ok && ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
+    let host_selected = ask.ok && ask.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES);
     let skip_for_selection = doctor_selection_refusal(&ask).is_some();
     let dispatch = if skip_for_selection {
         None
     } else {
         journal_dispatch_for(opts, journal_selected)
     };
-    assess_doctor_inner(opts, dispatch)
+    let host_dispatch = if skip_for_selection {
+        None
+    } else {
+        host_dispatch_for(opts, host_selected)
+    };
+    assess_doctor_inner(opts, dispatch, host_dispatch)
 }
 
 /// Judge one report over a precomputed journal decision.
@@ -1354,6 +1528,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
 fn assess_doctor_inner(
     opts: &DoctorOptions,
     journal_dispatch: Option<JournalDispatch>,
+    host_dispatch: Option<HostDispatch>,
 ) -> DoctorReport2 {
     let mut out = DoctorReport2::default();
     let reader = match open_evidence_reader(&opts.root) {
@@ -1391,21 +1566,24 @@ fn assess_doctor_inner(
     let skip_for_selection = selection_refusal.is_some();
     let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
     let journal_refused = matches!(journal_dispatch, Some(JournalDispatch::Refused(_)));
+    let host_only = ask.caps.len() == 1 && ask.caps[0] == CAP_HOST_INTERFACES;
+    let host_refused = matches!(host_dispatch, Some(HostDispatch::Refused(_)));
     let mut manifest_skipped = false;
-    let profiles: Vec<Profile> = if skip_for_selection || journal_only || journal_refused {
-        if !journal_only {
-            manifest_skipped = true;
-        }
-        Vec::new()
-    } else {
-        match load_profiles_counted(&opts.profiles_dir) {
-            Ok(profiles) => profiles,
-            Err(e) => {
-                out.summary = format!("unavailable: cannot load profiles: {e}");
-                return out;
+    let profiles: Vec<Profile> =
+        if skip_for_selection || journal_only || journal_refused || host_only || host_refused {
+            if !journal_only && !host_only {
+                manifest_skipped = true;
             }
-        }
-    };
+            Vec::new()
+        } else {
+            match load_profiles_counted(&opts.profiles_dir) {
+                Ok(profiles) => profiles,
+                Err(e) => {
+                    out.summary = format!("unavailable: cannot load profiles: {e}");
+                    return out;
+                }
+            }
+        };
     let decision = select_profile_bound(
         &env.kernel,
         &profiles,
@@ -1573,6 +1751,71 @@ fn assess_doctor_inner(
             out.caps.push(entry);
             continue;
         }
+        if cap == CAP_HOST_INTERFACES {
+            // Passive host admission: the report's one
+            // shared dispatch (discovery plus rebound
+            // evidence plus gates, like record's pre-native
+            // path, with record's selection flags:
+            // --host-profile (else --profile) and
+            // --host-object judge this row only). Readiness
+            // reads available-load-unchecked (the row loads
+            // nothing, like the hookless rows); refusals read
+            // unavailable with the frozen code and the failed
+            // gate as remedy. Selection-refused sets carry
+            // no dispatch: the row reports the selection
+            // refusal without probing host inputs.
+            let dispatch = match &host_dispatch {
+                Some(dispatch) => dispatch,
+                None => {
+                    if let Some(refusal) = &selection_refusal {
+                        entry.status = "unavailable".to_string();
+                        entry.reason = clip_n(
+                            &format!("{} [{}]", refusal.refusal, refusal.refusal_code),
+                            512,
+                        );
+                        entry.reason_code = "unsupported".to_string();
+                        entry.remedy = clip_n(&refusal.fix, 512);
+                        out.caps.push(entry);
+                        continue;
+                    }
+                    entry.status = "unavailable".to_string();
+                    entry.reason = "host decision unavailable".to_string();
+                    entry.reason_code = "profile".to_string();
+                    out.caps.push(entry);
+                    continue;
+                }
+            };
+            entry.reason_code = host_reason_code(dispatch);
+            match dispatch {
+                HostDispatch::Refused(refusal) => {
+                    entry.status = "unavailable".to_string();
+                    entry.reason = clip_n(&refusal.reason, 512);
+                    entry.remedy = clip_n(&refusal.fix, 512);
+                }
+                HostDispatch::Ready(ready) => {
+                    if precheck_demotes(&fail_code, loading) {
+                        entry.status = "unavailable".to_string();
+                        entry.reason = clip_n(&fail_reason, 512);
+                        entry.reason_code = fail_code.clone();
+                        entry.remedy = clip_n(&remedy_for(&fail_code), 512);
+                    } else {
+                        entry.status = "available-load-unchecked".to_string();
+                        entry.reason = clip_n(
+                            &format!("host profile {} admits this host", ready.profile_id),
+                            512,
+                        );
+                        entry.remedy = String::new();
+                    }
+                    for line in &plines {
+                        if entry.evidence.len() < 64 {
+                            entry.evidence.push(line.clone());
+                        }
+                    }
+                }
+            }
+            out.caps.push(entry);
+            continue;
+        }
         // Channel-less rows need no manifest: they render
         // even when a selection refusal skipped it, exactly
         // as standalone. Wired rows below stay unjudged then.
@@ -1593,10 +1836,14 @@ fn assess_doctor_inner(
         if manifest_skipped {
             continue;
         }
-        // Shipped census needs an exact platform cell, like
-        // the record path: unmapped guest verdicts refuse
-        // the row instead of claiming a cell.
-        if is_planned_capability(cap) && platform_cell_for_guest(&env.guest).is_none() {
+        // Shipped rows need an exact platform cell, like
+        // the record path: unmapped verdicts refuse the row
+        // instead of claiming a cell. The two-axis mapping
+        // judges every planned capability, so a Hyper-V
+        // verdict maps while an unknown one still refuses.
+        if is_planned_capability(cap)
+            && platform_cell_for_environment(&env.guest, &env.hyperv).is_none()
+        {
             entry.status = "unavailable".to_string();
             entry.reason = format!(
                 "platform cell unknown for {cap}: guest tech {}",
@@ -1828,6 +2075,7 @@ fn assess_doctor_inner(
         &opts.profile,
         opts.has_profile,
         journal_dispatch.as_ref(),
+        host_dispatch.as_ref(),
     );
     // The displayed profile follows the effective ordinary
     // admission decision, like the rows and the verdict: a
@@ -1982,7 +2230,9 @@ fn assess_doctor_inner(
     }
     let names = out.requested.join(", ");
     let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
-    out.verdict = doctor_verdict_name(whole.ok, all_ok, loading, journal_selected).to_string();
+    let host_selected = ask.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES);
+    out.verdict =
+        doctor_verdict_name(whole.ok, all_ok, loading, journal_selected, host_selected).to_string();
     if !whole.ok {
         out.summary = clip_n(&format!("unavailable: {}", whole.refusal), 1024);
     } else if out.verdict == "ready" {
@@ -2561,6 +2811,7 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
         opts.journal_callers,
         false,
         !opts.journal_object.is_empty(),
+        opts.has_host_profile || !opts.host_object.is_empty(),
     )
     .is_err()
     {
@@ -2584,15 +2835,25 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     // selection refusal skipped both.
     let journal_only = ask.caps.len() == 1 && ask.caps[0] == CAP_CONVERSION_JOURNAL;
     let journal_selected = ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
+    let host_only = ask.caps.len() == 1 && ask.caps[0] == CAP_HOST_INTERFACES;
+    let host_selected = ask.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES);
     let skip_for_selection = doctor_selection_refusal(&ask).is_some();
     let journal_dispatch = if skip_for_selection {
         None
     } else {
         journal_dispatch_for(opts, journal_selected)
     };
+    let host_dispatch = if skip_for_selection {
+        None
+    } else {
+        host_dispatch_for(opts, host_selected)
+    };
     let journal_refused = matches!(journal_dispatch, Some(JournalDispatch::Refused(_)));
+    let host_refused = matches!(host_dispatch, Some(HostDispatch::Refused(_)));
     if !journal_only
         && !journal_refused
+        && !host_only
+        && !host_refused
         && !skip_for_selection
         && let Err(e) = load_profiles_counted(&opts.profiles_dir)
     {
@@ -2601,7 +2862,7 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
         }
         return doctor_failed(&format!("cannot load profiles: {e}"));
     }
-    let drep = assess_doctor_inner(opts, journal_dispatch);
+    let drep = assess_doctor_inner(opts, journal_dispatch, host_dispatch);
     let ready = drep.verdict == "ready" || drep.verdict == "ready-load-unchecked";
     let text = if opts.as_json {
         render_doctor_json2(&drep)
@@ -2647,6 +2908,9 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let mut has_profile = false;
     let mut journal_object = String::new();
     let mut journal_callers = false;
+    let mut host_object = String::new();
+    let mut host_profile = String::new();
+    let mut has_host_profile = false;
     let mut load_check = false;
     let mut i = 0;
     while i < args.len() {
@@ -2717,6 +2981,19 @@ pub fn run_doctor(args: &[String]) -> i64 {
         } else if tok == "--journal-callers" {
             journal_callers = true;
             i += 1;
+        } else if tok == "--host-object" {
+            if i + 1 >= args.len() || args[i + 1].is_empty() {
+                return doctor_failed("--host-object needs a value");
+            }
+            host_object = args[i + 1].clone();
+            i += 2;
+        } else if tok == "--host-profile" {
+            if i + 1 >= args.len() || args[i + 1].is_empty() {
+                return doctor_failed("--host-profile needs a value");
+            }
+            host_profile = args[i + 1].clone();
+            has_host_profile = true;
+            i += 2;
         } else {
             return doctor_failed(&format!("unknown option: {tok}"));
         }
@@ -2752,6 +3029,9 @@ pub fn run_doctor(args: &[String]) -> i64 {
         has_profile,
         journal_object,
         journal_callers,
+        host_object,
+        host_profile,
+        has_host_profile,
         load_check,
     })
 }
@@ -2805,6 +3085,9 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     let mut has_profile = false;
     let mut journal_object = String::new();
     let mut journal_callers = false;
+    let mut host_object = String::new();
+    let mut host_profile = String::new();
+    let mut has_host_profile = false;
     let mut load_check = false;
     let mut i = 0;
     while i < args.len() {
@@ -2887,6 +3170,23 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
         } else if tok == b"--journal-callers" {
             journal_callers = true;
             i += 1;
+        } else if tok == b"--host-object" {
+            if i + 1 >= args.len() || args[i + 1].is_empty() {
+                return Err(OsDoctorFail::Message(
+                    "--host-object needs a value".to_string(),
+                ));
+            }
+            host_object = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
+            i += 2;
+        } else if tok == b"--host-profile" {
+            if i + 1 >= args.len() || args[i + 1].is_empty() {
+                return Err(OsDoctorFail::Message(
+                    "--host-profile needs a value".to_string(),
+                ));
+            }
+            host_profile = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
+            has_host_profile = true;
+            i += 2;
         } else {
             match args[i].to_str() {
                 Some(text) => {
@@ -2931,6 +3231,9 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
         has_profile,
         journal_object,
         journal_callers,
+        host_object,
+        host_profile,
+        has_host_profile,
         load_check,
     })
 }
@@ -2972,11 +3275,11 @@ mod tests {
     use super::{
         DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, apply_copy_preflight,
         apply_lifecycle_dma_verify, assess_doctor, cargo_checkout_profiles, copy_preflight_for,
-        default_profiles_dir, doctor_usage, journal_dispatch_evals, manifest_probe_reads,
-        ordinary_manifest_loads, parse_doctor_args_os, precheck_demotes, render_doctor_json2,
-        render_doctor_text2, reset_journal_dispatch_evals, reset_manifest_probe_reads,
-        reset_ordinary_manifest_loads, resolve_profiles_dir, run_doctor, run_doctor_opts,
-        run_doctor_with,
+        default_profiles_dir, doctor_usage, host_dispatch_evals, journal_dispatch_evals,
+        manifest_probe_reads, ordinary_manifest_loads, parse_doctor_args_os, precheck_demotes,
+        render_doctor_json2, render_doctor_text2, reset_host_dispatch_evals,
+        reset_journal_dispatch_evals, reset_manifest_probe_reads, reset_ordinary_manifest_loads,
+        resolve_profiles_dir, run_doctor, run_doctor_opts, run_doctor_with,
     };
     use crate::capture::run::decide_record;
     use crate::platform::evidence::detect_environment;
@@ -3030,6 +3333,9 @@ mod tests {
             has_profile: false,
             journal_object: String::new(),
             journal_callers: false,
+            host_object: String::new(),
+            host_profile: String::new(),
+            has_host_profile: false,
             load_check: false,
         }
     }
@@ -3628,23 +3934,19 @@ mod tests {
     #[test]
     fn exit_journal_admission_protocol() {
         // Channel-less names answer via exit 3 (unsupported:
-        // no record channel for observe and unwired ids);
-        // unknown ids stay a usage error (exit 2). The
-        // live-campaign probe maps 3 to SKIP-with-reason and
-        // any other failure to fail. The journal has its own
-        // admission-wired row (see below), not this arm.
-        for (cap, reason, code) in [
-            (
+        // no record channel for observe; every planned id
+        // ships, so no unwired name remains); unknown ids
+        // stay a usage error (exit 2). The live-campaign
+        // probe maps 3 to SKIP-with-reason and any other
+        // failure to fail. The journal and the host have
+        // their own admission-wired rows (see below), not
+        // this arm.
+        {
+            let (cap, reason, code) = (
                 "conversion-observe",
                 "capability conversion-observe has no record channel",
                 "unsupported",
-            ),
-            (
-                "host-interfaces",
-                "capability host-interfaces has no record channel",
-                "unsupported",
-            ),
-        ] {
+            );
             let opts = doctor2_opts(
                 fx("ordinary-7.0"),
                 profiles_dir(),
@@ -4312,26 +4614,32 @@ mod tests {
         assert_eq!(run_doctor_opts(&mixed), EXIT_UNAVAILABLE);
         assert_eq!(journal_dispatch_evals(), 0);
         assert_eq!(ordinary_manifest_loads(), 0);
-        // Mixed journal-plus-unwired refuses before dispatch.
+        // Mixed journal-plus-host refuses before dispatch.
         reset_journal_dispatch_evals();
+        reset_host_dispatch_evals();
         reset_ordinary_manifest_loads();
-        let unwired = admitting("conversion-journal,host-interfaces");
-        let rep = assess_doctor(&unwired);
+        let mixed_host = admitting("conversion-journal,host-interfaces");
+        let rep = assess_doctor(&mixed_host);
         assert_eq!(rep.verdict, "unavailable");
         assert!(
-            rep.summary.contains("has no record channel"),
-            "verdict names the unwired channel: {}",
+            rep.summary.contains("mixed envelope"),
+            "verdict names the envelope: {}",
             rep.summary
         );
         assert_eq!(
             journal_dispatch_evals(),
             0,
-            "unwired refusal must not probe journal inputs"
+            "mixed refusal must not probe journal inputs"
+        );
+        assert_eq!(
+            host_dispatch_evals(),
+            0,
+            "mixed refusal must not probe host inputs"
         );
         assert_eq!(
             ordinary_manifest_loads(),
             0,
-            "unwired refusal must skip ordinary manifest access"
+            "mixed refusal must skip ordinary manifest access"
         );
         // Mixed refusal wins over a missing manifest.
         let tmp = TestDir::create("memveil-doctor-jselmiss").expect("scratch");
@@ -4610,19 +4918,21 @@ mod tests {
         // journal selections stay explicitly load-unchecked
         // under --load-check, as do passive runs.
         use super::doctor_verdict_name;
-        for (whole, all, loading, journal, want) in [
-            (false, true, true, false, "unavailable"),
-            (true, false, true, false, "unavailable"),
-            (true, true, true, false, "ready"),
-            (true, true, true, true, "ready-load-unchecked"),
-            (true, true, false, false, "ready-load-unchecked"),
-            (true, true, false, true, "ready-load-unchecked"),
-            (false, false, false, false, "unavailable"),
+        for (whole, all, loading, journal, host, want) in [
+            (false, true, true, false, false, "unavailable"),
+            (true, false, true, false, false, "unavailable"),
+            (true, true, true, false, false, "ready"),
+            (true, true, true, true, false, "ready-load-unchecked"),
+            (true, true, true, false, true, "ready-load-unchecked"),
+            (true, true, false, false, false, "ready-load-unchecked"),
+            (true, true, false, true, false, "ready-load-unchecked"),
+            (true, true, false, false, true, "ready-load-unchecked"),
+            (false, false, false, false, false, "unavailable"),
         ] {
             assert_eq!(
-                doctor_verdict_name(whole, all, loading, journal),
+                doctor_verdict_name(whole, all, loading, journal, host),
                 want,
-                "whole={whole} all={all} loading={loading} journal={journal}"
+                "whole={whole} all={all} loading={loading} journal={journal} host={host}"
             );
         }
     }
@@ -6564,63 +6874,98 @@ mod tests {
     }
 
     #[test]
-    fn doctor2_standalone_unwired_refuses_before_manifest() {
-        // Record parity: a standalone unwired request refuses its
-        // channel before default-profile discovery or manifest
-        // loading — a manifest error must never mask the channel
-        // refusal. Both internal entry points pin zero journal
-        // evaluations and zero manifest reads; the channel-less
-        // row still renders exactly as before while wired rows
-        // stay unjudged (no manifest was read to judge them).
-        for caps in ["host-interfaces", "attempt-trace,host-interfaces"] {
-            let opts = doctor2_opts(
-                fx("ordinary-7.0"),
-                profiles_dir(),
-                caps,
-                &elf("ok.o"),
-                &elf("lc-ok.o"),
-                &elf("cp-ok.o"),
-            );
-            reset_journal_dispatch_evals();
-            reset_ordinary_manifest_loads();
-            let rep = assess_doctor(&opts);
-            assert_eq!(rep.verdict, "unavailable", "{caps}");
-            assert!(
-                rep.summary.contains("has no record channel"),
-                "verdict names the channel refusal: {}",
-                rep.summary
-            );
-            assert!(
-                !rep.summary.contains("cannot load profiles"),
-                "manifest must not mask the channel refusal: {}",
-                rep.summary
-            );
-            assert_eq!(
-                journal_dispatch_evals(),
-                0,
-                "standalone unwired refusal must not probe journal inputs: {caps}"
-            );
-            assert_eq!(
-                ordinary_manifest_loads(),
-                0,
-                "standalone unwired refusal must skip manifest access: {caps}"
-            );
-            assert_eq!(rep.caps.len(), 1, "{caps}");
-            assert_eq!(rep.caps[0].id, "host-interfaces", "{caps}");
-            assert_eq!(rep.caps[0].status, "unsupported", "{caps}");
-            assert_eq!(
-                rep.caps[0].reason, "capability host-interfaces has no record channel",
-                "{caps}"
-            );
-            assert_eq!(rep.caps[0].reason_code, "unsupported", "{caps}");
-            reset_journal_dispatch_evals();
-            reset_ordinary_manifest_loads();
-            assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE, "{caps}");
-            assert_eq!(journal_dispatch_evals(), 0, "{caps}");
-            assert_eq!(ordinary_manifest_loads(), 0, "{caps}");
-        }
-        // The channel refusal wins over a missing manifest.
+    fn doctor2_standalone_host_dispatches_before_manifest() {
+        // Record parity: a standalone host request dispatches
+        // host admission (passive: discovery plus rebound
+        // evidence plus gates, no load, no attach) before
+        // default-profile discovery or manifest loading — a
+        // manifest error must never mask the admission
+        // refusal. The row and the whole-set verdict share
+        // the one dispatch (exactly one evaluation), while
+        // journal inputs and the ordinary manifest stay
+        // untouched. A host mix refuses at selection with
+        // zero host evaluations instead.
+        let tmp = TestDir::create("memveil-doctor-hstand").expect("scratch");
+        let (root, _, _) = journal_scratch(&tmp, "7.0.14-test", "", true);
         let opts = doctor2_opts(
+            root,
+            profiles_dir(),
+            "host-interfaces",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        reset_journal_dispatch_evals();
+        reset_host_dispatch_evals();
+        reset_ordinary_manifest_loads();
+        let rep = assess_doctor(&opts);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains("host_profile_not_admitted"),
+            "verdict names the admission refusal: {}",
+            rep.summary
+        );
+        assert!(
+            !rep.summary.contains("cannot load profiles"),
+            "manifest must not mask the admission refusal: {}",
+            rep.summary
+        );
+        assert_eq!(
+            journal_dispatch_evals(),
+            0,
+            "host dispatch must not probe journal inputs"
+        );
+        assert_eq!(
+            host_dispatch_evals(),
+            1,
+            "row and verdict share one host dispatch"
+        );
+        assert_eq!(
+            ordinary_manifest_loads(),
+            0,
+            "host dispatch must skip manifest access"
+        );
+        assert_eq!(rep.caps.len(), 1);
+        assert_eq!(rep.caps[0].id, "host-interfaces");
+        assert_eq!(rep.caps[0].status, "unavailable");
+        assert_eq!(rep.caps[0].reason, "host_profile_not_admitted");
+        assert_eq!(rep.caps[0].reason_code, "profile");
+        assert_eq!(rep.caps[0].remedy, "profile is not admitted for this host",);
+        reset_journal_dispatch_evals();
+        reset_host_dispatch_evals();
+        reset_ordinary_manifest_loads();
+        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
+        assert_eq!(journal_dispatch_evals(), 0);
+        assert_eq!(host_dispatch_evals(), 1);
+        assert_eq!(ordinary_manifest_loads(), 0);
+        // The mixed half refuses at selection instead.
+        let mixed = doctor2_opts(
+            fx("ordinary-7.0"),
+            profiles_dir(),
+            "attempt-trace,host-interfaces",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        reset_journal_dispatch_evals();
+        reset_host_dispatch_evals();
+        reset_ordinary_manifest_loads();
+        let rep = assess_doctor(&mixed);
+        assert_eq!(rep.verdict, "unavailable");
+        assert!(
+            rep.summary.contains("mixed envelope"),
+            "verdict names the envelope: {}",
+            rep.summary
+        );
+        assert_eq!(journal_dispatch_evals(), 0);
+        assert_eq!(
+            host_dispatch_evals(),
+            0,
+            "selection refusal must not probe host inputs"
+        );
+        assert_eq!(ordinary_manifest_loads(), 0);
+        // The admission refusal wins over a missing manifest.
+        let missing = doctor2_opts(
             fx("ordinary-7.0"),
             "no-such-profiles-dir".to_string(),
             "host-interfaces",
@@ -6629,20 +6974,26 @@ mod tests {
             &elf("cp-ok.o"),
         );
         reset_journal_dispatch_evals();
+        reset_host_dispatch_evals();
         reset_ordinary_manifest_loads();
-        let rep = assess_doctor(&opts);
+        let rep = assess_doctor(&missing);
         assert_eq!(rep.verdict, "unavailable");
         assert!(
-            rep.summary.contains("has no record channel"),
-            "channel refusal wins over missing manifest: {}",
+            rep.summary.contains("host_profile_not_admitted"),
+            "admission refusal wins over missing manifest: {}",
             rep.summary
         );
         assert!(
             !rep.summary.contains("cannot load profiles"),
-            "manifest must not mask the channel refusal: {}",
+            "manifest must not mask the admission refusal: {}",
             rep.summary
         );
+        assert_eq!(
+            rep.caps[0].remedy,
+            "candidate profile unavailable for this host"
+        );
         assert_eq!(journal_dispatch_evals(), 0);
+        assert_eq!(host_dispatch_evals(), 1);
         assert_eq!(ordinary_manifest_loads(), 0);
     }
 
@@ -6654,8 +7005,10 @@ mod tests {
         // zero manifest loads, and zero journal evaluations.
         // The verdict is environment-independent (exit 3 with
         // the selection diagnostic) on any host.
-        for caps in ["host-interfaces", "conversion-journal,exposure-context"] {
+        {
+            let caps = "conversion-journal,exposure-context";
             reset_journal_dispatch_evals();
+            reset_host_dispatch_evals();
             reset_ordinary_manifest_loads();
             reset_manifest_probe_reads();
             assert_eq!(
@@ -6667,6 +7020,11 @@ mod tests {
                 journal_dispatch_evals(),
                 0,
                 "CLI refusal must not probe journal inputs: {caps}"
+            );
+            assert_eq!(
+                host_dispatch_evals(),
+                0,
+                "CLI refusal must not probe host inputs: {caps}"
             );
             assert_eq!(
                 ordinary_manifest_loads(),
@@ -6681,7 +7039,8 @@ mod tests {
         }
         // Raw-argv path: refused selections skip discovery, so
         // no profiles dir is resolved either.
-        for caps in ["host-interfaces", "conversion-journal,exposure-context"] {
+        {
+            let caps = "conversion-journal,exposure-context";
             let argv = vec![OsString::from("--capability"), OsString::from(caps)];
             reset_manifest_probe_reads();
             let opts = parse_doctor_args_os(&argv).expect("refused selection parses");
