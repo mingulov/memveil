@@ -1165,6 +1165,41 @@ fn compare_cli_line_ending_tamper_exit2_no_rows() {
     }
 }
 
+// Compare decodes the whole events file with no excluded region:
+// one non-UTF-8 byte anywhere refuses the side with exit 2 and no
+// rows. Mirror ruling for B8 fix2 F2: extract_side has no
+// checkpoint prefix, so the whole file is the sealed content and
+// there is nothing to truncate before decoding.
+#[test]
+fn compare_cli_non_utf8_events_refuse_whole_file() {
+    let left = mint_compare_capture("w9u-left", true, true, |session| {
+        set_used_bytes(session, 100);
+        add_mapping_state(session, 12);
+    });
+    let right = mint_compare_capture("w9u-right", true, true, |session| {
+        set_used_bytes(session, 250);
+        add_mapping_state(session, 20);
+    });
+    let events_path = left.join("events.ndjson");
+    let mut events = std::fs::read(&events_path).expect("read events");
+    events.push(0xc3);
+    std::fs::write(&events_path, &events).expect("write bad byte");
+    for (first, second) in [(&left, &right), (&right, &left)] {
+        let out = run_compare(&compare_args(first, second, &[]));
+        assert_eq!(out.status.code(), Some(2));
+        assert!(
+            out.stdout.is_empty(),
+            "no rows on non-UTF-8 events: {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("memveil compare"),
+            "compare diagnostic: {:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
 // W10: invalid compare requests refuse with exit 2 and no rows.
 //
 // RED: no compare verb exists (the top-level usage, not a
@@ -1825,6 +1860,79 @@ fn report_policy_combined_recovered_exit4_both_modes() {
             && stdout.contains("\"policy_results\""),
         "recovered run keeps the combined envelope: {stdout}"
     );
+}
+
+/// Sealed prefix length committed by a minted checkpoint session.
+fn checkpoint_prefix_len(dir: &std::path::Path) -> usize {
+    let text = std::fs::read_to_string(dir.join("checkpoint.json")).expect("read checkpoint");
+    let key = "\"events_bytes\"";
+    let start = text.find(key).expect("prefix length committed") + key.len();
+    let tail = text[start..].chars().skip_while(|ch| !ch.is_ascii_digit());
+    let digits: String = tail.take_while(|ch| ch.is_ascii_digit()).collect();
+    digits.parse().expect("prefix length parses")
+}
+
+// A non-UTF-8 byte past the committed checkpoint prefix never
+// suppresses the verified policy finding: the prefix is the
+// sealed content and the tail is excluded bytes. Both the
+// ordinary and the combined recovery paths keep exit 4 with the
+// finding rendered.
+//
+// RED (B8 fix2 F2): policy evaluation decodes the whole events
+// file before truncating to the prefix, so one bad tail byte
+// exits 2 with no report.
+#[test]
+fn report_policy_recovered_non_utf8_tail_keeps_finding() {
+    let policy = write_policy("p-tailbytes", &violates_policy());
+    for (tag, combined) in [("p-tailbytes", false), ("pc-tailbytes", true)] {
+        let dir = if combined {
+            mint_checkpoint_capture(tag, false, graft_journal)
+        } else {
+            mint_checkpoint_capture(tag, false, |_| {})
+        };
+        let strict_policy = |dir: &std::path::Path| {
+            run_report(&report_policy_args(
+                dir,
+                &policy,
+                &["--allow-partial", "--strict"],
+            ))
+        };
+        // Checkpoint control: the clean prefix pins exit 4 with
+        // the finding.
+        let control = strict_policy(&dir);
+        assert_eq!(control.status.code(), Some(4), "clean control ({tag})");
+        assert!(
+            String::from_utf8_lossy(&control.stdout).contains("overall=violates"),
+            "clean control shows the finding ({tag}): {:?}",
+            String::from_utf8_lossy(&control.stdout)
+        );
+        // One incomplete UTF-8 byte past the committed prefix.
+        let events_path = dir.join("events.ndjson");
+        let mut events = std::fs::read(&events_path).expect("read events");
+        events.push(0xc3);
+        std::fs::write(&events_path, &events).expect("write tail byte");
+        assert_eq!(
+            events.len(),
+            checkpoint_prefix_len(&dir) + 1,
+            "the bad byte rides past the prefix ({tag})"
+        );
+        // Plain recovery still exits 4 over the excluded byte.
+        let plain = run_report(&[
+            dir.to_string_lossy().into_owned(),
+            "--allow-partial".to_string(),
+            "--strict".to_string(),
+        ]);
+        assert_eq!(plain.status.code(), Some(4), "plain recovery ({tag})");
+        // Strict --policy keeps exit 4 with the finding rendered,
+        // never exit 2 empty.
+        let out = strict_policy(&dir);
+        assert_eq!(out.status.code(), Some(4), "finding kept ({tag})");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("overall=violates") && stdout.contains("no-unexpected-scan"),
+            "finding rendered past the bad tail byte ({tag}): {stdout}"
+        );
+    }
 }
 
 // Journal-only captures refuse --policy with exit 2 and no
