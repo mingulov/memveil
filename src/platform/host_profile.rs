@@ -20,6 +20,9 @@
 //! failed gate. Discovery detail below is machine-readable
 //! ([`HostDiscoveryFailure`]).
 
+use crate::model::journal_event::{fields, text, uint};
+use crate::model::scan::{Scanner, array_next};
+use crate::model::validate::ValidationError;
 use crate::platform::reader::read_host_file;
 
 /// The provisional host candidate id (the default).
@@ -136,12 +139,416 @@ pub fn discover_host_binding(
     Ok(binding)
 }
 
+/// The provisional 18-field shape: no runtime declaration.
+const PROFILE_FIELDS: &[&str] = &[
+    "contract",
+    "profile_id",
+    "status",
+    "evidence_class",
+    "linux_commit",
+    "architecture",
+    "page_size",
+    "transient_key",
+    "source_files",
+    "config_sha256",
+    "btf_sha256",
+    "object_sha256",
+    "required_config",
+    "required_btf",
+    "hooks",
+    "native_result",
+    "effect",
+    "admission_required",
+];
+
+/// The standalone 21-field shape: the provisional 18 plus
+/// the technology, bin, and source declarations.
+const STANDALONE_PROFILE_FIELDS: &[&str] = &[
+    "contract",
+    "profile_id",
+    "status",
+    "evidence_class",
+    "linux_commit",
+    "architecture",
+    "page_size",
+    "transient_key",
+    "source_files",
+    "config_sha256",
+    "btf_sha256",
+    "object_sha256",
+    "required_config",
+    "required_btf",
+    "hooks",
+    "native_result",
+    "effect",
+    "admission_required",
+    "runtime_technology",
+    "host_bin",
+    "host_sources",
+];
+
+/// The Hyper-V 22-field shape: the standalone 21 plus the
+/// declared peer topology.
+const HYPERV_PROFILE_FIELDS: &[&str] = &[
+    "contract",
+    "profile_id",
+    "status",
+    "evidence_class",
+    "linux_commit",
+    "architecture",
+    "page_size",
+    "transient_key",
+    "source_files",
+    "config_sha256",
+    "btf_sha256",
+    "object_sha256",
+    "required_config",
+    "required_btf",
+    "hooks",
+    "native_result",
+    "effect",
+    "admission_required",
+    "runtime_technology",
+    "runtime_topology",
+    "host_bin",
+    "host_sources",
+];
+
+/// Frozen hook strings of the SNP bin.
+const SNP_HOOKS: [&str; 2] = ["fentry/sev_es_ghcb_hv_call", "fexit/sev_es_ghcb_hv_call"];
+
+/// Frozen hook strings of the TDX bin.
+const TDX_HOOKS: [&str; 5] = [
+    "fentry/tdx_enc_status_change_prepare",
+    "fexit/tdx_enc_status_change_prepare",
+    "fentry/tdx_enc_status_change_finish",
+    "fexit/tdx_enc_status_change_finish",
+    "fexit/tdx_handle_virt_exception",
+];
+
+/// Frozen hook strings of the VMBus bin, in aux order.
+const VMBUS_HOOKS: [&str; 17] = [
+    "hyperv:vmbus_onoffer",
+    "hyperv:vmbus_onoffer_rescind",
+    "hyperv:vmbus_open",
+    "hyperv:vmbus_onopen_result",
+    "hyperv:vmbus_close_internal",
+    "hyperv:vmbus_release_relid",
+    "hyperv:vmbus_establish_gpadl_header",
+    "hyperv:vmbus_establish_gpadl_body",
+    "hyperv:vmbus_ongpadl_created",
+    "hyperv:vmbus_teardown_gpadl",
+    "hyperv:vmbus_ongpadl_torndown",
+    "hyperv:vmbus_negotiate_version",
+    "hyperv:vmbus_onversion_response",
+    "hyperv:vmbus_request_offers",
+    "hyperv:vmbus_send_modifychannel",
+    "hyperv:vmbus_onmodifychannel_response",
+    "hyperv:vmbus_send_tl_connect_request",
+];
+
+/// One standalone production id with its frozen
+/// technology/bin/sources/hooks tuple.
+type StandaloneTuple = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+/// Standalone production ids with their frozen tuples.
+const STANDALONE_ID_TUPLES: [StandaloneTuple; 2] = [
+    (
+        HOST_SNP_ID,
+        "snp",
+        "host-ghcb",
+        &["ghcb-exceptions"],
+        &SNP_HOOKS,
+    ),
+    (
+        HOST_TDX_ID,
+        "tdx",
+        "host-tdx",
+        &["tdx-conversions", "tdx-ve-metadata"],
+        &TDX_HOOKS,
+    ),
+];
+
+/// Hyper-V production ids with their frozen
+/// technology/topology/bin/sources tuples. All four share
+/// the VMBus bin, source, and hook list.
+const HYPERV_ID_TUPLES: [(&str, &str, &str); 4] = [
+    (HOST_HYPERV_SNP_PARAVISOR_ID, "snp", "hyperv-paravisor"),
+    (HOST_HYPERV_SNP_HOST_ID, "snp", "hyperv-host"),
+    (HOST_HYPERV_TDX_PARAVISOR_ID, "tdx", "hyperv-paravisor"),
+    (HOST_HYPERV_TDX_HOST_ID, "tdx", "hyperv-host"),
+];
+
+/// Parse one JSON string array into its items.
+fn string_array(span: &[u8]) -> Result<Vec<String>, ValidationError> {
+    let mut scan = Scanner::new(span);
+    scan.skip_ws();
+    scan.begin_array("host")?;
+    let mut out = Vec::new();
+    scan.skip_ws();
+    if scan.peek("host")? == b']' {
+        scan.end_array("host")?;
+        scan.skip_ws();
+        scan.expect_end("host")?;
+        return Ok(out);
+    }
+    loop {
+        scan.skip_ws();
+        out.push(scan.parse_string("host")?);
+        if !array_next(&mut scan, "host")? {
+            break;
+        }
+    }
+    scan.end_array("host")?;
+    scan.skip_ws();
+    scan.expect_end("host")?;
+    Ok(out)
+}
+
 /// Parse one profile document into bindings.
 ///
-/// Scaffold: every document reads invalid until the closed
-/// 18/21/22-field shapes land.
-pub fn parse_host_binding(_data: &[u8]) -> Result<HostProfileBinding, HostDiscoveryFailure> {
-    Err(HostDiscoveryFailure::Invalid)
+/// The Hyper-V 22-field shape parses first, then the
+/// standalone 21-field shape, then the provisional 18-field
+/// shape; the three are mutually exclusive, so every
+/// document takes at most one arm and anything else is
+/// invalid. Each arm requires no trailing bytes, the exact
+/// contract/id/class/effect tuple, a non-empty
+/// architecture, a present page size, and the id's frozen
+/// hook list. The status word and the nullable hashes pass
+/// through verbatim for admission to judge.
+pub fn parse_host_binding(data: &[u8]) -> Result<HostProfileBinding, HostDiscoveryFailure> {
+    if let Ok(binding) = parse_shaped_binding(data, HYPERV_PROFILE_FIELDS) {
+        return Ok(binding);
+    }
+    if let Ok(binding) = parse_shaped_binding(data, STANDALONE_PROFILE_FIELDS) {
+        return Ok(binding);
+    }
+    parse_shaped_binding(data, PROFILE_FIELDS)
+}
+
+/// Parse one document against one closed shape.
+fn parse_shaped_binding(
+    data: &[u8],
+    shape: &[&str],
+) -> Result<HostProfileBinding, HostDiscoveryFailure> {
+    let mut scan = Scanner::new(data);
+    scan.skip_ws();
+    let found = match fields(&mut scan, shape) {
+        Ok(found) => found,
+        Err(_) => return Err(HostDiscoveryFailure::Invalid),
+    };
+    scan.skip_ws();
+    if !scan.at_end() {
+        return Err(HostDiscoveryFailure::Invalid);
+    }
+    let contract = text(found["contract"], false);
+    let profile_id = text(found["profile_id"], false);
+    let status = text(found["status"], false);
+    let evidence_class = text(found["evidence_class"], false);
+    let architecture = text(found["architecture"], false);
+    let effect = text(found["effect"], false);
+    let (contract, profile_id, status, evidence_class, architecture, effect) = match (
+        contract,
+        profile_id,
+        status,
+        evidence_class,
+        architecture,
+        effect,
+    ) {
+        (
+            Ok(contract),
+            Ok(profile_id),
+            Ok(status),
+            Ok(evidence_class),
+            Ok(architecture),
+            Ok(effect),
+        ) => (
+            contract,
+            profile_id,
+            status,
+            evidence_class,
+            architecture,
+            effect,
+        ),
+        _ => return Err(HostDiscoveryFailure::Invalid),
+    };
+    if contract != "memveil-host-profile/1" || effect != "request_only" {
+        return Err(HostDiscoveryFailure::Invalid);
+    }
+    // The id selects the shape: each production id carries
+    // the admitted class with its frozen tuple, while the
+    // provisional document keeps its reviewed class, an
+    // empty hook list, and no declarations. Shape
+    // exclusivity comes from the closed field lists above,
+    // so this branch only checks the per-id tuples.
+    let mut required_technology = String::new();
+    let mut required_topology = String::new();
+    let mut host_bin = String::new();
+    let mut host_sources: Vec<String> = Vec::new();
+    if profile_id == HOST_CANDIDATE_ID {
+        if evidence_class != "source_reviewed_provisional"
+            || found.contains_key("runtime_technology")
+            || found.contains_key("runtime_topology")
+            || found.contains_key("host_bin")
+            || found.contains_key("host_sources")
+        {
+            return Err(HostDiscoveryFailure::Invalid);
+        }
+    } else if let Some((_, technology, bin, sources, hooks)) = STANDALONE_ID_TUPLES
+        .iter()
+        .find(|(id, _, _, _, _)| *id == profile_id)
+    {
+        if evidence_class != "admitted" {
+            return Err(HostDiscoveryFailure::Invalid);
+        }
+        let declared = match found.get("runtime_technology") {
+            Some(span) => match text(span, false) {
+                Ok(declared) => declared,
+                Err(_) => return Err(HostDiscoveryFailure::Invalid),
+            },
+            None => return Err(HostDiscoveryFailure::Invalid),
+        };
+        let declared_bin = match found.get("host_bin") {
+            Some(span) => match text(span, false) {
+                Ok(declared) => declared,
+                Err(_) => return Err(HostDiscoveryFailure::Invalid),
+            },
+            None => return Err(HostDiscoveryFailure::Invalid),
+        };
+        let declared_sources = match found.get("host_sources") {
+            Some(span) => match string_array(span) {
+                Ok(declared) => declared,
+                Err(_) => return Err(HostDiscoveryFailure::Invalid),
+            },
+            None => return Err(HostDiscoveryFailure::Invalid),
+        };
+        if declared != *technology
+            || declared_bin != *bin
+            || declared_sources.as_slice()
+                != sources
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+                    .as_slice()
+            || found.contains_key("runtime_topology")
+        {
+            return Err(HostDiscoveryFailure::Invalid);
+        }
+        required_technology = declared;
+        host_bin = declared_bin;
+        host_sources = declared_sources;
+        check_hooks(&found, hooks)?;
+    } else if let Some((_, technology, topology)) =
+        HYPERV_ID_TUPLES.iter().find(|(id, _, _)| *id == profile_id)
+    {
+        if evidence_class != "admitted" {
+            return Err(HostDiscoveryFailure::Invalid);
+        }
+        let declared = match found.get("runtime_technology") {
+            Some(span) => match text(span, false) {
+                Ok(declared) => declared,
+                Err(_) => return Err(HostDiscoveryFailure::Invalid),
+            },
+            None => return Err(HostDiscoveryFailure::Invalid),
+        };
+        let declared_topology = match found.get("runtime_topology") {
+            Some(span) => match text(span, false) {
+                Ok(declared) => declared,
+                Err(_) => return Err(HostDiscoveryFailure::Invalid),
+            },
+            None => return Err(HostDiscoveryFailure::Invalid),
+        };
+        let declared_bin = match found.get("host_bin") {
+            Some(span) => match text(span, false) {
+                Ok(declared) => declared,
+                Err(_) => return Err(HostDiscoveryFailure::Invalid),
+            },
+            None => return Err(HostDiscoveryFailure::Invalid),
+        };
+        let declared_sources = match found.get("host_sources") {
+            Some(span) => match string_array(span) {
+                Ok(declared) => declared,
+                Err(_) => return Err(HostDiscoveryFailure::Invalid),
+            },
+            None => return Err(HostDiscoveryFailure::Invalid),
+        };
+        if declared != *technology
+            || declared_topology != *topology
+            || declared_bin != "host-vmbus"
+            || declared_sources != ["vmbus-channels".to_string()]
+        {
+            return Err(HostDiscoveryFailure::Invalid);
+        }
+        required_technology = declared;
+        required_topology = declared_topology;
+        host_bin = declared_bin;
+        host_sources = declared_sources;
+        check_hooks(&found, &VMBUS_HOOKS)?;
+    } else {
+        return Err(HostDiscoveryFailure::Invalid);
+    }
+    if architecture.is_empty() {
+        return Err(HostDiscoveryFailure::Invalid);
+    }
+    let page_size = match uint(found["page_size"]) {
+        Ok(size) if size.has => size.value,
+        _ => return Err(HostDiscoveryFailure::Invalid),
+    };
+    let config_sha256 = match text(found["config_sha256"], true) {
+        Ok(value) => value,
+        Err(_) => return Err(HostDiscoveryFailure::Invalid),
+    };
+    let btf_sha256 = match text(found["btf_sha256"], true) {
+        Ok(value) => value,
+        Err(_) => return Err(HostDiscoveryFailure::Invalid),
+    };
+    let object_sha256 = match text(found["object_sha256"], true) {
+        Ok(value) => value,
+        Err(_) => return Err(HostDiscoveryFailure::Invalid),
+    };
+    let hooks = match string_array(found["hooks"]) {
+        Ok(hooks) => hooks,
+        Err(_) => return Err(HostDiscoveryFailure::Invalid),
+    };
+    if profile_id == HOST_CANDIDATE_ID && !hooks.is_empty() {
+        return Err(HostDiscoveryFailure::Invalid);
+    }
+    Ok(HostProfileBinding {
+        profile_id,
+        status,
+        evidence_class,
+        required_technology,
+        required_topology,
+        architecture,
+        page_size,
+        config_sha256,
+        btf_sha256,
+        object_sha256,
+        host_bin,
+        host_sources,
+    })
+}
+
+/// Check the hooks array against the id's frozen list.
+fn check_hooks(
+    found: &std::collections::HashMap<String, &[u8]>,
+    frozen: &[&str],
+) -> Result<(), HostDiscoveryFailure> {
+    let hooks = match string_array(found["hooks"]) {
+        Ok(hooks) => hooks,
+        Err(_) => return Err(HostDiscoveryFailure::Invalid),
+    };
+    let frozen: Vec<String> = frozen.iter().map(|s| s.to_string()).collect();
+    if hooks != frozen {
+        return Err(HostDiscoveryFailure::Invalid);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -349,6 +756,70 @@ mod tests {
             parse_host_binding(unknown_id.as_bytes()),
             Err(HostDiscoveryFailure::Invalid)
         );
+    }
+
+    #[test]
+    fn host_shipped_documents_parse_with_frozen_tuples() {
+        // All seven shipped candidates parse with their
+        // frozen tuples: the provisional default declares
+        // nothing, the standalone pair binds its bin and
+        // sources, and the Hyper-V quartet adds its
+        // topology. Bindings stay null until measured.
+        let dir = "profiles";
+        let default = discover_host_binding(dir, "", false).expect("default discovers");
+        assert_eq!(default.profile_id, HOST_CANDIDATE_ID);
+        assert!(default.required_technology.is_empty());
+        for (id, technology, topology, bin, sources) in [
+            (HOST_SNP_ID, "snp", "", "host-ghcb", vec!["ghcb-exceptions"]),
+            (
+                HOST_TDX_ID,
+                "tdx",
+                "",
+                "host-tdx",
+                vec!["tdx-conversions", "tdx-ve-metadata"],
+            ),
+            (
+                HOST_HYPERV_SNP_PARAVISOR_ID,
+                "snp",
+                "hyperv-paravisor",
+                "host-vmbus",
+                vec!["vmbus-channels"],
+            ),
+            (
+                HOST_HYPERV_SNP_HOST_ID,
+                "snp",
+                "hyperv-host",
+                "host-vmbus",
+                vec!["vmbus-channels"],
+            ),
+            (
+                HOST_HYPERV_TDX_PARAVISOR_ID,
+                "tdx",
+                "hyperv-paravisor",
+                "host-vmbus",
+                vec!["vmbus-channels"],
+            ),
+            (
+                HOST_HYPERV_TDX_HOST_ID,
+                "tdx",
+                "hyperv-host",
+                "host-vmbus",
+                vec!["vmbus-channels"],
+            ),
+        ] {
+            let binding = discover_host_binding(dir, id, true).expect("production discovers by id");
+            assert_eq!(binding.required_technology, technology, "id {id}");
+            assert_eq!(binding.required_topology, topology, "id {id}");
+            assert_eq!(binding.host_bin, bin, "id {id}");
+            assert_eq!(
+                binding.host_sources,
+                sources.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                "id {id}"
+            );
+            assert!(binding.config_sha256.is_empty(), "id {id}");
+            assert!(binding.btf_sha256.is_empty(), "id {id}");
+            assert!(binding.object_sha256.is_empty(), "id {id}");
+        }
     }
 
     #[test]

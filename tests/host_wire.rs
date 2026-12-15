@@ -54,6 +54,8 @@ fn valid_corpus() -> Vec<Host> {
     result.aux = 1;
     let mut ve = base(MV_HT_VE_OBSERVE, MV_HT_SOURCE_TDX_VE);
     ve.entry_ns = 0;
+    ve.token = 11;
+    ve.generation = 0;
     let mut out = vec![ghcb, request, result, ve];
     for (kind, aux) in [
         (MV_HT_VMBUS_OFFER, 1),
@@ -72,8 +74,15 @@ fn valid_corpus() -> Vec<Host> {
         let mut record = base(kind, MV_HT_SOURCE_VMBUS);
         record.entry_ns = 200;
         record.aux = aux;
-        if aux == 11 {
+        if aux == 12 {
+            // The observe kind carries no flags; every other
+            // VMBus kind may carry the result bit. Observe
+            // is tokenless: a minted token, zero
+            // generation, zero entry.
             record.flags = 0;
+            record.entry_ns = 0;
+            record.token = 12;
+            record.generation = 0;
         }
         out.push(record);
     }

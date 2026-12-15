@@ -1938,9 +1938,14 @@ pub fn encode_host_control(
 
 /// Decode one 72-byte host record.
 ///
-/// Scaffold: magic, version, and length only. Kind, source,
-/// flag, range, and placement validation lands with the
-/// decoder.
+/// Every reject class refuses: magic, version, length,
+/// kind, source, kind/source pairing, flags, reserved, and
+/// each range (past-max ids, stray generation, token zero
+/// outside the marker kinds, exit-before-entry on pairing
+/// kinds, nonzero entry on exit-only kinds, zero exit,
+/// zero epoch, pages outside the conversion kinds, aux
+/// outside its kind's closed set, and a nonzero result
+/// without the result bit).
 pub fn decode_host(buf: &[u8]) -> Result<Host, DecodeError> {
     if buf.len() < MV_HT_OFF_VERSION + 2 {
         return Err(DecodeError::Short);
@@ -1957,19 +1962,122 @@ pub fn decode_host(buf: &[u8]) -> Result<Host, DecodeError> {
     if buf.len() > MV_HT_LEN {
         return Err(DecodeError::Long);
     }
+    let kind = read_le16(buf, MV_HT_OFF_KIND);
+    let flags = read_le16(buf, MV_HT_OFF_FLAGS);
+    let source = read_le16(buf, MV_HT_OFF_SOURCE);
+    let entry_ns = read_le64(buf, MV_HT_OFF_ENTRY_NS);
+    let exit_ns = read_le64(buf, MV_HT_OFF_EXIT_NS);
+    let token = read_le64(buf, MV_HT_OFF_TOKEN);
+    let generation = read_le64(buf, MV_HT_OFF_GENERATION);
+    let epoch = read_le64(buf, MV_HT_OFF_EPOCH);
+    let pages = read_le_i32(buf, MV_HT_OFF_PAGES);
+    let result = read_le_i32(buf, MV_HT_OFF_RESULT);
+    let aux = read_le16(buf, MV_HT_OFF_AUX);
+    if !matches!(
+        kind,
+        MV_HT_GHCB_USE
+            | MV_HT_TDX_REQUEST
+            | MV_HT_TDX_RESULT
+            | MV_HT_VE_OBSERVE
+            | MV_HT_VMBUS_OFFER
+            | MV_HT_VMBUS_RESCIND
+            | MV_HT_VMBUS_OPEN
+            | MV_HT_VMBUS_OPEN_RESULT
+            | MV_HT_VMBUS_CLOSE
+            | MV_HT_VMBUS_RELEASE
+            | MV_HT_VMBUS_GPADL_HEADER
+            | MV_HT_VMBUS_GPADL_BODY
+            | MV_HT_VMBUS_GPADL_CREATED
+            | MV_HT_VMBUS_GPADL_TEARDOWN
+            | MV_HT_VMBUS_GPADL_TORNDOWN
+            | MV_HT_VMBUS_OBSERVE
+    ) {
+        return Err(DecodeError::Kind);
+    }
+    if !matches!(
+        source,
+        MV_HT_SOURCE_GHCB | MV_HT_SOURCE_TDX_CONVERSIONS | MV_HT_SOURCE_TDX_VE | MV_HT_SOURCE_VMBUS
+    ) {
+        return Err(DecodeError::Kind);
+    }
+    let paired = matches!(
+        (kind, source),
+        (MV_HT_GHCB_USE, MV_HT_SOURCE_GHCB)
+            | (MV_HT_TDX_REQUEST, MV_HT_SOURCE_TDX_CONVERSIONS)
+            | (MV_HT_TDX_RESULT, MV_HT_SOURCE_TDX_CONVERSIONS)
+            | (MV_HT_VE_OBSERVE, MV_HT_SOURCE_TDX_VE)
+    ) || (MV_HT_VMBUS_OFFER..=MV_HT_VMBUS_OBSERVE).contains(&kind)
+        && source == MV_HT_SOURCE_VMBUS;
+    if !paired {
+        return Err(DecodeError::Kind);
+    }
+    if flags & !(MV_HT_FLAG_MATCHED | MV_HT_FLAG_HAS_RESULT) != 0 {
+        return Err(DecodeError::Flags);
+    }
+    let pairing = matches!(kind, MV_HT_GHCB_USE | MV_HT_TDX_REQUEST | MV_HT_TDX_RESULT);
+    if pairing && flags != MV_HT_FLAG_MATCHED | MV_HT_FLAG_HAS_RESULT {
+        return Err(DecodeError::Flags);
+    }
+    if kind == MV_HT_VE_OBSERVE && flags & MV_HT_FLAG_MATCHED != 0 {
+        return Err(DecodeError::Flags);
+    }
+    if (MV_HT_VMBUS_OFFER..=MV_HT_VMBUS_OBSERVE).contains(&kind) && flags & MV_HT_FLAG_MATCHED != 0
+    {
+        return Err(DecodeError::Flags);
+    }
+    if kind == MV_HT_VMBUS_OBSERVE && flags != 0 {
+        return Err(DecodeError::Flags);
+    }
+    if result != 0 && flags & MV_HT_FLAG_HAS_RESULT == 0 {
+        return Err(DecodeError::Flags);
+    }
+    if read_le16(buf, MV_HT_OFF_RESERVED) != 0 {
+        return Err(DecodeError::Pad);
+    }
+    if token > MV_HT_ID_MAX || generation > MV_HT_ID_MAX {
+        return Err(DecodeError::Range);
+    }
+    let marker_kind = (MV_HT_VMBUS_OFFER..=MV_HT_VMBUS_GPADL_TORNDOWN).contains(&kind);
+    if token == 0 && !marker_kind {
+        return Err(DecodeError::Range);
+    }
+    let tokenless = matches!(kind, MV_HT_VE_OBSERVE | MV_HT_VMBUS_OBSERVE);
+    if (tokenless || token == 0) && generation != 0 {
+        return Err(DecodeError::Range);
+    }
+    if epoch == 0 || exit_ns == 0 {
+        return Err(DecodeError::Range);
+    }
+    if pairing && exit_ns < entry_ns {
+        return Err(DecodeError::Range);
+    }
+    if tokenless && entry_ns != 0 {
+        return Err(DecodeError::Range);
+    }
+    if pages != 0 && !matches!(kind, MV_HT_TDX_REQUEST | MV_HT_TDX_RESULT) {
+        return Err(DecodeError::Range);
+    }
+    let aux_ok = match kind {
+        MV_HT_GHCB_USE | MV_HT_VE_OBSERVE => aux == 0,
+        MV_HT_TDX_REQUEST | MV_HT_TDX_RESULT => aux == 1 || aux == 2,
+        _ => aux == kind - MV_HT_VMBUS_OFFER + 1,
+    };
+    if !aux_ok {
+        return Err(DecodeError::Range);
+    }
     Ok(Host {
-        kind: read_le16(buf, MV_HT_OFF_KIND),
-        flags: read_le16(buf, MV_HT_OFF_FLAGS),
-        source: read_le16(buf, MV_HT_OFF_SOURCE),
+        kind,
+        flags,
+        source,
         seq: read_le64(buf, MV_HT_OFF_SEQ),
-        entry_ns: read_le64(buf, MV_HT_OFF_ENTRY_NS),
-        exit_ns: read_le64(buf, MV_HT_OFF_EXIT_NS),
-        token: read_le64(buf, MV_HT_OFF_TOKEN),
-        generation: read_le64(buf, MV_HT_OFF_GENERATION),
-        epoch: read_le64(buf, MV_HT_OFF_EPOCH),
-        pages: read_le_i32(buf, MV_HT_OFF_PAGES),
-        result: read_le_i32(buf, MV_HT_OFF_RESULT),
-        aux: read_le16(buf, MV_HT_OFF_AUX),
+        entry_ns,
+        exit_ns,
+        token,
+        generation,
+        epoch,
+        pages,
+        result,
+        aux,
     })
 }
 
