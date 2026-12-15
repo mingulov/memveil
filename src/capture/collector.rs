@@ -2692,8 +2692,9 @@ impl Collector {
         }
     }
 
-    /// Host observation end: the stamped close, or the
-    /// caller fallback while unstamped.
+    /// Host observation end: the confirmed detach
+    /// readback, or the caller fallback while no
+    /// detach confirmed.
     fn host_window_end(&self, fallback: u64) -> u64 {
         if self.host_close_ns != 0 {
             self.host_close_ns
@@ -2737,7 +2738,7 @@ impl Collector {
             if now >= self.checkpoint_next_ns || self.next_seq >= self.checkpoint_next_seq {
                 let _ = self.checkpoint(writer, now);
             }
-            let tick = self.host_poll(host, clock, 10);
+            let tick = self.host_poll(host, clock, 10, u64::MAX);
             if !tick.is_empty() {
                 return tick;
             }
@@ -2745,11 +2746,16 @@ impl Collector {
     }
 
     /// Poll one host record into retention; "" continues.
+    /// A record returned at or past the stop bound drops
+    /// unconsumed ("expired"): frozen pin 9 consumes zero
+    /// further records after stop-deadline expiry. The
+    /// mid-run loop passes no bound (`u64::MAX`).
     fn host_poll<H: HostKernel, C: ClockSource>(
         &mut self,
         host: &mut H,
         clock: &mut C,
         wait_ms: i64,
+        stop_ns: u64,
     ) -> String {
         let polled = host.poll(wait_ms);
         if !polled.ok {
@@ -2765,6 +2771,9 @@ impl Collector {
             self.host_data.transport_loss = true;
             self.fail("error".to_string());
             return "error-path".to_string();
+        }
+        if now >= stop_ns {
+            return "expired".to_string();
         }
         let Some(readiness) = self.host_readiness.clone() else {
             self.host_data.transport_loss = true;
@@ -2803,7 +2812,6 @@ impl Collector {
             false,
             true,
         ));
-        self.host_close_ns = close_ns;
         let close_ns = clock.now();
         let mut close = HostCloseHealth {
             detach_ok: true,
@@ -2824,7 +2832,7 @@ impl Collector {
             if clock.now() >= deadline {
                 break;
             }
-            let result = self.host_poll(host, clock, 10);
+            let result = self.host_poll(host, clock, 10, deadline);
             if !result.is_empty() {
                 break;
             }
@@ -2853,6 +2861,14 @@ impl Collector {
         let detached = host.detach();
         if !detached.ok {
             close.detach_ok = false;
+        } else {
+            // The confirmed close boundary: the detach
+            // readback, never a pre-write stamp (frozen
+            // §8 window honesty). Without a confirmed
+            // detach the stamp stays unset and the window
+            // falls back; the failed close leg degrades
+            // the row through the close proof.
+            self.host_close_ns = clock.now();
         }
         // The drain validates before claiming completeness:
         // the empty queue must pair with zero outstanding
@@ -2881,6 +2897,13 @@ impl Collector {
                     break;
                 }
                 continue;
+            }
+            // Frozen pin 9, post-detach drain mirror: a
+            // straggler returned at or past the stop bound
+            // drops unconsumed, leaving the cutoff
+            // unproved.
+            if clock.now() >= deadline {
+                break;
             }
             let Some(readiness) = self.host_readiness.clone() else {
                 close.accounted = false;

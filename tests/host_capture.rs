@@ -436,3 +436,452 @@ fn host_unread_counters_render_detail_none() {
     assert_eq!(admitted.quality[4].status, "partial");
     assert_eq!(admitted.quality[4].loss, None);
 }
+
+use std::{cell::Cell, rc::Rc};
+
+/// A clock shared with the observed host: every read
+/// advances the same cell the host script observes.
+struct SharedClock(Rc<Cell<u64>>);
+
+impl ClockSource for SharedClock {
+    fn now(&mut self) -> u64 {
+        self.0.set(self.0.get() + 1_000_000);
+        self.0.get()
+    }
+    fn sleep_ms(&mut self, _: i64) {}
+}
+
+/// A fixture host that timestamps the close handshake:
+/// the close-control confirmation and the detach
+/// confirmation (or its failed attempt) on the shared
+/// clock, plus an optional post-close poll delay.
+struct ObservedHost {
+    inner: FixtureHost,
+    time: Rc<Cell<u64>>,
+    close_requested: bool,
+    close_confirmed: u64,
+    detach_confirmed: u64,
+    detach_attempt: u64,
+    detach_ok: bool,
+    close_poll_delay: u64,
+}
+
+impl ObservedHost {
+    fn fresh(inner: FixtureHost) -> Self {
+        Self {
+            inner,
+            time: Rc::new(Cell::new(0)),
+            close_requested: false,
+            close_confirmed: 0,
+            detach_confirmed: 0,
+            detach_attempt: 0,
+            detach_ok: true,
+            close_poll_delay: 0,
+        }
+    }
+}
+
+impl HostKernel for ObservedHost {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+    fn attach(&mut self) -> OpOut {
+        self.inner.attach()
+    }
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        let closed = value.len() > 32 && value[24] == 0 && value[32] == 1;
+        let result = self.inner.control(value);
+        if closed {
+            self.close_requested = true;
+            self.time.set(self.time.get() + 20_000_000);
+            self.close_confirmed = self.time.get();
+        }
+        result
+    }
+    fn poll(&mut self, timeout_ms: i64) -> HostPoll {
+        if self.close_poll_delay == 0 {
+            return self.inner.poll(timeout_ms);
+        }
+        if !self.close_requested {
+            return HostPoll {
+                ok: true,
+                data: Vec::new(),
+            };
+        }
+        self.time
+            .set(self.time.get() + std::mem::take(&mut self.close_poll_delay));
+        self.inner.poll(timeout_ms)
+    }
+    fn counters(&mut self) -> HostCounters {
+        self.inner.counters()
+    }
+    fn detach(&mut self) -> OpOut {
+        self.detach_attempt = self.time.get();
+        self.time.set(self.time.get() + 10_000_000);
+        self.detach_confirmed = self.time.get();
+        if !self.detach_ok {
+            return OpOut {
+                ok: false,
+                message: "injected detach failure".to_string(),
+            };
+        }
+        self.inner.detach()
+    }
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+fn ghcb_ready() -> HostReadiness {
+    HostReadiness {
+        profile_id: HOST_SNP_ID.to_string(),
+        evidence_class: "admitted".to_string(),
+        evidence: memveil::capture::host::HostRuntimeEvidence {
+            page_size: 4096,
+            ..Default::default()
+        },
+        cell: "sev-snp".to_string(),
+        bin: "host-ghcb".to_string(),
+        sources: vec!["ghcb-exceptions".to_string()],
+        epoch: 0,
+        asserted: true,
+        birth_offset: 0,
+        format_offsets: Vec::new(),
+    }
+}
+
+fn vmbus_ready() -> HostReadiness {
+    let mut ready = ghcb_ready();
+    ready.cell = "hyper-v".to_string();
+    ready.bin = "host-vmbus".to_string();
+    ready.sources = vec!["vmbus-channels".to_string()];
+    ready
+}
+
+fn run_observed(
+    tag: &str,
+    loader: HostLoader,
+    ready: HostReadiness,
+    host: &mut ObservedHost,
+) -> memveil::model::session::Session {
+    let out = scratch(tag).join("cap");
+    let mut collector = Collector::new(host_config(
+        out.to_str().expect("utf-8"),
+        loader,
+        &ready.cell.clone(),
+        &ready.profile_id.clone(),
+    ));
+    let mut clock = SharedClock(Rc::clone(&host.time));
+    let result = collector.run_with_host(
+        host,
+        ready,
+        &mut clock,
+        &mut QuietSignal,
+        &mut LiveWriter::new(),
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    assert!(out.join("session.json").is_file());
+    parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("host session parses")
+}
+
+#[test]
+fn host_window_end_is_confirmed() {
+    // Frozen §8 window honesty: the persisted window
+    // end is a confirmed boundary — at or past both
+    // the close readback and the confirmed detach —
+    // never a pre-write stamp.
+    let mut host = ObservedHost::fresh(FixtureHost::new_relative(
+        Vec::new(),
+        vec![0u64; HOST_NATIVE_COUNTERS],
+    ));
+    let session = run_observed("stamp", HostLoader::Ghcb, ghcb_ready(), &mut host);
+    let admitted = row(&session, "ghcb-exceptions");
+    assert_eq!(admitted.status, "available");
+    assert_eq!(admitted.quality[4].loss, Some(0));
+    assert!(
+        admitted.window_end_ns >= host.close_confirmed,
+        "end {} precedes close readback {}",
+        admitted.window_end_ns,
+        host.close_confirmed
+    );
+    assert!(
+        admitted.window_end_ns >= host.detach_confirmed,
+        "end {} precedes confirmed detach {}",
+        admitted.window_end_ns,
+        host.detach_confirmed
+    );
+}
+
+#[test]
+fn host_window_end_is_confirmed_vmbus() {
+    // The VMBus mirror: the confirmed-end rule holds
+    // on the tracepoint loader too.
+    let mut counters = vec![0u64; HOST_VMBUS_COUNTERS];
+    counters[HT_VB_ACTIVE] = 0;
+    counters[HT_VB_EMITTED] = 0;
+    let mut host = ObservedHost::fresh(FixtureHost::new_relative(Vec::new(), counters));
+    let session = run_observed("stamp-vmbus", HostLoader::Vmbus, vmbus_ready(), &mut host);
+    let admitted = row(&session, "vmbus-channels");
+    assert_eq!(admitted.status, "available");
+    assert_eq!(admitted.quality[4].loss, Some(0));
+    assert!(
+        admitted.window_end_ns >= host.close_confirmed,
+        "end {} precedes close readback {}",
+        admitted.window_end_ns,
+        host.close_confirmed
+    );
+    assert!(
+        admitted.window_end_ns >= host.detach_confirmed,
+        "end {} precedes confirmed detach {}",
+        admitted.window_end_ns,
+        host.detach_confirmed
+    );
+}
+
+#[test]
+fn host_unconfirmed_close_degrades_row() {
+    // The close-proof interaction arm: without a
+    // confirmed detach the window falls back past the
+    // failed attempt (never a pre-write stamp), and
+    // the row degrades — never available with a
+    // terminal zero.
+    let mut host = ObservedHost::fresh(FixtureHost::new_relative(
+        Vec::new(),
+        vec![0u64; HOST_NATIVE_COUNTERS],
+    ));
+    host.detach_ok = false;
+    let session = run_observed("stamp-fail", HostLoader::Ghcb, ghcb_ready(), &mut host);
+    let admitted = row(&session, "ghcb-exceptions");
+    assert!(
+        admitted.window_end_ns >= host.detach_attempt,
+        "end {} precedes the failed detach attempt {}",
+        admitted.window_end_ns,
+        host.detach_attempt
+    );
+    assert_ne!(admitted.status, "available");
+    assert_eq!(admitted.quality[4].loss, None);
+}
+
+fn deadline_config(output: &str, loader: HostLoader, cell: &str, profile: &str) -> CollectorConfig {
+    let mut cfg = host_config(output, loader, cell, profile);
+    cfg.duration_s = 0;
+    cfg
+}
+
+/// A frozen clock: reads return the cell the deadline
+/// script sets to absolute arrival times.
+struct SetClock(Rc<Cell<u64>>);
+
+impl ClockSource for SetClock {
+    fn now(&mut self) -> u64 {
+        self.0.get()
+    }
+    fn sleep_ms(&mut self, _: i64) {}
+}
+
+/// Absolute script times for the deadline pins. The
+/// stop bound mirrors the collector's five-second
+/// stop window past the close readback.
+const DEADLINE_T0: u64 = 1_000_000_000;
+const DEADLINE_CLOSE_T: u64 = DEADLINE_T0 + 20_000_000;
+const DEADLINE_DETACH_T: u64 = DEADLINE_CLOSE_T + 10_000_000;
+const DEADLINE_STOP_NS: u64 = 5_000_000_000;
+
+fn deadline_bound() -> u64 {
+    DEADLINE_CLOSE_T + DEADLINE_STOP_NS
+}
+
+/// A fixture host that serves each post-close poll at
+/// a scripted absolute arrival time: pre-close polls
+/// stay empty, and `hold_until_detach` keeps records
+/// queued for the post-detach drain loop.
+struct DeadlineHost {
+    inner: FixtureHost,
+    time: Rc<Cell<u64>>,
+    close_requested: bool,
+    close_confirmed: u64,
+    detached: bool,
+    arrivals: Vec<u64>,
+    hold_until_detach: bool,
+}
+
+impl DeadlineHost {
+    fn fresh(records: Vec<Host>, arrivals: Vec<u64>, hold_until_detach: bool) -> Self {
+        let mut counters = vec![0u64; HOST_NATIVE_COUNTERS];
+        counters[HT_CNT_EMITTED] = records.len() as u64;
+        Self {
+            inner: FixtureHost::new_relative(records, counters),
+            time: Rc::new(Cell::new(DEADLINE_T0)),
+            close_requested: false,
+            close_confirmed: 0,
+            detached: false,
+            arrivals,
+            hold_until_detach,
+        }
+    }
+}
+
+impl HostKernel for DeadlineHost {
+    fn prepare(&mut self, control: &[u8]) -> OpOut {
+        self.inner.prepare(control)
+    }
+    fn attach(&mut self) -> OpOut {
+        self.inner.attach()
+    }
+    fn control(&mut self, value: &[u8]) -> OpOut {
+        let closed = value.len() > 32 && value[24] == 0 && value[32] == 1;
+        let result = self.inner.control(value);
+        if closed {
+            self.close_requested = true;
+            self.time.set(DEADLINE_CLOSE_T);
+            self.close_confirmed = DEADLINE_CLOSE_T;
+        }
+        result
+    }
+    fn poll(&mut self, timeout_ms: i64) -> HostPoll {
+        if !self.close_requested {
+            return HostPoll {
+                ok: true,
+                data: Vec::new(),
+            };
+        }
+        if self.hold_until_detach && !self.detached {
+            return HostPoll {
+                ok: true,
+                data: Vec::new(),
+            };
+        }
+        if !self.arrivals.is_empty() {
+            let arrival = self.arrivals.remove(0);
+            self.time.set(arrival);
+        }
+        self.inner.poll(timeout_ms)
+    }
+    fn counters(&mut self) -> HostCounters {
+        self.inner.counters()
+    }
+    fn detach(&mut self) -> OpOut {
+        self.detached = true;
+        self.time.set(DEADLINE_DETACH_T);
+        self.inner.detach()
+    }
+    fn close(&mut self) -> OpOut {
+        self.inner.close()
+    }
+}
+
+fn run_deadline(tag: &str, host: &mut DeadlineHost) -> (memveil::model::session::Session, String) {
+    let out = scratch(tag).join("cap");
+    let ready = ghcb_ready();
+    let mut collector = Collector::new(deadline_config(
+        out.to_str().expect("utf-8"),
+        HostLoader::Ghcb,
+        &ready.cell.clone(),
+        &ready.profile_id.clone(),
+    ));
+    let mut clock = SetClock(Rc::clone(&host.time));
+    let result = collector.run_with_host(
+        host,
+        ready,
+        &mut clock,
+        &mut QuietSignal,
+        &mut LiveWriter::new(),
+    );
+    assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+    assert!(out.join("session.json").is_file());
+    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
+        .expect("host session parses");
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    (session, events)
+}
+
+/// One valid GHCB record with control-relative times.
+fn deadline_record() -> Host {
+    let mut record = ghcb_record();
+    record.entry_ns = 2_000_000;
+    record.exit_ns = 3_000_000;
+    record
+}
+
+fn host_fact_count(events: &str) -> usize {
+    events.lines().filter(|line| line.contains("htop-")).count()
+}
+
+#[test]
+fn host_record_at_last_legal_instant_is_retained() {
+    // Frozen pin 9, at-boundary arm: a record returned
+    // at the last legal instant (one tick before the
+    // stop bound) persists, and the clean close keeps
+    // the row available with a terminal zero — the
+    // no-over-void control for the drop arms below.
+    let mut host = DeadlineHost::fresh(vec![deadline_record()], vec![deadline_bound() - 1], false);
+    let (session, events) = run_deadline("expiry-keep", &mut host);
+    assert_eq!(host.close_confirmed, DEADLINE_CLOSE_T);
+    assert_eq!(host_fact_count(&events), 1);
+    let admitted = row(&session, "ghcb-exceptions");
+    assert_eq!(admitted.status, "available");
+    assert_eq!(admitted.quality[4].loss, Some(0));
+}
+
+#[test]
+fn host_record_at_deadline_is_not_retained() {
+    // Frozen pin 9, at-deadline arm: a record returned
+    // exactly at the stop bound drops — expiry consumes
+    // zero further records — and the unproved cutoff
+    // degrades the row, never available with a terminal
+    // zero.
+    let mut host = DeadlineHost::fresh(vec![deadline_record()], vec![deadline_bound()], false);
+    let (session, events) = run_deadline("expiry-exact", &mut host);
+    assert_eq!(host.close_confirmed, DEADLINE_CLOSE_T);
+    assert_eq!(host_fact_count(&events), 0);
+    let admitted = row(&session, "ghcb-exceptions");
+    assert_ne!(admitted.status, "available");
+    assert_eq!(admitted.quality[4].loss, None);
+}
+
+#[test]
+fn host_record_past_deadline_is_not_retained() {
+    // Frozen pin 9, past-deadline arm: a record returned
+    // a full second past the stop bound drops with the
+    // same degraded row.
+    let mut host = DeadlineHost::fresh(
+        vec![deadline_record()],
+        vec![deadline_bound() + 1_000_000_000],
+        false,
+    );
+    let (session, events) = run_deadline("expiry-late", &mut host);
+    assert_eq!(host.close_confirmed, DEADLINE_CLOSE_T);
+    assert_eq!(host_fact_count(&events), 0);
+    let admitted = row(&session, "ghcb-exceptions");
+    assert_ne!(admitted.status, "available");
+    assert_eq!(admitted.quality[4].loss, None);
+}
+
+#[test]
+fn host_second_drain_record_before_deadline_is_retained() {
+    // The post-detach drain mirror: a straggler served
+    // from the second drain loop before the stop bound
+    // persists with a clean close.
+    let mut host = DeadlineHost::fresh(vec![deadline_record()], vec![deadline_bound() - 1], true);
+    let (session, events) = run_deadline("expiry-drain-keep", &mut host);
+    assert_eq!(host.close_confirmed, DEADLINE_CLOSE_T);
+    assert_eq!(host_fact_count(&events), 1);
+    let admitted = row(&session, "ghcb-exceptions");
+    assert_eq!(admitted.status, "available");
+    assert_eq!(admitted.quality[4].loss, Some(0));
+}
+
+#[test]
+fn host_second_drain_record_past_deadline_is_not_retained() {
+    // The post-detach drain mirror: a straggler served
+    // from the second drain loop at the stop bound
+    // drops, and the unproved cutoff degrades the row.
+    let mut host = DeadlineHost::fresh(vec![deadline_record()], vec![deadline_bound()], true);
+    let (session, events) = run_deadline("expiry-drain-late", &mut host);
+    assert_eq!(host.close_confirmed, DEADLINE_CLOSE_T);
+    assert_eq!(host_fact_count(&events), 0);
+    let admitted = row(&session, "ghcb-exceptions");
+    assert_ne!(admitted.status, "available");
+    assert_eq!(admitted.quality[4].loss, None);
+}
