@@ -17,15 +17,16 @@
 //! only, never actual attachment or platform qualification.
 //!
 //! The refusal keeps one documented form: the bare frozen
-//! diagnostic (the binding code, the runtime-technology code,
-//! or the frozen attempts/callers code for those gates) plus a
-//! fix line naming the failed gate. No hashes, paths, or
-//! lengths leak into either line.
+//! diagnostic (the binding code, the runtime-technology
+//! code, the peer-topology code, or the frozen
+//! attempts/callers code for those gates) plus a fix line
+//! naming the failed gate. No hashes, paths, or lengths leak
+//! into either line.
 //!
 //! [`gather_journal_evidence`] rebinds the evidence half at
 //! dispatch time from the live host: kernel release, machine,
 //! page size, config hash, BTF hash, the staged object hash,
-//! and the guest-technology verdict. Unobservable legs read
+//! and both environment verdicts. Unobservable legs read
 //! empty and refuse; nothing defaults, and source metadata
 //! alone admits nothing.
 
@@ -33,13 +34,13 @@ use super::collector::EXIT_REFUSAL;
 use super::run::ZLIB as GUNZIP_LIB;
 use crate::model::exposure::CAP_CONVERSION_JOURNAL;
 use crate::model::journal::{
-    JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_PROFILE_NOT_ADMITTED,
-    JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND, JOURNAL_STATUS_ADMITTED, JournalSelection,
-    journal_admission,
+    JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
+    JOURNAL_PROFILE_NOT_ADMITTED, JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND, JOURNAL_STATUS_ADMITTED,
+    JournalSelection, journal_admission,
 };
 use crate::platform::artifact_files::join_root;
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
-use crate::platform::evidence::{HypervInfo, detect_environment};
+use crate::platform::evidence::{HypervInfo, detect_environment, topology_matches};
 use crate::platform::hash::sha256_hex;
 use crate::platform::journal_profile::{
     JOURNAL_CANDIDATE_ID, JournalDiscoveryFailure, JournalProfileBinding,
@@ -236,6 +237,17 @@ pub fn admit_journal(
             binding.required_technology
         );
         return refused(JOURNAL_RUNTIME_TECHNOLOGY_NOT_BOUND, &fix);
+    }
+    // The topology leg runs after runtime on every binding,
+    // before the declared check: a standalone ("") binding
+    // refuses Hyper-V-present and Hyper-V-unknown peers,
+    // while a Hyper-V binding refuses anything but its exact
+    // declared peer. Unknown peers refuse before allocation.
+    if !topology_matches(&binding.required_topology, &evidence.hyperv) {
+        return refused(
+            JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
+            "peer topology is not bound by the profile",
+        );
     }
     // Declared gates come from the frozen model check, not a
     // second copy: the runtime legs above already proved the

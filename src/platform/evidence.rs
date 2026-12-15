@@ -189,18 +189,167 @@ impl Default for HypervInfo {
     }
 }
 
-/// Decide the Hyper-V verdict from the bus, the cpu flags,
-/// the finished guest verdict, and the fixture assertion.
+/// Split one closed topology assertion into the
+/// (isolation, paravisor) pair it binds.
 ///
-/// Scaffold: every verdict reads all-unknown until the
-/// evidence truth table lands.
+/// The meta grammar closes the value, so any other string
+/// is unreachable defense.
+fn split_topology_assertion(value: &str) -> (&'static str, &'static str) {
+    match value {
+        "hyperv-snp-paravisor" => ("snp", "present"),
+        "hyperv-snp-host" => ("snp", "absent"),
+        "hyperv-snp-unknown" => ("snp", "unknown"),
+        "hyperv-tdx-paravisor" => ("tdx", "present"),
+        "hyperv-tdx-host" => ("tdx", "absent"),
+        "hyperv-tdx-unknown" => ("tdx", "unknown"),
+        "hyperv-vbs-paravisor" => ("vbs", "present"),
+        "hyperv-vbs-host" => ("vbs", "absent"),
+        "hyperv-vbs-unknown" => ("vbs", "unknown"),
+        _ => ("unknown", "unknown"),
+    }
+}
+
+/// Cross-assertion conflicts, if any: an asserted SNP or TDX
+/// presence beside a guest assertion of a different
+/// technology contradicts both verdicts. Returns the (guest,
+/// hyperv) conflict pair.
+fn cross_assertion_conflicts(
+    hyperv_asserted: &str,
+    guest_asserted: &str,
+) -> Option<(String, String)> {
+    if hyperv_asserted.is_empty() || hyperv_asserted == "hyperv-none" {
+        return None;
+    }
+    if guest_asserted.is_empty() {
+        return None;
+    }
+    let (isolation, _) = split_topology_assertion(hyperv_asserted);
+    if isolation != "snp" && isolation != "tdx" {
+        return None;
+    }
+    if isolation == guest_asserted {
+        return None;
+    }
+    Some((
+        format!(
+            "asserted {isolation} presence disagrees with asserted {guest_asserted} technology"
+        ),
+        format!(
+            "asserted {guest_asserted} presence disagrees with asserted {isolation} technology"
+        ),
+    ))
+}
+
+/// Decide the Hyper-V verdict from the bus, the shared cpu
+/// scan, the finished guest verdict, and the fixture
+/// assertion.
+///
+/// The bus state denies first (denied beats every other
+/// signal), then proves present or absent only over
+/// readable flags. Assertion arms need corroboration: an
+/// asserted presence over an absent bus conflicts, and an
+/// asserted absence over anything but an absent bus
+/// conflicts. Unasserted presence follows the finished
+/// guest verdict over a present bus and flag; the
+/// paravisor axis stays unknown without an assertion.
 fn detect_hyperv(
-    _reader: &EvidenceReader,
-    _guest: &GuestInfo,
-    _flags_ok: bool,
-    _has_hypervisor: bool,
+    reader: &EvidenceReader,
+    guest: &GuestInfo,
+    scan: &CpuScan,
 ) -> (HypervInfo, Vec<String>) {
-    (HypervInfo::default(), Vec::new())
+    let bus = file_state(reader, P_VMBUS_BUS);
+    let flags_ok = scan.flags_ok;
+    let has_hypervisor = scan.hits.has_hypervisor;
+    let flag_state = if !flags_ok {
+        "unknown"
+    } else if has_hypervisor {
+        "present"
+    } else {
+        "absent"
+    };
+    let bus_state = if bus == EVIDENCE_DENIED {
+        "denied"
+    } else if !flags_ok {
+        "unknown"
+    } else if bus == EVIDENCE_OK {
+        "present"
+    } else {
+        "absent"
+    };
+    let mut signals = vec![
+        format!("vmbus-bus:{bus_state}"),
+        format!("hypervisor-flag:{flag_state}"),
+    ];
+    let asserted = reader.asserted_hyperv_topology.clone();
+    if !asserted.is_empty() {
+        signals.push(format!("hyperv-asserted:{asserted}"));
+    }
+    let mut out = HypervInfo::default();
+    if asserted == "hyperv-none" {
+        out.isolation = "none".to_string();
+        out.asserted = true;
+        if bus_state == "absent" {
+            out.present = "absent".to_string();
+        } else {
+            out.conflict = "hyperv-absence-contradicted".to_string();
+        }
+        return (out, signals);
+    }
+    if !asserted.is_empty() {
+        let (isolation, paravisor) = split_topology_assertion(&asserted);
+        out.asserted = true;
+        match bus_state {
+            "present" => {
+                out.present = "present".to_string();
+                out.isolation = isolation.to_string();
+                out.paravisor = paravisor.to_string();
+            }
+            "absent" => {
+                out.conflict = "hyperv-presence-without-bus".to_string();
+            }
+            _ => {
+                out.present = "present".to_string();
+                out.isolation = isolation.to_string();
+                out.paravisor = paravisor.to_string();
+                out.conflict = "hyperv-presence-unproven".to_string();
+            }
+        }
+        return (out, signals);
+    }
+    match bus_state {
+        "present" => {
+            if flag_state == "absent" {
+                out.conflict = "vmbus bus present but hypervisor cpu flag absent".to_string();
+            } else {
+                match guest.tech.as_str() {
+                    "snp" => {
+                        out.present = "present".to_string();
+                        out.isolation = "snp".to_string();
+                    }
+                    "tdx" => {
+                        out.present = "present".to_string();
+                        out.isolation = "tdx".to_string();
+                    }
+                    "ordinary" => {
+                        out.present = "present".to_string();
+                        out.isolation = "none".to_string();
+                    }
+                    "sev-classic" => {
+                        out.present = "present".to_string();
+                        out.conflict =
+                            "sev-classic guest technology has no Hyper-V isolation mapping"
+                                .to_string();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "absent" => {
+            out.present = "absent".to_string();
+        }
+        _ => {}
+    }
+    (out, signals)
 }
 
 /// Admitted platform cell for the full environment verdict.
@@ -210,14 +359,24 @@ fn detect_hyperv(
 /// guest maps to `ordinary-linux`; a proven-absent bus
 /// defers to [`platform_cell_for_guest`]; anything unproven
 /// maps to nothing.
-///
-/// Scaffold: defers to the guest mapping until the
-/// Hyper-V predicate lands.
 pub fn platform_cell_for_environment(
     guest: &GuestInfo,
-    _hyperv: &HypervInfo,
+    hyperv: &HypervInfo,
 ) -> Option<&'static str> {
-    platform_cell_for_guest(guest)
+    if !guest.conflict.is_empty() || !hyperv.conflict.is_empty() {
+        return None;
+    }
+    if hyperv.present == "present" {
+        return match hyperv.isolation.as_str() {
+            "snp" | "tdx" | "vbs" => Some("hyper-v"),
+            "none" => Some("ordinary-linux"),
+            _ => None,
+        };
+    }
+    if hyperv.present == "absent" {
+        return platform_cell_for_guest(guest);
+    }
+    None
 }
 
 /// True when the observed Hyper-V verdict binds one declared
@@ -611,6 +770,46 @@ struct FlagHits {
     has_hypervisor: bool,
 }
 
+/// One shared cpuinfo scan: the file state, the token hits,
+/// and whether the flags read cleanly.
+///
+/// Both verdicts share one scan per [`detect_environment`]
+/// call: the cpuinfo bytes are read and flag-scanned once,
+/// and the guest verdict below consumes the same scan the
+/// Hyper-V verdict does.
+struct CpuScan {
+    cpu: i32,
+    hits: FlagHits,
+    flags_ok: bool,
+    read_error: bool,
+}
+
+/// Read and flag-scan cpuinfo once.
+fn scan_cpu(reader: &EvidenceReader) -> CpuScan {
+    let cpu = file_state(reader, P_CPUINFO);
+    let mut scan = CpuScan {
+        cpu,
+        hits: FlagHits {
+            sev: false,
+            snp: false,
+            tdx: false,
+            has_hypervisor: false,
+        },
+        flags_ok: false,
+        read_error: false,
+    };
+    if cpu != EVIDENCE_DENIED && cpu != EVIDENCE_ABSENT {
+        match read_evidence(reader, P_CPUINFO, CPUINFO_CAP) {
+            Ok(data) => {
+                scan.hits = scan_flags(&data);
+                scan.flags_ok = true;
+            }
+            Err(_) => scan.read_error = true,
+        }
+    }
+    scan
+}
+
 /// Scan cpuinfo `flags` lines for sev/sev_snp/tdx_guest.
 ///
 /// Only lines starting with `flags` followed by blanks and a
@@ -820,7 +1019,7 @@ fn vmpl_is_level(sig: &str) -> bool {
 /// Never fails: every unreadable input becomes an explicit
 /// unknown or conflict outcome. Denied paths are re-derived from
 /// the verdict signals by the caller.
-fn detect_guest(reader: &EvidenceReader) -> GuestInfo {
+fn detect_guest(reader: &EvidenceReader, scan: &CpuScan) -> GuestInfo {
     let mut signals = Vec::new();
     let asserted = reader.asserted_guest_tech.clone();
     let sev = file_state(reader, P_SEV_NODE);
@@ -844,52 +1043,43 @@ fn detect_guest(reader: &EvidenceReader) -> GuestInfo {
         signals.push("tsm:present".to_string());
     }
     let vmpl_sig = vmpl_signal(reader);
-    let cpu = file_state(reader, P_CPUINFO);
-    let mut flags_ok = false;
-    let mut has_sev = false;
-    let mut has_snp = false;
-    let mut has_tdx = false;
-    let mut has_hypervisor = false;
+    let cpu = scan.cpu;
+    let flags_ok = scan.flags_ok;
+    let has_sev = scan.hits.sev;
+    let has_snp = scan.hits.snp;
+    let has_tdx = scan.hits.tdx;
+    let has_hypervisor = scan.hits.has_hypervisor;
     if cpu == EVIDENCE_DENIED {
         signals.push("cpu-flags:denied".to_string());
     } else if cpu == EVIDENCE_ABSENT {
         signals.push("cpu-flags:absent".to_string());
+    } else if scan.read_error {
+        signals.push("cpu-flags:read-error".to_string());
     } else {
-        match read_evidence(reader, P_CPUINFO, CPUINFO_CAP) {
-            Ok(data) => {
-                let hits = scan_flags(&data);
-                has_sev = hits.sev;
-                has_snp = hits.snp;
-                has_tdx = hits.tdx;
-                has_hypervisor = hits.has_hypervisor;
-                flags_ok = true;
-                let mut summary = "cpu-flags:ok:".to_string();
-                let mut first = true;
-                if has_sev {
-                    summary += "sev";
-                    first = false;
-                }
-                if has_snp {
-                    if !first {
-                        summary += "+";
-                    }
-                    summary += "sev_snp";
-                    first = false;
-                }
-                if has_tdx {
-                    if !first {
-                        summary += "+";
-                    }
-                    summary += "tdx_guest";
-                    first = false;
-                }
-                if first {
-                    summary += "none";
-                }
-                signals.push(summary);
-            }
-            Err(_) => signals.push("cpu-flags:read-error".to_string()),
+        let mut summary = "cpu-flags:ok:".to_string();
+        let mut first = true;
+        if has_sev {
+            summary += "sev";
+            first = false;
         }
+        if has_snp {
+            if !first {
+                summary += "+";
+            }
+            summary += "sev_snp";
+            first = false;
+        }
+        if has_tdx {
+            if !first {
+                summary += "+";
+            }
+            summary += "tdx_guest";
+            first = false;
+        }
+        if first {
+            summary += "none";
+        }
+        signals.push(summary);
     }
     let mut tech = "unknown".to_string();
     let mut conflict = String::new();
@@ -983,7 +1173,23 @@ fn detect_guest(reader: &EvidenceReader) -> GuestInfo {
 /// Gather all profile-independent doctor evidence. Never fails.
 pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
     let kernel = check_floor(&reader.release, &reader.arch);
-    let mut guest = detect_guest(reader);
+    let scan = scan_cpu(reader);
+    let mut guest = detect_guest(reader, &scan);
+    let (mut hyperv, hyperv_signals) = detect_hyperv(reader, &guest, &scan);
+    if let Some((guest_cross, hyperv_cross)) = cross_assertion_conflicts(
+        &reader.asserted_hyperv_topology,
+        &reader.asserted_guest_tech,
+    ) {
+        // Differing fixture assertions contradict both
+        // verdicts; evidence-grounded conflicts keep their
+        // more specific text.
+        if guest.conflict.is_empty() {
+            guest.conflict = guest_cross;
+        }
+        if hyperv.conflict.is_empty() {
+            hyperv.conflict = hyperv_cross;
+        }
+    }
     let mut denied = Vec::new();
     for s in &guest.signals {
         if s == "sev-node:denied" {
@@ -992,6 +1198,11 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
             denied.push(P_TDX_NODE.to_string());
         } else if s == "cpu-flags:denied" {
             denied.push(P_CPUINFO.to_string());
+        }
+    }
+    for s in &hyperv_signals {
+        if s == "vmbus-bus:denied" {
+            denied.push(P_VMBUS_BUS.to_string());
         }
     }
     let mut info = Vec::new();
@@ -1057,14 +1268,13 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
     for s in guest.signals {
         merged.push(s);
     }
+    for s in hyperv_signals {
+        merged.push(s);
+    }
     for s in info {
         merged.push(s);
     }
     guest.signals = merged;
-    // Scaffold: the Hyper-V verdict reads all-unknown with no
-    // signals until the evidence truth table lands, so every
-    // existing verdict stays byte-identical.
-    let (hyperv, _) = detect_hyperv(reader, &guest, false, false);
     EnvironmentEvidence {
         kernel,
         guest,
@@ -1081,8 +1291,9 @@ pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
 #[cfg(test)]
 mod tests {
     use super::{
-        GuestInfo, HypervInfo, detect_environment, evidence_btf_cap, parse_kernel_triple,
-        platform_cell_for_environment, platform_cell_for_guest, topology_matches,
+        GuestInfo, HypervInfo, cross_assertion_conflicts, detect_environment, evidence_btf_cap,
+        parse_kernel_triple, platform_cell_for_environment, platform_cell_for_guest,
+        topology_matches,
     };
     use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_OK, open_evidence_reader};
     use crate::platform::test_support::{capabilities_fixture, gate_fixture};
@@ -1423,6 +1634,51 @@ mod tests {
     }
 
     #[test]
+    fn cross_assertion_table() {
+        // An asserted SNP or TDX presence beside a guest
+        // assertion of a different technology contradicts
+        // both verdicts with the mirrored pair; agreement,
+        // absence assertions, VBS assertions, and missing
+        // assertions never cross-contradict.
+        let (guest, hyperv) =
+            cross_assertion_conflicts("hyperv-snp-paravisor", "tdx").expect("differs contradicts");
+        assert_eq!(
+            guest,
+            "asserted snp presence disagrees with asserted tdx technology"
+        );
+        assert_eq!(
+            hyperv,
+            "asserted tdx presence disagrees with asserted snp technology"
+        );
+        let (guest, hyperv) =
+            cross_assertion_conflicts("hyperv-tdx-host", "snp").expect("differs contradicts");
+        assert_eq!(
+            guest,
+            "asserted tdx presence disagrees with asserted snp technology"
+        );
+        assert_eq!(
+            hyperv,
+            "asserted snp presence disagrees with asserted tdx technology"
+        );
+        for (hyperv_asserted, guest_asserted) in [
+            ("hyperv-snp-paravisor", "snp"),
+            ("hyperv-tdx-host", "tdx"),
+            ("hyperv-snp-unknown", "snp"),
+            ("hyperv-vbs-paravisor", "snp"),
+            ("hyperv-vbs-host", "tdx"),
+            ("hyperv-none", "tdx"),
+            ("hyperv-snp-paravisor", ""),
+            ("", "tdx"),
+            ("", ""),
+        ] {
+            assert!(
+                cross_assertion_conflicts(hyperv_asserted, guest_asserted).is_none(),
+                "hyperv {hyperv_asserted:?} guest {guest_asserted:?}"
+            );
+        }
+    }
+
+    #[test]
     fn triple_parse() {
         let t = parse_kernel_triple("7.0.0-34-generic");
         assert!(t.ok);
@@ -1528,15 +1784,17 @@ mod tests {
         assert_eq!(env.guest.tech, "ordinary");
         assert!(!env.guest.asserted);
         assert_eq!(env.guest.conflict, "");
-        assert_eq!(env.guest.signals.len(), 8);
+        assert_eq!(env.guest.signals.len(), 10);
         assert_eq!(env.guest.signals[0], "sev-node:absent");
         assert_eq!(env.guest.signals[1], "tdx-node:absent");
         assert_eq!(env.guest.signals[2], "cpu-flags:ok:none");
         assert_eq!(env.guest.signals[3], "ordinary:absent-nodes-inference");
-        assert_eq!(env.guest.signals[4], "info:btf:present:24B");
-        assert_eq!(env.guest.signals[5], "info:config-gz:absent");
-        assert_eq!(env.guest.signals[6], "info:os:ubuntu:24.04");
-        assert_eq!(env.guest.signals[7], "info:boot-config:absent");
+        assert_eq!(env.guest.signals[4], "vmbus-bus:absent");
+        assert_eq!(env.guest.signals[5], "hypervisor-flag:present");
+        assert_eq!(env.guest.signals[6], "info:btf:present:24B");
+        assert_eq!(env.guest.signals[7], "info:config-gz:absent");
+        assert_eq!(env.guest.signals[8], "info:os:ubuntu:24.04");
+        assert_eq!(env.guest.signals[9], "info:boot-config:absent");
     }
 
     #[test]

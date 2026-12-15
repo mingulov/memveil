@@ -2301,6 +2301,13 @@ fn translate_signal(code: &str) -> Option<String> {
             "ordinary:absent-nodes-inference",
             "ordinary guest inferred (no attestation devices)",
         ),
+        ("vmbus-bus:present", "VMBus device present"),
+        ("vmbus-bus:absent", "VMBus device absent"),
+        ("vmbus-bus:denied", "VMBus device unreadable"),
+        ("vmbus-bus:unknown", "VMBus state unknown"),
+        ("hypervisor-flag:present", "hypervisor CPU flag present"),
+        ("hypervisor-flag:absent", "hypervisor CPU flag absent"),
+        ("hypervisor-flag:unknown", "hypervisor CPU flag unknown"),
         ("info:btf:read-error", "kernel BTF read failed"),
         ("info:btf:denied", "kernel BTF unreadable"),
         ("info:btf:absent", "kernel BTF absent"),
@@ -2334,6 +2341,9 @@ fn translate_signal(code: &str) -> Option<String> {
     }
     if let Some(rest) = code.strip_prefix("asserted:") {
         return Some(format!("caller-asserted technology: {rest}"));
+    }
+    if let Some(rest) = code.strip_prefix("hyperv-asserted:") {
+        return Some(format!("caller-asserted Hyper-V topology: {rest}"));
     }
     if let Some(rest) = code.strip_prefix("info:btf:present:") {
         return Some(format!("kernel BTF present ({rest})"));
@@ -3119,6 +3129,7 @@ mod tests {
             "    \"tech\": \"ordinary\",\n",
             "    \"signals\": [\"sev-node:absent\", \"tdx-node:absent\",",
             " \"cpu-flags:ok:none\", \"ordinary:absent-nodes-inference\",",
+            " \"vmbus-bus:absent\", \"hypervisor-flag:present\",",
             " \"info:btf:present:24B\", \"info:config-gz:absent\",",
             " \"info:os:ubuntu:24.04\", \"info:boot-config:absent\"],\n",
             "    \"asserted\": false,\n",
@@ -3465,6 +3476,17 @@ mod tests {
                 "ordinary guest inferred (no attestation devices)",
             ),
             ("asserted:snp", "caller-asserted technology: snp"),
+            ("vmbus-bus:present", "VMBus device present"),
+            ("vmbus-bus:absent", "VMBus device absent"),
+            ("vmbus-bus:denied", "VMBus device unreadable"),
+            ("vmbus-bus:unknown", "VMBus state unknown"),
+            ("hypervisor-flag:present", "hypervisor CPU flag present"),
+            ("hypervisor-flag:absent", "hypervisor CPU flag absent"),
+            ("hypervisor-flag:unknown", "hypervisor CPU flag unknown"),
+            (
+                "hyperv-asserted:hyperv-snp-paravisor",
+                "caller-asserted Hyper-V topology: hyperv-snp-paravisor",
+            ),
             ("info:btf:present:24B", "kernel BTF present (24B)"),
             ("info:os:ubuntu:24.04", "OS ubuntu 24.04"),
             ("info:boot-config:absent", "boot config absent"),
@@ -3704,6 +3726,24 @@ mod tests {
         std::fs::create_dir_all(root.join("proc/sys/kernel")).expect("proc");
         std::fs::create_dir_all(root.join("sys/kernel/btf")).expect("btf");
         std::fs::create_dir_all(root.join("boot")).expect("boot");
+        // Corroborating evidence for the asserted verdict:
+        // SNP fixtures stage the attestation node with SNP
+        // cpu flags, while unasserted fixtures stage plain
+        // hypervisor flags. Either way the flags read, so
+        // the absent VMBus proves a Hyper-V-absent peer.
+        if asserted == "snp" {
+            std::fs::create_dir_all(root.join("dev")).expect("dev");
+            write_tmp_bytes(&root.join("dev/sev-guest"), b"");
+            write_tmp_bytes(
+                &root.join("proc/cpuinfo"),
+                b"processor\t: 0\nflags\t\t: fpu sev sev_snp hypervisor\n",
+            );
+        } else {
+            write_tmp_bytes(
+                &root.join("proc/cpuinfo"),
+                b"processor\t: 0\nflags\t\t: fpu hypervisor\n",
+            );
+        }
         let arch = std::env::consts::ARCH.to_string();
         let mut meta = format!("arch={arch}\nrelease={release}\neuid=1001\n");
         if !asserted.is_empty() {

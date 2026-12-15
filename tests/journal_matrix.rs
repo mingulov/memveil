@@ -605,6 +605,26 @@ fn fixture_guest(
         meta.push_str(&format!("asserted_guest_tech={asserted}\n"));
     }
     std::fs::write(guest.join("meta.txt"), meta).expect("meta fixture");
+    // Corroborating evidence for the asserted verdict: SNP
+    // fixtures stage the attestation node with SNP cpu
+    // flags, while unasserted fixtures stage plain
+    // hypervisor flags. Either way the flags read, so the
+    // absent VMBus proves a Hyper-V-absent peer.
+    if asserted == "snp" {
+        std::fs::create_dir_all(guest.join("dev")).expect("dev fixture");
+        std::fs::write(guest.join("dev/sev-guest"), b"").expect("sev node");
+        std::fs::write(
+            guest.join("proc/cpuinfo"),
+            b"processor\t: 0\nflags\t\t: fpu sev sev_snp hypervisor\n",
+        )
+        .expect("cpuinfo");
+    } else {
+        std::fs::write(
+            guest.join("proc/cpuinfo"),
+            b"processor\t: 0\nflags\t\t: fpu hypervisor\n",
+        )
+        .expect("cpuinfo");
+    }
     std::fs::write(
         guest.join("proc/sys/kernel/osrelease"),
         format!("{release}\n"),

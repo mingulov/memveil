@@ -341,7 +341,8 @@ fn parse_denied(text: &str) -> Result<Vec<String>, EvidenceError> {
 /// values, no NUL byte in any value (libc truncates paths at NUL,
 /// so a NUL would smuggle a different path past validation).
 /// Known keys: `arch`, `release`, `euid`, `denied`,
-/// `asserted_guest_tech`. `arch`, `release`, and `euid` are
+/// `asserted_guest_tech`, `asserted_hyperv_topology`.
+/// `arch`, `release`, and `euid` are
 /// required; the others default to empty. Length bounds keep every
 /// derived report field inside the doctor schema: `arch` 1..32
 /// bytes, `release` 1..128 bytes, each `denied` entry 1..256
@@ -353,11 +354,13 @@ fn parse_meta(text: &str) -> Result<EvidenceReader, EvidenceError> {
     let mut euid_text = String::new();
     let mut denied_text = String::new();
     let mut asserted = String::new();
+    let mut asserted_topology = String::new();
     let mut seen_arch = false;
     let mut seen_release = false;
     let mut seen_euid = false;
     let mut seen_denied = false;
     let mut seen_asserted = false;
+    let mut seen_asserted_topology = false;
     let lines: Vec<&str> = text.split('\n').collect();
     for (i, line) in lines.iter().enumerate() {
         let last = i == lines.len() - 1;
@@ -411,6 +414,13 @@ fn parse_meta(text: &str) -> Result<EvidenceReader, EvidenceError> {
                 seen_asserted = true;
                 asserted = val.to_string();
             }
+            "asserted_hyperv_topology" => {
+                if seen_asserted_topology {
+                    return Err(bad("meta duplicate asserted_hyperv_topology"));
+                }
+                seen_asserted_topology = true;
+                asserted_topology = val.to_string();
+            }
             _ => return Err(bad("meta unknown key")),
         }
     }
@@ -432,6 +442,23 @@ fn parse_meta(text: &str) -> Result<EvidenceReader, EvidenceError> {
     if !asserted.is_empty() && asserted != "snp" && asserted != "sev-classic" && asserted != "tdx" {
         return Err(bad("meta unknown guest tech"));
     }
+    if !asserted_topology.is_empty()
+        && !matches!(
+            asserted_topology.as_str(),
+            "hyperv-snp-paravisor"
+                | "hyperv-snp-host"
+                | "hyperv-snp-unknown"
+                | "hyperv-tdx-paravisor"
+                | "hyperv-tdx-host"
+                | "hyperv-tdx-unknown"
+                | "hyperv-vbs-paravisor"
+                | "hyperv-vbs-host"
+                | "hyperv-vbs-unknown"
+                | "hyperv-none"
+        )
+    {
+        return Err(bad("meta unknown hyperv topology"));
+    }
     let euid = parse_euid(&euid_text)?;
     let denied = parse_denied(&denied_text)?;
     Ok(EvidenceReader {
@@ -441,7 +468,7 @@ fn parse_meta(text: &str) -> Result<EvidenceReader, EvidenceError> {
         euid,
         denied,
         asserted_guest_tech: asserted,
-        asserted_hyperv_topology: String::new(),
+        asserted_hyperv_topology: asserted_topology,
     })
 }
 
