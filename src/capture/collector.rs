@@ -20535,7 +20535,7 @@ mod tests {
     /// intervals untouched). The event seal is recomputed over
     /// the spliced bytes, and the commitment is stripped so the
     /// test isolates settlement from seal lineage (seal lineage
-    /// is S17/S20/S21); the absence arm reads inconclusive
+    /// is row-17/row-20/row-21); the absence arm reads inconclusive
     /// through the incomplete detail either way.
     #[test]
     fn terminal_zero_with_positive_detail_loss_blocks_absence() {

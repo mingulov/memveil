@@ -431,19 +431,22 @@ SOURCE_BOUNDS = (("hook", 256), ("backend", 64), ("profile_id", 128))
 def snapshot_contract(session):
     """The event-line contract a session selects, or None when unknown.
 
-    A 0.3.0 or 0.3.2 session selects the exposure contract; a
-    0.1.x or combined 0.3.1/0.3.3 session selects the legacy
-    contract. The seal validates
+    A 0.3.0/0.3.2 session or a combined 0.3.1/0.3.3 session
+    selects the exposure contract; a 0.1.x session selects
+    the legacy contract. The seal validates
     every line under the session's contract, so legacy captures
     verify under legacy rules while 0.3.0 lines keep the new
-    checks, and neither side admits the other's version. Event
-    lines keep the 0.3.0 line version on both session lines.
+    checks, and neither side admits the other's version. A
+    combined session's exposure leg binds facts exactly like
+    an exposure-only capture; any journal or legacy line
+    fails the seal, so policy never evaluates over evidence
+    it cannot bind.
     """
     version = session.get("schema_version")
-    if version in (EXPOSURE_SESSION_VERSION, EXPOSURE_SESSION_VERSION_V3):
+    if version in (EXPOSURE_SESSION_VERSION, EXPOSURE_SESSION_VERSION_V3,
+                   COMBINED_SESSION_VERSION, COMBINED_SESSION_VERSION_V3):
         return EXPOSURE_CONTRACT
-    if version in LEGACY_SESSION_VERSIONS + (COMBINED_SESSION_VERSION,
-                                              COMBINED_SESSION_VERSION_V3):
+    if version in LEGACY_SESSION_VERSIONS:
         return LEGACY_CONTRACT
     return None
 
@@ -3092,9 +3095,9 @@ def test_filtered_session_keeps_legacy_contract():
         "0.1.5 keeps the legacy contract"
 
 
-def test_combined_session_selects_legacy_contract_and_binds():
+def test_combined_session_selects_exposure_contract_and_binds():
     mixed = load("sealed_mixed_journal.json")
-    assert snapshot_contract(mixed["session"]) == "legacy"
+    assert snapshot_contract(mixed["session"]) == "exposure"
     require_exposure_version(mixed["session"])
     assert seal_verified(mixed), "combined bundle verifies"
 

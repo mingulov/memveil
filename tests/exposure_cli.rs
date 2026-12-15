@@ -729,6 +729,7 @@ fn legacy_pair_reports_partial_through_its_rows() {
 // Compare-verb wiring tests (W6-W10, W16): each case runs the
 // real binary once against minted capture directories.
 
+use memveil::model::common::MaybeU64;
 use memveil::model::encode::{canonical_commitment, encode_session};
 use memveil::model::exposure::{BaselineSample, CoverageSource, example_quality};
 use memveil::model::session::{Session, parse_session};
@@ -1221,7 +1222,10 @@ const POLICY_PROFILE: &str = "linux-x86_64-7.0-reference";
 /// fact exactly on the edge binds nothing and the snapshot
 /// never verifies. Extending each row end by one nanosecond
 /// admits the facts the row covers. Fixture shaping only: the
-/// writer/seal boundary itself stays frozen for its owners.
+/// live-recapture writer/seal-boundary ruling owns the
+/// boundary itself. When that ruling lands (the writer stamps
+/// facts inside the interval), these fixtures drop the +1ns
+/// shaping.
 fn admit_edge_facts(session: &mut Session) {
     for row in &mut session.exposure.sources {
         row.window_end_ns += 1;
@@ -1252,12 +1256,83 @@ fn mint_policy_capture(
     )
 }
 
+/// Recorded journal-only session feeding the combined and
+/// journal-only policy fixtures.
+const JOURNAL_SUCCESS_SESSION: &str = include_str!("fixtures/journal/success/session.json");
+const JOURNAL_SUCCESS_EVENTS: &str = include_str!("fixtures/journal/success/events.ndjson");
+const JOURNAL_SUCCESS_ID: &str = "journal-success";
+
+/// Graft the recorded journal block onto a minted session,
+/// re-stamping its admission bounds onto the session's own
+/// capture window: the recorded journal ran on an earlier
+/// clock, and the encoder binds admission inside the window.
+/// An unfinalized (checkpoint) session drops the terminal
+/// censored count an open prefix cannot carry. Fixture
+/// shaping only: no journal event lines ride along, so the
+/// empty journal leg still reduces over echoed quality.
+fn graft_journal(session: &mut Session) {
+    let journal_src =
+        parse_session(JOURNAL_SUCCESS_SESSION.as_bytes()).expect("journal base parses");
+    session.journal = journal_src.journal.clone();
+    session.journal.admission_start_ns = MaybeU64 {
+        has: true,
+        value: session.window_start_ns,
+    };
+    session.journal.admission_end_ns = MaybeU64 {
+        has: true,
+        value: session.window_end_ns,
+    };
+    session.journal.admission_start_reason.clear();
+    session.journal.admission_end_reason.clear();
+    session.journal.observation_end_ns = session.window_end_ns;
+    if !session.finalized {
+        session.journal.counters[4] = MaybeU64::absent();
+        session.journal.counter_reasons[4] = "not_observable".to_string();
+    }
+    session.has_journal = true;
+}
+
+/// Mint one combined capture directory: the recorded mapping
+/// exposure session plus the recorded journal block, so the
+/// report routes through the combined pipeline. No journal
+/// event lines ride along: combined sessions mix versions per
+/// record, and the empty journal leg still reduces over the
+/// session's echoed quality.
+fn mint_combined_policy_capture(
+    tag: &str,
+    settle: bool,
+    seal_v3: bool,
+    edit: impl FnOnce(&mut Session),
+) -> PathBuf {
+    mint_policy_capture(tag, settle, seal_v3, |session| {
+        graft_journal(session);
+        edit(session);
+    })
+}
+
+/// Mint one journal-only capture directory from the recorded
+/// journal success session. The single event line rides the
+/// journal envelope, so no legacy stamps remain.
+fn mint_journal_capture(tag: &str, settle: bool, seal_v3: bool) -> PathBuf {
+    mint_capture_from(
+        JOURNAL_SUCCESS_SESSION,
+        JOURNAL_SUCCESS_EVENTS,
+        JOURNAL_SUCCESS_ID,
+        0,
+        "journal",
+        tag,
+        settle,
+        seal_v3,
+        |_| {},
+    )
+}
+
 /// Mint one recovered capture directory: a checkpoint-shaped
 /// session (unfinalized, checkpoint end, first generation)
 /// written as checkpoint.json with no session.json, sealed
 /// over the prefix events. With `tail`, one extra line rides
 /// past the committed prefix as unverified bytes.
-fn mint_checkpoint_capture(tag: &str, tail: bool) -> PathBuf {
+fn mint_checkpoint_capture(tag: &str, tail: bool, edit: impl FnOnce(&mut Session)) -> PathBuf {
     let mut session = parse_session(MAPPING_A_SESSION.as_bytes()).expect("base parses");
     session.session_id = format!("w-{tag}");
     admit_edge_facts(&mut session);
@@ -1266,6 +1341,7 @@ fn mint_checkpoint_capture(tag: &str, tail: bool) -> PathBuf {
     session.end_reason = "checkpoint".to_string();
     session.has_checkpoint_generation = true;
     session.checkpoint_generation = 1;
+    edit(&mut session);
     let mut events = MAPPING_A_EVENTS.replace(
         "\"schema_version\":\"0.1.1\"",
         "\"schema_version\":\"0.3.0\"",
@@ -1580,7 +1656,7 @@ fn report_policy_recovered_finding_exit4_both_modes() {
         } else {
             "p-recovered-clean"
         };
-        let dir = mint_checkpoint_capture(tag, tail);
+        let dir = mint_checkpoint_capture(tag, tail, |_| {});
         for strict in [&[] as &[&str], &["--strict"]] {
             let mut extra: Vec<&str> = vec!["--allow-partial"];
             extra.extend(strict.iter().copied());
@@ -1598,4 +1674,110 @@ fn report_policy_recovered_finding_exit4_both_modes() {
             );
         }
     }
+}
+
+// Combined strict seeded violation pins exit 5 `violates`:
+// the policy leg wins the combined exit composition, and the
+// JSON envelope proves both documents rendered.
+#[test]
+fn report_policy_combined_strict_violation_exit5() {
+    let dir = mint_combined_policy_capture("pc-violates-strict", true, true, |_| {});
+    let policy = write_policy("pc-violates-strict", &violates_policy());
+    let out = run_report(&report_policy_args(&dir, &policy, &["--strict"]));
+    assert_eq!(out.status.code(), Some(5));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("overall=violates") && stdout.contains("no-unexpected-scan"),
+        "violation shown: {stdout}"
+    );
+    let out = run_report(&report_policy_args(
+        &dir,
+        &policy,
+        &["--strict", "--format", "json"],
+    ));
+    assert_eq!(out.status.code(), Some(5));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"journal\":") && stdout.contains("\"ordinary\":"),
+        "combined envelope carries both documents: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"policy_results\"") && stdout.contains("\"violates\""),
+        "ordinary document exposes the policy field: {stdout}"
+    );
+}
+
+// Combined recovered capture plus a policy finding pins exit
+// 4 in both modes: recovery precedes strict violation on the
+// combined path too, and the finding still shows.
+#[test]
+fn report_policy_combined_recovered_exit4_both_modes() {
+    let policy = write_policy("pc-recovered", &violates_policy());
+    for tail in [false, true] {
+        let tag = if tail {
+            "pc-recovered-tail"
+        } else {
+            "pc-recovered-clean"
+        };
+        let dir = mint_checkpoint_capture(tag, tail, graft_journal);
+        for strict in [&[] as &[&str], &["--strict"]] {
+            let mut extra: Vec<&str> = vec!["--allow-partial"];
+            extra.extend(strict.iter().copied());
+            let out = run_report(&report_policy_args(&dir, &policy, &extra));
+            assert_eq!(
+                out.status.code(),
+                Some(4),
+                "tail={tail} strict={}",
+                !strict.is_empty()
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                stdout.contains("overall=violates"),
+                "finding shown past recovery (tail={tail}): {stdout}"
+            );
+        }
+    }
+    let dir = mint_checkpoint_capture("pc-recovered-envelope", false, graft_journal);
+    let out = run_report(&report_policy_args(
+        &dir,
+        &policy,
+        &["--allow-partial", "--strict", "--format", "json"],
+    ));
+    assert_eq!(out.status.code(), Some(4));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"journal\":")
+            && stdout.contains("\"ordinary\":")
+            && stdout.contains("\"policy_results\""),
+        "recovered run keeps the combined envelope: {stdout}"
+    );
+}
+
+// Journal-only captures refuse --policy with exit 2 and no
+// report: no exposure lineage exists to evaluate against.
+// The same capture reports cleanly without --policy, so the
+// refusal pins the policy gate, never readability.
+#[test]
+fn report_policy_journal_only_refused_exit2() {
+    let dir = mint_journal_capture("pj-only", true, false);
+    let policy = write_policy("pj-only", &violates_policy());
+    let plain = run_report(&[dir.to_string_lossy().into_owned()]);
+    assert_eq!(
+        plain.status.code(),
+        Some(0),
+        "journal-only capture reads: {:?}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    let out = run_report(&report_policy_args(&dir, &policy, &[]));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stdout.is_empty(),
+        "no report on journal-only refusal: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("memveil report: cannot evaluate policy"),
+        "report diagnostic names the policy refusal: {stderr:?}"
+    );
 }

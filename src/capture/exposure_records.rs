@@ -43,7 +43,9 @@ pub const EXPOSURE_FACT_KIND: &str = "exposure_fact";
 enum SealContract {
     /// 0.1.x sessions: ten legacy kinds under legacy rules.
     Legacy,
-    /// 0.3.0 and 0.3.2 sessions: legacy kinds plus exposure facts, new checks.
+    /// 0.3.0/0.3.2 sessions and combined 0.3.1/0.3.3
+    /// sessions: legacy kinds plus exposure facts, new
+    /// checks.
     Exposure,
 }
 
@@ -62,15 +64,22 @@ const SOURCE_BOUNDS: [(&str, usize); 3] = [("hook", 256), ("backend", 64), ("pro
 
 /// The event-line contract a session selects, or `None` when unknown.
 ///
-/// A 0.3.0 or 0.3.2 session selects the exposure contract; a
-/// 0.1.x session selects the legacy contract. The seal validates
-/// every line under the session's contract, so legacy captures
-/// verify under legacy rules while 0.3.0 lines keep the new
-/// checks, and neither side admits the other's version. Event
-/// lines keep the 0.3.0 line version on both session lines.
+/// A 0.3.0/0.3.2 session or a combined 0.3.1/0.3.3 session
+/// selects the exposure contract; a 0.1.x session selects
+/// the legacy contract. The seal validates every line under
+/// the session's contract, so legacy captures verify under
+/// legacy rules while 0.3.0 lines keep the new checks, and
+/// neither side admits the other's version. A combined
+/// session's exposure leg binds facts exactly like an
+/// exposure-only capture; any journal or legacy line fails
+/// the seal, so policy never evaluates over evidence it
+/// cannot bind.
 fn session_contract(session: &[(String, JsonValue)]) -> Option<SealContract> {
     let version = sealed_str(session, "schema_version")?;
-    if version == EXPOSURE_LINE_VERSION || version == SESSION_SCHEMA_VERSION_EXPOSURE_V3 {
+    if version == EXPOSURE_LINE_VERSION
+        || version == SESSION_SCHEMA_VERSION_EXPOSURE_V3
+        || is_combined_version(version)
+    {
         Some(SealContract::Exposure)
     } else if is_legacy_seal_version(version) {
         Some(SealContract::Legacy)
@@ -7085,7 +7094,7 @@ mod tests {
         detail
     }
 
-    /// S23: a clean-close DMA row never completes detail.
+    /// row-23: a clean-close DMA row never completes detail.
     ///
     /// The row decodes to no span (detail loss stays unknown
     /// even on a clean close), so the finish fold denies
@@ -7119,10 +7128,10 @@ mod tests {
         }
     }
 
-    /// S24: a clean-close lifetimes row never completes
+    /// row-24: a clean-close lifetimes row never completes
     /// detail.
     ///
-    /// Same shape as S23, separate test so each family kills
+    /// Same shape as row-23, separate test so each family kills
     /// its own overclaim mutant. PIN.
     #[test]
     fn lifetimes_row_never_detail_complete() {
@@ -7157,7 +7166,7 @@ mod tests {
     /// Buffers rows enter with the default verdict: no proven
     /// zero, no absence.
     ///
-    /// Same shape as S23/S24, separate test so the
+    /// Same shape as row-23/row-24, separate test so the
     /// heap-dmabuf family kills its own overclaim mutant: a
     /// clean-close row decodes to no span (detail loss stays
     /// unknown), so the finish fold denies detail for every
