@@ -7969,6 +7969,13 @@ impl Collector {
         vec![submit, malformed, dropped, missed]
     }
 
+    /// Convert a last measured nanosecond to the exclusive end of a
+    /// close-scan coverage row. Never widen the containing session or
+    /// fabricate coverage for an instant already outside it.
+    fn close_fact_coverage_end(last: u64, session_end: u64) -> u64 {
+        if last < session_end { last + 1 } else { last }
+    }
+
     /// Build the session header for the closed capture.
     //
     // Sequential field writes mirror the behavior source
@@ -8913,6 +8920,14 @@ impl Collector {
                 (true, Some(shot)) => build_coverage(shot, &ctx),
                 _ => build_unavailable_coverage(&stored.residual, &ctx),
             };
+            let mut coverage = coverage;
+            if stored.emitted && !stored.facts.is_empty() {
+                // Fact envelopes are stamped at the last measured instant,
+                // whereas source windows exclude their upper endpoint. Include
+                // that instant only; the sample retains its literal read times.
+                coverage.window_end_ns =
+                    Self::close_fact_coverage_end(stored.end_ns, out.window_end_ns);
+            }
             out.has_exposure = true;
             out.exposure.sources.push(coverage);
             out.exposure.samples.push(sample);
@@ -8946,6 +8961,14 @@ impl Collector {
                 (true, Some(shot)) => context_scan::build_coverage(shot, &ctx),
                 _ => context_scan::build_unavailable_coverage(&stored.residual, &ctx),
             };
+            let mut coverage = coverage;
+            if stored.emitted && !stored.facts.is_empty() {
+                // Fact envelopes are stamped at the last measured instant,
+                // whereas source windows exclude their upper endpoint. Include
+                // that instant only; the sample retains its literal read times.
+                coverage.window_end_ns =
+                    Self::close_fact_coverage_end(stored.end_ns, out.window_end_ns);
+            }
             out.has_exposure = true;
             out.exposure.sources.push(coverage);
             out.exposure.samples.push(sample);
@@ -11437,10 +11460,8 @@ mod tests {
     };
     use crate::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
     use crate::capture::live::WriterSource;
-    use crate::model::encode::encode_session;
     use crate::model::exposure::{DETAIL, TERMINAL};
     use crate::model::session::{Session, parse_session};
-    use crate::platform::hash::sha256_hex;
     use crate::platform::outcome::OpOut;
     use crate::platform::policy_reader::parse_policy_text;
     use crate::platform::test_support::TestDir;
@@ -20524,24 +20545,13 @@ mod tests {
     /// at the latch) and the mapping row's sub-window span keeps
     /// its detail incomplete. Kills leg-merging mutants.
     ///
-    /// Documented seal-byte repairs keep the scripted bundle on
-    /// the seal path the test pins (evaluation inputs stay
-    /// genuine; only seal bytes move). The writer stamps the
-    /// exposure line version on every line of an exposure run,
-    /// which the splice asserts per counter envelope. The writer
-    /// stamps close-scan fact envelopes at the scan end, which
-    /// the half-open span rule never hits, so the splice moves
-    /// each fact envelope stamp to its row span start (payload
-    /// intervals untouched). The event seal is recomputed over
-    /// the spliced bytes, and the commitment is stripped so the
-    /// test isolates settlement from seal lineage (seal lineage
-    /// is row-17/row-20/row-21); the absence arm reads inconclusive
-    /// through the incomplete detail either way.
+    /// Bind the untouched session and events from the writer. Rewriting
+    /// timestamps or recomputing the seal would hide coverage-window errors.
     #[test]
     fn terminal_zero_with_positive_detail_loss_blocks_absence() {
         let mut run = QRun::base("s8-map");
         run.mapping = true;
-        let (_tmp, s, events, _session_text) = run.run();
+        let (_tmp, s, events, session_text) = run.run();
         // Session detail loss is exactly counted and nonzero.
         assert!(s.q_detail.has_loss_count);
         let loss = s.q_detail.loss_count;
@@ -20571,43 +20581,21 @@ mod tests {
             "ordered row span, strictly inside the session window"
         );
         assert!(span_end < s.window_end_ns, "sub-window span");
-        // Repair the seal bytes: the writer now stamps the
-        // exposure line version itself, so counter envelopes
-        // only assert that stamp; span-start stamp on every
-        // fact envelope, then a recomputed event seal.
-        let from_stamp = format!("\"ts_ns\":\"{span_end}\"");
-        let to_stamp = format!("\"ts_ns\":\"{span_start}\"");
-        let mut spliced = String::new();
-        let mut moved = 0;
-        let mut stamped = 0;
-        for line in events.lines() {
-            if line.contains("\"kind\":\"exposure_fact\"") {
-                assert!(
-                    line.contains(&from_stamp),
-                    "fact envelope stamps the scan end"
-                );
-                spliced.push_str(&line.replacen(&from_stamp, &to_stamp, 1));
-                moved += 1;
-            } else if line.contains("\"kind\":\"counter_snapshot\"") {
-                assert!(
-                    line.contains("\"schema_version\":\"0.3.0\""),
-                    "counter envelope carries the exposure line version"
-                );
-                spliced.push_str(line);
-                stamped += 1;
-            } else {
-                spliced.push_str(line);
-            }
-            spliced.push('\n');
-        }
-        assert_eq!(moved, 3, "all mapping facts spliced");
-        assert_eq!(stamped, 4, "all counter lines stamped");
-        assert_eq!(spliced.len(), events.len(), "splice keeps byte length");
-        let mut resealed = s.clone();
-        resealed.integrity.events_sha256 = sha256_hex(spliced.as_bytes());
-        resealed.has_commitment = false;
-        let resealed_text = encode_session(&resealed).expect("resealed session encodes");
-        let snapshot = snapshot_json(&resealed_text, &spliced);
+        let actual: Vec<_> = events
+            .lines()
+            .filter(|line| line.contains("\"kind\":\"exposure_fact\""))
+            .collect();
+        assert_eq!(
+            actual.len(),
+            3,
+            "the close scan emitted its three actual facts"
+        );
+        let stamp = format!("\"ts_ns\":\"{}\"", span_end - 1);
+        assert!(
+            actual.iter().all(|line| line.contains(&stamp)),
+            "close stamp belongs to its half-open source row"
+        );
+        let snapshot = snapshot_json(&session_text, &events);
         let input =
             EvalInput::from_snapshot(&snapshot, "s8-scope".to_string()).expect("sealed bytes bind");
         // Absence arm: a rule matching no fact stays
