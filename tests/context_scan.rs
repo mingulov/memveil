@@ -111,6 +111,7 @@ fn tick_record(inputs: &ContextInputs, tick: u64, ts_ns: u64) -> TickRecord {
         samples: out.samples,
         skipped: out.skipped,
         skipped_controls: out.skipped_controls,
+        missing_controls: out.missing_controls,
         dropped: out.dropped,
         bounded: out.bounded,
     }
@@ -293,17 +294,106 @@ fn classify_denied_inputs_yield_denied_samples() {
 }
 
 #[test]
-fn classify_absent_inputs_yield_unsupported_samples() {
-    // Absent facility files mean the kernel exposes no
-    // such control: unsupported samples, never idle zeros.
+fn absent_paths_are_not_proof_of_unsupported_controls() {
+    // An absent path can reflect a restricted/unmounted view.
+    // Name each missing source, never fabricate an unsupported fact.
     let out = classify_tick(&absent_inputs(), 0);
     assert_eq!(out.skipped, 0);
-    assert_eq!(out.dropped, 0);
-    assert_eq!(out.samples.len(), 4);
-    for sample in &out.samples {
-        assert_eq!(sample.native, -22, "{}", sample.control);
-        assert!(sample.detail.is_empty(), "{}", sample.control);
+    assert!(out.samples.is_empty());
+    assert_eq!(
+        out.missing_controls,
+        vec!["swap", "dump", "hibernation", "module"]
+    );
+    assert_eq!(out.skipped_controls, out.missing_controls);
+}
+
+#[test]
+fn missing_source_provenance_survives_coverage_counts() {
+    let records = vec![tick_record(&absent_inputs(), 0, 1000)];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.residual, "no-safe-source");
+    assert_eq!(scan.refused, 0, "missing path is not a lost record");
+    assert_eq!(scan.returned, 0);
+    let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
+    for control in ["swap", "dump", "hibernation", "module"] {
+        assert!(
+            sample
+                .counts
+                .contains(&(format!("missing-{control}-ticks"), 1))
+        );
     }
+    let mut session = base_session();
+    session.has_integrity = true;
+    session.has_exposure = true;
+    session.exposure = SessionExposure {
+        sources: vec![coverage],
+        objects: vec![],
+        samples: vec![sample],
+    };
+    let text = encode_session(&session).expect("encodes");
+    let back = parse_session(text.as_bytes()).expect("replays");
+    for control in ["swap", "dump", "hibernation", "module"] {
+        assert!(
+            back.exposure.samples[0]
+                .counts
+                .contains(&(format!("missing-{control}-ticks"), 1))
+        );
+    }
+}
+
+#[test]
+fn missing_failed_and_denied_controls_stay_distinct() {
+    let inputs = ContextInputs {
+        swaps: SourceRead::Absent,
+        crash_loaded: SourceRead::Failed,
+        power_state: SourceRead::Denied,
+        ..clean_inputs()
+    };
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.missing_controls, vec!["swap"]);
+    assert_eq!(out.skipped, 1);
+    assert!(
+        out.samples
+            .iter()
+            .any(|sample| sample.control == "hibernation" && sample.native == -13)
+    );
+    let scan = scan_ticks(&[tick_record(&inputs, 0, 1000)], "cap-1", false).expect("scans");
+    assert_eq!(scan.residual, "quarantined");
+    assert_eq!(scan.refused, 1);
+    let (_, sample) = build_coverage(&scan, &coverage_ctx());
+    assert!(
+        sample
+            .counts
+            .contains(&("missing-swap-ticks".to_string(), 1))
+    );
+    assert!(
+        !sample
+            .counts
+            .iter()
+            .any(|(name, _)| name == "missing-dump-ticks")
+    );
+}
+
+#[test]
+fn absent_middle_tick_records_gaps_without_claiming_lost_records() {
+    let records = vec![
+        tick_record(&clean_inputs(), 0, 1000),
+        tick_record(&absent_inputs(), 1, 1_000_001_000),
+        tick_record(&clean_inputs(), 2, 2_000_001_000),
+    ];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.residual, "no-safe-source");
+    assert_eq!(scan.refused, 0);
+    assert_eq!(scan.gap_intervals, 4);
+    assert_eq!(scan.gap_ticks, 4);
+    let (_, sample) = build_coverage(&scan, &coverage_ctx());
+    assert!(
+        sample
+            .counts
+            .contains(&("missing-swap-ticks".to_string(), 1))
+    );
+    assert!(sample.counts.contains(&("gap-swap-0-from".to_string(), 0)));
+    assert!(sample.counts.contains(&("gap-swap-0-to".to_string(), 2)));
 }
 
 #[test]

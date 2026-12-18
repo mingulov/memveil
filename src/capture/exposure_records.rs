@@ -7297,6 +7297,7 @@ mod tests {
             status: "available",
             residual: "none",
             counts: (1, 1, 0, 0),
+            missing_counts: [0; 4],
             usable: 2,
             gap_intervals: 0,
             gap_ticks: 0,
