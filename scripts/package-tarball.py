@@ -979,7 +979,7 @@ def remap_build_paths(env, rust_dir):
 
 
 def build_release_binary(rust_dir, target_dir,
-                         bin_name="memveil"):
+                         bin_name="memveil", *, target=None):
     """Build release in-flow, return cargo's own binary path.
 
     The caller passes a fresh per-build target dir; the
@@ -999,6 +999,10 @@ def build_release_binary(rust_dir, target_dir,
     env.pop("RUSTUP_TOOLCHAIN", None)
     for name in BUILD_REDIRECT_ENV:
         env.pop(name, None)
+    if target is not None:
+        # A portable artifact uses the pinned target defaults, not ambient
+        # target-cpu=native, custom linker flags, or the GNU target config.
+        env["CARGO_ENCODED_RUSTFLAGS"] = ""
     remap_build_paths(env, rust_dir)
     try:
         proc = subprocess.run(
@@ -1007,7 +1011,7 @@ def build_release_binary(rust_dir, target_dir,
              'build.build-dir="%s"' % target_dir,
              "build", "--release", "--locked", "--offline",
              "--target-dir", target_dir,
-             "--message-format=json"],
+             "--message-format=json"] + (["--target", target, "--bin", bin_name] if target else []),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, cwd=rust_dir, env=env)
     except OSError as exc:

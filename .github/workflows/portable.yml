@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Read-only candidate qualification. This workflow does not create releases,
+# change Git refs or upload to release pages.
+name: portable candidate
+
+on:
+  pull_request:
+    branches: [main, develop/040-rc-integration]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Identify the clean candidate source
+        id: source
+        run: |
+          set -eu
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          test -z "$(git status --porcelain)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          git rev-parse HEAD
+      - name: Build and verify the portable files
+        run: |
+          bash scripts/install-distribution-toolchain.sh
+          export PATH="$HOME/.cargo/bin:$PATH"
+          python3 tests/package/test_portable.py
+          python3 scripts/package-portable.py
+      - name: Upload the portable files to this CI run
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: portable-${{ steps.source.outputs.version }}
+          path: dist/portable/*
+          if-no-files-found: error
+
+  qualify:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Download the exact candidate
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: portable-${{ needs.build.outputs.version }}
+          path: dist/downloaded
+      - name: Check the relocated and lone executable
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          OWN_PR: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          asset="memveil-$VERSION-linux-x86_64-musl"
+          (cd dist/downloaded && sha256sum --strict -c SHA256SUMS)
+          test "$(find dist/downloaded -maxdepth 1 -type f | wc -l)" -eq 3
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          chmod 755 "$scratch"
+          mkdir "$scratch/relocated" "$scratch/empty"
+          tar -xzf "dist/downloaded/$asset.tar.gz" -C "$scratch/relocated" --strip-components=1
+          install -m 755 "dist/downloaded/$asset" "$scratch/empty/memveil"
+          cmp "$scratch/empty/memveil" "$scratch/relocated/bin/memveil"
+          python3 scripts/package-portable.py --check-elf "$scratch/empty/memveil"
+          test "$(sudo chroot --userspec=65534:65534 "$scratch/empty" /memveil version)" = "memveil-$VERSION"
+          # An emulator without AVX/SSE4 is a negative CPU-level control. It
+          # shares the host Linux syscall surface and is not a kernel test.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          test "$(qemu-x86_64 -cpu qemu64 "$scratch/empty/memveil" version)" = "memveil-$VERSION"
+          qemu-x86_64 -cpu qemu64 "$scratch/empty/memveil" report --format json "$scratch/relocated/examples/real-capture" |
+            python3 -c 'import json,sys; assert json.load(sys.stdin)["verdict"]["delivered"] == "30"'
+          python3 tests/package/verify_portable.py "$scratch/relocated"
+          if [ "$OWN_PR" = true ]; then
+            python3 tests/package/verify_portable.py "$scratch/relocated" --hookless-only
+          fi
+          for image in almalinux:9 debian:trixie-slim; do
+            docker pull "$image"
+            docker image inspect "$image" --format '{{index .RepoDigests 0}}'
+            python3 tests/package/verify_portable.py "$scratch/relocated" --image "$image"
+          done
