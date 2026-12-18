@@ -1057,6 +1057,8 @@ pub struct Collector {
     host_done: bool,
     host_emit_failed: bool,
     host_readiness: Option<HostReadiness>,
+    #[cfg(test)]
+    synthetic_fixture: bool,
     assembling_checkpoint: bool,
     lifetimes_open_ns: u64,
     lifetimes_close_ns: u64,
@@ -1384,6 +1386,8 @@ impl Collector {
             host_done: false,
             host_emit_failed: false,
             host_readiness: None,
+            #[cfg(test)]
+            synthetic_fixture: false,
             assembling_checkpoint: false,
             lifetimes_open_ns: 0,
             lifetimes_close_ns: 0,
@@ -7999,6 +8003,12 @@ impl Collector {
         out.asserted_mode_present = false;
         out.env_attestation = "not_performed".to_string();
         out.capture_mode = "live".to_string();
+        // Test-only ordinary fixtures never load or observe a real adapter.
+        #[cfg(test)]
+        if self.synthetic_fixture {
+            out.synthetic = true;
+            out.capture_mode = "synthetic".to_string();
+        }
         // An asserted host readiness labels the session
         // synthetic: fixture-root runs only, since live
         // readers never assert.
@@ -11438,6 +11448,10 @@ pub(crate) mod script {
         panic!("session has no output.fs provenance");
     }
 }
+
+#[cfg(test)]
+#[path = "ordinary_examples.rs"]
+mod ordinary_examples;
 
 #[cfg(test)]
 mod tests {
