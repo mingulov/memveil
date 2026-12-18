@@ -245,16 +245,13 @@ pub struct ResolvedBuffers {
     /// Events outside the window (or undecodable),
     /// counted, never silent.
     pub dropped_out_of_window: u64,
-    /// C3 ambiguity count: fd-installs claimed by more
-    /// than one ioctl window, each confirming neither
-    /// claimant (userspace identity failures).
+    /// C3 candidate installs held because more than one successful
+    /// ioctl window could contain them (userspace identity failures).
     pub identity_failures: u64,
-    /// C3 join work: candidate installs and exports
-    /// examined while pairing ioctl windows. Bounded by
-    /// the time index (one window slice per ioctl) plus
-    /// a per-ioctl per-leg work cap past which the ioctl
-    /// withholds, never by re-scanning whole buckets
-    /// per ioctl.
+    /// C3 forward join work: candidate installs and exports examined
+    /// while pairing ioctl windows. Each window slices a time index and
+    /// withholds after a per-leg work cap. Reverse lookups use a separate
+    /// index and at most one bounded install slice per forward claim.
     pub candidate_probes: u64,
 }
 
@@ -363,6 +360,40 @@ struct EdgeAccum {
 /// row per ioctl per leg.
 const JOIN_SLICE_WORK_CAP: usize = 128;
 
+/// Entry-sorted successful ioctl windows with the two largest exit times
+/// seen at each position. The second-largest exit distinguishes one
+/// containing window from several without scanning a heavily reused fd.
+struct IoctlWindows(Vec<(u64, [u64; 2])>);
+
+impl IoctlWindows {
+    fn new(mut windows: Vec<(u64, [u64; 2])>) -> Self {
+        windows.sort_unstable_by_key(|row| row.0);
+        let mut largest = [0; 2];
+        for (_, ends) in &mut windows {
+            let end = ends[0];
+            if end >= largest[0] {
+                largest = [end, largest[0]];
+            } else if end > largest[1] {
+                largest[1] = end;
+            }
+            *ends = largest;
+        }
+        Self(windows)
+    }
+
+    /// Number of windows strictly containing both bounds, capped at two.
+    fn containing(&self, first_entry: u64, last_stamp: u64) -> usize {
+        let end = self.0.partition_point(|row| row.0 < first_entry);
+        end.checked_sub(1).map_or(0, |i| {
+            self.0[i]
+                .1
+                .iter()
+                .filter(|&&exit| exit > last_stamp)
+                .count()
+        })
+    }
+}
+
 /// Resolve one window of buffer and edge events plus snapshot
 /// scans into lines plus their persisted objects and facts.
 ///
@@ -421,9 +452,8 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
     // object lineage. Per-ioctl windows (not capture-wide
     // uniqueness) let sequential allocs reuse an fd: disjoint
     // windows never collide. The task id never crosses the
-    // ring, so two ioctls claiming one fd-install or one
-    // export (overlapping windows) confirm neither, in the
-    // spirit of the two-candidates ambiguity rule.
+    // ring, so a competing ioctl can rule out a confirmation
+    // even if its own forward candidates are ambiguous.
     let mut confirmed_exports: HashSet<u64> = HashSet::new();
     let mut confirmed_fds: HashSet<u64> = HashSet::new();
     let mut identity_failures = 0u64;
@@ -462,7 +492,7 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
             bucket.sort_by_key(|ex| ex.entry_ns);
         }
         // First pass: each ioctl's unique in-window pair.
-        let mut claims: Vec<(u64, u64)> = Vec::new();
+        let mut claims = Vec::new();
         for ioctl in &ioctls {
             let candidates = fds_by_fd
                 .get(&ioctl.aux_fd)
@@ -541,34 +571,67 @@ pub fn resolve_buffers(input: &BuffersInput) -> ResolvedBuffers {
             if matched.len() != 1 || examined < end - start {
                 continue;
             }
-            claims.push((matched[0].ordinal, fd_obs.ordinal));
+            claims.push((*matched[0], *fd_obs));
         }
-        // Second pass: an install or export claimed twice
-        // (overlapping windows) confirms neither claimant;
-        // each ambiguous install counts one identity failure
-        // (the export leg withholds the same way, counted on
-        // the facts, not here).
-        let mut fd_claims: HashMap<u64, u64> = HashMap::new();
-        let mut export_claims: HashMap<u64, u64> = HashMap::new();
-        for (ex_ordinal, fd_ordinal) in &claims {
-            *fd_claims.entry(*fd_ordinal).or_insert(0) += 1;
-            *export_claims.entry(*ex_ordinal).or_insert(0) += 1;
-        }
-        let mut ambiguous_fds: HashSet<u64> = HashSet::new();
-        for (ex_ordinal, fd_ordinal) in &claims {
-            let fd_shared = fd_claims.get(fd_ordinal).is_some_and(|count| *count != 1);
-            let export_shared = export_claims
-                .get(ex_ordinal)
-                .is_some_and(|count| *count != 1);
-            if fd_shared {
-                ambiguous_fds.insert(*fd_ordinal);
+        // Reverse uniqueness includes every eligible ioctl and install,
+        // not just the surviving forward singletons. A broad ioctl with
+        // several choices can still compete with a narrow singleton.
+        if !claims.is_empty() {
+            let mut ioctl_rows = HashMap::<u32, Vec<_>>::new();
+            for ioctl in ioctls {
+                ioctl_rows
+                    .entry(ioctl.aux_fd)
+                    .or_default()
+                    .push((ioctl.entry_ns, [ioctl.exit_ns, 0]));
             }
-            if !fd_shared && !export_shared {
-                confirmed_exports.insert(*ex_ordinal);
-                confirmed_fds.insert(*fd_ordinal);
+            let windows: HashMap<_, _> = ioctl_rows
+                .into_iter()
+                .map(|(fd, rows)| (fd, IoctlWindows::new(rows)))
+                .collect();
+            let mut installs_by_lineage: HashMap<_, Vec<_>> = HashMap::new();
+            for fd in fds {
+                installs_by_lineage
+                    .entry((fd.ino, fd.token, fd.generation))
+                    .or_default()
+                    .push(fd);
             }
+            for installs in installs_by_lineage.values_mut() {
+                installs.sort_unstable_by_key(|fd| fd.entry_ns);
+            }
+            let mut ambiguous_fds = HashSet::new();
+            for (export, fd) in claims {
+                let fd_end = fd.entry_ns.max(fd.exit_ns);
+                if windows[&fd.aux_fd].containing(fd.entry_ns, fd_end) != 1 {
+                    ambiguous_fds.insert(fd.ordinal);
+                    continue;
+                }
+                let installs = &installs_by_lineage[&(export.ino, export.token, export.generation)];
+                let later =
+                    &installs[installs.partition_point(|other| other.entry_ns <= export.exit_ns)..];
+                // The selected install is part of this slice. An unchecked
+                // alternative can only withhold a claim, never confirm one.
+                if later.len() > JOIN_SLICE_WORK_CAP
+                    || later.iter().any(|other| {
+                        other.ordinal != fd.ordinal
+                            && windows.get(&other.aux_fd).is_some_and(|group| {
+                                group.containing(
+                                    export.entry_ns.min(other.entry_ns),
+                                    export
+                                        .entry_ns
+                                        .max(export.exit_ns)
+                                        .max(other.entry_ns)
+                                        .max(other.exit_ns),
+                                ) > 0
+                            })
+                    })
+                {
+                    continue;
+                }
+                confirmed_exports.insert(export.ordinal);
+                confirmed_fds.insert(fd.ordinal);
+            }
+            identity_failures = ambiguous_fds.len() as u64;
         }
-        identity_failures = ambiguous_fds.len() as u64;
     }
     let mut lines: HashMap<(u64, u64), LineAccum> = HashMap::new();
     let mut lines_by_ino: HashMap<u64, (u64, u64)> = HashMap::new();
