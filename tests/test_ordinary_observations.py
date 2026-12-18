@@ -68,3 +68,38 @@ def test_admission_refusal_does_not_create_fake_capture(tmp_path):
     assert proc.returncode == 3
     assert not (output / "idle").exists()
     assert not (output / "io").exists()
+
+
+def test_existing_output_directory_is_not_modified(tmp_path):
+    output = tmp_path / "existing"
+    output.mkdir()
+    marker = output / "keep.txt"
+    marker.write_text("keep", encoding="utf-8")
+    proc = subprocess.run(
+        [str(SCRIPT), str(output)],
+        env=os.environ | {"MEMVEIL": "/bin/false"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 2
+    assert marker.read_text(encoding="utf-8") == "keep"
+    assert list(output.iterdir()) == [marker]
+
+
+def test_record_failure_after_successful_doctor_never_fakes_capture(tmp_path):
+    fake = tmp_path / "fake-memveil"
+    executable(fake, "#!/bin/sh\n[ \"$1\" = doctor ] && exit 0\nexit 3\n")
+    output = tmp_path / "record-refused"
+    proc = subprocess.run(
+        [str(SCRIPT), str(output)],
+        env=os.environ | {"MEMVEIL": str(fake)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 3
+    assert "Idle capture failed" in proc.stderr
+    assert not (output / "idle").exists()
+    assert not (output / "io").exists()
+    assert not list(output.glob("*.report.*"))
