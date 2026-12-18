@@ -1277,6 +1277,38 @@ fn run_combined_report(
     }
 }
 
+/// Bound the policy's second read as well as the standard capture reader.
+/// For an open checkpoint only the committed prefix belongs to the input:
+/// even a single probe of the suffix would read outside that evidence.
+fn read_policy_part(
+    input: impl std::io::Read,
+    name: &str,
+    limit: usize,
+    prefix: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let limit = limit as u64;
+    let too_large = || format!("cannot read capture: {name} too large");
+    if prefix.is_some_and(|n| n > limit) {
+        return Err(too_large());
+    }
+    // A final file needs one extra byte to distinguish "exactly the limit"
+    // from "too large". A checkpoint never needs to examine a suffix.
+    let bound = prefix.unwrap_or_else(|| limit.saturating_add(1));
+    let mut bytes = Vec::new();
+    input
+        .take(bound)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read capture: {name}: {e}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    if prefix.is_some_and(|n| bytes.len() as u64 != n) {
+        return Err("cannot read capture: checkpoint prefix exceeds events file".to_string());
+    }
+    Ok(bytes)
+}
+
 /// Evaluate the authored policy at `policy_path` against the
 /// capture `reader` already opened.
 ///
@@ -1290,6 +1322,7 @@ fn evaluate_policy(
     reader: &CaptureReader,
     dir: &std::path::Path,
     policy_path: &str,
+    limits: ReaderLimits,
 ) -> Result<Evaluation, String> {
     let policy = read_policy_file(std::path::Path::new(policy_path)).map_err(|err| {
         if err.code == "io-error" {
@@ -1305,28 +1338,30 @@ fn evaluate_policy(
     } else {
         "session.json"
     };
-    let session_bytes = std::fs::read(dir.join(session_name))
-        .map_err(|err| format!("cannot read capture: {session_name}: {err}"))?;
-    let events_bytes = std::fs::read(dir.join("events.ndjson"))
-        .map_err(|err| format!("cannot read capture: events.ndjson: {err}"))?;
-    let session_text =
-        String::from_utf8(session_bytes).map_err(|_| format!("{session_name} is not UTF-8"))?;
-    // Recovery evaluates the committed prefix, never the unverified
-    // tail: truncate the raw bytes first (a byte-length slice is
-    // always safe), then decode only the prefix, so excluded tail
-    // bytes can neither break decoding nor enter the snapshot.
-    let prefix_bytes: &[u8] = if reader.checkpoint_prefix {
-        let prefix = reader.session.integrity.events_bytes as usize;
-        if prefix > events_bytes.len() {
-            return Err("cannot read capture: checkpoint prefix exceeds events file".to_string());
-        }
-        &events_bytes[..prefix]
-    } else {
-        &events_bytes[..]
+    let open = |name: &str| {
+        std::fs::File::open(dir.join(name))
+            .map_err(|err| format!("cannot read capture: {name}: {err}"))
     };
+    let session_bytes = read_policy_part(
+        open(session_name)?,
+        session_name,
+        limits.max_session_bytes,
+        None,
+    )?;
+    let prefix = reader
+        .checkpoint_prefix
+        .then_some(reader.session.integrity.events_bytes);
+    let events_bytes = read_policy_part(
+        open("events.ndjson")?,
+        "events.ndjson",
+        limits.max_events_bytes,
+        prefix,
+    )?;
+    let session_text =
+        std::str::from_utf8(&session_bytes).map_err(|_| format!("{session_name} is not UTF-8"))?;
     let events_text =
-        std::str::from_utf8(prefix_bytes).map_err(|_| "events.ndjson is not UTF-8".to_string())?;
-    let snapshot = snapshot_json(&session_text, events_text);
+        std::str::from_utf8(&events_bytes).map_err(|_| "events.ndjson is not UTF-8".to_string())?;
+    let snapshot = snapshot_json(session_text, events_text);
     let input = EvalInput::from_snapshot(&snapshot, policy.subject_scope.clone())
         .map_err(|err| format!("cannot evaluate policy: {}", err.message))?;
     evaluate(&policy, &input).map_err(|err| format!("cannot evaluate policy: {}", err.message))
@@ -1356,7 +1391,7 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
     };
     let policy_outcome: Option<Evaluation> = match opts.policy.as_deref() {
         None => None,
-        Some(path) => match evaluate_policy(&reader, dir_path, path) {
+        Some(path) => match evaluate_policy(&reader, dir_path, path, limits) {
             Ok(outcome) => Some(outcome),
             Err(detail) => return report_failed("memveil report: ", &detail),
         },
@@ -1478,6 +1513,44 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn policy_prefix_never_reads_beyond_the_verified_cut() {
+        use std::io::Cursor;
+        let mut input = Cursor::new(b"ok\ntail");
+        assert_eq!(
+            super::read_policy_part(&mut input, "events.ndjson", 3, Some(3)).unwrap(),
+            b"ok\n"
+        );
+        assert_eq!(input.position(), 3);
+        let mut empty = Cursor::new(b"tail");
+        assert!(
+            super::read_policy_part(&mut empty, "events.ndjson", 0, Some(0))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(empty.position(), 0);
+        let mut short = Cursor::new(b"ok");
+        assert!(
+            super::read_policy_part(&mut short, "events.ndjson", 5, Some(3))
+                .unwrap_err()
+                .contains("exceeds events file")
+        );
+        let mut oversized = Cursor::new(b"ordinary");
+        assert!(
+            super::read_policy_part(&mut oversized, "session.json", 3, None)
+                .unwrap_err()
+                .contains("too large")
+        );
+        assert_eq!(oversized.position(), 4);
+        let mut over_limit = Cursor::new(b"ordinary");
+        assert!(
+            super::read_policy_part(&mut over_limit, "events.ndjson", 2, Some(3))
+                .unwrap_err()
+                .contains("too large")
+        );
+        assert_eq!(over_limit.position(), 0);
     }
 
     #[test]
