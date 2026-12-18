@@ -1420,9 +1420,13 @@ fn render_host_kind(record: &Host, page_size: u64) -> Option<RenderedKind> {
             })
         }
         MV_HT_SOURCE_TDX_CONVERSIONS => {
-            if record.aux != 1 && record.aux != 2 {
-                return None;
-            }
+            // Conversion direction comes from the requested wrapper
+            // operation, not the transport leg or the resulting state.
+            let direction = match record.aux {
+                1 => "share",
+                2 => "restore",
+                _ => return None,
+            };
             let length_bytes = if record.pages > 0 {
                 u64::try_from(record.pages)
                     .unwrap_or(0)
@@ -1433,7 +1437,7 @@ fn render_host_kind(record: &Host, page_size: u64) -> Option<RenderedKind> {
             match record.kind {
                 MV_HT_TDX_REQUEST => Some(RenderedKind {
                     kind: "conversion-request",
-                    direction: "guest-to-host",
+                    direction,
                     length_bytes,
                     result: HostResult {
                         semantics: "request",
@@ -1446,7 +1450,7 @@ fn render_host_kind(record: &Host, page_size: u64) -> Option<RenderedKind> {
                     let result = result_mapping(record.result);
                     Some(RenderedKind {
                         kind: "conversion-result",
-                        direction: "host-to-guest",
+                        direction,
                         length_bytes,
                         result,
                         object: false,

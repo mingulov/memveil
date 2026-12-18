@@ -105,7 +105,7 @@ path offers.
 select only the journal. Ordinary capabilities still select attempt-trace, and
 a journal plus ordinary-channel selection records both. A device filter applies
 only to ordinary DMA and cannot be used with a journal-only request. The
-combined journal-and-lifetimes selection produces session 0.3.1; other
+combined journal-and-lifetimes selection produces a combined session; other
 journal/exposure combinations refuse before output. Duplicate or unknown
 capability IDs are usage errors.
 
@@ -126,7 +126,7 @@ These are separate capture selections, not interchangeable evidence.
 | --- | --- | --- |
 | `conversion-journal` | Matched wrapper requests/results, native outcomes, requested size and completeness; supports offline replay and verified-prefix recovery | No actual converted size, shared physical identity or proof of a privacy state |
 | `object-lifetimes` | Observed created/live/released/quarantined/unknown generations, with evidence links; can correlate a unique journal match | The six shipped SNP/TDX/Hyper-V references need verified hooks, exact runtime technology and peer topology. Journal-only results never create a lifetime; ambiguous matches remain unlinked |
-| `host-interfaces` | Standalone SNP GHCB interface-use outcomes, standalone TDX conversion requests/results and VE observations, or Hyper-V VMBus channel/GPADL lifecycle facts, depending on the selected object | Select alone. All shipped host candidates lack exact runtime bindings and refuse; the adapter and offline fixtures do not establish live hardware support. Hyper-V host and paravisor are distinct bindings, not interchangeable. No host access, encryption-state or re-privatization verdict |
+| `host-interfaces` | Standalone SNP GHCB interface-use outcomes, standalone TDX conversion requests/results (including requested share or restore) and separate VE observations, or Hyper-V VMBus channel/GPADL lifecycle facts, depending on the selected object | Select alone. All shipped host candidates lack exact runtime bindings and refuse; the adapter and offline fixtures do not establish live hardware support. Hyper-V host and paravisor are distinct bindings, not interchangeable. No host access, encryption-state or re-privatization verdict |
 
 Passive checks require no privileged workload. With an extracted bundle on
 `PATH`, the following commands name the distinct binding choices:
@@ -356,9 +356,9 @@ refuse rather than reinterpret data. Ordinary event kinds remain in mixed `0.2.0
 captures. The integrity `kinds` set is exactly the same ten event kind names,
 including zero counts. No extra event kind is needed for censored operations:
 those are explicit journal session counters, not fabricated native results.
-Journal-plus-lifetimes requests record the combined session 0.3.1 instead
-(see [format compatibility](format-compatibility.md)); any other
-journal/exposure mix still refuses.
+Journal-plus-lifetimes requests produce combined session 0.3.3 with a
+version-3 commitment; the reader still accepts earlier 0.3.1 combined
+sessions. Any other journal/exposure mix still refuses.
 
 `transition_result.data` contains direction/target, signed native requested pages,
 nullable requested pages/bytes, page size, signed native result, epoch, nullable
