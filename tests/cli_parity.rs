@@ -413,6 +413,7 @@ fingerprints. See docs/support.md.
   [--metric ID ...] [--format text|json]
 
 Compare two captures metric by metric over paired baseline samples.
+Use --metric NAME across samples or --metric SOURCE/SAMPLE/NAME for one printed row.
 Each side binds a logical role, a caller-asserted workload id, and an
 explicit epoch; no side defaults. Compatible metrics carry exact
 deltas; the rest refuse per metric with a typed reason and no delta.
