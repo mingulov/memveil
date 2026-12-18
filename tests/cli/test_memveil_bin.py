@@ -34,12 +34,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "tests" / "cli"
+DOCS = ROOT / "tests" / "docs"
 sys.path.insert(0, str(CLI))
 from memveil_bin import DEFAULT_BIN, resolve_memveil_bin
 
 # Every tests/cli module that executes the binary under test
 # (test_capture_failures inherits BIN from test_checkpoint_writer;
-# test_uncertainty exposes the module BIN its helpers run).
+# test_uncertainty exposes the module BIN its helpers run), plus the
+# worked-examples driver under tests/docs.
 DRIVERS = (
     "test_adversarial_cli",
     "test_record_failures",
@@ -53,6 +55,7 @@ DRIVERS = (
     "test_dangling_unmap",
     "test_uncertainty",
     "test_capture_failures",
+    "test_examples",
 )
 
 
@@ -67,9 +70,9 @@ def driver_bin(driver, knob, cwd=None):
         env.pop("MEMVEIL_BIN", None)
     else:
         env["MEMVEIL_BIN"] = knob
-    code = ("import sys; sys.path.insert(0, %r); "
+    code = ("import sys; sys.path[:0] = %r; "
             "import %s as driver; print(driver.BIN, flush=True)"
-            % (str(CLI), driver))
+            % ([str(CLI), str(DOCS)], driver))
     return subprocess.run([sys.executable, "-c", code], env=env,
                           capture_output=True, text=True, cwd=cwd)
 
@@ -465,6 +468,19 @@ class KnobContract(unittest.TestCase):
             self.assertIn("driver-ran", proc.stdout)
             self.assertTrue(os.path.isfile(marker),
                             "knob wrapper was not executed")
+
+    def test_examples_runs_the_explicit_binary(self):
+        # No source build or repo-local symlink is necessary. A distinctive
+        # error from a harmless executable proves what the driver invoked.
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "fixture-bin"
+            probe.write_text("#!/bin/sh\nprintf '%s\\n' examples-selected-override >&2\nexit 23\n")
+            probe.chmod(0o755)
+            env = dict(os.environ, MEMVEIL_BIN="./fixture-bin")
+            proc = subprocess.run([str(ROOT / "tools/test"), "examples"],
+                                  env=env, capture_output=True, text=True, cwd=tmp)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertIn("exit 23: examples-selected-override", proc.stdout)
 
     def test_bogus_knob_refuses_runner_before_dispatch(self):
         # tools/test must fail closed (exit 1) before any suite runs.
