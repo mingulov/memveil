@@ -17,6 +17,8 @@ pub const REPORT_SCHEMA_VERSION: &str = "0.1.4";
 /// Exposure report schema version stamped on JSON documents
 /// that carry evaluated policy results.
 pub const POLICY_REPORT_SCHEMA_VERSION: &str = "0.3.0";
+/// Exposure summaries with measured values and coverage.
+pub const OBSERVATION_REPORT_SCHEMA_VERSION: &str = "0.4.0";
 /// Journal report schema version stamped on journal JSON documents.
 pub const JOURNAL_REPORT_SCHEMA_VERSION: &str = "0.2.0";
 

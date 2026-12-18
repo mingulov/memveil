@@ -3981,6 +3981,27 @@ def test_policy_json_golden_validates_against_report_schema():
     jsonschema.validate(doc, load_schema("report-v0.3.0.schema.json"))
 
 
+def test_observation_report_schema_preserves_unknown_and_policy_scope():
+    with open(os.path.join(REPO, "tests", "golden",
+                           "report-observations-policy.json"),
+              encoding="utf-8") as handle:
+        doc = json.load(handle)
+    schema = load_schema("report-v0.4.0.schema.json")
+    jsonschema.validate(doc, schema)
+    assert doc["observations"]["scope"] == "capture-wide"
+    assert doc["observations"]["samples"][0]["counts"] == {"pool-used-bytes": "0"}
+    assert doc["integrity"]["commitment"] == "absent"
+    assert any(x["result"] == "violates" for x in doc["policy_results"])
+    bad = json.loads(json.dumps(doc))
+    bad["observations"]["samples"][0]["counts"]["unreviewed-counter"] = "0"
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(bad, schema)
+    bad = json.loads(json.dumps(doc))
+    bad["observations"]["sources"][0]["quality"]["detail"]["loss_count"] = 0
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(bad, schema)
+
+
 def test_schema_valid_oversized_policy_exists_for_reader_cap():
     # The 1 MiB file cap is reader-only: this document passes
     # the policy schema, while the Rust reader refuses a

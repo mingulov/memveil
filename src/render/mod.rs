@@ -11,6 +11,7 @@ pub mod context;
 pub mod filter;
 pub mod json;
 pub mod markdown;
+mod observations;
 // The dispatch module keeps its Mojo source basename (`render.mojo`),
 // which collides with this directory module by design.
 #[allow(clippy::module_inception)]

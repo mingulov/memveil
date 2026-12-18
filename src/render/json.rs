@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! JSON report renderer: report v0.1.4 output.
+//! JSON report renderer for ordinary, observation, policy and journal report lines.
 //!
 //! Every string passes through [`escape_json`], which emits the quoted JSON
 //! literal with short escapes for quote, backslash, and common controls
@@ -12,7 +12,8 @@
 use super::filter::resolve_device_filter;
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
 use crate::model::report::{
-    JOURNAL_REPORT_SCHEMA_VERSION, POLICY_REPORT_SCHEMA_VERSION, REPORT_SCHEMA_VERSION, Report,
+    JOURNAL_REPORT_SCHEMA_VERSION, OBSERVATION_REPORT_SCHEMA_VERSION, POLICY_REPORT_SCHEMA_VERSION,
+    REPORT_SCHEMA_VERSION, Report,
 };
 use crate::model::session::Channel;
 use crate::model::validate::format_u64;
@@ -133,13 +134,13 @@ fn correlation_json(rep: &Report, level: usize) -> String {
     out
 }
 
-/// Render the report as pretty JSON per report-v0.1.4.schema.json,
-/// or per report-v0.3.0.schema.json when a policy evaluated: the
-/// 0.3.0 document carries the same body plus `policy_results`,
-/// and only then.
+/// Render observations on the 0.4 line; keep legacy ordinary and policy-only formats.
 pub fn render_json(rep: &Report, device_filter: &str) -> String {
     let filt = resolve_device_filter(&rep.devices, device_filter);
-    let version = if rep.has_policy_results {
+    let observations = rep.has_exposure || !rep.exposure_facts.is_empty();
+    let version = if observations {
+        OBSERVATION_REPORT_SCHEMA_VERSION
+    } else if rep.has_policy_results {
         POLICY_REPORT_SCHEMA_VERSION
     } else {
         REPORT_SCHEMA_VERSION
@@ -158,9 +159,8 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
             format_u64(rep.unverified_bytes)
         ));
     }
-    // The exposure report line drops the commitment echo the
-    // 0.1.4 shape carries; its schema forbids the key.
-    if !rep.commitment_status.is_empty() && !rep.has_policy_results {
+    // Only the historic 0.3.0 policy-only shape forbids this echo.
+    if !rep.commitment_status.is_empty() && (observations || !rep.has_policy_results) {
         out.push_str(&format!(
             ", \"commitment\": {}",
             escape_json(&rep.commitment_status)
@@ -388,17 +388,14 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         }
         out.push_str("  ],\n");
     }
-    // JSON carries no exposure section, on the 0.1.4 shape or the
-    // 0.3.0 policy shape: sessions carrying exposure note it here
-    // so machine readers learn where to look instead of silently
-    // missing the block and any fact lines. No report version
-    // embeds the records; the omission stays explicit.
     let mut limitations = rep.limitations.clone();
-    if rep.has_exposure || !rep.exposure_facts.is_empty() {
+    if observations {
+        out.push_str(&format!(
+            "  \"observations\": {},\n",
+            super::observations::render(rep)
+        ));
         limitations.push(
-            "Session carries exposure records; JSON omits them (see session.json exposure and \
-             events.ndjson exposure_fact lines)."
-                .to_string(),
+            "Observations describe retained capture-wide evidence, not absence of activity; see session.json exposure and events.ndjson exposure_fact lines for the original records.".to_string(),
         );
     }
     let tail = if rep.has_policy_results { "," } else { "" };
@@ -917,15 +914,33 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_guest_json_reports_measured_zero_and_retained_facts() {
+        let rep = analyze_fixture("tests/fixtures/reader/context-030-live-a");
+        let out = render_json(&rep, "");
+        assert_wellformed(&out);
+        assert!(out.contains("\"schema_version\": \"0.4.0\""));
+        assert!(out.contains("\"observations\":"));
+        assert!(out.contains("\"dax-devices\": \"0\""));
+        assert!(out.contains("\"mmio-entries\": \"3\""));
+        assert!(out.contains("\"pci-devices\": \"1\""));
+        assert!(out.contains("\"semantics\": \"state\", \"retained\": \"106\""));
+        assert!(out.contains("\"semantics\": \"inventory\", \"retained\": \"3\""));
+        assert!(out.contains("no-safe-source"));
+        assert!(!out.contains("\"object_token\""));
+    }
+
+    #[test]
     fn golden_json_policy() {
         let mut rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         super::super::attach_policy_results(&mut rep);
         let doc = render_json(&rep, "");
-        assert!(
-            doc.contains("\"schema_version\": \"0.3.0\""),
-            "policy JSON rides the exposure report line"
+        assert!(doc.contains("\"schema_version\": \"0.4.0\""));
+        assert!(doc.contains("\"observations\":"));
+        assert!(doc.contains("\"policy_results\":"));
+        assert_eq!(
+            doc,
+            super::super::golden("tests/golden/report-observations-policy.json")
         );
-        assert_eq!(doc, super::super::golden("tests/golden/report-policy.json"));
     }
 
     #[test]
@@ -978,11 +993,12 @@ mod tests {
     }
 
     #[test]
-    fn json_omits_exposure_with_limitation() {
+    fn json_summarizes_exposure_without_raw_records() {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         let out = render_json(&rep, "");
-        assert!(out.contains("\"schema_version\": \"0.1.4\""));
-        assert!(!out.contains("\"exposure\""));
+        assert!(out.contains("\"schema_version\": \"0.4.0\""));
+        assert!(out.contains("\"observations\":"));
+        assert!(!out.contains("\"object_token\""));
         assert!(
             out.contains("exposure")
                 && out.contains("session.json")
@@ -991,9 +1007,22 @@ mod tests {
     }
 
     #[test]
+    fn unknown_counter_is_omitted_not_exposed_or_zero_filled() {
+        let mut rep = analyze_fixture("tests/fixtures/reader/exposure-030");
+        let s = &mut rep.exposure.samples[0];
+        s.counts.clear();
+        s.counts.push(("opaque-producer-internal".into(), 897));
+        rep.exposure_facts_withheld = 9;
+        let doc = render_json(&rep, "");
+        assert!(!doc.contains("opaque-producer-internal"));
+        assert!(doc.contains("\"counts\": {}, \"omitted_counters\": \"1\""));
+        assert!(doc.contains("\"withheld_facts\": \"9\""));
+    }
+
+    #[test]
     fn json_exposure_note_respects_256_bound() {
         // A full limitation list plus the exposure note
-        // still fits the 0.1.4 array bound: the analyzer
+        // still fits the 256-entry array bound: the analyzer
         // reserves the slot, the renderer fills it.
         let rep = Report {
             has_exposure: true,

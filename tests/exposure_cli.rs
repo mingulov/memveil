@@ -1846,20 +1846,15 @@ fn report_policy_nonstrict_seeded_violation_exit0() {
     assert_eq!(out.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("\"schema_version\": \"0.3.0\"")
+        stdout.contains("\"schema_version\": \"0.4.0\"")
+            && stdout.contains("\"observations\":")
             && stdout.contains("\"policy_results\"")
             && stdout.contains("\"violates\""),
         "JSON exposes the policy field: {stdout}"
     );
 }
 
-// The JSON exposure note omits the records and says where
-// they live, with no forward reference: no report version
-// embeds records.
-//
-// RED: the non-policy arm promises full exposure
-// JSON "with report 0.3.0" while 0.3.0 policy output still omits
-// the records.
+// Summaries are visible, and raw records stay in the original capture.
 #[test]
 fn report_json_exposure_note_promises_no_version() {
     let dir = mint_policy_capture("p-note", true, true, |_| {});
@@ -1872,8 +1867,7 @@ fn report_json_exposure_note_promises_no_version() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains(
-            "Session carries exposure records; JSON omits them (see session.json exposure and \
-             events.ndjson exposure_fact lines)."
+            "Observations describe retained capture-wide evidence, not absence of activity; see session.json exposure and events.ndjson exposure_fact lines for the original records."
         ),
         "omission stays explicit: {stdout:.600}"
     );

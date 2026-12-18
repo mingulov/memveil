@@ -9,7 +9,7 @@ external schema family are independent. The current exact contracts are:
 | Session | 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5, 0.2.0 (journal), 0.3.0, 0.3.1 (combined) | 0.1.4 (0.1.5 with a nameless filter; 0.3.0 for exposure captures; 0.3.1 for combined captures) | 0.1.0 refused (not shipped) |
 | Event | 0.1.1, 0.1.2, 0.2.0 (journal), 0.3.0 | 0.1.2 (0.3.0 for exposure-fact lines) | 0.1.0 refused (not shipped) |
 | Profile | 0.1.1, 0.1.2, 0.1.3 | Authored profile documents | 0.1.0 refused (not shipped) |
-| Report | None (output only) | 0.1.4 (0.2.0 for journal captures; exposure captures render 0.1.4 without the exposure block) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 |
+| Report | None (output only) | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (exposure observations, optionally with policy) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 |
 | Doctor | None (output only) | 0.1.1 | 0.1.0 |
 | Receipt | 0.1.0 | 0.1.0 | None |
 
@@ -54,18 +54,17 @@ and historical report labels remain unchanged; do not relabel 0.1.3 data as
 0.1.2 to satisfy that incorrect constant.
 
 MemVeil does not read report documents. Legacy compatibility means replaying
-accepted session/event captures into current report 0.1.4, whose schema uses
+accepted session/event captures into an applicable current report. The ordinary 0.1.4 schema uses
 the correct constant. The development validator independently checks the
 retained 0.1.3 fixture's structure and arithmetic; those checks are not
 validation against the inconsistent JSON Schema artifact. No alternate
 legacy schema or new format version is introduced for this erratum.
 
-Exposure captures replay into report 0.1.4 as well: the exposure block
-and any fact lines render in the text, Markdown, and compact views, while
-JSON omits them and carries a limitation pointing at `session.json` and
-`events.ndjson`. No report version embeds the records; the omission is
-explicit in every JSON report over an exposure capture, never a silent
-drop.
+Exposure captures replay into report 0.4.0: the JSON observations block
+contains capture-wide source windows, named samples and retained counts.
+Unobserved counters are absent; unknown loss is null. The raw records
+remain in `session.json` and `events.ndjson`. A combined capture keeps
+its two distinct JSON objects: `journal` on 0.2.0, `ordinary` on 0.4.0.
 
 ## Integrity implementation boundary
 

@@ -1,6 +1,19 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # External schema notes
 
+**Observation reports (0.4.0).** When ordinary report JSON carries exposure
+evidence, it uses [report-v0.4.0.schema.json](report-v0.4.0.schema.json).
+The capture-wide `observations` block reports source windows and five
+independent quality channels, measured baseline/close sample values,
+and counts of retained facts and object generations. A present `"0"` is
+measured zero; an absent counter is not zero. Unknown loss stays null.
+Ranges are monotonic within each session, not a cross-run wall clock.
+Device filtering does not narrow capture-wide measurements. The original
+records remain in the capture; no raw identifiers are exported by this
+summary. Policy results remain separate from observation completeness.
+Ordinary reports without exposure still use 0.1.4; journal uses 0.2.0.
+
+
 These are self-contained JSON Schema Draft 2020-12 **producer contracts**;
 validation never fetches references from the network. The product implements
 only the exact reader versions listed in [format compatibility](../docs/format-compatibility.md).
@@ -11,7 +24,7 @@ reader. Families version independently of the product and BPF wire version.
 | --- | --- | --- | --- | --- |
 | Session | 0.1.4 (0.1.5 with a nameless filter; 0.3.x exposure) | 0.1.1, 0.1.2, 0.1.3 (accepted inputs) | 0.2.0 journal | None |
 | Event | 0.1.2 (0.3.0 exposure fact lines) | 0.1.1 (accepted input) | 0.2.0 journal | None |
-| Report | 0.1.4 (0.2.0 for journal captures; 0.3.0 when a policy evaluated) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 (output reference only) | None (output only) | None (0.3.0 carries policy verdicts; full exposure records unshipped) |
+| Report | 0.1.4 (ordinary), 0.2.0 (journal), 0.3.0 (policy only), 0.4.0 (observation summaries) | 0.1.0, 0.1.1, 0.1.2, 0.1.3 (output reference only) | None (output only) | None (raw exposure records remain in the capture) |
 | Profile | 0.1.2 | 0.1.1 (accepted input) | None | None |
 | Doctor | 0.1.1 | 0.1.0 (retained schema; no report-input reader) | None | None |
 | Receipt | 0.1.0 | None | None | None |
@@ -28,13 +41,10 @@ profile), and journal reports emit 0.2.0. Session/event 0.3.0 are
 current for the exposure records in
 [exposure coverage](../docs/exposure-coverage.md): readers accept
 them and exposure captures emit them (fact lines only for
-events). Report 0.3.0 is produced when a policy evaluated,
-carrying the same body plus policy_results verdicts, and only
-then; without a policy, reports stay on their 0.1.4/0.2.0 lines.
-What stays reserved is the full exposure-records rendering: no
-report version carries exposure records yet — readers find them
-in session.json exposure and events.ndjson exposure_fact lines,
-as the report limitation note says. Standalone policy 0.2.0 is
+events). Report 0.4.0 carries the observation summary and also the policy results
+when a policy was evaluated. Historic 0.3.0 policy report contracts
+remain available; raw records are not duplicated by either version.
+Standalone policy 0.2.0 is
 current for the authored policy files in
 [exposure policy](../docs/exposure-policy.md), with 0.1.0 retained
 as an accepted input; readers accept both forms.

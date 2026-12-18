@@ -11,6 +11,10 @@ is a development candidate, not an announcement of a published release.
 | Journal, object lifetimes and guest interfaces | On specifically admitted configurations record source-scoped request/result and lifecycle evidence; replay existing captures without a device. | An observed wrapper return or guest-reported mode is not evidence of host access, encryption or successful re-privatization. |
 | Offline compare and policy | Bind each side to an explicit workload, role and epoch; evaluate a scoped policy over verified evidence. A close-scan fact can now bind without editing or resealing its timestamps. | A refused comparison has no numeric delta. Missing evidence is not policy compliance. |
 
+- `memveil report --format json CAPTURE` on exposure captures now includes
+  named measurements, source windows/quality, and retained fact and object
+  counts in report schema 0.4.0. Missing samples are not converted to zero.
+
 The hardened 0.4.0 ordinary-Linux candidate retains the earlier attempt,
 mapping-lifecycle, copy and pool channels. The [support table](support.md)
 distinguishes candidate paths, admission requirements and platform limits.
