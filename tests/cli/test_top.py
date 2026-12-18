@@ -46,10 +46,72 @@ def check(name, cond, detail=""):
     print("ok %s" % name)
 
 
+def replay_navigation_checks():
+    def bodies(result):
+        check("navigation-command", result.returncode == 0, result.stderr)
+        return [part.split("\n", 1) for part in result.stdout.split("--- refresh ")[1:]]
+
+    paced = run(["top", "--interval", "1s", "--full", NESTED], timeout=6)
+    fast = run(["top", "--no-wait", "--interval", "1s", "--full", NESTED], timeout=6)
+    check("unpaced-same-output", paced.returncode == fast.returncode == 0
+          and (paced.stdout, paced.stderr) == (fast.stdout, fast.stderr), fast.stderr)
+
+    grid = ["top", "--no-wait", "--interval=500ms", "--full"]
+    all_frames = bodies(run(grid + [NESTED], timeout=6))
+    focus = bodies(run(grid + ["--refresh-range=750ms:1250ms", NESTED], timeout=6))
+    check("subsecond-grid", [frame[0].split(" @ ")[1].split(" ns")[0] for frame in all_frames]
+          == ["1500000000", "2000000000", "2500000000"])
+    check("focus-retains-carry-in", len(focus) == 2
+          and "@ 2000000000 ns" in focus[0][0]
+          and "open_mappings = 1" in focus[0][1]
+          and focus[0][1] == all_frames[1][1])
+    check("focus-final-equivalence", focus[-1][1] == all_frames[-1][1]
+          == run(["report", NESTED]).stdout)
+    first = bodies(run(grid + ["--refresh-range", "0ms:1s", NESTED], timeout=6))
+    check("focus-half-open", len(first) == 2 and first[0][1] == all_frames[0][1])
+    empty = bodies(run(grid + ["--refresh-range", "3s:4s", NESTED], timeout=6))
+    check("focus-empty-keeps-summary", len(empty) == 1 and empty[0][1] == all_frames[-1][1])
+    strict = run(grid + ["--strict", "--refresh-range=750ms:1250ms", NESTED], timeout=6)
+    check("focus-strict-unchanged", strict.returncode == 4 and
+          strict.stdout.split("--- refresh ")[-1].split("\n", 1)[1] == focus[-1][1])
+
+    # This capture latches correlation uncertainty on a refresh before
+    # the first orphan release. Hiding that refresh must not turn a
+    # later withheld value into 4096.
+    pre_window = os.path.join(REPO, "tests", "fixtures", "lifecycle", "pre-window-releases")
+    latch_grid = ["top", "--no-wait", "--interval=50ms", "--full"]
+    latch_all = bodies(run(latch_grid + [pre_window], timeout=6))
+    latch_focus = bodies(run(latch_grid + ["--refresh-range=350ms:450ms", pre_window], timeout=6))
+    check("focus-keeps-hidden-quality-latches", len(latch_focus) == 3
+          and [frame[1] for frame in latch_focus[:-1]]
+          == [frame[1] for frame in latch_all[6:8]]
+          and latch_focus[-1][1] == latch_all[-1][1])
+    independent_report = run(["report", pre_window], timeout=6)
+    check("quality-latch-witness-is-nontrivial", independent_report.returncode == 0
+          and "live_observed_allocation_bytes = 4096" in independent_report.stdout
+          and "live_observed_allocation_bytes = 4096" not in latch_focus[-1][1])
+
+    tdx = os.path.join(REPO, "examples", "tdx-interfaces")
+    sealed_grid = ["top", "--no-wait", "--interval=1ms", "--full"]
+    sealed_all = bodies(run(sealed_grid + [tdx], timeout=6))
+    sealed_focus = bodies(run(sealed_grid + ["--refresh-range=2ms:5ms", tdx], timeout=6))
+    check("focus-sealed-prefixes", len(sealed_focus) == 4
+          and [frame[1] for frame in sealed_focus[:-1]]
+          == [frame[1] for frame in sealed_all[1:4]])
+    check("focus-sealed-final", sealed_focus[-1][1] == sealed_all[-1][1]
+          and "integrity: verified" in sealed_focus[-1][1])
+
+    for bad in ("", "1s", "1s:1s", "2s:1s", ":1s", "0s:", "0s:99999999999999999999ms"):
+        refused = run(["top", "--refresh-range=" + bad, NESTED], timeout=6)
+        check("focus-refuses-bad-range", refused.returncode == 2 and not refused.stdout)
+
+
 def main():
     if not os.path.isfile(BIN):
         print("FAIL top: missing %s (run cargo build --release first)" % BIN)
         sys.exit(1)
+
+    replay_navigation_checks()
 
     p = run(["top", "--help"])
     check("help-exit", p.returncode == 0, "exit %d" % p.returncode)

@@ -550,6 +550,7 @@ use `--strict`. Metadata only; captures carry per-boot/kernel
 fingerprints. See docs/support.md.
 "#;
     const TOP_VERB_HELP: &str = r#"usage: memveil top [--interval DURATION] [--device NAME]
+       [--refresh-range START:END] [--no-wait]
        [--strict] [--compact] [--full] [--long-lived-after DURATION]
        [--allow-partial] [--max-line-bytes N]
        [--max-session-bytes N] [--max-events-bytes N] DIR
@@ -581,7 +582,15 @@ revised refresh.
 Diagnostics go to stderr.
 
   --interval DURATION
-                    wall sleep between refreshes, default 1s.
+                    refresh cadence and wall wait, default 1s;
+                    replay also accepts millisecond units (ms).
+  --refresh-range START:END
+                    replay only: display interim refreshes in
+                    the half-open capture-relative range;
+                    offsets accept s, m, h, ms, and start may
+                    be zero. Every event still contributes to
+                    prefix state and the full final report.
+  --no-wait         replay only: skip the wall wait between refreshes.
   --device NAME     show only this device's per-device rows
                     (exact device id or catalog name);
                     analysis still covers the whole capture.
@@ -608,6 +617,7 @@ explicit paths name files.
 
 Example:
   memveil top --interval 1s /tmp/cap1
+  memveil top --no-wait --interval 100ms --refresh-range 2s:3s /tmp/cap1
   sudo memveil top --output /tmp/cap2 --duration 10
 
 DURATION is a decimal count with optional unit s, m, or h
