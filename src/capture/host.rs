@@ -3424,25 +3424,37 @@ mod tests {
         assert_eq!(fact.native_result, Some(2));
 
         let conv = readiness_for(&["tdx-conversions"]);
-        let mut request = record(MV_HT_SOURCE_TDX_CONVERSIONS, MV_HT_TDX_REQUEST, 1);
-        request.pages = 3;
-        let fact = normalize_host(&request, &conv, 7).expect("request renders");
-        assert_eq!(fact.kind, "conversion-request");
-        assert_eq!(fact.direction, "guest-to-host");
-        assert_eq!(fact.semantics, "request");
-        assert_eq!(fact.length_bytes, 3 * 4096);
-        fact.validate().expect("request fact validates");
-        let result = record(MV_HT_SOURCE_TDX_CONVERSIONS, MV_HT_TDX_RESULT, 2);
-        let fact = normalize_host(&result, &conv, 7).expect("result renders");
-        assert_eq!(fact.kind, "conversion-result");
-        assert_eq!(fact.direction, "host-to-guest");
-        assert_eq!(fact.length_bytes, 0);
+        for (aux, direction) in [(1, "share"), (2, "restore")] {
+            for (kind, label, semantics, pages) in [
+                (MV_HT_TDX_REQUEST, "conversion-request", "request", 3),
+                (MV_HT_TDX_RESULT, "conversion-result", "result", 0),
+            ] {
+                let mut wire = record(MV_HT_SOURCE_TDX_CONVERSIONS, kind, aux);
+                wire.pages = pages;
+                let fact = normalize_host(&wire, &conv, 7).expect("conversion renders");
+                assert_eq!(fact.kind, label);
+                assert_eq!(fact.direction, direction, "{label}");
+                assert_eq!(fact.semantics, semantics);
+                assert_eq!(fact.length_bytes, u64::try_from(pages).unwrap() * 4096);
+                fact.validate().expect("conversion fact validates");
+            }
+        }
+        // Missing or unrelated codes must not fall back to a transport label.
+        for aux in [0, 3] {
+            for kind in [MV_HT_TDX_REQUEST, MV_HT_TDX_RESULT] {
+                assert!(
+                    normalize_host(&record(MV_HT_SOURCE_TDX_CONVERSIONS, kind, aux), &conv, 7)
+                        .is_none()
+                );
+            }
+        }
 
         let ve = readiness_for(&["tdx-ve-metadata"]);
         let mut observe = record(MV_HT_SOURCE_TDX_VE, MV_HT_VE_OBSERVE, 0);
         observe.entry_ns = 0;
         let fact = normalize_host(&observe, &ve, 7).expect("ve renders");
         assert_eq!(fact.kind, "exit-observe");
+        assert_eq!(fact.direction, "guest-to-host");
         assert_eq!(fact.observed_start, 200);
         assert_eq!(fact.observed_end, 200);
         observe.result = -1;
