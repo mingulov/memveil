@@ -570,9 +570,8 @@ pub struct ExtractedSide {
 /// or unsettled side reads with no projected captures, so its
 /// requested metrics refuse downstream instead of guessing.
 /// One capture projects per sample; a sample projects only
-/// under exactly one coverage row for its source (zero rows
-/// bind no profile or meaning, several rows bind
-/// ambiguously). The workload and epoch are the authored
+/// under exactly one coverage row that contains its interval;
+/// no match stays unbound and overlapping matches stay ambiguous. The workload and epoch are the authored
 /// request bindings, never capture-proved.
 pub fn extract_side(
     dir: &std::path::Path,
@@ -611,8 +610,26 @@ pub fn extract_side(
             continue;
         }
         let capture = if usable {
-            match rows.get(sample.source_id.as_str()).map(Vec::as_slice) {
-                Some([row]) => Some(Capture {
+            // A source can have distinct observation windows. Bind
+            // only when exactly one row contains the whole sample;
+            // overlapping candidate rows stay ambiguous, never guessed.
+            let matching = rows.get(sample.source_id.as_str()).and_then(|candidates| {
+                let mut covers = candidates.iter().filter(|row| {
+                    row.window_start_ns <= sample.start_time
+                        && sample.end_time <= row.window_end_ns
+                        && (sample.start_time < row.window_end_ns
+                            || (row.window_start_ns == row.window_end_ns
+                                && sample.start_time == row.window_start_ns))
+                });
+                let one = *covers.next()?;
+                if covers.next().is_some() {
+                    None
+                } else {
+                    Some(one)
+                }
+            });
+            match matching {
+                Some(row) => Some(Capture {
                     evidence_id: format!("{}:{}", session.session_id, sample.sample_id),
                     profile_id: row.profile_id.clone(),
                     workload: workload.to_string(),
