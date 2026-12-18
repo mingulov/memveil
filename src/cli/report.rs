@@ -27,6 +27,7 @@ use crate::model::policy::validate_policy;
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::platform::policy_reader::read_policy_file;
 use crate::platform::stdout::write_stdout;
+use crate::render::journal_timing::{JOURNAL_TIMING_FORMAT, render as render_journal_timing};
 use crate::render::json::render_journal_json;
 use crate::render::markdown::render_journal_markdown;
 use crate::render::render::render;
@@ -94,7 +95,7 @@ pub fn check_rendered_size(text: &str, limit: usize) -> Result<(), CliError> {
 /// Parsed report arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportOptions {
-    /// Output format: text, json, or markdown.
+    /// Output format: text, json, markdown, or opt-in journal timing.
     pub format: String,
     /// Recover a verified checkpoint prefix or truncated legacy tail.
     pub allow_partial: bool,
@@ -158,7 +159,7 @@ pub fn final_capture_summary(text: &str, path: &str, capture_exit: i64) -> i64 {
 /// Usage text for the report verb.
 pub fn report_usage() -> String {
     concat!(
-        "usage: memveil report [--format text|json|markdown] [--allow-partial]\n",
+        "usage: memveil report [--format text|json|markdown|journal-timing] [--allow-partial]\n",
         "       [--strict] [--policy FILE] [--long-lived-after DURATION]\n",
         "       [--max-line-bytes N] [--max-session-bytes N]\n",
         "       [--max-events-bytes N] DIR\n",
@@ -168,7 +169,10 @@ pub fn report_usage() -> String {
         "to metrics, and print one report on stdout. Diagnostics go to\n",
         "stderr. Counts always cover the whole capture window.\n",
         "\n",
-        "  --format NAME     text (default), json, or markdown.\n",
+        "  --format NAME     text (default), json, markdown, or journal-timing.\n",
+        "                    journal-timing is experimental JSON for retained wrapper pairs\n",
+        "                    only. It requires a conversion journal; strict\n",
+        "                    applies to the journal view.\n",
         "  --allow-partial   recover a verified checkpoint prefix, or\n",
         "                    allow a truncated legacy final record.\n",
         "  --strict          exit 4 unless the report verdict is\n",
@@ -602,6 +606,10 @@ const REPORT_VALUE_FLAGS: &[&str] = &[
     "--policy",
 ];
 
+fn report_format_supported(format: &str) -> bool {
+    matches!(format, "text" | "json" | "markdown" | JOURNAL_TIMING_FORMAT)
+}
+
 /// Parse report arguments without the leading verb.
 pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
     let expanded = expand_flag_eq(args, REPORT_VALUE_FLAGS);
@@ -617,7 +625,7 @@ pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
                 });
             }
             let v = args[i + 1].as_str();
-            if v != "text" && v != "json" && v != "markdown" {
+            if !report_format_supported(v) {
                 return Err(CliError {
                     message: format!("unknown format: {v}"),
                 });
@@ -752,7 +760,7 @@ fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> 
                 }));
             }
             match args[i + 1].to_str() {
-                Some(v) if v == "text" || v == "json" || v == "markdown" => {
+                Some(v) if report_format_supported(v) => {
                     opts.format = v.to_string();
                 }
                 Some(v) => {
@@ -1012,6 +1020,15 @@ pub fn run_report(args: &[String]) -> i64 {
     run_report_parsed(&opts, None)
 }
 
+fn report_journal_analyzer(reader: &CaptureReader, opts: &ReportOptions) -> JournalAnalyzer {
+    let analyzer = JournalAnalyzer::new(reader.session.clone());
+    if opts.format == JOURNAL_TIMING_FORMAT {
+        analyzer.with_recorded_timing()
+    } else {
+        analyzer
+    }
+}
+
 /// Run the journal report pipeline; return the exit code.
 ///
 /// Mirrors the ordinary pipeline with the journal reducer: duplicate
@@ -1020,7 +1037,7 @@ pub fn run_report(args: &[String]) -> i64 {
 /// prefix demotes any complete channel, and the journal renderers
 /// print the reduction. Exits match the ordinary convention exactly.
 fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
-    let mut analyzer = JournalAnalyzer::new(reader.session.clone());
+    let mut analyzer = report_journal_analyzer(reader, opts);
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
@@ -1073,6 +1090,15 @@ fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
         );
     }
     let text = match opts.format.as_str() {
+        JOURNAL_TIMING_FORMAT => {
+            let Some(text) = render_journal_timing(&reduced, &reader.session.journal.profile_id)
+            else {
+                let _ =
+                    write_stderr("memveil report: internal error: journal timing unavailable\n");
+                return EXIT_INTERNAL;
+            };
+            text
+        }
         "json" => render_journal_json(&reduced.report, &reduced.summary, ""),
         "markdown" => {
             render_journal_markdown(&reduced.report, &reduced.summary, &reduced.regions, "")
@@ -1113,7 +1139,7 @@ fn run_combined_report(
     opts: &ReportOptions,
     policy: Option<&Evaluation>,
 ) -> i64 {
-    let mut journal = JournalAnalyzer::new(reader.session.clone());
+    let mut journal = report_journal_analyzer(reader, opts);
     let mut ordinary = Analyzer::new(reader.session.clone());
     loop {
         let more = match reader.has_more() {
@@ -1210,6 +1236,15 @@ fn run_combined_report(
         rep.policy_overall = outcome.overall.clone();
     }
     let text = match opts.format.as_str() {
+        JOURNAL_TIMING_FORMAT => {
+            let Some(text) = render_journal_timing(&reduced, &reader.session.journal.profile_id)
+            else {
+                let _ =
+                    write_stderr("memveil report: internal error: journal timing unavailable\n");
+                return EXIT_INTERNAL;
+            };
+            text
+        }
         "json" => {
             let journal_doc = render_journal_json(&reduced.report, &reduced.summary, "")
                 .trim_end()
@@ -1262,6 +1297,9 @@ fn run_combined_report(
     }
     if reader.checkpoint_prefix {
         return EXIT_INCOMPLETE;
+    }
+    if opts.format == JOURNAL_TIMING_FORMAT {
+        return exit_for_report(&reduced.report, opts.strict);
     }
     match policy {
         Some(outcome) => exit_for_policy_report(
@@ -1337,6 +1375,13 @@ fn evaluate_policy(
 /// `dir_os` carries the raw capture directory when the words did
 /// not decode; otherwise the report opens `opts.dir`.
 fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
+    if opts.format == JOURNAL_TIMING_FORMAT && (opts.policy.is_some() || opts.has_long_lived_after)
+    {
+        return report_failed(
+            "memveil report: ",
+            "journal-timing cannot be combined with --policy or --long-lived-after",
+        );
+    }
     let limits = ReaderLimits {
         max_session_bytes: opts.max_session_bytes,
         max_line_bytes: opts.max_line_bytes,
@@ -1350,6 +1395,12 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         Ok(reader) => reader,
         Err(e) => return report_read_failed(&e.message),
     };
+    if opts.format == JOURNAL_TIMING_FORMAT && !reader.session.has_journal {
+        return report_failed(
+            "memveil report: ",
+            "journal-timing requires a conversion journal",
+        );
+    }
     let dir_path: &std::path::Path = match dir_os {
         Some(raw) => std::path::Path::new(raw),
         None => std::path::Path::new(&opts.dir),
@@ -2250,7 +2301,9 @@ mod tests {
     #[test]
     fn report_usage_shape() {
         let text = report_usage();
-        assert!(text.starts_with("usage: memveil report [--format text|json|markdown]"));
+        assert!(
+            text.starts_with("usage: memveil report [--format text|json|markdown|journal-timing]")
+        );
         assert!(text.contains("--long-lived-after DURATION"));
         assert!(text.contains("--policy FILE"));
         assert!(text.contains("at most 4294967296"));

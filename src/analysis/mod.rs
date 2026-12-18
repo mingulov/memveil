@@ -17,6 +17,7 @@ pub mod exposure_quality;
 pub mod journal_conversions;
 pub mod journal_findings;
 pub mod journal_regions;
+pub(crate) mod journal_timing;
 pub mod mappings;
 pub mod metrics;
 pub mod pools;
