@@ -282,6 +282,81 @@ fn overlapping_same_fd_windows_confirm_neither() {
     assert_eq!(resolved.identity_failures, 1);
 }
 
+/// A broad successful ioctl can contain two installs, so its forward
+/// ambiguity must not disappear when checking another ioctl's singleton.
+#[test]
+fn asymmetric_install_window_does_not_confirm_allocation() {
+    let mut narrow = ioctl(9, 0);
+    narrow.exit_ns = 1030;
+    let broad = ioctl(9, 4);
+    let export = buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1);
+    let fd = buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 2);
+    let unrelated = buffer(MV_BF_FD_INSTALL, 8, 1, 54321, 1, 9, 0, 3);
+
+    let ambiguous = resolve_buffers(&input(
+        vec![
+            narrow.clone(),
+            export.clone(),
+            fd.clone(),
+            unrelated.clone(),
+            broad,
+        ],
+        vec![],
+        vec![],
+    ));
+    let got = verdicts(&ambiguous);
+    assert!(!got.iter().any(|v| v == "alloc-confirmed"), "{got:?}");
+    assert!(got.iter().any(|v| v == "born"));
+    assert_eq!(ambiguous.identity_failures, 1);
+
+    let unique = resolve_buffers(&input(vec![narrow, export, fd, unrelated], vec![], vec![]));
+    assert!(unique.lines[0].confirmed);
+}
+
+/// The same export can be eligible through a different install even
+/// when the competing ioctl has no unique forward candidate.
+#[test]
+fn asymmetric_export_window_does_not_confirm_allocation() {
+    let narrow = ioctl(9, 0);
+    let broad = ioctl(10, 5);
+    let export = buffer(MV_BF_EXPORT, 7, 1, 12345, 1, 0, 0, 1);
+    let fd = buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 9, 0, 2);
+    let other_fd = buffer(MV_BF_FD_INSTALL, 7, 1, 12345, 1, 10, 0, 3);
+    let unrelated = buffer(MV_BF_FD_INSTALL, 8, 1, 54321, 1, 10, 0, 4);
+
+    let ambiguous = resolve_buffers(&input(
+        vec![
+            narrow.clone(),
+            export.clone(),
+            fd.clone(),
+            other_fd.clone(),
+            unrelated.clone(),
+            broad.clone(),
+        ],
+        vec![],
+        vec![],
+    ));
+    let got = verdicts(&ambiguous);
+    assert!(!got.iter().any(|v| v == "alloc-confirmed"), "{got:?}");
+    assert!(got.iter().any(|v| v == "born"));
+    assert_eq!(
+        ambiguous.identity_failures, 0,
+        "only the export is ambiguous"
+    );
+
+    let no_alternate_lineage = BufferObservation {
+        token: 9,
+        ino: 45678,
+        ..other_fd
+    };
+    let unique = resolve_buffers(&input(
+        vec![narrow, export, fd, no_alternate_lineage, unrelated, broad],
+        vec![],
+        vec![],
+    ));
+    assert!(unique.lines[0].confirmed);
+}
+
 /// Pin 2: second-holder retention. The first close emits
 /// nothing and the mapping stays valid; release lands only
 /// after the last close (R1).
