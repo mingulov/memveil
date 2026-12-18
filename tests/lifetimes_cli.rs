@@ -111,40 +111,112 @@ fn mixed_lifetimes_routes_to_journal_leg_first() {
 
 #[test]
 fn explicit_journal_profile_selects_distinctly() {
-    // The journal leg binds distinctly: explicit SNP profile without
-    // runtime SNP evidence refuses with the journal case-(ii) code.
-    let outdir = tmp_output("jprof");
-    let outdir = outdir.to_string_lossy().into_owned();
-    let out = run(
-        &bin(),
-        &[
-            "record",
-            "--output",
-            outdir.as_str(),
-            "--duration",
-            "1",
-            "--profiles-dir",
-            "profiles",
-            "--capability",
+    // Bind both failure modes to files we control. Selecting a
+    // shipped SNP profile on the real host makes the first failed
+    // gate depend on its config/BTF/object, not only on technology.
+    let scratch = tmp_output("jprof");
+    std::fs::create_dir(&scratch).expect("profile fixture directory");
+    let invalid = scratch.join("invalid.json");
+    std::fs::write(&invalid, "{}").expect("invalid journal profile");
+    let missing = scratch.join("missing.json");
+    let output = scratch.join("capture");
+    let args = [
+        "record",
+        "--output",
+        output.to_str().expect("output path is UTF-8"),
+        "--duration",
+        "1",
+        "--capability",
+        "conversion-journal,object-lifetimes",
+        "--profile",
+        invalid.to_str().expect("profile path is UTF-8"),
+    ];
+    let mut explicit = args.to_vec();
+    explicit.extend(["--journal-profile", missing.to_str().expect("UTF-8")]);
+    for (argv, reason) in [
+        (args.as_slice(), "candidate profile is invalid"),
+        (
+            explicit.as_slice(),
+            "candidate profile unavailable for this host",
+        ),
+    ] {
+        let out = run(&bin(), argv);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(3), "{stderr}");
+        assert_eq!(
+            stderr,
+            format!(
+                "memveil record: journal_profile_not_admitted\nmemveil record: fix: {reason}\n"
+            )
+        );
+        assert!(out.stdout.is_empty());
+        assert!(!output.exists(), "refusal must create no output");
+    }
+    std::fs::remove_dir_all(&scratch).expect("remove profile fixture");
+}
+
+#[test]
+fn live_top_forwards_confidential_profile_selectors() {
+    // A guaranteed missing profile is an offline negative control:
+    // both verbs must reach profile discovery, never attach or
+    // create output. Using the default profile by accident yields
+    // a different fix, even though its exit code is also 3.
+    let output = tmp_output("top-confidential");
+    let missing = output.join("missing.json");
+    let output = output.to_str().expect("output path is UTF-8");
+    let missing = missing.to_str().expect("profile path is UTF-8");
+    for (cap, flag, expected) in [
+        (
+            "host-interfaces",
+            "--host-profile",
+            "host_profile_not_admitted",
+        ),
+        (
             "conversion-journal,object-lifetimes",
             "--journal-profile",
-            "linux-7.0.14-x86-journal-snp",
-        ],
-    );
-    assert_eq!(out.status.code(), Some(3));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("memveil record: journal_runtime_technology_not_bound"),
-        "stderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("code: journal_runtime_technology_not_bound"),
-        "journal leg carries no code line: {stderr}"
-    );
-    assert!(
-        !Path::new(&outdir).exists(),
-        "refusal must create no output"
-    );
+            "journal_profile_not_admitted",
+        ),
+    ] {
+        for verb in ["record", "top"] {
+            let option_eq = format!("{flag}={missing}");
+            let object_eq = format!("--host-object={missing}");
+            let mut args = vec![
+                verb,
+                "--profiles-dir",
+                "profiles",
+                "--output",
+                output,
+                "--duration",
+                "1",
+                "--capability",
+                cap,
+            ];
+            if verb == "top" {
+                args.push(&option_eq);
+                if cap == "host-interfaces" {
+                    args.push(&object_eq);
+                }
+            } else {
+                args.extend([flag, missing]);
+                if cap == "host-interfaces" {
+                    args.extend(["--host-object", missing]);
+                }
+            }
+            let result = run(&bin(), &args);
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(3), "{verb} {cap}: {stderr}");
+            assert!(
+                stderr.contains(&format!("memveil {verb}: {expected}")),
+                "{stderr}"
+            );
+            assert!(
+                stderr.contains("candidate profile unavailable for this host"),
+                "{stderr}"
+            );
+            assert!(result.stdout.is_empty(), "{verb} {cap} produced stdout");
+            assert!(!Path::new(output).exists(), "{verb} {cap} created output");
+        }
+    }
 }
 
 #[test]

@@ -142,6 +142,8 @@ pub fn top_usage() -> String {
         "       [--profiles-dir DIR] [--capability IDS]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
+        "       [--journal-profile ID|PATH]\n",
+        "       [--host-object PATH] [--host-profile ID|PATH]\n",
         "       [--interval DURATION] [--device NAME]\n",
         "       [--strict] [--compact] [--full] [--long-lived-after DURATION]\n",
         "\n",
@@ -287,6 +289,9 @@ fn is_live_flag(tok: &str) -> bool {
             | "--lc-object"
             | "--cp-object"
             | "--journal-object"
+            | "--journal-profile"
+            | "--host-object"
+            | "--host-profile"
             | "--duration"
             | "--max-events-bytes"
     )
@@ -313,6 +318,9 @@ const TOP_VALUE_FLAGS: &[&str] = &[
     "--lc-object",
     "--cp-object",
     "--journal-object",
+    "--journal-profile",
+    "--host-object",
+    "--host-profile",
     "--duration",
 ];
 
@@ -333,6 +341,9 @@ const TOP_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--lc-object",
     b"--cp-object",
     b"--journal-object",
+    b"--journal-profile",
+    b"--host-object",
+    b"--host-profile",
     b"--duration",
 ];
 
@@ -540,6 +551,9 @@ fn is_live_flag_os(tok: &[u8]) -> bool {
             | b"--lc-object"
             | b"--cp-object"
             | b"--journal-object"
+            | b"--journal-profile"
+            | b"--host-object"
+            | b"--host-profile"
             | b"--duration"
             | b"--max-events-bytes"
     )
