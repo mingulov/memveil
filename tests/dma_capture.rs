@@ -2473,8 +2473,8 @@ fn dma_confirm_stats_failure_voids_coverage() {
 
 #[test]
 fn dma_join_exhaustion_degrades_operation_fact_quality() {
-    // 1001 disjoint ops against 1001
-    // non-overlapping attempts exhaust the join's
+    // 1001 broad operations each overlap 1001 smaller-sized
+    // attempts. The real overlap candidates exhaust the
     // million-pair budget, so the candidate relation
     // is unprovable: every op resolves unknown AND
     // the persisted operation facts carry partial
@@ -2487,15 +2487,14 @@ fn dma_join_exhaustion_degrades_operation_fact_quality() {
     let out = dir.join("cap");
     let mut frames = Vec::new();
     for seq in 1..=1001u64 {
-        frames.push(attempt_batch(seq, 1000 + seq, 4096, "0000:00:0c.0"));
+        frames.push(attempt_batch(seq, 500_000_000 + seq, 2048, "0000:00:0c.0"));
     }
     let mut kernel = ScriptedKernel { frames, served: 0 };
     let mut cfg = dma_config(out.to_str().unwrap(), true);
     cfg.duration_s = 30;
     let mut records = Vec::new();
     for i in 0..1001u64 {
-        let at = 100 + i * 10;
-        records.push(op_map(1000 + i, 4096, 1, at, at + 5));
+        records.push(op_map(1000 + i, 4096, 1, 100, 800_000_000 + i));
     }
     let mut dma = FixtureDma::new_relative(skew_all(records), dma_counters(1001));
     let out = run_dma_capture_core(&out, &mut kernel, cfg, &mut dma);
@@ -2508,6 +2507,7 @@ fn dma_join_exhaustion_degrades_operation_fact_quality() {
     );
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     let mut op_facts = 0u32;
+    assert_eq!(events.matches("\"kind\":\"bounce_attempt\"").count(), 1001);
     for line in events.lines() {
         if !line.contains("\"kind\":\"exposure_fact\"") {
             continue;
