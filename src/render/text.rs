@@ -514,12 +514,19 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
         windows: u64,
         calls: Option<u64>,
     }
+    let proved = |quality: &crate::model::exposure::ChannelQuality| {
+        quality.status == "complete_for_scope" && quality.loss == Some(0)
+    };
+    let mut coverage = rep
+        .exposure
+        .sources
+        .iter()
+        .filter(|row| row.source_id == source)
+        .peekable();
     let source_partial = rep.exposure_facts_withheld > 0
-        || rep.exposure.sources.iter().any(|row| {
-            row.source_id == source
-                && (row.status != "available"
-                    || row.quality[0].status != "complete_for_scope"
-                    || row.quality[0].loss != Some(0))
+        || coverage.peek().is_none()
+        || coverage.any(|row| {
+            row.status != "available" || [0, 2, 4].iter().any(|&i| !proved(&row.quality[i]))
         });
     let count = |n: u64, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
     let mut scopes: Vec<Scope<'_>> = Vec::with_capacity(ROW_LIMIT);
@@ -574,17 +581,14 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
                 && fact.object_token.present
                 && fact.object_token.value.as_deref() == Some(row.token)
                 && fact.generation == row.generation
-                && fact.quality[2].status == "complete_for_scope"
-                && fact.quality[2].loss == Some(0)
+                && proved(&fact.quality[2])
         });
         if let Some(scope) = scope {
             scope.windows += 1;
             scope.calls = scope
                 .calls
                 .and_then(|total| total.checked_add(fact.length_bytes));
-            scope.partial |= fact.quality[0].status != "complete_for_scope"
-                || fact.quality[0].loss != Some(0)
-                || fact.quality[4].status != "complete_for_scope";
+            scope.partial |= !proved(&fact.quality[0]) || !proved(&fact.quality[4]);
         } else {
             unrepresented += 1;
         }
@@ -604,7 +608,7 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
                 format!("{}, {calls}", count(row.windows, "retained use window"))
             };
             let partial = if row.partial {
-                "; detail partial or loss unproven"
+                "; scope completeness unproven"
             } else {
                 ""
             };
@@ -1712,6 +1716,47 @@ mod tests {
         assert!(!observed.contains("scope 5 generation 1"));
         assert!(observed.contains("1 additional retained generation row not shown"));
         assert!(observed.contains("1 retained use window not represented in scope detail"));
+    }
+
+    #[test]
+    fn virtio_scope_detail_distinguishes_missing_complete_and_partial_source_coverage() {
+        use crate::model::exposure::{CoverageSource, example_quality};
+
+        let mut rep = Report {
+            exposure: SessionExposure {
+                objects: vec![queue_scope_object("test-queue", 1)],
+                ..Default::default()
+            },
+            exposure_facts: vec![queue_scope_use("test-queue", 1, 3)],
+            ..Default::default()
+        };
+        let row = |report: &Report| {
+            let line = ordinary_observation_lines(report)
+                .into_iter()
+                .find(|line| line.starts_with("virtio queue scope 1 generation 1"))
+                .expect("exact retained queue observation");
+            assert!(
+                line.contains("1 retained use window, 3 observed use-hook calls"),
+                "{line}"
+            );
+            line
+        };
+
+        // A prefix or foreign report can retain a join without a source
+        // coverage row: the observation is useful, not complete evidence.
+        assert!(row(&rep).contains("scope completeness unproven"));
+        rep.exposure.sources.push(CoverageSource {
+            source_id: "dma-virtio-paths".to_string(),
+            capability: "dma-paths".to_string(),
+            status: "available".to_string(),
+            reason: "none".to_string(),
+            quality: example_quality(),
+            ..CoverageSource::example()
+        });
+        assert!(!row(&rep).contains("scope completeness unproven"));
+        rep.exposure.sources[0].quality[2].status = "partial".to_string();
+        rep.exposure.sources[0].quality[2].loss = None;
+        assert!(row(&rep).contains("scope completeness unproven"));
     }
 
     #[test]
