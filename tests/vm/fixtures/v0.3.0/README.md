@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Historical ordinary Linux profile
 
 `linux-x86_64-7.0-reference.json` is the exact file at

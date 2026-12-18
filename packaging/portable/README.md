@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Static runtime notices
 
 These texts accompany the self-contained Linux x86-64 binary built using

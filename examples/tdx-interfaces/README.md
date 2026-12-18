@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # TDX interface observations: synthetic replay
 
 These five authored transport records were fed through MemVeil's native host

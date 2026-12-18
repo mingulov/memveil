@@ -206,7 +206,6 @@ SCHEMA_FAMILIES = (
 # pin without its file, or a file matching no current/retained/reserved
 # pin, fails exactly like any other schema drift.
 RESERVED_SCHEMAS = {
-    "report": ["0.3.0"],
     "confidential-guest-manifest": ["1"],
     "confidential-range-manifest": ["1"],
 }
@@ -219,8 +218,12 @@ RESERVED_SCHEMAS = {
 READABLE_SCHEMAS = {
     "session": ["0.2.0"],
     "event": ["0.2.0"],
-    "report": ["0.2.0"],
 }
+
+# The CLI emits different report contracts depending on capture scope:
+# legacy ordinary, journal-only, or policy without exposure observations.
+# New exposure observations use the current 0.4.0 contract.
+CONDITIONAL_REPORT_SCHEMAS = {"report": ["0.1.4", "0.2.0", "0.3.0"]}
 
 # Current pins the newest emitted version; retained pins every other
 # accepted ordinary version, including 0.1.4, which remains the common
@@ -234,7 +237,7 @@ SCHEMA_CONTRACTS = {
     "profile_retained_versions": ["0.1.2", "0.1.1"],
     "doctor_schema_version": "0.1.1",
     "doctor_retained_versions": ["0.1.0"],
-    "report_schema_version": "0.1.4",
+    "report_schema_version": "0.4.0",
     "report_retained_versions": ["0.1.3", "0.1.2", "0.1.1", "0.1.0"],
     "receipt_schema_version": "0.1.0",
     "schema_retained_versions": ["0.3.2", "0.3.1", "0.3.0", "0.1.7", "0.1.6", "0.1.5", "0.1.4", "0.1.3", "0.1.2", "0.1.1"],
@@ -247,10 +250,10 @@ def schema_file_status(basenames, contracts):
     """(bad, missing, inconsistent) for schema files against the pins.
 
     bad: files matching no pinned (current, retained, reserved
-    or readable) version for their own family, including unknown
+    or readable/conditionally emitted) version for their own family, including unknown
     families. missing: pinned current, retained, reserved or
-    readable versions with no file. inconsistent: retained,
-    reserved or readable pins that are malformed or repeat an
+    readable/conditionally emitted versions with no file. inconsistent: retained,
+    reserved, readable or conditionally emitted pins that are malformed or repeat an
     already pinned version.
     """
     current = contracts["schema_version"]
@@ -276,7 +279,8 @@ def schema_file_status(basenames, contracts):
                 pinned.add(entry)
         pinned_by_prefix[prefix] = pinned
     for label, table in (("RESERVED_SCHEMAS", RESERVED_SCHEMAS),
-                         ("READABLE_SCHEMAS", READABLE_SCHEMAS)):
+                         ("READABLE_SCHEMAS", READABLE_SCHEMAS),
+                         ("CONDITIONAL_REPORT_SCHEMAS", CONDITIONAL_REPORT_SCHEMAS)):
         for family, versions in sorted(table.items()):
             prefix = "%s-v" % family
             pinned = pinned_by_prefix.setdefault(prefix, set())
@@ -315,6 +319,18 @@ def schema_file_status(basenames, contracts):
     return sorted(bad), sorted(missing), sorted(inconsistent)
 
 
+def piped_shell_in_workflow(text):
+    """Distinguish a YAML run-block marker from an actual shell pipeline."""
+    scripts = re.sub(r"(?m)^[ \t]*(?:-[ \t]+)?run:[ \t]*\|[ \t]*$", "", text)
+    return re.search(r"\|\s*(bash|sh)(\s|$|;|&)", scripts)
+
+
+def runner_is_known(workflow, runner):
+    if workflow == "portable.yml":
+        return runner == "ubuntu-24.04"
+    return runner in ("ubuntu-26.04", "[self-hosted, Linux, X64]")
+
+
 def run_selftest():
     """Exercise the schema-file rule against the pins and tree."""
     contracts = SCHEMA_CONTRACTS
@@ -326,6 +342,16 @@ def run_selftest():
         results.append((bool(cond), "%s%s" % (
             label, (": %s" % detail) if detail and not cond else "")))
 
+    check("yaml-run-marker-is-not-pipeline",
+          not piped_shell_in_workflow("        run: |\n          bash scripts/example.sh\n"))
+    check("inline-piped-shell-fails",
+          bool(piped_shell_in_workflow("run: tool | bash -s\n")))
+    check("multiline-piped-shell-fails",
+          bool(piped_shell_in_workflow("run: |\n  tool |\n    sh -s\n")))
+    check("portable-only-reviewed-runner",
+          runner_is_known("portable.yml", "ubuntu-24.04")
+          and not runner_is_known("portable.yml", "[self-hosted, Linux, X64]")
+          and not runner_is_known("release.yml", "ubuntu-24.04"))
     bad, missing, inconsistent = schema_file_status(real, contracts)
     check("known-set-passes",
           not bad and not missing and not inconsistent,
@@ -369,7 +395,14 @@ def run_selftest():
         real + ["policy-v9.9.9.schema.json"], contracts)
     check("reserved-other-version-fails",
           bad == ["policy-v9.9.9.schema.json"], "; ".join(bad))
-    dropped = "report-v0.3.0.schema.json"
+    for version in [contracts["report_schema_version"], *CONDITIONAL_REPORT_SCHEMAS["report"]]:
+        dropped = f"report-v{version}.schema.json"
+        _, missing, _ = schema_file_status([name for name in real if name != dropped], contracts)
+        check(f"missing-emitted-report-{version}-fails", missing == [dropped], "; ".join(missing))
+    repeat = dict(contracts, report_schema_version="0.2.0")
+    _, _, inconsistent = schema_file_status(real, repeat)
+    check("conditional-report-repeats-current-fails", len(inconsistent) == 1, "; ".join(inconsistent))
+    dropped = "confidential-guest-manifest-v1.schema.json"
     _, missing, _ = schema_file_status(
         [base for base in real if base != dropped], contracts)
     check("missing-reserved-fails", missing == [dropped],
@@ -489,7 +522,7 @@ def main(argv):
               "; ".join("line %d: %s%s" % (lineno, ref,
                                            " #%s" % tag if tag else "")
                         for lineno, ref, tag in refs)[:200])
-        piped_shell = re.search(r"\|\s*(bash|sh)(\s|$|;|&)", text)
+        piped_shell = piped_shell_in_workflow(text)
         check("ci-no-piped-installers-%s" % base,
               not piped_shell
               and "pixi.sh/install.sh" not in text,
@@ -498,9 +531,7 @@ def main(argv):
                              text, re.M)
         check("ci-runners-known-%s" % base,
               len(runners) >= 1
-              and all(run in ("ubuntu-26.04",
-                              "[self-hosted, Linux, X64]")
-                             for run in runners),
+              and all(runner_is_known(base, run) for run in runners),
               "; ".join(runners)[:120])
 
     notices_path = os.path.join(ROOT, "THIRD-PARTY-NOTICES.md")
