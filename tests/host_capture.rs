@@ -173,6 +173,8 @@ fn host_config(output: &str, loader: HostLoader, cell: &str, profile: &str) -> C
         max_events_bytes: 1 << 27,
         duration_s: 1,
         profile_id: profile.to_string(),
+        // Match the native host-only path: no ordinary attempt channel.
+        has_attempt: false,
         host_loader: loader,
         host_cell: cell.to_string(),
         host_profile: profile.to_string(),
@@ -436,6 +438,10 @@ fn check_tdx_example(out: &std::path::Path) {
     let mut reader = read_capture(out.to_str().expect("UTF-8"), false, default_limits())
         .expect("capture reopens");
     assert!(reader.session.synthetic);
+    let attempts = &reader.session.cap_bounce_attempts;
+    assert_eq!(attempts.status, "unavailable");
+    assert!(attempts.hooks.is_empty());
+    assert!(!attempts.has_profile_id);
     assert!(reader.session.exposure.objects.is_empty());
     assert_eq!(row(&reader.session, "tdx-conversions").status, "available");
     assert_eq!(row(&reader.session, "tdx-ve-metadata").status, "available");
@@ -517,6 +523,9 @@ fn check_tdx_example(out: &std::path::Path) {
         .expect("report");
     assert_eq!(report.status.code(), Some(0), "{:?}", report.stderr);
     let report = String::from_utf8(report.stdout).expect("report UTF-8");
+    assert!(report.contains("summary: attempts withheld"));
+    assert!(report.contains("attempts uncounted"));
+    assert!(!report.contains("proves bounce attempts were counted"));
     assert!(report.contains("tdx-conversions/host-interfaces: available"));
     assert!(report.contains("tdx-ve-metadata/host-interfaces: available"));
     assert!(report.contains("exposure facts (5)"));

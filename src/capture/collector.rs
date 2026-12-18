@@ -8072,24 +8072,30 @@ impl Collector {
         if self.result_state != "error" {
             verdict = self.liveness_verdict();
         }
-        let mut cap = Capability {
-            status: "partial".to_string(),
-            reason: format!(
-                "capture {}, {} attempts persisted; admitted under {}; device detail grouped by observed name scope",
-                self.result_state,
-                format_u64(self.persisted_attempt),
-                self.cfg.profile_id,
-            ),
-            has_profile_id: true,
-            profile_id: self.cfg.profile_id.clone(),
-            ..Default::default()
-        };
-        cap.hooks.push("swiotlb:swiotlb_bounced".to_string());
-        if !self.cfg.grade.is_empty() {
-            cap.has_grade = true;
-            cap.grade = self.cfg.grade.clone();
+        // The catalogue is not evidence that an unselected source ran.
+        let attempt_selected = self.cfg.has_attempt && !self.cfg.journal_only && !self.host_only();
+        if attempt_selected {
+            let mut cap = Capability {
+                status: "partial".to_string(),
+                reason: format!(
+                    "capture {}, {} attempts persisted; admitted under {}; device detail grouped by observed name scope",
+                    self.result_state,
+                    format_u64(self.persisted_attempt),
+                    self.cfg.profile_id,
+                ),
+                has_profile_id: true,
+                profile_id: self.cfg.profile_id.clone(),
+                ..Default::default()
+            };
+            cap.hooks.push("swiotlb:swiotlb_bounced".to_string());
+            if !self.cfg.grade.is_empty() {
+                cap.has_grade = true;
+                cap.grade = self.cfg.grade.clone();
+            }
+            out.cap_bounce_attempts = cap;
+        } else {
+            Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
         }
-        out.cap_bounce_attempts = cap;
         if self.cfg.has_lifecycle {
             let mut lc_cap = Capability {
                 status: "partial".to_string(),
@@ -8771,7 +8777,6 @@ impl Collector {
             out.stop.quiescence_observed = false;
             out.has_verdict = false;
             if self.cfg.journal_only {
-                Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
                 out.q_detail.status = "partial".to_string();
                 out.q_detail.reason =
                     "Journal observed results; missed callbacks not observable.".to_string();
@@ -8796,8 +8801,7 @@ impl Collector {
                 out.q_baseline.has_loss_count = false;
             }
         }
-        if !self.cfg.has_attempt && !self.cfg.journal_only {
-            Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
+        if !attempt_selected && !self.cfg.journal_only {
             out.q_detail.scope = "exposure only".to_string();
         }
         // The census sweep runs at close over the final pool
@@ -13284,6 +13288,37 @@ mod tests {
         let coverage = &session.exposure.sources[0];
         assert_eq!(coverage.status, "unavailable");
         assert_eq!(coverage.reason, "quarantined");
+    }
+
+    #[test]
+    fn assemble_attempt_capability_does_not_report_unselected_hooks() {
+        let mut cfg = CollectorConfig {
+            profile_id: "attempt-fixture-profile".to_string(),
+            grade: "admitted".to_string(),
+            ..Default::default()
+        };
+        let ordinary = Collector::new(cfg.clone())
+            .assemble()
+            .expect("ordinary session");
+        assert_eq!(ordinary.cap_bounce_attempts.status, "partial");
+        assert_eq!(
+            ordinary.cap_bounce_attempts.hooks,
+            ["swiotlb:swiotlb_bounced"]
+        );
+        assert!(ordinary.cap_bounce_attempts.has_profile_id);
+        assert_eq!(
+            ordinary.cap_bounce_attempts.profile_id,
+            "attempt-fixture-profile"
+        );
+        assert!(ordinary.cap_bounce_attempts.has_grade);
+        cfg.has_attempt = false;
+        let exposure = Collector::new(cfg)
+            .assemble()
+            .expect("exposure-only session");
+        assert_eq!(exposure.cap_bounce_attempts.status, "unavailable");
+        assert!(exposure.cap_bounce_attempts.hooks.is_empty());
+        assert!(!exposure.cap_bounce_attempts.has_profile_id);
+        assert!(!exposure.cap_bounce_attempts.has_grade);
     }
 
     #[test]
