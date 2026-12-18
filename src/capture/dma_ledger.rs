@@ -354,14 +354,11 @@ pub struct ResolvedQueues {
     pub dropped_out_of_window: u64,
 }
 
-/// Most (completion, attempt) pairs the pre-pass
-/// join evaluates per window. Work and storage stay
-/// bounded (per-side counts only, never a materialized
-/// relation): past the budget the relation is
-/// unprovable, so nothing links and every unlinked
-/// completion resolves unknown with the truncation
-/// flagged. Owned workloads stay far below (hundreds
-/// of pairs per side).
+/// Maximum timestamp-candidate pairs evaluated per window, counting
+/// forward and reverse scans. Disjoint pairs removed by the time index
+/// need no evaluation. Past this bound the relation is unproven, so
+/// nothing links and all associations are unknown. The index and counts
+/// use linear space; the join never materializes a relation.
 pub const DMA_JOIN_MAX_PAIRS: usize = 1_000_000;
 
 /// One bounded pre-pass join outcome.
@@ -383,6 +380,44 @@ pub struct JoinOutcome {
 /// True when two half-open windows overlap.
 fn windows_overlap(a_entry: u64, a_exit: u64, b_entry: u64, b_exit: u64) -> bool {
     a_entry < b_exit && b_entry < a_exit
+}
+
+struct IndexedWindow {
+    original: usize,
+    entry: u64,
+    max_exit: u64,
+}
+
+/// Start-sorted intervals with a prefix maximum end. A query excludes both
+/// the prefix that ended before it and the suffix not yet started. A long
+/// earlier interval can retain intervening non-overlaps in the candidate
+/// slice; the exact interval predicate still runs on those rows.
+struct WindowIndex(Vec<IndexedWindow>);
+
+impl WindowIndex {
+    fn new(windows: impl Iterator<Item = (u64, u64)>) -> Self {
+        let mut rows: Vec<_> = windows
+            .enumerate()
+            .map(|(original, (entry, max_exit))| IndexedWindow {
+                original,
+                entry,
+                max_exit,
+            })
+            .collect();
+        rows.sort_unstable_by_key(|row| row.entry);
+        let mut max_exit = 0;
+        for row in &mut rows {
+            max_exit = max_exit.max(row.max_exit);
+            row.max_exit = max_exit;
+        }
+        Self(rows)
+    }
+
+    fn candidates(&self, entry: u64, exit: u64) -> &[IndexedWindow] {
+        let past = self.0.partition_point(|row| row.entry < exit);
+        let first = self.0[..past].partition_point(|row| row.max_exit <= entry);
+        &self.0[first..past]
+    }
 }
 
 /// Pre-pass join: the linked attempt index per completion.
@@ -418,8 +453,11 @@ pub fn link_attempts_bounded(
     let mut first = vec![None; completions.len()];
     let mut any_overlap = vec![false; completions.len()];
     let mut pairs: usize = 0;
+    let attempt_windows = WindowIndex::new(attempts.iter().map(|a| (a.entry_ns, a.exit_ns)));
     for (i, completion) in completions.iter().enumerate() {
-        for (j, attempt) in attempts.iter().enumerate() {
+        for candidate in attempt_windows.candidates(completion.entry_ns, completion.exit_ns) {
+            let j = candidate.original;
+            let attempt = &attempts[j];
             if pairs >= max_pairs {
                 return truncated();
             }
@@ -451,6 +489,14 @@ pub fn link_attempts_bounded(
     // Pass 2: each singleton candidate's attempt degree,
     // over the full completion stream, capped at 2.
     let mut links = vec![None; completions.len()];
+    if !counts.contains(&1) {
+        return JoinOutcome {
+            links,
+            any_overlap,
+            truncated: false,
+        };
+    }
+    let completion_windows = WindowIndex::new(completions.iter().map(|c| (c.entry_ns, c.exit_ns)));
     for i in 0..completions.len() {
         let Some(j) = first[i] else { continue };
         if counts[i] != 1 {
@@ -458,7 +504,8 @@ pub fn link_attempts_bounded(
         }
         let attempt = &attempts[j];
         let mut degree = 0u8;
-        for other in completions.iter() {
+        for candidate in completion_windows.candidates(attempt.entry_ns, attempt.exit_ns) {
+            let other = &completions[candidate.original];
             if pairs >= max_pairs {
                 return truncated();
             }

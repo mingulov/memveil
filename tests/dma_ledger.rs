@@ -655,16 +655,120 @@ fn dma_join_asymmetric_overlap_stays_unlinked() {
 }
 
 #[test]
-fn dma_join_truncation_forces_unknown() {
-    // 1,100 disjoint same-size pairs exceed the join's
-    // pair budget: the candidate relation is unprovable,
-    // so every op resolves unknown instead of linking.
+fn dma_sparse_join_keeps_all_separated_bounces() {
+    // 1,100 disjoint equal-size windows, each with a unique, strictly
+    // interior attempt. Unrelated time ranges must not consume the budget.
     let mut completions = Vec::new();
     let mut attempts = Vec::new();
     for i in 0..1100u64 {
         let at = 100 + i * 10;
         completions.push(op(1000 + i, DM_OP_MAP, 4096, at, at + 5, 0, i));
         attempts.push(attempt(&format!("op-t{i}"), 4096, at + 1, at + 4));
+    }
+    let join = memveil::capture::dma_ledger::link_attempts_bounded(&completions, &attempts, 2200);
+    assert!(
+        !join.truncated,
+        "one forward and reverse visit per pair suffices"
+    );
+    let short = memveil::capture::dma_ledger::link_attempts_bounded(&completions, &attempts, 2199);
+    assert!(short.truncated);
+    assert!(short.links.iter().all(Option::is_none));
+    let mut input = op_input(completions, attempts);
+    input.window_start_ns = 50;
+    input.window_end_ns = 100_000;
+    let out = resolve_dma_operations(&input);
+    assert!(
+        !out.join_truncated,
+        "non-overlapping intervals spend no pair budget"
+    );
+    assert_eq!(out.operations.len(), 1100);
+    for (i, operation) in out.operations.iter().enumerate() {
+        assert_eq!(operation.path, DM_PATH_BOUNCED);
+        assert_eq!(
+            operation.attempt.as_deref(),
+            Some(format!("op-t{i}").as_str())
+        );
+    }
+}
+
+#[test]
+fn dma_index_agrees_with_materialized_overlap_relation() {
+    use memveil::capture::dma_ledger::link_attempts_bounded;
+
+    // Deterministic shapes include tied stamps, point intervals, mixed sizes,
+    // nested intervals and input in arbitrary order. A small full-matrix
+    // oracle uses original ordinals and computes both degrees independently.
+    let mut random = 17u64;
+    let mut draw = |bound| {
+        random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (random >> 33) % bound
+    };
+    for _ in 0..256 {
+        let completions: Vec<_> = (0..draw(9))
+            .map(|ordinal| {
+                let begin = 100 + draw(11);
+                op(
+                    5 + ordinal,
+                    DM_OP_MAP,
+                    4096 * (1 + draw(2)),
+                    begin,
+                    begin + draw(12),
+                    0,
+                    ordinal,
+                )
+            })
+            .collect();
+        let attempts: Vec<_> = (0..draw(9))
+            .map(|ordinal| {
+                let begin = 100 + draw(11);
+                attempt(
+                    &format!("a-{ordinal}"),
+                    4096 * (1 + draw(2)),
+                    begin,
+                    begin + draw(12),
+                )
+            })
+            .collect();
+        let mut forward = vec![vec![]; completions.len()];
+        let mut reverse = vec![0; attempts.len()];
+        let mut overlaps = vec![false; completions.len()];
+        for (i, completion) in completions.iter().enumerate() {
+            for (j, attempt) in attempts.iter().enumerate() {
+                if attempt.entry_ns >= completion.exit_ns || completion.entry_ns >= attempt.exit_ns
+                {
+                    continue;
+                }
+                overlaps[i] = true;
+                if completion.size_bytes == attempt.requested_bytes {
+                    forward[i].push(j);
+                    reverse[j] += 1;
+                }
+            }
+        }
+        let links = forward
+            .iter()
+            .map(|row| match row.as_slice() {
+                [j] if reverse[*j] == 1 => Some(*j),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let indexed = link_attempts_bounded(&completions, &attempts, 1000);
+        assert!(!indexed.truncated);
+        assert_eq!(indexed.any_overlap, overlaps);
+        assert_eq!(indexed.links, links);
+    }
+}
+
+#[test]
+fn dma_join_truncation_forces_unknown() {
+    // Every one of 1,100 operations overlaps every attempt,
+    // but no sizes match. The real candidate work exceeds
+    // the budget: every operation remains unknown.
+    let mut completions = Vec::new();
+    let mut attempts = Vec::new();
+    for i in 0..1100u64 {
+        completions.push(op(1000 + i, DM_OP_MAP, 4096, 100, 4_000, 0, i));
+        attempts.push(attempt(&format!("op-t{i}"), 2048, 1000 + i, 1001 + i));
     }
     let mut input = op_input(completions, attempts);
     input.window_start_ns = 50;
