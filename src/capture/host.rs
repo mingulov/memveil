@@ -2194,14 +2194,18 @@ impl HostCaptureData {
         self.transport_loss = true;
     }
 
-    /// Consume one raw ring record: decode, ingest through
-    /// the lineage gate, and retain the fact under the
-    /// retention bound. Every non-fact outcome counts
-    /// exactly once: decode failures, normalization
-    /// drops, markers, and unretained overflow as detail
-    /// loss; attach-without-offer as identity failure.
+    /// Consume one raw ring record. Only the retained prefix can
+    /// update lineage state. Once full, every subsequent row is
+    /// a counted detail drop, not new identity evidence.
+    /// Before the bound, decode failures, normalization drops and
+    /// markers count as detail loss; attach-without-offer counts
+    /// as an identity failure.
     pub fn consume(&mut self, raw: &[u8], readiness: &HostReadiness) {
         self.next_ordinal = self.next_ordinal.saturating_add(1);
+        if self.facts.len() >= HOST_MAX_RETAINED {
+            self.count_drop();
+            return;
+        }
         let record = match decode_host(raw) {
             Ok(record) => record,
             Err(_) => {
@@ -2210,13 +2214,7 @@ impl HostCaptureData {
             }
         };
         match self.ingest.ingest(&record, readiness, self.next_ordinal) {
-            HostIngestOut::Fact(fact) => {
-                if self.facts.len() >= HOST_MAX_RETAINED {
-                    self.count_drop();
-                } else {
-                    self.facts.push(fact);
-                }
-            }
+            HostIngestOut::Fact(fact) => self.facts.push(fact),
             HostIngestOut::Drop => self.count_drop(),
             HostIngestOut::IdentityFailure => {
                 self.identity_failures = self.identity_failures.saturating_add(1);
