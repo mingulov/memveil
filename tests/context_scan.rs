@@ -342,6 +342,61 @@ fn missing_source_provenance_survives_coverage_counts() {
 }
 
 #[test]
+fn missing_failed_and_denied_controls_stay_distinct() {
+    let inputs = ContextInputs {
+        swaps: SourceRead::Absent,
+        crash_loaded: SourceRead::Failed,
+        power_state: SourceRead::Denied,
+        ..clean_inputs()
+    };
+    let out = classify_tick(&inputs, 0);
+    assert_eq!(out.missing_controls, vec!["swap"]);
+    assert_eq!(out.skipped, 1);
+    assert!(
+        out.samples
+            .iter()
+            .any(|sample| sample.control == "hibernation" && sample.native == -13)
+    );
+    let scan = scan_ticks(&[tick_record(&inputs, 0, 1000)], "cap-1", false).expect("scans");
+    assert_eq!(scan.residual, "quarantined");
+    assert_eq!(scan.refused, 1);
+    let (_, sample) = build_coverage(&scan, &coverage_ctx());
+    assert!(
+        sample
+            .counts
+            .contains(&("missing-swap-ticks".to_string(), 1))
+    );
+    assert!(
+        !sample
+            .counts
+            .iter()
+            .any(|(name, _)| name == "missing-dump-ticks")
+    );
+}
+
+#[test]
+fn absent_middle_tick_records_gaps_without_claiming_lost_records() {
+    let records = vec![
+        tick_record(&clean_inputs(), 0, 1000),
+        tick_record(&absent_inputs(), 1, 1_000_001_000),
+        tick_record(&clean_inputs(), 2, 2_000_001_000),
+    ];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    assert_eq!(scan.residual, "no-safe-source");
+    assert_eq!(scan.refused, 0);
+    assert_eq!(scan.gap_intervals, 4);
+    assert_eq!(scan.gap_ticks, 4);
+    let (_, sample) = build_coverage(&scan, &coverage_ctx());
+    assert!(
+        sample
+            .counts
+            .contains(&("missing-swap-ticks".to_string(), 1))
+    );
+    assert!(sample.counts.contains(&("gap-swap-0-from".to_string(), 0)));
+    assert!(sample.counts.contains(&("gap-swap-0-to".to_string(), 2)));
+}
+
+#[test]
 fn classify_failed_inputs_skip_their_tick() {
     // Failed reads skip their control for the tick: the
     // tick series breaks there and the reader records an
