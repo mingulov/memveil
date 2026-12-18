@@ -138,14 +138,7 @@ cp -rp "$B"/profiles/* "%{buildroot}/usr/share/memveil/profiles/"
 mkdir -p "%{buildroot}/usr/share/memveil/docs"
 cp -rp "$B"/docs/. "%{buildroot}/usr/share/memveil/docs/"
 mkdir -p "%{buildroot}/usr/share/memveil/docs/examples"
-cp -rp "$B/examples/real-capture" \
-    "%{buildroot}/usr/share/memveil/docs/examples/real-capture"
-cp -rp "$B/examples/lifecycle-copy" \
-    "%{buildroot}/usr/share/memveil/docs/examples/lifecycle-copy"
-cp -rp "$B/examples/policies" \
-    "%{buildroot}/usr/share/memveil/docs/examples/policies"
-cp -rp "$B/examples/exposure" \
-    "%{buildroot}/usr/share/memveil/docs/examples/exposure"
+cp -rp "$B"/examples/. "%{buildroot}/usr/share/memveil/docs/examples/"
 mkdir -p "%{buildroot}/usr/share/doc/memveil"
 cat > "%{buildroot}/usr/share/doc/memveil/copyright" <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/

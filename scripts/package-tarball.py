@@ -2351,16 +2351,12 @@ def main(argv):
                 src = os.path.join(example, name)
                 if not os.path.isfile(src):
                     fail("missing %s" % src)
-            shutil.copytree(example,
-                            os.path.join(staged, "examples", leaf))
         policies = os.path.join(root, "examples", "policies")
         if not os.path.isfile(os.path.join(policies, "README.md")):
             fail("missing %s" % os.path.join(policies, "README.md"))
         if not [name for name in sorted(os.listdir(policies))
                 if name.endswith(".json")]:
             fail("no policy files under %s" % policies)
-        shutil.copytree(policies,
-                        os.path.join(staged, "examples", "policies"))
         # Exposure walkthroughs: the index plus one directory per
         # case, each carrying its worked policy. Cases ship no
         # captures by design, so the gate mirrors the policies
@@ -2379,8 +2375,12 @@ def main(argv):
             for name in ("README.md", "policy.json"):
                 if not os.path.isfile(os.path.join(case_dir, name)):
                     fail("missing %s" % os.path.join(case_dir, name))
-        shutil.copytree(exposure,
-                        os.path.join(staged, "examples", "exposure"))
+        # Stage the same full selected tree verified below. Future
+        # capture and operator examples do not belong in the required
+        # policy-workthrough layout and need no second roster.
+        shutil.copytree(os.path.join(root, "examples"),
+                        os.path.join(staged, "examples"),
+                        dirs_exist_ok=True, symlinks=True)
 
         # License texts: MemVeil's own plus the GCC runtime texts
         # for the shipped lib. A missing text fails the package.
