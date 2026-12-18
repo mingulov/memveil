@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Exercise the portable validator against real, independently linked ELF files."""
+"""Exercise the portable ELF and package source-selection contracts."""
+
+import importlib.util
 
 import pathlib
 import subprocess
@@ -66,6 +68,54 @@ class PortableElfTests(unittest.TestCase):
                 result = self.validate(name)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("not a Linux x86-64 executable", result.stderr)
+
+
+class TrackedPackageTests(unittest.TestCase):
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.root = pathlib.Path(td.name) / "source"
+        self.root.mkdir()
+        self.out = self.root.parent / "bundle"
+        self.git("init", "-q")
+        (self.root / ".gitignore").write_text("*.local.md\n", encoding="utf-8")
+        (self.root / "examples" / "nested").mkdir(parents=True)
+        (self.root / "examples" / "README.md").write_bytes(b"public example\n")
+        command = self.root / "examples" / "nested" / "run.sh"
+        command.write_bytes(b"#!/bin/sh\nexit 0\n")
+        command.chmod(0o755)
+        self.commit()
+        spec = importlib.util.spec_from_file_location("package_portable", PACKAGER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.package = module.bundle_tools()
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-C", self.root, "-c", "commit.gpgsign=false", "-c",
+             "core.hooksPath=/dev/null", "-c", "user.name=Packaging Test", "-c",
+             "user.email=packaging-test@example.invalid", *args], text=True,
+        ).strip()
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "-qm", "Package source fixture")
+        self.head = self.git("rev-parse", "HEAD")
+
+    def test_only_tracked_package_files_are_included(self):
+        (self.root / "examples" / "notes.local.md").write_bytes(b"Local build note\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.package.stage_tracked_tree(self.root, self.head, "examples", self.out)
+        files = sorted(str(p.relative_to(self.out)) for p in self.out.rglob("*") if p.is_file())
+        self.assertEqual(files, ["README.md", "nested/run.sh"])
+        self.assertEqual((self.out / "README.md").read_bytes(), b"public example\n")
+        self.assertEqual((self.out / "nested/run.sh").stat().st_mode & 0o777, 0o755)
+
+    def test_tracked_symlinks_are_refused(self):
+        (self.root / "examples" / "alias.md").symlink_to("README.md")
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "not a regular Git blob"):
+            self.package.stage_tracked_tree(self.root, self.head, "examples", self.out)
 
 
 if __name__ == "__main__":
