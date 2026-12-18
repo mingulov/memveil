@@ -31,6 +31,7 @@ use crate::model::host::{
     HOST_PEER_TOPOLOGY_NOT_BOUND, HOST_PROFILE_NOT_ADMITTED, HOST_RUNTIME_TECHNOLOGY_NOT_BOUND,
     HOST_STATUS_ADMITTED, HostSelection, host_admission,
 };
+use crate::model::session::MAX_OBJECT_STATE_EVIDENCE;
 use crate::platform::artifact_files::join_root;
 use crate::platform::btf::{read_btf_func_sig, resolve_btf_member};
 use crate::platform::capabilities::{cap_floor_ok, cap_floor_refusal};
@@ -62,7 +63,7 @@ use memveil_ebpf_common::{
     MV_HT_VMBUS_OPEN, MV_HT_VMBUS_OPEN_RESULT, MV_HT_VMBUS_RELEASE, MV_HT_VMBUS_RESCIND,
 };
 use memveil_ebpf_common::{decode_host, encode_host};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// Catalog capability this producer serves.
@@ -2796,75 +2797,104 @@ impl HostKernel for NativeHost {
 /// lineage. No revert boundary exists in v1, so
 /// none is set.
 pub fn build_host_objects(facts: &[ExposureFact], transport_loss: bool) -> Vec<ExposureObject> {
-    let mut lineages: Vec<(String, u64)> = Vec::new();
-    for fact in facts {
+    type Witness<'a> = (usize, &'a str);
+
+    #[derive(Default)]
+    struct Lineage<'a> {
+        evidence: Vec<Witness<'a>>,
+        buffer: Option<Witness<'a>>,
+        rejection: Option<Witness<'a>>,
+        release: Option<Witness<'a>>,
+    }
+
+    // Sort lineages by their canonical (opaque token, generation)
+    // key without rescanning the event stream per object. Evidence
+    // remains in the original event order within each lineage.
+    let mut lineages = BTreeMap::<(&str, u64), Lineage<'_>>::new();
+    for (ordinal, fact) in facts.iter().enumerate() {
         if fact.source_id != "vmbus-channels" || !fact.object_token.present {
             continue;
         }
-        let token = fact.object_token.value.clone().unwrap_or_default();
-        if token.is_empty() {
+        let Some(token) = fact.object_token.value.as_deref().filter(|s| !s.is_empty()) else {
             continue;
+        };
+        let row = lineages.entry((token, fact.generation)).or_default();
+        let witness = (ordinal, fact.evidence_id.as_str());
+        if fact.kind.starts_with("gpadl-") {
+            row.buffer.get_or_insert(witness);
         }
-        if !lineages
-            .iter()
-            .any(|(line, generation)| *line == token && *generation == fact.generation)
-        {
-            lineages.push((token, fact.generation));
+        if fact.semantics == "native_rejection" {
+            row.rejection.get_or_insert(witness);
+        }
+        // A send is not release; only the response or rescind is.
+        if fact.kind.contains("teardown") && fact.semantics != "request" {
+            row.release.get_or_insert(witness);
+        }
+        if row.evidence.len() < MAX_OBJECT_STATE_EVIDENCE {
+            row.evidence.push(witness);
         }
     }
-    lineages.sort();
-    let mut objects = Vec::new();
-    for (token, generation) in &lineages {
-        let rows: Vec<&ExposureFact> = facts
-            .iter()
-            .filter(|fact| {
-                fact.source_id == "vmbus-channels"
-                    && fact.object_token.present
-                    && fact.object_token.value.as_deref() == Some(token.as_str())
-                    && fact.generation == *generation
-            })
-            .collect();
-        let class = if rows.iter().any(|fact| fact.kind.starts_with("gpadl-")) {
-            "buffer"
-        } else {
-            "channel"
-        };
-        let quarantined = rows.iter().any(|fact| fact.semantics == "native_rejection");
-        // A failed send is the request's own result
-        // (frozen §3.4): request legs never retire.
-        let torn_down = rows
-            .iter()
-            .any(|fact| fact.kind.contains("teardown") && fact.semantics != "request");
-        let (lifecycle_status, state) = if quarantined {
-            ("quarantined", "quarantined")
-        } else if torn_down {
-            ("released", "steady")
-        } else {
-            ("live", "active")
-        };
-        let mut evidence = Vec::new();
-        for fact in &rows {
-            evidence.push(fact.evidence_id.clone());
-        }
-        objects.push(ExposureObject {
-            object_token: token.clone(),
-            generation: *generation,
-            object_class: class.to_string(),
-            namespace: "channel_relid".to_string(),
-            origin_source: "vmbus-channels".to_string(),
-            lifecycle_status: lifecycle_status.to_string(),
-            state: state.to_string(),
-            state_evidence: evidence,
-            expected_boundary: None,
-            uncertainty: Uncertainty {
-                alias_unknown: false,
-                reuse_unknown: false,
-                loss_unknown: transport_loss || quarantined,
-                events_missed: transport_loss,
-            },
-        });
-    }
-    objects
+
+    lineages
+        .into_iter()
+        .map(|((token, generation), mut row)| {
+            let class = if row.buffer.is_some() {
+                "buffer"
+            } else {
+                "channel"
+            };
+            let (lifecycle_status, state) = if row.rejection.is_some() {
+                ("quarantined", "quarantined")
+            } else if row.release.is_some() {
+                ("released", "steady")
+            } else {
+                ("live", "active")
+            };
+            let mut required = [row.buffer, row.rejection.or(row.release)];
+            let prefix_end = row.evidence.last().map(|(ordinal, _)| *ordinal);
+            if required
+                .iter()
+                .flatten()
+                .any(|(ordinal, _)| Some(*ordinal) > prefix_end)
+            {
+                // All facts are still present in the event stream,
+                // but the session's references must fit its reader
+                // bound. Save a late decisive class or status link.
+                row.evidence
+                    .truncate(MAX_OBJECT_STATE_EVIDENCE - required.len());
+                let prefix_end = row.evidence.last().map(|(ordinal, _)| *ordinal);
+                required.sort_unstable_by_key(|witness| witness.map(|(ordinal, _)| ordinal));
+                row.evidence.extend(
+                    required
+                        .into_iter()
+                        .flatten()
+                        .filter(|(ordinal, _)| Some(*ordinal) > prefix_end),
+                );
+                row.evidence.dedup_by_key(|(ordinal, _)| *ordinal);
+            }
+            ExposureObject {
+                object_token: token.to_string(),
+                generation,
+                object_class: class.to_string(),
+                namespace: "channel_relid".to_string(),
+                origin_source: "vmbus-channels".to_string(),
+                lifecycle_status: lifecycle_status.to_string(),
+                state: state.to_string(),
+                state_evidence: row
+                    .evidence
+                    .into_iter()
+                    .map(|(_, id)| id.to_string())
+                    .collect(),
+                expected_boundary: None,
+                uncertainty: Uncertainty {
+                    alias_unknown: false,
+                    reuse_unknown: false,
+                    loss_unknown: transport_loss || row.rejection.is_some(),
+                    events_missed: transport_loss,
+                },
+            }
+        })
+        .collect()
 }
 
 /// Parse-check the host object geometry without
