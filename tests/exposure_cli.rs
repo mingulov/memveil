@@ -1002,6 +1002,73 @@ fn compare_two_census_intervals_bind_individually() {
 }
 
 #[test]
+fn compare_can_select_the_exact_scope_printed_for_a_metric() {
+    // Two disjoint synthetic snapshots carry the same counter. Only close
+    // changes between captures; a printed qualified id can select just it.
+    let left = mint_compare_capture("qualified-before", true, true, add_two_census_intervals);
+    let right = mint_compare_capture("qualified-after", true, true, |session| {
+        add_two_census_intervals(session);
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|row| row.sample_id == "direct-map-close")
+            .unwrap();
+        sample.counts[0].1 += 3;
+    });
+    let count = "direct-4k-slots";
+    let close = "direct-map-census/direct-map-close/direct-4k-slots";
+    let baseline = "direct-map-census/direct-map-baseline/direct-4k-slots";
+    for (selector, expected, other) in [
+        (close, "compatible compatible 3 count", baseline),
+        (baseline, "compatible compatible 0 count", close),
+    ] {
+        let out = run_compare(&compare_args(&left, &right, &["--metric", selector]));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains(selector) && text.contains(expected) && !text.contains(other),
+            "{text}"
+        );
+    }
+    let out = run_compare(&compare_args(&left, &right, &["--metric", count]));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text.contains(close) && text.contains(baseline));
+    let missing = "direct-map-census/not-observed/direct-4k-slots";
+    let out = run_compare(&compare_args(&left, &right, &["--metric", missing]));
+    assert_eq!(out.status.code(), Some(4));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains(missing)
+            && text.contains("unavailable metric-missing")
+            && !text.contains(close)
+    );
+    let duplicate = run_compare(&compare_args(
+        &left,
+        &right,
+        &["--metric", count, "--metric", close],
+    ));
+    assert_eq!(duplicate.status.code(), Some(2));
+    assert!(duplicate.stdout.is_empty());
+    let invalid = run_compare(&compare_args(
+        &left,
+        &right,
+        &["--metric", "direct-map-census//direct-4k-slots"],
+    ));
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    for path in [left, right] {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
 fn compare_census_sample_outside_source_window_is_unavailable() {
     let capture = mint_compare_capture("outside-source-interval", true, true, |session| {
         add_two_census_intervals(session);

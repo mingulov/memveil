@@ -683,13 +683,51 @@ pub fn extract_side(
     })
 }
 
+/// A bare metric matches every sample that actually contains it. The exact
+/// three-component form matches only the row printed with that identity.
+struct MetricSelector<'a> {
+    scope: Option<(&'a str, &'a str)>,
+    metric: &'a str,
+}
+
+impl<'a> MetricSelector<'a> {
+    fn parse(text: &'a str) -> Option<Self> {
+        use crate::model::exposure::is_opaque_id;
+        let mut parts = text.split('/');
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(metric), None, None, None) if is_opaque_id(metric) => Some(Self {
+                scope: None,
+                metric,
+            }),
+            (Some(source), Some(sample), Some(metric), None)
+                if [source, sample, metric].into_iter().all(is_opaque_id) =>
+            {
+                Some(Self {
+                    scope: Some((source, sample)),
+                    metric,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn for_sample(&self, source: &str, sample: &str) -> Option<&'a str> {
+        (self.scope.is_none() || self.scope == Some((source, sample))).then_some(self.metric)
+    }
+}
+
+/// Validate a CLI metric selector; these identifiers are never file paths.
+pub(crate) fn is_metric_selector(text: &str) -> bool {
+    MetricSelector::parse(text).is_some()
+}
+
 /// Compare two extracted sides metric by metric.
 ///
 /// Captures pair by (source, sample) across sides: no capture
 /// row pairs across sample ids, so a metric present under
 /// different samples on each side refuses on both pairs with
-/// no delta. `requested` selects metric ids (bare, flag
-/// order, duplicates kept); `None` compares the sorted union.
+/// no delta. `requested` selects bare or source/sample-qualified
+/// metric ids (flag order, duplicates kept); `None` compares the sorted union.
 /// Rows qualify their metric as `source/sample/metric` so
 /// equal metric ids under different samples stay distinct,
 /// and a requested id no pair carries gets one unqualified
@@ -729,6 +767,10 @@ pub fn compare_extracted(
         ids
     };
     let wanted: &[String] = requested.unwrap_or(&union);
+    let selectors: Vec<_> = wanted
+        .iter()
+        .map(|text| (text, MetricSelector::parse(text)))
+        .collect();
     let mut rows = Vec::new();
     for ((source, sample), (left_at, right_at)) in &pairs {
         let left_sample = left_at.map(|index| &left.samples[index]);
@@ -746,9 +788,15 @@ pub fn compare_extracted(
                     // Explicit requests keep flag order and
                     // duplicates (a repeated id rows twice, so
                     // the exit layer sees the duplication).
-                    Some(wanted) => {
-                        for id in wanted {
-                            if let Some(row) = compared.iter().find(|row| row.metric_id == *id) {
+                    Some(_) => {
+                        for (_, selector) in &selectors {
+                            let Some(id) = selector
+                                .as_ref()
+                                .and_then(|sel| sel.for_sample(source, sample))
+                            else {
+                                continue;
+                            };
+                            if let Some(row) = compared.iter().find(|row| row.metric_id == id) {
                                 let mut row = row.clone();
                                 row.metric_id = format!("{source}/{sample}/{}", row.metric_id);
                                 rows.push(row);
@@ -764,7 +812,13 @@ pub fn compare_extracted(
                 }
             }
             _ => {
-                for id in wanted {
+                for (_, selector) in &selectors {
+                    let Some(id) = selector
+                        .as_ref()
+                        .and_then(|sel| sel.for_sample(source, sample))
+                    else {
+                        continue;
+                    };
                     let shape = left_sample
                         .and_then(|sample| sample.metrics.iter().find(|(name, _, _)| name == id))
                         .or_else(|| {
@@ -801,13 +855,22 @@ pub fn compare_extracted(
             }
         }
     }
-    // Requested ids no pair carries refuse once, unqualified.
-    for id in wanted {
+    // No match refuses with the original requested identity. A bare name
+    // present in another sample never supplies an explicitly scoped selector.
+    for (id, selector) in selectors {
         let seen = left
             .samples
             .iter()
             .chain(right.samples.iter())
-            .any(|sample| sample.metrics.iter().any(|(name, _, _)| name == id));
+            .any(|sample| {
+                let Some(name) = selector
+                    .as_ref()
+                    .and_then(|sel| sel.for_sample(&sample.source_id, &sample.sample_id))
+                else {
+                    return false;
+                };
+                sample.metrics.iter().any(|(id, _, _)| id == name)
+            });
         if !seen {
             rows.push(Comparison {
                 metric_id: id.clone(),

@@ -45,11 +45,13 @@
 //! classifiers. This stage owns only the selection rules
 //! and exits.
 
-use crate::analysis::exposure_compare::{Comparison, compare_extracted, extract_side};
+use crate::analysis::exposure_compare::{
+    Comparison, compare_extracted, extract_side, is_metric_selector,
+};
 use crate::cli::report::{sanitize_diagnostic, write_stderr};
 use crate::model::exposure::{
     COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, POLICY_MAX_ID_LEN,
-    is_adapter_shipped, is_id, is_journal_capability, is_opaque_id, is_ordinary_capability,
+    is_adapter_shipped, is_id, is_journal_capability, is_ordinary_capability,
     is_planned_capability, split_capability_items,
 };
 use crate::platform::policy_reader::parse_decimal_u64;
@@ -343,6 +345,7 @@ pub fn compare_usage() -> String {
         "  [--metric ID ...] [--format text|json]\n",
         "\n",
         "Compare two captures metric by metric over paired baseline samples.\n",
+        "Use --metric NAME across samples or --metric SOURCE/SAMPLE/NAME for one printed row.\n",
         "Each side binds a logical role, a caller-asserted workload id, and an\n",
         "explicit epoch; no side defaults. Compatible metrics carry exact\n",
         "deltas; the rest refuse per metric with a typed reason and no delta.\n",
@@ -456,8 +459,8 @@ fn parse_compare_args(args: &[String]) -> Result<CompareArgs, String> {
     let left_epoch = parse_epoch(left_epoch.expect("checked").as_str(), "--left-epoch")?;
     let right_epoch = parse_epoch(right_epoch.expect("checked").as_str(), "--right-epoch")?;
     for id in &metrics {
-        if !is_opaque_id(id) {
-            return Err(format!("metric {id:?} is not an opaque identifier"));
+        if !is_metric_selector(id) {
+            return Err("metric must be NAME or SOURCE/SAMPLE/NAME, with one opaque identifier per component".to_string());
         }
     }
     let format_json = match format.as_deref() {
