@@ -8,6 +8,7 @@
 //! with canonical decimal strings for every number.
 
 pub mod context;
+mod context_timeline;
 pub mod filter;
 pub mod json;
 pub mod markdown;

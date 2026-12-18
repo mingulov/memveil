@@ -199,6 +199,7 @@ fn exposure_text(rep: &Report) -> String {
             out.push_str("]\n");
         }
     }
+    out.push_str(&super::context_timeline::render(rep));
     out.push_str(&exposure_facts_text(rep));
     out
 }

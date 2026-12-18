@@ -14,6 +14,7 @@ pub mod exposure_lineage;
 pub mod exposure_mappings;
 pub mod exposure_policy;
 pub mod exposure_quality;
+pub(crate) mod exposure_timeline;
 pub mod journal_conversions;
 pub mod journal_findings;
 pub mod journal_regions;
