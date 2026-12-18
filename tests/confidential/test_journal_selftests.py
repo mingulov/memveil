@@ -38,6 +38,7 @@ CONFIDENTIAL = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(CONFIDENTIAL))
 sys.path.insert(0, os.path.join(REPO, "tools"))
 
+from manifest import BPF_OBJECTS as CANDIDATE_BPF_OBJECTS  # noqa: E402
 from manifest import canonical as candidate_canonical  # noqa: E402
 from manifest import load_manifest as candidate_load_manifest  # noqa: E402
 CALLER = "owned-selftest"
@@ -194,6 +195,14 @@ def _signed_manifest(tmp_path, frozen, candidate_bytes, name):
         lambda doc: doc.update(candidate_manifest_sha256=digest,
                                source_commit=commit))
     return manifest, str(candidate_path), commit
+
+
+def _fixture_bpf_closure(journal_digest=SHA):
+    """Complete candidate-loader shape; only the journal is exercised."""
+    return {
+        "bpf/" + name: journal_digest if name == "conversion_journal.bpf.o" else SHA
+        for name in CANDIDATE_BPF_OBJECTS
+    }
 
 
 def _loader_candidate_bytes(source_commit, files):
@@ -2014,10 +2023,7 @@ def test_selftest_loader_valid_wrong_source_refused(
     files = {
         "bin/memveil": "cd" * 32,
         "profiles/journal-candidates/decoy.json": "ab" * 32,
-        "bpf/conversion_journal.bpf.o": "ab" * 32,
-        "bpf/swiotlb_attempt.bpf.o": "ab" * 32,
-        "bpf/swiotlb_lifecycle.bpf.o": "ab" * 32,
-        "bpf/swiotlb_copy.bpf.o": "ab" * 32,
+        **_fixture_bpf_closure(),
         "lib/memveil/libmemveil.so": "ab" * 32,
     }
     candidate_bytes = _loader_candidate_bytes("2" * 40, files)
@@ -2142,10 +2148,7 @@ def test_selftest_checkout_candidate_bound_refuses_missing_object(
                            profile_id + ".json"), "rb") as stream:
         closure["profiles/journal-candidates/%s.json"
                 % profile_id] = hashlib.sha256(stream.read()).hexdigest()
-    closure["bpf/conversion_journal.bpf.o"] = "ab" * 32
-    closure["bpf/swiotlb_attempt.bpf.o"] = "ab" * 32
-    closure["bpf/swiotlb_lifecycle.bpf.o"] = "ab" * 32
-    closure["bpf/swiotlb_copy.bpf.o"] = "ab" * 32
+    closure.update(_fixture_bpf_closure())
     closure["lib/memveil/libmemveil.so"] = "ab" * 32
     if loader_ok:
         candidate_bytes = _loader_candidate_bytes(
@@ -2207,10 +2210,7 @@ def test_selftest_binary_outside_closure_refused(
     files = {
         "bin/memveil": outside,
         "profiles/journal-candidates/decoy.json": "ab" * 32,
-        "bpf/conversion_journal.bpf.o": "ab" * 32,
-        "bpf/swiotlb_attempt.bpf.o": "ab" * 32,
-        "bpf/swiotlb_lifecycle.bpf.o": "ab" * 32,
-        "bpf/swiotlb_copy.bpf.o": "ab" * 32,
+        **_fixture_bpf_closure(),
         "lib/memveil/libmemveil.so": "ab" * 32,
     }
     candidate_bytes = _loader_candidate_bytes("1" * 40, files)
@@ -2303,11 +2303,7 @@ def _bundle_case(tmp_path, monkeypatch, wrapper, arming, var,
         "bin/memveil": binary_digest,
         "profiles/journal-candidates/%s.json"
         % profile_id: profile_digest,
-        "bpf/conversion_journal.bpf.o": hashlib.sha256(
-            _BUNDLE_OBJECT_BYTES).hexdigest(),
-        "bpf/swiotlb_attempt.bpf.o": "ab" * 32,
-        "bpf/swiotlb_lifecycle.bpf.o": "ab" * 32,
-        "bpf/swiotlb_copy.bpf.o": "ab" * 32,
+        **_fixture_bpf_closure(hashlib.sha256(_BUNDLE_OBJECT_BYTES).hexdigest()),
         "lib/memveil/libmemveil.so": "ab" * 32,
     }
     for key in drop:
@@ -2459,11 +2455,7 @@ def test_selftest_swapped_candidate_bytes_refused(
         "bin/memveil": binary_digest,
         "profiles/journal-candidates/%s.json"
         % profile_id: profile_digest,
-        "bpf/conversion_journal.bpf.o": hashlib.sha256(
-            _BUNDLE_OBJECT_BYTES).hexdigest(),
-        "bpf/swiotlb_attempt.bpf.o": "ab" * 32,
-        "bpf/swiotlb_lifecycle.bpf.o": "ab" * 32,
-        "bpf/swiotlb_copy.bpf.o": "ab" * 32,
+        **_fixture_bpf_closure(hashlib.sha256(_BUNDLE_OBJECT_BYTES).hexdigest()),
         "lib/memveil/libmemveil.so": "ab" * 32,
     }
     commit = "1" * 40
@@ -2571,11 +2563,7 @@ def test_selftest_tampered_profile_between_reads_refused(
         "bin/memveil": binary_digest,
         "profiles/journal-candidates/%s.json"
         % profile_id: hashlib.sha256(original).hexdigest(),
-        "bpf/conversion_journal.bpf.o": hashlib.sha256(
-            _BUNDLE_OBJECT_BYTES).hexdigest(),
-        "bpf/swiotlb_attempt.bpf.o": "ab" * 32,
-        "bpf/swiotlb_lifecycle.bpf.o": "ab" * 32,
-        "bpf/swiotlb_copy.bpf.o": "ab" * 32,
+        **_fixture_bpf_closure(hashlib.sha256(_BUNDLE_OBJECT_BYTES).hexdigest()),
         "lib/memveil/libmemveil.so": "ab" * 32,
     }
     commit = "1" * 40

@@ -468,6 +468,31 @@ def self_test_red_localko():
     return ok
 
 
+# Recognize string/character literals ahead of comments: e.g. "//"
+# inside an oracle diagnostic is code, not a removable comment.
+_ORACLE_TEXT_TOKEN = re.compile(
+    rb"""(?P<literal>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|"""
+    rb"""(?P<comment>/\*.*?\*/|//[^\r\n]*)""", re.DOTALL)
+
+
+def oracle_without_comments(data):
+    """Preserve all code, spaces and newlines outside comment bodies."""
+    return _ORACLE_TEXT_TOKEN.sub(
+        lambda m: (re.sub(rb"[^\r\n]+", b"", m[0])
+                   if m["comment"] is not None else m[0]),
+        data)
+
+
+def test_oracle_source_comment_comparison_keeps_literal_and_code():
+    old = b'char *s = "/*literal*/"; /* old */\nint x = 1; // previously\n'
+    docs = b'char *s = "/*literal*/"; /* updated */\nint x = 1; // revised\n'
+    assert oracle_without_comments(old) == oracle_without_comments(docs)
+    assert oracle_without_comments(old) != oracle_without_comments(
+        docs.replace(b"/*literal*/", b"/*changed*/"))
+    assert oracle_without_comments(old) != oracle_without_comments(
+        docs.replace(b"x = 1", b"x = 2"))
+
+
 def self_test_green_fixture():
     """GREEN: the fixture verifies and feeds the port."""
     ok = True
@@ -494,12 +519,21 @@ def self_test_green_fixture():
                    b"mv_oracle_arm", b"mv_oracle_delay_ms"):
         ok = check("green-fixture-%s" % needle.decode(),
                    needle in blob, "missing") and ok
-    source_sha = sha_file(str(
-        REPO / "tests" / "kernel" / "memveil_dma_oracle.c"))
+    maintained = REPO / "tests" / "kernel" / "memveil_dma_oracle.c"
+    historical = (Path(guest_oracle.FIXTURE_KO).parent / "sources"
+                  / "memveil_dma_oracle.c")
+    try:
+        archived = historical.read_bytes()
+        current = maintained.read_bytes()
+    except OSError as exc:
+        return check("green-fixture-source", False, str(exc)[:160])
     ok = check("green-fixture-source",
                receipt.get("oracle_source_sha256")
-               == source_sha,
-               "fixture predates the source") and ok
+               == hashlib.sha256(archived).hexdigest(),
+               "retained source does not match the fixture receipt") and ok
+    ok = check("green-fixture-source-code",
+               oracle_without_comments(archived) == oracle_without_comments(current),
+               "maintained oracle changed outside comments") and ok
     doc = build_guest_inputs(
         "/w/inputs.json",
         {"path": "/w/stress-consume", "sha256": "c" * 64},

@@ -245,7 +245,10 @@ def guest_binding(repo):
 
 # Channels the release binary embeds and reports through
 # --embedded-manifest, in manifest order.
-RELEASE_CHANNELS = ("attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes")
+RELEASE_CHANNELS = (
+    "attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes",
+    "dma", "buffers", "host-ghcb", "host-tdx", "host-vmbus",
+)
 
 
 def build_release(repo):
