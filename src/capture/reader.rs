@@ -6338,12 +6338,29 @@ fn open_regular_stream_bytes(raw: &[u8], what: &str) -> Result<i32, ReadError> {
     }
 }
 
+/// Open a finalized regular capture member for an offline consumer that
+/// needs the literal bytes rather than the typed event iterator. Reuse
+/// the reader's descriptor checks rather than reopening the path.
+pub(crate) fn open_regular_input(
+    path: &std::path::Path,
+    what: &str,
+) -> Result<std::fs::File, ReadError> {
+    use std::os::fd::FromRawFd;
+    let fd = open_regular_stream_bytes(path.as_os_str().as_bytes(), what)?;
+    // SAFETY: the successful call transfers its single owned descriptor.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
 /// Read a small file without ever over-allocating past limit.
 ///
 /// Chunks stream through a fixed 64 KiB buffer; the running total is
 /// checked before each chunk lands, so a huge file is rejected after one
 /// chunk over the bound instead of being read fully.
-fn read_bounded_bytes(raw: &[u8], what: &str, limit: usize) -> Result<Vec<u8>, ReadError> {
+pub(crate) fn read_bounded_bytes(
+    raw: &[u8],
+    what: &str,
+    limit: usize,
+) -> Result<Vec<u8>, ReadError> {
     let fd = open_regular_stream_bytes(raw, what)?;
     let mut chunk = [0u8; CHUNK_BYTES];
     let mut out = Vec::new();

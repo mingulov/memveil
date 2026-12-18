@@ -2686,16 +2686,35 @@ pub fn verify_sealed_snapshot(text: &str) -> Result<SealReport, SealError> {
         JsonValue::Str(text) => Ok(text.as_str()),
         _ => Err(SealError::new("event_lines", "expected string lines")),
     });
-    verify_session_lines(session, expected_session, lines)
+    verify_session_lines(
+        session,
+        expected_session,
+        SnapshotLines(lines, std::marker::PhantomData),
+    )
 }
 
-/// Verify a capture directly from its two literal file texts. Compare needs
-/// no JSON transport wrapper for an already separated session and its lines.
+/// A literal event source can lend the current line until the next call.
+/// This lets both JSON snapshot strings and an offline file's reusable
+/// line buffer use the same seal without allocating one String per row.
+pub(crate) trait SealedLines {
+    fn next_literal(&mut self) -> Result<Option<&str>, SealError>;
+}
+
+struct SnapshotLines<'a, I>(I, std::marker::PhantomData<&'a str>);
+
+impl<'a, I: Iterator<Item = Result<&'a str, SealError>>> SealedLines for SnapshotLines<'a, I> {
+    fn next_literal(&mut self) -> Result<Option<&str>, SealError> {
+        self.0.next().transpose()
+    }
+}
+
+/// Verify a capture directly from its session and literal event lines. Compare
+/// needs neither a JSON transport wrapper nor the whole events file in memory.
 /// Preserve the wrapper's session nesting budget and pass the event bytes,
 /// including their original terminators, through the same proof checks.
-pub(crate) fn verify_capture_texts(
+pub(crate) fn verify_capture_lines(
     session_text: &str,
-    events_text: &str,
+    lines: impl SealedLines,
 ) -> Result<SealReport, SealError> {
     let mut parser = Parser::new(session_text);
     let value = parser
@@ -2709,11 +2728,7 @@ pub(crate) fn verify_capture_texts(
         return Err(SealError::new("session", "expected object"));
     };
     let expected_session = snapshot_session_id(session)?;
-    verify_session_lines(
-        session,
-        expected_session,
-        events_text.split_inclusive('\n').map(Ok),
-    )
+    verify_session_lines(session, expected_session, lines)
 }
 
 fn snapshot_session_id(session: &[(String, JsonValue)]) -> Result<&str, SealError> {
@@ -2723,10 +2738,10 @@ fn snapshot_session_id(session: &[(String, JsonValue)]) -> Result<&str, SealErro
     }
 }
 
-fn verify_session_lines<'a>(
+fn verify_session_lines(
     session: &[(String, JsonValue)],
     expected_session: &str,
-    lines: impl Iterator<Item = Result<&'a str, SealError>>,
+    mut lines: impl SealedLines,
 ) -> Result<SealReport, SealError> {
     let unsealed = SealReport {
         verified: false,
@@ -2751,8 +2766,8 @@ fn verify_session_lines<'a>(
     let devices = session_devices(session);
     let mut lines_ok = contract.is_some() && window.is_some() && !duplicate_coverage(session);
     let mut contained_ok = true;
-    for (position, line) in lines.enumerate() {
-        let text = line?;
+    while let Some(text) = lines.next_literal()? {
+        let position = line_count;
         line_count += 1;
         if !text.ends_with('\n') {
             return Err(SealError::new("event_lines", "missing trailing newline"));
@@ -2776,7 +2791,7 @@ fn verify_session_lines<'a>(
         };
         let identity = fields.and_then(line_identity);
         match identity {
-            Some((kind, Some(seq))) if seq == position as u64 => {
+            Some((kind, Some(seq))) if seq == position => {
                 let fields = fields.expect("identity parsed");
                 // Every line belongs to the snapshot's own session,
                 // mirroring the capture reader's per-event check; a
@@ -5289,7 +5304,16 @@ mod tests {
             reordered.concat(),
             String::new(),
         ] {
-            assert_eq!(verify_capture_texts(session, &input), reference(&input));
+            assert_eq!(
+                verify_capture_lines(
+                    session,
+                    SnapshotLines(
+                        input.split_inclusive('\n').map(Ok),
+                        std::marker::PhantomData
+                    )
+                ),
+                reference(&input)
+            );
         }
     }
 

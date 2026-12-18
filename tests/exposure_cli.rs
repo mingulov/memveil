@@ -1387,6 +1387,38 @@ fn compare_cli_non_utf8_events_refuse_whole_file() {
     }
 }
 
+// Compare and report operate on the same ordinary session document. Padding
+// a valid synthetic example by one byte past the common reader limit must
+// not make it valid in just one of the two commands.
+#[test]
+fn compare_cli_honors_shared_session_byte_limit() {
+    let capture = mint_compare_capture("session-budget", true, true, |_| {});
+    let path = capture.join("session.json");
+    let mut session = std::fs::read(&path).expect("fixture session");
+    let limit = memveil::capture::reader::DEFAULT_MAX_SESSION_BYTES;
+    session.resize(limit, b' ');
+    std::fs::write(&path, &session).expect("at budget");
+    let args = compare_args(&capture, &capture, &["--metric", "pool-used-bytes"]);
+    let exact = run_compare(&args);
+    assert_eq!(
+        exact.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&exact.stderr)
+    );
+    session.push(b' ');
+    std::fs::write(&path, &session).expect("one over budget");
+    let over = run_compare(&args);
+    std::fs::remove_dir_all(&capture).expect("remove only generated fixture");
+    assert_eq!(
+        over.status.code(),
+        Some(2),
+        "oversized session must not produce a delta"
+    );
+    assert!(over.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&over.stderr).contains("session.json too large"));
+}
+
 // W10: invalid compare requests refuse with exit 2 and no rows.
 //
 // RED: no compare verb exists (the top-level usage, not a

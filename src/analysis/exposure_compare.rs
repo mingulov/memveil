@@ -558,6 +558,58 @@ pub struct ExtractedSide {
     pub samples: Vec<ExtractedSample>,
 }
 
+/// Yield physical lines with their original terminators. Limit each read before
+/// allocation, including a one-byte lookahead to distinguish exact EOF from
+/// excess input. These are byte budgets; LF, CR and UTF-8 bytes all count.
+struct LiteralEventLines<R> {
+    reader: R,
+    line: Vec<u8>,
+    max_line: usize,
+    remaining: usize,
+}
+
+impl<R: std::io::BufRead> LiteralEventLines<R> {
+    fn new(reader: R, max_line: usize, remaining: usize) -> Self {
+        Self {
+            reader,
+            line: Vec::new(),
+            max_line,
+            remaining,
+        }
+    }
+}
+
+impl<R: std::io::BufRead> crate::capture::exposure_records::SealedLines for LiteralEventLines<R> {
+    fn next_literal(
+        &mut self,
+    ) -> Result<Option<&str>, crate::capture::exposure_records::SealError> {
+        use crate::capture::exposure_records::SealError;
+        use std::io::{BufRead, Read};
+
+        self.line.clear();
+        let cap = self.remaining.min(self.max_line).saturating_add(1);
+        let n = self
+            .reader
+            .by_ref()
+            .take(cap as u64)
+            .read_until(b'\n', &mut self.line)
+            .map_err(|err| SealError::new("event_lines", format!("cannot read: {err}")))?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if n > self.remaining {
+            return Err(SealError::new("event_lines", "events.ndjson too large"));
+        }
+        if n > self.max_line {
+            return Err(SealError::new("event_lines", "line too large"));
+        }
+        self.remaining -= n;
+        std::str::from_utf8(&self.line)
+            .map(Some)
+            .map_err(|_| SealError::new("event_lines", "events.ndjson is not UTF-8"))
+    }
+}
+
 /// Read one capture directory into a comparison side.
 ///
 /// The session parses typed, the seal verifies over the
@@ -578,17 +630,29 @@ pub fn extract_side(
     workload: &str,
     epoch: u64,
 ) -> Result<ExtractedSide, String> {
-    let session_bytes = std::fs::read(dir.join("session.json"))
-        .map_err(|err| format!("cannot read session.json: {err}"))?;
-    let events_bytes = std::fs::read(dir.join("events.ndjson"))
-        .map_err(|err| format!("cannot read events.ndjson: {err}"))?;
+    use crate::capture::reader::{
+        self, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
+    };
+    use std::os::unix::ffi::OsStrExt;
+
+    let session_bytes = reader::read_bounded_bytes(
+        dir.join("session.json").as_os_str().as_bytes(),
+        "session.json",
+        DEFAULT_MAX_SESSION_BYTES,
+    )
+    .map_err(|err| err.message)?;
     let session_text =
         String::from_utf8(session_bytes).map_err(|_| "session.json is not UTF-8".to_string())?;
-    let events_text =
-        String::from_utf8(events_bytes).map_err(|_| "events.ndjson is not UTF-8".to_string())?;
     let session = crate::model::session::parse_session(session_text.as_bytes())
         .map_err(|err| format!("session {}: {}", err.what, err.message))?;
-    let seal = crate::capture::exposure_records::verify_capture_texts(&session_text, &events_text)
+    let input = reader::open_regular_input(&dir.join("events.ndjson"), "events.ndjson")
+        .map_err(|err| err.message)?;
+    let lines = LiteralEventLines::new(
+        std::io::BufReader::with_capacity(DEFAULT_MAX_LINE_BYTES, input),
+        DEFAULT_MAX_LINE_BYTES,
+        DEFAULT_MAX_EVENTS_BYTES,
+    );
+    let seal = crate::capture::exposure_records::verify_capture_lines(&session_text, lines)
         .map_err(|err| format!("seal {}: {}", err.what, err.message))?;
     if !seal.verified() {
         return Err("snapshot unverified: records cannot bind".to_string());
@@ -829,6 +893,57 @@ pub fn compare_extracted(
         }
     }
     rows
+}
+
+#[cfg(test)]
+mod line_budget_tests {
+    use super::LiteralEventLines;
+    use crate::capture::exposure_records::SealedLines;
+    use std::io::Cursor;
+
+    #[test]
+    fn exact_byte_budgets_keep_utf8_and_literal_line_endings() {
+        let input = "α\r\nb\n".as_bytes();
+        let mut lines = LiteralEventLines::new(input, 4, input.len());
+        assert_eq!(lines.next_literal().unwrap(), Some("α\r\n"));
+        assert_eq!(lines.next_literal().unwrap(), Some("b\n"));
+        assert_eq!(lines.next_literal().unwrap(), None);
+        assert!(
+            LiteralEventLines::new(&b""[..], 0, 0)
+                .next_literal()
+                .unwrap()
+                .is_none()
+        );
+        // The common seal, not the splitter, refuses unframed tails.
+        assert_eq!(
+            LiteralEventLines::new(&b"x"[..], 1, 1)
+                .next_literal()
+                .unwrap(),
+            Some("x")
+        );
+    }
+
+    #[test]
+    fn byte_limits_refuse_after_only_one_extra_byte() {
+        let mut line = Cursor::new(b"abcde\nmore\n");
+        let err = LiteralEventLines::new(&mut line, 3, 10)
+            .next_literal()
+            .unwrap_err();
+        assert_eq!(err.message, "line too large");
+        assert_eq!(line.position(), 4);
+        let mut total = Cursor::new(b"a\nb\nc\n");
+        let mut lines = LiteralEventLines::new(&mut total, 5, 3);
+        assert_eq!(lines.next_literal().unwrap(), Some("a\n"));
+        assert_eq!(
+            lines.next_literal().unwrap_err().message,
+            "events.ndjson too large"
+        );
+        assert_eq!(total.position(), 4);
+        let err = LiteralEventLines::new(&[0xC3, b'\n'][..], 2, 2)
+            .next_literal()
+            .unwrap_err();
+        assert_eq!(err.message, "events.ndjson is not UTF-8");
+    }
 }
 
 #[cfg(test)]
