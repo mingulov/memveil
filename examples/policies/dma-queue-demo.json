@@ -52,5 +52,13 @@
       },
       "obligation": null
     }
+  ],
+  "prerequisites": {
+    "platform_cell": "ordinary-linux",
+    "workload": "Bundled ordinary-dma-synthetic capture with a retained queue-use window."
+  },
+  "expected_findings": [
+    "no-queue-use violates because the sealed synthetic capture retains a queue-use window.",
+    "device-peer-permitted is inconclusive: its device exception applies, but detail loss is unknown."
   ]
 }
