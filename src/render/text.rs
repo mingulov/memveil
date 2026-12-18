@@ -12,7 +12,7 @@ use super::context::{measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use crate::analysis::journal_conversions::{JOURNAL_STATE_REASON, JournalSummary};
 use crate::analysis::journal_regions::JournalRegions;
-use crate::model::exposure::{DETAIL, Quality};
+use crate::model::exposure::{DETAIL, ExposureFact, Quality};
 use crate::model::metric::Metric;
 use crate::model::report::Report;
 use crate::model::session::Channel;
@@ -246,6 +246,24 @@ fn policy_text(rep: &Report) -> String {
     out
 }
 
+/// A typed TDX request label is not a resulting memory state. Older
+/// captures record transport direction only, so they get no label.
+pub(super) fn tdx_request_marker(fact: &ExposureFact) -> &'static str {
+    match (
+        fact.source_id.as_str(),
+        fact.kind.as_str(),
+        fact.direction.as_str(),
+    ) {
+        ("tdx-conversions", "conversion-request" | "conversion-result", "share") => {
+            " requested=share"
+        }
+        ("tdx-conversions", "conversion-request" | "conversion-result", "restore") => {
+            " requested=restore"
+        }
+        _ => "",
+    }
+}
+
 /// Exposure-fact rows, or "" when none were reduced.
 fn exposure_facts_text(rep: &Report) -> String {
     if rep.exposure_facts.is_empty() {
@@ -264,6 +282,7 @@ fn exposure_facts_text(rep: &Report) -> String {
         out.push_str(&escape_text(&fact.kind));
         out.push(' ');
         out.push_str(&escape_text(&fact.semantics));
+        out.push_str(tdx_request_marker(fact));
         out.push_str(" peer=");
         out.push_str(&escape_text(&fact.peer_class));
         out.push_str(" result=");
@@ -1457,6 +1476,61 @@ mod tests {
         assert!(
             render_compact(&overflow).contains("unknown observed use-hook calls (count overflow)")
         );
+    }
+
+    #[test]
+    fn typed_tdx_request_is_shown_without_inventing_legacy_direction() {
+        use crate::model::exposure::ExposureFact;
+        let tdx = "tdx-conversions";
+        let cases = [
+            ("typed-share", tdx, "share"),
+            ("typed-restore", tdx, "restore"),
+            ("legacy-transport", tdx, "guest-to-host"),
+            ("legacy-result", tdx, "host-to-guest"),
+            ("unrelated-source", "ghcb-exceptions", "share"),
+            ("unrelated-kind", tdx, "share"),
+        ];
+        let facts = cases.map(|(id, source, direction)| ExposureFact {
+            direction: direction.to_string(),
+            kind: match id {
+                "typed-restore" | "legacy-result" => "conversion-result",
+                "unrelated-kind" => "interface-use",
+                _ => "conversion-request",
+            }
+            .to_string(),
+            semantics: if id == "typed-restore" || id == "legacy-result" {
+                "result"
+            } else {
+                "request"
+            }
+            .to_string(),
+            length_bytes: 987_654_321,
+            ..ExposureFact::example(id, source, 1)
+        });
+        let rep = Report {
+            exposure_facts: facts.to_vec(),
+            ..Default::default()
+        };
+        for out in [
+            render_text(&rep, ""),
+            super::super::markdown::render_markdown(&rep, ""),
+        ] {
+            for (id, _, direction) in cases {
+                let line = out
+                    .lines()
+                    .find(|line| line.contains(id))
+                    .expect("rendered fact");
+                if id.starts_with("typed-") {
+                    assert!(line.contains(&format!("requested={direction}")), "{line}");
+                } else {
+                    assert!(!line.contains("requested="), "{line}");
+                }
+                assert!(
+                    !line.contains("987654321"),
+                    "not reporting a resulting range: {line}"
+                );
+            }
+        }
     }
 
     #[test]
