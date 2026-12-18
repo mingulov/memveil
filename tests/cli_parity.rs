@@ -558,6 +558,8 @@ fingerprints. See docs/support.md.
        [--profiles-dir DIR] [--capability IDS]
        [--lc-object PATH] [--cp-object PATH]
        [--journal-object PATH] [--journal-callers]
+       [--journal-profile ID|PATH]
+       [--host-object PATH] [--host-profile ID|PATH]
        [--interval DURATION] [--device NAME]
        [--strict] [--compact] [--full] [--long-lived-after DURATION]
 
