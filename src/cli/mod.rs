@@ -14,3 +14,5 @@ pub mod qualify;
 pub mod record;
 pub mod report;
 pub mod top;
+
+pub mod activity;

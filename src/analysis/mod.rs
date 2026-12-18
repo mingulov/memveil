@@ -21,3 +21,5 @@ pub mod mappings;
 pub mod metrics;
 pub mod pools;
 pub mod regions;
+
+pub mod activity;
