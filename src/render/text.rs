@@ -500,6 +500,138 @@ fn pool_occupancy(rep: &Report) -> (Option<u64>, Option<u64>, usize, usize) {
     (used, cap, full, gauges.len())
 }
 
+/// Show a bounded view of how retained use windows distribute over queue
+/// generations. Tokens are only join keys: display ordinals never reveal
+/// the token or the vdev/queue wire slot. Missing windows do not prove idle.
+fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<String> {
+    const ROW_LIMIT: usize = 4;
+    struct Scope<'a> {
+        token: &'a str,
+        queue: usize,
+        generation: u64,
+        identity_usable: bool,
+        partial: bool,
+        windows: u64,
+        calls: Option<u64>,
+    }
+    let source_partial = rep.exposure_facts_withheld > 0
+        || rep.exposure.sources.iter().any(|row| {
+            row.source_id == source
+                && (row.status != "available"
+                    || row.quality[0].status != "complete_for_scope"
+                    || row.quality[0].loss != Some(0))
+        });
+    let count = |n: u64, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
+    let mut scopes: Vec<Scope<'_>> = Vec::with_capacity(ROW_LIMIT);
+    let mut queue_count = 0;
+    for object in rep.exposure.objects.iter().filter(|row| {
+        row.origin_source == source
+            && row.object_class == "queue"
+            && row.namespace == "session_token"
+            && row.generation != 0
+    }) {
+        let token = object.object_token.as_str();
+        if let Some(duplicate) = scopes
+            .iter_mut()
+            .find(|row| row.token == token && row.generation == object.generation)
+        {
+            // Even a duplicate past the display cap voids that join.
+            duplicate.identity_usable = false;
+            continue;
+        }
+        if scopes.len() == ROW_LIMIT {
+            continue;
+        }
+        let queue = scopes
+            .iter()
+            .find(|row| row.token == token)
+            .map(|row| row.queue)
+            .unwrap_or_else(|| {
+                queue_count += 1;
+                queue_count
+            });
+        scopes.push(Scope {
+            token,
+            queue,
+            generation: object.generation,
+            identity_usable: !object.uncertainty.alias_unknown && !object.uncertainty.reuse_unknown,
+            partial: source_partial
+                || object.uncertainty.loss_unknown
+                || object.uncertainty.events_missed,
+            windows: 0,
+            calls: Some(0),
+        });
+    }
+    let mut unrepresented = 0;
+    for fact in rep.exposure_facts.iter().filter(|fact| {
+        fact.source_id == source
+            && fact.kind == "queue-use-window"
+            && fact.direction == "uses-unknown"
+    }) {
+        let scope = scopes.iter_mut().find(|row| {
+            row.identity_usable
+                && fact.semantics == "state"
+                && fact.object_token.present
+                && fact.object_token.value.as_deref() == Some(row.token)
+                && fact.generation == row.generation
+                && fact.quality[2].status == "complete_for_scope"
+                && fact.quality[2].loss == Some(0)
+        });
+        if let Some(scope) = scope {
+            scope.windows += 1;
+            scope.calls = scope
+                .calls
+                .and_then(|total| total.checked_add(fact.length_bytes));
+            scope.partial |= fact.quality[0].status != "complete_for_scope"
+                || fact.quality[0].loss != Some(0)
+                || fact.quality[4].status != "complete_for_scope";
+        } else {
+            unrepresented += 1;
+        }
+    }
+    let mut lines: Vec<_> = scopes
+        .iter()
+        .map(|row| {
+            let evidence = if !row.identity_usable {
+                "queue identity uncertain; use not attributed".to_string()
+            } else if row.windows == 0 {
+                "no retained use window".to_string()
+            } else {
+                let calls = row.calls.map_or_else(
+                    || "unknown observed use-hook calls (count overflow)".to_string(),
+                    |n| count(n, "observed use-hook call"),
+                );
+                format!("{}, {calls}", count(row.windows, "retained use window"))
+            };
+            let partial = if row.partial {
+                "; detail partial or loss unproven"
+            } else {
+                ""
+            };
+            format!(
+                "virtio queue scope {} generation {} (capture-local): {evidence}{partial}",
+                row.queue, row.generation,
+            )
+        })
+        .collect();
+    if total > scopes.len() as u64 {
+        lines.push(format!(
+            "virtio queue scope detail: {} not shown",
+            count(
+                total - scopes.len() as u64,
+                "additional retained generation row"
+            ),
+        ));
+    }
+    if unrepresented > 0 {
+        lines.push(format!(
+            "virtio queue scope detail: {} not represented in scope detail (unshown or unusable queue identity)",
+            count(unrepresented, "retained use window"),
+        ));
+    }
+    lines
+}
+
 /// Explain retained ordinary observations without treating wire slots as
 /// generic bytes or equating a quiet/partial capture with absent activity.
 /// The same bounded view is used by text, Markdown and replay top.
@@ -585,6 +717,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
             "no generations or use windows retained".to_string()
         };
         lines.push(format!("virtio queues: {queue_summary}"));
+        lines.extend(virtio_queue_scope_lines(rep, DMA, queues));
     }
     let buffer_facts = rep
         .exposure_facts
@@ -1476,6 +1609,109 @@ mod tests {
         assert!(
             render_compact(&overflow).contains("unknown observed use-hook calls (count overflow)")
         );
+    }
+
+    fn queue_scope_object(token: &str, generation: u64) -> ExposureObject {
+        ExposureObject {
+            object_token: token.to_string(),
+            generation,
+            object_class: "queue".to_string(),
+            origin_source: "dma-virtio-paths".to_string(),
+            ..ExposureObject::example()
+        }
+    }
+
+    fn queue_scope_use(
+        token: &str,
+        generation: u64,
+        calls: u64,
+    ) -> crate::model::exposure::ExposureFact {
+        use crate::model::exposure::ExposureFact;
+        let mut fact = ExposureFact::example("fixture-use", "dma-virtio-paths", 1);
+        fact.kind = "queue-use-window".to_string();
+        fact.direction = "uses-unknown".to_string();
+        fact.semantics = "state".to_string();
+        fact.object_token.value = Some(token.to_string());
+        fact.generation = generation;
+        fact.length_bytes = calls;
+        fact.offset = 69729341;
+        fact
+    }
+
+    #[test]
+    fn virtio_scope_detail_distinguishes_two_queues_and_reuse() {
+        let objects = vec![
+            queue_scope_object("sensitive-a", 1),
+            queue_scope_object("sensitive-b", 1),
+            queue_scope_object("sensitive-a", 2),
+        ];
+        let mut uncertain = queue_scope_use("sensitive-a", 2, 29);
+        uncertain.quality[2].status = "partial".to_string();
+        uncertain.quality[2].loss = None;
+        let mut unrelated = queue_scope_use("sensitive-b", 1, 108);
+        unrelated.source_id = "heap-dmabuf-objects".to_string();
+        let rep = Report {
+            exposure: SessionExposure {
+                objects,
+                ..Default::default()
+            },
+            exposure_facts: vec![
+                queue_scope_use("sensitive-a", 1, 3),
+                queue_scope_use("sensitive-b", 1, 11),
+                uncertain,
+                unrelated,
+            ],
+            exposure_facts_withheld: 1,
+            ..Default::default()
+        };
+        for result in [
+            render_text(&rep, ""),
+            super::super::markdown::render_markdown(&rep, ""),
+            render_compact(&rep),
+        ] {
+            let scoped = result
+                .lines()
+                .filter(|line| line.contains("virtio queue scope"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for want in [
+                "scope 1 generation 1 (capture-local): 1 retained use window, 3 observed use-hook calls",
+                "scope 2 generation 1 (capture-local): 1 retained use window, 11 observed use-hook calls",
+                "scope 1 generation 2 (capture-local): no retained use window",
+                "1 retained use window not represented in scope detail",
+            ] {
+                assert!(scoped.contains(want), "missing {want:?}: {scoped:?}");
+            }
+            assert!(result.contains("3 use windows, 43 observed use-hook calls"));
+            assert!(result.contains("additional exposure facts withheld"));
+            assert!(!scoped.contains("sensitive-"));
+            assert!(!scoped.contains("69729341"));
+            assert!(!scoped.contains("idle"));
+        }
+    }
+
+    #[test]
+    fn virtio_scope_detail_caps_rows_and_keeps_overflow_unknown() {
+        let objects = (1..=5)
+            .map(|n| queue_scope_object(&format!("synthetic-{n}"), 1))
+            .collect();
+        let rep = Report {
+            exposure: SessionExposure {
+                objects,
+                ..Default::default()
+            },
+            exposure_facts: vec![
+                queue_scope_use("synthetic-1", 1, u64::MAX),
+                queue_scope_use("synthetic-1", 1, 1),
+                queue_scope_use("synthetic-5", 1, 4),
+            ],
+            ..Default::default()
+        };
+        let observed = render_compact(&rep);
+        assert!(observed.contains("scope 1 generation 1 (capture-local): 2 retained use windows, unknown observed use-hook calls (count overflow)"));
+        assert!(!observed.contains("scope 5 generation 1"));
+        assert!(observed.contains("1 additional retained generation row not shown"));
+        assert!(observed.contains("1 retained use window not represented in scope detail"));
     }
 
     #[test]

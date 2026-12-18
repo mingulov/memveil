@@ -9,22 +9,32 @@ If `doctor` reports unavailable, keep the reason and do not interpret a
 missing capture as zero activity.
 
 To see both report forms without a guest or kernel attachment, replay the
-bundled [synthetic DMA and virtio capture](../examples/ordinary-dma-synthetic/)
-or [synthetic DMA-BUF capture](../examples/ordinary-buffers-synthetic/).
+bundled [synthetic DMA and virtio capture](../examples/ordinary-dma-synthetic/README.md)
+or [synthetic DMA-BUF capture](../examples/ordinary-buffers-synthetic/README.md).
 These separately sealed examples are authored metadata, not device results.
 
 ## Virtio and SWIOTLB
 
+From the extracted bundle, set the executable and profile paths:
+
 ```sh
 export PATH="$PWD/bin:$PATH"
 profiles="$PWD/profiles"
+```
+
+Check readiness:
+
+```sh
 memveil doctor --profiles-dir "$profiles" --capability attempt-trace,dma-paths
+```
+
+Record separate idle and active windows:
+
+```sh
 memveil record --profiles-dir "$profiles" --profile linux-7.0.14-x86-dma-ordinary \
   --capability attempt-trace,dma-paths --duration 20 --output dma-idle
 memveil record --profiles-dir "$profiles" --profile linux-7.0.14-x86-dma-ordinary \
   --capability attempt-trace,dma-paths --duration 20 --output dma-active
-memveil report --format text dma-idle
-memveil report --format markdown dma-active
 ```
 
 In the active run, use a second terminal and start a bounded ordinary
@@ -37,9 +47,21 @@ for the same device. Keep the same duration, device, and setup in the
 idle control. Record workload failure separately; buffered I/O or a
 file on a different device is not the same control.
 
+After both windows finish, render their results:
+
+```sh
+memveil report --format text dma-idle
+memveil report --format markdown dma-active
+```
+
 - A virtio queue generation can be retained without proved use. Use-hook
   calls combine observed add, completion, kick, and notify events, not
   I/O requests, bytes, or causal attribution to a process.
+  The report shows up to four retained generations by capture-local
+  queue number. A queue can have multiple generations. No retained use
+  window is not proof of idle; windows without a usable displayed
+  generation stay in the global retained counts. The queue numbers are
+  display labels, not device IDs or stable identifiers across captures.
 - `dma-paths` distinguishes mapping/allocation outcomes from observed
   unmap/free calls. Separately, `attempt-trace` counts SWIOTLB attempts;
   it does not count executed copies or prove successful DMA. Absence of
@@ -50,12 +72,17 @@ file on a different device is not the same control.
 
 ## Shared-buffer lifecycle
 
+Check readiness:
+
 ```sh
 memveil doctor --profiles-dir "$profiles" --capability shared-buffers
+```
+
+Record a workload window:
+
+```sh
 memveil record --profiles-dir "$profiles" --profile linux-7.0.14-x86-buffers-ordinary \
   --capability shared-buffers --duration 20 --output buffers-active
-memveil report --format text buffers-active
-memveil top buffers-active
 ```
 
 Use a system DMA heap and a workload which owns its buffers. The optional
@@ -65,6 +92,18 @@ control (`b6_hold w1`) and a buffer initially allocated before the window
 before its delayed use). The source-tree VM harness also exercises an
 importer attachment lifecycle. These fixtures are controls, not runtime
 dependencies of the packaged CLI.
+
+Render the recorded capture:
+
+```sh
+memveil report --format text buffers-active
+```
+
+Or replay it in the terminal:
+
+```sh
+memveil top buffers-active
+```
 
 Compare confirmed allocations, successful mappings, importer maps and
 final releases. A first holder's close is not a last-reference release;
