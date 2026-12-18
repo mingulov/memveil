@@ -12,8 +12,8 @@ From the extracted bundle:
 ```
 
 Look for the separate `tdx-conversions` and `tdx-ve-metadata` coverage rows and
-five retained exposure facts. The global verdict is partial; read the scoped
-source rows rather than treating an absent ordinary channel as a clean zero:
+five retained exposure facts. The ordinary bounce-attempt channel was not
+selected; its counts are unavailable, not zero. The global verdict is partial:
 
 - One share request/result pair, with native result `0`.
 - One restore request/result pair, with native result `-5`.
@@ -35,6 +35,4 @@ MEMVEIL_SYNTHETIC_TDX_EXAMPLE_OUT="$scratch/tdx" \
   tdx_capture_retains_requested_directions_and_separate_ve_source -- --exact
 ```
 
-A newly generated capture carries the executable's own version label. The
-checked-in sample was captured on the development line before the 0.4 version
-bump and keeps that writer label; it does not represent the 0.3.0 release.
+A newly generated capture carries the executable's own version label.
