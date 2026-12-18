@@ -8,6 +8,25 @@ use crate::model::event::Event;
 
 pub const MAX_BINS: usize = 128;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Attempts,
+    ExecutedCopy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Concentration {
+    pub lower_ns: u64,
+    pub upper_ns: u64,
+    pub from_ns: u64,
+    pub through_ns: u64,
+    pub retained_weight: u128,
+}
+
+fn extend(span: &mut Option<(u64, u64)>, time: u64) {
+    *span = Some(span.map_or((time, time), |(low, high)| (low.min(time), high.max(time))));
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bin {
     pub attempts: u64,
@@ -18,16 +37,34 @@ pub struct Bin {
     pub maps_ok: u64,
     pub maps_failed: u64,
     pub gap_markers: u64,
+    attempt_extent: Option<(u64, u64)>,
+    copy_extent: Option<(u64, u64)>,
 }
 
 impl Bin {
-    fn add(&mut self, e: &Event) {
+    fn weight(&self, family: Family) -> u128 {
+        match family {
+            Family::Attempts => u128::from(self.attempts),
+            Family::ExecutedCopy => self.outbound + self.inbound,
+        }
+    }
+    fn extent(&self, family: Family) -> Option<(u64, u64)> {
+        match family {
+            Family::Attempts => self.attempt_extent,
+            Family::ExecutedCopy => self.copy_extent,
+        }
+    }
+    fn add(&mut self, e: &Event, t: u64) {
         match e.kind.as_str() {
             "bounce_attempt" => {
+                extend(&mut self.attempt_extent, t);
                 self.attempts += 1;
                 self.requested += u128::from(e.bounce.requested_bytes);
             }
             "copy" => {
+                if e.copy.bytes > 0 {
+                    extend(&mut self.copy_extent, t);
+                }
                 self.copies += 1;
                 // The native reader validates this enum before calling us.
                 match e.copy.direction.as_str() {
@@ -87,8 +124,8 @@ impl Activity {
             return;
         }
         let i = (u128::from(t) * self.bins.len() as u128 / u128::from(self.duration)) as usize;
-        self.bins[i].add(event);
-        self.total.add(event);
+        self.bins[i].add(event, t);
+        self.total.add(event, t);
         if event.kind == "gap" && event.gap.channel == "detail" {
             let from = event.gap.window_start_ns.max(self.start);
             let until = event.gap.window_end_ns.min(self.start + self.duration);
@@ -116,6 +153,59 @@ impl Activity {
             })
             .collect()
     }
+    /// Bounds on the shortest time span containing at least 90% of the
+    /// retained weight. A coarse bin can cut through reality: its first
+    /// and last positive observations give a witnessed upper bound, not an
+    /// exact event duration. For each ending bin the latest possible starting
+    /// bin with sufficient mass gives a conservative lower bound via the
+    /// gap between the last candidate starting observation and the first
+    /// ending observation. Minimize the two bounds independently. This
+    /// requires O(bin count) time even for out-of-order input.
+    pub fn concentration(&self, family: Family) -> Option<Concentration> {
+        let total = self.total.weight(family);
+        if total == 0 {
+            return None;
+        }
+        let threshold = (total / 10) * 9 + ((total % 10) * 9).div_ceil(10);
+        let mut left = 0;
+        let mut running = 0;
+        let mut lower = u64::MAX;
+        let mut best: Option<Concentration> = None;
+        for (right, end) in self.bins.iter().enumerate() {
+            let Some((rmin, rmax)) = end.extent(family) else {
+                continue;
+            };
+            running += end.weight(family);
+            while left < right && running - self.bins[left].weight(family) >= threshold {
+                running -= self.bins[left].weight(family);
+                left += 1;
+            }
+            if running < threshold {
+                continue;
+            }
+            let (lmin, lmax) = self.bins[left]
+                .extent(family)
+                .expect("positive left edge of mass window");
+            lower = lower.min(rmin.saturating_sub(lmax));
+            let upper = rmax - lmin;
+            if best
+                .as_ref()
+                .is_none_or(|b| (upper, lmin) < (b.upper_ns, b.from_ns))
+            {
+                best = Some(Concentration {
+                    lower_ns: 0,
+                    upper_ns: upper,
+                    from_ns: lmin,
+                    through_ns: rmax,
+                    retained_weight: running,
+                });
+            }
+        }
+        best.map(|mut b| {
+            b.lower_ns = lower;
+            b
+        })
+    }
     /// Earliest retained maximum. With no positive mass there is no peak.
     pub fn peak(&self, metric: impl Fn(&Bin) -> u128) -> Option<usize> {
         let mut best = 0;
@@ -134,6 +224,67 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn concentration_bounds_contain_exact_sorted_weighted_span() {
+        // Independent, exhaustive exact search on short ordinary event streams.
+        for seed in 0..96u64 {
+            let count = 3 + (seed % 7) as usize;
+            let mut rows: Vec<_> = (0..count)
+                .map(|i| {
+                    (
+                        (i as u64 * 17 + seed * 3) % 29,
+                        1 + ((i as u64 * 7 + seed) % 11),
+                    )
+                })
+                .collect();
+            for n in [1, 2, 5, 11, 29] {
+                let mut a = Activity::new(0, 29, n).unwrap();
+                for &(t, w) in rows.iter().rev() {
+                    let mut e = Event {
+                        kind: "copy".into(),
+                        ts_ns: t,
+                        ..Default::default()
+                    };
+                    e.copy.direction = "original_to_bounce".into();
+                    e.copy.bytes = w;
+                    a.observe(&e);
+                }
+                let span = a.concentration(Family::ExecutedCopy).unwrap();
+                rows.sort_unstable();
+                let target = (rows.iter().map(|(_, w)| w).sum::<u64>() * 9).div_ceil(10);
+                let mut exact = u64::MAX;
+                for l in 0..rows.len() {
+                    let mut mass = 0u64;
+                    for &(t, w) in &rows[l..] {
+                        mass += w;
+                        if mass >= target {
+                            exact = exact.min(t - rows[l].0);
+                            break;
+                        }
+                    }
+                }
+                assert!(
+                    span.lower_ns <= exact && exact <= span.upper_ns,
+                    "seed={seed} n={n}: {:?}, exact={exact}",
+                    span
+                );
+                assert!(
+                    rows.iter()
+                        .filter(|(t, _)| *t >= span.from_ns && *t <= span.through_ns)
+                        .map(|(_, w)| w)
+                        .sum::<u64>()
+                        >= target
+                );
+                if n == 29 {
+                    assert_eq!(span.lower_ns, exact);
+                    assert_eq!(span.upper_ns, exact);
+                }
+            }
+        }
+        let empty = Activity::new(0, 10, 2).unwrap();
+        assert!(empty.concentration(Family::Attempts).is_none());
+    }
+
     #[test]
     fn scoped_gap_window_can_precede_marker_and_span_two_bins() {
         let mut a = Activity::new(100, 140, 4).unwrap();

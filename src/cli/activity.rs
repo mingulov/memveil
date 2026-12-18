@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Offline workload phase view. Outputs only after the native reader reaches
 //! checked EOF; a half-read or corrupt sealed capture cannot print early peaks.
-use crate::analysis::activity::{Activity, Bin, MAX_BINS};
+use crate::analysis::activity::{Activity, Bin, Family, MAX_BINS};
 use crate::capture::reader::{CaptureReader, default_limits, read_capture_os};
 use crate::cli::report::{EXIT_INTERNAL, EXIT_INVALID, write_stderr};
 use crate::platform::stdout::write_stdout;
@@ -69,6 +69,10 @@ impl<'a> View<'a> {
             b.gap_markers
         )
     }
+    fn concentration_json(&self, family: Family) -> String {
+        self.activity.concentration(family).map_or_else(||"null".to_string(),|b|
+            format!("{{\"lower_ns\":\"{}\",\"upper_ns\":\"{}\",\"witness_from_ns\":\"{}\",\"witness_through_ns\":\"{}\",\"witness_weight\":\"{}\"}}",b.lower_ns,b.upper_ns,b.from_ns,b.through_ns,b.retained_weight))
+    }
     fn json(&self) -> String {
         let a = self.activity;
         let s = &self.capture.session;
@@ -86,7 +90,7 @@ impl<'a> View<'a> {
         };
         let overlaps = a.detail_gap_overlap();
         let mut out = format!(
-            "{{\"format\":\"activity-v1\",\"basis\":\"retained-events\",\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":{},\"totals\":{{{}}},\"bins\":[",
+            "{{\"format\":\"activity-v1\",\"basis\":\"retained-events\",\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
             s.synthetic,
             self.integrity(),
             self.capture.commitment_verified,
@@ -98,6 +102,8 @@ impl<'a> View<'a> {
             opt(a.peak(|b| b.inbound + b.outbound)),
             active,
             a.unlocated_detail_gaps,
+            self.concentration_json(Family::Attempts),
+            self.concentration_json(Family::ExecutedCopy),
             self.json_values(&a.total)
         );
         for (i, b) in a.bins.iter().enumerate() {
@@ -153,6 +159,14 @@ impl<'a> View<'a> {
                 a.bins[i].inbound
             )
             .unwrap();
+        }
+        for (family, label) in [
+            (Family::Attempts, "attempts"),
+            (Family::ExecutedCopy, "executed copy bytes"),
+        ] {
+            if let Some(span) = a.concentration(family) {
+                writeln!(out,"Shortest span holding 90% of retained {label}: {}..{} ns; witness [{}..{}] ns from start contains {}.",span.lower_ns,span.upper_ns,span.from_ns,span.through_ns,span.retained_weight).unwrap();
+            }
         }
         let overlaps = a.detail_gap_overlap();
         writeln!(

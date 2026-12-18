@@ -35,6 +35,11 @@ fn historical_retained_burst_and_directional_copy_are_visible() {
     assert!(json.contains(r#""attempts":208,"requested_bytes":"34490","outbound_bytes":"35002","inbound_bytes":"24784""#));
     assert!(json.contains(r#""peak_attempt_bin":3,"peak_copy_bin":3"#));
     assert!(json.contains(r#""attempts":200,"requested_bytes":"19600","outbound_bytes":"19600","inbound_bytes":"23696""#));
+    // Independent exact sliding-window enumeration over 208 retained
+    // attempts and 412 copy records gives 66,629,694 and 12,620,531,934 ns.
+    // These bounded-memory ranges contain both exact answers.
+    assert!(json.contains(r#""attempts":{"lower_ns":"0","upper_ns":"77938414""#));
+    assert!(json.contains(r#""executed_copy_bytes":{"lower_ns":"10026249088","upper_ns":"12622171429""#));
     assert!(json.contains(r#""active_attempt_bins":4"#));
 }
 
