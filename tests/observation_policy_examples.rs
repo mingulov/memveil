@@ -85,3 +85,43 @@ fn help_distinguishes_explicit_snapshot_request_from_implicit_attempt_channel() 
         );
     }
 }
+
+#[test]
+fn positive_queue_finding_remains_proven_when_an_exception_is_incomplete() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let capture = root.join("examples/ordinary-dma-synthetic");
+    let policy = root.join("examples/policies/dma-queue-demo.json");
+    for (strict, code) in [(false, 0), (true, 5)] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_memveil"));
+        cmd.args(["report", "--format", "json", "--policy"])
+            .arg(&policy);
+        if strict {
+            cmd.arg("--strict");
+        }
+        let result = cmd.arg(&capture).output().unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let out = String::from_utf8(result.stdout).unwrap();
+        let proved = out
+            .lines()
+            .find(|line| line.contains("\"rule_id\": \"no-queue-use\""))
+            .unwrap();
+        let allowed = out
+            .lines()
+            .find(|line| line.contains("\"rule_id\": \"device-peer-permitted\""))
+            .unwrap();
+        assert!(proved.contains("\"result\": \"violates\"") && proved.contains("dmq-1-1-use"));
+        assert!(
+            allowed.contains("\"result\": \"inconclusive\"")
+                && allowed.contains("device-peer-permitted:observed-device-peer")
+        );
+        assert!(allowed.contains("\"detail_gaps\": [\"dma-virtio-paths\"]"));
+        assert!(
+            out.contains("\"synthetic\": true") && out.contains("\"commitment\": \"verified\"")
+        );
+    }
+}
