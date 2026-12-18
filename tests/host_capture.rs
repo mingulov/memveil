@@ -22,14 +22,14 @@ use memveil::capture::host::{
 use memveil::capture::live::LiveWriter;
 use memveil::capture::reader::{default_limits, read_capture};
 use memveil::model::host::HostSelection;
-use memveil::model::session::parse_session;
+use memveil::model::session::{MAX_OBJECT_STATE_EVIDENCE, parse_session};
 use memveil::platform::host_profile::{HOST_SNP_ID, HOST_TDX_ID, HostProfileBinding};
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
 use memveil_ebpf_common::{
     Host, MV_HT_FLAG_HAS_RESULT, MV_HT_FLAG_MATCHED, MV_HT_GHCB_USE, MV_HT_SOURCE_GHCB,
-    MV_HT_SOURCE_TDX_CONVERSIONS, MV_HT_SOURCE_TDX_VE, MV_HT_TDX_REQUEST, MV_HT_TDX_RESULT,
-    MV_HT_VE_OBSERVE,
+    MV_HT_SOURCE_TDX_CONVERSIONS, MV_HT_SOURCE_TDX_VE, MV_HT_SOURCE_VMBUS, MV_HT_TDX_REQUEST,
+    MV_HT_TDX_RESULT, MV_HT_VE_OBSERVE, MV_HT_VMBUS_OFFER, MV_HT_VMBUS_OPEN, MV_HT_VMBUS_RESCIND,
 };
 use std::path::PathBuf;
 
@@ -186,16 +186,23 @@ fn run_host<H: HostKernel>(
     readiness: HostReadiness,
     host: &mut H,
 ) -> PathBuf {
+    run_host_for(tag, loader, readiness, host, 1)
+}
+
+fn run_host_for<H: HostKernel>(
+    tag: &str,
+    loader: HostLoader,
+    readiness: HostReadiness,
+    host: &mut H,
+    duration_s: u64,
+) -> PathBuf {
     let dir = scratch(tag);
     let out = dir.join("cap");
     let cell = readiness.cell.clone();
     let profile = readiness.profile_id.clone();
-    let mut collector = Collector::new(host_config(
-        out.to_str().expect("utf-8"),
-        loader,
-        &cell,
-        &profile,
-    ));
+    let mut config = host_config(out.to_str().expect("utf-8"), loader, &cell, &profile);
+    config.duration_s = duration_s;
+    let mut collector = Collector::new(config);
     let mut clock = ScriptClock { now_ns: 1_000_000 };
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
@@ -512,6 +519,75 @@ fn tdx_capture_retains_requested_directions_and_separate_ve_source() {
     assert!(report.contains("[tdx-conversions] conversion-result native_rejection"));
     assert!(report.contains("[tdx-ve-metadata] exit-observe native_rejection"));
     assert!(report.contains("exposure objects (0)"));
+    std::fs::remove_dir_all(out.parent().expect("scratch parent")).expect("clean fixture");
+}
+
+#[test]
+fn busy_vmbus_lineage_replays_with_bounded_state_evidence_and_no_lost_facts() {
+    // All rows fit the host fact retention bound. It is the
+    // per-object reference list, not the capture, that must
+    // remain bounded while preserving the late release witness.
+    let count = MAX_OBJECT_STATE_EVIDENCE + 2;
+    let records = (0..count)
+        .map(|i| {
+            let (kind, aux) = if i == 0 {
+                (MV_HT_VMBUS_OFFER, 1)
+            } else if i + 1 == count {
+                (MV_HT_VMBUS_RESCIND, 2)
+            } else {
+                (MV_HT_VMBUS_OPEN, 3)
+            };
+            let ts = (i as u64 + 1) * 100;
+            Host {
+                kind,
+                aux,
+                flags: MV_HT_FLAG_HAS_RESULT,
+                source: MV_HT_SOURCE_VMBUS,
+                seq: i as u64 + 1,
+                entry_ns: ts,
+                exit_ns: ts,
+                token: 42,
+                generation: 1,
+                epoch: 9,
+                pages: 0,
+                result: 0,
+            }
+        })
+        .collect();
+    let mut counters = vec![0u64; HOST_VMBUS_COUNTERS];
+    counters[HT_VB_EMITTED] = count as u64;
+    let mut host = FixtureHost::new_relative(records, counters);
+    let out = run_host_for(
+        "vmbus-evidence",
+        HostLoader::Vmbus,
+        vmbus_ready(),
+        &mut host,
+        20,
+    );
+    let mut reader = read_capture(out.to_str().expect("UTF-8"), false, default_limits())
+        .expect("busy capture must remain readable");
+    assert_eq!(row(&reader.session, "vmbus-channels").status, "available");
+    assert_eq!(reader.session.exposure.objects.len(), 1);
+    let object = &reader.session.exposure.objects[0];
+    assert_eq!(object.lifecycle_status, "released");
+    assert_eq!(object.state_evidence.len(), MAX_OBJECT_STATE_EVIDENCE - 1);
+    assert!(!object.uncertainty.events_missed);
+    let mut total = 0;
+    let mut late = None;
+    while reader.has_more().expect("read cursor") {
+        let event = reader.next_event().expect("retained event");
+        assert!(event.has_fact);
+        total += 1;
+        if event.fact.kind == "channel-teardown" {
+            late = Some(event.fact.evidence_id);
+        }
+    }
+    assert_eq!(total, count, "links cap does not drop fact lines");
+    assert_eq!(
+        reader.session.exposure.objects[0].state_evidence.last(),
+        late.as_ref(),
+        "the release state retains its determining witness",
+    );
     std::fs::remove_dir_all(out.parent().expect("scratch parent")).expect("clean fixture");
 }
 
