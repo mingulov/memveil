@@ -31,7 +31,9 @@
 //! alone admits nothing.
 
 use super::collector::EXIT_REFUSAL;
+use super::journal_kernel::journal_attach_specs;
 use super::run::ZLIB as GUNZIP_LIB;
+use crate::bpf::attach::AttachKind;
 use crate::model::exposure::CAP_CONVERSION_JOURNAL;
 use crate::model::journal::{
     JOURNAL_ATTEMPTS_NOT_ADMITTED, JOURNAL_CALLERS_NOT_ADMITTED, JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
@@ -132,6 +134,24 @@ pub fn fix_for_discovery(failure: JournalDiscoveryFailure) -> String {
     }
 }
 
+/// Compare with the actual native catalogue, not just the object digest.
+/// Declaration order has no bearing on the loader's separate attach order.
+fn journal_inventory_matches(hooks: &[String]) -> bool {
+    let native = journal_attach_specs();
+    !native.is_empty()
+        && hooks.len() == native.len()
+        && native.iter().all(|spec| {
+            let kind = match spec.kind {
+                AttachKind::FEntry => "fentry",
+                AttachKind::FExit => "fexit",
+                AttachKind::Tracepoint => return false,
+            };
+            hooks
+                .iter()
+                .any(|hook| hook.split_once('/') == Some((kind, spec.target_a.as_str())))
+        })
+}
+
 /// Pure admission: selection plus bindings plus rebound evidence.
 ///
 /// Gate order is fixed: kernel eligibility first (the 6.11
@@ -139,7 +159,7 @@ pub fn fix_for_discovery(failure: JournalDiscoveryFailure) -> String {
 /// unknown-rule for unparseable releases), then the journal
 /// channel decides fully (provisional id and status, then
 /// source, config, BTF, object bindings, then the declared
-/// runtime technology against the rebound guest verdict)
+/// runtime technology and peer topology, then the native hook inventory)
 /// before the frozen model check decides the declared
 /// attempts/callers gates. Every binding must be present on
 /// both sides and equal; null bindings and unobservable
@@ -247,6 +267,12 @@ pub fn admit_journal(
         return refused(
             JOURNAL_PEER_TOPOLOGY_NOT_BOUND,
             "peer topology is not bound by the profile",
+        );
+    }
+    if !journal_inventory_matches(&binding.hooks) {
+        return refused(
+            JOURNAL_PROFILE_NOT_ADMITTED,
+            "declared journal hook inventory does not match the native producer",
         );
     }
     // Declared gates come from the frozen model check, not a
@@ -361,6 +387,14 @@ mod tests {
             architecture: "x86_64".to_string(),
             page_size: 4096,
             callers_admitted: true,
+            hooks: [
+                "fentry/set_memory_decrypted",
+                "fexit/set_memory_decrypted",
+                "fentry/set_memory_encrypted",
+                "fexit/set_memory_encrypted",
+            ]
+            .map(str::to_string)
+            .to_vec(),
             config_sha256: "aa".to_string(),
             btf_sha256: "bb".to_string(),
             object_sha256: "cc".to_string(),
@@ -397,6 +431,7 @@ mod tests {
             architecture: "x86_64".to_string(),
             page_size: 4096,
             callers_admitted: true,
+            hooks: Vec::new(),
             config_sha256: "aa".to_string(),
             btf_sha256: "bb".to_string(),
             object_sha256: "cc".to_string(),
@@ -751,6 +786,58 @@ mod tests {
                 "{leg} empty evidence admitted"
             );
         }
+    }
+
+    #[test]
+    fn journal_declared_hooks_must_match_native_inventory() {
+        use crate::platform::journal_profile::parse_journal_binding;
+
+        let snp =
+            include_str!("../../profiles/journal-candidates/linux-7.0.14-x86-journal-snp.json");
+        let tdx =
+            include_str!("../../profiles/journal-candidates/linux-7.0.14-x86-journal-tdx.json");
+        let check = |document: &str, guest: &str| {
+            let binding = parse_journal_binding(document.as_bytes()).expect("profile discovery");
+            // In-memory comparison only, not a live profile or a real environment.
+            let (_, mut evidence) = bound_pair();
+            evidence.config_sha256 = binding.config_sha256.clone();
+            evidence.btf_sha256 = binding.btf_sha256.clone();
+            evidence.object_sha256 = binding.object_sha256.clone();
+            evidence.guest_tech = guest.to_string();
+            admit_journal(journal_only(), false, &binding, &evidence)
+        };
+        let refused_hooks = |dispatch| match dispatch {
+            JournalDispatch::Refused(refusal) => {
+                assert_eq!(refusal.exit_code, EXIT_REFUSAL);
+                assert_eq!(refusal.reason, JOURNAL_PROFILE_NOT_ADMITTED);
+                assert!(refusal.fix.contains("hook inventory"), "{}", refusal.fix);
+            }
+            JournalDispatch::Ready(_) => panic!("incompatible hook inventory admitted"),
+        };
+        assert!(matches!(check(snp, "snp"), JournalDispatch::Ready(_)));
+        let reordered = snp
+            .replace("fentry/set_memory_decrypted", "temporary")
+            .replace("fexit/set_memory_decrypted", "fentry/set_memory_decrypted")
+            .replace("temporary", "fexit/set_memory_decrypted");
+        assert!(matches!(
+            check(&reordered, "snp"),
+            JournalDispatch::Ready(_)
+        ));
+        refused_hooks(check(
+            &snp.replace("fentry/set_memory_decrypted", "fexit/set_memory_decrypted"),
+            "snp",
+        ));
+        refused_hooks(check(
+            &snp.replace("    \"fentry/set_memory_decrypted\",\n", ""),
+            "snp",
+        ));
+        // Both candidate files are still parseable; incompatible enrollment cannot
+        // be treated as compatible merely because hypothetical bindings match.
+        let bound_tdx = tdx
+            .replace("\"config_sha256\": null", "\"config_sha256\": \"aa\"")
+            .replace("\"btf_sha256\": null", "\"btf_sha256\": \"bb\"")
+            .replace("\"object_sha256\": null", "\"object_sha256\": \"cc\"");
+        refused_hooks(check(&bound_tdx, "tdx"));
     }
 
     #[test]
