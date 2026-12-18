@@ -2277,7 +2277,32 @@ fn assess_doctor_inner(
             }
         }
     }
+    // Record always checks this passive, host-local clock invariant before
+    // starting collection.  Keep fixture assessments independent of the
+    // machine running them, and preserve a more specific existing refusal.
+    if out.origin == "live" && (out.verdict == "ready" || out.verdict == "ready-load-unchecked") {
+        let timens = crate::platform::clock::check_timens_live();
+        apply_record_clock_preflight(&mut out, &timens);
+    }
     out
+}
+
+fn apply_record_clock_preflight(
+    out: &mut DoctorReport2,
+    timens: &crate::platform::clock::TimensOut,
+) {
+    if out.origin != "live" || (out.verdict != "ready" && out.verdict != "ready-load-unchecked") {
+        return;
+    }
+    let reason = if !timens.ok {
+        "time namespace unverifiable"
+    } else if timens.offset {
+        "time namespace offset present"
+    } else {
+        return;
+    };
+    out.verdict = "unavailable".to_string();
+    out.summary = format!("unavailable: {reason}");
 }
 
 /// Most swap-branch notes per report; more collapse into one truncation note.
@@ -5687,6 +5712,63 @@ mod tests {
             "ready line missing: {:?}",
             rep.caps[0]
         );
+    }
+
+    #[test]
+    fn doctor_record_clock_preflight_matches_record_without_changing_capability_evidence() {
+        use crate::platform::clock::TimensOut;
+        let opts = doctor2_opts(
+            fx("ordinary-7.0-notracing"),
+            profiles_dir(),
+            "mapping-inventory",
+            &elf("ok.o"),
+            &elf("lc-ok.o"),
+            &elf("cp-ok.o"),
+        );
+        let mut ready = assess_doctor(&opts);
+        assert_eq!(ready.verdict, "ready-load-unchecked");
+        ready.origin = "live".to_string();
+        let clean = TimensOut {
+            ok: true,
+            offset: false,
+            message: String::new(),
+        };
+        let absent = TimensOut {
+            ok: false,
+            offset: false,
+            message: "not available".to_string(),
+        };
+        let offset = TimensOut {
+            ok: true,
+            offset: true,
+            message: String::new(),
+        };
+        let mut result = ready.clone();
+        super::apply_record_clock_preflight(&mut result, &clean);
+        assert_eq!(result, ready);
+        for (clock, reason) in [
+            (&absent, "time namespace unverifiable"),
+            (&offset, "time namespace offset present"),
+        ] {
+            let mut result = ready.clone();
+            super::apply_record_clock_preflight(&mut result, clock);
+            assert_eq!(result.verdict, "unavailable");
+            assert_eq!(result.summary, format!("unavailable: {reason}"));
+            assert_eq!(result.caps, ready.caps);
+            assert!(render_doctor_json2(&result).contains(reason));
+            assert!(render_doctor_text2(&result).contains(reason));
+        }
+        let mut fixture = ready.clone();
+        fixture.origin = "fixture".to_string();
+        let before = fixture.clone();
+        super::apply_record_clock_preflight(&mut fixture, &absent);
+        assert_eq!(fixture, before);
+        let mut refused = ready;
+        refused.verdict = "unavailable".to_string();
+        refused.summary = "unavailable: unrelated refusal".to_string();
+        let before = refused.clone();
+        super::apply_record_clock_preflight(&mut refused, &absent);
+        assert_eq!(refused, before);
     }
 
     #[test]
