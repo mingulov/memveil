@@ -450,8 +450,9 @@ explicit --profile that fails binding (or the live
 check) refuses. Diagnostics go to stderr.
 
 --capability selects extra channels as a comma-separated
-list without spaces (default: attempt-trace, which is
-implicitly included for ordinary channels). Journal-only uses no attempts.
+list without spaces (default: attempt-trace).
+Only mapping-lifecycle and copy-actual imply attempt-trace.
+Snapshot and journal channels do not add attempt tracing.
 mapping-lifecycle uses --lc-object
 and copy-actual uses --cp-object when given, else the
 embedded object for that channel; the winning profile
@@ -563,7 +564,7 @@ fingerprints. See docs/support.md.
        [--interval DURATION] [--device NAME]
        [--strict] [--compact] [--full] [--long-lived-after DURATION]
 
-Ordinary live channels implicitly include attempt-trace.
+Only mapping-lifecycle and copy-actual imply attempt-trace.
 Journal-only uses no attempts and rejects --device.
 Journal callers are off by default; provisional profiles refuse.
 
@@ -718,8 +719,9 @@ Receipts never claim
 validated. Diagnostics go to stderr.
 
 --capability selects channels as a comma-separated
-list without spaces (default: attempt-trace, which is
-implicitly included for ordinary channels). Journal-only uses no attempts.
+list without spaces (default: attempt-trace).
+Only mapping-lifecycle and copy-actual imply attempt-trace.
+Snapshot and journal channels do not add attempt tracing.
 mapping-lifecycle needs
 --lc-object and copy-actual needs --cp-object when
 those channels are wanted, else the run refuses

@@ -1,6 +1,43 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Exposure exercise examples (ordinary, provisional build)
 
+## Run these policies on a 0.4 capture
+
+The procedures and receipts below describe a specific **historical 0.2.0
+exercise**. They are not the current capability list. The five authored
+policy files remain useful templates. Each has the literal profile ID
+`pinned-at-execution`: MemVeil deliberately refuses it with exit 2 if
+the capture has a different profile. Choose the exact profile required
+by your experiment before collecting; do not broaden a policy or repin
+a failed real run to manufacture a match.
+
+Here is a repeatable, hardware-free example from the unpacked bundle.
+The included [synthetic reference](../observations-compare/README.md)
+was authored with the profile `prof-1`. Copy the templates into a fresh
+directory and substitute **only that known fixture profile**. The capture
+and published source policies remain unchanged:
+
+```sh
+dir=$(mktemp -d)
+for name in healthy-sharing seeded-sharing cleanup-quarantine pre-attach-baseline incomplete-observation; do
+  sed 's/"pinned-at-execution"/"prof-1"/' "examples/exposure/$name/policy.json" > "$dir/$name.json"
+  ./bin/memveil report --policy "$dir/$name.json" --format json examples/observations-compare/reference
+done
+```
+
+All five commands exit 0 because the requested evaluation finished.
+None declares the fixture compliant: healthy-sharing, seeded-sharing,
+cleanup-quarantine, and incomplete-observation each report `unavailable`
+for a missing source. Pre-attach-baseline reports `inconclusive` because
+its required detail is incomplete. Add `--strict` to any of these five
+commands and it exits 4. In a separately measured complete setting an
+actual policy violation is reported even without `--strict`; strict mode
+returns 5 for a proved violation. Preserve the source windows and the
+per-rule result when reporting it.
+
+## Historical ordinary guest exercise
+
+
 > Confusion-risk banner: ordinary exercise on a provisional
 > build. Ordinary evidence never qualifies a
 > confidential-guest claim. No confidential example exists
@@ -51,7 +88,7 @@ call `<bundle-root>`.
 
 Every coverage request below links to its exercise case
 or to an explicit blocker. No row is silently skipped.
-Current builds serve none of these requests yet: the
+The historical exercise build served none of these requests: the
 seven planned ids parse and refuse without a record
 channel (exit 3),
 `conversion-observe` refuses without a record channel
