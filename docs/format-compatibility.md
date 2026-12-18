@@ -91,7 +91,7 @@ normative validation artifacts. `record` does not produce
 journal captures: no admitted journal profile ships, and
 provisional journal profiles refuse with exit 3.
 
-Product 0.3.0 is the hardened ordinary-Linux preview; the
+Product 0.4.0 is the hardened ordinary-Linux preview; the
 journal and real-SNP qualification target stays a later,
 unnumbered release. Neither statement is a qualification
 receipt. Wider security families moved to the 0.4.0

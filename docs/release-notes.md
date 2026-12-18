@@ -1,23 +1,24 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil 0.3.0 release notes (development bundle)
+# MemVeil 0.4.0 release notes (candidate)
 
-Status: **attempt/lifecycle/copy/census/mapping development
-preview**. The version names development bytes and schema
-compatibility, not a qualified full release. The [capability
-table](support.md#capabilities-by-mode) is the support contract
-for shipping collection, offline analysis, and laboratory work.
+0.4.0 adds guest-side observation channels and offline comparisons. This
+is a development candidate, not an announcement of a published release.
 
-0.3.0 adds census and mapping-inventory exposure channels on the
-shared 0.3.0 fact envelope: hookless sweep/scan collection from
-6.0 up with no hook or BTF requirement, exposure-only runs that
-attach nothing, and report rendering of the new evidence.
-Unwired capability ids (exposure-context, dma-paths,
-shared-buffers, object-lifetimes, host-interfaces) refuse
-honestly with exit 3; full compare and `--policy` stay planned
-for 0.4.0. The 0.2.0 notes below stay as the history of that
-prerelease.
+| What changed since 0.3.0 | What the observation can establish | What it cannot establish |
+|---|---|---|
+| DMA paths and shared buffers | Distinguish observed DMA operations, virtio queue use, buffer creation and release on a matching ordinary guest. Ambiguous overlapping allocation identities are withheld. | A visible queue is not proof of traffic. DMA-BUF identity is not proof of shared origin. |
+| Census, inventory and context | Preserve measured pool, mapping and registered-device counts. Resample guest controls; keep missing reads, missed ticks and unmeasured sources explicit. | Zero registered DAX devices is not a DAX-support verdict. Point samples do not prove absence across the window. |
+| Journal, object lifetimes and guest interfaces | On specifically admitted configurations record source-scoped request/result and lifecycle evidence; replay existing captures without a device. | An observed wrapper return or guest-reported mode is not evidence of host access, encryption or successful re-privatization. |
+| Offline compare and policy | Bind each side to an explicit workload, role and epoch; evaluate a scoped policy over verified evidence. A close-scan fact can now bind without editing or resealing its timestamps. | A refused comparison has no numeric delta. Missing evidence is not policy compliance. |
 
-## What this bundle contains (0.3.0)
+The hardened 0.4.0 ordinary-Linux candidate retains the earlier attempt,
+mapping-lifecycle, copy and pool channels. The [support table](support.md)
+distinguishes candidate paths, admission requirements and platform limits.
+An older trace replay proves reader compatibility, not a new live run.
+
+## Earlier releases
+
+### What 0.3.0 contained
 
 - Everything in the 0.2.0 bundle: SWIOTLB bounce-attempt capture,
   mapping lifetimes, executed copies, pool samples, offline

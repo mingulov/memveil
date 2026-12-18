@@ -1,12 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
-Releases are `vX.Y.Z` git tags with GitHub
-Releases carrying the bundle, `.deb`, `.rpm`,
-SBOM, checksums, and collected payload manifest
-(see [releasing](RELEASING.md)). Entries name
-user-visible changes only; commit history has
-the rest.
+## 0.4.0 development candidate (not published)
+
+See [0.4.0 release notes](docs/release-notes.md) for user-visible observations,
+offline comparison and policy workflows, and the difference between exercised
+and hardware-dependent paths. The current [release workflow](RELEASING.md)
+describes the candidate artifacts.
 
 ## v0.2.0 -- 2026-11-23
 

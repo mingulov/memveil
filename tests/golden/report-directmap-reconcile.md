@@ -5,7 +5,7 @@
 - summary pool: used 0 bytes of 64 MiB (67108864 bytes) capacity
 - summary scope: proves nothing (attempts uncounted); does not prove bouncing occurred, bytes moved, or DMA ran
 - synthetic: no
-- engine: memveil-0.3.0
+- engine: memveil-0.4.0
 - integrity: verified (verified bytes=10901, events=26); literal capture bytes match SHA-256; no authenticity claim; commitment=absent
 - verdict: partial_unknown_loss (loss >=0.00%, 0 delivered)
 - window: [1573262255,26750788389)
