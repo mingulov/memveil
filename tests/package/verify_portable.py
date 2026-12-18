@@ -95,13 +95,43 @@ def verify_hookless(bundle):
         require(report.returncode == 0, f"hookless report: unexpected exit {report.returncode}")
         doc = json.loads(report.stdout)
         require(doc["integrity"]["status"] == "verified", "hookless report did not verify event integrity")
+        session = json.loads((capture / "session.json").read_bytes())
+        require(session["capture"]["finalized"], "hookless capture did not finalize")
+        exposure = session["exposure"]
+        sources = exposure["sources"]
+        require({"mapping-inventory", "exposure-context"} <= {row["capability"] for row in sources},
+                "hookless capture lacks either of its requested source rows")
+        events = int(doc["integrity"]["verified_events"])
+        samples = len(exposure.get("baseline_samples", []))
+        require(events > 0 or samples > 0, "hookless capture retained no events or baseline samples")
         authored = bundle / "examples/exposure/incomplete-observation/policy.json"
         policy = run("report", "--format", "json", "--policy", authored, capture)
-        require(policy.returncode == 0, f"hookless policy: unexpected exit {policy.returncode}")
-        outcomes = {r["result"] for r in json.loads(policy.stdout)["policy_results"]}
-        require(bool(outcomes) and outcomes <= {"unavailable", "inconclusive"},
-                "the intentionally missing policy sources must not become a positive finding")
-        print(f"hookless record: finalized, integrity verified; policy={','.join(sorted(outcomes))}")
+        policy_scope = json.loads(authored.read_bytes())["applies_to"]
+        result = ""
+        if policy.returncode == 2:
+            # This example explicitly asks an author to pin a real profile.
+            # Its placeholder is not a wildcard; real runner data must not
+            # be repinned to make the policy pass. Classify just this refusal.
+            if (policy_scope.get("profile") == "pinned-at-execution" and not policy.stdout
+                    and b"cannot evaluate policy: profile mismatch:" in policy.stderr
+                    and b"'pinned-at-execution'" in policy.stderr):
+                result = "refused: authored profile was not bound to this run (exit 2)"
+            else:
+                category = next((name for needle, name in (
+                    (b"snapshot unverified:", "snapshot-unverified"),
+                    (b"snapshot exposure:", "snapshot-exposure"),
+                    (b"invalid policy:", "invalid-policy"),
+                    (b"platform mismatch:", "platform-mismatch"),
+                ) if needle in policy.stderr), "other")
+                raise ValueError(f"hookless policy: unexpected refusal category {category}")
+        else:
+            require(policy.returncode == 0, f"hookless policy: unexpected exit {policy.returncode}")
+            outcomes = {r["result"] for r in json.loads(policy.stdout)["policy_results"]}
+            require(bool(outcomes) and outcomes <= {"unavailable", "inconclusive"},
+                    "the intentionally missing policy sources must not become a positive finding")
+            result = ",".join(sorted(outcomes))
+        print(f"hookless record: finalized, integrity verified; {len(sources)} source rows, "
+              f"{events} events, {samples} baseline samples; policy={result}")
 
 
 def main():
