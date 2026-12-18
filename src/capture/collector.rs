@@ -6771,6 +6771,7 @@ impl Collector {
                 samples: Vec::new(),
                 skipped: 4,
                 skipped_controls: vec!["swap", "dump", "hibernation", "module"],
+                missing_controls: Vec::new(),
                 dropped: 0,
                 bounded: false,
             },
@@ -6781,6 +6782,7 @@ impl Collector {
             samples: outcome.samples,
             skipped: outcome.skipped,
             skipped_controls: outcome.skipped_controls,
+            missing_controls: outcome.missing_controls,
             dropped: outcome.dropped,
             bounded: outcome.bounded,
         }
@@ -12834,6 +12836,7 @@ mod tests {
             samples: outcome.samples,
             skipped: outcome.skipped,
             skipped_controls: outcome.skipped_controls,
+            missing_controls: outcome.missing_controls,
             dropped: outcome.dropped,
             bounded: outcome.bounded,
         };
@@ -12990,6 +12993,7 @@ mod tests {
                 samples: Vec::new(),
                 skipped: 0,
                 skipped_controls: Vec::new(),
+                missing_controls: Vec::new(),
                 dropped: 0,
                 bounded: false,
             });
@@ -13138,6 +13142,7 @@ mod tests {
             samples: outcome.samples,
             skipped: outcome.skipped,
             skipped_controls: outcome.skipped_controls,
+            missing_controls: outcome.missing_controls,
             dropped: outcome.dropped,
             bounded: outcome.bounded,
         };

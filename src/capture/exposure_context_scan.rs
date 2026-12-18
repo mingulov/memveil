@@ -54,8 +54,9 @@ pub const MAX_TICK_SAMPLES: usize = 67;
 pub const MAX_CONTEXT_SAMPLES: usize = 4096;
 /// Fixed counters on the context resample count sample
 /// beside gap boundaries: four per-control fact counts,
-/// usable facts, gap intervals, gap ticks.
-pub const CONTEXT_FIXED_COUNTERS: usize = 7;
+/// usable facts, gap intervals, gap ticks, plus up to
+/// four per-control missing-source counters.
+pub const CONTEXT_FIXED_COUNTERS: usize = 11;
 /// Most gap spans the resample may persist: every span
 /// needs its from/to boundary counters within the
 /// session replay bound, so the collector stops bounded
@@ -140,6 +141,9 @@ pub struct TickOutcome {
     pub skipped: u64,
     /// Skipped controls by name, in emission order.
     pub skipped_controls: Vec<&'static str>,
+    /// Controls whose source path is absent in this view.
+    /// Absence alone does not establish kernel support.
+    pub missing_controls: Vec<&'static str>,
     /// Swap rows held out past the per-tick cap.
     pub dropped: u64,
     /// True when the per-tick cap held rows out.
@@ -160,6 +164,9 @@ pub struct TickRecord {
     pub skipped: u64,
     /// Skipped controls by name, in emission order.
     pub skipped_controls: Vec<&'static str>,
+    /// Controls whose source path is absent in this view.
+    /// Absence alone does not establish kernel support.
+    pub missing_controls: Vec<&'static str>,
     /// Swap rows held out past the per-tick cap.
     pub dropped: u64,
     /// True when the per-tick cap held rows out.
@@ -213,6 +220,8 @@ pub struct ContextScan {
     pub residual: &'static str,
     /// (swap, dump, hibernation, module) fact counts.
     pub counts: (u64, u64, u64, u64),
+    /// Number of ticks with an absent source for each live control.
+    pub missing_counts: [u64; 4],
     /// Facts with an observed (usable) control value;
     /// denied and unsupported facts observe unknowns,
     /// and so do observed singletons whose mode stays
@@ -353,11 +362,11 @@ fn bracketed(text: &str) -> Option<String> {
 }
 
 /// One singleton classification: observed detail,
-/// denied, unsupported, or skipped for the tick.
+/// denied, missing from the view, or skipped for the tick.
 enum Class {
     Observed(Vec<(String, String)>),
     Denied,
-    Unsupported,
+    Missing,
     Skip,
 }
 
@@ -384,15 +393,9 @@ fn emit(out: &mut TickOutcome, tick: u64, ordinal: &mut u64, control: &'static s
             });
             *ordinal += 1;
         }
-        Class::Unsupported => {
-            out.samples.push(BuiltSample {
-                sample_id: format!("{control}-{tick}-{ordinal}"),
-                tick,
-                control,
-                native: -22,
-                detail: Vec::new(),
-            });
-            *ordinal += 1;
+        Class::Missing => {
+            out.skipped_controls.push(control);
+            out.missing_controls.push(control);
         }
         Class::Skip => {
             out.skipped += 1;
@@ -419,7 +422,7 @@ fn as_present(read: &SourceRead<String>) -> Option<&str> {
 /// Classify the dump control: idle or locked-down reads
 /// strict, an armed and unlocked image reads permissive.
 /// A denied file denies the control; an absent image
-/// file means no such facility; failed or malformed
+/// file is missing from the view; failed or malformed
 /// reads skip the tick. The reservation size corroborates
 /// an armed image only (an armed image with no
 /// reservation is contradictory); an absent size file
@@ -433,7 +436,7 @@ fn dump_class(inputs: &ContextInputs) -> Class {
         return Class::Denied;
     }
     if inputs.crash_loaded == SourceRead::Absent {
-        return Class::Unsupported;
+        return Class::Missing;
     }
     if is_failed(&inputs.crash_loaded)
         || is_failed(&inputs.crash_size)
@@ -482,14 +485,14 @@ fn dump_class(inputs: &ContextInputs) -> Class {
 /// when the state names the exact `disk` word and the
 /// selected bracketed method can sleep. A denied file
 /// denies the control; an absent file means no such
-/// facility; failed or malformed reads skip the tick.
+/// source in this view; failed or malformed reads skip the tick.
 /// Unknown future methods stay unknown, never refused.
 fn hibernation_class(inputs: &ContextInputs) -> Class {
     if is_denied(&inputs.power_state) || is_denied(&inputs.power_disk) {
         return Class::Denied;
     }
     if inputs.power_state == SourceRead::Absent || inputs.power_disk == SourceRead::Absent {
-        return Class::Unsupported;
+        return Class::Missing;
     }
     if is_failed(&inputs.power_state) || is_failed(&inputs.power_disk) {
         return Class::Skip;
@@ -524,7 +527,7 @@ fn hibernation_class(inputs: &ContextInputs) -> Class {
 /// signatures enforced reads strict; open loading
 /// without enforcement reads permissive. A denied file
 /// denies the control; both files absent means no
-/// module-control surface; failed or malformed reads
+/// module-control source in this view; failed or malformed reads
 /// skip the tick. Half-observed controls stay unknown:
 /// open loading with unobserved enforcement (and the
 /// reverse) proves neither posture.
@@ -533,7 +536,7 @@ fn module_class(inputs: &ContextInputs) -> Class {
         return Class::Denied;
     }
     if inputs.modules_disabled == SourceRead::Absent && inputs.sig_enforce == SourceRead::Absent {
-        return Class::Unsupported;
+        return Class::Missing;
     }
     if is_failed(&inputs.modules_disabled) || is_failed(&inputs.sig_enforce) {
         return Class::Skip;
@@ -604,6 +607,7 @@ pub fn classify_tick(inputs: &ContextInputs, tick: u64) -> TickOutcome {
         samples: Vec::new(),
         skipped: 0,
         skipped_controls: Vec::new(),
+        missing_controls: Vec::new(),
         dropped: 0,
         bounded: false,
     };
@@ -643,7 +647,7 @@ pub fn classify_tick(inputs: &ContextInputs, tick: u64) -> TickOutcome {
             }
         }
         SourceRead::Denied => emit(&mut out, tick, &mut ordinal, "swap", Class::Denied),
-        SourceRead::Absent => emit(&mut out, tick, &mut ordinal, "swap", Class::Unsupported),
+        SourceRead::Absent => emit(&mut out, tick, &mut ordinal, "swap", Class::Missing),
         SourceRead::Failed | SourceRead::Capped => {
             out.skipped += 1;
             out.skipped_controls.push("swap");
@@ -942,10 +946,17 @@ pub fn scan_ticks(
     let mut refused: u64 = 0;
     let mut bounded = outer_bounded;
     let mut tick_ts = Vec::with_capacity(records.len());
+    let mut missing_counts = [0u64; 4];
     for record in records {
+        for (index, control) in LIVE_CONTROLS.iter().enumerate() {
+            if record.missing_controls.contains(control) {
+                missing_counts[index] = missing_counts[index].saturating_add(1);
+            }
+        }
         visited = visited
             .saturating_add(record.samples.len() as u64)
             .saturating_add(record.skipped)
+            .saturating_add(record.missing_controls.len() as u64)
             .saturating_add(record.dropped);
         refused = refused
             .saturating_add(record.skipped)
@@ -983,11 +994,16 @@ pub fn scan_ticks(
     // tail with no following covered tick counts in
     // refused loss instead of a span.
     let gaps = derive_gaps(records);
-    if gaps.len() > MAX_CONTEXT_GAPS {
+    // Reserve only counters actually emitted by this scan.
+    // The collector uses the more conservative constant to
+    // leave room for missing sources on a later close tick.
+    let actual_fixed = 7 + missing_counts.iter().filter(|count| **count > 0).count();
+    let replay_gaps = (MAX_SAMPLE_COUNTS - actual_fixed) / 2;
+    if gaps.len() > replay_gaps {
         return Err(format!(
             "gap spans {} exceed the replay bound {}",
             gaps.len(),
-            MAX_CONTEXT_GAPS
+            replay_gaps
         ));
     }
     let gap_intervals = gaps.len() as u64;
@@ -1008,6 +1024,7 @@ pub fn scan_ticks(
         status: "partial",
         residual,
         counts,
+        missing_counts,
         usable,
         gap_intervals,
         gap_ticks,
@@ -1102,6 +1119,14 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
         ("gap-intervals".to_string(), scan.gap_intervals),
         ("gap-ticks".to_string(), scan.gap_ticks),
     ];
+    for (index, control) in LIVE_CONTROLS.iter().enumerate() {
+        if scan.missing_counts[index] > 0 {
+            counts.push((
+                format!("missing-{control}-ticks"),
+                scan.missing_counts[index],
+            ));
+        }
+    }
     for control in LIVE_CONTROLS {
         for (index, gap) in scan
             .gaps
