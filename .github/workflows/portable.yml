@@ -57,7 +57,6 @@ jobs:
       - name: Check the relocated and lone executable
         env:
           VERSION: ${{ needs.build.outputs.version }}
-          OWN_PR: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
           asset="memveil-$VERSION-linux-x86_64-musl"
@@ -80,11 +79,19 @@ jobs:
           qemu-x86_64 -cpu qemu64 "$scratch/empty/memveil" report --format json "$scratch/relocated/examples/real-capture" |
             python3 -c 'import json,sys; assert json.load(sys.stdin)["verdict"]["delivered"] == "30"'
           python3 tests/package/verify_portable.py "$scratch/relocated"
-          if [ "$OWN_PR" = true ]; then
-            python3 tests/package/verify_portable.py "$scratch/relocated" --hookless-only
-          fi
           for image in almalinux:9 debian:trixie-slim; do
             docker pull "$image"
             docker image inspect "$image" --format '{{index .RepoDigests 0}}'
             python3 tests/package/verify_portable.py "$scratch/relocated" --image "$image"
           done
+      - name: Observe the runner without BPF attachment
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          asset="memveil-$VERSION-linux-x86_64-musl"
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          tar -xzf "dist/downloaded/$asset.tar.gz" -C "$scratch" --strip-components=1
+          python3 tests/package/verify_portable.py "$scratch" --hookless-only
