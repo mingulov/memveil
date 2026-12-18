@@ -734,7 +734,7 @@ fn journal_unmatched_exits_stay_apart() {
     let generated = dir.join("report.json");
     std::fs::write(&generated, &out.stdout).expect("stage generated JSON");
     assert_schema_valid(&generated);
-    let timing = run_report_dir(&dir, &["--format", "journal-timing"]);
+    let timing = run_report_dir(&dir, &["--format", "conversion-timing"]);
     assert_eq!(timing.status.code(), Some(0));
     let timing = String::from_utf8_lossy(&timing.stdout);
     assert!(timing.contains("\"matched_operations\":\"1\""));

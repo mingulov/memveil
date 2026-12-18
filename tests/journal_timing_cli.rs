@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 
 fn report(dir: &str, extra: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_memveil"))
-        .args(["report", "--format", "journal-timing"])
+        .args(["report", "--format", "conversion-timing"])
         .args(extra)
         .arg(dir)
         .output()
@@ -20,7 +20,7 @@ fn output(out: Output, exit: i32) -> String {
 #[test]
 fn verified_matched_wrapper_timing_is_not_a_state_measurement() {
     let body = output(report("tests/fixtures/journal/success", &[]), 0);
-    assert!(body.contains("\"kind\":\"journal-timing\""));
+    assert!(body.contains("\"kind\":\"conversion-timing\""));
     assert!(body.contains("\"experimental\":true"));
     assert!(body.contains("\"synthetic\":true"));
     assert!(body.contains("\"integrity\":\"verified\""));

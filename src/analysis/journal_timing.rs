@@ -56,7 +56,7 @@ fn bounds(index: usize) -> (u64, u64) {
 }
 
 impl Distribution {
-    fn observe(&mut self, ns: u64) {
+    pub(crate) fn observe(&mut self, ns: u64) {
         self.buckets[bucket(ns)] += 1;
         self.samples += 1;
         self.min = self.min.min(ns);

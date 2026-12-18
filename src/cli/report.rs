@@ -16,6 +16,7 @@ use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
 use crate::analysis::exposure_policy::{EvalInput, Evaluation, evaluate, strict_exit};
 use crate::analysis::journal_conversions::{JournalAnalyzer, apply_journal_checkpoint};
+use crate::analysis::lifetime_timing::LifetimeTiming;
 use crate::capture::exposure_records::snapshot_json;
 use crate::capture::reader::{
     CaptureReader, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
@@ -27,7 +28,7 @@ use crate::model::policy::validate_policy;
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::platform::policy_reader::read_policy_file;
 use crate::platform::stdout::write_stdout;
-use crate::render::journal_timing::{JOURNAL_TIMING_FORMAT, render as render_journal_timing};
+use crate::render::journal_timing::{CONVERSION_TIMING_FORMAT, render as render_conversion_timing};
 use crate::render::json::render_journal_json;
 use crate::render::markdown::render_journal_markdown;
 use crate::render::render::render;
@@ -95,7 +96,7 @@ pub fn check_rendered_size(text: &str, limit: usize) -> Result<(), CliError> {
 /// Parsed report arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportOptions {
-    /// Output format: text, json, markdown, or opt-in journal timing.
+    /// Output format: text, json, markdown, or opt-in conversion timing.
     pub format: String,
     /// Recover a verified checkpoint prefix or truncated legacy tail.
     pub allow_partial: bool,
@@ -159,7 +160,7 @@ pub fn final_capture_summary(text: &str, path: &str, capture_exit: i64) -> i64 {
 /// Usage text for the report verb.
 pub fn report_usage() -> String {
     concat!(
-        "usage: memveil report [--format text|json|markdown|journal-timing] [--allow-partial]\n",
+        "usage: memveil report [--format text|json|markdown|conversion-timing] [--allow-partial]\n",
         "       [--strict] [--policy FILE] [--long-lived-after DURATION]\n",
         "       [--max-line-bytes N] [--max-session-bytes N]\n",
         "       [--max-events-bytes N] DIR\n",
@@ -169,10 +170,9 @@ pub fn report_usage() -> String {
         "to metrics, and print one report on stdout. Diagnostics go to\n",
         "stderr. Counts always cover the whole capture window.\n",
         "\n",
-        "  --format NAME     text (default), json, markdown, or journal-timing.\n",
-        "                    journal-timing is experimental JSON for retained wrapper pairs\n",
-        "                    only. It requires a conversion journal; strict\n",
-        "                    applies to the journal view.\n",
+        "  --format NAME     text (default), json, markdown, or conversion-timing.\n",
+        "                    conversion-timing is experimental JSON for retained\n",
+        "                    journal or object-lifetimes callback intervals.\n",
         "  --allow-partial   recover a verified checkpoint prefix, or\n",
         "                    allow a truncated legacy final record.\n",
         "  --strict          exit 4 unless the report verdict is\n",
@@ -607,7 +607,10 @@ const REPORT_VALUE_FLAGS: &[&str] = &[
 ];
 
 fn report_format_supported(format: &str) -> bool {
-    matches!(format, "text" | "json" | "markdown" | JOURNAL_TIMING_FORMAT)
+    matches!(
+        format,
+        "text" | "json" | "markdown" | CONVERSION_TIMING_FORMAT
+    )
 }
 
 /// Parse report arguments without the leading verb.
@@ -1022,7 +1025,7 @@ pub fn run_report(args: &[String]) -> i64 {
 
 fn report_journal_analyzer(reader: &CaptureReader, opts: &ReportOptions) -> JournalAnalyzer {
     let analyzer = JournalAnalyzer::new(reader.session.clone());
-    if opts.format == JOURNAL_TIMING_FORMAT {
+    if opts.format == CONVERSION_TIMING_FORMAT {
         analyzer.with_recorded_timing()
     } else {
         analyzer
@@ -1090,11 +1093,14 @@ fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
         );
     }
     let text = match opts.format.as_str() {
-        JOURNAL_TIMING_FORMAT => {
-            let Some(text) = render_journal_timing(&reduced, &reader.session.journal.profile_id)
-            else {
+        CONVERSION_TIMING_FORMAT => {
+            let Some(text) = render_conversion_timing(
+                &reduced.report,
+                Some((&reduced, &reader.session.journal.profile_id)),
+                None,
+            ) else {
                 let _ =
-                    write_stderr("memveil report: internal error: journal timing unavailable\n");
+                    write_stderr("memveil report: internal error: conversion timing unavailable\n");
                 return EXIT_INTERNAL;
             };
             text
@@ -1138,6 +1144,7 @@ fn run_combined_report(
     reader: &mut CaptureReader,
     opts: &ReportOptions,
     policy: Option<&Evaluation>,
+    mut lifetime_timing: Option<Box<LifetimeTiming>>,
 ) -> i64 {
     let mut journal = report_journal_analyzer(reader, opts);
     let mut ordinary = Analyzer::new(reader.session.clone());
@@ -1164,6 +1171,9 @@ fn run_combined_report(
         };
         if let Err(message) = routed {
             return report_failed("memveil report: cannot reduce capture: ", &message);
+        }
+        if let Some(timing) = &mut lifetime_timing {
+            timing.observe(&ev);
         }
     }
     let mut reduced = match journal.finish(reader.session.window_end_ns, reader.partial) {
@@ -1236,11 +1246,14 @@ fn run_combined_report(
         rep.policy_overall = outcome.overall.clone();
     }
     let text = match opts.format.as_str() {
-        JOURNAL_TIMING_FORMAT => {
-            let Some(text) = render_journal_timing(&reduced, &reader.session.journal.profile_id)
-            else {
+        CONVERSION_TIMING_FORMAT => {
+            let Some(text) = render_conversion_timing(
+                &reduced.report,
+                Some((&reduced, &reader.session.journal.profile_id)),
+                lifetime_timing.as_deref(),
+            ) else {
                 let _ =
-                    write_stderr("memveil report: internal error: journal timing unavailable\n");
+                    write_stderr("memveil report: internal error: conversion timing unavailable\n");
                 return EXIT_INTERNAL;
             };
             text
@@ -1298,7 +1311,14 @@ fn run_combined_report(
     if reader.checkpoint_prefix {
         return EXIT_INCOMPLETE;
     }
-    if opts.format == JOURNAL_TIMING_FORMAT {
+    if opts.format == CONVERSION_TIMING_FORMAT {
+        if opts.strict
+            && lifetime_timing
+                .as_ref()
+                .is_some_and(|timing| timing.incomplete())
+        {
+            return EXIT_INCOMPLETE;
+        }
         return exit_for_report(&reduced.report, opts.strict);
     }
     match policy {
@@ -1375,11 +1395,12 @@ fn evaluate_policy(
 /// `dir_os` carries the raw capture directory when the words did
 /// not decode; otherwise the report opens `opts.dir`.
 fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
-    if opts.format == JOURNAL_TIMING_FORMAT && (opts.policy.is_some() || opts.has_long_lived_after)
+    if opts.format == CONVERSION_TIMING_FORMAT
+        && (opts.policy.is_some() || opts.has_long_lived_after)
     {
         return report_failed(
             "memveil report: ",
-            "journal-timing cannot be combined with --policy or --long-lived-after",
+            "conversion-timing cannot be combined with --policy or --long-lived-after",
         );
     }
     let limits = ReaderLimits {
@@ -1395,10 +1416,18 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         Ok(reader) => reader,
         Err(e) => return report_read_failed(&e.message),
     };
-    if opts.format == JOURNAL_TIMING_FORMAT && !reader.session.has_journal {
+    let mut lifetime_timing = if opts.format == CONVERSION_TIMING_FORMAT {
+        LifetimeTiming::new(&reader.session.exposure.sources).map(Box::new)
+    } else {
+        None
+    };
+    if opts.format == CONVERSION_TIMING_FORMAT
+        && !reader.session.has_journal
+        && lifetime_timing.is_none()
+    {
         return report_failed(
             "memveil report: ",
-            "journal-timing requires a conversion journal",
+            "conversion-timing requires a conversion journal or object-lifetimes source",
         );
     }
     let dir_path: &std::path::Path = match dir_os {
@@ -1413,7 +1442,7 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         },
     };
     if reader.session.has_journal && reader.session.has_exposure {
-        return run_combined_report(&mut reader, opts, policy_outcome.as_ref());
+        return run_combined_report(&mut reader, opts, policy_outcome.as_ref(), lifetime_timing);
     }
     if reader.session.has_journal {
         // Journal-only captures carry no exposure lineage, so
@@ -1441,6 +1470,9 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         };
         if let Err(e) = analyzer.consume(&ev) {
             return report_failed("memveil report: cannot reduce capture: ", &e.message);
+        }
+        if let Some(timing) = &mut lifetime_timing {
+            timing.observe(&ev);
         }
     }
     let mut rep = match analyzer.finish(reader.session.window_end_ns, reader.partial) {
@@ -1483,11 +1515,19 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         rep.policy_results = outcome.results.clone();
         rep.policy_overall = outcome.overall.clone();
     }
-    let text = match render(&rep, &opts.format, "") {
-        Ok(text) => text,
-        Err(_) => {
-            let _ = write_stderr("memveil report: internal error: cannot render report\n");
+    let text = if let Some(timing) = lifetime_timing.as_deref() {
+        let Some(text) = render_conversion_timing(&rep, None, Some(timing)) else {
+            let _ = write_stderr("memveil report: internal error: conversion timing unavailable\n");
             return EXIT_INTERNAL;
+        };
+        text
+    } else {
+        match render(&rep, &opts.format, "") {
+            Ok(text) => text,
+            Err(_) => {
+                let _ = write_stderr("memveil report: internal error: cannot render report\n");
+                return EXIT_INTERNAL;
+            }
         }
     };
     if let Err(e) = check_rendered_size(&text, MAX_RENDERED_BYTES) {
@@ -1504,6 +1544,13 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
     }
     if reader.checkpoint_prefix {
         return EXIT_INCOMPLETE;
+    }
+    if let Some(timing) = &lifetime_timing {
+        return if opts.strict && timing.incomplete() {
+            EXIT_INCOMPLETE
+        } else {
+            EXIT_OK
+        };
     }
     match policy_outcome.as_ref() {
         Some(outcome) => exit_for_policy_report(
@@ -2302,7 +2349,9 @@ mod tests {
     fn report_usage_shape() {
         let text = report_usage();
         assert!(
-            text.starts_with("usage: memveil report [--format text|json|markdown|journal-timing]")
+            text.starts_with(
+                "usage: memveil report [--format text|json|markdown|conversion-timing]"
+            )
         );
         assert!(text.contains("--long-lived-after DURATION"));
         assert!(text.contains("--policy FILE"));

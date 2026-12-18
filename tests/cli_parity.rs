@@ -499,7 +499,7 @@ erasure. Exit 0 includes partial evidence — read `verdict:` or
 use `--strict`. Metadata only; captures carry per-boot/kernel
 fingerprints. See docs/support.md.
 "#;
-    const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown|journal-timing] [--allow-partial]
+    const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown|conversion-timing] [--allow-partial]
        [--strict] [--policy FILE] [--long-lived-after DURATION]
        [--max-line-bytes N] [--max-session-bytes N]
        [--max-events-bytes N] DIR
@@ -509,10 +509,9 @@ Explain one capture: the common case is memveil report DIR
 to metrics, and print one report on stdout. Diagnostics go to
 stderr. Counts always cover the whole capture window.
 
-  --format NAME     text (default), json, markdown, or journal-timing.
-                    journal-timing is experimental JSON for retained wrapper pairs
-                    only. It requires a conversion journal; strict
-                    applies to the journal view.
+  --format NAME     text (default), json, markdown, or conversion-timing.
+                    conversion-timing is experimental JSON for retained
+                    journal or object-lifetimes callback intervals.
   --allow-partial   recover a verified checkpoint prefix, or
                     allow a truncated legacy final record.
   --strict          exit 4 unless the report verdict is

@@ -646,6 +646,18 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
         String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
         "replay verifies"
     );
+    let latency = std::process::Command::new(bin())
+        .args(["report", "--format", "conversion-timing"])
+        .arg(&out)
+        .output()
+        .expect("run conversion timing report");
+    assert_eq!(latency.status.code(), Some(0), "{:?}", latency.stderr);
+    let body = String::from_utf8_lossy(&latency.stdout);
+    assert!(body.contains("\"kind\":\"conversion-timing\""));
+    assert!(body.contains("\"object_lifetimes\":"));
+    assert!(body.contains("\"min_ns\":\"50\",\"max_ns\":\"50\""));
+    assert!(body.contains("\"min_ns\":\"40\",\"max_ns\":\"40\""));
+    assert!(body.contains("\"unknown_entry\":\"0\""));
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
@@ -764,6 +776,18 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
         String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
         "replay verifies"
     );
+    let latency = std::process::Command::new(bin())
+        .args(["report", "--format", "conversion-timing"])
+        .arg(&out)
+        .output()
+        .expect("run conversion timing report");
+    assert_eq!(latency.status.code(), Some(0), "{:?}", latency.stderr);
+    let body = String::from_utf8_lossy(&latency.stdout);
+    assert!(body.contains("\"kind\":\"conversion-timing\""));
+    assert!(body.contains("\"object_lifetimes\":"));
+    assert!(body.contains("\"min_ns\":\"50\",\"max_ns\":\"50\""));
+    assert!(body.contains("\"unknown_entry\":\"1\""));
+    assert!(!body.contains("\"min_ns\":\"200\""));
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
