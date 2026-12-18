@@ -12,6 +12,9 @@ buffers, guest configuration changes, and specifically admitted journal,
 lifetime and guest-interface observations. Use `report` and `top` for one
 capture, `compare` for paired observations and `report --policy` for an
 authored rule set. See [what is new and what remains unqualified](docs/release-notes.md).
+Start with the [three-minute offline tour](docs/observations-quick-tour.md):
+replay a real historical ordinary capture, inspect synthetic DMA, buffer and
+TDX traces, and compare an exact zero, a change and a missing observation.
 The [capability table](docs/support.md#capabilities-by-mode) distinguishes
 a compiled path from evidence that it works on a named platform.
 

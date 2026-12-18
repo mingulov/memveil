@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil installed packages (.deb and .rpm)
 
+For a standalone executable without an installed libc loader, use the
+[portable archive](portable-quickstart.md). The distribution dependencies
+below describe the GNU system packages, not portable replay.
+
 Third-party system packages for Debian/Ubuntu (`.deb`) and
 Fedora (`.rpm`). Both install the same FHS layout, so every
 installed run needs zero flags and zero environment: BPF

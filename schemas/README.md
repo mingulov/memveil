@@ -9,8 +9,8 @@ and counts of retained facts and object generations. A present `"0"` is
 measured zero; an absent counter is not zero. Unknown loss stays null.
 Ranges are monotonic within each session, not a cross-run wall clock.
 Device filtering does not narrow capture-wide measurements. The original
-records remain in the capture; no raw identifiers are exported by this
-summary. Policy results remain separate from observation completeness.
+records remain in the capture. Source and profile labels are visible;
+raw object tokens and offsets are not exported by this summary. Policy results remain separate from observation completeness.
 Ordinary reports without exposure still use 0.1.4; journal uses 0.2.0.
 
 
