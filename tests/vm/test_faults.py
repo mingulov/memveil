@@ -42,6 +42,7 @@ from consume import parse_oracle_log, scripted_expectation
 from evidence_retention import (VerifiedExports, expected_from_verified,
                                 retain_failure, snapshot_exports)
 from export_validation import validate_lifecycle_exports
+from guest_lifecycle import FAULTS_PROFILE_MEMBER  # noqa: E402
 import guest_oracle  # noqa: E402
 from test_attempt_capture import evidence
 from test_bundle import check_report
@@ -73,13 +74,10 @@ VMLINUZ_SHA256 = "3d3d50d77364ff616ddeae0508c68f74501afdee9" \
 MODULES_MANIFEST_SHA256 = "921ffc5864bff7d52b128f907d8f439" \
     "9e422f773f4f66e7798297b6f9bf5ffdb"
 
-# Guest-matched profile for the record legs: the shipped
-# 7.0-reference doc, digest-pinned. Record admits all three
-# channels under it through live-interface verification on
-# the pinned guest; the decision string below is what the
-# faults judge expects.
-PROFILE_REL = os.path.join(
-    "profiles", "linux-x86_64-7.0-reference.json")
+# Guest-matched profile for the record legs: the original
+# v0.3.0 7.0-reference bytes. A new capability in the shipped
+# profile must not rewrite this historical measurement binding.
+PROFILE_REL = FAULTS_PROFILE_MEMBER
 PROFILE_ID = "linux-x86_64-7.0-reference"
 # Reviewed profile doc pin (checkout bytes, owned like
 # the battery's): the guest loads this exact doc,
@@ -165,7 +163,7 @@ def verify_oracle(ko_path=None, provenance_path=None):
 
 
 def verify_profile(repo):
-    """Verify the reviewed checkout profile doc.
+    """Verify the reviewed historical profile fixture.
 
     The doc must parse, name the bound profile id, and
     carry the pinned digest. Returns the profile binding.

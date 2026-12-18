@@ -281,7 +281,8 @@ class IntegrityTests(unittest.TestCase):
             path = Path(tmp)
             shutil.copy(FIXTURES / 'sealed-complete/events.ndjson', path)
             doc = json.loads((FIXTURES / 'sealed-complete/session.json').read_text())
-            doc['schema_version'] = '0.1.6'
+            # Stay within major 0 but beyond any supported minor.
+            doc['schema_version'] = '0.99.0'
             (path / 'session.json').write_text(json.dumps(doc))
             for flags in ((), ('--strict',), ('--allow-partial',)):
                 proc = report(path, *flags)

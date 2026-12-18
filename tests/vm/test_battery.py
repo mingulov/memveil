@@ -1210,36 +1210,29 @@ def self_test_test_objects(tmp):
 def self_test_staging_inputs(tmp):
     """Release staging: binary plus OUT_DIR objects bound to the manifest."""
     ok = True
-    try:
-        core.parse_embedded_manifest(
-            "attempt %s\nlifecycle %s\ncopy %s\njournal %s\ndirect-map %s\nlifetimes %s\n"
-            % ("a" * 64, "b" * 64, "c" * 64, "d" * 64, "e" * 64, "f" * 64))
-    except AttributeError:
-        return check("stage-helpers", False,
-                     "battery_core lacks the staging resolvers")
-    manifest = core.parse_embedded_manifest(
-        "attempt %s\nlifecycle %s\ncopy %s\njournal %s\ndirect-map %s\nlifetimes %s\n"
-        % ("a" * 64, "b" * 64, "c" * 64, "d" * 64, "e" * 64, "f" * 64))
-    ok = check("stage-parse-ok",
-               manifest == {"attempt": "a" * 64,
-                            "lifecycle": "b" * 64,
-                            "copy": "c" * 64,
-                            "journal": "d" * 64,
-                            "direct-map": "e" * 64,
-                            "lifetimes": "f" * 64}) and ok
-    try:
-        core.parse_embedded_manifest("bogus line\n")
-        ok = check("stage-parse-bad", False, "accepted") and ok
-    except ValueError as exc:
-        ok = check("stage-parse-bad", "manifest" in str(exc),
-                   str(exc)[:160]) and ok
+    expected = {
+        "attempt": "a" * 64, "lifecycle": "b" * 64, "copy": "c" * 64,
+        "journal": "d" * 64, "direct-map": "e" * 64, "lifetimes": "f" * 64,
+        "dma": "1" * 64, "buffers": "2" * 64, "host-ghcb": "3" * 64,
+        "host-tdx": "4" * 64, "host-vmbus": "5" * 64,
+    }
+    manifest_text = "".join(f"{channel} {digest}\n"
+                            for channel, digest in expected.items())
+    manifest = core.parse_embedded_manifest(manifest_text)
+    ok = check("stage-parse-ok", manifest == expected) and ok
+    for bad in (
+        "bogus line\n",
+        manifest_text.replace(f"host-tdx {expected['host-tdx']}\n", ""),
+        manifest_text + f"host-tdx {expected['host-tdx']}\n",
+    ):
+        try:
+            core.parse_embedded_manifest(bad)
+            ok = check("stage-parse-bad", False, "accepted") and ok
+        except ValueError as exc:
+            ok = check("stage-parse-bad", "manifest" in str(exc),
+                       str(exc)[:160]) and ok
 
-    bodies = {"attempt": b"fake-attempt-elf",
-              "lifecycle": b"fake-lifecycle-elf",
-              "copy": b"fake-copy-elf",
-              "journal": b"fake-journal-elf",
-              "direct-map": b"fake-direct-map-elf",
-              "lifetimes": b"fake-lifetimes-elf"}
+    bodies = _FAKE_BODIES
     fake = os.path.join(tmp, "fake-release")
     blobs = _fake_release_repo(fake, bodies)
     try:
@@ -1324,14 +1317,12 @@ def self_test_staging_inputs(tmp):
                           "memveil", "bbb", "out")
     for path in (first, second):
         os.makedirs(path, exist_ok=True)
-        for channel in ("attempt", "lifecycle", "copy", "journal",
-                        "direct-map", "lifetimes"):
+        for channel in core.RELEASE_CHANNELS:
             with open(os.path.join(
                     path, "memveil-ebpf-" + channel), "wb") as handle:
                 handle.write(b"bodies agree")
     old, new = 1700000000.0, 1700000100.0
-    for channel in ("attempt", "lifecycle", "copy", "journal",
-                    "direct-map", "lifetimes"):
+    for channel in core.RELEASE_CHANNELS:
         os.utime(os.path.join(first, "memveil-ebpf-" + channel),
                  (old, old))
         os.utime(os.path.join(second, "memveil-ebpf-" + channel),
@@ -5024,15 +5015,11 @@ def _fake_release_repo(root, artifacts, target="target"):
                      "printf '%s'\n"
                      "exit 0\nfi\nexit 2\n"
                      % "".join("%s %s\\n" % (channel, blobs[channel])
-                               for channel in ("attempt", "lifecycle",
-                                             "copy", "journal",
-                                             "direct-map", "lifetimes")))
+                               for channel in core.RELEASE_CHANNELS))
     os.chmod(script, 0o755)
-    prof_dir = os.path.join(root, "profiles")
-    os.makedirs(prof_dir, exist_ok=True)
-    shutil.copyfile(str(REPO / core.PROFILE_REL),
-                    os.path.join(prof_dir,
-                                 "linux-x86_64-7.0-reference.json"))
+    profile = Path(root) / core.PROFILE_REL
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(REPO / core.PROFILE_REL, profile)
     lock_dir = os.path.join(root, "tests", "vm")
     os.makedirs(lock_dir, exist_ok=True)
     shutil.copyfile(str(REPO / "tests" / "vm" / "kernels.lock.json"),
@@ -5040,12 +5027,10 @@ def _fake_release_repo(root, artifacts, target="target"):
     return blobs
 
 
-_FAKE_BODIES = {"attempt": b"fake-attempt-elf",
-                "lifecycle": b"fake-lifecycle-elf",
-                "copy": b"fake-copy-elf",
-                "journal": b"fake-journal-elf",
-                "direct-map": b"fake-direct-map-elf",
-                "lifetimes": b"fake-lifetimes-elf"}
+_FAKE_BODIES = {
+    channel: f"fake-{channel}-elf".encode("ascii")
+    for channel in core.RELEASE_CHANNELS
+}
 
 
 def test_build_release_honors_cargo_target_dir(tmp_path, monkeypatch):

@@ -1,21 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Journal packaging closure: declarations only (no bundle built here).
+"""Confidential observation packaging declarations (no bundle built).
 
-Ports the old asset-declaration checks to the Rust packagers: the
-journal BPF object and the candidate profile must be declared in
-every payload list, and the candidate must stay unadmitted with null
-runtime bindings. Full bundle/deb/rpm closure (fresh build, real
-staging, whole-payload gates) is covered by the package suites. The
-native channel wiring (build script, embedded-object table, payload
-gate) now covers all five channels including journal and direct-map.
-
-Counts, reconciled explicitly: the payload gate covers the engine
-binary plus one entry per BPF object in each of the three packages,
-so five declared objects close at 6 x 3 = 18 entries. The frozen
-fixture shape is separate: 13 scenarios with 12 reports (the
-`duplicate` scenario carries no report). Neither count implies the
-other; do not hardcode one where the other belongs.
+Require the admitted profiles and their inspection copies to survive the
+tarball, DEB and RPM inventory declarations. Compare complete rosters rather
+than pinning a historical object count. The compiled payload suites independently
+test actual staging and embedded-object identities. The frozen replay fixture
+shape is checked separately and says nothing about packaged live support.
 """
 import json
 import re
@@ -32,7 +23,13 @@ PROFILE = ROOT / "profiles" / "journal-candidates" / \
     "linux-7.0.14-x86-journal-provisional.json"
 SNP_PROFILE = ROOT / "profiles" / "journal-candidates" / \
     "linux-7.0.14-x86-journal-snp.json"
-JOURNAL_OBJECT = "conversion_journal.bpf.o"
+CONFIDENTIAL_OBJECTS = {
+    "journal": "conversion_journal.bpf.o",
+    "lifetimes": "lifetimes.bpf.o",
+    "host-ghcb": "host_ghcb.bpf.o",
+    "host-tdx": "host_tdx.bpf.o",
+    "host-vmbus": "host_vmbus.bpf.o",
+}
 
 
 def fail(message):
@@ -51,33 +48,34 @@ def load(path, name):
 def main():
     tarball = load(TARBALL, "journal_tarball")
     channels = dict(tarball.CHANNELS)
-    if channels.get("journal") != JOURNAL_OBJECT:
-        fail("tarball CHANNELS lacks the journal object: %r"
-             % (tarball.CHANNELS,))
-    if len(tarball.CHANNELS) != 5 or len(set(tarball.CHANNELS)) != 5:
-        fail("tarball CHANNELS must list exactly 5 unique channels")
+    if len(channels) != len(tarball.CHANNELS):
+        fail("duplicated tarball channel")
+    for channel, filename in CONFIDENTIAL_OBJECTS.items():
+        if channels.get(channel) != filename:
+            fail(f"tarball lacks {channel}: {filename}")
+    objects = set(channels.values())
+    if len(objects) != len(channels):
+        fail("duplicated tarball object filename")
+    if tuple(channels) != tarball.MANIFEST_CHANNELS:
+        fail("tarball channels and --embedded-manifest declaration differ")
     deb = load(DEB, "journal_deb")
-    if JOURNAL_OBJECT not in deb.BPF_OBJECTS:
-        fail("deb BPF_OBJECTS lacks the journal object")
-    if len(deb.BPF_OBJECTS) != 5 or len(set(deb.BPF_OBJECTS)) != 5:
-        fail("deb BPF_OBJECTS must list exactly 5 unique objects")
+    if len(deb.BPF_OBJECTS) != len(objects) or set(deb.BPF_OBJECTS) != objects:
+        fail("DEB and tarball object rosters differ")
     spec = SPEC.read_text()
-    if JOURNAL_OBJECT not in spec:
-        fail("rpm spec lacks the journal object")
+    rpm_roster = re.search(r"^for obj in ([^;]+); do$", spec, re.M)
+    if rpm_roster is None:
+        fail("RPM object roster not found")
+    rpm_objects = rpm_roster[1].replace(chr(92), "").split()
+    if len(rpm_objects) != len(objects) or set(rpm_objects) != objects:
+        fail("RPM and tarball object rosters differ")
     overrides = OVERRIDES.read_text()
-    if JOURNAL_OBJECT not in overrides:
-        fail("lintian overrides lack the journal object")
-    if len(re.findall(r"binary-from-other-architecture", overrides)) != 5:
-        fail("lintian overrides must name exactly 5 BPF objects")
-    # Payload inventory: binary + one BPF object each, in all three
-    # packages. The declaration lists above are the source, matching
-    # the compiled payload gate (engine + 5 objects = 18 entries).
-    entries = (1 + len(deb.BPF_OBJECTS)) * 3
-    if entries != 18:
-        fail("payload inventory closes at %d entries, want 18" % entries)
-    staged = sorted("bundle/bpf/%s" % name for name in deb.BPF_OBJECTS)
-    if ("bundle/bpf/%s" % JOURNAL_OBJECT) not in staged:
-        fail("journal object missing from the bundle inventory")
+    bpf_overrides = re.findall(
+        r"^memveil: binary-from-other-architecture "
+        r"\[usr/lib/memveil/([^/\]]+\.bpf\.o)\]$", overrides, re.M)
+    if len(bpf_overrides) != len(objects) or set(bpf_overrides) != objects:
+        fail(f"DEB lintian BPF path overrides differ: "
+             f"missing={sorted(objects - set(bpf_overrides))}, "
+             f"extra={sorted(set(bpf_overrides) - objects)}")
     # Candidate profile: shipped by the recursive profiles stagers,
     # unadmitted with null runtime bindings.
     if not PROFILE.is_file():
@@ -128,9 +126,10 @@ def main():
                if (ROOT / "tests" / "fixtures" / "journal" / name / "report.json").is_file()]
     if len(reports) != 12 or "duplicate" in reports:
         fail("fixture reports must be 12 with `duplicate` reportless")
-    print("journal packaging: 18-entry payload declared (bpf object + "
-          "candidate profile); 13-scenario / 12-report fixture shape "
-          "reconciled; candidate unadmitted, production admitted")
+    print(f"journal packaging: {len(objects)} object declarations match "
+          "tarball, DEB, RPM and lintian paths; 13-scenario / 12-report "
+          "fixture shape confirmed; provisional unadmitted, SNP bound")
+
 
 
 if __name__ == "__main__":
