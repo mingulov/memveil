@@ -55,8 +55,8 @@ pub const MAX_CONTEXT_SAMPLES: usize = 4096;
 /// Fixed counters on the context resample count sample
 /// beside gap boundaries: four per-control fact counts,
 /// usable facts, gap intervals, gap ticks, plus up to
-/// four per-control missing-source counters.
-pub const CONTEXT_FIXED_COUNTERS: usize = 11;
+/// four per-control missing-source counters and empty swap reads.
+pub const CONTEXT_FIXED_COUNTERS: usize = 12;
 /// Most gap spans the resample may persist: every span
 /// needs its from/to boundary counters within the
 /// session replay bound, so the collector stops bounded
@@ -220,6 +220,8 @@ pub struct ContextScan {
     pub residual: &'static str,
     /// (swap, dump, hibernation, module) fact counts.
     pub counts: (u64, u64, u64, u64),
+    /// Successful empty swap table observations, counted separately from swap rows.
+    pub swap_empty_ticks: u64,
     /// Number of ticks with an absent source for each live control.
     pub missing_counts: [u64; 4],
     /// Facts with an observed (usable) control value;
@@ -594,8 +596,8 @@ fn swap_backing(source: &str) -> &'static str {
 /// grammatical basename; encryption is never minted:
 /// topology below a source stays unobserved); deleted
 /// rows stay unresolved with no carried name, since the
-/// listed object is stale. Zero rows is an idle control
-/// with no sample and no loss.
+/// listed object is stale. A successfully read zero-row swap table
+/// emits an empty-inventory point; it is not an inferred no-swap state.
 /// Denied controls emit denied samples, absent
 /// facilities emit unsupported samples, and failed or
 /// malformed reads skip their control so the reader
@@ -662,6 +664,17 @@ pub fn classify_tick(inputs: &ContextInputs, tick: u64) -> TickOutcome {
         hibernation_class(inputs),
     );
     emit(&mut out, tick, &mut ordinal, "module", module_class(inputs));
+    // Preserve the established singleton ordinals when the swap table is
+    // empty. This positive observation adds no filename or topology detail.
+    if matches!(&inputs.swaps, SourceRead::Present(rows) if rows.is_empty()) {
+        out.samples.push(BuiltSample {
+            sample_id: format!("swap-{tick}-{ordinal}"),
+            tick,
+            control: "swap",
+            native: 0,
+            detail: vec![("inventory".to_string(), "empty".to_string())],
+        });
+    }
     out
 }
 
@@ -861,10 +874,8 @@ fn render_snapshot(records: &[TickRecord], capture_id: &str) -> String {
 /// ticks plus per-control read outcomes.
 ///
 /// A tick covers a control when the tick sampled it
-/// (observed, denied, and unsupported samples all
-/// observe) or when the tick read swap idle (a
-/// present-but-empty table: no sample, no loss, fully
-/// observed). Skipped ticks and ticks the schedule
+/// (observed, denied, and unsupported samples all observe, including a
+/// successful empty swap table). Skipped ticks and ticks the schedule
 /// never fired cover nothing. Each live control keeps
 /// its own covered series: consecutive covered ticks
 /// wider than the unit interval apart span one gap.
@@ -881,11 +892,6 @@ pub fn derive_gaps(records: &[TickRecord]) -> Vec<ResampleGap> {
                 .iter()
                 .any(|sample| sample.control == *control);
             if sampled {
-                covered.push(record.tick);
-                continue;
-            }
-            let skipped = record.skipped_controls.iter().any(|name| name == control);
-            if *control == "swap" && !skipped {
                 covered.push(record.tick);
             }
         }
@@ -911,13 +917,14 @@ pub fn derive_gaps(records: &[TickRecord]) -> Vec<ResampleGap> {
 /// lock read, a future hibernation method, a
 /// half-observed module control). Observed swap facts
 /// always carry a decided backing and path state, so
-/// they count; unknown controls never do.
+/// they count. A positively empty inventory alone is not a pre-existing
+/// usable-control witness for the mint gate. Unknown controls never count.
 fn fact_is_usable(fact: &ContextFact) -> bool {
     if fact.status != "observed" {
         return false;
     }
     match fact.control.as_str() {
-        "swap" => true,
+        "swap" => !fact.swap_inventory_empty,
         "dump" | "hibernation" | "module" | "nic" | "device" => {
             !matches!(fact.mode.as_deref(), None | Some("unknown"))
         }
@@ -968,8 +975,10 @@ pub fn scan_ticks(
     let context = read_context(&text).map_err(|err| err.to_string())?;
     refused = refused.saturating_add(context.refused_samples as u64);
     let mut counts = (0u64, 0u64, 0u64, 0u64);
+    let mut swap_empty_ticks = 0u64;
     for fact in &context.facts {
         match fact.control.as_str() {
+            "swap" if fact.swap_inventory_empty => swap_empty_ticks += 1,
             "swap" => counts.0 += 1,
             "dump" => counts.1 += 1,
             "hibernation" => counts.2 += 1,
@@ -997,7 +1006,9 @@ pub fn scan_ticks(
     // Reserve only counters actually emitted by this scan.
     // The collector uses the more conservative constant to
     // leave room for missing sources on a later close tick.
-    let actual_fixed = 7 + missing_counts.iter().filter(|count| **count > 0).count();
+    let actual_fixed = 7
+        + usize::from(swap_empty_ticks > 0)
+        + missing_counts.iter().filter(|count| **count > 0).count();
     let replay_gaps = (MAX_SAMPLE_COUNTS - actual_fixed) / 2;
     if gaps.len() > replay_gaps {
         return Err(format!(
@@ -1024,6 +1035,7 @@ pub fn scan_ticks(
         status: "partial",
         residual,
         counts,
+        swap_empty_ticks,
         missing_counts,
         usable,
         gap_intervals,
@@ -1119,6 +1131,9 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
         ("gap-intervals".to_string(), scan.gap_intervals),
         ("gap-ticks".to_string(), scan.gap_ticks),
     ];
+    if scan.swap_empty_ticks > 0 {
+        counts.push(("swap-empty-ticks".to_string(), scan.swap_empty_ticks));
+    }
     for (index, control) in LIVE_CONTROLS.iter().enumerate() {
         if scan.missing_counts[index] > 0 {
             counts.push((

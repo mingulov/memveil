@@ -256,18 +256,66 @@ fn classify_deleted_swap_row_never_resolves() {
 }
 
 #[test]
-fn classify_zero_swap_rows_stays_idle() {
-    // Zero entries is an idle control, not a skipped one:
-    // no swap sample, no loss, no gap.
+fn classify_zero_swap_rows_persists_positive_empty_inventory_only_on_success() {
     let inputs = ContextInputs {
         swaps: SourceRead::Present(Vec::new()),
         ..clean_inputs()
     };
-    let out = classify_tick(&inputs, 0);
-    assert_eq!(out.skipped, 0);
-    assert_eq!(out.dropped, 0);
-    assert_eq!(out.samples.len(), 3);
-    assert!(out.samples.iter().all(|sample| sample.control != "swap"));
+    let record = tick_record(&inputs, 3, 3_000_001_000);
+    let records = [
+        record,
+        tick_record(
+            &ContextInputs {
+                swaps: SourceRead::Absent,
+                ..clean_inputs()
+            },
+            4,
+            4_000_001_000,
+        ),
+        tick_record(
+            &ContextInputs {
+                swaps: SourceRead::Denied,
+                ..clean_inputs()
+            },
+            5,
+            5_000_001_000,
+        ),
+        tick_record(
+            &ContextInputs {
+                swaps: SourceRead::Failed,
+                ..clean_inputs()
+            },
+            6,
+            6_000_001_000,
+        ),
+        tick_record(&clean_inputs(), 7, 7_000_001_000),
+    ];
+    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let facts = project_facts(&scan).expect("projects");
+    let empty: Vec<_> = facts
+        .iter()
+        .filter(|f| f.kind == "swap-inventory-empty")
+        .collect();
+    assert_eq!(
+        empty.len(),
+        1,
+        "only the successful zero-row read is positive evidence"
+    );
+    assert_eq!(empty[0].semantics, "inventory");
+    assert_eq!(empty[0].native_result, Some(0));
+    assert_eq!(empty[0].operation_id, "egress-sample-3");
+    assert_eq!(empty[0].observed_start, 3_000_001_000);
+    let (_, sample) = build_coverage(&scan, &coverage_ctx());
+    assert!(sample.counts.contains(&("swap-empty-ticks".into(), 1)));
+    assert!(sample.counts.contains(&("missing-swap-ticks".into(), 1)));
+    let absent_only = scan_ticks(&records[1..], "cap-2", false).expect("scans");
+    let (_, sample) = build_coverage(&absent_only, &coverage_ctx());
+    assert!(
+        sample
+            .counts
+            .iter()
+            .all(|(key, _)| key != "swap-empty-ticks")
+    );
 }
 
 #[test]
@@ -756,8 +804,8 @@ fn scan_between_samples_change_proves_gap_handling() {
     // Swap is active at tick 0 and idle at tick 2: the
     // resample at tick 1 never fired, so the span reads
     // as one explicit interval gap with no fact covering
-    // the missed tick, while the swap removal itself
-    // shows as a fact at tick 0 and silence at tick 2.
+    // the missed tick, while positive swap inventory evidence
+    // shows nonempty at tick 0 and empty at tick 2.
     let active = clean_inputs();
     let idle = ContextInputs {
         swaps: SourceRead::Present(Vec::new()),
@@ -769,18 +817,22 @@ fn scan_between_samples_change_proves_gap_handling() {
         tick_record(&idle, 2, 2_000_001_000),
     ];
     let scan = scan_ticks(&records, "cap-1", false).expect("scans");
-    assert_eq!(scan.visited, 7);
-    assert_eq!(scan.returned, 7);
+    assert_eq!(scan.visited, 8);
+    assert_eq!(scan.returned, 8);
     assert_eq!(scan.refused, 0);
     assert_eq!(scan.counts, (1, 2, 2, 2));
+    assert_eq!(scan.swap_empty_ticks, 1);
     let swaps: Vec<&ContextFact> = scan
         .context
         .facts
         .iter()
         .filter(|fact| fact.control == "swap")
         .collect();
-    assert_eq!(swaps.len(), 1);
+    assert_eq!(swaps.len(), 2);
     assert_eq!(swaps[0].tick, 0);
+    assert!(!swaps[0].swap_inventory_empty);
+    assert_eq!(swaps[1].tick, 2);
+    assert!(swaps[1].swap_inventory_empty);
     assert!(
         scan.context.facts.iter().all(|fact| fact.tick != 1),
         "no fact is fabricated for the missed tick"
@@ -918,6 +970,7 @@ fn project_facts_rejects_unknown_tick() {
         channel: None,
         name: None,
         writeback: None,
+        swap_inventory_empty: false,
     };
     scan.context.facts.push(stray);
     assert!(project_facts(&scan).is_err());
@@ -1449,7 +1502,7 @@ fn unknown_mode_singletons_are_not_usable() {
     };
     let records = vec![tick_record(&inputs, 0, 100)];
     let scan = scan_ticks(&records, "cap-1", false).expect("scans");
-    assert_eq!(scan.returned, 3);
+    assert_eq!(scan.returned, 4);
     assert_eq!(scan.refused, 0);
     assert_eq!(
         scan.usable, 0,
@@ -1461,8 +1514,8 @@ fn unknown_mode_singletons_are_not_usable() {
 #[test]
 fn all_unknown_resample_mints_nothing_usable() {
     // The all-unknown shape end to end through the
-    // producer and the mint gate: idle swap plus three
-    // observed-unknown singletons return facts but
+    // producer and the mint gate: measured empty swap inventory
+    // plus three observed-unknown singletons return facts but
     // persist zero usable facts, and the encoded session
     // refuses to mint.
     let inputs = ContextInputs {
@@ -1477,7 +1530,7 @@ fn all_unknown_resample_mints_nothing_usable() {
     };
     let records = vec![tick_record(&inputs, 0, 100)];
     let scan = scan_ticks(&records, "cap-1", false).expect("scans");
-    assert_eq!(scan.returned, 3);
+    assert_eq!(scan.returned, 4);
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     let mut session = base_session();
     session.has_integrity = true;
@@ -1491,7 +1544,8 @@ fn all_unknown_resample_mints_nothing_usable() {
     let back = parse_session(text.as_bytes()).expect("parses");
     assert_eq!(back.exposure.samples.len(), 1);
     let persisted = &back.exposure.samples[0];
-    assert_eq!(persisted.returned, 3);
+    assert_eq!(persisted.returned, 4);
+    assert!(persisted.counts.contains(&("swap-empty-ticks".into(), 1)));
     assert!(
         persisted
             .counts

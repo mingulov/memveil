@@ -59,6 +59,7 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
             "count",
             "dump-facts"
                 | "swap-facts"
+                | "swap-empty-ticks"
                 | "hibernation-facts"
                 | "module-facts"
                 | "usable-facts"

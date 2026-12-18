@@ -29,6 +29,7 @@ fn fact(evidence: &str, tick: u64, control: &str, status: &str) -> ContextFact {
         channel: None,
         name: None,
         writeback: None,
+        swap_inventory_empty: false,
     }
 }
 
@@ -407,6 +408,51 @@ fn two_control_gap_matches_hand_written_expectation() {
         }],
         "module ticks between swap ticks never fill the swap gap"
     );
+}
+
+#[test]
+fn empty_swap_inventory_requires_successful_unambiguous_metadata() {
+    let input = r#"{"format":"exposure-context-fixture/0.1.0","provenance":"synthetic count checks","capture_id":"cap-1","source_id":"egress-controls","clock_domain":"guest_monotonic_active","resample":{"interval_ticks":1},"samples":[{"sample_id":"swap-0-0","tick":0,"control":"swap","native_result":0,"detail":{"inventory":"empty"}}]}"#;
+    let read = read_context(input).expect("closed snapshot shape");
+    assert!(read.facts[0].swap_inventory_empty);
+    let projected = project_fact(&read.facts[0], 10);
+    assert_eq!(projected.kind, "swap-inventory-empty");
+    assert_eq!(projected.semantics, "inventory");
+    projected.validate().expect("inventory fact validates");
+    use memveil::model::{
+        encode::encode_event,
+        event::{Event, parse_event},
+    };
+    let event = Event {
+        session_id: "cap-1".into(),
+        seq: 1,
+        exposure_version: true,
+        source_hook: "context:snapshot".into(),
+        source_backend: "snapshot".into(),
+        source_profile_id: "prof-1".into(),
+        source_measurement: "observed".into(),
+        source_correlation: "direct".into(),
+        ts_ns: 10,
+        kind: "exposure_fact".into(),
+        has_fact: true,
+        fact: projected.clone(),
+        ..Default::default()
+    };
+    let wire = encode_event(&event).expect("encodes event");
+    let replayed = parse_event(wire.as_bytes()).expect("replays event");
+    assert_eq!(replayed.fact, projected);
+    for wrong in [
+        input.replace("\"native_result\":0", "\"native_result\":-13"),
+        input.replace("\"control\":\"swap\"", "\"control\":\"dump\""),
+        input.replace(
+            "\"inventory\":\"empty\"",
+            "\"inventory\":\"empty\",\"backing\":\"file\"",
+        ),
+    ] {
+        let read = read_context(&wrong).expect("well-formed envelope");
+        assert_eq!(read.refused_samples, 1);
+        assert!(read.facts.is_empty());
+    }
 }
 
 #[test]

@@ -61,6 +61,7 @@ pub const DETAIL_KEYS: &[&str] = &[
     "channel",
     "name",
     "writeback",
+    "inventory",
 ];
 
 /// Encryption states this reader reports; anything else refuses the sample.
@@ -132,6 +133,8 @@ pub struct ContextFact {
     pub name: Option<String>,
     /// Writeback label, when stated.
     pub writeback: Option<String>,
+    /// A successful, empty swap table read. Not a claim that swap is disabled.
+    pub swap_inventory_empty: bool,
 }
 
 /// One explicit resample gap: ticks the snapshot never covers.
@@ -768,8 +771,20 @@ fn read_sample_usable(
         _ => return None,
     };
     let status = status_name(native)?;
+    let swap_inventory_empty = if let Some(inventory) = detail_string(detail, "inventory") {
+        if control != "swap"
+            || native != NATIVE_OBSERVED
+            || inventory != "empty"
+            || detail.len() != 1
+        {
+            return None;
+        }
+        true
+    } else {
+        false
+    };
     let denied = native == NATIVE_DENIED;
-    let encryption = if denied {
+    let encryption = if denied || swap_inventory_empty {
         None
     } else {
         Some(detail_string(detail, "encryption").unwrap_or_else(|| "unknown".to_string()))
@@ -793,6 +808,7 @@ fn read_sample_usable(
         channel: pick("channel"),
         name: pick("name"),
         writeback: pick("writeback"),
+        swap_inventory_empty,
     })
 }
 
@@ -833,6 +849,7 @@ pub fn project_fact(entry: &ContextFact, ts_ns: u64) -> ExposureFact {
         _ => NATIVE_UNSUPPORTED,
     };
     let kind = match entry.control.as_str() {
+        "swap" if entry.swap_inventory_empty => "swap-inventory-empty".to_string(),
         "swap" => format!(
             "swap-{}-{}-{}-{}",
             kind_slot(&entry.backing),
@@ -885,7 +902,12 @@ pub fn project_fact(entry: &ContextFact, ts_ns: u64) -> ExposureFact {
         observed_start: ts_ns,
         observed_end: ts_ns,
         observed_uncertainty: 0,
-        semantics: "state".to_string(),
+        semantics: if entry.swap_inventory_empty {
+            "inventory"
+        } else {
+            "state"
+        }
+        .to_string(),
         quality: [
             channel.clone(),
             channel.clone(),
