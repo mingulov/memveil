@@ -84,6 +84,14 @@ fn tarball_layout() {
             );
         }
     }
+    for name in ["README.md", "run.sh"] {
+        let rel = format!("examples/ordinary-observations/{name}");
+        let staged =
+            fs::read(set.bundle.join(&rel)).expect("bundle lacks ordinary observation example");
+        let source = fs::read(h::pristine_root().join(&rel))
+            .expect("ordinary observation example in source");
+        assert_eq!(staged, source, "example changed in package: {rel}");
+    }
     for name in [
         "README.md",
         "closed-scope.json",

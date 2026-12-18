@@ -692,10 +692,8 @@ def main(argv):
                 dest = os.path.join(docdir, rel)
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 shutil.copy2(src, dest)
-        for leaf in ("real-capture", "lifecycle-copy", "policies",
-                     "exposure"):
-            shutil.copytree(os.path.join(bundle, "examples", leaf),
-                            os.path.join(docdir, "examples", leaf))
+        shutil.copytree(os.path.join(bundle, "examples"),
+                        os.path.join(docdir, "examples"), symlinks=True)
         with open(os.path.join(licdir, "copyright"), "w") as handle:
             handle.write(read_template("copyright"))
         for name in ("LICENSE", "THIRD-PARTY-NOTICES.md"):

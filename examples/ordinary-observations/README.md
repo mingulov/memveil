@@ -7,7 +7,7 @@ Run this opt-in helper **inside an authorized disposable ordinary Linux guest** 
 # Run as the user needed by your guest's record admission.
 MEMVEIL=/path/to/bin/memveil \
 MEMVEIL_PROFILES_DIR=/path/to/profiles \
-./examples/ordinary-observations/run.sh /tmp/memveil-observation-example
+bash ./examples/ordinary-observations/run.sh /tmp/memveil-observation-example
 ```
 
 The output path must not already exist. Omit `MEMVEIL_PROFILES_DIR` when the installed executable can locate its packaged profiles. Set `MEMVEIL_PROFILE` to a profile ID or path only if that explicit binding is required. `DURATION_SECONDS` defaults to 8 and accepts 4–300. The helper requires `bash`, `dd`, `grep` and standard Linux utilities. It stops on admission or readiness failure; it never substitutes fixture data. Its artifacts and logs can contain operational metadata, so review them before sharing.
