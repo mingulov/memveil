@@ -474,6 +474,20 @@ def test_committed_matrix_is_green():
     check_green()
 
 
+def test_direct_map_rows_are_explicitly_unproven_on_every_confidential_cell():
+    rows = [row for row in _load(MATRIX_PATH)["rows"]
+            if row["source_id"] == "direct-map-census"]
+    assert {row["cell"] for row in rows} == set(REQUIRED_CELLS)
+    assert len(rows) == len(REQUIRED_CELLS)
+    for row in rows:
+        assert row["verdict"] == "blocked-no-lease"
+        assert row["reason"] == "lease-pending"
+        assert row["verifier_acceptance"] == "unproven"
+        assert row["real_semantics"] == "unproven"
+        assert any(e["source_ref"] == "product-candidate-040-b8"
+                   for e in row["evidence"])
+
+
 def test_empty_matrix_is_red(tmp_path):
     check_empty_red(str(tmp_path))
 

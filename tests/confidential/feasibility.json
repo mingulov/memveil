@@ -1,7 +1,7 @@
 {
   "feasibility_version": "0.1.0",
   "catalog_version": "0.1.2",
-  "scope_note": "Read-only kernel-source survey against the frozen exposure catalog. No live proof, no attachment, no VM access, no lease requested or used. No platform milestone is claimed: every proof leg is BLOCKED and every platform milestone is NOT_RUN.",
+  "scope_note": "Read-only kernel-source survey against the frozen exposure catalog, with a product-source reference for the later direct-map candidate. Product code is not target proof. No live proof, no attachment, no VM access, no lease requested or used. No platform milestone is claimed: every proof leg is BLOCKED and every platform milestone is NOT_RUN.",
   "cells_required": ["sev-snp", "tdx-standalone", "hyper-v"],
   "verdict_enum": ["feasible-unproven", "blocked-no-lease", "no-safe-source", "not-applicable"],
   "verdict_rules": {
@@ -18,6 +18,12 @@
       "checksum_against": "cdn.kernel.org sha256sums.asc entry for linux-7.0.tar.xz",
       "identity": "top-level Makefile VERSION=7 PATCHLEVEL=0 SUBLEVEL=0 EXTRAVERSION empty; release tarball of the v7.0 tag, matching the profile-recorded pin revision 028ef9c96e96197026887c0f092424679298aae8 (tarballs carry no embedded git SHA; tag correspondence assumed and stated)",
       "profile_pins": ["profiles/linux-x86_64-6plus-reference.json", "profiles/linux-x86_64-7.0-reference.json"]
+    },
+    {
+      "source_ref": "product-candidate-040-b8",
+      "origin": "mingulov/memveil at commit 77c94a40bf94e47a6dd5377d0ed1c2b4399f9048",
+      "files": ["src/capture/direct_map.rs"],
+      "role": "Product source names the direct-map census candidate and its capture phases; it is not evidence that any confidential guest supports or verifies it."
     },
     {
       "source_ref": "upstream-v7.0-docs",
@@ -85,6 +91,51 @@
       ],
       "lease_gated": ["which conversion path executes depends on the cell isolation type and paravisor version", "paravisor routing of conversion notifications is cell-specific", "safe attachment plus positive fixture proof"],
       "reviewer_notes": "Feasibility undecidable from guest sources alone; needs the exact cell. No proof attempted."
+    },
+    {
+      "source_id": "direct-map-census",
+      "capability": "census",
+      "cell": "sev-snp",
+      "verdict": "blocked-no-lease",
+      "reason": "lease-pending",
+      "availability": "image-dependent",
+      "verifier_acceptance": "unproven",
+      "real_semantics": "unproven",
+      "evidence": [
+        {"source_ref": "product-candidate-040-b8", "pointer": "src/capture/direct_map.rs:25-33", "what": "Product declares a separate direct-map census source and capture phases; this does not establish support on this cell."}
+      ],
+      "lease_gated": ["source availability and admission on the exact guest image", "safe verifier acceptance and bounded aggregate observation on the named cell", "interpretation of observations on the named cell"],
+      "reviewer_notes": "Candidate exists in product source. No confidential guest proof was attempted or inferred."
+    },
+    {
+      "source_id": "direct-map-census",
+      "capability": "census",
+      "cell": "tdx-standalone",
+      "verdict": "blocked-no-lease",
+      "reason": "lease-pending",
+      "availability": "image-dependent",
+      "verifier_acceptance": "unproven",
+      "real_semantics": "unproven",
+      "evidence": [
+        {"source_ref": "product-candidate-040-b8", "pointer": "src/capture/direct_map.rs:25-33", "what": "Product declares a separate direct-map census source and capture phases; this does not establish support on this cell."}
+      ],
+      "lease_gated": ["source availability and admission on the exact guest image", "safe verifier acceptance and bounded aggregate observation on the named cell", "interpretation of observations on the named cell"],
+      "reviewer_notes": "Candidate exists in product source. No confidential guest proof was attempted or inferred."
+    },
+    {
+      "source_id": "direct-map-census",
+      "capability": "census",
+      "cell": "hyper-v",
+      "verdict": "blocked-no-lease",
+      "reason": "lease-pending",
+      "availability": "image-dependent",
+      "verifier_acceptance": "unproven",
+      "real_semantics": "unproven",
+      "evidence": [
+        {"source_ref": "product-candidate-040-b8", "pointer": "src/capture/direct_map.rs:25-33", "what": "Product declares a separate direct-map census source and capture phases; this does not establish support on this cell."}
+      ],
+      "lease_gated": ["source availability and admission on the exact guest image", "safe verifier acceptance and bounded aggregate observation on the named cell", "interpretation of observations on the named cell"],
+      "reviewer_notes": "Candidate exists in product source. No confidential guest proof was attempted or inferred."
     },
     {
       "source_id": "sharing-census",
