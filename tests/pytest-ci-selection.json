@@ -46,6 +46,7 @@
     "tests/vm/test_witness.py": "armed tools/test vm-lifecycle file (admitted guest with qualified probes); skips unarmed"
   },
   "run": [
+    "tests/test_ordinary_observations.py",
     "tests/cli/test_capture_failures.py",
     "tests/cli/test_capture_integrity.py",
     "tests/cli/test_dangling_unmap.py",
