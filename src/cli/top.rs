@@ -147,7 +147,7 @@ pub fn top_usage() -> String {
         "       [--interval DURATION] [--device NAME]\n",
         "       [--strict] [--compact] [--full] [--long-lived-after DURATION]\n",
         "\n",
-        "Ordinary live channels implicitly include attempt-trace.\n",
+        "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
         "Journal-only uses no attempts and rejects --device.\n",
         "Journal callers are off by default; provisional profiles refuse.\n",
         "\n",
