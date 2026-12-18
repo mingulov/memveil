@@ -500,6 +500,61 @@ fn pool_occupancy(rep: &Report) -> (Option<u64>, Option<u64>, usize, usize) {
     (used, cap, full, gauges.len())
 }
 
+/// Show offline residency only once the final bytes and metadata bear
+/// a verified commitment. All counts concern the retained cohort.
+fn dma_buf_residency_lines(rep: &Report) -> Vec<String> {
+    if rep.integrity_context != "capture"
+        || rep.integrity_status != "verified"
+        || rep.commitment_status != "verified"
+    {
+        return Vec::new();
+    }
+    let Some(history) = crate::analysis::buffer_residency::summarize(rep) else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!(
+        "DMA-BUF turnover (retained lineages): {} paired, {} export only, {} final release only, {} unresolved; {} unqualified endpoint observations",
+        history.paired,
+        history.export_only,
+        history.release_only,
+        history.unresolved,
+        history.unqualified,
+    )];
+    let (Some(median), Some(longest)) = (history.median_ns, history.longest_ns) else {
+        lines.push(
+            "DMA-BUF paired timing: unavailable without a qualified ordered pair".to_string(),
+        );
+        return lines;
+    };
+    let millis = |ns: u64| {
+        let whole = ns / 1_000_000;
+        let fraction = ns % 1_000_000;
+        if fraction == 0 {
+            whole.to_string()
+        } else {
+            let digits = format!("{fraction:06}");
+            format!("{whole}.{}", digits.trim_end_matches('0'))
+        }
+    };
+    let interval = |(min, max)| {
+        if min == max {
+            format!("{} ms", millis(min))
+        } else {
+            format!("{} to {} ms", millis(min), millis(max))
+        }
+    };
+    let overlap = history.peak_overlap.map_or_else(
+        || "positive overlap not established".to_string(),
+        |peak| format!("peak overlap at least {peak} among paired spans"),
+    );
+    lines.push(format!(
+        "DMA-BUF export-to-final-release observation bounds: median {}, longest {}; {overlap}",
+        interval(median),
+        interval(longest),
+    ));
+    lines
+}
+
 /// Explain retained ordinary observations without treating wire slots as
 /// generic bytes or equating a quiet/partial capture with absent activity.
 /// The same bounded view is used by text, Markdown and replay top.
@@ -629,6 +684,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
             ));
         }
     }
+    lines.extend(dma_buf_residency_lines(rep));
     if !lines.is_empty() && rep.exposure_facts_withheld > 0 {
         lines.push("ordinary observations: additional exposure facts withheld; counts cover retained detail only".to_string());
     }
