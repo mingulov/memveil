@@ -588,8 +588,7 @@ pub fn extract_side(
         String::from_utf8(events_bytes).map_err(|_| "events.ndjson is not UTF-8".to_string())?;
     let session = crate::model::session::parse_session(session_text.as_bytes())
         .map_err(|err| format!("session {}: {}", err.what, err.message))?;
-    let snapshot = crate::capture::exposure_records::snapshot_json(&session_text, &events_text);
-    let seal = crate::capture::exposure_records::verify_sealed_snapshot(&snapshot)
+    let seal = crate::capture::exposure_records::verify_capture_texts(&session_text, &events_text)
         .map_err(|err| format!("seal {}: {}", err.what, err.message))?;
     if !seal.verified() {
         return Err("snapshot unverified: records cannot bind".to_string());
