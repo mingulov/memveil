@@ -8,6 +8,9 @@ From the extracted bundle:
 
 ```sh
 ./bin/memveil report --format text examples/tdx-interfaces
+```
+
+```sh
 ./bin/memveil top examples/tdx-interfaces
 ```
 
