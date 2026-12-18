@@ -15,8 +15,8 @@
 //! Expected set on the x86_64 floor: iomem plus PCI. A
 //! missing iomem or PCI tree is partial (no-safe-source),
 //! never a complete-negative; DAX is optional (an absent
-//! bus under a visible sysfs is a complete-negative
-//! absent/unsupported pair, while absence with an
+//! bus under a visible sysfs establishes zero registered
+//! DAX bus devices, not whether DAX is supported; absence with an
 //! unreadable PCI tree stays unknown: it cannot be told
 //! apart from an unmounted sysfs). Denied reads keep
 //! access-denied; I/O failures hold out as quarantined;
@@ -591,23 +591,21 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
             dax_known = true;
             visited = visited.saturating_add(names.len() as u64);
             if names.is_empty() {
-                ("absent", "unsupported")
+                ("absent", "unknown")
             } else {
                 ("present", "supported")
             }
         }
-        // An absent DAX bus is a complete negative only
-        // under a visible sysfs (a clean PCI listing
-        // proves the bus hierarchy reads): without it,
-        // absence is indistinguishable from an
-        // unmounted sysfs, so presence stays unknown and
-        // no zero is measured. No residual accrues on a
-        // genuine negative; the PCI arm already named
-        // the sysfs gap otherwise.
+        // Under a visible bus hierarchy, an absent DAX
+        // bus means zero registered DAX bus devices. It
+        // does not prove that the kernel lacks DAX support.
+        // Without a clean PCI listing, an absent path could
+        // instead be an unmounted sysfs; then neither the
+        // presence nor device count is established.
         SourceRead::Absent => {
             if pci_clean {
                 dax_known = true;
-                ("absent", "unsupported")
+                ("absent", "unknown")
             } else {
                 ("unknown", "unknown")
             }

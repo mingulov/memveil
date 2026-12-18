@@ -12509,6 +12509,68 @@ mod tests {
     }
 
     #[test]
+    fn mapping_dax_device_count_record_and_replay_preserves_unknown() {
+        use crate::capture::reader::{default_limits, read_capture};
+
+        for known in [true, false] {
+            let tmp = TestDir::create("memveil-dax-count-replay").expect("mkdtemp");
+            // An empty fixture root has neither PCI nor DAX sysfs.
+            // A valid header lets the evidence reader distinguish
+            // absent sources from an unopenable fixture.
+            let blind = tmp.path().join("blind");
+            std::fs::create_dir(&blind).expect("fixture dir");
+            std::fs::write(
+                blind.join("meta.txt"),
+                "arch=x86_64\nrelease=7.0.0-test\neuid=0\n",
+            )
+            .expect("fixture header");
+            let root = if known {
+                mapping_fixture("no-dax")
+            } else {
+                blind.to_str().expect("utf8").to_string()
+            };
+            let output = format!("{}/cap", tmp.as_str());
+            let cfg = CollectorConfig {
+                duration_s: 1,
+                max_events_bytes: 134217728,
+                output: output.clone(),
+                profile_id: "test-profile-1".to_string(),
+                pid: 4242,
+                has_pool_sample: true,
+                pool_root: tmp.as_str().to_string(),
+                has_attempt: false,
+                mapping_cell: "ordinary-linux".to_string(),
+                mapping_root: root,
+                ..Default::default()
+            };
+            let mut kernel = ScriptKernel::new();
+            let mut clock = ScriptClock::new();
+            clock.add(0);
+            let mut signal = ScriptSignal::new();
+            signal.add("pending");
+            let mut writer = ScriptWriter::new();
+            let result = Collector::new(cfg).run(&mut kernel, &mut clock, &mut signal, &mut writer);
+            assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+            assert!(kernel.calls.is_empty());
+
+            let replay = read_capture(&output, false, default_limits()).expect("replay capture");
+            let sample = replay
+                .session
+                .exposure
+                .samples
+                .iter()
+                .find(|sample| sample.sample_id == "mapping-sweep-count")
+                .expect("mapping sample");
+            let dax_count = sample
+                .counts
+                .iter()
+                .find(|(name, _)| name == "dax-devices")
+                .map(|(_, count)| *count);
+            assert_eq!(dax_count, if known { Some(0) } else { None });
+        }
+    }
+
+    #[test]
     fn mapping_denied_iomem_partial_row_and_no_facts() {
         // Denied iomem with a clean PCI listing scans
         // partial: the row names access-denied, unknown

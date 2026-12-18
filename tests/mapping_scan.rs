@@ -63,7 +63,7 @@ fn scan_classifies_counts_and_refuses() {
         .collect();
     assert_eq!(configs, vec!["present", "denied", "present"]);
     assert_eq!(shot.inventory.dax.presence, "absent");
-    assert_eq!(shot.inventory.dax.support, "unsupported");
+    assert_eq!(shot.inventory.dax.support, "unknown");
 }
 
 #[test]
@@ -104,12 +104,24 @@ fn scan_failed_source_quarantines() {
 
 #[test]
 fn scan_absent_dax_is_complete_negative() {
-    // No DAX bus: absent/unsupported with no residual.
+    // No registered DAX bus devices does not establish whether the kernel supports DAX.
     let shot = scan(&inputs(SourceRead::Present(String::new())), "cap-1").expect("parses");
     assert_eq!(shot.status, "available");
     assert_eq!(shot.residual, "none");
     assert_eq!(shot.inventory.dax.presence, "absent");
-    assert_eq!(shot.inventory.dax.support, "unsupported");
+    assert_eq!(shot.inventory.dax.support, "unknown");
+}
+
+#[test]
+fn scan_empty_dax_bus_does_not_infer_unsupported() {
+    let empty = MappingInputs {
+        iomem: SourceRead::Present(String::new()),
+        pci_devices: SourceRead::Present(vec![]),
+        dax_devices: SourceRead::Present(vec![]),
+    };
+    let shot = scan(&empty, "cap-1").expect("parses");
+    assert_eq!(shot.inventory.dax.presence, "absent");
+    assert_eq!(shot.inventory.dax.support, "unknown");
 }
 
 #[test]
