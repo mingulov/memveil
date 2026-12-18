@@ -20,13 +20,16 @@ use memveil::capture::host::{
     HostKernel, HostLoader, HostPoll, HostReadiness, admit_host, gather_host_evidence,
 };
 use memveil::capture::live::LiveWriter;
+use memveil::capture::reader::{default_limits, read_capture};
 use memveil::model::host::HostSelection;
 use memveil::model::session::parse_session;
-use memveil::platform::host_profile::{HOST_SNP_ID, HostProfileBinding};
+use memveil::platform::host_profile::{HOST_SNP_ID, HOST_TDX_ID, HostProfileBinding};
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
 use memveil_ebpf_common::{
     Host, MV_HT_FLAG_HAS_RESULT, MV_HT_FLAG_MATCHED, MV_HT_GHCB_USE, MV_HT_SOURCE_GHCB,
+    MV_HT_SOURCE_TDX_CONVERSIONS, MV_HT_SOURCE_TDX_VE, MV_HT_TDX_REQUEST, MV_HT_TDX_RESULT,
+    MV_HT_VE_OBSERVE,
 };
 use std::path::PathBuf;
 
@@ -368,6 +371,148 @@ fn hyperv_cell_assembles_lease_pending_fallbacks() {
         assert_eq!(fallback.status, "unavailable", "{source}");
         assert_eq!(fallback.reason, "lease-pending", "{source}");
     }
+}
+
+#[test]
+fn tdx_capture_retains_requested_directions_and_separate_ve_source() {
+    // Inert transport records, not a workload on the platform.
+    // Aux 1 and 2 distinguish the share and restore requests
+    // even when both operations have the same size. A VE result
+    // belongs to its own source and has no conversion direction.
+    let mut readiness = ghcb_ready();
+    readiness.profile_id = HOST_TDX_ID.to_string();
+    readiness.cell = "tdx-standalone".to_string();
+    readiness.bin = "host-tdx".to_string();
+    readiness.sources = vec!["tdx-conversions".to_string(), "tdx-ve-metadata".to_string()];
+    let records = [
+        (MV_HT_TDX_REQUEST, 1, 101, 2, 0),
+        (MV_HT_TDX_RESULT, 1, 101, 2, 0),
+        (MV_HT_TDX_REQUEST, 2, 102, 2, 0),
+        (MV_HT_TDX_RESULT, 2, 102, 2, -5),
+        (MV_HT_VE_OBSERVE, 0, 103, 0, -1),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (kind, aux, token, pages, result))| {
+        let start = (i as u64 + 1) * 100;
+        let ve = kind == MV_HT_VE_OBSERVE;
+        Host {
+            kind,
+            aux,
+            source: if ve {
+                MV_HT_SOURCE_TDX_VE
+            } else {
+                MV_HT_SOURCE_TDX_CONVERSIONS
+            },
+            flags: if ve {
+                MV_HT_FLAG_HAS_RESULT
+            } else {
+                MV_HT_FLAG_MATCHED | MV_HT_FLAG_HAS_RESULT
+            },
+            seq: i as u64 + 1,
+            entry_ns: if ve { 0 } else { start },
+            exit_ns: start + 10,
+            token,
+            generation: 0,
+            epoch: 9,
+            pages,
+            result,
+        }
+    })
+    .collect();
+    let mut counters = vec![0u64; HOST_NATIVE_COUNTERS];
+    counters[HT_CNT_EMITTED] = 5;
+    let mut host = FixtureHost::new_relative(records, counters);
+    let out = run_host("tdx-directions", HostLoader::Tdx, readiness, &mut host);
+
+    let mut reader = read_capture(out.to_str().expect("UTF-8"), false, default_limits())
+        .expect("capture reopens");
+    assert!(reader.session.synthetic);
+    assert!(reader.session.exposure.objects.is_empty());
+    assert_eq!(row(&reader.session, "tdx-conversions").status, "available");
+    assert_eq!(row(&reader.session, "tdx-ve-metadata").status, "available");
+    assert_eq!(
+        row(&reader.session, "ghcb-exceptions").status,
+        "not_applicable"
+    );
+    let mut facts = Vec::new();
+    while reader.has_more().expect("read cursor") {
+        let event = reader.next_event().expect("retained event");
+        assert!(event.exposure_version && event.has_fact);
+        facts.push(event.fact);
+    }
+    let got: Vec<_> = facts
+        .iter()
+        .map(|f| {
+            (
+                f.source_id.as_str(),
+                f.kind.as_str(),
+                f.direction.as_str(),
+                f.length_bytes,
+                f.native_result,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "tdx-conversions",
+                "conversion-request",
+                "share",
+                8192,
+                Some(0)
+            ),
+            (
+                "tdx-conversions",
+                "conversion-result",
+                "share",
+                8192,
+                Some(0)
+            ),
+            (
+                "tdx-conversions",
+                "conversion-request",
+                "restore",
+                8192,
+                Some(0)
+            ),
+            (
+                "tdx-conversions",
+                "conversion-result",
+                "restore",
+                8192,
+                Some(-5)
+            ),
+            (
+                "tdx-ve-metadata",
+                "exit-observe",
+                "guest-to-host",
+                8,
+                Some(-1)
+            ),
+        ],
+    );
+    assert_eq!(facts[0].operation_id, facts[1].operation_id);
+    assert_eq!(facts[2].operation_id, facts[3].operation_id);
+    assert_ne!(facts[1].operation_id, facts[2].operation_id);
+    assert_eq!(facts[3].semantics, "native_rejection");
+    assert!(facts.iter().all(|f| !f.object_token.present));
+
+    let report = std::process::Command::new(env!("CARGO_BIN_EXE_memveil"))
+        .args(["report", "--format", "text"])
+        .arg(&out)
+        .output()
+        .expect("report");
+    assert_eq!(report.status.code(), Some(0), "{:?}", report.stderr);
+    let report = String::from_utf8(report.stdout).expect("report UTF-8");
+    assert!(report.contains("tdx-conversions/host-interfaces: available"));
+    assert!(report.contains("tdx-ve-metadata/host-interfaces: available"));
+    assert!(report.contains("exposure facts (5)"));
+    assert!(report.contains("[tdx-conversions] conversion-result native_rejection"));
+    assert!(report.contains("[tdx-ve-metadata] exit-observe native_rejection"));
+    assert!(report.contains("exposure objects (0)"));
+    std::fs::remove_dir_all(out.parent().expect("scratch parent")).expect("clean fixture");
 }
 
 #[test]
