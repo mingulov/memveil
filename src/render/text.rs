@@ -481,7 +481,143 @@ fn pool_occupancy(rep: &Report) -> (Option<u64>, Option<u64>, usize, usize) {
     (used, cap, full, gauges.len())
 }
 
-/// Plain 4-5 line summary answering bouncing, how much, which device.
+/// Explain retained ordinary observations without treating wire slots as
+/// generic bytes or equating a quiet/partial capture with absent activity.
+/// The same bounded view is used by text, Markdown and replay top.
+fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
+    const DMA: &str = "dma-virtio-paths";
+    const BUFFERS: &str = "heap-dmabuf-objects";
+    let saw_source = |id| rep.exposure.sources.iter().any(|row| row.source_id == id);
+    let count = |n: u64, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
+    let dma = rep
+        .exposure_facts
+        .iter()
+        .filter(|fact| fact.source_id == DMA);
+    let queues = rep
+        .exposure
+        .objects
+        .iter()
+        .filter(|row| row.origin_source == DMA && row.object_class == "queue")
+        .count() as u64;
+    let mut lines = Vec::new();
+    if saw_source(DMA) || queues > 0 || dma.clone().next().is_some() {
+        let mut operations = 0;
+        let mut outcomes = [0; 3];
+        let mut paths = [0; 3];
+        let mut releases = 0;
+        let mut use_windows = 0;
+        let mut calls = Some(0u64);
+        for fact in dma {
+            match (fact.kind.as_str(), fact.direction.as_str()) {
+                ("dma-operation", direction)
+                    if direction.starts_with("map-") || direction.starts_with("alloc-") =>
+                {
+                    operations += 1;
+                    outcomes[match fact.native_result {
+                        Some(0) => 0,
+                        Some(_) => 1,
+                        None => 2,
+                    }] += 1;
+                    paths[match direction.rsplit_once('-').map(|(_, path)| path) {
+                        Some("bounced") => 0,
+                        Some("direct") => 1,
+                        _ => 2,
+                    }] += 1;
+                }
+                ("dma-operation", direction)
+                    if direction.starts_with("unmap-") || direction.starts_with("free-") =>
+                {
+                    releases += 1;
+                }
+                ("queue-use-window", "uses-unknown") => {
+                    use_windows += 1;
+                    calls = calls.and_then(|total| total.checked_add(fact.length_bytes));
+                }
+                _ => {}
+            }
+        }
+        if operations == 0 && releases == 0 {
+            lines.push("DMA paths: no outer results retained".to_string());
+        } else {
+            lines.push(format!(
+                "DMA paths: {} ({} successful, {} failed, {} unknown), {}; SWIOTLB association: {}, {} no matched bounce with coverage, {} unknown (not a physical DMA path)",
+                count(operations, "retained map/alloc result"),
+                outcomes[0], outcomes[1], outcomes[2],
+                count(releases, "unmap/free observation"),
+                count(paths[0], "linked bounce"), paths[1], paths[2],
+            ));
+        }
+        let queue_summary = if use_windows > 0 {
+            let calls = calls.map_or_else(
+                || "unknown observed use-hook calls (count overflow)".to_string(),
+                |total| count(total, "observed use-hook call"),
+            );
+            format!(
+                "{}, {}, {calls} (not I/O operations)",
+                count(queues, "retained generation"),
+                count(use_windows, "use window")
+            )
+        } else if queues > 0 {
+            format!(
+                "{}, no use windows retained",
+                count(queues, "retained generation")
+            )
+        } else {
+            "no generations or use windows retained".to_string()
+        };
+        lines.push(format!("virtio queues: {queue_summary}"));
+    }
+    let buffer_facts = rep
+        .exposure_facts
+        .iter()
+        .filter(|fact| fact.source_id == BUFFERS);
+    let mut states = [0; 4];
+    for row in rep
+        .exposure
+        .objects
+        .iter()
+        .filter(|row| row.origin_source == BUFFERS && row.object_class == "buffer")
+    {
+        states[match row.state.as_str() {
+            "pre-existing" => 0,
+            "live" => 1,
+            "released" => 2,
+            _ => 3,
+        }] += 1;
+    }
+    let generations = states.iter().sum();
+    if saw_source(BUFFERS) || generations > 0 || buffer_facts.clone().next().is_some() {
+        let mut events = [0; 5];
+        for fact in buffer_facts {
+            events[match (fact.kind.as_str(), fact.direction.as_str()) {
+                ("buffer-transition", "alloc-confirmed") => 0,
+                ("buffer-transition", "unknown-unjoined-fd") => 1,
+                ("buffer-transition", "use-observed") => 2,
+                ("buffer-edge-transition", "edge-mapped") => 3,
+                ("buffer-transition", "released") => 4,
+                _ => continue,
+            }] += 1;
+        }
+        if generations == 0 && events.iter().all(|n| *n == 0) {
+            lines.push("DMA-BUF: no generations or matching lifecycle facts retained".to_string());
+        } else {
+            lines.push(format!(
+                "DMA-BUF: {} ({} pre-existing, {} live, {} released, {} unknown); retained facts: {}, {}, {}, {}, {}",
+                count(generations, "retained generation"), states[0], states[1], states[2], states[3],
+                count(events[0], "confirmed allocation"), count(events[1], "unresolved FD association"),
+                count(events[2], "successful mmap"), count(events[3], "importer map"),
+                count(events[4], "final release"),
+            ));
+        }
+    }
+    if !lines.is_empty() && rep.exposure_facts_withheld > 0 {
+        lines.push("ordinary observations: additional exposure facts withheld; counts cover retained detail only".to_string());
+    }
+    lines
+}
+
+/// Plain summary answering bouncing, how much, and which device,
+/// with source-specific sections when ordinary exposure data exists.
 ///
 /// The headlines reuse the compact data (global attempt rows),
 /// humanized for prose renderers only; JSON keeps raw integers.
@@ -603,6 +739,7 @@ pub fn summary_lines<E: Fn(&str) -> String>(
             ));
         }
     }
+    let ordinary = ordinary_observation_lines(rep);
     let scope = match (attempts_known, copies_known) {
         (true, false) => {
             "proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded"
@@ -613,11 +750,15 @@ pub fn summary_lines<E: Fn(&str) -> String>(
         (false, true) => {
             "proves executed copies were observed (attempts uncounted); does not prove DMA success"
         }
+        (false, false) if !ordinary.is_empty() => {
+            "SWIOTLB attempts and executed copies uncounted; see source coverage for other observations"
+        }
         (false, false) => {
             "proves nothing (attempts uncounted); does not prove bouncing occurred, bytes moved, or DMA ran"
         }
     };
     lines.push(format!("summary scope: {scope}"));
+    lines.extend(ordinary);
     lines
 }
 
@@ -699,6 +840,10 @@ pub fn render_compact(rep: &Report) -> String {
         } else {
             out.push_str(&parts.join(", "));
         }
+        out.push('\n');
+    }
+    for line in ordinary_observation_lines(rep) {
+        out.push_str(&line);
         out.push('\n');
     }
     out
@@ -1185,6 +1330,133 @@ mod tests {
         assert_eq!(escape_text("plain-1.5 ok"), "plain-1.5 ok");
         assert_eq!(escape_text("café ☺"), "café ☺");
         assert_eq!(escape_text("<b>x</b>"), "<b>x</b>");
+    }
+
+    #[test]
+    fn ordinary_summary_uses_typed_counts_not_wire_slots() {
+        use crate::model::exposure::ExposureFact;
+
+        fn fact(source: &str, kind: &str, direction: &str) -> ExposureFact {
+            ExposureFact {
+                kind: kind.to_string(),
+                direction: direction.to_string(),
+                length_bytes: 4096,
+                offset: 42424242,
+                ..ExposureFact::example("e-1", source, 1)
+            }
+        }
+        let dma = "dma-virtio-paths";
+        let buffer = "heap-dmabuf-objects";
+        let rep = Report {
+            has_exposure: true,
+            exposure_facts_withheld: 1,
+            exposure_facts: vec![
+                fact(dma, "dma-operation", "map-to-device-bounced"),
+                fact(dma, "dma-operation", "alloc-none-direct"),
+                ExposureFact {
+                    native_result: Some(-1),
+                    ..fact(dma, "dma-operation", "map-from-device-unknown")
+                },
+                fact(dma, "dma-operation", "free-none-unknown"),
+                ExposureFact {
+                    length_bytes: 17,
+                    ..fact(dma, "queue-use-window", "uses-unknown")
+                },
+                fact(dma, "queue-transition", "create"),
+                fact(buffer, "buffer-transition", "alloc-confirmed"),
+                fact(buffer, "buffer-transition", "unknown-unjoined-fd"),
+                fact(buffer, "buffer-transition", "use-observed"),
+                fact(buffer, "buffer-transition", "released"),
+                fact(buffer, "buffer-edge-transition", "edge-mapped"),
+                // A wrong source cannot add to the DMA-BUF result.
+                fact(dma, "buffer-transition", "alloc-confirmed"),
+            ],
+            exposure: SessionExposure {
+                objects: vec![
+                    ExposureObject {
+                        object_class: "queue".to_string(),
+                        origin_source: dma.to_string(),
+                        ..ExposureObject::example()
+                    },
+                    ExposureObject {
+                        object_class: "queue".to_string(),
+                        origin_source: dma.to_string(),
+                        ..ExposureObject::example()
+                    },
+                    ExposureObject {
+                        origin_source: buffer.to_string(),
+                        state: "released".to_string(),
+                        ..ExposureObject::example()
+                    },
+                ],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for out in [
+            render_text(&rep, ""),
+            super::super::markdown::render_markdown(&rep, ""),
+            render_compact(&rep),
+        ] {
+            assert!(
+                out.contains(
+                    "DMA paths: 3 retained map/alloc results (2 successful, 1 failed, 0 unknown), 1 unmap/free observation"
+                ),
+                "{out}"
+            );
+            assert!(out.contains("1 linked bounce, 1 no matched bounce with coverage, 1 unknown"));
+            assert!(out.contains(
+                "virtio queues: 2 retained generations, 1 use window, 17 observed use-hook calls"
+            ));
+            assert!(out.contains(
+                "DMA-BUF: 1 retained generation (0 pre-existing, 0 live, 1 released, 0 unknown)"
+            ));
+            assert!(out.contains("1 confirmed allocation, 1 unresolved FD association, 1 successful mmap, 1 importer map, 1 final release"));
+            assert!(out.contains("additional exposure facts withheld"));
+            assert!(
+                !out.contains("42424242"),
+                "wire offset must not be surfaced by a summary"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_summary_never_calls_unavailable_or_overflow_zero() {
+        use crate::model::exposure::{CoverageSource, ExposureFact};
+        let source = "dma-virtio-paths";
+        let unavailable = Report {
+            has_exposure: true,
+            exposure: SessionExposure {
+                sources: vec![CoverageSource {
+                    source_id: source.to_string(),
+                    capability: "dma-paths".to_string(),
+                    status: "unavailable".to_string(),
+                    ..CoverageSource::example()
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let out = render_text(&unavailable, "");
+        assert!(
+            out.contains("DMA paths: no outer results retained"),
+            "{out}"
+        );
+        assert!(out.contains("virtio queues: no generations or use windows retained"));
+        assert!(!out.contains("0 observed use-hook calls"));
+        let use_fact = ExposureFact {
+            kind: "queue-use-window".to_string(),
+            direction: "uses-unknown".to_string(),
+            length_bytes: u64::MAX,
+            ..ExposureFact::example("e-2", source, 1)
+        };
+        let overflow = Report {
+            exposure_facts: vec![use_fact.clone(), use_fact],
+            ..Report::default()
+        };
+        assert!(
+            render_compact(&overflow).contains("unknown observed use-hook calls (count overflow)")
+        );
     }
 
     #[test]

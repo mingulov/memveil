@@ -725,6 +725,13 @@ fn dma_queue_use_window_aggregates_counts() {
     assert_eq!(session.exposure.objects[0].state, "retired");
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     assert!(events.contains("uses-unknown"), "use window persists");
+    for format in ["text", "markdown"] {
+        let report = run_report(&out, &["--format", format]);
+        assert!(
+            report.contains("virtio queues: 1 retained generation, 1 use window, 2 observed use-hook calls (not I/O operations)"),
+            "capture replay counts uses, not queue presence: {report}"
+        );
+    }
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
