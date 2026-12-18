@@ -380,8 +380,7 @@ fn hyperv_cell_assembles_lease_pending_fallbacks() {
     }
 }
 
-#[test]
-fn tdx_capture_retains_requested_directions_and_separate_ve_source() {
+fn capture_tdx_example() -> PathBuf {
     // Inert transport records, not a workload on the platform.
     // Aux 1 and 2 distinguish the share and restore requests
     // even when both operations have the same size. A VE result
@@ -401,7 +400,7 @@ fn tdx_capture_retains_requested_directions_and_separate_ve_source() {
     .into_iter()
     .enumerate()
     .map(|(i, (kind, aux, token, pages, result))| {
-        let start = (i as u64 + 1) * 100;
+        let start = (i as u64 + 2) * 1_000_000;
         let ve = kind == MV_HT_VE_OBSERVE;
         Host {
             kind,
@@ -430,8 +429,10 @@ fn tdx_capture_retains_requested_directions_and_separate_ve_source() {
     let mut counters = vec![0u64; HOST_NATIVE_COUNTERS];
     counters[HT_CNT_EMITTED] = 5;
     let mut host = FixtureHost::new_relative(records, counters);
-    let out = run_host("tdx-directions", HostLoader::Tdx, readiness, &mut host);
+    run_host("tdx-directions", HostLoader::Tdx, readiness, &mut host)
+}
 
+fn check_tdx_example(out: &std::path::Path) {
     let mut reader = read_capture(out.to_str().expect("UTF-8"), false, default_limits())
         .expect("capture reopens");
     assert!(reader.session.synthetic);
@@ -446,6 +447,9 @@ fn tdx_capture_retains_requested_directions_and_separate_ve_source() {
     while reader.has_more().expect("read cursor") {
         let event = reader.next_event().expect("retained event");
         assert!(event.exposure_version && event.has_fact);
+        let scope = row(&reader.session, &event.fact.source_id);
+        assert!(event.fact.observed_start >= scope.window_start_ns);
+        assert!(event.fact.observed_end < scope.window_end_ns);
         facts.push(event.fact);
     }
     let got: Vec<_> = facts
@@ -508,7 +512,7 @@ fn tdx_capture_retains_requested_directions_and_separate_ve_source() {
 
     let report = std::process::Command::new(env!("CARGO_BIN_EXE_memveil"))
         .args(["report", "--format", "text"])
-        .arg(&out)
+        .arg(out)
         .output()
         .expect("report");
     assert_eq!(report.status.code(), Some(0), "{:?}", report.stderr);
@@ -519,7 +523,28 @@ fn tdx_capture_retains_requested_directions_and_separate_ve_source() {
     assert!(report.contains("[tdx-conversions] conversion-result native_rejection"));
     assert!(report.contains("[tdx-ve-metadata] exit-observe native_rejection"));
     assert!(report.contains("exposure objects (0)"));
+    assert!(report.contains("integrity: verified"));
+    assert!(report.contains("commitment=verified"));
+}
+
+#[test]
+fn tdx_capture_retains_requested_directions_and_separate_ve_source() {
+    let out = capture_tdx_example();
+    check_tdx_example(&out);
+    if let Some(destination) = std::env::var_os("MEMVEIL_SYNTHETIC_TDX_EXAMPLE_OUT") {
+        let destination = PathBuf::from(destination);
+        std::fs::create_dir(&destination).expect("example output directory must not exist");
+        for name in ["session.json", "events.ndjson"] {
+            std::fs::copy(out.join(name), destination.join(name)).expect("copy synthetic capture");
+        }
+    }
     std::fs::remove_dir_all(out.parent().expect("scratch parent")).expect("clean fixture");
+}
+
+#[test]
+fn distributed_tdx_example_replays_with_original_provenance() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/tdx-interfaces");
+    check_tdx_example(&path);
 }
 
 #[test]
