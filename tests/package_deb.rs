@@ -244,10 +244,16 @@ fn file_list_exact() {
         .map(|rel| format!("usr/share/memveil/profiles/{rel}"))
         .collect();
     profiles.insert("usr/share/memveil/profiles/manifest.txt".to_string());
-    let docs: BTreeSet<String> = doc_rels
+    let mut docs: BTreeSet<String> = doc_rels
         .into_iter()
         .map(|rel| format!("usr/share/memveil/docs/{rel}"))
         .collect();
+    docs.insert("usr/share/memveil/docs/schemas/report-v0.4.0.schema.json".to_string());
+    docs.extend(
+        repo_tree_files(&root, "examples", "")
+            .into_iter()
+            .map(|rel| format!("usr/share/memveil/docs/examples/{rel}")),
+    );
     let libs: BTreeSet<String> = files
         .keys()
         .filter(|p| p.starts_with("usr/lib/memveil/"))

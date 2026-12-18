@@ -248,8 +248,14 @@ bytes to `/usr/bin`, `/usr/lib/memveil` and
 inventory contains all runtime entries with normalized
 path, type, size and SHA-256. Verification rejects
 missing, added, changed and escaping entries.
+The current report JSON schema is under `docs/schemas/` in the GNU archive
+and `/usr/share/memveil/docs/schemas/` in the installed native packages.
+The portable archive carries the source `schemas/` directory.
 
-The minimum runtime CPU eligibility is **x86-64-v3**.
+The GNU bundle and the native DEB/RPM packages require **x86-64-v3**.
+The separate [portable static-musl build](portable-quickstart.md) targets
+baseline Linux x86-64 without a host glibc loader. That userspace property
+does not change kernel, profile, or privilege requirements for collection.
 Code generation stays at the compiler default, which is
 x86-64 baseline for the pinned toolchain (rustc 1.100.0
 enables fxsr/sse/sse2 only, per `--print cfg`); the v3

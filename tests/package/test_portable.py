@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the portable validator against real, independently linked ELF files."""
 
+import importlib.util
 import pathlib
 import subprocess
 import sys
@@ -59,6 +60,24 @@ class PortableElfTests(unittest.TestCase):
                 result = self.validate(name)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
+
+    def test_rewrites_only_out_of_tree_toolchain_locations(self):
+        spec = importlib.util.spec_from_file_location("portable", PACKAGER)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        repo = self.tmp / "checkout"
+        home = self.tmp / "home"
+        cargo = self.tmp / "cargo-store"
+        rustup = self.tmp / "rustup-store"
+        env = {"HOME": str(home), "CARGO_HOME": str(cargo), "RUSTUP_HOME": str(rustup),
+               "OTHER_PATH": str(self.tmp / "unrelated")}
+        remaps = mod.bundle_tools().portable_toolchain_remaps(env, str(repo))
+        self.assertEqual(set(remaps), {
+            f"--remap-path-prefix={cargo}=/build-cargo",
+            f"--remap-path-prefix={rustup}=/build-rustup",
+        })
+        env.update(CARGO_HOME=str(home / ".cargo"), RUSTUP_HOME=str(repo / "rustup"))
+        self.assertEqual(mod.bundle_tools().portable_toolchain_remaps(env, str(repo)), [])
 
     def test_refuses_other_input(self):
         for name in ("library", "junk"):

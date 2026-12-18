@@ -978,6 +978,29 @@ def remap_build_paths(env, rust_dir):
     env.pop("RUSTFLAGS", None)
 
 
+def portable_toolchain_remaps(env, rust_dir):
+    """Hide explicitly relocated caches from the portable ELF and BPF DWARF.
+
+    Defaults under HOME and the checkout are already remapped. Custom
+    cache paths can live outside both; use only the two known toolchain
+    directory settings, not the general build environment.
+    """
+    covered = {os.path.abspath(rust_dir), os.path.realpath(rust_dir)}
+    if home := env.get("HOME"):
+        covered.update((os.path.abspath(home), os.path.realpath(home)))
+    candidates = {}
+    for key, mapped in (("CARGO_HOME", "/build-cargo"),
+                        ("RUSTUP_HOME", "/build-rustup")):
+        if configured := env.get(key):
+            path = os.path.abspath(os.path.join(rust_dir, configured))
+            for prefix in (path, os.path.realpath(path)):
+                if not any(os.path.commonpath((root, prefix)) == root
+                           for root in covered):
+                    candidates[prefix] = mapped
+    return [f"--remap-path-prefix={prefix}={candidates[prefix]}"
+            for prefix in sorted(candidates, key=lambda p: (len(p), p))]
+
+
 def build_release_binary(rust_dir, target_dir,
                          bin_name="memveil", *, target=None):
     """Build release in-flow, return cargo's own binary path.
@@ -1004,6 +1027,11 @@ def build_release_binary(rust_dir, target_dir,
         # target-cpu=native, custom linker flags, or the GNU target config.
         env["CARGO_ENCODED_RUSTFLAGS"] = ""
     remap_build_paths(env, rust_dir)
+    if target is not None:
+        # build.rs carries this same encoded set into its pinned BPF build.
+        extra = portable_toolchain_remaps(env, rust_dir)
+        if extra:
+            env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f" + "\x1f".join(extra)
     try:
         proc = subprocess.run(
             ["cargo",
@@ -2345,6 +2373,14 @@ def main(argv):
         for name in ("quickstart.md", "support.md", "privacy.md"):
             if not os.path.isfile(os.path.join(staged, "docs", name)):
                 fail("missing docs/%s" % name)
+        # Keep the new machine-readable report contract alongside the
+        # manuals. Both native installers already verify this docs tree.
+        report_schema = os.path.join(root, "schemas", "report-v0.4.0.schema.json")
+        if not os.path.isfile(report_schema) or os.path.islink(report_schema):
+            fail("missing or aliased current report schema: " + report_schema)
+        staged_schema = os.path.join(staged, "docs", "schemas", os.path.basename(report_schema))
+        os.makedirs(os.path.dirname(staged_schema), exist_ok=True)
+        shutil.copy2(report_schema, staged_schema)
         for leaf in ("real-capture", "lifecycle-copy"):
             example = os.path.join(root, "examples", leaf)
             for name in ("events.ndjson", "session.json"):
@@ -2517,6 +2553,9 @@ def main(argv):
                 problems.append("staged crate text missing: %s" % rel)
             elif sha256_file(full) != sha256_file(source):
                 problems.append("staged crate text differs: %s" % rel)
+        if (not os.path.isfile(staged_schema) or os.path.islink(staged_schema)
+                or sha256_file(staged_schema) != sha256_file(report_schema)):
+            problems.append("current report schema differs from source")
         # Tree-derived copies must equal the input tree bytes and
         # cover the whole input selection (a deletion under
         # staging is otherwise invisible).
