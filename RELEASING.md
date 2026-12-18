@@ -10,6 +10,34 @@ with `gh attestation verify <file>`. No seals, no custody,
 no per-commit ceremony: per-commit sealing returns no
 earlier than 1.0, if ever.
 
+## Portable pull-request candidate
+
+The read-only `portable candidate` workflow on a pull request uploads a
+`portable-<version>` artifact, then qualifies the downloaded executable and
+tarball. It does not create GitHub Releases. The portable and GNU native
+artifacts are different builds: static-musl baseline Linux x86-64 versus
+GNU x86-64-v3 with a declared glibc floor. The existing tag workflow below
+still builds and publishes the GNU format; it does not attach these
+portable candidates.
+
+To build the same portable file layout locally from a clean checkout, use
+the pinned Rust and eBPF toolchains (see [build](docs/build.md)), binutils,
+and Python 3.11+:
+
+```sh
+rustup target add --toolchain 1.100.0 x86_64-unknown-linux-musl
+cargo fetch --locked
+cargo fetch --locked --manifest-path crates/ebpf/Cargo.toml
+python3 scripts/package-portable.py
+(cd dist/portable && sha256sum -c SHA256SUMS)
+```
+
+The packager builds offline from the locked inputs in a fresh target
+directory. The assets include the standalone executable and a tarball with
+the same executable, profiles, schemas, examples, and license notices.
+`BUILD.json` records the source revision. An existing output directory is
+not replaced. See [the portable quickstart](docs/portable-quickstart.md).
+
 ## The light rule
 
 Every release records `git rev-parse HEAD` plus tree-clean,

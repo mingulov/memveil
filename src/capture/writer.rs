@@ -334,6 +334,8 @@ fn sys_renameat2(
     if let Some(outcome) = faults::rename_hook(_new_tag) {
         return outcome;
     }
+    // Keep libc interposition on GNU for the writer's native fault tests.
+    #[cfg(not(target_env = "musl"))]
     // SAFETY: NUL-terminated names on a live dir fd.
     unsafe {
         libc::renameat2(
@@ -343,6 +345,13 @@ fn sys_renameat2(
             new.cast::<libc::c_char>(),
             flags,
         )
+    }
+    // The pinned musl target has no libc symbol for this Linux syscall.
+    // Preserve the same kernel flags and errno; do not fall back to rename.
+    #[cfg(target_env = "musl")]
+    // SAFETY: NUL-terminated names on a live dir fd; syscall returns 0/-1.
+    unsafe {
+        libc::syscall(libc::SYS_renameat2, dir_fd, old, dir_fd, new, flags) as i32
     }
 }
 

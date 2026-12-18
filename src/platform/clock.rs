@@ -55,7 +55,7 @@ impl MonoClock {
     pub fn sleep_ms(&mut self, ms: i64) {
         let clamped = ms.max(0) as u64;
         let req = libc::timespec {
-            tv_sec: (clamped / 1000) as libc::time_t,
+            tv_sec: (clamped / 1000) as _,
             tv_nsec: ((clamped % 1000) * 1_000_000) as libc::c_long,
         };
         // SAFETY: zeroed timespec outlives the call.

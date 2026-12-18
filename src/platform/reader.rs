@@ -51,14 +51,14 @@ pub const E_UNAME: u32 = 7;
 
 const CHUNK_BYTES: usize = 65_536;
 const UTS_FIELD_LEN: usize = 65;
-const FS_TMPFS: i64 = 0x0102_1994;
-const FS_EXT: i64 = 0xEF53;
-const FS_OVERLAY: i64 = 0x794C_7630;
-const FS_XFS: i64 = 0x5846_5342;
-const FS_BTRFS: i64 = 0x9123_683E;
-const FS_NFS: i64 = 0x6969;
-const FS_9P: i64 = 0x0102_1997;
-const FS_FUSE: i64 = 0x6575_5546;
+const FS_TMPFS: libc::c_ulong = 0x0102_1994;
+const FS_EXT: libc::c_ulong = 0xEF53;
+const FS_OVERLAY: libc::c_ulong = 0x794C_7630;
+const FS_XFS: libc::c_ulong = 0x5846_5342;
+const FS_BTRFS: libc::c_ulong = 0x9123_683E;
+const FS_NFS: libc::c_ulong = 0x6969;
+const FS_9P: libc::c_ulong = 0x0102_1997;
+const FS_FUSE: libc::c_ulong = 0x6575_5546;
 const MAX_EUID: i64 = 2_147_483_647;
 
 /// One evidence failure. Callers match on `code`, never text.
@@ -1194,20 +1194,6 @@ pub fn read_host_file(path: &str, what: &str, cap: usize) -> Result<Vec<u8>, Evi
     read_bounded_local(path, what, cap)
 }
 
-fn hex_trim(v: i64) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::new();
-    let mut started = false;
-    for i in 0..16 {
-        let nib = ((v >> ((15 - i) * 4)) & 15) as usize;
-        if nib != 0 || started || i == 15 {
-            started = true;
-            out.push(DIGITS[nib] as char);
-        }
-    }
-    out
-}
-
 /// Filesystem type holding `path`, or an unavailable marker.
 ///
 /// statfs(2) f_type mapped for common filesystems; unknown
@@ -1222,8 +1208,13 @@ pub fn fs_type_name(path: &str) -> String {
     if r != 0 {
         return "unavailable: statfs failed".to_string();
     }
-    // f_type is the 8 LE bytes the Mojo side accumulates by hand.
-    let magic = buf.f_type;
+    // The kernel magic is a native word; libc exposes it signed on GNU
+    // and unsigned on x86-64 musl. Compare the bits, not the signed value.
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "statfs.f_type signedness varies by libc"
+    )]
+    let magic = buf.f_type as libc::c_ulong;
     if magic == FS_TMPFS {
         return "tmpfs".to_string();
     }
@@ -1248,7 +1239,7 @@ pub fn fs_type_name(path: &str) -> String {
     if magic == FS_FUSE {
         return "fuse".to_string();
     }
-    format!("unknown:0x{}", hex_trim(magic))
+    format!("unknown:0x{magic:x}")
 }
 
 /// Decode evidence bytes as UTF-8, replacing invalid sequences.
