@@ -8,6 +8,11 @@ Use the executable and the `profiles/` directory from the same bundle.
 If `doctor` reports unavailable, keep the reason and do not interpret a
 missing capture as zero activity.
 
+To see both report forms without a guest or kernel attachment, replay the
+bundled [synthetic DMA and virtio capture](../examples/ordinary-dma-synthetic/)
+or [synthetic DMA-BUF capture](../examples/ordinary-buffers-synthetic/).
+These separately sealed examples are authored metadata, not device results.
+
 ## Virtio and SWIOTLB
 
 ```sh
