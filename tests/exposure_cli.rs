@@ -914,6 +914,193 @@ fn compare_args(left: &std::path::Path, right: &std::path::Path, extra: &[&str])
     args
 }
 
+// Synthetic interval fixtures only: source rows and samples model
+// separate observed windows, not a live or confidential-guest claim.
+fn add_two_census_intervals(session: &mut Session) {
+    session.synthetic = true;
+    session.capture_mode = "synthetic".to_string();
+    let profile = session
+        .exposure
+        .sources
+        .iter()
+        .find(|row| row.source_id == "sharing-census")
+        .expect("base source")
+        .profile_id
+        .clone();
+    let origin = session.window_start_ns;
+    for (sample_id, offset, value) in [
+        ("direct-map-baseline", 100u64, 10u64),
+        ("direct-map-close", 300u64, 20u64),
+    ] {
+        let start = origin + offset;
+        let end = start + 100;
+        session.exposure.sources.push(CoverageSource {
+            source_id: "direct-map-census".to_string(),
+            capability: "census".to_string(),
+            profile_id: profile.clone(),
+            subject_id: "guest-direct-map".to_string(),
+            platform_cell: "ordinary-linux".to_string(),
+            address_namespace: "guest_physical".to_string(),
+            phase: "observed".to_string(),
+            status: "available".to_string(),
+            reason: "none".to_string(),
+            window_start_ns: start,
+            window_end_ns: end,
+            quality: example_quality(),
+        });
+        session.exposure.samples.push(BaselineSample {
+            sample_id: sample_id.to_string(),
+            source_id: "direct-map-census".to_string(),
+            start_time: start,
+            end_time: end,
+            scope: "guest-view".to_string(),
+            counts: vec![("direct-4k-slots".to_string(), value)],
+            units: "count".to_string(),
+            visited: value,
+            returned: value,
+            bounded: false,
+            atomicity: "interval".to_string(),
+            quality: example_quality(),
+        });
+    }
+}
+
+#[test]
+fn compare_two_census_intervals_bind_individually() {
+    let capture =
+        mint_compare_capture("two-source-intervals", true, true, add_two_census_intervals);
+    let side = memveil::analysis::exposure_compare::extract_side(&capture, "same-workload", 0)
+        .expect("synthetic sealed side extracts");
+    for id in ["direct-map-baseline", "direct-map-close"] {
+        assert!(
+            side.samples
+                .iter()
+                .find(|row| row.sample_id == id)
+                .expect("sample")
+                .capture
+                .is_some(),
+            "{id} binds uniquely"
+        );
+    }
+    let out = run_compare(&compare_args(
+        &capture,
+        &capture,
+        &["--format", "json", "--metric", "direct-4k-slots"],
+    ));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("direct-map-baseline") && text.contains("direct-map-close"),
+        "{text}"
+    );
+    assert_eq!(text.matches("\"delta\": 0").count(), 2, "{text}");
+}
+
+#[test]
+fn compare_census_sample_outside_source_window_is_unavailable() {
+    let capture = mint_compare_capture("outside-source-interval", true, true, |session| {
+        add_two_census_intervals(session);
+        let sample = session
+            .exposure
+            .samples
+            .iter_mut()
+            .find(|row| row.sample_id == "direct-map-baseline")
+            .expect("sample");
+        sample.start_time = session.window_start_ns + 50;
+        sample.end_time = session.window_start_ns + 75;
+    });
+    let side = memveil::analysis::exposure_compare::extract_side(&capture, "same-workload", 0)
+        .expect("synthetic sealed side extracts");
+    assert!(
+        side.samples
+            .iter()
+            .find(|row| row.sample_id == "direct-map-baseline")
+            .expect("sample")
+            .capture
+            .is_none(),
+        "source window does not cover sample"
+    );
+    let out = run_compare(&compare_args(
+        &capture,
+        &capture,
+        &["--metric", "direct-4k-slots"],
+    ));
+    assert_eq!(out.status.code(), Some(4), "unbound interval must refuse");
+}
+
+#[test]
+fn compare_recorded_census_fixture_uses_two_matching_intervals() {
+    // Historical recorded fixture, inspected structurally only;
+    // its original seal and terminal are not upgraded or claimed.
+    let session = parse_session(include_bytes!(
+        "fixtures/reader/census-directmap-040-a/session.json"
+    ))
+    .expect("recorded session parses");
+    let rows: Vec<_> = session
+        .exposure
+        .sources
+        .iter()
+        .filter(|row| row.source_id == "direct-map-census")
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for id in ["direct-map-baseline", "direct-map-close"] {
+        let sample = session
+            .exposure
+            .samples
+            .iter()
+            .find(|sample| sample.sample_id == id)
+            .expect("sample");
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.window_start_ns == sample.start_time
+                    && row.window_end_ns == sample.end_time)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn compare_overlapping_census_rows_refuse_ambiguous_sample() {
+    let capture = mint_compare_capture("ambiguous-source-interval", true, true, |session| {
+        add_two_census_intervals(session);
+        let mut overlap = session
+            .exposure
+            .sources
+            .iter()
+            .find(|row| row.source_id == "direct-map-census")
+            .expect("source")
+            .clone();
+        overlap.window_start_ns = session.window_start_ns + 150;
+        overlap.window_end_ns = session.window_start_ns + 450;
+        session.exposure.sources.push(overlap);
+    });
+    let side = memveil::analysis::exposure_compare::extract_side(&capture, "same-workload", 0)
+        .expect("synthetic sealed side extracts");
+    let row = |id| {
+        side.samples
+            .iter()
+            .find(|row| row.sample_id == id)
+            .expect("sample")
+    };
+    assert!(row("direct-map-baseline").capture.is_some());
+    assert!(
+        row("direct-map-close").capture.is_none(),
+        "overlapping coverage must not be guessed"
+    );
+    let out = run_compare(&compare_args(
+        &capture,
+        &capture,
+        &["--metric", "direct-4k-slots"],
+    ));
+    assert_eq!(out.status.code(), Some(4), "ambiguous interval must refuse");
+}
+
 // W6: two independently captured, sealed, settled inputs under
 // one authored workload produce exact nonzero deltas.
 //
