@@ -18,7 +18,8 @@ def require(condition, context):
 def verify(bundle, image):
     stamp = json.loads((bundle / "BUILD.json").read_text(encoding="utf-8"))
     executable = bundle / "bin/memveil"
-    digest = hashlib.file_digest(executable.open("rb"), "sha256").hexdigest()
+    with executable.open("rb") as handle:
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
     require(digest == stamp["memveil_sha256"], "extracted executable differs from BUILD.json")
     for path in ("QUICKSTART.md", "LICENSE", "LICENSES/GPL-2.0-only.txt", "THIRD-PARTY-NOTICES.md",
                  "profiles/manifest.txt", "licenses/toolchain/musl-COPYRIGHT",
@@ -72,12 +73,49 @@ def verify(bundle, image):
           "report=30 attempts; top=208 attempts and 35002 copy bytes; compare/policy refuse unbound input")
 
 
+def verify_hookless(bundle):
+    """An optional ordinary runner witness, not a BPF or hardware claim."""
+    binary = bundle / "bin/memveil"
+    with tempfile.TemporaryDirectory(prefix="memveil-hookless-") as temp:
+        capture = Path(temp) / "capture"
+
+        def run(*args):
+            # Keep all platform evidence and logs inside the job, not in
+            # public CI output, including in the event of CLI failure.
+            return subprocess.run([binary, *args], cwd=temp, capture_output=True, timeout=30)
+
+        recorded = run("record", "--output", capture, "--capability", "mapping-inventory,exposure-context",
+                       "--duration", "1", "--max-events-bytes", "8388608")
+        if recorded.returncode == 3:
+            time_guard = b"time namespace unverifiable" in recorded.stderr or b"time namespace unverifiable" in recorded.stdout
+            print(f"hookless record: admission refused (exit 3; time-namespace guard={time_guard}); no live claim")
+            return
+        require(recorded.returncode == 0, f"hookless record: unexpected exit {recorded.returncode}")
+        report = run("report", "--format", "json", capture)
+        require(report.returncode == 0, f"hookless report: unexpected exit {report.returncode}")
+        doc = json.loads(report.stdout)
+        require(doc["integrity"]["status"] == "verified", "hookless report did not verify event integrity")
+        authored = bundle / "examples/exposure/incomplete-observation/policy.json"
+        policy = run("report", "--format", "json", "--policy", authored, capture)
+        require(policy.returncode == 0, f"hookless policy: unexpected exit {policy.returncode}")
+        outcomes = {r["result"] for r in json.loads(policy.stdout)["policy_results"]}
+        require(bool(outcomes) and outcomes <= {"unavailable", "inconclusive"},
+                "the intentionally missing policy sources must not become a positive finding")
+        print(f"hookless record: finalized, integrity verified; policy={','.join(sorted(outcomes))}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     parser.add_argument("--image", help="optional container userspace under the current kernel")
+    parser.add_argument("--hookless-only", action="store_true", help="exercise only live inventory/context on the local runner")
     args = parser.parse_args()
-    verify(args.bundle.resolve(), args.image)
+    if args.hookless_only:
+        if args.image:
+            parser.error("--hookless-only uses the local runner, not a container")
+        verify_hookless(args.bundle.resolve())
+    else:
+        verify(args.bundle.resolve(), args.image)
 
 
 if __name__ == "__main__":

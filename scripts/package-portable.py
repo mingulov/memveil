@@ -109,7 +109,7 @@ def archive(bundle, target, epoch):
                     entry.mode = 0o755
                     tar.addfile(entry)
                 elif entry.isfile():
-                    entry.mode = 0o755 if path == bundle / "bin/memveil" else 0o644
+                    entry.mode = 0o755 if entry.mode & 0o111 else 0o644
                     with path.open("rb") as source:
                         tar.addfile(entry, source)
                 else:
