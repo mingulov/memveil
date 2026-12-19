@@ -14,8 +14,8 @@ with a current, authenticated GitHub CLI:
 gh attestation verify memveil-0.4.0-linux-x86_64-musl.tar.gz --repo mingulov/memveil
 ```
 
-A PR candidate is not a release and does not have release provenance.
-For that candidate's checksums, save both assets in one directory and use
+Local and PR candidates have no release provenance.
+For candidate checksums, save both assets in one directory and use
 `sha256sum -c SHA256SUMS`. For downloaded release assets, the shared
 `SHA256SUMS` also lists the GNU packages; use `sha256sum -c --ignore-missing SHA256SUMS`
 if you downloaded only the portable files. The archive's `BUILD.json`
@@ -26,7 +26,7 @@ has the same name as the standalone executable, so keep that executable
 outside the extraction directory. Set `version` to the release version.
 
 ```sh
-version=0.4.0
+version=0.5.0  # local candidate, use 0.4.0 for the published example above
 tar -xzf "memveil-${version}-linux-x86_64-musl.tar.gz"
 cd "memveil-${version}-linux-x86_64-musl"
 ```

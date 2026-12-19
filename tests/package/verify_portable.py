@@ -130,6 +130,11 @@ def verify(bundle, image):
                  "profiles/manifest.txt", "licenses/toolchain/musl-COPYRIGHT",
                  "licenses/toolchain/libunwind-LICENSE.TXT", "licenses/toolchain/Rust-LICENSE-APACHE"):
         require((bundle / path).stat().st_size > 0, f"empty or absent portable component: {path}")
+    for guide in (bundle / "QUICKSTART.md", bundle / "docs/portable-quickstart.md"):
+        for name in ("first-run.md", "observations-quick-tour.md"):
+            target = (bundle / "docs" / name).relative_to(guide.parent)
+            require(f"]({target})" in guide.read_text(encoding="utf-8")
+                    and (guide.parent / target).is_file(), f"broken {guide.name} link to {target}")
     schema = json.loads((bundle / "schemas/report-v0.4.0.schema.json").read_bytes())
     version = schema["properties"]["schema_version"]["const"]
     require(version == "0.4.0", "packaged report schema does not declare 0.4.0")
