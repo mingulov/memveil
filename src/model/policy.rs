@@ -28,6 +28,21 @@ pub const POLICY_SCHEMA_VERSION: &str = super::exposure::EXPOSURE_POLICY_VERSION
 /// instead of one unanimous profile pin.
 pub const POLICY_SCHEMA_VERSION_V2: &str = "0.2.0";
 
+/// One capture-wide copy byte cap, independent of exposure count rules.
+pub(crate) struct CopyPolicy {
+    pub rule_id: String,
+    pub profile_id: String,
+    pub synthetic: bool,
+    pub direction: CopyDirection,
+    pub max_bytes: u64,
+}
+
+/// CPU copy direction, independent of DMA direction.
+pub(crate) enum CopyDirection {
+    OriginalToBounce,
+    BounceToOriginal,
+}
+
 /// Selector fields a fact (non-obligation) rule may constrain.
 ///
 /// Frozen-vocabulary fields resolve at evaluation; deferred fields

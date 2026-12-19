@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "policy-v0.3.0.schema.json",
+  "title": "MemVeil guest-wide executed-copy byte cap",
+  "description": "One direction of repeated CPU copy work over the capture window. The reader also checks the 1 MiB file limit, duplicate keys and the unsigned 64-bit bound on the authored cap.",
+  "type": "object",
+  "required": [
+    "schema", "schema_version", "rule_id", "subject_scope", "window",
+    "provenance", "profile_id", "direction", "max_bytes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "policy"},
+    "schema_version": {"const": "0.3.0"},
+    "rule_id": {"$ref": "#/$defs/id"},
+    "subject_scope": {"const": "guest-wide"},
+    "window": {"const": "capture"},
+    "provenance": {"enum": ["synthetic", "live"]},
+    "profile_id": {"$ref": "#/$defs/id"},
+    "direction": {"enum": ["original_to_bounce", "bounce_to_original"]},
+    "max_bytes": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$",
+      "not": {"pattern": "\n"}
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$",
+      "not": {"pattern": "\n"}
+    }
+  }
+}

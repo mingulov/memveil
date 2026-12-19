@@ -19,13 +19,16 @@ fn items(ids: &[String]) -> String {
     ids.iter().map(|x| q(x)).collect::<Vec<_>>().join(",")
 }
 
-fn policy_next(rule: &PolicyResult) -> &'static str {
+fn policy_next(rule: &PolicyResult, copy_policy: bool) -> &'static str {
     match rule.result.as_str() {
         "violates" => "Review the cited observation and rule scope before proceeding.",
         "conforms" => {
             "Review the other prerequisites before proceeding; this result applies only to the named scope."
         }
         "deviates_known" => "Review the exception and its scope before relying on it.",
+        _ if copy_policy => {
+            "Check the copy profile, provenance, directional exercise and complete detail and terminal coverage."
+        }
         _ => {
             "Check the named sources with report --format source-quality; do not treat absent evidence as compliance."
         }
@@ -162,6 +165,7 @@ pub(crate) fn render(
     session: &Session,
     rows: &[AssessmentRow],
     json: bool,
+    copy_policy: bool,
 ) -> String {
     let provenance = if rep.integrity_status != "verified" || !session.finalized {
         "unverified"
@@ -222,7 +226,7 @@ pub(crate) fn render(
                     q(&rule.rule_id), q(&rule.scope_id), q(&rule.result), items(&rule.evidence_ids),
                     q(&rule.clock_domain), bounds(rule_time(rule, &times)), items(&rule.missing_sources),
                     items(&rule.detail_gaps), items(&rule.exceptions_applied), q(&rule.reason),
-                    q(policy_next(rule))).unwrap();
+                    q(policy_next(rule, copy_policy))).unwrap();
             }
             out.push_str("]}");
         } else {
@@ -262,7 +266,7 @@ pub(crate) fn render(
                 }
                 writeln!(out, "    Evidence: [{}]; missing: [{}]; detail gaps: [{}]; exceptions: [{}]\n    {} Next: {}",
                     list(&rule.evidence_ids), list(&rule.missing_sources), list(&rule.detail_gaps),
-                    list(&rule.exceptions_applied), e(&rule.reason), policy_next(rule)).unwrap();
+                    list(&rule.exceptions_applied), e(&rule.reason), policy_next(rule, copy_policy)).unwrap();
             }
         } else {
             out.push_str("No authored policy supplied; observations only.\n");
