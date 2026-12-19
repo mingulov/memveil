@@ -75,6 +75,13 @@ def verify_synthetic_replays(cli, root, schema_version):
             and {r["rule_id"]: r["result"] for r in first["policy"]["rules"]} ==
                 {r["rule_id"]: r["result"] for r in outcomes},
             "first-run view changed existing scoped policy decisions")
+    copies = examples / "copy-profile-050"
+    cap = json.loads(cli("report", copies / "changed", "--assessment", "--policy",
+                         copies / "policy.json", "--format", "json", "--strict",
+                         expected=(5,)).stdout)["policy"]
+    require(cap["overall"] == "violates"
+            and all(n in cap["rules"][0]["reason"] for n in ("8192", "4096")),
+            "shipped byte cap did not identify retained overage")
     for case, p95 in (("fast", "10000000"), ("slow", "58000000")):
         evidence = json.loads(cli("profile", "residence", examples / "cleanup-050" / case,
                                   "--format", "json").stdout)
