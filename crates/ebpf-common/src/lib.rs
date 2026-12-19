@@ -2810,7 +2810,7 @@ mod tests {
     #[test]
     fn dm_counts_decode() {
         let mut raw = [0u8; 48];
-        for (i, chunk) in raw.chunks_exact_mut(8).enumerate() {
+        for (i, chunk) in raw.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             chunk.copy_from_slice(&((i as u64 + 1) * 10).to_le_bytes());
         }
         let counts = decode_dm_counts(&raw).expect("counts decode");

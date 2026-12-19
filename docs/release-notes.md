@@ -11,7 +11,16 @@ which quality channels matter independently of whole-report strict mode.
 
 A first run needs no reference: [assess one local capture](first-run.md) to
 see witnessed facts, unavailable evidence and results of any explicit rules.
-The separate `profile residence` view reports coverage-qualified byte-time,
+A [directional copy policy](exposure-policy.md) can flag retained guest-wide
+bytes above a declared cap. The current native source remains partial, so
+an under-limit live observation is inconclusive. Device selection applies
+only to attempts. Where a marked capture includes qualified DMA-BUF pairs,
+assessment can report a final release after completion. This evidence
+concerns references and cannot establish page state.
+
+Declare [experiment context](comparison-context.md) for live profile
+comparisons. Missing or contradictory labels and mixed synthetic/live
+inputs withhold numerical changes. The separate `profile residence` view reports coverage-qualified byte-time,
 completed episode durations, repeated acquisition and open lower bounds.
 Only explicit synthetic state models currently qualify for that view.
 

@@ -231,9 +231,7 @@ impl Replay {
         if !complete_zero(&session.q_detail) || self.saw_gap {
             return Err(CaptureRefusal::DetailNotComplete);
         }
-        if !complete_zero(&session.q_terminal)
-            || !session.stop.consistent_completion()
-        {
+        if !complete_zero(&session.q_terminal) || !session.stop.consistent_completion() {
             return Err(CaptureRefusal::TerminalNotComplete);
         }
         if let Some(reason) = self.refusal {
