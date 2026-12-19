@@ -78,7 +78,8 @@ and both digests together.
 
 Session 0.3.4 requires metadata commitment v4. It preserves the v3
 commitment inputs and additionally binds the synthetic flag, capture mode
-and end reason, recorded environment mode/detection/attestation labels,
+and end reason, recorded environment mode and detection labels,
+the recorded attestation label (a declaration, not independent appraisal),
 product version, filter state, region and conversion capability descriptors,
 baseline completeness, baseline regions and their quality, aggregate and
 correlation quality, and the typed workload boundary. V2 and v3 byte sequences

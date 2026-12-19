@@ -2,8 +2,8 @@
 # First run on an unfamiliar guest
 
 Use the 0.5.0 development bundle on an x86-64 Linux guest you control.
-No earlier capture, network account, external verifier or attestation is
-required. MemVeil trusts what the guest reports. It does not observe the
+You do not need a previous capture, a provider account or guest attestation.
+MemVeil trusts what the guest reports. It does not observe the
 host, prove which pages the host accessed, or decide what sharing is allowed.
 
 ## Ask one question of this machine
