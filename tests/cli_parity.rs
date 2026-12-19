@@ -434,6 +434,7 @@ verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,
    or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N
        [--completed-bytes BYTES] [--input-class ID] [--vary ID]
        [--metric ID ...] [--format text|json]
+   or: memveil profile residence CAPTURE [--format text|json]
    or: memveil profile cleanup CAPTURE --expect temporary-private
        --deadline DURATION [--format text|json] [--strict]
 
