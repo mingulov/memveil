@@ -42,7 +42,7 @@ use crate::platform::stdout::write_stdout;
 pub fn record_usage() -> String {
     concat!(
         "usage: memveil record --output DIR [--object PATH]\n",
-        "       [--duration SEC] [--max-events-bytes N]\n",
+        "       [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]\n",
         "       [--bridge PATH] [--profile ID|PATH]\n",
         "       [--profiles-dir DIR] [--capability IDS]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
@@ -63,6 +63,11 @@ pub fn record_usage() -> String {
         "SEC defaults to 60; N defaults to 1073741824 (1 GiB, the replay\n",
         "default) and must lie in 131072..4294967296; a larger\n",
         "capture replays with the same --max-events-bytes.\n",
+        "--observe-after-ms N opts into one completion receipt via stdin pipe.\n",
+        "After readiness, send: complete SESSION EARLIEST_NS LATEST_NS\n",
+        "then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.\n",
+        "The normal duration and size limits still apply. The marker is\n",
+        "controller-declared, and follow-up does not prove source coverage.\n",
         "Without --profile, the first validated profile passing\n",
         "full identity binding wins, then the first reference\n",
         "profile whose receipt verifies, else the first covering\n",
@@ -162,6 +167,7 @@ fn parse_decimal_u64(text: &str) -> Result<u64, CliError> {
 const RECORD_VALUE_FLAGS: &[&str] = &[
     "--duration",
     "--max-events-bytes",
+    "--observe-after-ms",
     "--output",
     "--object",
     "--bridge",
@@ -200,6 +206,22 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
                     });
                 }
             }
+            i += 2;
+        } else if tok == "--observe-after-ms" {
+            let Some(value) = args.get(i + 1) else {
+                return Err(CliError {
+                    message: "--observe-after-ms needs a value".to_string(),
+                });
+            };
+            let ms = parse_decimal_u64(value)?;
+            if opts.observe_after_ms.is_some()
+                || ms > crate::model::workload::MAX_FOLLOW_UP_NS / 1_000_000
+            {
+                return Err(CliError {
+                    message: "--observe-after-ms requires one number from 1 to 300000".to_string(),
+                });
+            }
+            opts.observe_after_ms = Some(ms);
             i += 2;
         } else if tok == "--max-events-bytes" {
             if i + 1 >= args.len() {
@@ -420,6 +442,14 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
                 message: format!("unexpected argument: {tok}"),
             });
         }
+    }
+    if opts
+        .observe_after_ms
+        .is_some_and(|ms| ms > opts.duration_s.saturating_mul(1000))
+    {
+        return Err(CliError {
+            message: "--observe-after-ms exceeds --duration".to_string(),
+        });
     }
     if opts.output.is_empty() {
         return Err(CliError {
@@ -903,6 +933,27 @@ mod tests {
             "{}",
             opts.message
         );
+    }
+
+    #[test]
+    fn record_args_observation_follow_up_is_opt_in_and_bounded() {
+        assert_eq!(
+            parse_record_args(&base(&[])).unwrap().observe_after_ms,
+            None
+        );
+        let valid = base(&["--observe-after-ms=100", "--duration", "1"]);
+        assert_eq!(
+            parse_record_args(&valid).unwrap().observe_after_ms,
+            Some(100)
+        );
+        for tokens in [
+            &["--observe-after-ms", "0"][..],
+            &["--observe-after-ms", "300001"],
+            &["--observe-after-ms", "1001", "--duration", "1"],
+            &["--observe-after-ms", "1", "--observe-after-ms", "2"],
+        ] {
+            assert!(parse_record_args(&base(tokens)).is_err(), "{tokens:?}");
+        }
     }
 
     #[test]

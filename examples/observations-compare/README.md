@@ -27,3 +27,36 @@ You can use the exact row name printed above as the selector: `--metric sharing-
 For a quiet control, replace `"$EX/changed"` with `"$EX/reference"`: the delta is `0`, exit 0. For a missing observation, use `"$EX/missing"`: the row says `unavailable metric-missing -`, and the command exits 4 rather than treating missing as zero. The inputs intentionally change only the sample value/availability; they are not measurements of a workload.
 
 For maintainers, `tests/observations_compare_examples.rs` deterministically constructs these fixtures from an existing synthetic test fixture with the project's session encoder and version-3 commitment helper, and checks their bytes and the real CLI outputs. Recreate them from a source checkout with `MEMVEIL_WRITE_SYNTHETIC_EXAMPLES=1 cargo test --locked --test observations_compare_examples`; review the resulting changes before committing. The checked-in files themselves require neither Rust nor a source checkout to replay.
+
+## Save a local reference and explain a candidate
+
+The `profile` command makes a standalone local reference from the sealed
+synthetic capture. It copies `session.json` and `events.ndjson`, verifies
+their existing integrity, and writes a versioned `reference.json` index.
+The reference remains usable if the original capture is removed. Pick a
+new destination: existing directories are never overwritten.
+
+```sh
+EX=examples/observations-compare
+memveil profile save "$EX/reference" --output synthetic-reference \
+  --workload synthetic-demo --epoch 1
+memveil profile compare synthetic-reference "$EX/changed" \
+  --workload synthetic-demo --epoch 1 --metric pool-used-bytes
+memveil profile compare synthetic-reference "$EX/missing" \
+  --workload synthetic-demo --epoch 1 --metric pool-used-bytes --format json
+```
+
+The first comparison reports a single observed difference, not a proven
+regression. The second reports an inconclusive, missing metric and exits 4;
+the next check is to restore the missing source and metric on both sides.
+`--format json` returns the versioned explanation with exact decimal strings
+for values and null for unavailable deltas. A completed-work denominator
+is not established in this example, so normalization is withheld.
+
+The workload name and epoch are **caller assertions**, not a workload
+identity or completeness proof. A local digest detects inconsistent capture
+or index bytes, not malicious tampering or genuine guest identity.
+Comparison verifies the reference again and refuses if the capture has
+been replaced or the index disagrees with its measured observations.
+These synthetic examples do not establish process attribution, page
+privatization, safety, payload content, or behavior on confidential hardware.

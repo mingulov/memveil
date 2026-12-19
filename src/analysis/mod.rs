@@ -25,6 +25,8 @@ pub mod mappings;
 pub mod metrics;
 pub(crate) mod pool_windows;
 pub mod pools;
+pub mod region_cleanup;
+pub mod region_cleanup_replay;
 pub mod regions;
 pub(crate) mod tdx_phase_timing;
 

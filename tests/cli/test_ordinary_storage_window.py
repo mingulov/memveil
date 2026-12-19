@@ -68,6 +68,23 @@ if verb == "record":
             },
         },
     }
+    if "--observe-after-ms" in args:
+        command, identity, lower, upper = sys.stdin.readline().split()
+        assert command == "complete" and identity == "test-session"
+        session["schema_version"] = "0.3.4"
+        session["capture"]["commitment"] = {"version": "4"}
+        end = int(upper) + (5_000_000 if case == "follow-up-short" else 10_000_000)
+        session["capture"]["window"]["end_ns"] = str(end + 1)
+        session["workload_boundary"] = {
+            "version": "1", "clock": "guest_monotonic_active", "supplier": "local-controller",
+            "readiness_ns": str(start), "active_end_ns": str(end),
+            "requested_follow_up_ns": "10000000", "rejected": False,
+            "receipt": {
+                "completion_earliest_ns": lower,
+                "completion_latest_ns": str(int(upper) + (case == "follow-up-mismatch")),
+                "received_ns": str(int(upper) + 1),
+            },
+        }
     (directory / "session.json").write_text(json.dumps(session))
     sys.exit(0)
 if verb == "report":
@@ -217,6 +234,22 @@ class OrdinaryStorageWindow(unittest.TestCase):
                          "outside-requested-window")
         self.assertEqual(prove(session, report, ready, floor, end, 4)[0],
                          "outside-capture-window")
+
+    def test_native_follow_up_reports_mismatch_and_incomplete_horizon(self):
+        for case, reason in (("follow-up-match", None),
+                             ("follow-up-short", "incomplete-follow-up"),
+                             ("follow-up-mismatch", "workload-receipt-mismatch")):
+            with self.subTest(case=case):
+                result = self.invoke(case, extra=("--observe-after-ms", "10"))
+                self.assertEqual(result.returncode, 3 if reason else 0, result.stderr)
+                receipt = self.receipt()
+                self.assertEqual(receipt.get("reason"), reason)
+                if reason != "workload-receipt-mismatch":
+                    self.assertEqual(receipt["post_workload_observed_ns"],
+                                     "5000000" if reason else "10000000")
+                else:
+                    self.assertNotIn("post_workload_observed_ns", receipt)
+                shutil.rmtree(self.output)
 
     def test_late_signal_archive_keeps_report_but_never_certifies_the_workload(self):
         result = self.invoke("slow-close", close_allowance=0.1)

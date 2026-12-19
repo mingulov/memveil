@@ -40,6 +40,10 @@ coexist in one stream. Sessions 0.1.4, 0.1.5, 0.3.0, and 0.3.1 may carry
 the optional `capture.commitment` version-2 metadata seal; journal-only
 0.2.0 keeps v1-only bytes, and legacy v1-only documents keep replaying
 with window-wide absence inconclusive over them.
+Session 0.3.4 is emitted only for an explicitly requested workload boundary.
+It requires finalized event integrity and metadata commitment v4, and carries
+a versioned local-controller declaration and native timing metadata. Existing
+event versions and ordinary, unmarked capture formats do not change.
 Fields introduced in a later version are refused in older documents. Session
 0.1.1/0.1.2/0.1.3 can carry optional `boot_id`. Report 0.1.2 adds the required
 verdict, and 0.1.3 adds `LONG_LIVED_NOT_EVALUATED`. Reports are output only;

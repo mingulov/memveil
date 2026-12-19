@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Portable local workload reference over an existing verified capture.
 //! The manifest is operator context, not authenticated measurement evidence.
-use crate::analysis::exposure_compare::{ExtractedSide, extract_side_with_readouts};
+use crate::analysis::exposure_compare::{ExtractedSide, extract_side_from_open_files};
 use crate::capture::reader::{DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_SESSION_BYTES};
 use crate::cli::compare::{json_escape, run_compare_bound};
 use crate::cli::report::{sanitize_diagnostic, write_stderr};
@@ -9,7 +9,7 @@ use crate::model::exposure::is_opaque_id;
 use crate::platform::policy_reader::{Json, parse_decimal_u64, parse_json};
 use crate::platform::stdout::write_stdout;
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 const MAX_REFERENCE_BYTES: usize = 16 * 1024 * 1024;
@@ -52,7 +52,9 @@ pub(crate) fn reference_json(
 ) -> Result<String, &'static str> {
     let mut out = String::from("{\"format\":\"memveil-reference-v1\",\"workload\":");
     quote(workload, &mut out);
-    out.push_str(",\"workload_provenance\":\"caller-asserted\",\"epoch\":");
+    out.push_str(",\"workload_provenance\":\"caller-asserted\",\"synthetic\":");
+    out.push_str(if side.synthetic { "true" } else { "false" });
+    out.push_str(",\"epoch\":");
     quote(&epoch.to_string(), &mut out);
     out.push_str(",\"capture_evidence\":\"session.json+events.ndjson\",\"session_sha256\":");
     quote(&side.session_digest, &mut out);
@@ -71,6 +73,7 @@ pub(crate) fn reference_json(
                 .and_then(|n| n.checked_add(metric.len()))
                 .and_then(|n| n.checked_add(unit.len()))
                 .and_then(|n| n.checked_add(scope.len()))
+                .and_then(|n| n.checked_add(1024))
                 .ok_or("reference index exceeds size limit")?;
             let budget = input_len
                 .checked_mul(6)
@@ -92,10 +95,33 @@ pub(crate) fn reference_json(
             out.push_str(",\"scope\":");
             quote(scope, &mut out);
             match side.retained_readout(&id) {
-                Ok((value, _)) => {
+                Ok((value, reading)) => {
                     out.push_str(",\"value\":");
                     quote(&value.to_string(), &mut out);
-                    out.push_str(",\"reason\":null}");
+                    out.push_str(",\"reason\":null,\"source_status\":");
+                    quote(&reading.source_status, &mut out);
+                    out.push_str(",\"source_reason\":");
+                    quote(&reading.source_reason, &mut out);
+                    out.push_str(",\"baseline_quality\":");
+                    quote(&reading.baseline_quality, &mut out);
+                    out.push_str(",\"baseline_loss\":");
+                    match reading.baseline_loss {
+                        Some(loss) => quote(&loss.to_string(), &mut out),
+                        None => out.push_str("null"),
+                    }
+                    out.push_str(",\"window_start_offset_ns\":");
+                    quote(&reading.start_offset_ns.to_string(), &mut out);
+                    out.push_str(",\"window_end_offset_ns\":");
+                    quote(&reading.end_offset_ns.to_string(), &mut out);
+                    out.push_str(",\"bounded\":");
+                    out.push_str(if reading.bounded { "true" } else { "false" });
+                    out.push_str(",\"terminal_settled\":");
+                    out.push_str(if reading.terminal_settled {
+                        "true"
+                    } else {
+                        "false"
+                    });
+                    out.push('}');
                 }
                 Err(reason) => {
                     out.push_str(",\"value\":null,\"reason\":");
@@ -133,8 +159,9 @@ fn copy_member(
     destination: &Path,
     name: &str,
     cap: usize,
-) -> Result<(), &'static str> {
+) -> Result<std::fs::File, &'static str> {
     let mut out = std::fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .open(destination.join(name))
@@ -144,7 +171,9 @@ fn copy_member(
     if bytes > cap as u64 {
         return Err("capture member exceeds size limit");
     }
-    out.sync_all().map_err(|_| "cannot sync reference member")
+    out.sync_all().map_err(|_| "cannot sync reference member")?;
+    out.rewind().map_err(|_| "cannot rewind reference member")?;
+    Ok(out)
 }
 
 fn save(capture: &str, output: &str, workload: &str, epoch: u64) -> Result<(), &'static str> {
@@ -155,30 +184,40 @@ fn save(capture: &str, output: &str, workload: &str, epoch: u64) -> Result<(), &
     let destination = Path::new(output);
     // Pin only regular, unlinked-to-others source members before creating
     // output. The copied bytes are independently verified after the copy.
-    let session = open_member(source, "session.json")?;
-    let events = open_member(source, "events.ndjson")?;
-    // Verify first; failure creates no output. Re-verify the copied bytes too.
-    extract_side_with_readouts(source, workload, epoch, true)
-        .map_err(|_| "input capture is not verifiable")?;
+    let mut session = open_member(source, "session.json")?;
+    let mut events = open_member(source, "events.ndjson")?;
+    // Verify these exact file descriptions; never reopen the validated path.
+    extract_side_from_open_files(
+        session
+            .try_clone()
+            .map_err(|_| "cannot duplicate session")?,
+        events.try_clone().map_err(|_| "cannot duplicate events")?,
+        workload,
+        epoch,
+        true,
+    )
+    .map_err(|_| "input capture is not verifiable")?;
+    session.rewind().map_err(|_| "cannot rewind session")?;
+    events.rewind().map_err(|_| "cannot rewind events")?;
     let mut builder = std::fs::DirBuilder::new();
     use std::os::unix::fs::DirBuilderExt;
     builder
         .mode(0o700)
         .create(destination)
         .map_err(|_| "cannot create reference (already exists or unavailable)")?;
-    copy_member(
+    let copied_session = copy_member(
         session,
         destination,
         "session.json",
         DEFAULT_MAX_SESSION_BYTES,
     )?;
-    copy_member(
+    let copied_events = copy_member(
         events,
         destination,
         "events.ndjson",
         DEFAULT_MAX_EVENTS_BYTES,
     )?;
-    let side = extract_side_with_readouts(destination, workload, epoch, true)
+    let side = extract_side_from_open_files(copied_session, copied_events, workload, epoch, true)
         .map_err(|_| "copied capture could not be verified; incomplete reference remains")?;
     let text = reference_json(&side, workload, epoch)?;
     if text.len() > MAX_REFERENCE_BYTES {
@@ -211,13 +250,14 @@ fn read_reference(dir: &str) -> Result<(String, String, String, String, String),
         return Err("invalid reference index");
     };
     let get = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-    if fields.len() != 8
+    if fields.len() != 9
         || !fields.iter().all(|(k, _)| {
             matches!(
                 k.as_str(),
                 "format"
                     | "workload"
                     | "workload_provenance"
+                    | "synthetic"
                     | "epoch"
                     | "capture_evidence"
                     | "session_sha256"
@@ -236,6 +276,7 @@ fn read_reference(dir: &str) -> Result<(String, String, String, String, String),
         || s("workload_provenance") != Some("caller-asserted")
         || s("capture_evidence") != Some("session.json+events.ndjson")
         || !matches!(get("observations"), Some(Json::Arr(_)))
+        || !matches!(get("synthetic"), Some(Json::Bool(_)))
     {
         return Err("unsupported reference format");
     }
@@ -344,11 +385,11 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
         "compare" if pos.len() == 2 && output.is_none() => {
             // Refuse special, symbolic and hard-linked reference members.
             // Keep descriptors alive while the verified extractor reads.
-            let _session = match open_member(Path::new(&pos[0]), "session.json") {
+            let session = match open_member(Path::new(&pos[0]), "session.json") {
                 Ok(file) => file,
                 Err(reason) => return fail(reason),
             };
-            let _events = match open_member(Path::new(&pos[0]), "events.ndjson") {
+            let events = match open_member(Path::new(&pos[0]), "events.ndjson") {
                 Ok(file) => file,
                 Err(reason) => return fail(reason),
             };
@@ -378,6 +419,7 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
             run_compare_bound(
                 &compare,
                 Some((&session_digest, &event_digest, &index_text)),
+                Some((session, events)),
             )
         }
         _ => fail("invalid profile request"),

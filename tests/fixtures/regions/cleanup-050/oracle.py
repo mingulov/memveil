@@ -75,8 +75,17 @@ def characterize(case):
         for i in range(a//PAGE,b//PAGE): pages[i]=o['state']
     peak=sum(p=='shared' for p in pages)*PAGE
     requests=bytes_requested=0; last_restore=None; failure=None; gap=False
-    for row in rows:
+    # Explicit model-only event-time order after sequence validation; this is
+    # not a sealed-input verifier and must never repair an invalid capture.
+    if [row.get('seq') for row in rows] != [str(i) for i in range(1,len(rows)+1)]:
+        raise ValueError('invalid model arrival sequence')
+    ordered=sorted(rows,key=lambda row:int(row['ts_ns']))
+    previous_ts=None
+    for row in ordered:
         ts=int(row['ts_ns']); data=row['data']
+        if previous_ts is not None and ts<=previous_ts:
+            raise ValueError('ambiguous tied model event time')
+        previous_ts=ts
         if row['kind']=='gap': gap=True; continue
         if row['kind']!='transition_result': continue
         requests+=1; bytes_requested+=int(data['length'])

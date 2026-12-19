@@ -154,6 +154,36 @@ def prove(session, report, ready, before, after, duration):
     }
 
 
+def prove_follow_up(session, report, before, after, requested_ms):
+    capture = session["capture"]
+    integrity = report["integrity"]
+    boundary = session.get("workload_boundary")
+    if (session.get("schema_version") != "0.3.4"
+            or capture.get("commitment", {}).get("version") != "4"
+            or integrity.get("status") != "verified"
+            or integrity.get("commitment") != "verified"
+            or not isinstance(boundary, dict)
+            or boundary.get("version") != "1"
+            or boundary.get("clock") != "guest_monotonic_active"
+            or boundary.get("supplier") != "local-controller"):
+        return "workload-receipt-unverified", {}
+    body = boundary.get("receipt")
+    requested = requested_ms * 1_000_000
+    if (boundary.get("rejected") is not False or not isinstance(body, dict)
+            or ns(body.get("completion_earliest_ns")) != before
+            or ns(body.get("completion_latest_ns")) != after
+            or ns(boundary.get("requested_follow_up_ns")) != requested):
+        return "workload-receipt-mismatch", {}
+    horizon = ns(boundary.get("active_end_ns"))
+    if not ns(boundary.get("readiness_ns")) <= before < after <= ns(body.get("received_ns")) <= horizon:
+        return "workload-receipt-mismatch", {}
+    observed = horizon - after
+    return (None if observed >= requested else "incomplete-follow-up"), {
+        "post_workload_observed_ns": str(observed),
+        "post_workload_requested_ns": str(requested),
+    }
+
+
 def recording_status(started=False, exit_code=None):
     return {
         "started": started,
@@ -203,9 +233,14 @@ def experiment(args, output, storage):
     read_status = "not-run"
     with stdout.open("xb") as out, (output / "record.stderr").open("xb") as err:
         # A Popen context manager would wait again without a timeout on exit.
+        follow_up = (
+            ["--observe-after-ms", str(args.observe_after_ms)]
+            if args.observe_after_ms is not None else []
+        )
         record = subprocess.Popen(
             [args.memveil, "record", *common, "--duration", str(args.duration),
-             "--max-events-bytes", str(args.max_events_bytes), "--output", str(capture)],
+             "--max-events-bytes", str(args.max_events_bytes), "--output", str(capture), *follow_up],
+            stdin=subprocess.PIPE if follow_up else None,
             stdout=out, stderr=err, start_new_session=True,
         )
         try:
@@ -231,6 +266,17 @@ def experiment(args, output, storage):
                         read_status = "timeout"
                         reason = "direct-read-timeout"
                     after = now()
+                    if record.stdin is not None:
+                        try:
+                            if read_status == "completed":
+                                record.stdin.write(f"complete {ready[0]} {before} {after}\n".encode("ascii"))
+                        except BrokenPipeError:
+                            reason = reason or "workload-receipt-not-delivered"
+                        finally:
+                            try:
+                                record.stdin.close()
+                            except BrokenPipeError:
+                                reason = reason or "workload-receipt-not-delivered"
                 try:
                     wait_record(record, before, args.duration)
                 except subprocess.TimeoutExpired:
@@ -258,14 +304,17 @@ def experiment(args, output, storage):
         return reason or "record-failed", details
     rendered = output / "capture.report.json"
     try:
+        session_bytes = read_limited(session_path, JSON_LIMIT)
         report_status = bounded([args.memveil, "report", "--format", "json", str(capture)],
                                 rendered, output / "report.stderr", 30)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return reason or "report-refused", details
     if report_status != 0:
         return reason or "report-refused", details
     try:
-        session = json.loads(read_limited(session_path, JSON_LIMIT))
+        if session_bytes != read_limited(session_path, JSON_LIMIT):
+            return reason or "timing-metadata-changed", details
+        session = json.loads(session_bytes)
         report = json.loads(read_limited(rendered, JSON_LIMIT))
         observe_final_recording(recording, session, report)
     except (OSError, KeyError, TypeError, ValueError, RecursionError):
@@ -281,6 +330,9 @@ def experiment(args, output, storage):
     except ValueError:
         return "no-unique-readiness", details
     reason, proof = prove(session, report, ready, before, after, args.duration)
+    if reason is None and args.observe_after_ms is not None:
+        reason, horizon = prove_follow_up(session, report, before, after, args.observe_after_ms)
+        proof.update(horizon)
     return reason, {**details, **proof}
 
 
@@ -385,6 +437,8 @@ def main():
     parser.add_argument("--profile", help="explicit profile for the two DMA selections")
     parser.add_argument("--capability", required=True, choices=CAPABILITIES)
     parser.add_argument("--duration", required=True, type=int, help="active seconds, 4–300")
+    parser.add_argument("--observe-after-ms", type=int,
+                        help="require a committed post-read observation horizon in milliseconds")
     parser.add_argument("--max-events-bytes", type=event_budget, default=MAX_EVENTS_BYTES,
                         help="requested native event-byte budget, default 33554432")
     parser.add_argument("--compare-max-events-bytes", type=event_budget,
@@ -394,6 +448,8 @@ def main():
     args = parser.parse_args()
     if not 4 <= args.duration <= 300:
         parser.error("--duration must be from 4 to 300")
+    if args.observe_after_ms is not None and not 1 <= args.observe_after_ms <= min(300_000, args.duration * 1000):
+        parser.error("--observe-after-ms must be positive and within the recording duration")
     if args.compare_max_events_bytes is not None:
         if args.duration > SERIES_MAX_DURATION_S:
             parser.error("budget series duration must not exceed 15 seconds per window")

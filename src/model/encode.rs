@@ -20,7 +20,7 @@ use super::exposure::{
     AGGREGATE, BASELINE, BaselineSample, CoverageSource, DETAIL, EXPOSURE_EVENT_VERSION,
     ExposureFact, ExposureObject, IDENTITY, Quality, TERMINAL,
 };
-use super::integrity::{Commitment, Integrity, integrity_kind};
+use super::integrity::{Commitment, Integrity, WORKLOAD_COMMITMENT_VERSION, integrity_kind};
 use super::journal::JOURNAL_SCHEMA_VERSION;
 use super::journal_event::encode_journal_event;
 use super::journal_session::{JournalSession, encode_journal_session, journal_counter_name};
@@ -30,8 +30,10 @@ use super::session::{
     SESSION_SCHEMA_VERSION_COMBINED, SESSION_SCHEMA_VERSION_COMBINED_V3,
     SESSION_SCHEMA_VERSION_EXPOSURE, SESSION_SCHEMA_VERSION_EXPOSURE_V3,
     SESSION_SCHEMA_VERSION_FILTERED, SESSION_SCHEMA_VERSION_FILTERED_V3,
-    SESSION_SCHEMA_VERSION_INTEGRITY, SESSION_SCHEMA_VERSION_INTEGRITY_V3, Session, StopState,
+    SESSION_SCHEMA_VERSION_INTEGRITY, SESSION_SCHEMA_VERSION_INTEGRITY_V3,
+    SESSION_SCHEMA_VERSION_WORKLOAD, Session, StopState,
 };
+use super::workload::{BOUNDARY_CLOCK, BOUNDARY_SUPPLIER, BOUNDARY_VERSION, WorkloadBoundary};
 use std::fmt;
 
 /// Typical event lines are 300-400 bytes; longer ones grow the buffer.
@@ -1165,6 +1167,7 @@ pub fn canonical_commitment(session: &Session) -> Result<String, EncodeError> {
     match session.commitment.version.as_str() {
         "2" => canonical_commitment_v2(session),
         "3" => canonical_commitment_v3(session),
+        WORKLOAD_COMMITMENT_VERSION => canonical_commitment_v4(session),
         _ => Err(EncodeError::new("commitment", "unsupported version")),
     }
 }
@@ -1199,20 +1202,125 @@ pub fn canonical_commitment_v3(session: &Session) -> Result<String, EncodeError>
     let mut buf = Vec::new();
     buf.extend_from_slice(b"{\"v\":\"3\",");
     put_commitment_fields(&mut buf, session)?;
+    put_commitment_v3_fields(&mut buf, session)?;
+    buf.push(b'}');
+    Ok(String::from_utf8(buf).expect("canonical commitment bytes are valid UTF-8"))
+}
+
+fn put_commitment_v3_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), EncodeError> {
     buf.extend_from_slice(b",\"detail\":");
-    put_canonical_terminal(&mut buf, &session.q_detail)?;
+    put_canonical_terminal(buf, &session.q_detail)?;
     buf.extend_from_slice(b",\"baseline\":");
     put_opt_u64(
-        &mut buf,
+        buf,
         session.has_baseline_start_ns,
         session.baseline_start_ns,
     );
     buf.extend_from_slice(b",\"session_id\":");
-    put_str(&mut buf, &session.session_id)?;
+    put_str(buf, &session.session_id)?;
     buf.extend_from_slice(b",\"schema_version\":");
-    put_str(&mut buf, session_schema_version(session))?;
+    put_str(buf, session_schema_version(session))
+}
+
+/// Opt-in v4 extends v3 with the fields needed to interpret workload-bound
+/// decisions. It does not change canonical bytes for versions 2 and 3.
+pub fn canonical_commitment_v4(session: &Session) -> Result<String, EncodeError> {
+    let boundary = session
+        .workload_boundary
+        .as_ref()
+        .ok_or_else(|| EncodeError::new("workload_boundary", "missing typed boundary"))?;
+    boundary
+        .validate(session.window_start_ns, session.window_end_ns)
+        .map_err(|e| EncodeError::new("workload_boundary", e.to_string()))?;
+    if !session.finalized
+        || !session.has_integrity
+        || session.synthetic != (session.capture_mode == "synthetic")
+    {
+        return Err(EncodeError::new(
+            "workload_boundary",
+            "invalid capture context",
+        ));
+    }
+    let mut buf = b"{\"v\":\"4\",".to_vec();
+    put_commitment_fields(&mut buf, session)?;
+    put_commitment_v3_fields(&mut buf, session)?;
+    buf.extend_from_slice(b",\"mode\":");
+    put_str(&mut buf, &session.capture_mode)?;
+    buf.extend_from_slice(b",\"synthetic\":");
+    put_bool(&mut buf, session.synthetic);
+    buf.extend_from_slice(b",\"end_reason\":");
+    put_opt_str(&mut buf, session.has_end_reason, &session.end_reason)?;
+    buf.extend_from_slice(b",\"environment\":[");
+    put_str(&mut buf, &session.env_mode)?;
+    buf.push(b',');
+    put_str(&mut buf, &session.env_detection)?;
+    buf.push(b',');
+    put_str(&mut buf, &session.env_attestation)?;
+    buf.extend_from_slice(b"],\"version\":");
+    put_str(&mut buf, &session.product_version)?;
+    buf.extend_from_slice(b",\"filter\":[");
+    put_bool(&mut buf, session.has_filter_device);
+    buf.push(b',');
+    put_bool(&mut buf, session.filter_matched);
+    buf.push(b',');
+    put_str(&mut buf, &session.filter_device)?;
+    buf.extend_from_slice(b"],\"region_state\":");
+    put_capability(&mut buf, &session.cap_region_state)?;
+    buf.extend_from_slice(b",\"conversion_results\":");
+    put_capability(&mut buf, &session.cap_conversion_results)?;
+    buf.extend_from_slice(b",\"baseline_complete\":");
+    put_bool(&mut buf, session.baseline_complete);
+    buf.extend_from_slice(b",\"baseline_regions\":[");
+    for (i, region) in session.baseline_regions.iter().enumerate() {
+        if i != 0 {
+            buf.push(b',');
+        }
+        put_region_observation(&mut buf, region)?;
+    }
+    buf.extend_from_slice(b"],\"baseline_quality\":");
+    put_canonical_terminal(&mut buf, &session.q_baseline)?;
+    buf.extend_from_slice(b",\"aggregate_quality\":");
+    put_canonical_terminal(&mut buf, &session.q_aggregate)?;
+    buf.extend_from_slice(b",\"correlation_quality\":");
+    put_correlation(&mut buf, session)?;
+    buf.extend_from_slice(b",\"workload_boundary\":");
+    put_workload_boundary(&mut buf, boundary)?;
     buf.push(b'}');
     Ok(String::from_utf8(buf).expect("canonical commitment bytes are valid UTF-8"))
+}
+
+fn put_workload_boundary(
+    buf: &mut Vec<u8>,
+    boundary: &WorkloadBoundary,
+) -> Result<(), EncodeError> {
+    buf.extend_from_slice(b"{\"version\":");
+    put_str(buf, BOUNDARY_VERSION)?;
+    buf.extend_from_slice(b",\"clock\":");
+    put_str(buf, BOUNDARY_CLOCK)?;
+    buf.extend_from_slice(b",\"supplier\":");
+    put_str(buf, BOUNDARY_SUPPLIER)?;
+    buf.extend_from_slice(b",\"readiness_ns\":");
+    put_qu64(buf, boundary.readiness_ns);
+    buf.extend_from_slice(b",\"active_end_ns\":");
+    put_qu64(buf, boundary.active_end_ns);
+    buf.extend_from_slice(b",\"requested_follow_up_ns\":");
+    put_qu64(buf, boundary.requested_follow_up_ns);
+    buf.extend_from_slice(b",\"rejected\":");
+    put_bool(buf, boundary.rejected);
+    buf.extend_from_slice(b",\"receipt\":");
+    if let Some(receipt) = boundary.receipt {
+        buf.extend_from_slice(b"{\"completion_earliest_ns\":");
+        put_qu64(buf, receipt.completion_earliest_ns);
+        buf.extend_from_slice(b",\"completion_latest_ns\":");
+        put_qu64(buf, receipt.completion_latest_ns);
+        buf.extend_from_slice(b",\"received_ns\":");
+        put_qu64(buf, receipt.received_ns);
+        buf.push(b'}');
+    } else {
+        buf.extend_from_slice(b"null");
+    }
+    buf.push(b'}');
+    Ok(())
 }
 
 /// The version-2 commitment field sequence, shared by both
@@ -1561,6 +1669,9 @@ fn put_baseline_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<(),
 /// the encoder wrote. Journal-only sessions keep 0.2.0: they
 /// carry no commitment.
 pub fn session_schema_version(s: &Session) -> &'static str {
+    if s.commitment.version == WORKLOAD_COMMITMENT_VERSION {
+        return SESSION_SCHEMA_VERSION_WORKLOAD;
+    }
     let v3 = s.commitment.version == "3";
     if s.has_exposure && s.has_journal {
         if v3 {
@@ -1597,6 +1708,26 @@ pub fn session_schema_version(s: &Session) -> &'static str {
 }
 
 pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
+    if let Some(boundary) = &s.workload_boundary {
+        if !s.has_commitment
+            || !s.has_integrity
+            || !s.finalized
+            || s.commitment.version != WORKLOAD_COMMITMENT_VERSION
+        {
+            return Err(EncodeError::new(
+                "workload_boundary",
+                "requires sealed v4 finalization",
+            ));
+        }
+        boundary
+            .validate(s.window_start_ns, s.window_end_ns)
+            .map_err(|e| EncodeError::new("workload_boundary", e.to_string()))?;
+    } else if s.commitment.version == WORKLOAD_COMMITMENT_VERSION {
+        return Err(EncodeError::new(
+            "workload_boundary",
+            "missing typed boundary",
+        ));
+    }
     let mut buf = Vec::new();
     buf.push(b'{');
     put_key(&mut buf, "schema_version")?;
@@ -1742,6 +1873,11 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
         put_commitment(&mut buf, &s.commitment)?;
     }
     buf.extend_from_slice(b"}");
+    if let Some(boundary) = &s.workload_boundary {
+        buf.push(b',');
+        put_key(&mut buf, "workload_boundary")?;
+        put_workload_boundary(&mut buf, boundary)?;
+    }
     buf.push(b',');
     put_key(&mut buf, "device_catalog")?;
     buf.extend_from_slice(b"{\"devices\":[");
@@ -2301,6 +2437,132 @@ mod tests {
         s.stop.drained_records = 7;
         s.stop.counters_valid = true;
         s
+    }
+
+    #[test]
+    fn workload_commitment_round_trips_and_binds_decision_inputs() {
+        use crate::model::workload::{WorkloadBoundary, WorkloadReceipt};
+        use crate::platform::hash::sha256_hex;
+        let mut s = base_session();
+        s.window_start_ns = 1_000_000_000;
+        s.window_end_ns = 1_100_000_001;
+        s.has_integrity = true;
+        s.has_commitment = true;
+        s.synthetic = true;
+        s.capture_mode = "synthetic".to_string();
+        s.commitment.version = "4".to_string();
+        s.workload_boundary = Some(WorkloadBoundary {
+            readiness_ns: 1_000_001_000,
+            active_end_ns: 1_080_000_000,
+            requested_follow_up_ns: 10_000_000,
+            rejected: false,
+            receipt: Some(WorkloadReceipt {
+                completion_earliest_ns: 1_009_000_000,
+                completion_latest_ns: 1_010_000_000,
+                received_ns: 1_011_000_000,
+            }),
+        });
+        let digest = |x: &Session| sha256_hex(canonical_commitment(x).unwrap().as_bytes());
+        let sealed = digest(&s);
+        s.commitment.sealed_sha256 = sealed.clone();
+        let text = encode_session(&s).unwrap();
+        let parsed = parse_session(text.as_bytes()).unwrap();
+        assert_eq!(parsed.workload_boundary, s.workload_boundary);
+        assert!(parsed.workload_boundary.unwrap().follow_up_complete());
+        assert_eq!(session_schema_version(&s), "0.3.4");
+        assert_eq!(digest(&parse_session(text.as_bytes()).unwrap()), sealed);
+        for tamper in [
+            ("synthetic", "live"),
+            ("\"synthetic\":true", "\"synthetic\":false"),
+            (
+                "\"completion_earliest_ns\":\"1009000000\"",
+                "\"completion_earliest_ns\":\"1009000001\"",
+            ),
+            (
+                "\"received_ns\":\"1011000000\"",
+                "\"received_ns\":\"1011000001\"",
+            ),
+            (
+                "\"readiness_ns\":\"1000001000\"",
+                "\"readiness_ns\":\"1000001001\"",
+            ),
+            (
+                "\"active_end_ns\":\"1080000000\"",
+                "\"active_end_ns\":\"1080000001\"",
+            ),
+            (
+                "\"requested_follow_up_ns\":\"10000000\"",
+                "\"requested_follow_up_ns\":\"10000001\"",
+            ),
+            ("\"complete\":false", "\"complete\":true"),
+        ] {
+            let replaced = if tamper.0 == "synthetic" {
+                text.replace("\"mode\":\"synthetic\"", "\"mode\":\"live\"")
+                    .replace("\"synthetic\":true", "\"synthetic\":false")
+            } else {
+                text.replacen(tamper.0, tamper.1, 1)
+            };
+            assert_ne!(replaced, text, "{tamper:?}");
+            let actual = parse_session(replaced.as_bytes());
+            assert!(actual.map_or(true, |v| digest(&v) != sealed), "{tamper:?}");
+        }
+        let mut baseline_tamper = s.clone();
+        baseline_tamper.baseline_regions.push(RegionObservation {
+            region_id: "r1".to_string(),
+            state: "shared".to_string(),
+            length: 4096,
+            address_space: "guest_physical".to_string(),
+            provenance: "sweep".to_string(),
+            ..RegionObservation::default()
+        });
+        assert_ne!(digest(&baseline_tamper), sealed);
+        let mut quality_tamper = s.clone();
+        quality_tamper.q_baseline.reason = "not equivalent".to_string();
+        assert_ne!(digest(&quality_tamper), sealed);
+        let mut filter_tamper = s.clone();
+        filter_tamper.has_filter_device = true;
+        assert_ne!(digest(&filter_tamper), sealed);
+        assert!(parse_session(encode_session(&filter_tamper).unwrap().as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn workload_commitment_can_carry_mixed_journal_and_exposure() {
+        use crate::model::workload::WorkloadBoundary;
+        use crate::platform::hash::sha256_hex;
+        let fixture =
+            include_str!("../../tests/exposure/fixtures/contracts/sealed_mixed_journal.json");
+        let body = fixture
+            .split_once("\"session\":")
+            .unwrap()
+            .1
+            .split_once(",\n  \"event_lines\"")
+            .unwrap()
+            .0;
+        let mut s = parse_session(body.trim().as_bytes()).unwrap();
+        s.workload_boundary = Some(WorkloadBoundary {
+            readiness_ns: s.window_start_ns,
+            active_end_ns: s.window_end_ns - 1,
+            requested_follow_up_ns: 10_000_000,
+            rejected: false,
+            receipt: None,
+        });
+        s.commitment.version = "4".to_string();
+        for exposure in [true, false] {
+            s.has_exposure = exposure;
+            if !exposure {
+                s.integrity.has_exposure_fact = false;
+                s.exposure = Default::default();
+            }
+            s.commitment.sealed_sha256 = sha256_hex(canonical_commitment(&s).unwrap().as_bytes());
+            let text = encode_session(&s).unwrap();
+            let parsed = parse_session(text.as_bytes()).unwrap();
+            assert!(parsed.has_journal);
+            assert_eq!(parsed.has_exposure, exposure);
+            assert_eq!(
+                sha256_hex(canonical_commitment(&parsed).unwrap().as_bytes()),
+                s.commitment.sealed_sha256
+            );
+        }
     }
 
     #[test]

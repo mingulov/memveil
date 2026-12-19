@@ -111,6 +111,8 @@ const RING_CP_MAP: &str = "mv_copies";
 pub struct RecordOptions {
     /// Capture duration in seconds.
     pub duration_s: u64,
+    /// Request a bounded post-workload horizon and a one-shot receipt on stdin.
+    pub observe_after_ms: Option<u64>,
     /// Events budget in bytes.
     pub max_events_bytes: u64,
     /// Output capture directory.
@@ -161,6 +163,7 @@ impl Default for RecordOptions {
     fn default() -> Self {
         Self {
             duration_s: DEFAULT_DURATION_S,
+            observe_after_ms: None,
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
             output: String::new(),
             object: String::new(),
@@ -2818,6 +2821,20 @@ fn journal_takes_ordinary_path(selection_attempts: bool, caps: &[String]) -> boo
 /// the diagnostic unprefixed; the caller adds its verb
 /// prefix. The collector runs only on approval, so
 /// refusals create no BPF or output resource.
+fn workload_refusal(reason: &str) -> RunResult {
+    RunResult {
+        exit_code: EXIT_REFUSAL,
+        end_reason: String::new(),
+        outcome: String::new(),
+        diagnostic: reason.to_string(),
+        fix: String::new(),
+        code: "workload-receipt-unavailable".to_string(),
+        unknown: false,
+        trusted: true,
+    }
+}
+
+/// Admit configured recording and run its bounded capture.
 pub fn run_collector_with<W: WriterSource>(
     root: &str,
     profiles_dir: &str,
@@ -2851,6 +2868,29 @@ pub fn run_collector_with<W: WriterSource>(
     // (CLI parsing already rejected malformed lists, so a
     // failed re-parse here falls through untouched.)
     let precheck = parse_requested_caps(&opts.capabilities);
+    let workload = if let Some(ms) = opts.observe_after_ms {
+        if selection.journal && !journal_takes_ordinary_path(selection.attempts, &precheck.caps)
+            || precheck.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES)
+        {
+            return workload_refusal(
+                "the standalone journal and host recorders do not accept workload markers",
+            );
+        }
+        let Some(ns) = ms
+            .checked_mul(1_000_000)
+            .filter(|ns| *ns != 0 && *ns <= crate::model::workload::MAX_FOLLOW_UP_NS)
+        else {
+            return workload_refusal("invalid workload follow-up duration");
+        };
+        match super::workload::WorkloadTracker::from_stdin(ns) {
+            Ok(tracker) => Some(tracker),
+            Err(_) => {
+                return workload_refusal("workload completion input must be an owned stdin pipe");
+            }
+        }
+    } else {
+        None
+    };
     if precheck.ok && !precheck.unwired.is_empty() {
         return RunResult {
             exit_code: EXIT_REFUSAL,
@@ -3570,6 +3610,7 @@ pub fn run_collector_with<W: WriterSource>(
     let want_lifetimes = cfg.has_lifetimes;
     let want_dma = cfg.has_dma;
     let mut collector = Collector::new(cfg);
+    collector.set_workload(workload);
     let mut journal = NativeJournalKernel::new();
     if let Some(armed) = &journal_armed {
         journal.setup(armed.elf.clone(), journal_owned_module_stable());

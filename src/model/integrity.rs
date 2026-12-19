@@ -141,6 +141,8 @@ impl Integrity {
 
 /// Commitment version: the versioned metadata seal.
 pub const COMMITMENT_VERSION: &str = "3";
+/// Metadata commitment with the opted-in workload boundary and baseline binding.
+pub const WORKLOAD_COMMITMENT_VERSION: &str = "4";
 
 /// Versioned metadata commitment; presence does not establish
 /// verification. Version 3 seals every persisted metadata set
@@ -175,7 +177,10 @@ impl Default for Commitment {
 impl Commitment {
     /// Check structural self-consistency: version, algorithm, digest.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.version != "2" && self.version != COMMITMENT_VERSION {
+        if self.version != "2"
+            && self.version != COMMITMENT_VERSION
+            && self.version != WORKLOAD_COMMITMENT_VERSION
+        {
             return Err(ValidationError::new(
                 "capture.commitment.version",
                 "unsupported version",

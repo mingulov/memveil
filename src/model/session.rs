@@ -18,7 +18,9 @@ use super::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExpectedBoundary, ExposureObject, Quality,
     Uncertainty,
 };
-use super::integrity::{Commitment, Integrity, parse_commitment, parse_integrity};
+use super::integrity::{
+    Commitment, Integrity, WORKLOAD_COMMITMENT_VERSION, parse_commitment, parse_integrity,
+};
 use super::journal::JOURNAL_SCHEMA_VERSION;
 use super::journal_session::{JournalSession, parse_journal_session};
 use super::regions::{RegionObservation, check_region_space, check_region_state};
@@ -28,6 +30,7 @@ use super::scan::{
     parse_id_field, parse_nullable_string, parse_u64_field,
 };
 use super::validate::{ValidationError, check_bounded_text, check_opaque_id, checked_add};
+use super::workload::{WorkloadBoundary, parse_workload_boundary};
 
 /// Environment evidence list cap.
 pub const MAX_EVIDENCE_ITEMS: usize = 64;
@@ -55,6 +58,8 @@ pub const SESSION_SCHEMA_VERSION_FILTERED_V3: &str = "0.1.7";
 pub const SESSION_SCHEMA_VERSION_EXPOSURE_V3: &str = "0.3.2";
 /// Combined session schema with journal and exposure blocks (commitment v3).
 pub const SESSION_SCHEMA_VERSION_COMBINED_V3: &str = "0.3.3";
+/// Finalized capture with a committed, opt-in workload boundary.
+pub const SESSION_SCHEMA_VERSION_WORKLOAD: &str = "0.3.4";
 /// Exposure coverage entries per session.
 pub const MAX_EXPOSURE_SOURCES: usize = 64;
 /// Live exposure objects per session.
@@ -75,7 +80,7 @@ pub const SESSION_SCHEMA_VERSION_PREV2: &str = "0.1.1";
 /// Every accepted session schema version, journal included: the
 /// single table behind version admission. Adding a version extends
 /// this table; no call site may list versions by hand.
-pub const ACCEPTED_SESSION_VERSIONS: [&str; 12] = [
+pub const ACCEPTED_SESSION_VERSIONS: [&str; 13] = [
     SESSION_SCHEMA_VERSION_PREV2,
     SESSION_SCHEMA_VERSION_PREV,
     SESSION_SCHEMA_VERSION,
@@ -87,6 +92,7 @@ pub const ACCEPTED_SESSION_VERSIONS: [&str; 12] = [
     SESSION_SCHEMA_VERSION_FILTERED_V3,
     SESSION_SCHEMA_VERSION_EXPOSURE_V3,
     SESSION_SCHEMA_VERSION_COMBINED_V3,
+    SESSION_SCHEMA_VERSION_WORKLOAD,
     JOURNAL_SCHEMA_VERSION,
 ];
 
@@ -236,6 +242,8 @@ pub struct StopState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Session {
+    /// A v4-committed workload boundary, when recording explicitly opted in.
+    pub workload_boundary: Option<WorkloadBoundary>,
     /// True when a typed journal block was present.
     pub has_journal: bool,
     /// Typed journal window and counter evidence.
@@ -2653,6 +2661,11 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 }
                 parse_verdict(&mut scan, &mut out)?;
                 has_verdict_key = true;
+            } else if key == "workload_boundary" {
+                if out.workload_boundary.is_some() {
+                    return Err(ValidationError::new("workload_boundary", "duplicate"));
+                }
+                out.workload_boundary = Some(parse_workload_boundary(&mut scan)?);
             } else if key == "exposure" {
                 if out.has_exposure {
                     return Err(ValidationError::new("exposure", "duplicate"));
@@ -2694,7 +2707,38 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             "relations need schema 0.1.2",
         ));
     }
-    if out_version == SESSION_SCHEMA_VERSION_COMBINED
+    let marked = out_version == SESSION_SCHEMA_VERSION_WORKLOAD;
+    if marked != out.workload_boundary.is_some()
+        || marked != (out.has_commitment && out.commitment.version == WORKLOAD_COMMITMENT_VERSION)
+    {
+        return Err(ValidationError::new(
+            "workload_boundary",
+            "requires schema 0.3.4 and commitment v4",
+        ));
+    }
+    if let Some(boundary) = &out.workload_boundary {
+        if !out.finalized || !out.has_integrity {
+            return Err(ValidationError::new(
+                "workload_boundary",
+                "requires a finalized sealed capture",
+            ));
+        }
+        boundary.validate(out.window_start_ns, out.window_end_ns)?;
+    }
+    if marked {
+        if out.integrity.has_exposure_fact && !out.has_exposure {
+            return Err(ValidationError::new(
+                "exposure",
+                "exposure records require a coverage catalog",
+            ));
+        }
+        if out.filter_matched_key && (out.has_journal || out.has_exposure) {
+            return Err(ValidationError::new(
+                "filters",
+                "journal or exposure admits no nameless filter",
+            ));
+        }
+    } else if out_version == SESSION_SCHEMA_VERSION_COMBINED
         || out_version == SESSION_SCHEMA_VERSION_COMBINED_V3
     {
         // The combined envelope carries both blocks; the
@@ -2723,6 +2767,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         && out_version != SESSION_SCHEMA_VERSION_COMBINED
         && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
         && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
+        && !marked
     {
         return Err(ValidationError::new(
             "capture.integrity.kinds",
@@ -2747,6 +2792,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
         && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
         && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
+        && !marked
         && out_version != JOURNAL_SCHEMA_VERSION
     {
         return Err(ValidationError::new(
@@ -2780,6 +2826,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
         && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
         && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
+        && !marked
     {
         return Err(ValidationError::new(
             "capture.commitment",
@@ -2789,6 +2836,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     if out.filter_matched_key
         && out_version != SESSION_SCHEMA_VERSION_FILTERED
         && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
+        && !marked
     {
         // The matched key needs schema 0.1.5, even when
         // redundant alongside a literal; older documents
@@ -2830,6 +2878,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         && out_version != SESSION_SCHEMA_VERSION_FILTERED_V3
         && out_version != SESSION_SCHEMA_VERSION_EXPOSURE_V3
         && out_version != SESSION_SCHEMA_VERSION_COMBINED_V3
+        && !marked
         && out_version != JOURNAL_SCHEMA_VERSION
     {
         if out.has_verdict {

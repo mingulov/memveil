@@ -61,3 +61,51 @@ fn source_quality_flags_are_not_silently_accepted_by_other_report_formats() {
             .contains("source quality options require --format source-quality")
     );
 }
+
+#[test]
+fn whole_report_success_cannot_certify_a_source_with_unknown_terminal_loss() {
+    use memveil::model::encode::{canonical_commitment, encode_session};
+    use memveil::model::exposure::TERMINAL;
+    use memveil::model::session::parse_session;
+    use memveil::platform::hash::sha256_hex;
+    use std::{fs, path::Path};
+
+    // Weaken only a source in an explicitly synthetic session. The events,
+    // declared workload and global terminal status do not change.
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/ordinary-dma-synthetic");
+    let mut session = parse_session(&fs::read(base.join("session.json")).unwrap()).unwrap();
+    assert!(session.synthetic);
+    assert_eq!(session.exposure.sources.len(), 1);
+    let channel = &mut session.exposure.sources[0].quality[TERMINAL];
+    assert_eq!(channel.loss, Some(0));
+    channel.loss = None;
+    session.commitment.sealed_sha256 =
+        sha256_hex(canonical_commitment(&session).unwrap().as_bytes());
+    let dir = std::env::temp_dir().join(format!(
+        "memveil-test-source-quality-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("session.json"), encode_session(&session).unwrap()).unwrap();
+    fs::copy(base.join("events.ndjson"), dir.join("events.ndjson")).unwrap();
+    let path = dir.to_str().unwrap();
+    let global = report(&["--strict", "--format", "json", path]);
+    let scoped = report(&[
+        "--format",
+        "source-quality",
+        "--source",
+        "dma-virtio-paths",
+        "--require-channels",
+        "terminal",
+        path,
+    ]);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(global.status.code(), Some(0), "{:?}", global.stderr);
+    assert_eq!(scoped.status.code(), Some(4), "{:?}", scoped.stderr);
+    let body = String::from_utf8(scoped.stdout).unwrap();
+    assert!(
+        body.contains(r#""reason":"requested-channel-unproved""#),
+        "{body}"
+    );
+    assert!(body.contains(r#""synthetic":true"#), "{body}");
+}
