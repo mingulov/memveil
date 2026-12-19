@@ -117,8 +117,12 @@ impl ContextCheck {
         })
     }
 
-    pub fn evaluate(&mut self, synthetic_pair: bool, vary: Option<&str>) {
-        if synthetic_pair && self.reference.is_empty() && self.candidate.is_empty() {
+    pub fn evaluate(&mut self, left_synthetic: bool, right_synthetic: bool, vary: Option<&str>) {
+        if left_synthetic != right_synthetic {
+            self.reason = "context-provenance-mismatch";
+            return;
+        }
+        if left_synthetic && self.reference.is_empty() && self.candidate.is_empty() {
             self.reason = "synthetic-context-undeclared";
             return;
         }

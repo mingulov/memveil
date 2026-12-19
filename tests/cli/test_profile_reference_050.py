@@ -83,6 +83,30 @@ class ReferenceWorkflow(unittest.TestCase):
         index.write_text(index.read_text().replace('"virtio"', '"other"'))
         self.assertEqual(compare(labels).returncode, 2)
 
+    def test_matching_labels_do_not_bridge_live_and_synthetic(self):
+        candidate = self.root / "declared-live"
+        shutil.copytree(EX / "changed", candidate)
+        path = candidate / "session.json"
+        session = json.loads(path.read_text())
+        session["synthetic"] = False
+        session["capture"]["mode"] = "live"
+        path.write_text(json.dumps(session))
+        args = ["--workload", "trial", "--epoch", "1", "--context", "device=testdev0",
+                "--context", "kernel=6.11", "--context", "driver=synthetic-test",
+                "--context", "settings=4k", "--context", "concurrency=1",
+                "--context", "runtime=batch", "--context", "background=quiet"]
+        saved = subprocess.run([BIN, "profile", "save", self.capture, "--output", self.ref, *args],
+                               capture_output=True)
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        for selection in ([], ["--metric", "pool-used-bytes"]):
+            run = subprocess.run([BIN, "profile", "compare", self.ref, candidate, *args,
+                                  *selection, "--format", "json"], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 4, run.stderr)
+            result = json.loads(run.stdout)
+            self.assertEqual(result["comparison_context"]["reason"], "context-provenance-mismatch")
+            self.assertTrue(result["rows"])
+            self.assertTrue(all(row["delta"] is None for row in result["rows"]))
+
     def test_captured_kernel_and_resolved_driver_can_contradict_matching_labels(self):
         for key in ("driver", "kernel"):
             with self.subTest(field=key):

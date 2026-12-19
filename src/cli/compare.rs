@@ -661,6 +661,7 @@ fn explanation(row: &Comparison) -> (&'static str, &'static str) {
         };
     }
     let next = match row.reason.as_str() {
+        "context-provenance-mismatch" => "Compare two synthetic controls or two live captures.",
         reason if reason.starts_with("context-") => {
             "Check both experiment contexts. Declare all seven fields and vary only the named factor."
         }
@@ -995,21 +996,25 @@ pub(crate) fn run_compare_bound(
         Some(parsed.metrics.as_slice())
     };
     let mut rows = compare_extracted(&left, &right, requested);
-    if let Some(work) = &mut parsed.declared_work {
+    let refusal = if let Some(work) = &mut parsed.declared_work {
         work.context.evaluate(
-            left.synthetic && right.synthetic,
+            left.synthetic,
+            right.synthetic,
             work.varied_factor.as_deref(),
         );
-        if let Some(reason) = work.context.refusal() {
-            for row in rows
-                .iter_mut()
-                .filter(|row| row.compatibility == "compatible")
-            {
-                row.compatibility = "incompatible".into();
-                row.reason = reason.into();
-                row.delta = None;
-                row.delta_reason = Some(reason.into());
-            }
+        work.context.refusal()
+    } else {
+        (left.synthetic != right.synthetic).then_some("context-provenance-mismatch")
+    };
+    if let Some(reason) = refusal {
+        for row in rows
+            .iter_mut()
+            .filter(|row| row.compatibility == "compatible")
+        {
+            row.compatibility = "incompatible".into();
+            row.reason = reason.into();
+            row.delta = None;
+            row.delta_reason = Some(reason.into());
         }
     }
     let mut verdicts: Vec<MetricVerdict> = rows
@@ -1160,7 +1165,7 @@ mod tests {
             varied_factor: None,
             context: {
                 let mut check = crate::cli::profile::context::ContextCheck::default();
-                check.evaluate(true, None);
+                check.evaluate(true, true, None);
                 check
             },
         };
