@@ -100,6 +100,59 @@ class ReferenceWorkflow(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
 
+    def test_completed_bytes_are_explicitly_caller_declared(self):
+        saved = subprocess.run(
+            [BIN, "profile", "save", str(self.capture), "--output", str(self.ref),
+             "--workload", "synthetic-demo", "--epoch", "1",
+             "--completed-bytes", "1048576"], capture_output=True, text=True, check=False)
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        meta = json.loads((self.ref / "reference.json").read_text())
+        self.assertEqual(meta["completed_bytes"], "1048576")
+        self.assertEqual(meta["completed_bytes_provenance"], "caller-asserted")
+        proc = subprocess.run(
+            [BIN, "profile", "compare", str(self.ref), str(EX / "changed"),
+             "--workload", "synthetic-demo", "--epoch", "1",
+             "--completed-bytes", "1048576", "--metric", "pool-used-bytes",
+             "--format", "json"], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        doc = json.loads(proc.stdout)
+        self.assertEqual(doc["declared_work"]["reference_bytes"], "1048576")
+        self.assertEqual(doc["declared_work"]["candidate_bytes"], "1048576")
+        self.assertEqual(doc["declared_work"]["provenance"], "caller-asserted")
+        self.assertIsNone(doc["rows"][0]["normalized"])
+
+    def test_declared_input_class_and_varied_factor_remain_context_not_identity(self):
+        saved = subprocess.run(
+            [BIN, "profile", "save", str(self.capture), "--output", str(self.ref),
+             "--workload", "synthetic-demo", "--epoch", "1",
+             "--completed-bytes", "1048576", "--input-class", "generated-file"],
+            capture_output=True, text=True, check=False)
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        meta = json.loads((self.ref / "reference.json").read_text())
+        self.assertEqual(meta["input_class"], "generated-file")
+        self.assertEqual(meta["input_class_provenance"], "caller-asserted")
+        proc = subprocess.run(
+            [BIN, "profile", "compare", str(self.ref), str(EX / "changed"),
+             "--workload", "synthetic-demo", "--epoch", "1",
+             "--completed-bytes", "1048576", "--input-class", "other-class",
+             "--vary", "block-size", "--metric", "pool-used-bytes", "--format", "json"],
+            capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        doc = json.loads(proc.stdout)
+        self.assertEqual(doc["declared_work"]["reference_input_class"], "generated-file")
+        self.assertEqual(doc["declared_work"]["candidate_input_class"], "other-class")
+        self.assertEqual(doc["declared_work"]["varied_factor"], "block-size")
+        self.assertIsNone(doc["rows"][0]["normalized"])
+
+    def test_zero_and_noncanonical_completed_bytes_are_refused(self):
+        for value in ("0", "01", "-1", "18446744073709551616"):
+            result = subprocess.run(
+                [BIN, "profile", "save", str(self.capture), "--output", str(self.ref),
+                 "--workload", "synthetic-demo", "--epoch", "1",
+                 "--completed-bytes", value], capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 2, value)
+            self.assertFalse(self.ref.exists())
+
     def test_existing_reference_is_not_overwritten(self):
         self.assertEqual(self.save().returncode, 0)
         original = (self.ref / "reference.json").read_bytes()

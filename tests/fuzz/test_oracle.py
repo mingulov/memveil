@@ -3,6 +3,7 @@
 """Negative controls for accepted-report validation; every input uses real replay."""
 import copy
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -80,6 +81,23 @@ class OracleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'workload horizon'):
             canonical_commitment_v4(invalid)
 
+    def test_v4_copy_capability_binding_is_optional_and_exact(self):
+        session = authored_workload_boundary()
+        unbound = canonical_commitment_v4(session)
+        session['capabilities']['copy_bytes'].update(
+            status='verified', reason='synthetic executed-copy source',
+            hooks=['fentry:swiotlb_bounce'])
+        self.assertEqual(canonical_commitment_v4(session), unbound)
+        self.assertEqual(commitment_status(session), 'verified')
+        session['capture']['copy_capability_binding'] = '1'
+        bound = canonical_commitment_v4(session)
+        self.assertNotEqual(bound, unbound)
+        session['capture']['commitment']['sealed_sha256'] = hashlib.sha256(bound.encode()).hexdigest()
+        self.assertEqual(commitment_status(session), 'verified')
+        session['capabilities']['copy_bytes']['hooks'].append('other-hook')
+        with self.assertRaisesRegex(ValueError, 'commitment digest'):
+            commitment_status(session)
+
     def test_v4_native_replay_matches_independently_minted_pretty_session(self):
         session = authored_workload_boundary()
         with tempfile.TemporaryDirectory() as tmp:
@@ -101,6 +119,33 @@ class OracleTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 2, proc.stderr)
             self.assertIn(b'commitment mismatch', proc.stderr)
 
+
+    @unittest.skipUnless(importlib.util.find_spec("jsonschema") and importlib.util.find_spec("referencing"),
+                         "optional workload schema validation package not installed")
+    def test_workload_schema_mode_preserves_legacy_refusal_and_native_seal(self):
+        session = authored_workload_boundary()
+        validator = [sys.executable, "-B", str(ROOT / "tools/validate-schemas")]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "events.ndjson").write_bytes(b"")
+            metadata = path / "session.json"
+            metadata.write_text(json.dumps(session, indent=2))
+            command = [*validator, "--check-workload", str(path), "--memveil", BIN]
+            checked = subprocess.run(command, capture_output=True, check=False)
+            self.assertEqual(checked.returncode, 0, (checked.stdout, checked.stderr))
+            legacy = subprocess.run([*validator, str(path)], capture_output=True, check=False)
+            self.assertEqual(legacy.returncode, 1)
+            self.assertIn(b"use tools/validate-schemas --check-workload", legacy.stdout)
+            invalid = copy.deepcopy(session)
+            invalid["workload_boundary"]["clock"] = "guest_boottime"
+            modified = copy.deepcopy(session)
+            marker = modified["workload_boundary"]
+            marker["active_end_ns"] = str(int(marker["active_end_ns"]) - 1)
+            for record, reason in ((invalid, b"schema-disagreement"), (modified, b"commitment mismatch")):
+                metadata.write_text(json.dumps(record, indent=2))
+                report = subprocess.run(command, capture_output=True, check=False)
+                self.assertEqual(report.returncode, 1, (report.stdout, report.stderr))
+                self.assertIn(reason, report.stdout)
 
     def test_source_quality_cannot_erase_loss_or_invent_coverage(self):
         cases = [

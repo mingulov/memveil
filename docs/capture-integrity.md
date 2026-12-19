@@ -83,6 +83,7 @@ product version, filter state, region and conversion capability descriptors,
 baseline completeness, baseline regions and their quality, aggregate and
 correlation quality, and the typed workload boundary. V2 and v3 byte sequences
 do not change. Checkpoint recovery does not claim a committed workload boundary.
+When the executed-copy source is selected, optional `capture.copy_capability_binding: "1"` also binds the full recorded copy capability descriptor. Its absence leaves earlier v4 bytes unchanged and does not qualify the copy channel for strict comparison.
 
 The boundary records the guest active monotonic clock, pre-publication
 readiness, at most one controller-declared completion interval, the native

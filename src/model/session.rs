@@ -30,7 +30,7 @@ use super::scan::{
     parse_id_field, parse_nullable_string, parse_u64_field,
 };
 use super::validate::{ValidationError, check_bounded_text, check_opaque_id, checked_add};
-use super::workload::{WorkloadBoundary, parse_workload_boundary};
+use super::workload::{COPY_BINDING_VERSION, WorkloadBoundary, parse_workload_boundary};
 
 /// Environment evidence list cap.
 pub const MAX_EVIDENCE_ITEMS: usize = 64;
@@ -244,6 +244,8 @@ pub struct StopState {
 pub struct Session {
     /// A v4-committed workload boundary, when recording explicitly opted in.
     pub workload_boundary: Option<WorkloadBoundary>,
+    /// Whether v4 also binds the exact recorded executed-copy capability descriptor.
+    pub copy_capability_binding: bool,
     /// True when a typed journal block was present.
     pub has_journal: bool,
     /// Typed journal window and counter evidence.
@@ -399,6 +401,7 @@ struct Capture {
     integrity: Integrity,
     has_commitment: bool,
     commitment: Commitment,
+    copy_capability_binding: bool,
     has_end_reason: bool,
     end_reason: String,
 }
@@ -1357,6 +1360,16 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                 }
                 out.commitment = parse_commitment(scan)?;
                 out.has_commitment = true;
+            } else if key == "copy_capability_binding" {
+                if out.copy_capability_binding
+                    || scan.parse_string("capture.copy_capability_binding")? != COPY_BINDING_VERSION
+                {
+                    return Err(ValidationError::new(
+                        "capture.copy_capability_binding",
+                        "duplicate or unknown binding",
+                    ));
+                }
+                out.copy_capability_binding = true;
             } else if key == "end_reason" {
                 if has_reason {
                     return Err(ValidationError::new("capture.end_reason", "duplicate"));
@@ -2613,6 +2626,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 out.integrity = c.integrity;
                 out.has_commitment = c.has_commitment;
                 out.commitment = c.commitment;
+                out.copy_capability_binding = c.copy_capability_binding;
                 out.has_end_reason = c.has_end_reason;
                 out.end_reason = c.end_reason;
                 has_capture = true;
@@ -2714,6 +2728,12 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         return Err(ValidationError::new(
             "workload_boundary",
             "requires schema 0.3.4 and commitment v4",
+        ));
+    }
+    if out.copy_capability_binding && !marked {
+        return Err(ValidationError::new(
+            "capture.copy_capability_binding",
+            "requires workload commitment v4",
         ));
     }
     if let Some(boundary) = &out.workload_boundary {

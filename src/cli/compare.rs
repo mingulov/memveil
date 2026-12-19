@@ -361,6 +361,25 @@ pub fn compare_usage() -> String {
     .to_string()
 }
 
+/// Caller-provided context; none of these fields proves workload identity.
+#[derive(Clone, Debug)]
+pub(crate) struct DeclaredWork {
+    pub reference_bytes: Option<u64>,
+    pub candidate_bytes: Option<u64>,
+    pub reference_input_class: Option<String>,
+    pub candidate_input_class: Option<String>,
+    pub varied_factor: Option<String>,
+}
+
+/// Local consistency binding to the actual verified reference capture.
+pub(crate) struct ReferenceBinding<'a> {
+    pub session_digest: &'a str,
+    pub event_digest: &'a str,
+    pub index_text: &'a str,
+    pub completed_bytes: Option<u64>,
+    pub input_class: Option<&'a str>,
+}
+
 /// Parsed compare request.
 struct CompareArgs {
     left: String,
@@ -375,6 +394,8 @@ struct CompareArgs {
     format_json: bool,
     show_samples: bool,
     explain: bool,
+    declared_work: Option<DeclaredWork>,
+    copy_activity: Option<crate::cli::profile_copy::CopyPair>,
 }
 
 /// True for a bounded ASCII label without controls: the workload shape.
@@ -495,6 +516,8 @@ fn parse_compare_args(args: &[String]) -> Result<CompareArgs, String> {
         format_json,
         show_samples,
         explain,
+        declared_work: None,
+        copy_activity: None,
     })
 }
 
@@ -696,6 +719,21 @@ fn render_compare_text(
         args.right_role,
         right.session_id,
     );
+    if let Some(work) = &args.declared_work {
+        out.push_str(&format!(
+            "declared completed bytes: reference {}, candidate {}; input class: reference {}, candidate {}; varied factor {} (caller-asserted)\n",
+            work.reference_bytes.map_or_else(|| "not declared".to_string(), |v| v.to_string()),
+            work.candidate_bytes.map_or_else(|| "not declared".to_string(), |v| v.to_string()),
+            work.reference_input_class.as_deref().unwrap_or("not declared"),
+            work.candidate_input_class.as_deref().unwrap_or("not declared"),
+            work.varied_factor.as_deref().unwrap_or("not declared"),
+        ));
+    }
+    if let (Some(copy), Some(work)) = (&args.copy_activity, &args.declared_work) {
+        let context_matches =
+            args.left_workload == args.right_workload && args.left_epoch == args.right_epoch;
+        out.push_str(&copy.text(work, context_matches));
+    }
     if args.explain {
         out.push_str(INTERPRETATION_LIMITS);
         out.push('\n');
@@ -765,7 +803,34 @@ fn render_compare_json(
     json_escape(&args.right_role, &mut out);
     out.push_str("\", \"session\": \"");
     json_escape(&right.session_id, &mut out);
-    out.push_str("\"}, \"rows\": [");
+    out.push_str("\"}");
+    if let Some(work) = &args.declared_work {
+        let optional_number =
+            |v: Option<u64>| v.map_or_else(|| "null".to_string(), |v| format!("\"{v}\""));
+        let optional_label = |v: Option<&str>| {
+            v.map_or_else(
+                || "null".to_string(),
+                |v| {
+                    let mut quoted = String::from("\"");
+                    json_escape(v, &mut quoted);
+                    quoted.push('"');
+                    quoted
+                },
+            )
+        };
+        out.push_str(&format!(", \"declared_work\": {{\"reference_bytes\": {}, \"candidate_bytes\": {}, \"reference_input_class\": {}, \"candidate_input_class\": {}, \"varied_factor\": {}, \"provenance\": \"caller-asserted\"}}",
+            optional_number(work.reference_bytes), optional_number(work.candidate_bytes),
+            optional_label(work.reference_input_class.as_deref()),
+            optional_label(work.candidate_input_class.as_deref()),
+            optional_label(work.varied_factor.as_deref())));
+    }
+    if let (Some(copy), Some(work)) = (&args.copy_activity, &args.declared_work) {
+        let context_matches =
+            args.left_workload == args.right_workload && args.left_epoch == args.right_epoch;
+        out.push_str(", \"copy_activity\": ");
+        out.push_str(&copy.json(work, context_matches));
+    }
+    out.push_str(", \"rows\": [");
     for (index, row) in rows.iter().enumerate() {
         if index > 0 {
             out.push_str(", ");
@@ -825,15 +890,17 @@ fn render_compare_json(
 /// to stderr. Invalid requests and captures exit 2 with no
 /// rows; refused rows exit 4; exact rows exit 0.
 pub fn run_compare(args: &[String]) -> i64 {
-    run_compare_bound(args, None, None)
+    run_compare_bound(args, None, None, None, None)
 }
 
 /// Compare while requiring the actual extracted left-side bytes to match
 /// the reference index. Digests bind consistency, not authenticity.
 pub(crate) fn run_compare_bound(
     args: &[String],
-    expected: Option<(&str, &str, &str)>,
+    expected: Option<ReferenceBinding<'_>>,
     pinned: Option<(std::fs::File, std::fs::File)>,
+    declared_work: Option<DeclaredWork>,
+    copy_activity: Option<crate::cli::profile_copy::CopyPair>,
 ) -> i64 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         match write_stdout(&compare_usage()) {
@@ -844,10 +911,12 @@ pub(crate) fn run_compare_bound(
             }
         }
     }
-    let parsed = match parse_compare_args(args) {
+    let mut parsed = match parse_compare_args(args) {
         Ok(parsed) => parsed,
         Err(detail) => return compare_failed(&detail),
     };
+    parsed.declared_work = declared_work;
+    parsed.copy_activity = copy_activity;
     let left_result = match pinned {
         Some((session, events)) => extract_side_from_open_files(
             session,
@@ -867,13 +936,20 @@ pub(crate) fn run_compare_bound(
         Ok(side) => side,
         Err(detail) => return compare_failed(&format!("left capture: {detail}")),
     };
-    if let Some((session_digest, event_digest, index_text)) = expected {
-        if left.session_digest != session_digest || left.event_digest != event_digest {
+    if let Some(binding) = expected {
+        if left.session_digest != binding.session_digest
+            || left.event_digest != binding.event_digest
+        {
             return compare_failed("reference capture differs from its index");
         }
-        let rebuilt =
-            crate::cli::profile::reference_json(&left, &parsed.left_workload, parsed.left_epoch);
-        if rebuilt.as_deref() != Ok(index_text) {
+        let rebuilt = crate::cli::profile::reference_json(
+            &left,
+            &parsed.left_workload,
+            parsed.left_epoch,
+            binding.completed_bytes,
+            binding.input_class,
+        );
+        if rebuilt.as_deref() != Ok(binding.index_text) {
             return compare_failed("reference observations differ from verified capture");
         }
     }
@@ -886,6 +962,14 @@ pub(crate) fn run_compare_bound(
         Ok(side) => side,
         Err(detail) => return compare_failed(&format!("right capture: {detail}")),
     };
+    if let Some(copy) = &parsed.copy_activity
+        && (left.session_digest != copy.reference.session_digest
+            || left.event_digest != copy.reference.event_digest
+            || right.session_digest != copy.candidate.session_digest
+            || right.event_digest != copy.candidate.event_digest)
+    {
+        return compare_failed("capture changed while reading copy activity");
+    }
     // Roles are logical names, never capture ids: a role equal
     // to either capture id refuses the request.
     for role in [&parsed.left_role, &parsed.right_role] {
@@ -899,13 +983,20 @@ pub(crate) fn run_compare_bound(
         Some(parsed.metrics.as_slice())
     };
     let rows = compare_extracted(&left, &right, requested);
-    let verdicts: Vec<MetricVerdict> = rows
+    let mut verdicts: Vec<MetricVerdict> = rows
         .iter()
         .map(|row| MetricVerdict {
             metric_id: row.metric_id.clone(),
             compatibility: row.compatibility.clone(),
         })
         .collect();
+    append_copy_phase_verdicts(
+        &mut verdicts,
+        parsed.copy_activity.as_ref(),
+        parsed.declared_work.as_ref(),
+        !parsed.metrics.is_empty(),
+        parsed.left_workload == parsed.right_workload && parsed.left_epoch == parsed.right_epoch,
+    );
     let outcome = resolve_compare(&CompareRequest {
         left_valid: true,
         right_valid: true,
@@ -962,9 +1053,114 @@ pub fn run_compare_os(args: &[std::ffi::OsString]) -> i64 {
     }
 }
 
+// Explicit --metric selects exposure metrics only: copy rows remain
+// descriptive. Optional absent sources do not fail an exposure comparison.
+fn append_copy_phase_verdicts(
+    verdicts: &mut Vec<MetricVerdict>,
+    copy: Option<&crate::cli::profile_copy::CopyPair>,
+    work: Option<&DeclaredWork>,
+    explicit_metrics: bool,
+    context_matches: bool,
+) {
+    if !explicit_metrics
+        && let (Some(copy), Some(work)) = (copy, work)
+        && (copy.has_observations() || verdicts.is_empty())
+    {
+        for (metric_id, reason) in copy.phase_verdicts(work, context_matches) {
+            verdicts.push(MetricVerdict {
+                metric_id: metric_id.into(),
+                compatibility: if reason == "compatible" {
+                    "compatible"
+                } else {
+                    "unavailable"
+                }
+                .into(),
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_success_cannot_hide_a_refused_copy_phase() {
+        use crate::analysis::profile_copy::{
+            CopyReadout, CopyRefusal, CopySource, CopyWindow, DirectionalCopies,
+        };
+        use crate::cli::profile_copy::{CopyPair, CopySide};
+        let side = |incomplete| CopySide {
+            readout: CopyReadout {
+                source: Some(CopySource {
+                    hook: "hook".into(),
+                    backend: "test".into(),
+                    profile: "test".into(),
+                }),
+                synthetic: Some(true),
+                completion_uncertainty_ns: Some(0),
+                readiness_to_completion: CopyWindow {
+                    retained: Some(DirectionalCopies::default()),
+                    bounds_ns: Some((1, 2)),
+                    refusal: None,
+                },
+                post_completion: CopyWindow {
+                    retained: Some(DirectionalCopies::default()),
+                    bounds_ns: Some((3, 4)),
+                    refusal: if incomplete {
+                        Some(CopyRefusal::FollowUpIncomplete)
+                    } else {
+                        None
+                    },
+                },
+                ..CopyReadout::default()
+            },
+            session_digest: String::new(),
+            event_digest: String::new(),
+        };
+        let pair = CopyPair {
+            reference: side(false),
+            candidate: side(true),
+        };
+        let work = DeclaredWork {
+            reference_bytes: None,
+            candidate_bytes: None,
+            reference_input_class: Some("fixture".into()),
+            candidate_input_class: Some("fixture".into()),
+            varied_factor: None,
+        };
+        let sample = MetricVerdict {
+            metric_id: "pool-used-bytes".into(),
+            compatibility: "compatible".into(),
+        };
+        let mut rows = vec![sample.clone()];
+        append_copy_phase_verdicts(&mut rows, Some(&pair), Some(&work), false, true);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].compatibility, "compatible");
+        assert_eq!(rows[2].compatibility, "unavailable");
+        let req = CompareRequest {
+            left_valid: true,
+            right_valid: true,
+            rows,
+            collection_missing: false,
+            recovered: false,
+            strict: false,
+            policy_violation_proved: false,
+            evidence_complete: true,
+        };
+        assert_eq!(resolve_compare(&req).exit, EXIT_PARTIAL);
+        let mut selected = vec![sample];
+        append_copy_phase_verdicts(&mut selected, Some(&pair), Some(&work), true, true);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(
+            resolve_compare(&CompareRequest {
+                rows: selected,
+                ..req
+            })
+            .exit,
+            EXIT_OK
+        );
+    }
 
     #[test]
     fn device_bound_counts_characters() {

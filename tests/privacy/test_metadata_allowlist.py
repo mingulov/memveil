@@ -161,6 +161,18 @@ ALLOWED_FLAGS = {
     "--max-session-bytes", "--object", "--output", "--profile",
     "--profiles-dir", "--compact", "--strict", "--profile-id",
     "--journal-object", "--journal-callers", "--journal-profile",
+    # Existing public selectors: profile/object for a packaged hook, exact
+    # source/metric/role/context names, report policy and replay presentation.
+    "--host-object", "--host-profile", "--bins", "--compare-at", "--metric",
+    "--left-epoch", "--left-role", "--left-workload", "--right-epoch",
+    "--right-role", "--right-workload", "--no-wait", "--policy",
+    "--pool-windows", "--refresh-range", "--show-samples",
+    # 0.5 opt-in controls. No arbitrary commands, capture paths or payload:
+    # observe-after is bounded guest time via a checked local pipe; quality
+    # selects registered source channels; profile context is caller-declared.
+    "--completed-bytes", "--deadline", "--epoch", "--expect", "--explain",
+    "--input-class", "--observe-after-ms", "--require-channels",
+    "--source", "--source-profile", "--vary", "--workload",
 }
 
 # SUDO_UID/SUDO_GID reviewed 2026-10-11: read once by

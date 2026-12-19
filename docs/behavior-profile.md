@@ -15,6 +15,11 @@ EX=examples/observations-compare
   --workload synthetic-demo --epoch 1 --metric pool-used-bytes --format json
 ```
 
+A saved reference contains the original sealed capture, not an anonymized
+export. It adds no stable machine ID, but the original metadata can carry
+per-boot or device identifiers. Keep the directory local and review it
+before sharing.
+
 The example is synthetic. The changed sample differs by 4,096 bytes. The last
 command returns 4: a metric disappeared, so there is no numerical improvement.
 Read its reason and next check, restore the requested source or choose a new
@@ -29,6 +34,18 @@ idle control for each run. Do not equate guest-wide activity with a process.
 | How long did recording continue after my read finished? | Helper-side workload bracket; recording end includes finalization. | Opt-in bound receipt plus recorder-loop cutoff. Verified on ordinary Linux; completion is controller-declared, the clock is the guest's and the bound is not continuous source coverage. |
 | Did temporary pages meet my cleanup deadline? | Equal final counters can hide different histories. | Try the six **synthetic** fixtures below: a supported delay, witnessed breach, censoring or explicit abstention. Live resolved private/shared state is not qualified. |
 | Did actual copy activity occur between equal pool gauges? | Already supported: event-time pool windows. | Same historical replay, not a new sensor: count retained records across the capture, never assign them to a pool or a workload based solely on timing. |
+
+For directed-copy comparisons, provide each run's own positive completed-byte
+count and input class only if your workload ledger supports them. Those
+declarations are not attested by MemVeil. The raw retained counts are
+guest-wide; an exact bytes-per-MiB ratio is provided only for comparable
+source semantics, measurement phase and workload context. On an ordinary
+hookless recording these copy measurements remain unavailable, not zero.
+Run the self-contained positive, unchanged, zero and refusal controls:
+
+```sh
+python3 examples/copy-profile-050/run.py --memveil ./bin/memveil
+```
 
 Run every shipped cleanup case without a compiler or privileges:
 
@@ -45,7 +62,7 @@ not a completed duration; failure preserves its native error without
 inferring a state transition. The 10 ms requirement belongs only to this
 example. It does not describe security or prohibit sharing in the first place.
 
-For a real operation use the [owned, read-only storage control](../examples/ordinary-storage-io/README.md).
+For a real operation use the [owned, read-only storage control](ordinary-io.md).
 Keep the same device, profile, I/O size, completed bytes, concurrency, duration
 and follow-up between repeats; vary only a named factor. Request
 `--observe-after-ms 250` to bracket the declared completion with a committed

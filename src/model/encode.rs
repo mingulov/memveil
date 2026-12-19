@@ -33,7 +33,9 @@ use super::session::{
     SESSION_SCHEMA_VERSION_INTEGRITY, SESSION_SCHEMA_VERSION_INTEGRITY_V3,
     SESSION_SCHEMA_VERSION_WORKLOAD, Session, StopState,
 };
-use super::workload::{BOUNDARY_CLOCK, BOUNDARY_SUPPLIER, BOUNDARY_VERSION, WorkloadBoundary};
+use super::workload::{
+    BOUNDARY_CLOCK, BOUNDARY_SUPPLIER, BOUNDARY_VERSION, COPY_BINDING_VERSION, WorkloadBoundary,
+};
 use std::fmt;
 
 /// Typical event lines are 300-400 bytes; longer ones grow the buffer.
@@ -1285,6 +1287,10 @@ pub fn canonical_commitment_v4(session: &Session) -> Result<String, EncodeError>
     put_correlation(&mut buf, session)?;
     buf.extend_from_slice(b",\"workload_boundary\":");
     put_workload_boundary(&mut buf, boundary)?;
+    if session.copy_capability_binding {
+        buf.extend_from_slice(b",\"copy_capability_binding\":");
+        put_capability(&mut buf, &session.cap_copy_bytes)?;
+    }
     buf.push(b'}');
     Ok(String::from_utf8(buf).expect("canonical commitment bytes are valid UTF-8"))
 }
@@ -1708,6 +1714,12 @@ pub fn session_schema_version(s: &Session) -> &'static str {
 }
 
 pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
+    if s.copy_capability_binding && s.workload_boundary.is_none() {
+        return Err(EncodeError::new(
+            "capture.copy_capability_binding",
+            "requires workload commitment v4",
+        ));
+    }
     if let Some(boundary) = &s.workload_boundary {
         if !s.has_commitment
             || !s.has_integrity
@@ -1871,6 +1883,11 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
             .validate()
             .map_err(|e| EncodeError::new("capture.commitment", e.to_string()))?;
         put_commitment(&mut buf, &s.commitment)?;
+    }
+    if s.copy_capability_binding {
+        buf.push(b',');
+        put_key(&mut buf, "copy_capability_binding")?;
+        put_str(&mut buf, COPY_BINDING_VERSION)?;
     }
     buf.extend_from_slice(b"}");
     if let Some(boundary) = &s.workload_boundary {
@@ -2529,6 +2546,29 @@ mod tests {
         filter_tamper.has_filter_device = true;
         assert_ne!(digest(&filter_tamper), sealed);
         assert!(parse_session(encode_session(&filter_tamper).unwrap().as_bytes()).is_ok());
+
+        let mut copy = s.clone();
+        let copy_cap = &mut copy.cap_copy_bytes;
+        copy_cap.status = "verified".to_string();
+        copy_cap.hooks.push("fentry:swiotlb_bounce".to_string());
+        // Absence is an explicit lack of binding: v4 captures written
+        // before selecting this extension retain their identical bytes.
+        assert_eq!(digest(&copy), sealed);
+        copy.copy_capability_binding = true;
+        let copy_digest = digest(&copy);
+        assert_ne!(copy_digest, sealed);
+        copy.commitment.sealed_sha256 = copy_digest.clone();
+        let encoded = encode_session(&copy).unwrap();
+        let parsed = parse_session(encoded.as_bytes()).unwrap();
+        assert!(parsed.copy_capability_binding);
+        assert_eq!(digest(&parsed), copy_digest);
+        copy.cap_copy_bytes
+            .hooks
+            .push("copy-hook-changed".to_string());
+        assert_ne!(digest(&copy), copy_digest);
+        copy.workload_boundary = None;
+        copy.commitment.version = "3".to_string();
+        assert!(encode_session(&copy).is_err());
     }
 
     #[test]

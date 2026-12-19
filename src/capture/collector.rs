@@ -7628,6 +7628,10 @@ impl Collector {
                 assembled.integrity = integrity;
                 if let Some(workload) = &self.workload {
                     assembled.workload_boundary = Some(workload.boundary());
+                    // Bind the descriptor only when this recorder selected
+                    // the executed-copy source. This does not upgrade the
+                    // status, attach, loss or terminal evidence.
+                    assembled.copy_capability_binding = self.cfg.has_copy;
                     assembled.commitment.version =
                         crate::model::integrity::WORKLOAD_COMMITMENT_VERSION.to_string();
                 }

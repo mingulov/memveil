@@ -430,13 +430,15 @@ verifies. Roles are logical names, never capture ids. Exits: 0 exact rows,
 2 invalid request or capture with no rows, 4 refused rows.
 "#;
     const PROFILE_HELP: &str = r#"usage: memveil profile save CAPTURE --output REFERENCE --workload ID --epoch N
+       [--completed-bytes BYTES] [--input-class ID]
    or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N
+       [--completed-bytes BYTES] [--input-class ID] [--vary ID]
        [--metric ID ...] [--format text|json]
    or: memveil profile cleanup CAPTURE --expect temporary-private
        --deadline DURATION [--format text|json] [--strict]
 
 Save a standalone copy of a sealed capture with a versioned reference.
-Workload is an opaque name, never a path; it and epoch are caller assertions.
+Workload is an opaque name, never a path; it, epoch and completed bytes are caller assertions.
 The reference includes the capture; no overwrite. Compare re-verifies it.
 A local integrity digest establishes consistency, not authenticity.
 Results are descriptive; a single pair is not a regression or safety verdict.

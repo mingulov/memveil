@@ -322,6 +322,9 @@ def canonical_commitment_v4(session):
         workload_boundary={**label_fields, **{key: boundary[key] for key in time_fields},
                            'rejected': boundary['rejected'], 'receipt': receipt},
     )
+    if 'copy_capability_binding' in capture:
+        require(capture['copy_capability_binding'] == '1', 'workload unknown copy capability binding')
+        table['copy_capability_binding'] = capability('copy_bytes')
     return json.dumps(table, ensure_ascii=False, separators=(',', ':'))
 
 
@@ -332,6 +335,8 @@ def commitment_status(session):
     require(marked == ('workload_boundary' in session)
             == (isinstance(sealed, dict) and sealed.get('version') == '4'),
             'workload commitment version')
+    require(marked or 'copy_capability_binding' not in session.get('capture', {}),
+            'copy capability binding requires workload v4')
     if sealed is None:
         return 'absent'
     require(sealed.get('version') in ('2', '3', '4'), 'commitment version')

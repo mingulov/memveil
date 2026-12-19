@@ -142,7 +142,7 @@ grep -q "no-elf-ok" /tmp/journey-elf.log \
 ok "no-elf-share"
 
 for page in memveil.1 memveil-record.1 memveil-report.1 \
-    memveil-compare.1 memveil-activity.1 memveil-top.1 memveil-doctor.1 memveil-qualify.1 \
+    memveil-compare.1 memveil-profile.1 memveil-activity.1 memveil-top.1 memveil-doctor.1 memveil-qualify.1 \
     memveil-bind-profile.1; do
     [ -f "/usr/share/man/man1/$page" ] || die "missing man $page"
 done

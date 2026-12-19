@@ -10,6 +10,8 @@ use super::validate::ValidationError;
 
 /// Marker contract version, independent of the product and event versions.
 pub const BOUNDARY_VERSION: &str = "1";
+/// Version of the optional executed-copy capability binding.
+pub const COPY_BINDING_VERSION: &str = "1";
 /// All times use the recorder's guest CLOCK_MONOTONIC domain.
 pub const BOUNDARY_CLOCK: &str = "guest_monotonic_active";
 /// The producer is the local pipe controller. This is not authentication.
