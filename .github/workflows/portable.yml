@@ -5,13 +5,20 @@ name: portable candidate
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     branches: [main, develop/040-rc-integration]
+
+# A close (including a merge) joins the same PR group and skips all jobs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -42,6 +49,7 @@ jobs:
           if-no-files-found: error
 
   qualify:
+    if: github.event.action != 'closed'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15

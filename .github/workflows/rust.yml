@@ -18,6 +18,13 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+# A close (including a merge) joins the same PR group and skips all jobs.
+# Each push to main keeps its own run, even after a merge.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Hermetic rustup: nested cargo resolves rustc next to its own shim,
 # so parallel rustc shims resolve per package directory; a dependency
@@ -30,6 +37,7 @@ on:
 
 jobs:
   deny:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -63,6 +71,7 @@ jobs:
           cd crates/ebpf && cargo-deny check
 
   rust-test:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -141,7 +150,7 @@ jobs:
             stat -c '%a %n' "$f" 2>/dev/null || echo "missing: $f"
           done
       - name: Upload built packages
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: memveil-packages
@@ -153,6 +162,7 @@ jobs:
           retention-days: 7
 
   pytest:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-26.04
     permissions:
       contents: read
