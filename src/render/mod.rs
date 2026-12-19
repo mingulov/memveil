@@ -7,6 +7,7 @@
 //! under `tests/golden/`; JSON follows the report 0.1.4 key order
 //! with canonical decimal strings for every number.
 
+pub(crate) mod assessment;
 pub mod context;
 mod context_timeline;
 pub mod filter;

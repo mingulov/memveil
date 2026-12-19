@@ -372,3 +372,127 @@ fn arithmetic_keeps_exact_values_beyond_a_json_float() {
         ))
     );
 }
+
+#[test]
+fn episode_distribution_is_byte_weighted_and_not_a_count_of_callbacks() {
+    // At 2ms two pages become shared; the duplicate indication at 3ms
+    // must not create a second episode. The last page is acquired again.
+    let [share, middle_restore] = first_observations();
+    let last = span(2 * PAGE, PAGE);
+    let r = reduce(
+        window(),
+        &baseline(),
+        &[
+            share,
+            observation(last, 3, Change::Shared),
+            middle_restore,
+            observation(last, 12, Change::Private),
+            observation(last, 15, Change::Shared),
+            observation(last, 18, Change::Private),
+            observation(last, 30, Change::Shared),
+        ],
+        10 * MS,
+    )
+    .unwrap();
+    let e = &r.episodes;
+    assert_eq!((e.qualified_bytes, e.excluded_bytes), (3 * PAGE, 0));
+    assert_eq!(e.inherited_byte_ns, u128::from(PAGE) * 80 * u128::from(MS));
+    assert_eq!(e.acquired_byte_ns, u128::from(PAGE) * 69 * u128::from(MS));
+    assert_eq!(e.completed_byte_episodes, u128::from(3 * PAGE));
+    assert_eq!(
+        (e.completed_p50_ns, e.completed_p95_ns, e.completed_max_ns),
+        (Some(6 * MS), Some(10 * MS), Some(10 * MS))
+    );
+    assert_eq!(e.repeated_acquired_bytes, PAGE);
+    assert_eq!(e.open_acquired_bytes, PAGE);
+    assert_eq!(e.open_max_elapsed_ns, Some(50 * MS));
+    assert_eq!(r.decision, Decision::WithinLimit); // first restoration only
+}
+
+#[test]
+fn failed_atom_is_excluded_not_zero_but_unrelated_episode_still_counts() {
+    let [share, middle_restore] = first_observations();
+    let r = reduce(
+        window(),
+        &baseline(),
+        &[
+            share,
+            middle_restore,
+            observation(span(2 * PAGE, PAGE), 12, Change::Failed(Some(-5))),
+        ],
+        10 * MS,
+    )
+    .unwrap();
+    let e = &r.episodes;
+    assert_eq!((e.qualified_bytes, e.excluded_bytes), (2 * PAGE, PAGE));
+    assert_eq!(e.completed_p95_ns, Some(6 * MS));
+    assert_eq!(e.acquired_byte_ns, u128::from(PAGE) * 6 * u128::from(MS));
+    assert_eq!(r.decision, Decision::Inconclusive);
+}
+
+#[test]
+fn short_prefix_and_open_tail_do_not_become_a_completed_observation() {
+    let w = Window {
+        continuous_through_ns: 11 * MS,
+        ..window()
+    };
+    let r = reduce(w, &baseline(), &first_observations(), 10 * MS).unwrap();
+    let e = r.episodes;
+    assert!(!e.reached_requested_end);
+    assert_eq!(e.window_ns, 11 * MS);
+    assert_eq!(
+        (e.open_acquired_bytes, e.open_max_elapsed_ns),
+        (PAGE, Some(9 * MS))
+    );
+    assert_eq!(e.completed_p95_ns, Some(6 * MS));
+}
+
+#[test]
+fn duration_percentiles_are_weighted_by_disjoint_bytes_not_split_count() {
+    let b = [(span(0, 20 * PAGE), State::Private)];
+    let v = [
+        observation(span(0, 20 * PAGE), 1, Change::Shared),
+        observation(span(0, 19 * PAGE), 3, Change::Private),
+        observation(span(19 * PAGE, PAGE), 41, Change::Private),
+    ];
+    let s = reduce(window(), &b, &v, 10 * MS).unwrap().episodes;
+    assert_eq!(
+        (s.completed_p50_ns, s.completed_p95_ns, s.completed_max_ns),
+        (Some(2 * MS), Some(2 * MS), Some(40 * MS))
+    );
+}
+
+#[test]
+fn quantile_limit_withholds_only_quantiles_not_exact_byte_time() {
+    let b = [(span(0, PAGE), State::Private)];
+    let mut v = vec![];
+    let mut ns = 1u64;
+    let mut expected = 0u128;
+    for width in 1..=4097 {
+        let range = |n| TimeRange {
+            earliest_ns: n,
+            latest_ns: n,
+        };
+        v.push(Observation {
+            span: b[0].0,
+            time: range(ns),
+            change: Change::Shared,
+        });
+        ns += width;
+        v.push(Observation {
+            span: b[0].0,
+            time: range(ns),
+            change: Change::Private,
+        });
+        ns += 1;
+        expected += u128::from(PAGE) * u128::from(width);
+    }
+    let s = reduce(window(), &b, &v, 10 * MS).unwrap().episodes;
+    assert!(s.quantile_budget_exceeded);
+    assert_eq!(
+        (s.completed_p50_ns, s.completed_p95_ns, s.completed_max_ns),
+        (None, None, Some(4097))
+    );
+    assert_eq!(s.acquired_byte_ns, expected);
+    assert_eq!(s.repeated_acquired_bytes, PAGE);
+}

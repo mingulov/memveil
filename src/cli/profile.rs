@@ -21,6 +21,7 @@ pub fn profile_usage() -> String {
         "   or: memveil profile compare REFERENCE CANDIDATE --workload ID --epoch N\n",
         "       [--completed-bytes BYTES] [--input-class ID] [--vary ID]\n",
         "       [--metric ID ...] [--format text|json]\n",
+        "   or: memveil profile residence CAPTURE [--format text|json]\n",
         "   or: memveil profile cleanup CAPTURE --expect temporary-private\n",
         "       --deadline DURATION [--format text|json] [--strict]\n\n",
         "Save a standalone copy of a sealed capture with a versioned reference.\n",
@@ -399,10 +400,10 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
         };
     }
     let Some(mode) = args.first().map(String::as_str) else {
-        return fail("expected save, compare or cleanup");
+        return fail("expected save, compare, residence or cleanup");
     };
-    if mode == "cleanup" {
-        return crate::cli::profile_cleanup::run(&args[1..]);
+    if matches!(mode, "cleanup" | "residence") {
+        return crate::cli::profile_cleanup::run(&args[1..], mode == "residence");
     }
     let mut pos = Vec::new();
     let mut output: Option<String> = None;

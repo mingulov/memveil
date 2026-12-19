@@ -18,9 +18,9 @@ or driver update, or check a capture against your own sharing policy.
 [Investigate a workload](docs/observations-quick-tour.md) ·
 [Supported configurations](docs/support.md#capabilities-by-mode)
 
-**0.5.0 candidate:** the new [workload behavior profile](docs/behavior-profile.md)
-is available in development builds and pull-request artifacts. It is not in
-the published 0.4.0 download.
+**0.5.0 candidate:** [assess one capture](docs/first-run.md) without a reference,
+or [compare a workload](docs/behavior-profile.md) across runs. Both are in
+development builds and pull-request artifacts, not the published 0.4.0 download.
 
 ## What can I verify today?
 
@@ -94,7 +94,7 @@ asset=memveil-0.4.0-linux-x86_64-musl.tar.gz
 gh release download v0.4.0 --repo mingulov/memveil --pattern "$asset" &&
 gh attestation verify "$asset" --repo mingulov/memveil &&
 tar -xzf "$asset" &&
-cd memveil-0.4.0-linux-x86_64-musl
+cd "${asset%.tar.gz}"
 ```
 
 Now [replay the examples](#try-it-offline) or record your own workload.
@@ -151,13 +151,14 @@ queue policy and distinguish a measured zero from a missing observation.
 
 ## Other packages
 
-Verify each downloaded file with `gh attestation verify FILE --repo mingulov/memveil`
+Use the commands below for the **0.5.0 development packages** from the PR or a local build.
+For published release files, verify each asset with `gh attestation verify FILE --repo mingulov/memveil`
 before installing or extracting it.
 
 - [Debian and RPM](docs/install.md) install `memveil` on your PATH.
-  For Debian, run `sudo dpkg -i memveil_0.4.0-1_amd64.deb`.
+  For Debian, run `sudo dpkg -i memveil_0.5.0-1_amd64.deb`.
 - The [GNU tarball](docs/quickstart.md) uses the same commands as the
-  portable bundle after `tar -xzf memveil-0.4.0.tar.gz && cd memveil-0.4.0`.
+  portable bundle after `tar -xzf memveil-0.5.0.tar.gz && cd memveil-0.5.0`.
 
 ## Build and test (from source)
 

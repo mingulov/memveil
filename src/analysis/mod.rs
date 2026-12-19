@@ -16,6 +16,7 @@ pub mod exposure_mappings;
 pub mod exposure_policy;
 pub mod exposure_quality;
 pub(crate) mod exposure_timeline;
+pub(crate) mod first_run;
 pub mod journal_conversions;
 pub mod journal_findings;
 pub mod journal_regions;
@@ -28,6 +29,7 @@ pub mod pools;
 pub mod profile_copy;
 pub mod region_cleanup;
 pub mod region_cleanup_replay;
+pub(crate) mod region_compare;
 pub mod regions;
 pub(crate) mod tdx_phase_timing;
 

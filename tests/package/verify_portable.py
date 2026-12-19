@@ -68,6 +68,20 @@ def verify_synthetic_replays(cli, root, schema_version):
     } and all("dmq-1-1-use" in row["evidence_ids"] for row in outcomes),
             "sealed DMA policy lost the proved violation or overstated the inconclusive rule")
 
+    first = json.loads(cli("report", "--assessment", "--format", "json", "--strict",
+                           "--policy", examples / "policies/dma-queue-demo.json", examples / dma,
+                           expected=(5,)).stdout)
+    require(first["kind"] == "first-run-assessment" and not first["capture"]["attestation_used"]
+            and {r["rule_id"]: r["result"] for r in first["policy"]["rules"]} ==
+                {r["rule_id"]: r["result"] for r in outcomes},
+            "first-run view changed existing scoped policy decisions")
+    for case, p95 in (("fast", "10000000"), ("slow", "58000000")):
+        evidence = json.loads(cli("profile", "residence", examples / "cleanup-050" / case,
+                                  "--format", "json").stdout)
+        require(evidence["synthetic"] is True and evidence["policy_decision"] is None
+                and evidence["episode_history"]["completed_p95_ns"] == p95,
+                f"{case}: packaged residence changed duration or invented a policy")
+
     buffers = "ordinary-buffers-synthetic"
     bounce_scope(report(buffers, 4, 12, {("heap-dmabuf-objects", "result"): "12"}), None)
     buffers_text = cli("report", "--format", "markdown", examples / buffers).stdout
@@ -200,6 +214,21 @@ def verify_hookless(bundle):
         events = int(doc["integrity"]["verified_events"])
         samples = len(exposure.get("baseline_samples", []))
         require(events > 0 or samples > 0, "hookless capture retained no events or baseline samples")
+        # Reuse the same already-authorized capture. A hosted kernel can
+        # expose different or fewer sources. Never require a particular
+        # ambient value and never print host configuration or raw output.
+        assessed = run("report", "--assessment", "--format", "json", capture)
+        require(assessed.returncode == 0, "hookless single-run assessment failed")
+        first = json.loads(assessed.stdout)
+        questions = {q["question"]: q for q in first["questions"]}
+        require(first["capture"]["integrity"] == "verified" and first["policy"] is None
+                and not first["capture"]["attestation_used"]
+                and questions["host-access"]["outcome"] == "unknown"
+                and questions["cpu-copy-original-to-bounce"]["outcome"] == "unknown",
+                "a first-use report claimed a policy, host access, attestation or unrecorded copy")
+        eligible = sum(q["outcome"] in ("observed", "measured-zero") for q in questions.values())
+        print(f"hookless first use: {eligible}/{len(questions)} descriptive questions witnessed; "
+              "no reference or attestation, unrecorded copy and host access remain unknown")
         authored = bundle / "examples/exposure/incomplete-observation/policy.json"
         policy = run("report", "--format", "json", "--policy", authored, capture)
         policy_scope = json.loads(authored.read_bytes())["applies_to"]

@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# MemVeil support envelope (development bundle 0.4.0)
+# MemVeil support envelope (development bundle 0.5.0)
 
 ## Capabilities by mode
 
 This preview includes the ordinary, inventory, guest-control and experimental
-guest-interface sources listed below. `0.4.0` is a development version; it does not mean the
+guest-interface sources listed below. `0.5.0` is a development version; it does not mean the
 original lifecycle-qualified preview or full confidential first
 release has passed its gates.
 
@@ -391,7 +391,7 @@ existing evidence dir, so start from a fresh one):
 cargo build --release --locked
 python3 scripts/package-deb.py --out dist
 rm -rf build/vm/kernels
-MV_DEB=dist/memveil_0.4.0-1_amd64.deb \
+MV_DEB=dist/memveil_0.5.0-1_amd64.deb \
   MEMVEIL_VM_KERNELS=1 ./tools/test vm-kernels
 ```
 

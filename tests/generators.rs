@@ -69,6 +69,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 9] = [
         "report",
         &[
             "--allow-partial",
+            "--assessment",
             "--format",
             "--help",
             "--long-lived-after",
@@ -232,7 +233,8 @@ const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 4] = [
     ("profile", &["text", "json"]),
     ("activity", &["text", "json"]),
 ];
-const FROZEN_NOVALUE_FLAGS: [&str; 13] = [
+const FROZEN_NOVALUE_FLAGS: [&str; 14] = [
+    "--assessment",
     "--explain",
     "--help",
     "--allow-partial",

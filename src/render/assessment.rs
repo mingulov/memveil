@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! First-run view of the existing checked report and authored-policy result.
+use crate::analysis::first_run::AssessmentRow;
+use crate::model::exposure::{CoverageSource, DETAIL, PolicyResult, SOURCE_CAPABILITIES, TERMINAL};
+use crate::model::report::Report;
+use crate::model::session::Session;
+use crate::model::workload::{BOUNDARY_CLOCK, WorkloadBoundary};
+use crate::render::{escape_json as q, escape_text};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+const LIMIT: &str = "Guest evidence only. No observation here can rule out a host read without a guest-visible effect.";
+
+fn bounds(bounds: Option<(u64, u64)>) -> String {
+    bounds.map_or_else(|| "null".into(), |(a, b)| format!("[\"{a}\",\"{b}\"]"))
+}
+
+fn items(ids: &[String]) -> String {
+    ids.iter().map(|x| q(x)).collect::<Vec<_>>().join(",")
+}
+
+fn policy_next(rule: &PolicyResult) -> &'static str {
+    match rule.result.as_str() {
+        "violates" => "Review the cited observation and rule scope before proceeding.",
+        "conforms" => {
+            "Review the other prerequisites before proceeding; this result applies only to the named scope."
+        }
+        "deviates_known" => "Review the exception and its scope before relying on it.",
+        _ => {
+            "Check the named sources with report --format source-quality; do not treat absent evidence as compliance."
+        }
+    }
+}
+
+fn policy_times(rep: &Report) -> BTreeMap<(&str, &str), (u64, u64)> {
+    if !rep.has_policy_results {
+        return BTreeMap::new();
+    }
+    rep.exposure_facts
+        .iter()
+        .map(|f| {
+            (
+                (f.evidence_id.as_str(), f.clock_domain.as_str()),
+                (f.observed_start, f.observed_end),
+            )
+        })
+        .collect()
+}
+
+fn rule_time(
+    rule: &PolicyResult,
+    times: &BTreeMap<(&str, &str), (u64, u64)>,
+) -> Option<(u64, u64)> {
+    // The min/max of all attributable witnesses, not the rule's whole time scope.
+    let mut ids = rule.evidence_ids.iter();
+    let get = |id: &String| {
+        times
+            .get(&(id.as_str(), rule.clock_domain.as_str()))
+            .copied()
+    };
+    let (a, b) = get(ids.next()?)?;
+    ids.try_fold((a, b), |(a, b), id| {
+        let (from, to) = get(id)?;
+        Some((a.min(from), b.max(to)))
+    })
+}
+
+fn workload_json(boundary: Option<&WorkloadBoundary>) -> String {
+    let Some(b) = boundary else {
+        return "null".into();
+    };
+    let completion = b
+        .receipt
+        .map(|r| (r.completion_earliest_ns, r.completion_latest_ns));
+    let status = if b.rejected {
+        "receipt-rejected"
+    } else if b.receipt.is_none() {
+        "receipt-missing"
+    } else if b.follow_up_complete() {
+        "controller-reported-completion-path-unconfirmed"
+    } else {
+        "controller-reported-completion-follow-up-incomplete"
+    };
+    format!(
+        concat!(
+            "{{\"status\":{},\"clock_domain\":{},\"completion_ns\":{},",
+            "\"active_window_ns\":{},\"requested_follow_up_ns\":\"{}\",\"path_confirmation\":\"not-established\"}}"
+        ),
+        q(status),
+        q(BOUNDARY_CLOCK),
+        bounds(completion),
+        bounds(Some((b.readiness_ns, b.active_end_ns))),
+        b.requested_follow_up_ns
+    )
+}
+
+fn source_declared<'a>(session: &'a Session, id: &str) -> (&'a str, Option<&'a CoverageSource>) {
+    let mut matched = session
+        .exposure
+        .sources
+        .iter()
+        .filter(|s| s.source_id == id);
+    match (matched.next(), matched.next()) {
+        (None, _) => ("not-recorded", None),
+        (Some(source), None) => (&source.status, Some(source)),
+        _ => ("ambiguous-source", None),
+    }
+}
+
+fn optional_sources_json(out: &mut String, session: &Session) {
+    for (i, (id, capability)) in SOURCE_CAPABILITIES.iter().enumerate() {
+        if i != 0 {
+            out.push(',');
+        }
+        let (status, found) = source_declared(session, id);
+        write!(
+            out,
+            "{{\"id\":{},\"capability\":{},\"declared_status\":{}",
+            q(id),
+            q(capability),
+            q(status)
+        )
+        .unwrap();
+        if let Some(s) = found {
+            write!(
+                out,
+                concat!(
+                    ",\"phase\":{},\"profile\":{},\"reason\":{},\"declared_window_ns\":{},",
+                    "\"detail\":{},\"terminal\":{}"
+                ),
+                q(&s.phase),
+                q(&s.profile_id),
+                q(&s.reason),
+                bounds(Some((s.window_start_ns, s.window_end_ns))),
+                q(&s.quality[DETAIL].status),
+                q(&s.quality[TERMINAL].status)
+            )
+            .unwrap();
+        }
+        out.push('}');
+    }
+}
+
+fn journal_json(session: &Session) -> String {
+    if !session.has_journal {
+        return "null".into();
+    }
+    let j = &session.journal;
+    let admission = (j.admission_start_ns.has && j.admission_end_ns.has)
+        .then_some((j.admission_start_ns.value, j.admission_end_ns.value));
+    format!(
+        "{{\"profile\":{},\"closure\":{},\"declared_admission_ns\":{},\"observation_end_ns\":\"{}\"}}",
+        q(&j.profile_id),
+        q(&j.closure),
+        bounds(admission),
+        j.observation_end_ns
+    )
+}
+
+pub(crate) fn render(
+    rep: &Report,
+    session: &Session,
+    rows: &[AssessmentRow],
+    json: bool,
+) -> String {
+    let provenance = if rep.integrity_status != "verified" || !session.finalized {
+        "unverified"
+    } else if rep.commitment_status == "verified" && session.commitment.version == "4" {
+        "committed-declaration"
+    } else {
+        "unbound-declaration"
+    };
+    let workload = (provenance == "committed-declaration")
+        .then_some(session.workload_boundary.as_ref())
+        .flatten();
+    let times = policy_times(rep);
+    let mut out = String::new();
+    if json {
+        let empty_null = |v: &str| {
+            if v.is_empty() {
+                "null".to_owned()
+            } else {
+                q(v)
+            }
+        };
+        write!(out, concat!("{{\"schema_version\":\"1\",\"kind\":\"first-run-assessment\",",
+            "\"capture\":{{\"integrity\":{},\"commitment\":{},\"coverage_verdict\":{},",
+            "\"synthetic_declared\":{},\"provenance\":{},\"mode_declared\":{},\"detection_declared\":{},",
+            "\"attestation_declared\":{},\"external_appraisal\":\"not-assessed\",\"attestation_used\":false,\"window_ns\":{}}},",
+            "\"limitation\":{},\"workload_boundary\":{},\"journal\":{},\"source_declarations\":["),
+            empty_null(&rep.integrity_status), empty_null(&rep.commitment_status), q(&rep.verdict.name),
+            session.synthetic, q(provenance), q(&session.env_mode), q(&session.env_detection),
+            q(&session.env_attestation), bounds(Some((rep.window_start_ns, rep.window_end_ns))), q(LIMIT), workload_json(workload), journal_json(session)).unwrap();
+        optional_sources_json(&mut out, session);
+        out.push_str("],\"questions\":[");
+        for (i, row) in rows.iter().enumerate() {
+            if i != 0 {
+                out.push(',');
+            }
+            write!(out, concat!("{{\"question\":{},\"outcome\":{},\"reason\":{},\"scope\":{},",
+                "\"evidence\":{},\"profile\":{},\"time_ns\":{},\"next_check\":{},\"observations\":{{"),
+                q(row.question), q(row.outcome), q(row.reason), q(row.scope), q(row.evidence),
+                row.profile.as_deref().map_or_else(|| "null".into(), q), bounds(row.time_ns), q(row.next_check)).unwrap();
+            for (i, (key, value)) in row.observations.iter().enumerate() {
+                if i != 0 {
+                    out.push(',');
+                }
+                write!(out, "{}:\"{value}\"", q(key)).unwrap();
+            }
+            out.push_str("}}");
+        }
+        out.push_str("],\"policy\":");
+        if rep.has_policy_results {
+            write!(out, "{{\"overall\":{},\"rules\":[", q(&rep.policy_overall)).unwrap();
+            for (i, rule) in rep.policy_results.iter().enumerate() {
+                if i != 0 {
+                    out.push(',');
+                }
+                write!(out, concat!("{{\"rule_id\":{},\"scope_id\":{},\"result\":{},\"evidence_ids\":[{}],",
+                    "\"clock_domain\":{},\"evidence_time_ns\":{},\"missing_sources\":[{}],\"detail_gaps\":[{}],",
+                    "\"exceptions_applied\":[{}],\"reason\":{},\"next_check\":{}}}"),
+                    q(&rule.rule_id), q(&rule.scope_id), q(&rule.result), items(&rule.evidence_ids),
+                    q(&rule.clock_domain), bounds(rule_time(rule, &times)), items(&rule.missing_sources),
+                    items(&rule.detail_gaps), items(&rule.exceptions_applied), q(&rule.reason),
+                    q(policy_next(rule))).unwrap();
+            }
+            out.push_str("]}");
+        } else {
+            out.push_str("null");
+        }
+        out.push_str("}\n");
+    } else {
+        let e = escape_text;
+        writeln!(out, "MemVeil first-run assessment\nGuest declaration: {} ({}, synthetic={}; external appraisal not assessed). Report coverage: {}; event integrity: {}.\n{LIMIT}",
+            e(&session.env_mode), provenance, session.synthetic, e(&rep.verdict.name), e(&rep.integrity_status)).unwrap();
+        if let Some(b) = workload {
+            match b.receipt {
+                Some(receipt) => writeln!(out, "Local controller reports completion {}..{} ns; active follow-up {}; path unconfirmed.", receipt.completion_earliest_ns, receipt.completion_latest_ns, if b.follow_up_complete() { "reached" } else { "incomplete" }).unwrap(),
+                None if b.rejected => out.push_str("Local controller completion receipt was rejected.\n"),
+                None => out.push_str("No local controller completion receipt observed.\n"),
+            }
+        }
+        if rep.has_policy_results {
+            writeln!(out, "Authored policy: {}", e(&rep.policy_overall)).unwrap();
+            let list = |v: &[String]| v.iter().map(|v| e(v)).collect::<Vec<_>>().join(", ");
+            for rule in &rep.policy_results {
+                writeln!(
+                    out,
+                    "  {}: {} [scope: {}; clock: {}]",
+                    e(&rule.rule_id),
+                    e(&rule.result),
+                    e(&rule.scope_id),
+                    e(&rule.clock_domain)
+                )
+                .unwrap();
+                if let Some((a, b)) = rule_time(rule, &times) {
+                    writeln!(
+                        out,
+                        "    Witness bounds: {a}..{b} ns (not continuous coverage)."
+                    )
+                    .unwrap();
+                }
+                writeln!(out, "    Evidence: [{}]; missing: [{}]; detail gaps: [{}]; exceptions: [{}]\n    {} Next: {}",
+                    list(&rule.evidence_ids), list(&rule.missing_sources), list(&rule.detail_gaps),
+                    list(&rule.exceptions_applied), e(&rule.reason), policy_next(rule)).unwrap();
+            }
+        } else {
+            out.push_str("No authored policy supplied; observations only.\n");
+        }
+        out.push_str("Source declarations (not proof of exercise):");
+        for (id, _) in SOURCE_CAPABILITIES {
+            let (status, _) = source_declared(session, id);
+            write!(out, " {id}={}", e(status)).unwrap();
+        }
+        out.push('\n');
+        if session.has_journal {
+            writeln!(
+                out,
+                "Conversion journal declaration: profile {}; closure {}.",
+                e(&session.journal.profile_id),
+                e(&session.journal.closure)
+            )
+            .unwrap();
+        }
+        for row in rows {
+            write!(
+                out,
+                "{}: {} [{}]",
+                e(row.question),
+                e(row.outcome),
+                e(row.scope)
+            )
+            .unwrap();
+            for (key, value) in &row.observations {
+                write!(out, " {}={}", e(key), value).unwrap();
+            }
+            if let Some(profile) = row.profile.as_deref() {
+                write!(out, " (profile: {})", e(profile)).unwrap();
+            }
+            if let Some((a, b)) = row.time_ns {
+                write!(out, " ({a}..{b} ns, guest monotonic bounds; see scope)").unwrap();
+            }
+            writeln!(
+                out,
+                "\n  Evidence: {}; reason: {}. Next: {}",
+                e(row.evidence),
+                e(row.reason),
+                e(row.next_check)
+            )
+            .unwrap();
+        }
+    }
+    out
+}
