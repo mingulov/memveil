@@ -522,104 +522,78 @@ fn unknown_top_level_and_resample_keys_refuse() {
     assert_eq!(err.what, "payload", "{err}");
 }
 
-fn live_context_session_bytes() -> Vec<u8> {
-    let path = format!(
-        "{}/tests/fixtures/reader/context-030-live-a/session.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    std::fs::read(&path).expect("live context fixture")
+/// Native session input for the mint predicate, derived only from the
+/// deterministic synthetic mixed mapping/context fixture.
+fn synthetic_context_session(returned: u64, usable: Option<u64>) -> (String, u64) {
+    use memveil::model::encode::encode_session;
+    use memveil::model::session::parse_session;
+
+    let mut session = parse_session(include_bytes!(
+        "fixtures/reader/context-030-synthetic/session.json"
+    ))
+    .expect("synthetic context session parses");
+    assert!(session.synthetic && !session.has_boot_id && returned <= 2);
+    // The smoke predicate takes already-bound session bytes and only checks
+    // parsed source/sample eligibility. These edited controls are not replay
+    // captures; leave no stale metadata commitment on them.
+    session.has_commitment = false;
+    let sample = session
+        .exposure
+        .samples
+        .iter_mut()
+        .find(|sample| sample.source_id == "egress-controls")
+        .expect("context sample");
+    sample.returned = returned;
+    sample.counts = vec![
+        ("swap-facts".to_string(), returned.min(1)),
+        ("dump-facts".to_string(), returned.saturating_sub(1)),
+        ("hibernation-facts".to_string(), 0),
+        ("module-facts".to_string(), 0),
+    ];
+    if let Some(usable) = usable {
+        sample.counts.push(("usable-facts".to_string(), usable));
+    }
+    let bytes = encode_session(&session).expect("synthetic context mutations encode");
+    let parsed = parse_session(bytes.as_bytes()).expect("synthetic context mutations parse");
+    let returned = parsed
+        .exposure
+        .samples
+        .iter()
+        .find(|sample| sample.source_id == "egress-controls")
+        .expect("context sample survives")
+        .returned;
+    (bytes, returned)
 }
 
 #[test]
 fn zero_fact_context_smoke_observes_nothing_usable() {
-    // An all-skipped resample carries partial coverage
-    // with zero facts and an emitted-but-empty group:
-    // usable observation requires a persisted usable
-    // fact, so the mint gate sees nothing usable in the
-    // zeroed session while the live positive (with its
-    // usable count carried) still passes.
-    let raw = live_context_session_bytes();
-    let text = String::from_utf8(raw).expect("utf-8");
-    let usable = text.replacen(
-        "\"swap-facts\":\"13\"",
-        "\"swap-facts\":\"13\",\"usable-facts\":\"106\"",
-        1,
-    );
-    assert_ne!(usable, text, "the usable patch must land");
-    assert!(
-        smoke_context_observed_usable_bytes(usable.as_bytes()),
-        "the live positive observes usable facts"
-    );
-    let mut patched = text.clone();
-    for (name, value) in [
-        ("swap-facts", "13"),
-        ("dump-facts", "31"),
-        ("hibernation-facts", "31"),
-        ("module-facts", "31"),
-    ] {
-        let from = format!("\"{name}\":\"{value}\"");
-        patched = patched.replacen(&from, &format!("\"{name}\":\"0\""), 1);
-    }
-    patched = patched.replacen("\"returned\":\"106\"", "\"returned\":\"0\"", 1);
-    assert_ne!(patched, text, "the zeroing patch must land");
-    assert!(
-        !smoke_context_observed_usable_bytes(patched.as_bytes()),
-        "zero facts observe nothing usable"
-    );
+    // All-skipped resample: a partial row with zero returned facts
+    // does not mint, even alongside positive ordinary mapping evidence.
+    let (bytes, returned) = synthetic_context_session(0, None);
+    assert_eq!(returned, 0);
+    assert!(!smoke_context_observed_usable_bytes(bytes.as_bytes()));
 }
 
 #[test]
 fn usable_fact_context_smoke_observes_usable() {
-    // The mint gate requires a persisted usable
-    // observation: the live resample with its usable
-    // count carried observes usable facts.
-    let raw = live_context_session_bytes();
-    let text = String::from_utf8(raw).expect("utf-8");
-    let patched = text.replacen(
-        "\"swap-facts\":\"13\"",
-        "\"swap-facts\":\"13\",\"usable-facts\":\"106\"",
-        1,
-    );
-    assert_ne!(patched, text, "the usable patch must land");
-    assert!(
-        smoke_context_observed_usable_bytes(patched.as_bytes()),
-        "a carried usable count observes usable facts"
-    );
+    let (bytes, returned) = synthetic_context_session(2, Some(1));
+    assert_eq!(returned, 2);
+    assert!(smoke_context_observed_usable_bytes(bytes.as_bytes()));
 }
 
 #[test]
 fn all_unknown_context_smoke_observes_nothing_usable() {
-    // A capture of only denied or unsupported facts
-    // returns facts but observes no usable control
-    // value: the mint gate refuses even with a nonzero
-    // returned tally.
-    let raw = live_context_session_bytes();
-    let text = String::from_utf8(raw).expect("utf-8");
-    let patched = text.replacen(
-        "\"swap-facts\":\"13\"",
-        "\"swap-facts\":\"13\",\"usable-facts\":\"0\"",
-        1,
-    );
-    assert_ne!(patched, text, "the usable patch must land");
-    assert!(
-        patched.contains("\"returned\":\"106\""),
-        "the returned tally stays nonzero"
-    );
-    assert!(
-        !smoke_context_observed_usable_bytes(patched.as_bytes()),
-        "all-unknown facts observe nothing usable"
-    );
+    // A nonzero returned tally includes denied/unusable samples.
+    // The explicit usable count, not the returned count, is decisive.
+    let (bytes, returned) = synthetic_context_session(2, Some(0));
+    assert_eq!(returned, 2);
+    assert!(!smoke_context_observed_usable_bytes(bytes.as_bytes()));
 }
 
 #[test]
 fn missing_usable_count_refuses_closed() {
-    // Sessions recorded before the usable count existed
-    // carry no usable observation: the mint gate refuses
-    // them closed instead of minting on the returned
-    // tally alone.
-    let raw = live_context_session_bytes();
-    assert!(
-        !smoke_context_observed_usable_bytes(&raw),
-        "a missing usable count observes nothing usable"
-    );
+    // Older session shape has a positive return tally but no usable field.
+    let (bytes, returned) = synthetic_context_session(2, None);
+    assert_eq!(returned, 2);
+    assert!(!smoke_context_observed_usable_bytes(bytes.as_bytes()));
 }

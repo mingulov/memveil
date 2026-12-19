@@ -1415,14 +1415,15 @@ fn traversal_source_accepted_under_census() {
 }
 
 #[test]
-fn recorded_pressure_sweep_is_exact_nonzero() {
-    // Independent replay check: the recorded pool-pressure capture replays
-    // with exact nonzero sweep classes (hiwater proves the
-    // pressure happened; attempts match the workload).
+fn synthetic_pressure_sweep_is_exact_nonzero() {
+    // Explicit scripted attempts and a pool sample exercise the same
+    // nonzero sweep classes without claiming a live workload.
+    use memveil::capture::reader::{default_limits, read_capture};
     use memveil::model::session::parse_session;
-    let bytes = std::fs::read("tests/fixtures/reader/census-pressure-040-a/session.json")
-        .expect("fixture reads");
-    let session = parse_session(&bytes).expect("recorded session parses");
+    let path = "tests/fixtures/reader/census-pressure-synthetic";
+    let bytes = std::fs::read(format!("{path}/session.json")).expect("fixture reads");
+    let session = parse_session(&bytes).expect("synthetic session parses");
+    assert!(session.synthetic);
     let bytes_sample = session
         .exposure
         .samples
@@ -1453,6 +1454,19 @@ fn recorded_pressure_sweep_is_exact_nonzero() {
         .expect("attempts recorded")
         .1;
     assert_eq!(attempts, 300);
+
+    let mut replay = read_capture(path, false, default_limits()).expect("open synthetic capture");
+    let (mut replayed_attempts, mut pool_samples) = (0, 0);
+    while replay.has_more().expect("check replay") {
+        let event = replay.next_event().expect("replay event");
+        match event.kind.as_str() {
+            "bounce_attempt" => replayed_attempts += 1,
+            "pool_sample" => pool_samples += 1,
+            kind => panic!("unexpected fixture event {kind}"),
+        }
+    }
+    assert_eq!((replayed_attempts, pool_samples), (attempts, 1));
+    assert!(replay.integrity_verified && replay.commitment_verified);
 }
 
 #[test]

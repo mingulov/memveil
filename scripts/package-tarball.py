@@ -690,6 +690,44 @@ def _git_tree_blobs(root, oids, env):
     return content
 
 
+def stage_tracked_tree(root, commit, source, destination, *, include=None):
+    """Stage public data from the exact committed paths, never local scratch."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("GIT_")}
+    listing = subprocess.check_output(
+        ["git", "-C", root, "ls-tree", "-r", "-z", commit, "--", source],
+        env=env,
+    )
+    prefix = source + "/"
+    selected = []
+    for record in listing.split(b"\0"):
+        if not record:
+            continue
+        metadata, raw = record.split(b"\t", 1)
+        mode, kind, oid = metadata.decode("ascii").split()
+        path = raw.decode("utf-8")
+        rel = path.removeprefix(prefix)
+        if rel == path or "\\" in rel or any(
+                part in ("", ".", "..") for part in rel.split("/")):
+            raise ValueError(f"invalid staged Git path in {source}")
+        if include is not None and not include(os.path.basename(rel)):
+            continue
+        if kind != "blob" or mode not in ("100644", "100755"):
+            raise ValueError(f"{path} is not a regular Git blob")
+        selected.append((rel, oid, int(mode[-3:], 8)))
+    if not selected:
+        raise ValueError(f"no tracked package files under {source}")
+    content = _git_tree_blobs(
+        root, dict.fromkeys(oid for _rel, oid, _mode in selected), env,
+    )
+    for rel, oid, mode in selected:
+        dest = os.path.join(destination, rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as handle:
+            handle.write(content[oid])
+        os.chmod(dest, mode)
+
+
 def root_markers_present(root):
     return (
         os.path.isfile(os.path.join(root, "profiles", "manifest.txt"))
@@ -2315,43 +2353,43 @@ def main(argv):
             os.makedirs(os.path.join(staged, sub))
         for shipped, (source, _digest) in sorted(bpf_inputs.items()):
             shutil.copy2(source, os.path.join(staged, "bpf", shipped))
-        for base, dirs, files in os.walk(os.path.join(root, "profiles")):
-            dirs.sort()
-            for name in sorted(files):
-                if not (name == "manifest.txt"
-                        or name.endswith(".json")):
-                    continue
-                src = os.path.join(base, name)
-                rel = os.path.relpath(
-                    src, os.path.join(root, "profiles"))
-                dest = os.path.join(staged, "profiles", rel)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                shutil.copy2(src, dest)
-        # Ship the whole manuals tree: quickstart and support
-        # reference troubleshooting, performance, resource-limits,
-        # and permissions, so staging a subset would ship dangling
-        # references. Every staged manual must resolve its local
-        # links inside the bundle (pinned by the package lane).
-        for base, dirs, files in os.walk(os.path.join(root, "docs")):
-            dirs.sort()
-            for name in sorted(files):
-                if not name.endswith(".md"):
-                    continue
-                src = os.path.join(base, name)
-                rel = os.path.relpath(src, os.path.join(root, "docs"))
-                dest = os.path.join(staged, "docs", rel)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                shutil.copy2(src, dest)
+        # Keep the existing GNU payload selection. A Git build stages
+        # commit blobs, rather than copying whatever sits in the checkout.
+        # A Git-free source export still has only its supplied file tree.
+        for source, include in (
+                ("profiles", lambda name: name == "manifest.txt" or name.endswith(".json")),
+                ("docs", lambda name: name.endswith(".md")),
+                ("examples", None), ("LICENSES", None)):
+            dest = os.path.join(staged, source)
+            if memveil_rev != "export":
+                try:
+                    stage_tracked_tree(root, memveil_rev, source, dest, include=include)
+                except (ValueError, subprocess.CalledProcessError) as err:
+                    fail(str(err))
+                continue
+            origin = os.path.join(root, source)
+            if include is None:
+                shutil.copytree(origin, dest, dirs_exist_ok=True,
+                                symlinks=(source == "examples"))
+                continue
+            for base, dirs, files in os.walk(origin):
+                dirs.sort()
+                for name in sorted(files):
+                    if include(name):
+                        src = os.path.join(base, name)
+                        entry = os.path.join(dest, os.path.relpath(src, origin))
+                        os.makedirs(os.path.dirname(entry), exist_ok=True)
+                        shutil.copy2(src, entry)
         for name in ("quickstart.md", "support.md", "privacy.md"):
             if not os.path.isfile(os.path.join(staged, "docs", name)):
                 fail("missing docs/%s" % name)
         for leaf in ("real-capture", "lifecycle-copy"):
-            example = os.path.join(root, "examples", leaf)
+            example = os.path.join(staged, "examples", leaf)
             for name in ("events.ndjson", "session.json"):
                 src = os.path.join(example, name)
                 if not os.path.isfile(src):
                     fail("missing %s" % src)
-        policies = os.path.join(root, "examples", "policies")
+        policies = os.path.join(staged, "examples", "policies")
         if not os.path.isfile(os.path.join(policies, "README.md")):
             fail("missing %s" % os.path.join(policies, "README.md"))
         if not [name for name in sorted(os.listdir(policies))
@@ -2363,7 +2401,7 @@ def main(argv):
         # branch (index README plus README + policy.json per
         # case), never the capture branch; the whole tree ships
         # with its .md artifacts.
-        exposure = os.path.join(root, "examples", "exposure")
+        exposure = os.path.join(staged, "examples", "exposure")
         if not os.path.isfile(os.path.join(exposure, "README.md")):
             fail("missing %s" % os.path.join(exposure, "README.md"))
         cases = sorted(name for name in os.listdir(exposure)
@@ -2375,25 +2413,17 @@ def main(argv):
             for name in ("README.md", "policy.json"):
                 if not os.path.isfile(os.path.join(case_dir, name)):
                     fail("missing %s" % os.path.join(case_dir, name))
-        # Stage the same full selected tree verified below. Future
-        # capture and operator examples do not belong in the required
-        # policy-workthrough layout and need no second roster.
-        shutil.copytree(os.path.join(root, "examples"),
-                        os.path.join(staged, "examples"),
-                        dirs_exist_ok=True, symlinks=True)
-
         # License texts: MemVeil's own plus the GCC runtime texts
         # for the shipped lib. A missing text fails the package.
         src = os.path.join(root, "LICENSE")
         if not os.path.isfile(src):
             fail("missing %s" % src)
         shutil.copy2(src, os.path.join(staged, "LICENSE"))
-        own_licenses = os.path.join(root, "LICENSES")
+        own_licenses = os.path.join(staged, "LICENSES")
         for name in ("GPL-2.0-only.txt", "GPL-2.0-or-later.txt",
                      "GPL-2.0.txt"):
             if not os.path.isfile(os.path.join(own_licenses, name)):
                 fail("missing LICENSES/%s" % name)
-        shutil.copytree(own_licenses, os.path.join(staged, "LICENSES"))
         staged_licenses = os.path.join(staged, "licenses")
         os.makedirs(staged_licenses)
         license_sources = {}

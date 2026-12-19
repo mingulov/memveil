@@ -1563,7 +1563,7 @@ mod tests {
 
     #[test]
     fn golden_text_directmap_reconcile() {
-        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-040-a");
+        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
         assert_eq!(
             render_text(&rep, ""),
             golden("tests/golden/report-directmap-reconcile.txt")
@@ -1806,11 +1806,11 @@ mod tests {
 
     #[test]
     fn render_text_direct_map_reconcile() {
-        // The recorded baseline/close pair reconciles through the
+        // The synthetic baseline/close pair reconciles through the
         // production report path: exact per-class deltas render
         // beside the samples. Fails while the renderer emits
         // samples only.
-        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-040-a");
+        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
         let out = render_text(&rep, "");
         assert!(
             out.contains("exposure direct-map reconcile (5):\n"),
@@ -1828,7 +1828,7 @@ mod tests {
         // denied pair shows unknown rows with the coverage
         // reason, never zeroes. Fails while the renderer emits
         // samples only.
-        let rep = analyze_fixture("tests/fixtures/reader/census-denied-040-a");
+        let rep = analyze_fixture("tests/fixtures/reader/census-denied-040-synthetic");
         let out = render_text(&rep, "");
         assert!(
             out.contains("exposure direct-map reconcile (5):\n"),

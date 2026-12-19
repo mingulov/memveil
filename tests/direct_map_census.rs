@@ -283,17 +283,14 @@ fn traversal_persists_no_addresses() {
 }
 
 #[test]
-fn recorded_owned_cycle_reconciles_exact() {
-    // Independent replay check: the recorded owned-cycle capture replays
-    // through the reader, and its baseline/close samples
-    // reconcile to exact per-class zeros (the ordinary
-    // set_memory cycle moves nothing; KFENCE was isolated
-    // for this row).
+fn synthetic_directmap_pair_reconciles_exact() {
+    // Two newly generated complete traversal observations use equal
+    // class counts, so reconciliation must yield five measured zeros.
     use memveil::model::session::parse_session;
-    let bytes = std::fs::read("tests/fixtures/reader/census-directmap-040-a/session.json")
+    let bytes = std::fs::read("tests/fixtures/reader/census-directmap-synthetic/session.json")
         .expect("fixture reads");
-    let session = parse_session(&bytes).expect("recorded session parses");
-    assert!(session.has_exposure);
+    let session = parse_session(&bytes).expect("synthetic session parses");
+    assert!(session.synthetic && session.has_exposure);
     let rows: Vec<_> = session
         .exposure
         .sources
@@ -320,7 +317,7 @@ fn recorded_owned_cycle_reconciles_exact() {
             .unwrap_or_else(|| panic!("class {name} recorded both sides"));
         assert_eq!(*value, shut.1, "class {name}");
     }
-    // The reconcile over the recorded numbers nets nothing.
+    // Reconciliation over the two observations nets nothing.
     let outcome = |sample: &memveil::model::exposure::BaselineSample| {
         let mut counts = ClassCounts {
             slots_4k: 0,
@@ -358,16 +355,20 @@ fn recorded_owned_cycle_reconciles_exact() {
     }
 }
 
+fn synthetic_denied_session() -> memveil::model::session::Session {
+    let session = memveil::model::session::parse_session(include_bytes!(
+        "fixtures/reader/census-denied-040-synthetic/session.json"
+    ))
+    .expect("synthetic denied session parses");
+    assert!(session.synthetic && !session.has_boot_id);
+    session
+}
+
 #[test]
-fn recorded_denied_rows_stay_unavailable() {
-    // Independent replay check: the recorded kptr-denied capture replays
-    // with both traversal rows unavailable for access-denied
-    // and empty samples (unknown, never zero) beside a
-    // usable sweep row.
-    use memveil::model::session::parse_session;
-    let bytes =
-        std::fs::read("tests/fixtures/reader/census-denied-040-a/session.json").expect("reads");
-    let session = parse_session(&bytes).expect("recorded session parses");
+fn synthetic_denied_rows_stay_unavailable() {
+    // The test-side session round trip leaves both denied
+    // rows unavailable and their counts empty beside a usable sweep.
+    let session = synthetic_denied_session();
     let rows: Vec<_> = session
         .exposure
         .sources
@@ -401,17 +402,17 @@ fn recorded_denied_rows_stay_unavailable() {
 
 #[test]
 fn report_reconcile_binds_comparable_scan_scope() {
-    // Production entry point: the report path reconciles the recorded
+    // Production entry point: the report path reconciles a synthetic
     // baseline/close pair bound to one comparable scan scope. Fails
     // while no report-level reconcile exists (the replay test above
     // calls the kernel directly instead).
     use memveil::capture::direct_map::reconcile_report_samples;
     use memveil::model::session::parse_session;
-    let bytes = std::fs::read("tests/fixtures/reader/census-directmap-040-a/session.json")
+    let bytes = std::fs::read("tests/fixtures/reader/census-directmap-synthetic/session.json")
         .expect("fixture reads");
     let session = parse_session(&bytes).expect("recorded session parses");
     let deltas = reconcile_report_samples(&session.session_id, &session.exposure)
-        .expect("recorded pair reconciles through the report entry point");
+        .expect("synthetic pair reconciles through the report entry point");
     assert_eq!(deltas.len(), 5);
     for delta in &deltas {
         assert_eq!(delta.compatibility, "compatible", "{}", delta.class_id);
@@ -438,10 +439,7 @@ fn report_reconcile_denied_pair_yields_unknowns() {
     // null deltas with the coverage reason, never zeroes. Fails
     // while no report-level reconcile exists.
     use memveil::capture::direct_map::reconcile_report_samples;
-    use memveil::model::session::parse_session;
-    let bytes =
-        std::fs::read("tests/fixtures/reader/census-denied-040-a/session.json").expect("reads");
-    let session = parse_session(&bytes).expect("recorded session parses");
+    let session = synthetic_denied_session();
     let deltas = reconcile_report_samples(&session.session_id, &session.exposure)
         .expect("denied pair reconciles to unknowns");
     assert_eq!(deltas.len(), 5);
@@ -599,14 +597,14 @@ fn report_reconcile_refuses_cell_mismatch() {
 }
 
 #[test]
-fn recorded_pair_reconcile_renders_in_text_report() {
-    // Production report path end to end: the recorded pair's exact
+fn synthetic_pair_reconcile_renders_in_text_report() {
+    // Production report path end to end: the synthetic pair's exact
     // deltas render in the text report. Fails while the renderer
     // emits samples only.
     use memveil::model::report::Report;
     use memveil::model::session::parse_session;
     use memveil::render::render_text;
-    let bytes = std::fs::read("tests/fixtures/reader/census-directmap-040-a/session.json")
+    let bytes = std::fs::read("tests/fixtures/reader/census-directmap-synthetic/session.json")
         .expect("fixture reads");
     let session = parse_session(&bytes).expect("recorded session parses");
     let rep = Report {
@@ -632,11 +630,8 @@ fn denied_pair_reconcile_renders_unknowns_in_text_report() {
     // pair shows unknown rows with the coverage reason, never
     // zeroes. Fails while the renderer emits samples only.
     use memveil::model::report::Report;
-    use memveil::model::session::parse_session;
     use memveil::render::render_text;
-    let bytes =
-        std::fs::read("tests/fixtures/reader/census-denied-040-a/session.json").expect("reads");
-    let session = parse_session(&bytes).expect("recorded session parses");
+    let session = synthetic_denied_session();
     let rep = Report {
         has_exposure: session.has_exposure,
         exposure: session.exposure.clone(),

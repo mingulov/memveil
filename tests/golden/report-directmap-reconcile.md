@@ -1,18 +1,18 @@
-# Memveil report `cap-1569382260-192`
+# Memveil report `synthetic-census-directmap-pair`
 
-- summary: attempts withheld, requested bytes withheld in 25.18 s
+- summary: attempts withheld, requested bytes withheld in 0.01 s
 - summary devices: none recorded
-- summary pool: used 0 bytes of 64 MiB (67108864 bytes) capacity
+- summary pool: used unavailable of unavailable capacity
 - summary scope: proves nothing (attempts uncounted); does not prove bouncing occurred, bytes moved, or DMA ran
-- synthetic: no
+- synthetic: yes
 - engine: memveil-0.4.0
-- integrity: verified (verified bytes=10901, events=26); literal capture bytes match SHA-256; no authenticity claim; commitment=absent
+- integrity: verified (verified bytes=0, events=0); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
 - verdict: partial_unknown_loss (loss >=0.00%, 0 delivered)
-- window: [1573262255,26750788389)
-- duration: 25.177526134 s (25177526134 ns)
-- environment: mode=none detection=kernel_reported attestation=not_performed (recorded, not verified by memveil) evidence=15
-- recorded kernel.release: 7.2.13-200.fc44.x86\_64
-- recorded profile.decision: candidate linux-x86\_64-7.0-reference: live interfaces verified (profile unvalidated)
+- window: [10000000,20000000)
+- duration: 0.010000000 s (10000000 ns)
+- environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0
+- recorded kernel.release: unavailable (no captured provenance)
+- recorded profile.decision: unavailable (no captured provenance)
 - recorded measurement\_scope: unavailable (no captured provenance)
 - devices: 0
 
@@ -25,42 +25,39 @@
 
 | capability | status | grade | reason |
 | --- | --- | --- | --- |
-| bounce\_attempts | unavailable | candidate | Attempt source not selected. |
-| mapping\_lifecycle | unavailable | none | No map\_result source in this capture. |
-| copy\_bytes | unavailable | none | No copy source in this capture. |
-| sync\_requests | unavailable | none | No sync source in this capture. |
-| conversion\_results | unavailable | none | No conversion source in this capture. |
-| region\_state | unavailable | none | No region source in this capture. |
-| pool\_stats | partial | none | default-pool debugfs samples at capture start and close plus 24 periodic samples (1s cadence) |
-| task\_context | unavailable | none | No observer context in this capture. |
+| bounce\_attempts | unavailable | none | Synthetic control did not select this source. |
+| mapping\_lifecycle | unavailable | none | Synthetic control did not select this source. |
+| copy\_bytes | unavailable | none | Synthetic control did not select this source. |
+| sync\_requests | unavailable | none | Synthetic control did not select this source. |
+| conversion\_results | unavailable | none | Synthetic control did not select this source. |
+| region\_state | unavailable | none | Synthetic control did not select this source. |
+| pool\_stats | unavailable | none | Synthetic control did not select this source. |
+| task\_context | unavailable | none | Synthetic control did not select this source. |
 
 ## Quality
 
 | channel | status | loss | scope | reason |
 | --- | --- | --- | --- | --- |
-| detail | partial | unknown | attempt source did not run | Producer detail status partial (loss unknown); attempt source did not run. |
-| aggregate | unavailable | unknown | counter snapshots | No counter snapshots in this capture. |
-| correlation | not_applicable | unknown | correlated lifecycle events | no cross-event correlation in scope |
-| baseline | not_applicable | unknown | attempt metrics | Attempt metrics need no baseline. |
-| terminal | partial | unknown | capture finalization | stop partial: quiescence unproven |
+| detail | unavailable | unknown | attempt source did not run | Producer detail status unavailable (loss unknown); attempt source did not run. |
+| aggregate | unavailable | unknown | counter snapshots | No counter snapshots in this fixture. |
+| correlation | not_applicable | unknown | event relations | No related event channels. |
+| baseline | not_applicable | unknown | attempt baseline | No attempt baseline asserted. |
+| terminal | partial | unknown | capture finalization | Synthetic control does not assert live settlement. |
 
 ## Exposure
 
 | source | capability | status | reason | profile | cell | window | detail |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| sharing-census | census | partial | channel-not-recorded | linux-x86_64-7.0-reference | ordinary-linux | [1573262255,26750788389) | partial/unknown |
-| direct-map-census | census | available | none | linux-x86_64-7.0-reference | ordinary-linux | [1573625349,1640625349) | complete_for_scope/unknown |
-| direct-map-census | census | available | none | linux-x86_64-7.0-reference | ordinary-linux | [26574804240,26614804240) | complete_for_scope/unknown |
+| direct-map-census | census | available | none | synthetic-census-directmap | ordinary-linux | [11000000,12000000) | complete_for_scope/unknown |
+| direct-map-census | census | available | none | synthetic-census-directmap | ordinary-linux | [18000000,19000000) | complete_for_scope/unknown |
 
 | object | generation | class | lifecycle | state |
 | --- | --- | --- | --- | --- |
 
 | sample | source | units | atomicity | counts | visited | returned | detail |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| census-sweep-bytes | sharing-census | bytes | interval | pool-capacity-bytes=67108864, pool-hiwater-bytes=0, pool-used-bytes=0 | 4 | 3 | partial/unknown |
-| census-sweep-count | sharing-census | count | interval | (none) | 4 | 0 | partial/unknown |
-| direct-map-baseline | direct-map-census | count | interval | direct-1g-leaves=0, direct-2m-leaves=2029, direct-4k-slots=9724, direct-enc-marked-slots=0, direct-unmapped-slots=262148 | 1310720 | 1310720 | complete_for_scope/unknown |
-| direct-map-close | direct-map-census | count | interval | direct-1g-leaves=0, direct-2m-leaves=2029, direct-4k-slots=9724, direct-enc-marked-slots=0, direct-unmapped-slots=262148 | 1310720 | 1310720 | complete_for_scope/unknown |
+| direct-map-baseline | direct-map-census | count | interval | direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 | 262678 | 262678 | complete_for_scope/unknown |
+| direct-map-close | direct-map-census | count | interval | direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 | 262678 | 262678 | complete_for_scope/unknown |
 
 | reconcile class | compatibility | delta | reason |
 | --- | --- | --- | --- |
@@ -74,27 +71,28 @@
 
 | name | dimensions | value | unit | measurement | coverage | confidence | scope | notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| bounce\_attempts | all | unavailable | count | unavailable | unavailable | high | window \[1573262255,26750788389), all devices | No attempt source in this capture. |
-| requested\_bounce\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1573262255,26750788389), all devices | No attempt source in this capture. |
-| successful\_allocations | all | unavailable | count | unavailable | unavailable | high | window \[1573262255,26750788389), all devices | No map\_result source in this capture; attempts are not successes. |
-| copy\_original\_to\_bounce\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1573262255,26750788389), all devices | No copy source in this capture. |
-| copy\_bounce\_to\_original\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1573262255,26750788389), all devices | No copy source in this capture. |
-| live\_observed\_allocation\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1573262255,26750788389), all devices | No lifecycle source in this capture. |
-| observed\_mapping\_lifetime\_ns | all | unavailable | nanoseconds | unavailable | unavailable | high | window \[1573262255,26750788389), all devices | No lifecycle source in this capture. |
-| conversion\_request\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1573262255,26750788389), all devices | No conversion source in this capture. |
-| known\_shared\_region\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1573262255,26750788389), all devices | No region source in this capture. |
-| pool\_used\_bytes | pool=swiotlb-default | 0 | bytes | observed | partial | high | window \[1573262255,26750788389); pool swiotlb-default | Latest available usage sample. |
-| pool\_capacity\_bytes | pool=swiotlb-default | 67108864 | bytes | observed | partial | high | window \[1573262255,26750788389); pool swiotlb-default | Latest available capacity sample. |
-| pool\_pressure\_samples | pool=swiotlb-default | 0 | count | observed | partial | high | window \[1573262255,26750788389); pool swiotlb-default | Consecutive qualifying samples (26 total, 0 invalid); pressure needs 3. |
-| pool\_hiwater\_bytes | pool=swiotlb-default | 0 | bytes | observed | partial | high | window \[1573262255,26750788389); pool swiotlb-default; allocator lifetime, reset epoch unproved | Latest allocator high-water mark. Lifetime scope: the sampler never resets it, so the reset epoch is unproved. |
+| bounce\_attempts | all | unavailable | count | unavailable | unavailable | high | window \[10000000,20000000), all devices | No attempt source in this fixture. |
+| requested\_bounce\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No attempt source in this fixture. |
+| successful\_allocations | all | unavailable | count | unavailable | unavailable | high | window \[10000000,20000000), all devices | No map\_result source in this fixture; attempts are not successes. |
+| copy\_original\_to\_bounce\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No copy source in this fixture. |
+| copy\_bounce\_to\_original\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No copy source in this fixture. |
+| live\_observed\_allocation\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No lifecycle source in this fixture. |
+| observed\_mapping\_lifetime\_ns | all | unavailable | nanoseconds | unavailable | unavailable | high | window \[10000000,20000000), all devices | No lifecycle source in this fixture. |
+| conversion\_request\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No conversion source in this fixture. |
+| known\_shared\_region\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No region source in this fixture. |
+| pool\_used\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No pool source in this fixture. |
+| pool\_capacity\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No pool source in this fixture. |
+| pool\_hiwater\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No pool source in this fixture. |
 
 ## Findings
 
 | severity | code | explanation | scope | limitations | refs |
 | --- | --- | --- | --- | --- | --- |
-| warning | CAPTURE_INCOMPLETE | Capture incomplete: Detail evidence incomplete: Producer detail status partial (loss unknown); attempt source did not run.; Terminal evidence incomplete: stop partial: quiescence unproven. | window \[1573262255,26750788389) | Counts exclude missing evidence. Terminal completeness requires a proven settlement protocol; repeating a capture does not by itself establish settlement. | channel:detail, channel:terminal |
+| warning | CAPTURE_INCOMPLETE | Capture incomplete: Detail evidence incomplete: Producer detail status unavailable (loss unknown); attempt source did not run.; Terminal evidence incomplete: Synthetic control does not assert live settlement.. | window \[10000000,20000000) | Counts exclude missing evidence. Terminal completeness requires a proven settlement protocol; repeating a capture does not by itself establish settlement. | channel:detail, channel:terminal |
+| warning | PROBE_UNAVAILABLE | Detail probe unavailable: Producer detail status unavailable (loss unknown); attempt source did not run. | window \[10000000,20000000) | The detail channel carries no measurements; rerun with the probe attached. |  |
 
 ## Limitations
 
-- This analyzer reduces bounce attempts, counter deltas, and observed lifecycle/pool scope; conversion, region, and task-context metrics are unavailable.
+- Synthetic fixture: every value is authored test data; no guest was booted and no hook attached.
+- This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, region, pool, and task-context metrics are unavailable.
 - No counter snapshots: attempt totals rest on the detail channel alone.

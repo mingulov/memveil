@@ -68,6 +68,16 @@
     },
     {
       "count": 1,
+      "id": "tests/vm/test_journal.py",
+      "reason": "no below-floor harness lease; unattempted"
+    },
+    {
+      "count": 1,
+      "id": "tests/vm/test_journal.py",
+      "reason": "no eligible harness lease; unattempted"
+    },
+    {
+      "count": 1,
       "id": "tests/vm/test_lateattach.py",
       "reason": "lateattach armed run needs MEMVEIL_VM_LATEATTACH=1"
     },

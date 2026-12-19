@@ -11,12 +11,35 @@ Verify the downloaded files with `sha256sum -c SHA256SUMS` after saving both
 assets in one directory. The archive's `BUILD.json` identifies the source
 commit and embeds the identities of the assembled executable and probes.
 
+Unpack the bundle. Set `version` to the version in the downloaded filename:
+
 ```sh
-tar -xzf memveil-<version>-linux-x86_64-musl.tar.gz
-cd memveil-<version>-linux-x86_64-musl
+version=0.4.0
+tar -xzf "memveil-${version}-linux-x86_64-musl.tar.gz"
+cd "memveil-${version}-linux-x86_64-musl"
+```
+
+Check which executable you have:
+
+```sh
 ./bin/memveil version
+```
+
+Inspect the machine without attaching probes:
+
+```sh
 ./bin/memveil doctor
+```
+
+Replay the bundled attempt-only capture as JSON:
+
+```sh
 ./bin/memveil report --format json examples/real-capture
+```
+
+Show a compact replay of the lifecycle and copy example:
+
+```sh
 ./bin/memveil top --interval 3m examples/lifecycle-copy
 ```
 

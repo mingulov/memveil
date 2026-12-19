@@ -63,7 +63,7 @@ def git(*args):
     return subprocess.check_output(["git", "-C", ROOT, *args], text=True).strip()
 
 
-def stage_notices(tools, bundle):
+def stage_notices(tools, bundle, commit):
     root = str(ROOT)
     bpf = ROOT / "crates/ebpf"
     crates, rust_roots = tools.third_party_crates(root, str(ROOT / "Cargo.toml"), "memveil")
@@ -74,7 +74,8 @@ def stage_notices(tools, bundle):
     for rel, source in sources.items():
         if tools.sha256_file(bundle / rel) != tools.sha256_file(source):
             raise ValueError(f"staged license text differs: {rel}")
-    shutil.copytree(ROOT / "packaging/portable", bundle / "licenses/toolchain")
+    tools.stage_tracked_tree(ROOT, commit, "packaging/portable",
+                             bundle / "licenses/toolchain")
     shutil.copy2(ROOT / "packaging/libgcc/GPL-3.txt", bundle / "licenses/toolchain/GPL-3.0.txt")
     shutil.copy2(ROOT / "packaging/RUNTIME.LIBRARY.EXCEPTION", bundle / "licenses/toolchain")
     notices = [
@@ -154,10 +155,10 @@ def build(output):
             inputs[filename] = (dest, digest)
         tools.check_bpf_markers(inputs)
         for directory in ("LICENSES", "profiles", "schemas", "examples", "docs"):
-            shutil.copytree(ROOT / directory, bundle / directory)
+            tools.stage_tracked_tree(ROOT, commit, directory, bundle / directory)
         shutil.copyfile(ROOT / "LICENSE", bundle / "LICENSE")
-        shutil.copyfile(ROOT / "docs/portable-quickstart.md", bundle / "QUICKSTART.md")
-        stage_notices(tools, bundle)
+        shutil.copyfile(bundle / "docs/portable-quickstart.md", bundle / "QUICKSTART.md")
+        stage_notices(tools, bundle, commit)
         (bundle / "BUILD.json").write_text(json.dumps({
             "version": version, "source_commit": commit, "userspace_target": TARGET,
             "rust_toolchain": pin, "bpf_sha256": embedded,

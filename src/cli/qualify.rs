@@ -1998,12 +1998,12 @@ mod tests {
 
     #[test]
     fn smoke_context_status_reads_coverage() {
-        // The live context capture observed partial
+        // The synthetic context capture records partial
         // coverage (the design gap keeps every resample
         // partial); a capture without exposure yields no
         // status at all.
         assert_eq!(
-            smoke_context_status(&repo("tests/fixtures/reader/context-030-live-a")),
+            smoke_context_status(&repo("tests/fixtures/reader/context-030-synthetic")),
             Some("partial".to_string())
         );
         assert_eq!(smoke_context_status(&repo("tests/fixtures/attempts")), None);

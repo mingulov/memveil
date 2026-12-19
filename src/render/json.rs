@@ -915,16 +915,16 @@ mod tests {
 
     #[test]
     fn ordinary_guest_json_reports_measured_zero_and_retained_facts() {
-        let rep = analyze_fixture("tests/fixtures/reader/context-030-live-a");
+        let rep = analyze_fixture("tests/fixtures/reader/context-030-synthetic");
         let out = render_json(&rep, "");
         assert_wellformed(&out);
         assert!(out.contains("\"schema_version\": \"0.4.0\""));
         assert!(out.contains("\"observations\":"));
         assert!(out.contains("\"dax-devices\": \"0\""));
-        assert!(out.contains("\"mmio-entries\": \"3\""));
-        assert!(out.contains("\"pci-devices\": \"1\""));
-        assert!(out.contains("\"semantics\": \"state\", \"retained\": \"106\""));
-        assert!(out.contains("\"semantics\": \"inventory\", \"retained\": \"3\""));
+        assert!(out.contains("\"mmio-entries\": \"2\""));
+        assert!(out.contains("\"pci-devices\": \"7\""));
+        assert!(out.contains("\"semantics\": \"state\", \"retained\": \"2\""));
+        assert!(out.contains("\"semantics\": \"inventory\", \"retained\": \"2\""));
         assert!(out.contains("no-safe-source"));
         assert!(!out.contains("\"object_token\""));
     }

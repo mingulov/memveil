@@ -2383,6 +2383,7 @@ fn worked_examples_parse() {
         vec![
             "closed-scope.json".to_string(),
             "config-deviation.json".to_string(),
+            "dma-queue-demo.json".to_string(),
             "lifecycle-boundary.json".to_string(),
         ]
     );

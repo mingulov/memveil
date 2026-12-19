@@ -739,7 +739,6 @@ use std::process::Command;
 
 const LIVE_A_SESSION: &str = include_str!("fixtures/reader/exposure-030-live-a/session.json");
 const LIVE_A_EVENTS: &str = include_str!("fixtures/reader/exposure-030-live-a/events.ndjson");
-const LIVE_A_SESSION_ID: &str = "cap-3171267791822893-2169098";
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_memveil"))
@@ -759,7 +758,6 @@ fn repo_root() -> PathBuf {
 fn mint_capture_from(
     base_session: &str,
     base_events: &str,
-    base_id: &str,
     legacy_stamps: usize,
     dir_prefix: &str,
     tag: &str,
@@ -768,7 +766,7 @@ fn mint_capture_from(
     edit: impl FnOnce(&mut Session),
 ) -> PathBuf {
     let mut session = parse_session(base_session.as_bytes()).expect("base parses");
-    session.session_id = format!("w-{tag}");
+    let base_id = std::mem::replace(&mut session.session_id, format!("w-{tag}"));
     edit(&mut session);
     if settle {
         session.q_terminal.status = "complete_for_scope".to_string();
@@ -783,8 +781,11 @@ fn mint_capture_from(
         "\"schema_version\":\"0.1.1\"",
         "\"schema_version\":\"0.3.0\"",
     );
-    assert_eq!(events.matches(base_id).count(), events.lines().count());
-    events = events.replace(base_id, &session.session_id);
+    assert_eq!(
+        events.matches(base_id.as_str()).count(),
+        events.lines().count()
+    );
+    events = events.replace(base_id.as_str(), &session.session_id);
     session.integrity.events_bytes = events.len() as u64;
     session.integrity.events_sha256 = sha256_hex(events.as_bytes());
     if seal_v3 {
@@ -816,7 +817,6 @@ fn mint_compare_capture(
     mint_capture_from(
         LIVE_A_SESSION,
         LIVE_A_EVENTS,
-        LIVE_A_SESSION_ID,
         6,
         "compare",
         tag,
@@ -1034,13 +1034,14 @@ fn compare_census_sample_outside_source_window_is_unavailable() {
 }
 
 #[test]
-fn compare_recorded_census_fixture_uses_two_matching_intervals() {
-    // Historical recorded fixture, inspected structurally only;
-    // its original seal and terminal are not upgraded or claimed.
+fn compare_synthetic_census_fixture_uses_two_matching_intervals() {
+    // Synthetic session, inspected structurally: each traversal sample
+    // has one precise coverage interval, not a joined capture-wide row.
     let session = parse_session(include_bytes!(
-        "fixtures/reader/census-directmap-040-a/session.json"
+        "fixtures/reader/census-directmap-synthetic/session.json"
     ))
-    .expect("recorded session parses");
+    .expect("synthetic session parses");
+    assert!(session.synthetic);
     let rows: Vec<_> = session
         .exposure
         .sources
@@ -1505,7 +1506,6 @@ fn extraction_wrong_sample_never_deltas() {
 
 const MAPPING_A_SESSION: &str = include_str!("fixtures/reader/mapping-030-live-a/session.json");
 const MAPPING_A_EVENTS: &str = include_str!("fixtures/reader/mapping-030-live-a/events.ndjson");
-const MAPPING_A_SESSION_ID: &str = "cap-3187342964255213-3072868";
 
 /// Authored scope all report fixtures evaluate under.
 const POLICY_SCOPE: &str = "offline-report-scope";
@@ -1539,7 +1539,6 @@ fn mint_policy_capture(
     mint_capture_from(
         MAPPING_A_SESSION,
         MAPPING_A_EVENTS,
-        MAPPING_A_SESSION_ID,
         6,
         "policy",
         tag,
@@ -1556,7 +1555,6 @@ fn mint_policy_capture(
 /// journal-only policy fixtures.
 const JOURNAL_SUCCESS_SESSION: &str = include_str!("fixtures/journal/success/session.json");
 const JOURNAL_SUCCESS_EVENTS: &str = include_str!("fixtures/journal/success/events.ndjson");
-const JOURNAL_SUCCESS_ID: &str = "journal-success";
 
 /// Graft the recorded journal block onto a minted session,
 /// re-stamping its admission bounds onto the session's own
@@ -1613,7 +1611,6 @@ fn mint_journal_capture(tag: &str, settle: bool, seal_v3: bool) -> PathBuf {
     mint_capture_from(
         JOURNAL_SUCCESS_SESSION,
         JOURNAL_SUCCESS_EVENTS,
-        JOURNAL_SUCCESS_ID,
         0,
         "journal",
         tag,
@@ -1630,7 +1627,7 @@ fn mint_journal_capture(tag: &str, settle: bool, seal_v3: bool) -> PathBuf {
 /// past the committed prefix as unverified bytes.
 fn mint_checkpoint_capture(tag: &str, tail: bool, edit: impl FnOnce(&mut Session)) -> PathBuf {
     let mut session = parse_session(MAPPING_A_SESSION.as_bytes()).expect("base parses");
-    session.session_id = format!("w-{tag}");
+    let base_id = std::mem::replace(&mut session.session_id, format!("w-{tag}"));
     admit_edge_facts(&mut session);
     session.finalized = false;
     session.has_end_reason = true;
@@ -1642,7 +1639,7 @@ fn mint_checkpoint_capture(tag: &str, tail: bool, edit: impl FnOnce(&mut Session
         "\"schema_version\":\"0.1.1\"",
         "\"schema_version\":\"0.3.0\"",
     );
-    events = events.replace(MAPPING_A_SESSION_ID, &session.session_id);
+    events = events.replace(base_id.as_str(), &session.session_id);
     session.integrity.events_bytes = events.len() as u64;
     session.integrity.events_sha256 = sha256_hex(events.as_bytes());
     session.commitment.version = "3".to_string();
